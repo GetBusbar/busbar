@@ -288,7 +288,6 @@ fn fixture_of(auth: u32, unbound: bool) -> Fixture {
             rung: 9,
         },
         claimant: Claimant::Plane("plane/test".into()),
-        dialect: 0,
         auth: LineAuth::Chain(
             vec!["webhooks".into()],
             busbar_contract::route::AuthPoints::EMPTY,

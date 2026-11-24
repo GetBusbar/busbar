@@ -1,0 +1,6 @@
+/limits/idle_conns_per_host
+/limits/idle_conn_timeout_secs
+/limits/request_body_max_bytes
+/limits/upstream_request_timeout_secs
+/outbound/http1_only
+/outbound/h2_prior_knowledge

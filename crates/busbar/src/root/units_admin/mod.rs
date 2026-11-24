@@ -2304,9 +2304,14 @@ pub(crate) async fn decide(
         Err(ended) => Err(ended),
     };
     let ran = match ran {
-        Ok(()) => route(&units.admin, units.store.clone(), &units.admin_token, walk)
-            .await
-            .map_err(|reason| Outcome::Failed(StepName::Route, reason)),
+        Ok(()) => route(
+            &units.admin,
+            units.store.clone(),
+            &units.admin_verb_token,
+            walk,
+        )
+        .await
+        .map_err(|reason| Outcome::Failed(StepName::Route, reason)),
         Err(ended) => Err(ended),
     };
     match ran {
@@ -2809,7 +2814,7 @@ fn seal_root_only(walk: &AdminWalk, resolved: &ResolvedVerb, applied: bool) {
 }
 
 /// The audit outcome of an adjustment, read from the action body's host-written `effect`
-/// (ADMIN-API-1.6-ONE-MODEL §10.2: the outcome is in the body, not in a header).
+/// (the single-shape admin API 1.6 design §10.2: the outcome is in the body, not in a header).
 fn adjustment_audit_outcome(answer: Option<&AdminAnswer>, applied: bool) -> &'static str {
     use busbar_contract::json::JsonValueTrait as _;
     let body = answer.and_then(|answer| busbar_contract::json::parse_value(&answer.body).ok());

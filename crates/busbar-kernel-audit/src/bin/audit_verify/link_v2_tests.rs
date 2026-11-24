@@ -72,7 +72,7 @@ fn facts(attempts: u32) -> BillingFacts {
                 preparation,
                 dispatch: Some(preparation),
             },
-            kind: TargetKind::Model,
+            kind: TargetKind::Lane,
             instance: "p".into(),
             lane: "p\u{1f}model".into(),
             provider: Some("configured".into()),
@@ -299,8 +299,8 @@ fn a_link_v2_line_is_bound_by_its_billing_tables() {
         ("revision", |b| {
             b["records"][0]["billing_revision"] = json::json!("10")
         }),
-        ("pool", |b| {
-            b["records"][0]["billing_request_pool"] = json::json!("p\u{1f}other")
+        ("set", |b| {
+            b["records"][0]["billing_request_set"] = json::json!("p\u{1f}other")
         }),
         ("resource", |b| {
             b["records"][1]["billing_partitions"][1]["resource"] = json::json!("resource-b")
@@ -415,8 +415,8 @@ fn link_v2_grammar_refuses_lines_the_node_could_never_seal() {
         ("lane", |l| {
             l["billing_partitions"][1]["lane"] = json::json!("q\u{1f}model")
         }),
-        ("pool", |l| {
-            l["billing_partitions"][1]["selected_pool_present"] = json::json!("0")
+        ("set", |l| {
+            l["billing_partitions"][1]["selected_set_present"] = json::json!("0")
         }),
         ("class name", |l| {
             l["billing_classes"][1]["class"] = json::json!("Input_tokens")
@@ -495,7 +495,7 @@ fn the_link_v2_page_is_the_producers_field_order() {
     // Every optional tail the page lists, so the producer frames each of its rows: the minted-via
     // tail, then the delegate tail (A2-AUDIT).
     record.unit.minted_via = Some(busbar_kernel_audit::MintedVia {
-        issuer: "oauth_as".into(),
+        issuer: "issuer".into(),
         client: "client-1".into(),
     });
     record.unit.delegate = Some(busbar_kernel_audit::DelegateFacts {

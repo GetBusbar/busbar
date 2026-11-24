@@ -25,7 +25,7 @@ async fn admitted() -> Host {
     admitted_over(real_store::core().await).await
 }
 async fn admitted_over(store: Arc<persistence::facade::CoreStore>) -> Host {
-    let mut h = Host::new().with_pool(Arc::new(OffloadWorkers::new(
+    let mut h = Host::new().with_workers(Arc::new(OffloadWorkers::new(
         tokio::runtime::Handle::current(),
         1024,
     )));

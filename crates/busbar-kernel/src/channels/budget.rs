@@ -18,7 +18,7 @@ pub struct Claim {
     pub outbound_bytes: usize,
     pub leases: usize,
     pub keys: usize,
-    pub completions: usize,
+    pub replies: usize,
     pub asks: usize,
     pub messages: usize,
 }
@@ -30,21 +30,21 @@ impl Claim {
             self.outbound_bytes,
             self.leases,
             self.keys,
-            self.completions,
+            self.replies,
             self.asks,
             self.messages,
         ]
     }
 
     fn from_values(
-        [bytes, outbound_bytes, leases, keys, completions, asks, messages]: [usize; 7],
+        [bytes, outbound_bytes, leases, keys, replies, asks, messages]: [usize; 7],
     ) -> Self {
         Self {
             bytes,
             outbound_bytes,
             leases,
             keys,
-            completions,
+            replies,
             asks,
             messages,
         }
@@ -80,7 +80,7 @@ impl Claim {
         Self {
             bytes: self.bytes.min(REPLY_BYTES),
             outbound_bytes: self.outbound_bytes.min(MAX_MESSAGE + 1),
-            completions: self.completions.min(1),
+            replies: self.replies.min(1),
             messages: self.messages.min(1),
             ..Self::default()
         }
@@ -156,7 +156,7 @@ impl ChannelBudget {
                 outbound_bytes: 256 << 20,
                 leases: 1024,
                 keys: 256,
-                completions: 2048,
+                replies: 2048,
                 asks: 2048,
                 messages: 2048,
             }),
@@ -172,7 +172,7 @@ impl ChannelBudget {
                 outbound_bytes: 64 << 20,
                 leases: 256,
                 keys: 64,
-                completions: 512,
+                replies: 512,
                 asks: 512,
                 messages: 512,
             }),
@@ -202,7 +202,7 @@ impl InstanceBudget {
                 outbound_bytes: UNIT_BYTES,
                 leases: 8,
                 keys: usize::MAX,
-                completions: 16,
+                replies: 16,
                 asks: 32,
                 messages: 64,
             })),

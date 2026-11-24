@@ -376,7 +376,7 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
             Subject::PrincipalId(key) => Some(key.as_str().to_owned()),
             _ => None,
         },
-        // OAUTH-CORE S14: the client core's issuer minted the unit's credential for, as sealed.
+        // Core-issuer design S14: the client core's issuer minted the unit's credential for, as sealed.
         minted_via: record
             .unit
             .minted_via
@@ -693,7 +693,7 @@ fn billing_projection(facts: &signed::BillingFacts) -> wire::UnitBilling {
                 instance: p.instance.clone(),
                 lane: p.lane.clone(),
                 provider: p.provider.clone(),
-                selected_pool: p.selected_member_group.clone(),
+                selected_set: p.selected_member_group.clone(),
                 resource: p.resource.clone(),
                 transport: p.transport.map(signed::Transport::as_str),
                 finality: p.finality.as_str(),
@@ -721,7 +721,7 @@ fn billing_projection(facts: &signed::BillingFacts) -> wire::UnitBilling {
     wire::UnitBilling {
         version: 1,
         revision: facts.revision.to_string(),
-        request_pool: facts.request_member_group.clone(),
+        request_set: facts.request_member_group.clone(),
         routing_generation: facts.routing_generation.to_string(),
         era: billing_era(facts.era),
         session_instance: facts.session_origin.instance.clone(),

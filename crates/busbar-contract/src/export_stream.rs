@@ -7,14 +7,15 @@
 //! and every consumer name it from here.
 
 use crate::export_calls::codes::ExportField;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// One observability stream an export sink can carry OUT of the engine — the FROZEN word-space of
 /// the export projection grammar, the same discipline as the hook phase names.
 ///
-/// `#[serde(rename_all = "snake_case")]` pins the wire spelling so a plugin author in any language
-/// matches on a stable token, never the Rust variant name. [`ExportStream::as_token`] is the SAME
-/// spelling rendered without serde, so config parsing and the wire cannot drift apart.
+/// The hand-written serde impls below pin the wire spelling to [`ExportStream::as_token`], so a
+/// plugin author in any language matches on a stable token, never the Rust variant name. Config
+/// parsing and the wire read the SAME table ([`ExportStream::as_token`] /
+/// [`ExportStream::from_token`]), so they cannot drift apart.
 ///
 /// FREEZE RULES:
 /// - ADDING a stream is ADDITIVE and allowed — an existing config keeps its meaning and an existing
@@ -29,11 +30,10 @@ use serde::{Deserialize, Serialize};
 /// token is [`ExportStream::as_token`].
 ///
 /// `audit` is deliberately NOT here. It was a USE CASE masquerading as a data type: an auditor is a
-/// SINK whose projection includes the right streams (`logs` + `identity` + `decisions` + `events` +
-/// `costs`), which is strictly more expressive than one opaque `audit` firehose.
+/// SINK whose projection includes the right streams (logs + identity + routing rulings + events +
+/// costs), which is strictly more expressive than one opaque `audit` firehose.
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ExportStream {
     /// Aggregate counters/gauges/histograms; no individual attribution. Lowest sensitivity.
     Metrics = 0,
@@ -45,7 +45,7 @@ pub enum ExportStream {
     Costs = 3,
     /// Per-request ROUTING PROVENANCE — candidates, exclusions and their reasons, the selection,
     /// failovers, hook verdicts. The stream that answers "why did this go THERE".
-    Decisions = 4,
+    Rulings = 4,
     /// Engine lifecycle, hash-chained: admin mutations, config applies, plugin loads AND refusals,
     /// boot, shutdown. The only non-aggregate stream that is not per-request.
     Events = 5,
@@ -53,13 +53,14 @@ pub enum ExportStream {
     /// nobody's name attached.
     Identity = 6,
     /// Reserved: request content, superseded by [`ExportStream::Content`] and never produced. The
-    /// number stays (never renumbered or reused); a `prompts` subscription is refused at config load.
-    Prompts = 7,
+    /// number stays (never renumbered or reused); its token is refused at config load.
+    ReservedRequest = 7,
     /// Reserved: response content, superseded by [`ExportStream::Content`] and never produced. The
-    /// number stays (never renumbered or reused); a `completions` subscription is refused at config load.
-    Completions = 8,
+    /// number stays (never renumbered or reused); its token is refused at config load.
+    ReservedResponse = 8,
     /// Request and response content as chunked lines, one stream (IF r33 section 49). Highest
-    /// sensitivity. 7 and 8 stay reserved for `prompts` and `completions`, which are never produced.
+    /// sensitivity. 7 and 8 stay reserved ([`ExportStream::ReservedRequest`],
+    /// [`ExportStream::ReservedResponse`]), which are never produced.
     /// No producer exists in 1.6.0, so a `content` subscription is refused at config load.
     Content = 9,
 }
@@ -76,11 +77,11 @@ impl ExportStream {
         ExportStream::Logs,
         ExportStream::Traces,
         ExportStream::Costs,
-        ExportStream::Decisions,
+        ExportStream::Rulings,
         ExportStream::Events,
         ExportStream::Identity,
-        ExportStream::Prompts,
-        ExportStream::Completions,
+        ExportStream::ReservedRequest,
+        ExportStream::ReservedResponse,
         ExportStream::Content,
     ];
 
@@ -92,11 +93,11 @@ impl ExportStream {
             ExportStream::Traces => "traces",
             ExportStream::Costs => "costs",
 
-            ExportStream::Decisions => "decisions",
+            ExportStream::Rulings => "decisions",
             ExportStream::Events => "events",
             ExportStream::Identity => "identity",
-            ExportStream::Prompts => "prompts",
-            ExportStream::Completions => "completions",
+            ExportStream::ReservedRequest => "prompts",
+            ExportStream::ReservedResponse => "completions",
             ExportStream::Content => "content",
         }
     }
@@ -160,7 +161,7 @@ impl ExportStream {
                 F::Pool,
                 F::Model,
             ],
-            ExportStream::Decisions => &[
+            ExportStream::Rulings => &[
                 F::CorrelationId,
                 F::Ts,
                 F::Candidates,
@@ -187,14 +188,8 @@ impl ExportStream {
                 F::KeyId,
                 F::Groups,
             ],
-            ExportStream::Prompts => &[F::CorrelationId, F::Ts, F::Model, F::Messages],
-            ExportStream::Completions => &[
-                F::CorrelationId,
-                F::Ts,
-                F::Model,
-                F::Content,
-                F::FinishReason,
-            ],
+            // Reserved slots: refused at config load and never produced, so they grant nothing.
+            ExportStream::ReservedRequest | ExportStream::ReservedResponse => &[],
             ExportStream::Content => &[
                 F::CorrelationId,
                 F::Ts,
@@ -209,14 +204,14 @@ impl ExportStream {
     pub const fn pinned_fields(self) -> &'static [ExportField] {
         use ExportField as F;
         match self {
-            ExportStream::Metrics => &[],
+            ExportStream::Metrics
+            | ExportStream::ReservedRequest
+            | ExportStream::ReservedResponse => &[],
 
             ExportStream::Logs
             | ExportStream::Costs
-            | ExportStream::Decisions
-            | ExportStream::Identity
-            | ExportStream::Prompts
-            | ExportStream::Completions => &[F::CorrelationId],
+            | ExportStream::Rulings
+            | ExportStream::Identity => &[F::CorrelationId],
 
             ExportStream::Traces => &[F::TraceId, F::SpanId],
 
@@ -224,5 +219,25 @@ impl ExportStream {
 
             ExportStream::Content => &[F::CorrelationId, F::DeploymentId, F::NodeId],
         }
+    }
+}
+
+/// The wire token IS [`ExportStream::as_token`]: one table for config, the wire and diagnostics.
+impl Serialize for ExportStream {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_token())
+    }
+}
+
+/// Parses through [`ExportStream::from_token`]; an unknown token names the vocabulary.
+impl<'de> Deserialize<'de> for ExportStream {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let tok = String::deserialize(deserializer)?;
+        ExportStream::from_token(&tok).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "unknown export stream `{tok}`; the vocabulary is {}",
+                ExportStream::vocabulary()
+            ))
+        })
     }
 }

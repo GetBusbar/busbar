@@ -55,7 +55,7 @@ fn selection(selected: &[(&str, &str)]) -> SelectedResources {
 #[test]
 fn an_empty_selection_admits_no_key() {
     let selected = empty_selection();
-    for allowed in [Some(vec![ScopeRef::pool("a")]), Some(vec![]), None] {
+    for allowed in [Some(vec![ScopeRef::set("a")]), Some(vec![]), None] {
         assert!(
             !selected.scope_allowed(&key(allowed.clone())),
             "an empty selection admitted a key with allowed_scopes {allowed:?}"
@@ -81,7 +81,7 @@ fn minted(
             })
         })
         .collect();
-    key(crate::governance::grant_scopes(None, Some(plane)))
+    key(crate::governance::grant_scopes([Some(plane)]))
 }
 
 /// CF8-WILDCARD: a selection is judged by the one Approve rule (`plane_grants::grant`), as the

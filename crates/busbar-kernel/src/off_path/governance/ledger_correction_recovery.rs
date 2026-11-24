@@ -4,7 +4,7 @@
 //! Raw branch custody for a conditional correction. This contains no priced projection.
 
 use super::*;
-use crate::off_path::governance::ledger::{RawCell, RawDebt, RawEra, RawModel, RawTarget};
+use crate::off_path::governance::ledger::{RawCell, RawDebt, RawEra, RawLane, RawTarget};
 
 type RawFeeEras = busbar_kernel_ledger::usage::FeeEras<BudgetEra>;
 
@@ -12,15 +12,15 @@ fn change_unit(debt: &mut ExactUsageDelta, lane: &str, unit: &str, change: i128)
     if change == 0 {
         return;
     }
-    if let Some(row) = debt.models.iter_mut().find(|row| row.model == lane) {
+    if let Some(row) = debt.lanes.iter_mut().find(|row| row.lane == lane) {
         let slot = row.usage_units.entry(unit.into()).or_default();
         *slot = slot
             .checked_add(change)
             .expect("raw correction debt overflow");
     } else {
-        debt.models
-            .push(crate::governance::exact_debt::ExactModelDelta {
-                model: lane.into(),
+        debt.lanes
+            .push(crate::governance::exact_debt::ExactLaneDelta {
+                lane: lane.into(),
                 scale: COUNT_SCALE,
                 usage_units: ledger_off_path::ledger_correction_unit_map(unit, change),
             });
@@ -44,7 +44,7 @@ fn absorb_with_capacity(
 fn negate(mut debt: ExactUsageDelta) -> ExactUsageDelta {
     debt.requests = -debt.requests;
     debt.billable_requests = -debt.billable_requests;
-    for row in &mut debt.models {
+    for row in &mut debt.lanes {
         for count in row.usage_units.values_mut() {
             *count = -*count;
         }
@@ -169,9 +169,9 @@ fn positive_current(
     let mut dated = ExactUsageDelta::default();
     // At most one transfer per (lane, unit) of the accepted branch.
     let mut transfers = ledger_off_path::ledger_correction_staging(
-        accepted.models.iter().map(|lane| lane.cur.len()).sum(),
+        accepted.lanes.iter().map(|lane| lane.cur.len()).sum(),
     );
-    for lane in &accepted.models {
+    for lane in &accepted.lanes {
         if lane.cohort() != BudgetEra::from(0) && lane.flushed != lane.flushed_era {
             return Err(unresolved("common raw lane baselines diverged"));
         }
@@ -184,9 +184,9 @@ fn positive_current(
             if common_only {
                 amount = amount.min(
                     before
-                        .models
+                        .lanes
                         .iter()
-                        .find(|raw| raw.model == lane.model && raw.cohort() == lane.cohort())
+                        .find(|raw| raw.lane == lane.lane && raw.cohort() == lane.cohort())
                         .map_or(Ok(Count::ZERO), |raw| {
                             raw.cur
                                 .get(unit)
@@ -201,16 +201,16 @@ fn positive_current(
             if amount.is_zero() {
                 continue;
             }
-            change_unit(&mut plain, &lane.model, unit, amount.micros());
+            change_unit(&mut plain, &lane.lane, unit, amount.micros());
             if lane.cohort() != BudgetEra::from(0) {
                 change_unit(
                     &mut dated,
-                    &cohort_model(lane.cohort(), &lane.model),
+                    &cohort_lane(lane.cohort(), &lane.lane),
                     unit,
                     amount.micros(),
                 );
             }
-            transfers.push((lane.model.clone(), lane.cohort(), unit.clone(), amount));
+            transfers.push((lane.lane.clone(), lane.cohort(), unit.clone(), amount));
         }
     }
     plain.requests = i128::from(accepted.requests.saturating_sub(accepted.flushed_requests));
@@ -264,9 +264,9 @@ fn positive_current(
         ))?;
         for (lane, era, unit, amount) in &transfers {
             let raw = branch
-                .models
+                .lanes
                 .iter_mut()
-                .find(|raw| raw.model == *lane && raw.cohort() == *era)
+                .find(|raw| raw.lane == *lane && raw.cohort() == *era)
                 .ok_or_else(|| unresolved("common raw lane missing from one branch"))?;
             let baseline = raw.flushed.entry(unit.clone()).or_default();
             *baseline = baseline.checked_add(*amount).map_err(unresolved)?;
@@ -293,12 +293,12 @@ fn positive_current(
 
 impl RawDebt {
     fn capture(debt: &ExactUsageDelta) -> RecordStoreResult<Self> {
-        RawDebt::of_models(
+        RawDebt::of_lanes(
             debt.requests,
             debt.billable_requests,
-            debt.models
+            debt.lanes
                 .iter()
-                .map(|lane| (lane.model.as_str(), &lane.usage_units)),
+                .map(|lane| (lane.lane.as_str(), &lane.usage_units)),
         )
         .ok_or_else(|| unresolved("duplicate raw debt lane in custody"))
     }
@@ -306,8 +306,8 @@ impl RawDebt {
     fn restore(self) -> RecordStoreResult<ExactUsageDelta> {
         let (requests, billable_requests, lanes) = self.restore_with(
             |reason| unresolved(reason),
-            |lane, usage_units| crate::governance::exact_debt::ExactModelDelta {
-                model: lane,
+            |lane, usage_units| crate::governance::exact_debt::ExactLaneDelta {
+                lane,
                 scale: COUNT_SCALE,
                 usage_units,
             },
@@ -315,7 +315,7 @@ impl RawDebt {
         Ok(ExactUsageDelta {
             requests,
             billable_requests,
-            models: lanes,
+            lanes,
         })
     }
 }
@@ -345,11 +345,11 @@ impl RawCell {
             billable_requests: cell.billable_requests,
             flushed_requests: cell.flushed_requests,
             flushed_billable_requests: cell.flushed_billable_requests,
-            models: cell
-                .models
+            lanes: cell
+                .lanes
                 .iter()
-                .map(|lane| RawModel {
-                    model: lane.model.to_string(),
+                .map(|lane| RawLane {
+                    lane: lane.lane.to_string(),
                     era: lane.cohort().into(),
                     current: lane.cur.clone(),
                     flushed: lane.flushed.clone(),
@@ -389,17 +389,17 @@ impl RawCell {
             // Each (lane, era) is stored once. The stored names are read where they lie: no
             // name is copied to tell two rows apart.
             let mut identities = std::collections::BTreeSet::new();
-            for lane in &self.models {
-                if !identities.insert((lane.model.as_str(), lane.era.cohort()?)) {
-                    return Err(unresolved("duplicate raw model era in custody"));
+            for lane in &self.lanes {
+                if !identities.insert((lane.lane.as_str(), lane.era.cohort()?)) {
+                    return Err(unresolved("duplicate raw lane era in custody"));
                 }
             }
         }
         let mut lanes = Vec::new();
         let mut dropped = 0usize;
-        for lane in self.models {
+        for lane in self.lanes {
             match LaneCell::in_cohort(
-                lane.model.into(),
+                lane.lane.into(),
                 lane.era.cohort()?,
                 lane.current,
                 lane.flushed,
@@ -425,7 +425,7 @@ impl RawCell {
             billable_requests: self.billable_requests,
             flushed_requests: self.flushed_requests,
             flushed_billable_requests: self.flushed_billable_requests,
-            models: lanes,
+            lanes,
             fee_eras,
             flushed_fee_eras,
             rolled: self
@@ -446,6 +446,10 @@ impl RawCell {
         Ok(cell)
     }
 }
+
+/// The raw correction custody layout this build writes and reads (born in 1.6.0: no released store
+/// carries an earlier layout, so the field renames keep version 1).
+const CUSTODY_VERSION: u32 = 1;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -858,7 +862,7 @@ impl Custody {
             })
             .collect::<RecordStoreResult<Vec<RawTarget>>>()?;
         Ok(Self {
-            version: 1,
+            version: CUSTODY_VERSION,
             request: pending.request.clone(),
             intent: pending.intent.clone(),
             sent_at: pending.sent_at,
@@ -892,7 +896,7 @@ impl Custody {
     pub(super) fn decode(bytes: &[u8]) -> RecordStoreResult<Self> {
         let custody: Self = busbar_contract::json::parse(bytes)
             .map_err(|_| unresolved("invalid raw correction custody encoding"))?;
-        if custody.version != 1 || custody.targets.is_empty() {
+        if custody.version != CUSTODY_VERSION || custody.targets.is_empty() {
             return Err(unresolved("unsupported or empty raw correction custody"));
         }
         exact(custody.request.validate())?;
@@ -978,12 +982,12 @@ impl Custody {
                     - i128::from(row.expected.billable_requests),
                 ..Default::default()
             };
-            for lane in &row.replacement.models {
+            for lane in &row.replacement.lanes {
                 let before = row
                     .expected
-                    .models
+                    .lanes
                     .iter()
-                    .find(|before| before.model == lane.model);
+                    .find(|before| before.lane == lane.lane);
                 for (unit, count) in &lane.usage_units {
                     let previous = before
                         .and_then(|before| before.usage_units.get(unit))
@@ -991,7 +995,7 @@ impl Custody {
                         .unwrap_or(0);
                     change_unit(
                         &mut capacity,
-                        &lane.model,
+                        &lane.lane,
                         unit,
                         Count::from_stored(*count, lane.scale)
                             .map_err(unresolved)?
@@ -1007,17 +1011,17 @@ impl Custody {
                     );
                 }
             }
-            for lane in &row.expected.models {
+            for lane in &row.expected.lanes {
                 let after = row
                     .replacement
-                    .models
+                    .lanes
                     .iter()
-                    .find(|after| after.model == lane.model);
+                    .find(|after| after.lane == lane.lane);
                 for (unit, count) in &lane.usage_units {
                     if after.is_none_or(|after| !after.usage_units.contains_key(unit)) {
                         change_unit(
                             &mut capacity,
-                            &lane.model,
+                            &lane.lane,
                             unit,
                             -Count::from_stored(*count, lane.scale)
                                 .map_err(unresolved)?
@@ -1178,27 +1182,27 @@ pub(super) fn apply_selected_cut(
         live.flushed_requests = cut.requests;
         live.flushed_billable_requests = cut.billable_requests;
         live.flushed_fee_eras = cut.fee_eras.clone();
-        for lane in &mut live.models {
+        for lane in &mut live.lanes {
             if let Some(base) = cut
-                .models
+                .lanes
                 .iter()
-                .find(|base| base.model == lane.model && base.cohort() == lane.cohort())
+                .find(|base| base.lane == lane.lane && base.cohort() == lane.cohort())
             {
                 lane.flushed.clone_from(&base.cur);
                 lane.flushed_era.clone_from(&base.cur);
             }
         }
 
-        for base in &cut.models {
+        for base in &cut.lanes {
             if !live
-                .models
+                .lanes
                 .iter()
-                .any(|lane| lane.model == base.model && lane.cohort() == base.cohort())
+                .any(|lane| lane.lane == base.lane && lane.cohort() == base.cohort())
             {
                 let (flushed, flushed_era) =
                     ledger_off_path::ledger_correction_baselines(&base.cur);
-                live.models.extend(LaneCell::in_cohort(
-                    base.model.clone(),
+                live.lanes.extend(LaneCell::in_cohort(
+                    base.lane.clone(),
                     base.cohort(),
                     BTreeMap::new(),
                     flushed,

@@ -86,12 +86,15 @@ fn a_re_read_of_one_set_returns_the_one_leaked_fold() {
 
 #[test]
 fn current_core_sections_cannot_be_claimed_by_a_plane() {
-    const CLAIMS: &[&[&str]] = &[&["oauth_as"], &["credentials"]];
+    const CLAIMS: &[&[&str]] = &[&["issuer"], &["credentials"]];
     for &owned in CLAIMS {
         let mut declaration = ONE.declaration;
         declaration.owned_config_sections = owned;
-        let error = check_owned_config_claims(&[&declaration], CORE_OWNED_CONCRETE_SECTIONS)
-            .expect_err("a core section cannot be diverted into a plane parser");
+        let error = check_owned_config_claims(
+            &[&declaration],
+            &crate::plane_driver::registry::core_owned_sections(),
+        )
+        .expect_err("a core section cannot be diverted into a plane parser");
         assert!(error.contains(owned[0]), "{error}");
     }
 }

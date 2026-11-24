@@ -29,7 +29,7 @@ pub(crate) struct Stage {
     candidates: Candidates,
     quantities: Arc<super::Quantities>,
     scope: Arc<super::super::RoutedScope>,
-    dialect: Arc<str>,
+    protocol: Arc<str>,
     principal: Option<super::super::port_auth::Subject>,
     request_id: u64,
     context: InvocationContext,
@@ -156,7 +156,7 @@ impl Stage {
             projection: &self.projection,
             selected: &self.selected,
             scope: &self.scope,
-            dialect: &self.dialect,
+            protocol: &self.protocol,
             principal: self.principal.as_ref(),
             request_id: self.request_id,
             grant,
@@ -468,8 +468,9 @@ impl Effects for Observed<'_> {
             let mut facts = call::StageFacts::new();
             facts.push((abi::S_STAGE, FactVal::U(abi::STAGE_ROUTING)));
             facts.push((abi::S_ATTEMPT, FactVal::U(attempt.into())));
-            // The attempt's member: S_STAGE_MEMBER is the generic view's fact; S_STAGE_MODEL
-            // carries the same name for a hook built before it, until E01 phase 2 retires it.
+            // The attempt's member: S_STAGE_MEMBER is the generic view's fact; the legacy
+            // alias fact below carries the same name for a hook built before it, until E01 phase 2
+            // retires it.
             facts.push((abi::S_STAGE_MODEL, FactVal::Text(member.into())));
             facts.push((abi::S_STAGE_MEMBER, FactVal::Text(member.into())));
             if let Some(remaining) = remaining {
@@ -587,7 +588,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         route: req.route,
         member_set: &scope.member_set,
         container: &scope.container,
-        dialect: drive.dialect,
+        protocol: drive.protocol,
         principal: invocation
             .principal
             .as_ref()
@@ -608,7 +609,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         candidates,
         quantities: Arc::default(),
         scope: Arc::new(scope),
-        dialect: drive.dialect.into(),
+        protocol: drive.protocol.into(),
         principal: invocation.principal.clone(),
         request_id: req.request_id,
         context,
@@ -1125,7 +1126,7 @@ mod tests {
             candidates: Candidates::new(Vec::new()),
             quantities: Arc::default(),
             scope: Arc::default(),
-            dialect: Arc::from("test"),
+            protocol: Arc::from("test"),
             principal: None,
             request_id: 7,
             context: fixture.context.clone(),
@@ -1270,7 +1271,7 @@ mod tests {
             candidates: Candidates::new(Vec::new()),
             quantities: Arc::default(),
             scope: Arc::default(),
-            dialect: Arc::from("test"),
+            protocol: Arc::from("test"),
             principal: None,
             request_id: 7,
             context: fixture.context.clone(),
@@ -1360,7 +1361,7 @@ mod tests {
                 candidates: Candidates::new(Vec::new()),
                 quantities: Arc::default(),
                 scope: Arc::default(),
-                dialect: Arc::from("test"),
+                protocol: Arc::from("test"),
                 principal: None,
                 request_id: 7,
                 context: fixture.context.clone(),
@@ -1514,7 +1515,7 @@ mod tests {
                 candidates: Candidates::new(Vec::new()),
                 quantities: Arc::default(),
                 scope: Arc::default(),
-                dialect: Arc::from("test"),
+                protocol: Arc::from("test"),
                 principal: None,
                 request_id: 7,
                 context: fixture.context.clone(),

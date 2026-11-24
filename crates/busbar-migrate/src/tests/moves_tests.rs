@@ -267,6 +267,7 @@ fn group_paths() -> GroupPaths {
         term: "xyz".to_owned(),
         groups: vec!["/*".to_owned()],
         upstreams: vec!["/models/*".to_owned()],
+        legacy_member_key: Some("model".to_owned()),
     }
 }
 
@@ -349,15 +350,16 @@ fn a_malformed_group_is_dropped_with_a_warning_and_never_refused() {
     }
 }
 
-/// A plane that declares no group path keeps its groups under its block's reserved `pools:`; only
-/// those are rewritten.
+/// A plane that declares no group path keeps its groups under its block's reserved `pools:`, the
+/// pointer the boot hands in for it (`root::migrate::moves_of`); only those are rewritten.
 #[test]
 fn a_plane_with_no_group_path_has_its_reserved_pools_rewritten() {
     let moves = Moves {
         groups: vec![GroupPaths {
             term: "tools".to_owned(),
-            groups: Vec::new(),
+            groups: vec!["/pools/*".to_owned()],
             upstreams: vec!["/servers/*".to_owned()],
+            legacy_member_key: Some("model".to_owned()),
         }],
         ..Moves::default()
     };
@@ -412,19 +414,20 @@ fn a_1_5_5_pool_keeps_every_routing_and_money_setting_through_the_move() {
             term: "xyz".to_owned(),
             groups: vec!["/pools/*".to_owned()],
             upstreams: vec!["/models/*".to_owned()],
+            legacy_member_key: Some("model".to_owned()),
         }],
         ..Moves::default()
     };
-    let models = "{m1: {provider: p, context_max: 200000, attempt_timeout_ms: 9000, \
+    let members = "{m1: {provider: p, context_max: 200000, attempt_timeout_ms: 9000, \
                   max_concurrent: 4, max_requests: 1000}, m2: {provider: p}}";
-    let pool = "{failover: {timeout_secs: 5, max_hops: 2, exclusions: [m2]}, \
+    let set = "{failover: {timeout_secs: 5, max_hops: 2, exclusions: [m2]}, \
                 on_exhausted: {mode: least_bad}, \
                 members: [{model: m1, weight: 3, tier: large, passthrough: [x-trace]}, \
                 {model: m2, weight: 1, tier: 1}]}";
-    let source = format!("models: {models}\npools:\n  main: {pool}\n");
+    let source = format!("models: {members}\npools:\n  main: {set}\n");
     let (after, report) = moved(&source, &moves).unwrap();
-    assert_eq!(at(&after, &["xyz", "models"]), Some(&doc(models)));
-    let mut expected = doc(pool);
+    assert_eq!(at(&after, &["xyz", "models"]), Some(&doc(members)));
+    let mut expected = doc(set);
     for member in expected
         .get_mut("members")
         .and_then(Value::as_array_mut)

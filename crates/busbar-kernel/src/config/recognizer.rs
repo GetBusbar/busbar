@@ -40,7 +40,7 @@ pub(crate) fn section_key_static(grammar: &Grammar, instance: &str) -> &'static 
 
 /// The top-level key of a plane instance's section: the root term the plane states, else its
 /// instance name. A term that is a core section's key yields the instance name (a plane cannot take
-/// a core key; ROOT-TERM-CUT: `pools` is no core key, so a plane may state it as its root term).
+/// a core key; ROOT-TERM-CUT: a term that is no core key may be stated by a plane as its root term).
 #[must_use]
 pub fn section_key<'a>(root_term: Option<&'a str>, instance: &'a str) -> &'a str {
     root_term
@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn core_keys_come_from_the_typed_parse() {
-        for key in ["listen", "providers", "hooks", "oauth_as", "groups"] {
+        for key in ["listen", "providers", "hooks", "issuer", "groups"] {
             assert!(is_core_key(key), "{key}");
         }
         // ROOT-TERM-CUT: the 1.5.5 root keys of a plane are no core section any more; each is

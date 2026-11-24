@@ -126,6 +126,50 @@ fn lane(instance: &str, lane: &str) -> Result<()> {
     }
 }
 
+/// The name of the page's field right after `anchor`: a frozen spelling the embedded table
+/// carries (`docs/audit-link-v2.md`), not one restated here.
+fn field_after<'a>(
+    layout: &[(&'a str, super::Kind, Option<&str>)],
+    anchor: &str,
+) -> Result<&'a str> {
+    layout
+        .iter()
+        .position(|(name, _, _)| *name == anchor)
+        .and_then(|at| layout.get(at + 1))
+        .map(|(name, _, _)| *name)
+        .ok_or("the embedded link.v2 field table lacks a billing field")
+}
+
+/// A partition row's optional member-set pair (`<name>_present`, `<name>`), read from the page's
+/// table: the two fields between the row's provider and its resource.
+fn member_set_pair<'a>(
+    layout: &[(&'a str, super::Kind, Option<&str>)],
+) -> Result<(&'a str, &'a str)> {
+    const ROW: &str = "billing_partitions[].";
+    let present = field_after(layout, "billing_partitions[].provider")?;
+    let name = field_after(layout, present)?;
+    match (present.strip_prefix(ROW), name.strip_prefix(ROW)) {
+        (Some(present), Some(name)) if present.strip_suffix("_present") == Some(name) => {
+            Ok((present, name))
+        }
+        _ => Err("the embedded link.v2 field table has no partition member-set pair"),
+    }
+}
+
+/// The page's frozen target-kind spellings (its sentence `Target kinds are ...`).
+fn target_kinds() -> Result<Vec<&'static str>> {
+    let list = super::recipe(LINK_RECIPE_V2)?
+        .split_once("Target kinds are ")
+        .and_then(|(_, rest)| rest.split_once('.'))
+        .map(|(list, _)| list)
+        .ok_or("the embedded link.v2 page lacks its target kinds")?;
+    let kinds: Vec<_> = list.split('`').skip(1).step_by(2).collect();
+    if !kinds.contains(&"session") {
+        return Err("the embedded link.v2 target kinds lack the session origin");
+    }
+    Ok(kinds)
+}
+
 fn array<'a>(value: &'a Value, name: &str) -> Result<Vec<&'a Value>> {
     Ok(member(value, name)?
         .as_array()
@@ -197,7 +241,10 @@ fn extension_bytes(record: &Value, layout: &[(&str, super::Kind, Option<&str>)])
 }
 
 /// Every rule a published V9 line's own fields must meet. `layout` is the embedded page's.
-pub(super) fn check(record: &Value, layout: &[(&str, super::Kind, Option<&str>)]) -> Result<()> {
+pub(super) fn check<'a>(
+    record: &Value,
+    layout: &[(&'a str, super::Kind, Option<&str>)],
+) -> Result<()> {
     if text(record, "link_recipe")? != LINK_RECIPE_V2 {
         return Err("a link.v2 line does not frame its own recipe");
     }
@@ -229,7 +276,7 @@ pub(super) fn check(record: &Value, layout: &[(&str, super::Kind, Option<&str>)]
         return Err("unsupported link.v2 billing version");
     }
     num(record, "billing_revision")?;
-    identity(text(record, "billing_request_pool")?)?;
+    identity(text(record, field_after(layout, "billing_revision")?)?)?;
     num(record, "billing_routing_generation")?;
     era(
         record,
@@ -237,6 +284,8 @@ pub(super) fn check(record: &Value, layout: &[(&str, super::Kind, Option<&str>)]
         "billing_era_entry_present",
         "billing_era_entry",
     )?;
+    let kinds = target_kinds()?;
+    let (member_set_present, member_set) = member_set_pair(layout)?;
     let session_instance = text(record, "billing_session_instance")?;
     let session_lane = text(record, "billing_session_lane")?;
     lane(session_instance, session_lane)?;
@@ -322,12 +371,12 @@ pub(super) fn check(record: &Value, layout: &[(&str, super::Kind, Option<&str>)]
         } else {
             return Err("an absent link.v2 dispatch carries an ordinal");
         };
-        let kind = one_of(row, "kind", &["session", "model", "registration"])?;
+        let kind = one_of(row, "kind", &kinds)?;
         let instance = text(row, "instance")?;
         let row_lane = text(row, "lane")?;
         lane(instance, row_lane)?;
         let provider = optional(row, "provider_present", "provider")?;
-        let member_group = optional(row, "selected_pool_present", "selected_pool")?;
+        let member_group = optional(row, member_set_present, member_set)?;
         let resource = optional(row, "resource_present", "resource")?;
         let transport = one_of(row, "transport", &["", "prepared", "committed", "no_send"])?;
         one_of(row, "finality", &["complete", "partial", "unknown"])?;

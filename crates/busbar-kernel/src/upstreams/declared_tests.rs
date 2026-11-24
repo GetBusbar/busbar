@@ -100,7 +100,7 @@ fn binding_resolution_updates_only_the_instances_own_caller_list() {
 #[test]
 fn exchange_facts_require_the_selected_token_exchange_style_scope_and_own_mode() {
     use crate::auth_bindings::OperatorAuth;
-    use busbar_contract::config::dialect_styles::TOKEN_EXCHANGE;
+    use busbar_contract::config::outbound_styles::TOKEN_EXCHANGE;
     use busbar_plugin_abi::auth::STYLE_SCOPE;
 
     let authored = json!({"servers": {
@@ -387,7 +387,7 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
     // The registering plane declares one dialect word, so an entry stating no `protocol` is its own.
     let plane = crate::config::providers::LibraryPlane {
         block: "p",
-        dialects: &["tool-wire"],
+        protocols: &["tool-wire"],
         schema: Some(&schema),
     };
     let admitted = [plane];
@@ -494,7 +494,7 @@ fn registrations_lend_the_backend_protocol_and_keep_its_authored_source() {
     };
     let plane = LibraryPlane {
         block: "agents",
-        dialects: &["ag-ui", "beta"],
+        protocols: &["ag-ui", "beta"],
         schema: None,
     };
     let admitted = [plane];
@@ -537,7 +537,7 @@ fn registrations_lend_the_backend_protocol_and_keep_its_authored_source() {
         let target = targets("agents", &qualified).expect("a registered target");
         assert_eq!(
             target.identity,
-            crate::plane_driver::port_upstream::TargetIdentity::RegistrationDialect(word.into())
+            crate::plane_driver::port_upstream::TargetIdentity::RegistrationProtocol(word.into())
         );
     }
     assert_eq!(split.reattach(&split.visible_bag).unwrap(), config);

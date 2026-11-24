@@ -51,7 +51,7 @@ enum Selected {
 }
 
 /// Carry an omitted deployment library as empty when the upgraded legacy plane is open. The
-/// catalog contains endpoint facts only; naming a model never grants it a deployment credential.
+/// catalog contains endpoint facts only; naming a member never grants it a deployment credential.
 /// An authored library (including null or malformed input) is left for the strict reader to judge.
 pub(crate) fn carry_empty_library(
     root: &mut Pairs,

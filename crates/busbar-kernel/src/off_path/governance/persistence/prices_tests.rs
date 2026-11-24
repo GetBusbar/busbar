@@ -274,7 +274,7 @@ fn entry(time: u64, base: Option<EntryKey>) -> StoredEntry {
         base,
         writer: 42,
         set_fields: vec!["per_request_fee".into()],
-        card: RateCardFields {
+        rate_card: RateCardFields {
             per_request_fee: time as i64,
             ..RateCardFields::default()
         },
@@ -650,11 +650,11 @@ async fn amendments_from_two_writers_guard_the_whole_window_and_keep_applied_rep
     applied(&first, first.prepare(future, false).await.unwrap()).await;
 
     let mut flat_fee = amendment(2, key(1), 50, 75);
-    flat_fee.card.per_request_fee = 10;
+    flat_fee.rate_card.per_request_fee = 10;
     let mut plane_fee = amendment(3, key(1), 25, 100);
     plane_fee.writer = 7;
-    plane_fee.card.per_request_fee = 1;
-    plane_fee.card.plane_fees.insert(
+    plane_fee.rate_card.per_request_fee = 1;
+    plane_fee.rate_card.plane_fees.insert(
         "llm".into(),
         PlaneFees {
             per_request: 4,
@@ -704,7 +704,7 @@ async fn amendments_from_two_writers_guard_the_whole_window_and_keep_applied_rep
     assert_eq!(view.rate_card_at(74).unwrap().1.fee(), 10);
     assert_eq!(view.rate_card_at(75).unwrap().0, key(3));
     assert_eq!(
-        snapshot.entries[&key(3)].card.plane_fees["llm"].per_request,
+        snapshot.entries[&key(3)].rate_card.plane_fees["llm"].per_request,
         4
     );
 }
@@ -956,7 +956,7 @@ async fn runtime_unknown_void_readback_does_not_publish_or_rewrite_its_original(
     let base = book.own().unwrap().0;
     let time = crate::store::now_ms() + 60_000;
     let mut future = entry(time, Some(base));
-    future.card.per_request_fee = 7;
+    future.rate_card.per_request_fee = 7;
     let key = future.key;
     applied(
         &store.prices(),
@@ -1012,7 +1012,11 @@ async fn runtime_serving_boot_refuses_historical_import_without_writing() {
     let book = runtime::PriceTableStore::new(store, 42, runtime_rates).unwrap();
     let historical = entry(1, None);
     assert!(book
-        .boot(&historical.card, "serving boot", vec![historical.clone()])
+        .boot(
+            &historical.rate_card,
+            "serving boot",
+            vec![historical.clone()]
+        )
         .await
         .is_err());
     assert!(backend.state.lock().unwrap().sent.is_empty());
@@ -1059,7 +1063,7 @@ fn counts(backend: &Backend) -> (usize, usize) {
 
 async fn foreign_future_entry(store: &CoreStore, time: u64, base: EntryKey) -> EntryKey {
     let mut future = entry(time, Some(base));
-    future.card.per_request_fee = i64::try_from(time % 1000).unwrap() + 3;
+    future.rate_card.per_request_fee = i64::try_from(time % 1000).unwrap() + 3;
     let key = future.key;
     applied(
         &store.prices(),

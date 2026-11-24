@@ -271,15 +271,22 @@ pub fn no_default_admin_chain() -> String {
 /// `auth.admin_auth: []`, the 1.5.5 open admin posture, which 1.6.0 removes
 /// (the 1.6.0 admin API design, §8.1.1): boot and `busbar --validate` refuse it with this remedy, in the
 /// migrate-on-boot refusal format (`CONFIG:` first, the upgrade line last). It is never migrated:
-/// that would invent a credential or keep the admin API open.
+/// that would invent a credential or keep the admin API open. The operator row's `module:` name is
+/// the bound row's own canonical name (omitted when no row is bound), never a core literal.
 pub fn open_admin_posture_removed() -> String {
+    let canonical = crate::operator::words().canonical;
+    let module = if canonical.is_empty() {
+        String::new()
+    } else {
+        format!(" (module: {canonical})")
+    };
     format!(
         "CONFIG: auth.admin_auth: [] (the open admin posture) is removed in 1.6.0; the admin API \
          always needs a credential. Delete the auth.admin_auth line to use the default chain \
          [<operator>, keys], where <operator> is the name of your identity-providers entry for \
-         the first-party operator credential plugin (module: admin-tokens). Give that entry \
-         `settings: {{sha256: \"<digest>\"}}`, where <digest> is the SHA-256 of your admin token \
-         as 64 lower-case hex characters. To mint a token and its digest: `token=$(openssl rand \
+         the first-party operator credential plugin{module}. Give that entry `settings: \
+         {{sha256: \"<digest>\"}}`, where <digest> is the SHA-256 of your operator token as 64 \
+         lower-case hex characters. To mint a token and its digest: `token=$(openssl rand \
          -base64 32); printf %s \"$token\" | openssl dgst -sha256 -r | cut -d' ' -f1`. Keep the \
          token as a secret and send it as `Authorization: Bearer` followed by the token. Or list \
          the admin providers you use in auth.admin_auth.\n{}",
@@ -292,7 +299,7 @@ pub fn misplaced_token(op: &str, module: &str) -> String {
     config_text(format_args!(
         "auth chain entry '{module}' sets `token:`, which belongs to the built-in `{op}` module \
          only; move it, e.g.:\n\n    admin_auth:\n      - {op}: {{ token: {{ env: \
-         BUSBAR_ADMIN_TOKEN }} }}\n"
+         BUSBAR_OPERATOR_TOKEN }} }}\n"
     ))
 }
 

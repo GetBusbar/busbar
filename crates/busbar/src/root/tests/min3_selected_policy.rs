@@ -30,8 +30,8 @@ fn definitions() -> ConfiguredUpstreams {
 #[test]
 fn registration_capture_uses_actual_walk_members_and_optional_labels() {
     let definitions = definitions();
-    let pool = SeatMemberSet::of("seat", &definitions).unwrap();
-    let targets = registration_targets("seat", &pool, &definitions, false).unwrap();
+    let set = SeatMemberSet::of("seat", &definitions).unwrap();
+    let targets = registration_targets("seat", &set, &definitions, false).unwrap();
     assert_eq!(targets.len(), 2);
     assert_eq!(targets[0].group, "seat");
     assert_eq!(targets[0].member, "seat\u{1f}one");
@@ -39,10 +39,10 @@ fn registration_capture_uses_actual_walk_members_and_optional_labels() {
     assert_eq!(targets[1].member, "seat\u{1f}two");
     assert_eq!(targets[1].resource, None);
     assert!(!targets[0].attempt_accounting);
-    assert!(registration_targets("other", &pool, &definitions, true).is_err());
+    assert!(registration_targets("other", &set, &definitions, true).is_err());
     assert!(registration_targets(
         "seat",
-        &pool,
+        &set,
         &ConfiguredUpstreams::from_definitions(BTreeMap::new()),
         true,
     )
@@ -56,11 +56,11 @@ fn captured_targets_compile_with_the_late_cost_generation_and_actual_capability(
     )
     .unwrap();
     let definitions = definitions();
-    let pool = SeatMemberSet::of("seat", &definitions).unwrap();
+    let set = SeatMemberSet::of("seat", &definitions).unwrap();
     let cost = Arc::new(CostBasis::resolve_parts(None, 0, &groups));
     let captured = |attempt_accounting| CapturedSelectedPolicy {
         groups: groups.clone(),
-        targets: registration_targets("seat", &pool, &definitions, attempt_accounting).unwrap(),
+        targets: registration_targets("seat", &set, &definitions, attempt_accounting).unwrap(),
     };
     assert!(captured(false).compile(cost.clone(), None).is_err());
     let policy = captured(true)

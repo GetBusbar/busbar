@@ -4,7 +4,7 @@
 //! A member's capacities (1.6 growth, plane W_NEEDS): read from its operator's `capacity.<name>=<decimal>`
 //! tags, compared with a plane's needs by name, opaque to core.
 
-use crate::pool::Member;
+use crate::member_set::Member;
 use crate::ports::DestinationId;
 
 fn member(tags: &[&str]) -> Result<Member, String> {

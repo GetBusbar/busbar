@@ -452,7 +452,7 @@ impl OutLease<'_> {
         })
     }
 
-    /// Give an owned buffer back to the pool (which zeroes it); `[0, len)` is the answer.
+    /// Give an owned buffer back to the buffer store (which zeroes it); `[0, len)` is the answer.
     /// A fixed loan never transfers its caller's backing: it returns an empty buffer and zero.
     pub fn into_buf(self) -> (Vec<u8>, usize) {
         let len = self.raw.len();

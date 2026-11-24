@@ -16,7 +16,7 @@ fn bucket_money<'a>(
     rows: impl IntoIterator<Item = (&'a str, &'a BTreeMap<String, u64>)>,
     billable_requests: u64,
 ) -> Result<Money, MoneyError> {
-    let mut tally = Tally::at_rate_card(model.card());
+    let mut tally = Tally::at_rate_card(model.rate_card());
     for (lane, units) in rows {
         tally.row(lane, 0, STANDARD_TIER_BP, unit_counts(units), whole(0))?;
     }
@@ -126,7 +126,7 @@ fn toks(input: u64, output: u64) -> BTreeMap<String, u64> {
 fn absent_rate_card_prices_tokens_at_zero() {
     let cm = resolve_card_fee(None, 3);
     assert!(!cm.pricing_enabled());
-    assert!(!cm.model_unpriced("anything"), "no card = nothing to miss");
+    assert!(!cm.lane_unpriced("anything"), "no card = nothing to miss");
     let t = toks(1_000_000, 1_000_000);
     let spend = bucket_money(&cm, [("anything", &t)], 5)
         .and_then(Money::minor_i64)
@@ -175,8 +175,8 @@ fn nano_scale_keeps_sub_micro_precision() {
 fn unknown_model_with_card_is_unpriced_and_refuses() {
     let c = card(&[("gpt-5", 1.0, 1.0)]);
     let cm = resolve_card_fee(Some(&c), 0);
-    assert!(cm.model_unpriced("mystery-model"));
-    assert!(!cm.model_unpriced("gpt-5"));
+    assert!(cm.lane_unpriced("mystery-model"));
+    assert!(!cm.lane_unpriced("gpt-5"));
     let t = toks(1_000_000, 0);
     assert_eq!(
         bucket_money(&cm, [("mystery-model", &t)], 0).and_then(Money::minor_i64),
@@ -509,7 +509,7 @@ fn explicit_zero_rate_model_is_known_and_derives_zero() {
     let cm = resolve_card_fee(Some(&c), 0);
     assert!(cm.pricing_enabled());
     assert!(
-        !cm.model_unpriced("freebie"),
+        !cm.lane_unpriced("freebie"),
         "an all-zero entry is present, not missing"
     );
     let t = toks4(u64::MAX, u64::MAX, u64::MAX, u64::MAX);
@@ -524,8 +524,8 @@ fn explicit_zero_rate_model_is_known_and_derives_zero() {
 fn partial_card_prices_known_models_and_refuses_the_missing_one() {
     let c = card(&[("priced", 2.0, 0.0)]);
     let cm = resolve_card_fee(Some(&c), 0);
-    assert!(!cm.model_unpriced("priced"));
-    assert!(cm.model_unpriced("absent"));
+    assert!(!cm.lane_unpriced("priced"));
+    assert!(cm.lane_unpriced("absent"));
     let known = toks(1_000_000, 0);
     let absent = toks(9_999_999, 0);
     assert_eq!(
@@ -1164,7 +1164,7 @@ fn routing_prices_from_the_price_view_equal_the_old_reading() {
                 );
             }
             let priced = |class: &str| {
-                cm.card()
+                cm.rate_card()
                     .lane_rates("m")
                     .is_some_and(|rates| rates.class_priced(class))
             };

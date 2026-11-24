@@ -296,7 +296,7 @@ fn metering_namespace() -> NamespaceId {
         pricing: None,
         scale: busbar_contract::COUNT_SCALE,
         key_id: "vk_1".to_owned(),
-        model: "lane-a".to_owned(),
+        lane: "lane-a".to_owned(),
         provider: "upstream-a".to_owned(),
         requests: 0,
         billable_requests: 0,

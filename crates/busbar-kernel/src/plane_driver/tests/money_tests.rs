@@ -500,7 +500,7 @@ async fn a_delivered_zero_token_unit_meters_one_request() {
     assert_eq!(rows.len(), 1, "one metering row");
     let row = &rows[0];
     assert_eq!(
-        (row.model.as_str(), row.provider.as_str(), row.requests),
+        (row.lane.as_str(), row.provider.as_str(), row.requests),
         ("m", "acme", 1)
     );
     assert_eq!((metered(row, "input"), metered(row, "output")), (0, 0));
@@ -579,7 +579,7 @@ async fn a_stream_cut_by_its_far_end_bills_and_meters_what_its_plane_ledgered() 
     assert_eq!(rows.len(), 1, "a cut stream meters what it spent: {rows:?}");
     let row = &rows[0];
     assert_eq!(
-        (row.model.as_str(), row.provider.as_str(), row.requests),
+        (row.lane.as_str(), row.provider.as_str(), row.requests),
         ("m", "acme", 1)
     );
     assert_eq!(
@@ -612,7 +612,7 @@ async fn a_failed_over_unit_ledgers_and_meters_under_the_serving_member() {
     assert_eq!(rows.len(), 1);
     assert_eq!(
         (
-            rows[0].model.as_str(),
+            rows[0].lane.as_str(),
             rows[0].provider.as_str(),
             rows[0].requests,
             metered(&rows[0], "input")
@@ -643,7 +643,7 @@ async fn a_plane_lane_unit_meters_on_the_planes_row() {
     assert_eq!(rows.len(), 1);
     assert_eq!(
         (
-            rows[0].model.as_str(),
+            rows[0].lane.as_str(),
             rows[0].provider.as_str(),
             rows[0].requests
         ),
@@ -680,7 +680,7 @@ async fn a_plane_named_lane_is_the_units_ledger_lane_not_its_route_entry() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(
         (
-            rows[0].model.as_str(),
+            rows[0].lane.as_str(),
             rows[0].provider.as_str(),
             rows[0].requests
         ),
@@ -739,7 +739,7 @@ async fn a_plane_units_declared_class_counts_reach_its_metering_row() {
         .iter()
         .map(|row| {
             (
-                row.model.as_str(),
+                row.lane.as_str(),
                 row.provider.as_str(),
                 row.requests,
                 row.usage_units.clone(),
@@ -826,7 +826,7 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
         let row = &rows[0];
         counts.push((
             row.key_id.clone(),
-            row.model.clone(),
+            row.lane.clone(),
             row.provider.clone(),
             row.scale,
             row.requests,
@@ -2502,7 +2502,7 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
     r.cost = Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new()));
     r.unit.cost = Arc::clone(&r.cost);
     let mut total = Count::ZERO;
-    let mut tally = Tally::at_rate_card(r.cost.card());
+    let mut tally = Tally::at_rate_card(r.cost.rate_card());
     for (index, spelling) in ["27.5", "27.1", "27.0", "1e3"].into_iter().enumerate() {
         let id = index as u64 + 1;
         r.money.open(UnitKey::new(id), r.unit.clone());
@@ -2541,16 +2541,14 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
     assert_eq!(row.requests, 4);
     let store = r.gov.core_store_handle().unwrap();
     let stored = store.ledger().get_usage(&r.key.id, 0).await.unwrap();
-    let model = stored
-        .models
-        .iter()
-        .find(|model| model.model == "m")
-        .unwrap();
-    assert_eq!(model.scale, 6);
-    assert_eq!(model.usage_units["input"], 1_081_600_000);
-    let metered = MeteredRow::exact("m", model.counts().unwrap(), 0, BTreeMap::new());
+    let lane = stored.lanes.iter().find(|held| held.lane == "m").unwrap();
+    assert_eq!(lane.scale, 6);
+    assert_eq!(lane.usage_units["input"], 1_081_600_000);
+    let metered = MeteredRow::exact("m", lane.counts().unwrap(), 0, BTreeMap::new());
     assert_eq!(
-        metered.spend_micros_at_rate_card(r.cost.card()).unwrap(),
+        metered
+            .spend_micros_at_rate_card(r.cost.rate_card())
+            .unwrap(),
         expected.micros_i64().unwrap()
     );
     let (cost, key_id) = (Arc::clone(&r.cost), r.key.id.clone());

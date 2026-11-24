@@ -14,10 +14,10 @@ use busbar_ports::{FactRef, PortError};
 
 use crate::plane_driver::port_session::{Calls, Effects, SessionError, Task, Violation};
 
-/// A plane that declares `dialects` and states `request`'s facts on the request answer, then one entry of `pieces`
+/// A plane that declares `protocols` and states `request`'s facts on the request answer, then one entry of `pieces`
 /// per piece answer.
 struct Bridge {
-    dialects: Vec<Box<str>>,
+    protocols: Vec<Box<str>>,
     request: Vec<(u32, &'static str)>,
     pieces: Mutex<Vec<Vec<(u32, &'static str)>>>,
 }
@@ -39,8 +39,8 @@ fn unsupported() -> PortError {
 impl Calls for Bridge {
     type Session = ();
 
-    fn dialects(&self) -> &[Box<str>] {
-        &self.dialects
+    fn protocols(&self) -> &[Box<str>] {
+        &self.protocols
     }
 
     fn request(
@@ -130,12 +130,12 @@ fn req() -> PlaneIn<'static> {
 }
 
 fn bridge(
-    dialects: &[&str],
+    protocols: &[&str],
     request: Vec<(u32, &'static str)>,
     pieces: Vec<Vec<(u32, &'static str)>>,
 ) -> Bridge {
     Bridge {
-        dialects: dialects.iter().map(|d| (*d).into()).collect(),
+        protocols: protocols.iter().map(|d| (*d).into()).collect(),
         request,
         pieces: Mutex::new(pieces),
     }

@@ -509,7 +509,7 @@ impl LaneRuntime for HealthState {
                                     .map(|(set, cell)| {
                                         let c = cell.snapshot();
                                         MemberSetCellHealthSnapshot {
-                                            pool: set.to_string(),
+                                            set: set.to_string(),
                                             breaker_state: c.state,
                                             cooldown_until: c.cooldown_until,
                                             streak: c.streak,

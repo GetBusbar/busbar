@@ -161,8 +161,8 @@ fn negative_fee(fees: &busbar_contract::yaml::Value) -> Option<String> {
     })
 }
 
-/// A plane's `rate_card:`, each lane read under its model: a lane the rate card cannot hold is refused
-/// naming the model it prices (`model '<name>': ...`).
+/// A plane's `rate_card:`, each entry read under its lane: an entry the rate card cannot hold is
+/// refused naming the lane it prices (`lane '<name>': ...`).
 fn read_rate_card(
     rate_card: busbar_contract::yaml::Value,
 ) -> Result<std::collections::BTreeMap<String, super::RateEntryCfg>, String> {
@@ -171,10 +171,10 @@ fn read_rate_card(
         return from_value(rate_card).map_err(|e| e.to_string());
     };
     let mut sheet = std::collections::BTreeMap::new();
-    for (model, lane) in lanes {
-        let model: String = from_value(model).map_err(|e| e.to_string())?;
-        let lane = from_value(lane).map_err(|e| format!("model '{model}': {e}"))?;
-        sheet.insert(model, lane);
+    for (lane, entry) in lanes {
+        let lane: String = from_value(lane).map_err(|e| e.to_string())?;
+        let entry = from_value(entry).map_err(|e| format!("lane '{lane}': {e}"))?;
+        sheet.insert(lane, entry);
     }
     Ok(sheet)
 }
@@ -242,10 +242,10 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
 /// The words at the top of a plane block that core owns and reads itself (`docs/configuration.md`,
 /// "Reserved at the top of every plane section" and "Reserved settings Busbar owns"; ARCH-PLAN
 /// D1): the all-section `hooks` attach list, the `upstream_credentials` default, the
-/// `usage_observations` accounting policy, the section's `pools` and its `work` bounds. Lifted
+/// `usage_observations` accounting policy, the section's member sets and its `work` bounds. Lifted
 /// off the plane's bag into [`super::DeployCfg::plane_reserved`], beside the rate card, fees, transport
 /// acceptance and routes: a plane is handed none of them. A block written under core's own word
-/// `pools` (the root term of a plane whose block IS its member sets) has its member sets at its top, so there
+/// for member sets (the root term of a plane whose block IS its member sets) has its member sets at its top, so there
 /// only the three section words are core's, as the validator's deal reads it.
 pub const PLANE_SECTION_CORE_WORDS: [&str; 5] = [
     busbar_contract::section::REGISTRATION_HOOKS_KEY,

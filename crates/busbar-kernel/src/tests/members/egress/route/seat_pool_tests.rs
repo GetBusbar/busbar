@@ -45,14 +45,14 @@ fn three() -> Arc<ConfiguredUpstreams> {
 #[test]
 fn a_seat_walks_one_member_per_network_upstream_in_name_order_under_its_lane() {
     let pool = SeatMemberSet::of("tools", &three()).expect("the seat composes");
-    assert_eq!(pool.pool, "tools");
+    assert_eq!(pool.member_set, "tools");
     let names: Vec<&str> = pool.members.iter().map(|m| &*m.upstream).collect();
     assert_eq!(
         names,
         ["alpha", "beta"],
         "a command upstream is never walked"
     );
-    let walked = pool.pools.get("tools").expect("the instance's pool");
+    let walked = pool.member_sets.get("tools").expect("the instance's pool");
     let lanes: Vec<&str> = walked.members.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(lanes, ["tools\u{1f}alpha", "tools\u{1f}beta"]);
     for (index, member) in pool.members.iter().enumerate() {
@@ -148,7 +148,7 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         clock: TestClock::at(rt.handle().clone(), 1_000).host,
         journal: Arc::new(TestJournal::new()),
         telemetry: Arc::new(crate::plane_driver::walk_telemetry::WalkTelemetry::default()),
-        member_sets: pool.pools.clone(),
+        member_sets: pool.member_sets.clone(),
         routes: pool.routes.clone(),
         stream_ceiling_secs: STREAM_CEILING_SECS,
         stated_ceiling_secs: 0,
@@ -158,7 +158,7 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
     let walk = PortEgress::new(
         Arc::new(egress),
         Arc::new(crate::teller::Kernel::new()),
-        pool.pool.clone(),
+        pool.member_set.clone(),
         Accept::default(),
         upstream_targets("tools", three()),
         crate::plane_driver::verify_step::SeatVerify::new(None, "tools"),
@@ -234,7 +234,7 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         clock: TestClock::at(rt.handle().clone(), 1_000).host,
         journal: Arc::new(TestJournal::new()),
         telemetry: Arc::new(crate::plane_driver::walk_telemetry::WalkTelemetry::default()),
-        member_sets: pool.pools.clone(),
+        member_sets: pool.member_sets.clone(),
         routes: pool.routes.clone(),
         stream_ceiling_secs: STREAM_CEILING_SECS,
         stated_ceiling_secs: 0,
@@ -244,7 +244,7 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
     let walk = PortEgress::new(
         Arc::new(egress),
         Arc::new(crate::teller::Kernel::new()),
-        pool.pool.clone(),
+        pool.member_set.clone(),
         Accept::default(),
         upstream_targets("tools", three()),
         crate::plane_driver::verify_step::SeatVerify::new(None, "tools"),

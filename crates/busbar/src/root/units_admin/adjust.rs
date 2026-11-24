@@ -42,6 +42,10 @@ pub(crate) enum Refused {
     Ledger(AdjustRefused),
 }
 
+/// The admin wire field carrying [`Correction::rate_card_epoch_ms`] in the request and the reply: a
+/// frozen admin API field name (see the committed OpenAPI document), stated once.
+const RATE_CARD_EPOCH_FIELD: &str = "rate_card_epoch_ms";
+
 pub(crate) type AdjustmentFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Result<(), Refused>, String>> + Send + 'a>>;
 
@@ -73,8 +77,8 @@ pub(crate) fn live_adjuster(app: Arc<busbar_kernel::state::AppHandle>) -> UsageA
             };
             let adjustment = busbar_kernel::governance::Adjustment {
                 key_id: &c.key,
-                pool: &c.member_group,
-                model: &c.lane,
+                set: &c.member_group,
+                lane: &c.lane,
                 entry_era: era,
                 entry_id: Some(c.entry.id()),
                 rate_card_epoch_ms: c.rate_card_epoch_ms,
@@ -235,7 +239,7 @@ fn parse_correction_by(
     let entry = busbar_kernel::cost::EntryKey::parse_hex(text("entry")?)
         .ok_or(GovernanceError::Validation)?;
     let rate_card_epoch_ms = obj
-        .get(&"card_epoch_ms")
+        .get(&RATE_CARD_EPOCH_FIELD)
         .and_then(json::Value::as_u64)
         .ok_or(GovernanceError::Validation)?;
     let (set_kind, member_group) =
@@ -307,7 +311,7 @@ async fn apply_correction(
             "key": correction.key,
             "lane": correction.lane,
             "entry": correction.entry.hex(),
-            "card_epoch_ms": correction.rate_card_epoch_ms,
+            (RATE_CARD_EPOCH_FIELD): correction.rate_card_epoch_ms,
             (set_kind): correction.member_group,
             "delta": correction.delta,
         }))
@@ -351,7 +355,7 @@ mod key_tests {
             })
         });
         let body = json::to_vec(&json::json!({
-            "key": "key", "lane": "lane", "entry": entry.hex(), "card_epoch_ms": 350,
+            "key": "key", "lane": "lane", "entry": entry.hex(), "rate_card_epoch_ms": 350,
             (KIND): "lead", "delta": {"input": 1}, "reason": "correct a count"
         }))
         .unwrap();
@@ -381,7 +385,7 @@ mod key_tests {
             json::json!("g".repeat(40)),
         ] {
             let body = json::to_vec(&json::json!({
-                "key": "key", "lane": "lane", "entry": entry, "card_epoch_ms": 350,
+                "key": "key", "lane": "lane", "entry": entry, "rate_card_epoch_ms": 350,
                 (KIND): "lead", "delta": {"input": 1}, "reason": "correct a count"
             }))
             .unwrap();
@@ -423,7 +427,7 @@ mod key_tests {
         let message = |reply: &json::Value| reply["error"]["message"].as_str().unwrap().to_owned();
 
         let named = json::json!({
-            "key": "key", "lane": "lane", "entry": entry, "card_epoch_ms": 350,
+            "key": "key", "lane": "lane", "entry": entry, "rate_card_epoch_ms": 350,
             (KIND): "lead", "delta": {"input": 1}, "reason": "correct a count"
         });
         let (status, reply) = ask(named, &[KIND, OTHER]).await;
@@ -431,7 +435,7 @@ mod key_tests {
         assert_eq!(reply[KIND], "lead");
 
         let unnamed = json::json!({
-            "key": "key", "lane": "lane", "entry": entry, "card_epoch_ms": 350,
+            "key": "key", "lane": "lane", "entry": entry, "rate_card_epoch_ms": 350,
             "delta": {"input": 1}, "reason": "correct a count"
         });
         let (status, reply) = ask(unnamed.clone(), &[KIND]).await;
@@ -449,7 +453,7 @@ mod key_tests {
         );
 
         let both = json::json!({
-            "key": "key", "lane": "lane", "entry": entry, "card_epoch_ms": 350,
+            "key": "key", "lane": "lane", "entry": entry, "rate_card_epoch_ms": 350,
             (KIND): "lead", (OTHER): "lead", "delta": {"input": 1}, "reason": "correct a count"
         });
         let (status, reply) = ask(both, &[KIND, OTHER]).await;
@@ -461,7 +465,7 @@ mod key_tests {
         );
 
         let unknown = json::json!({
-            "key": "key", "lane": "lane", "entry": entry, "card_epoch_ms": 350,
+            "key": "key", "lane": "lane", "entry": entry, "rate_card_epoch_ms": 350,
             (KIND): "nowhere", "delta": {"input": 1}, "reason": "correct a count"
         });
         let (status, reply) = ask(unknown, &[KIND, OTHER]).await;

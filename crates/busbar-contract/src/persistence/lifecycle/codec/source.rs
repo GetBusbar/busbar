@@ -106,7 +106,7 @@ impl Writer {
             HistoricalFact::Usage {
                 bucket,
                 window,
-                model,
+                lane,
                 requests,
                 ledger,
                 role,
@@ -114,7 +114,7 @@ impl Writer {
                 self.byte(4)?;
                 self.text_value(bucket)?;
                 self.u64(*window)?;
-                self.text_value(model)?;
+                self.text_value(lane)?;
                 self.byte(match requests {
                     RequestAggregation::Dedicated => 0,
                     RequestAggregation::Sum => 1,
@@ -125,7 +125,7 @@ impl Writer {
             HistoricalFact::UsageUnit {
                 bucket,
                 window,
-                model,
+                lane,
                 unit,
                 count,
                 role,
@@ -133,7 +133,7 @@ impl Writer {
                 self.byte(5)?;
                 self.text_value(bucket)?;
                 self.u64(*window)?;
-                self.text_value(model)?;
+                self.text_value(lane)?;
                 self.text_value(unit)?;
                 self.put(&count.to_le_bytes())?;
                 self.byte(role_tag(*role))
@@ -148,7 +148,7 @@ impl Writer {
                 bucket,
                 key_id,
                 provider,
-                model,
+                lane,
                 priced_from_ms,
                 key_group_at_use,
                 pricing_version,
@@ -160,7 +160,7 @@ impl Writer {
                 self.u64(*bucket)?;
                 self.text_value(key_id)?;
                 self.text_value(provider)?;
-                self.text_value(model)?;
+                self.text_value(lane)?;
                 self.u64(*priced_from_ms)?;
                 self.opt_text(key_group_at_use)?;
                 self.opt_text(pricing_version)?;
@@ -310,7 +310,7 @@ impl Reader<'_> {
             4 => HistoricalFact::Usage {
                 bucket: self.text_value()?,
                 window: self.u64()?,
-                model: self.text_value()?,
+                lane: self.text_value()?,
                 requests: match self.byte()? {
                     0 => RequestAggregation::Dedicated,
                     1 => RequestAggregation::Sum,
@@ -322,7 +322,7 @@ impl Reader<'_> {
             5 => HistoricalFact::UsageUnit {
                 bucket: self.text_value()?,
                 window: self.u64()?,
-                model: self.text_value()?,
+                lane: self.text_value()?,
                 unit: self.text_value()?,
                 count: self.i128()?,
                 role: self.role()?,
@@ -336,7 +336,7 @@ impl Reader<'_> {
                 bucket: self.u64()?,
                 key_id: self.text_value()?,
                 provider: self.text_value()?,
-                model: self.text_value()?,
+                lane: self.text_value()?,
                 priced_from_ms: self.u64()?,
                 key_group_at_use: self.opt_text()?,
                 pricing_version: self.opt_text()?,
@@ -504,7 +504,7 @@ mod tests {
             HistoricalFact::UsageUnit {
                 bucket: "test".into(),
                 window: u64::MAX,
-                model: "lane".into(),
+                lane: "lane".into(),
                 unit: "unit".into(),
                 count: i128::MAX,
                 role: AccountingRole::Exact,
@@ -573,7 +573,7 @@ mod tests {
                 .map(|window| HistoricalFact::Usage {
                     bucket: bucket.into(),
                     window,
-                    model: model.into(),
+                    lane: model.into(),
                     requests: RequestAggregation::Sum,
                     ledger: ledger.clone(),
                     role: AccountingRole::Exact,

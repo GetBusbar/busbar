@@ -43,7 +43,7 @@ pub mod table {
     /// `headless_cells`, `ignored`, the source digest (BLOB). Core appends one more INT per tag
     /// 1-7 when it rewrites the row: the IMPORT rows it has consumed (absent = 0).
     pub const SUMMARY: u8 = 0;
-    /// The file-backed store v1.0.6 `keys` order: id, name, key_group, allowed_pools, labels, enabled,
+    /// The file-backed store v1.0.6 `keys` order: id, name, key_group, allowed_member_sets, labels, enabled,
     /// generation_hash, created_at, updated_at, expires_at, deleted_at, revision.
     pub const KEY: u8 = 1;
     /// The file-backed store v1.0.6 `credentials` order: id, key_id, kind, slot, public_id, secret,
@@ -54,10 +54,10 @@ pub mod table {
     /// sub, reason, created_at.
     pub const DENY: u8 = 4;
     /// One cell per 1.5.5 read key: flags ([`super::HEADLESS`]), bucket, window_start, requests,
-    /// billable_requests, then per model: model, requests, billable_requests, tokens_input,
+    /// billable_requests, then per member: member, requests, billable_requests, tokens_input,
     /// tokens_output, tokens_cache_read, tokens_cache_write.
     pub const USAGE: u8 = 5;
-    /// The file-backed store v1.0.6 `usage_metering` order: bucket, key_id, provider, model,
+    /// The file-backed store v1.0.6 `usage_metering` order: bucket, key_id, provider, member,
     /// key_group_at_use, pricing_version, requests, billable_requests, tokens_input,
     /// tokens_output, tokens_cache_read, tokens_cache_write.
     pub const METERING: u8 = 6;

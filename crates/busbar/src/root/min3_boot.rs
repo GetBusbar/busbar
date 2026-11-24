@@ -216,15 +216,15 @@ mod entitle;
 /// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. CONNECTIONS is the
 /// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them. SIGN and RENDEZVOUS have no
 /// production owner at boot yet (no host signing key or media carrier is built here), so each answers its
-/// fail-closed value. POOL_HEALTH is the serving kernel's reader of the published App's lanes
-/// ([`KernelServices::plane_pools`]); `None` answers `R_UNSUPPORTED` to every POOL_HEALTH.
+/// fail-closed value. The member-set health reader is the serving kernel's reader of the published App's lanes
+/// ([`KernelServices::plane_sets`]); `None` answers `R_UNSUPPORTED` to every member-set health ask.
 fn plane_services(
     observations: &ObsCustody,
     tickets: Arc<dyn Tickets>,
     judge: Option<Arc<dyn DestJudge>>,
     trust: Option<Arc<CoreTrustBook>>,
     connections: Option<Arc<StoreConnections<Records>>>,
-    pools: Option<Arc<busbar_kernel::plane_driver::LiveMemberSets>>,
+    sets: Option<Arc<busbar_kernel::plane_driver::LiveMemberSets>>,
 ) -> Services {
     Services {
         judge: Some(judge.map_or_else(PlaneJudge::unavailable, PlaneJudge::new)),
@@ -232,7 +232,7 @@ fn plane_services(
         observations: Some(Arc::new(observations.clone())),
         trust,
         connections,
-        pools,
+        sets,
         ..Services::default()
     }
 }
@@ -1234,7 +1234,7 @@ impl RegistrationLibrary {
             .zip(&words)
             .map(|((plane_block, _), protocols)| LibraryPlane {
                 block: plane_block.as_str(),
-                dialects: protocols.as_slice(),
+                protocols: protocols.as_slice(),
                 schema: None,
             })
             .collect();
@@ -1242,7 +1242,7 @@ impl RegistrationLibrary {
         let shipped = busbar_contract::json::Map::new();
         let Some(plane) = admitted
             .iter()
-            .find(|one| one.block == block && !one.dialects.is_empty())
+            .find(|one| one.block == block && !one.protocols.is_empty())
             .copied()
         else {
             return busbar_kernel::upstreams::declared_with_library(
@@ -1299,15 +1299,15 @@ fn refuse_shared_protocol_words(planes: &[(&str, (String, Vec<String>))]) -> Res
         .map(
             |((block, _), protocols)| busbar_kernel::config::providers::LibraryPlane {
                 block: block.as_str(),
-                dialects: protocols.as_slice(),
+                protocols: protocols.as_slice(),
                 schema: None,
             },
         )
         .collect();
-    busbar_kernel::config::providers::refuse_shared_dialect_words(&admitted).map_err(|refused| {
+    busbar_kernel::config::providers::refuse_shared_protocol_words(&admitted).map_err(|refused| {
         format!(
             "{}: {refused}",
-            busbar_kernel::diagnostics::CONFIG_DIALECT_WORD_SHARED.banner()
+            busbar_kernel::diagnostics::CONFIG_PROTOCOL_WORD_SHARED.banner()
         )
     })
 }
@@ -2076,7 +2076,7 @@ impl Steps<'_> {
             .services
             .as_ref()
             .and_then(|s| s.installed_dest_judge());
-        let pools = services.plane_pools();
+        let sets = services.plane_sets();
         let intents = KernelIntents::new(
             Arc::new(self.shared.records.clone()),
             self.shared.push.clone(),
@@ -2085,7 +2085,7 @@ impl Steps<'_> {
         )
         .with_work(Arc::new(DurableDecider::new(work, recovers)))
         .with_retain_max(driver.retain_max())
-        // POOL_HEALTH is answered only on the instance's operator admin routes.
+        // The member-set health intent is answered only on the instance's operator admin routes.
         .with_admin_routes(
             driver
                 .routes()
@@ -2101,7 +2101,7 @@ impl Steps<'_> {
                 judge,
                 self.trust.clone(),
                 connections,
-                Some(pools),
+                Some(sets),
             ),
             services.standing(),
         ));
@@ -2273,15 +2273,15 @@ pub(crate) fn seat_audience(
 }
 
 // RFC 9728 §3.1: the well-known path segment a protected resource's metadata document is published
-// under, inserted between the resource identifier's authority and its path: the kernel's one definition.
-use busbar_kernel::auth::resource_metadata::WELL_KNOWN as PROTECTED_RESOURCE_METADATA;
+// under, inserted between the resource identifier's authority and its path: the name the issuer
+// crate declared (`resource_metadata::well_known`); core spells none.
 
 /// The `WWW-Authenticate` auth-param (RFC 9728 §5.1) naming a protected resource's metadata URL.
 const RESOURCE_METADATA_PARAM: &str = "resource_metadata=\"";
 
 /// The audience a plane instance declares for itself: the RFC 8707 resource its routes' 401
 /// challenge names. A route whose challenge points a caller at the protected-resource metadata
-/// `{public_url}<PROTECTED_RESOURCE_METADATA><path>` states that the route is the protected
+/// `{public_url}<declared well-known path><path>` states that the route is the protected
 /// resource `<public_url><path>` (RFC 9728 §3.1; §3.3: the document's `resource` is exactly the
 /// identifier its well-known URL was built from), so the route is bound to that audience: a plane
 /// that tells callers which resource to obtain a token for is never served admitting a token
@@ -2361,7 +2361,9 @@ fn challenge_resource(challenge: &str, public_url: Option<&str>) -> Result<Optio
     };
     if let Some(rest) = value.strip_prefix(CHALLENGE_PUBLIC_URL) {
         let path = rest
-            .strip_prefix(PROTECTED_RESOURCE_METADATA)
+            .strip_prefix(
+                busbar_kernel::auth::resource_metadata::well_known().ok_or_else(unreadable)?,
+            )
             .filter(|path| path.is_empty() || path.starts_with('/'))
             .ok_or_else(unreadable)?;
         return Ok(public_url.map(|url| format!("{}{path}", url.trim_end_matches('/'))));
@@ -2373,7 +2375,7 @@ fn challenge_resource(challenge: &str, public_url: Option<&str>) -> Result<Optio
     let (scheme, rest) = value.split_once("://").ok_or_else(unreadable)?;
     let authority_end = rest.find('/').ok_or_else(unreadable)?;
     let path = rest[authority_end..]
-        .strip_prefix(PROTECTED_RESOURCE_METADATA)
+        .strip_prefix(busbar_kernel::auth::resource_metadata::well_known().ok_or_else(unreadable)?)
         .filter(|path| path.is_empty() || path.starts_with('/'))
         .ok_or_else(unreadable)?;
     Ok(Some(format!("{scheme}://{}{path}", &rest[..authority_end])))

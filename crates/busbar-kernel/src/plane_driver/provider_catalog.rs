@@ -18,7 +18,7 @@ use crate::config::member_sets::MemberSetCfg;
 pub struct ProviderPlane {
     pub instance: String,
     pub image: String,
-    pub dialects: BTreeSet<String>,
+    pub protocols: BTreeSet<String>,
     pub schema: String,
     /// Where the plane keeps its own provider-backed members in its block (its D_UPSTREAM_PATH
     /// pointers, RFC 6901, each ending in its only `*`): each entry there is one member, read with
@@ -78,7 +78,7 @@ pub struct ResolvedMember {
     pub member: String,
     pub provider: String,
     pub auth_selection: ProviderAuthSelection,
-    pub dialect: String,
+    pub protocol: String,
     pub wire_name: String,
     pub projection: Arc<str>,
     pub base_path: String,
@@ -139,7 +139,7 @@ impl CatalogPlan {
                 plane: &self.instance,
                 image: &self.image,
                 provider: &target.provider,
-                wire_format: Some(&target.dialect),
+                wire_format: Some(&target.protocol),
             })
     }
 }

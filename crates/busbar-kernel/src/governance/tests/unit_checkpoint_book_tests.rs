@@ -254,7 +254,7 @@ type Counts = Vec<Vec<(String, Count)>>;
 /// The bucket's raw unit counts (admissions change only its request counters).
 fn hot_cell(gov: &GovState, bucket: &str) -> Option<Counts> {
     gov.budget.read(bucket).get(bucket).map(|cell| {
-        cell.models
+        cell.lanes
             .iter()
             .flat_map(|m| [&m.cur, &m.flushed, &m.flushed_era])
             .map(|units| units.iter().map(|(k, v)| (k.clone(), *v)).collect())
@@ -743,9 +743,9 @@ async fn a_unit_whose_reports_reach_the_revision_bound_is_still_counted_and_bill
     }
     assert!(gov.finish_unit_checkpoint(report(5)));
     let counted = gov.budget.read(BUCKET).get(BUCKET).and_then(|cell| {
-        cell.models
+        cell.lanes
             .iter()
-            .find(|row| &*row.model == "m")
+            .find(|row| &*row.lane == "m")
             .and_then(|row| row.cur.get("work").copied())
     });
     assert_eq!(

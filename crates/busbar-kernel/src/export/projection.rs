@@ -78,12 +78,8 @@ pub(crate) fn produced_fields(stream: ExportStream) -> &'static [ExportField] {
             F::NodeId,
         ],
 
-        ExportStream::Costs
-        | ExportStream::Decisions
-        | ExportStream::Identity
-        | ExportStream::Prompts
-        | ExportStream::Completions
-        | ExportStream::Content => &[],
+        // Every other stream: no producer in this release ([`stream_produced`]), so no fields.
+        _ => &[],
     }
 }
 

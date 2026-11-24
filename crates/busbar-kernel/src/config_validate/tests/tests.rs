@@ -20,7 +20,7 @@ fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
         listen_explicit: false,
 
         endpoint_resources: Default::default(),
-        oauth_as: None,
+        issuer: None,
         public_url: None,
         log: None,
         tls: None,
@@ -526,10 +526,10 @@ fn test_on_exhausted_is_structured_and_rejects_malformed_at_parse() {
         busbar_contract::yaml::from_str::<config::OnExhaustedCfg>("least_bad").unwrap(),
         config::OnExhaustedCfg::LeastBad
     ));
-    match busbar_contract::yaml::from_str::<config::OnExhaustedCfg>("{ fallback_pool: backup }")
+    match busbar_contract::yaml::from_str::<config::OnExhaustedCfg>("{ fallback_set: backup }")
         .unwrap()
     {
-        config::OnExhaustedCfg::FallbackPool(name) => assert_eq!(name, "backup"),
+        config::OnExhaustedCfg::FallbackMemberSet(name) => assert_eq!(name, "backup"),
         other => panic!("expected FallbackPool, got {other:?}"),
     }
 }
@@ -543,12 +543,12 @@ fn test_queue_config_parses_and_both_keys_conflict() {
         other => panic!("expected Queue, got {other:?}"),
     }
     let both = busbar_contract::yaml::from_str::<config::OnExhaustedCfg>(
-        "{ fallback_pool: cold, queue: { max_ms: 250 } }",
+        "{ fallback_set: cold, queue: { max_ms: 250 } }",
     );
     let err = format!("{}", both.expect_err("both keys must be a conflict error"));
     assert!(
         err.contains("exactly one of"),
-        "both-keys error must say exactly one of fallback_pool | queue; got: {err}"
+        "both-keys error must say exactly one of fallback_set | queue; got: {err}"
     );
 }
 
@@ -810,7 +810,7 @@ fn an_anonymous_binding_reaches_only_what_it_names() {
     let scopes = binding.scope_grant().expect("an explicit grant, never all");
     assert_eq!(
         scopes,
-        vec![busbar_contract::records::ScopeRef::pool(
+        vec![busbar_contract::records::ScopeRef::set(
             "conformance".to_string()
         )]
     );
@@ -873,18 +873,18 @@ fn anonymous_is_no_admin_member_and_no_identity_provider() {
 }
 
 /// OAUTH-CORE section 3 (OAC-3), under DESIGN-REFINE R22: the scopes of a credential core's issuer
-/// issued are the roles it asserts under the reserved provider name `oauth_as`, bound like any
-/// provider's under `auth.role_bindings.oauth_as.<scope>`. Only the built-in member `keys` admits
+/// issued are the roles it asserts under the reserved provider name `issuer`, bound like any
+/// provider's under `auth.role_bindings.issuer.<scope>`. Only the built-in member `keys` admits
 /// such a credential, so the binding loads where `auth.chain` names `keys` and is refused where it
 /// does not (it would grant nothing). No identity provider may be named, or be a module called,
-/// `oauth_as`: its principals would earn the issued scopes' bindings.
+/// `issuer`: its principals would earn the issued scopes' bindings.
 #[test]
 fn issued_is_a_reserved_provider_name() {
-    const RESERVED: &str = "oauth_as";
+    const RESERVED: &str = "issuer";
     for yaml in [
-        "identity-providers:\n  oauth_as:\n    module: example-plugin\n",
-        "identity-providers:\n  oauth_as:\n    module: example-plugin\nauth:\n  chain: [oauth_as]\n",
-        "identity-providers:\n  sso:\n    module: oauth_as\nauth:\n  chain: [sso]\n",
+        "identity-providers:\n  issuer:\n    module: example-plugin\n",
+        "identity-providers:\n  issuer:\n    module: example-plugin\nauth:\n  chain: [issuer]\n",
+        "identity-providers:\n  sso:\n    module: issuer\nauth:\n  chain: [sso]\n",
     ] {
         let errors = resolve_auth_errors(yaml);
         assert!(
@@ -896,7 +896,7 @@ fn issued_is_a_reserved_provider_name() {
     }
     let bound = |chain: &str| {
         let yaml = format!(
-            "auth:\n  chain: {chain}\n  role_bindings:\n    oauth_as:\n      read: {{ allowed_pools: [chat] }}\n"
+            "auth:\n  chain: {chain}\n  role_bindings:\n    issuer:\n      read: {{ allowed_pools: [chat] }}\n"
         );
         let mut cfg = make_root_cfg(HashMap::new());
         cfg.auth = Some(parse_auth(&yaml));
@@ -910,13 +910,13 @@ fn issued_is_a_reserved_provider_name() {
     assert_eq!(
         bound("[keys]"),
         Vec::<String>::new(),
-        "role_bindings.oauth_as binds the issued scopes where `keys` admits them"
+        "role_bindings.issuer binds the issued scopes where `keys` admits them"
     );
     let refused = bound("[anonymous]");
     assert!(
         refused
             .iter()
-            .any(|e| e.contains("role_bindings.oauth_as") && e.contains("keys")),
+            .any(|e| e.contains("role_bindings.issuer") && e.contains("keys")),
         "a chain without `keys` admits no issued credential, so the binding is refused: {refused:?}"
     );
 }
@@ -1431,7 +1431,7 @@ fn test_validate_refuses_every_duration_past_the_runtime_horizon() {
     let over_s = MAX_DURATION_SECS + 1;
     let over_ms = MAX_DURATION_MS + 1;
     let mut cfg = make_root_cfg(HashMap::new());
-    cfg.limits.pool_idle_timeout_secs = 1u64 << 63;
+    cfg.limits.idle_conn_timeout_secs = 1u64 << 63;
     cfg.limits.upstream_request_timeout_secs = over_s;
     cfg.limits.hard_down_cooldown_secs = over_s;
     cfg.limits.tls_handshake_timeout_secs = over_s;
@@ -1444,7 +1444,7 @@ fn test_validate_refuses_every_duration_past_the_runtime_horizon() {
 
     let errs = validate(&cfg).expect_err("every over-horizon duration must fail validation");
     for name in [
-        "limits.pool_idle_timeout_secs (9223372036854775808) exceeds",
+        "limits.idle_conn_timeout_secs (9223372036854775808) exceeds",
         "limits.upstream_request_timeout_secs",
         "limits.hard_down_cooldown_secs",
         "limits.tls_handshake_timeout_secs",
@@ -1463,7 +1463,7 @@ fn test_validate_refuses_every_duration_past_the_runtime_horizon() {
     }
 
     let mut cfg = make_root_cfg(HashMap::new());
-    cfg.limits.pool_idle_timeout_secs = MAX_DURATION_SECS;
+    cfg.limits.idle_conn_timeout_secs = MAX_DURATION_SECS;
     cfg.limits.upstream_request_timeout_secs = MAX_DURATION_SECS;
     cfg.limits.default_probe_timeout_secs = MAX_DURATION_SECS;
     cfg.limits.usage_flush_interval_ms = MAX_DURATION_MS;

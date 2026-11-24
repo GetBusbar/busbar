@@ -76,7 +76,7 @@ impl Scope {
 /// The EFFECTIVE authority of a principal: a SET of scopes. Roles UNION into it (`with`); a
 /// ceiling MEETS each member (`capped_by`). Bitset over `Scope::ALL` — `Copy`, no allocation.
 /// Kept as a set (rather than a single `Scope`) so role aggregation and ceiling arithmetic go
-/// through the same drift-proof `allows`/`meet` seam the scope model derives from.
+/// through the same drift-proof `allows`/`meet` seam the scope lattice derives from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Grants(u8);
 

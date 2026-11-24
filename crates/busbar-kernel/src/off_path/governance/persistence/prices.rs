@@ -9,7 +9,7 @@
 pub mod runtime;
 
 use crate::{
-    config::card::{sha256, RateCardFields},
+    config::rate_card::{sha256, RateCardFields},
     persistence::{
         commit::SubmitResult,
         facade::{AccessError, CoreStore, PendingId, Submission},
@@ -148,10 +148,14 @@ pub struct StoredEntry {
     /// `planes.<p>.rate_card`, ...).
     pub set_fields: Vec<String>,
     /// The whole rate card.
-    pub card: RateCardFields,
+    pub rate_card: RateCardFields,
     /// An optional signed-correction envelope, as opaque bytes.
     pub correction: Option<Vec<u8>>,
 }
+
+/// The layout version of a stored entry (born in 1.6.0: no released store carries price entries,
+/// so the `rate_card` field name keeps version 1).
+const ENTRY_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,7 +174,7 @@ struct EntryJson<C> {
     writer: u64,
     #[serde(default)]
     set: Vec<String>,
-    card: C,
+    rate_card: C,
     #[serde(default)]
     correction: Option<String>,
 }
@@ -178,9 +182,10 @@ struct EntryJson<C> {
 impl StoredEntry {
     #[must_use]
     pub fn value(&self) -> Vec<u8> {
-        let rate_card: json::Value = json::parse_value(&self.card.to_bytes()).unwrap_or_default();
+        let rate_card: json::Value =
+            json::parse_value(&self.rate_card.to_bytes()).unwrap_or_default();
         let json = EntryJson {
-            v: 1,
+            v: ENTRY_VERSION,
             from: self.effective_from,
             until: self.effective_until,
             appended_at: self.appended_at,
@@ -189,7 +194,7 @@ impl StoredEntry {
             base: self.base.map(|k| k.hex()),
             writer: self.writer,
             set: self.set_fields.clone(),
-            card: rate_card,
+            rate_card,
             correction: self.correction.as_deref().map(hex::encode),
         };
         json::to_vec(&json).unwrap_or_default()
@@ -198,14 +203,14 @@ impl StoredEntry {
     pub fn from_value(key: EntryKey, value: &[u8]) -> std::result::Result<Self, String> {
         let json: EntryJson<busbar_contract::json::Value> = busbar_contract::json::parse(value)
             .map_err(|e| format!("rate-card entry {key}: not an entry: {e}"))?;
-        if json.v != 1 {
+        if json.v != ENTRY_VERSION {
             return Err(format!(
                 "rate-card entry {key}: version {} is not known",
                 json.v
             ));
         }
         let rate_card = RateCardFields::from_bytes(
-            &busbar_contract::json::to_vec(&json.card)
+            &busbar_contract::json::to_vec(&json.rate_card)
                 .map_err(|e| format!("rate-card entry {key}: {e}"))?,
         )?;
         let base = match json.base {
@@ -232,7 +237,7 @@ impl StoredEntry {
             base,
             writer: json.writer,
             set_fields: json.set,
-            card: rate_card,
+            rate_card,
             correction,
         })
     }
@@ -366,7 +371,7 @@ impl Snapshot {
                         .get(&entry.key)
                         .map_or(entry.effective_from, |a| a.effective_from),
                     effective_until: entry.effective_until,
-                    rate_card: rate_card(&entry.card),
+                    rate_card: rate_card(&entry.rate_card),
                     appended_at: entry.appended_at,
                     author,
                 },

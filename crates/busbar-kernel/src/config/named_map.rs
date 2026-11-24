@@ -22,11 +22,9 @@ pub enum NamedMapSection {
     Export,
     /// A PLANE-OWNED named-definition map, carrying the owning plane's declared config-section key
     /// ([`PlaneDeclaration::config_section`](crate::plane_driver::registry::PlaneDeclaration::config_section)) as OPAQUE
-    /// DATA. `tools:` (server NAME → `{url, pin, tools_allow, …}`) and `agents:`
-    /// (entry NAME → `{url, pin, reverify_ttl, …}`) are its two 1.6.0 instances, each declared by a
-    /// different registered plane, and a registered plane declaring a `named_def_list` is another. The
+    /// DATA. Each instance is declared by a registered plane that declares a `named_def_list`. The
     /// config key is LOCKED to the plane's section — its mere existence is what declares the plane, the
-    /// way `pools:` declares its owning plane — and [`NamedMapSection::key`] is both the config key and
+    /// way a member-set key declares its owning plane — and [`NamedMapSection::key`] is both the config key and
     /// the management-surface path segment, so the API mirrors the config grammar exactly. Core spells
     /// no per-kind section-name literal to build this: a plane's section reaches the chassis through
     /// [`NamedMapSection::sections`], folded from the plane registry.

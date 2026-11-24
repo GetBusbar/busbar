@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The **uniform observability envelope** every plugin response rides in — DECISIONS #85.
+//! The **uniform observability envelope** every plugin response rides in — design ticket #85.
 
 use serde::{Deserialize, Serialize};
 

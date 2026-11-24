@@ -64,7 +64,7 @@ async fn native_key_credential_and_denylist_operations_preserve_identity_state()
 }
 
 fn admin() -> Grant<AdminVerb> {
-    crate::root::kernel::new_kernel().admin_token()
+    crate::root::kernel::new_kernel().admin_verb_token()
 }
 
 async fn boot(core: Arc<CoreStore>) -> (Arc<Mutex<Durability>>, Arc<dyn VerbStore + Send + Sync>) {

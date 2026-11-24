@@ -41,7 +41,7 @@ tags! { /// Original logical fee outcome, independent of request counters.
 tags! { /// Captured target kind.
     TargetKind { /// Original host session.
         Session => "session", /// Selected lane target.
-        Model => "model", /// Selected registration target.
+        Lane => "lane", /// Selected registration target.
         Registration => "registration" }
 }
 tags! { /// Whether a preparation committed a dispatch.
@@ -382,7 +382,7 @@ impl PartitionedBillingV1 {
 fn visit_facts(b: &BillingFacts, classes: u64, f: &mut impl FieldSink) {
     f.num("billing_version", 1);
     f.num("billing_revision", b.revision);
-    f.text("billing_request_pool", &b.request_member_group);
+    f.text("billing_request_set", &b.request_member_group);
     f.num("billing_routing_generation", b.routing_generation);
     era(
         f,
@@ -469,8 +469,8 @@ fn visit_facts(b: &BillingFacts, classes: u64, f: &mut impl FieldSink) {
         );
         opt_text(
             f,
-            "billing_partitions[].selected_pool_present",
-            "billing_partitions[].selected_pool",
+            "billing_partitions[].selected_set_present",
+            "billing_partitions[].selected_set",
             p.selected_member_group.as_deref(),
         );
         opt_text(

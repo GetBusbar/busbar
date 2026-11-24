@@ -284,10 +284,15 @@ impl WalkTables {
         &self,
         group: Option<&str>,
         tree: &BTreeMap<String, crate::config::groups::GroupCfg>,
-        with_pool: bool,
+        with_workers: bool,
     ) -> Chosen {
-        self.select_scope(group, tree, if with_pool { "fixture-pool" } else { "" }, "")
-            .unwrap()
+        self.select_scope(
+            group,
+            tree,
+            if with_workers { "fixture-pool" } else { "" },
+            "",
+        )
+        .unwrap()
     }
 }
 
@@ -1063,7 +1068,7 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
             route: 17,
             member_set: pool,
             container: "",
-            dialect: "alpha",
+            protocol: "alpha",
             principal: None,
             key: None,
             request_id: 1,

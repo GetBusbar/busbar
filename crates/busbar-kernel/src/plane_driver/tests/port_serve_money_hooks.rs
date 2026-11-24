@@ -68,7 +68,7 @@ fn request_refused(order: &Order, refusal: fn() -> ClientRefusal) -> Request {
 /// [`request_refused`], served by the plane instance `instance`.
 fn request_on(order: &Order, refusal: fn() -> ClientRefusal, instance: &str) -> Request {
     let core = Arc::new(
-        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
+        KernelServices::new().with_workers(Arc::new(OffloadWorkers::new(
             tokio::runtime::Handle::current(),
             16,
         ))),
@@ -303,7 +303,7 @@ async fn serve_declaring(
         resolver: &resolver,
         members: None,
         send: None,
-        dialect: "test",
+        protocol: "test",
         refusals: &refusals,
         effects: &effects,
         books: &request.pending,
@@ -754,7 +754,7 @@ async fn a_native_record_write_waits_for_the_money_and_is_never_made_without_it(
         resolver: &resolver,
         members: None,
         send: None,
-        dialect: "test",
+        protocol: "test",
         refusals: &refusals,
         effects: &effects,
         books: &request.pending,
@@ -891,7 +891,7 @@ struct Unbilled {
 
 fn unbilled_request(unit: u64) -> Unbilled {
     let core = Arc::new(
-        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
+        KernelServices::new().with_workers(Arc::new(OffloadWorkers::new(
             tokio::runtime::Handle::current(),
             16,
         ))),
@@ -984,7 +984,7 @@ async fn serve_unbilled(
         resolver: &resolver,
         members: None,
         send: None,
-        dialect: "test",
+        protocol: "test",
         refusals: &refusals,
         effects: &effects,
         books: &NoBooks,

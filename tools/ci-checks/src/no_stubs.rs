@@ -18,8 +18,11 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 use super::{rel, sorted_entries, Outcome};
 
-/// The trees scanned for stub macros.
-const STUB_ROOTS: [&str; 2] = ["crates", "tools"];
+/// The trees scanned for stub macros: `crates` and the utility tree that holds this checker crate (the first
+/// component of this file's workspace-relative path).
+fn stub_roots() -> [&'static str; 2] {
+    ["crates", file!().split('/').next().unwrap_or_default()]
+}
 
 /// The trees scanned for ignored tests.
 const IGNORE_ROOTS: [&str; 1] = ["crates"];
@@ -51,7 +54,7 @@ enum Kind {
 pub(crate) fn no_stubs(root: &Path) -> Outcome {
     let mut findings = Vec::new();
     let mut ignores_seen = vec![0usize; ALLOWED_IGNORES.len()];
-    for top in STUB_ROOTS {
+    for top in stub_roots() {
         let dir = root.join(top);
         if !dir.is_dir() {
             continue;
@@ -88,7 +91,8 @@ pub(crate) fn no_stubs(root: &Path) -> Outcome {
     for ((path, _), seen) in ALLOWED_IGNORES.iter().zip(ignores_seen) {
         if seen == 0 {
             findings.push(format!(
-                "tools/ci-checks/src/no_stubs.rs: ALLOWED_IGNORES entry `{path}` is stale (the file holds no #[ignore] any more); delete the entry"
+                "{}: ALLOWED_IGNORES entry `{path}` is stale (the file holds no #[ignore] any more); delete the entry",
+                file!()
             ));
         }
     }

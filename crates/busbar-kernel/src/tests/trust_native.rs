@@ -218,7 +218,7 @@ impl Rig {
         record.set_store(core).unwrap();
         let node = Arc::new(
             KernelServices::new()
-                .with_pool(pool)
+                .with_workers(pool)
                 .with_demotions(record.clone(), INSTANCE)
                 .with_wall_clock(Arc::new(move || clock.load(Ordering::SeqCst))),
         );

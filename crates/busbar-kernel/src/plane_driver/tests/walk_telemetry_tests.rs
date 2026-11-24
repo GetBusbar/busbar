@@ -57,7 +57,7 @@ fn a_label_outside_the_bound_falls_back_and_counts_its_refusal() {
         ..WalkTelemetry::new([(A, "own-red-arm".to_string())])
     };
     let stated = |pool: &str, lane: &str| StatedLabels {
-        pool: Some(pool.to_string()),
+        member_set: Some(pool.to_string()),
         lane: Some(lane.to_string()),
     };
 
@@ -120,7 +120,7 @@ fn a_label_outside_the_bound_falls_back_and_counts_its_refusal() {
 /// OWED-095 G:27 (cut-root/TESTS.tsv:482, v1.5.5 `queue_depth_counts_waiters_from_overlapping_egress_generations`):
 /// an apply while waiters are parked leaves two egress generations, each with its own copy of the pool,
 /// each reporting through its own `WalkTelemetry`. The node's one depth for the pool (what `/stats` and
-/// the scrape read, `ConfigTables::queued_depth`, and the `busbar_pool_queued` gauge) counts the waiters
+/// the scrape read, `ConfigTables::queued_depth`, and the `busbar_member_set_queued` gauge) counts the waiters
 /// of both, follows each one out, and returns to zero.
 #[test]
 fn queue_depth_counts_waiters_from_overlapping_egress_generations() {

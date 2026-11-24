@@ -459,7 +459,6 @@ pub(crate) fn data_mounts(
                 rung,
             },
             claimant: Claimant::Clean(CORE_CLAIMANT.to_string()),
-            dialect: 0,
             auth: match auth {
                 RouteAuth::None | RouteAuth::Admin => LineAuth::None,
                 RouteAuth::Key => chain_auth(data_chain),

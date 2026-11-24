@@ -53,7 +53,7 @@ fn config_with_gated_pool(
         &[ProviderPlane {
             instance: instance.to_owned(),
             image: format!("stub-{instance}"),
-            dialects: ["wire".to_owned()].into(),
+            protocols: ["wire".to_owned()].into(),
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".to_owned()],
             group_paths: Vec::new(),

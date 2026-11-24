@@ -266,9 +266,9 @@ impl ChainBucket<'_> {
         unit_cap_in(self.unit_caps, total)
     }
 
-    pub fn applies_to_set(&self, pool: &str) -> bool {
+    pub fn applies_to_set(&self, member_set: &str) -> bool {
         self.scope
-            .is_none_or(|s| s.kind == "pool" && s.value == pool)
+            .is_none_or(|s| s.kind == crate::endpoints::core_table_kind() && s.value == member_set)
     }
 }
 
@@ -301,7 +301,7 @@ impl<'a> Chain<'a> {
 }
 
 pub struct CostBasis {
-    card: busbar_kernel_ledger::cost::RateCard,
+    rate_card: busbar_kernel_ledger::cost::RateCard,
     routing_prices: std::sync::Arc<BTreeMap<String, BTreeMap<String, f64>>>,
     groups: Vec<GroupRuntime>,
     group_idx: HashMap<String, usize>,
@@ -318,9 +318,10 @@ impl CostBasis {
         groups_cfg: &std::collections::BTreeMap<String, crate::config::GroupCfg>,
     ) -> Self {
         // Every unit each lane prices, under the name its plane declared (`class_rates`).
-        let card = busbar_kernel_ledger::cost::RateCard::from_config(
-            rate_card.map(|card| {
-                card.iter()
+        let rates = busbar_kernel_ledger::cost::RateCard::from_config(
+            rate_card.map(|table| {
+                table
+                    .iter()
                     .map(|(lane, r)| (lane.as_str(), r.class_rates()))
             }),
             per_request_fee,
@@ -329,7 +330,7 @@ impl CostBasis {
         Self {
             capped_bucket_ids: Self::capped_bucket_ids(&groups),
             generation: crate::trust::validate::next_generation(),
-            card,
+            rate_card: rates,
             routing_prices: std::sync::Arc::new(
                 rate_card
                     .into_iter()
@@ -362,7 +363,7 @@ impl CostBasis {
         Self {
             capped_bucket_ids: Self::capped_bucket_ids(&groups),
             generation: crate::trust::validate::next_generation(),
-            card: self.card.clone(),
+            rate_card: self.rate_card.clone(),
             routing_prices: std::sync::Arc::clone(&self.routing_prices),
             groups,
             group_idx,
@@ -504,7 +505,7 @@ impl CostBasis {
     #[cfg(any(test, feature = "test-support"))]
     pub fn flat(price_per_request_cents: i64) -> Self {
         Self {
-            card: busbar_kernel_ledger::cost::RateCard::absent(price_per_request_cents),
+            rate_card: busbar_kernel_ledger::cost::RateCard::absent(price_per_request_cents),
             routing_prices: std::sync::Arc::default(),
             groups: Vec::new(),
             group_idx: HashMap::new(),
@@ -513,23 +514,23 @@ impl CostBasis {
         }
     }
 
-    pub fn resolve_lane_alias<'a>(&'a self, model: &'a str) -> &'a str {
-        model
+    pub fn resolve_lane_alias<'a>(&'a self, lane: &'a str) -> &'a str {
+        lane
     }
 
     pub fn pricing_enabled(&self) -> bool {
-        self.card.pricing_enabled()
+        self.rate_card.pricing_enabled()
     }
 
     pub fn request_fee_on(&self, plane: &str) -> i64 {
         // The plane's fee lane is priced by the rate card its key names: no lane is spelled to ask.
-        self.card.plane_fee_rate_card(plane).fee()
+        self.rate_card.plane_fee_rate_card(plane).fee()
     }
 
     #[must_use]
     pub fn with_plane_fees(mut self, fees: &crate::config::PlaneFeesMap) -> Self {
-        self.card = self
-            .card
+        self.rate_card = self
+            .rate_card
             .with_plane_fees(fees.iter().map(|(p, f)| (&**p, *f)));
         self.generation = crate::trust::validate::next_generation();
         self
@@ -539,12 +540,12 @@ impl CostBasis {
         self.generation
     }
 
-    pub fn card(&self) -> &busbar_kernel_ledger::cost::RateCard {
-        &self.card
+    pub fn rate_card(&self) -> &busbar_kernel_ledger::cost::RateCard {
+        &self.rate_card
     }
 
     pub fn routing_price(&self, lane: &str, class: &str) -> Option<f64> {
-        let pricing = self.card.lane_pricing(lane);
+        let pricing = self.rate_card.lane_pricing(lane);
         if !pricing.rate_card.pricing_enabled()
             || !matches!(
                 pricing.class_price(class),
@@ -570,13 +571,13 @@ impl CostBasis {
 
     pub fn price_usage_nanos(
         &self,
-        model: &str,
+        lane: &str,
         usage: &busbar_contract::billing::Usage,
     ) -> Option<u128> {
-        let mut tally = busbar_kernel_ledger::cost::Tally::at_rate_card(&self.card);
+        let mut tally = busbar_kernel_ledger::cost::Tally::at_rate_card(&self.rate_card);
         tally
             .row(
-                model,
+                lane,
                 0,
                 busbar_kernel_ledger::cost::STANDARD_TIER_BP,
                 unit_counts(&usage.usage_units),
@@ -589,13 +590,13 @@ impl CostBasis {
     /// The exact reported measurements, priced by the same canonical tally as whole usage.
     pub fn price_counts_nanos(
         &self,
-        model: &str,
+        lane: &str,
         counts: &BTreeMap<String, busbar_contract::Count>,
     ) -> Option<u128> {
-        let mut tally = busbar_kernel_ledger::cost::Tally::at_rate_card(&self.card);
+        let mut tally = busbar_kernel_ledger::cost::Tally::at_rate_card(&self.rate_card);
         tally
             .row(
-                model,
+                lane,
                 0,
                 busbar_kernel_ledger::cost::STANDARD_TIER_BP,
                 counts.iter().map(|(class, count)| (class.as_str(), *count)),
@@ -606,8 +607,8 @@ impl CostBasis {
     }
 
     #[inline]
-    pub fn model_unpriced(&self, model: &str) -> bool {
-        self.card.lane_unpriced(model)
+    pub fn lane_unpriced(&self, lane: &str) -> bool {
+        self.rate_card.lane_unpriced(lane)
     }
 
     pub(crate) fn chain_for<'a>(
@@ -678,7 +679,7 @@ impl CostBasis {
     }
 
     /// The key's chain from the plan its unit carried, without walking the groups again. A plan
-    /// this model's groups do not walk to for this key (a plan from another model, or none) is
+    /// this basis's groups do not walk to for this key (a plan from another basis, or none) is
     /// resolved afresh, so a carried plan never names a chain the key does not have.
     pub(crate) fn chain_carried<'a>(
         &'a self,

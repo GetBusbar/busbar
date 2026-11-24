@@ -91,9 +91,9 @@ fn state_refund_delta(lane: Option<(&str, &str)>) -> UsageDelta {
             let mut usage_units = BTreeMap::new();
             usage_units.insert(unit.to_owned(), -1_000_000);
             UsageDelta {
-                models: vec![busbar_contract::records::ModelTokensDelta {
+                lanes: vec![busbar_contract::records::LaneTokensDelta {
                     scale: COUNT_SCALE,
-                    model: lane.to_owned(),
+                    lane: lane.to_owned(),
                     usage_units,
                 }],
                 ..UsageDelta::default()

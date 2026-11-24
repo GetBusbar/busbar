@@ -209,7 +209,7 @@ fn sample_key(id: &str, hash: &str) -> VirtualKey {
         id: id.to_string(),
         generation_hash: hash.to_string(),
         name: "test-key".to_string(),
-        allowed_scopes: Some(vec![ScopeRef::pool("prod"), ScopeRef::pool("cheap")]),
+        allowed_scopes: Some(vec![ScopeRef::set("prod"), ScopeRef::set("cheap")]),
         enabled: true,
         created_at: 1_700_000_000,
         group: None,
@@ -513,7 +513,7 @@ async fn test_metering_accumulates_split_per_key_model_and_bucket() {
         ]),
         key_id: "vk_a".into(),
         bucket: day,
-        model: model.into(),
+        lane: model.into(),
         provider: "acme".into(),
         requests: 1,
         billable_requests: 1,
@@ -537,10 +537,10 @@ async fn test_metering_accumulates_split_per_key_model_and_bucket() {
         .unwrap();
 
     let mut rows = s.ledger().list_metering(day).await.unwrap();
-    rows.sort_by(|a, b| a.model.cmp(&b.model));
+    rows.sort_by(|a, b| a.lane.cmp(&b.lane));
     assert_eq!(rows.len(), 2, "two models in this bucket: {rows:?}");
     let x = &rows[0];
-    assert_eq!((x.model.as_str(), x.provider.as_str()), ("gpt-x", "acme"));
+    assert_eq!((x.lane.as_str(), x.provider.as_str()), ("gpt-x", "acme"));
     assert_eq!(
         (
             metered_whole_for_test(x, "input"),
@@ -558,7 +558,7 @@ async fn test_metering_accumulates_split_per_key_model_and_bucket() {
         (14, 6),
         "cache reads/writes carry separately (they price differently)"
     );
-    assert_eq!(rows[1].model, "gpt-y");
+    assert_eq!(rows[1].lane, "gpt-y");
     assert_eq!(rows[1].requests, 1);
 }
 
@@ -583,7 +583,7 @@ async fn test_record_metering_from_ir_usage_and_flat() {
     assert_eq!(rows.len(), 1);
     let r = &rows[0];
     assert_eq!(
-        (r.key_id.as_str(), r.model.as_str(), r.provider.as_str()),
+        (r.key_id.as_str(), r.lane.as_str(), r.provider.as_str()),
         ("vk_m", "model-z", "acme")
     );
     assert_eq!(
@@ -935,7 +935,7 @@ async fn test_generated_signed_credentials_are_distinct() {
 async fn test_govstate_lookup_pool_allowed_refresh() {
     let store = crate::real_store::core().await;
     let mut k = sample_key("k1", "binding:k1:gen1");
-    k.allowed_scopes = Some(vec![ScopeRef::pool("prod")]);
+    k.allowed_scopes = Some(vec![ScopeRef::set("prod")]);
     store.identity().put_key(&k).await.unwrap();
 
     let gov = GovState::new_with_core(store, None, None).await.unwrap();
@@ -1735,7 +1735,7 @@ async fn test_budget_sweep_is_window_agnostic_across_cotenants() {
         billable_requests: requests,
         flushed_requests: 0,
         flushed_billable_requests: 0,
-        models: Vec::new(),
+        lanes: Vec::new(),
         fee_eras: Default::default(),
         flushed_fee_eras: Default::default(),
         rolled: Vec::new(),
@@ -1814,7 +1814,7 @@ async fn test_budget_sweep_staleness_boundary_is_exact() {
         billable_requests: 1,
         flushed_requests: 0,
         flushed_billable_requests: 0,
-        models: Vec::new(),
+        lanes: Vec::new(),
         fee_eras: Default::default(),
         flushed_fee_eras: Default::default(),
         rolled: Vec::new(),
@@ -2590,9 +2590,9 @@ async fn delayed_settlement_and_refunds_keep_the_arrival_day_in_the_active_walle
     assert!(fees.contains(&(BudgetEra::at(previous.charge().raw_era(), midnight - 1), 0)));
     let fee_lane = busbar_kernel_ledger::cost::plane_fee_lane("tp");
     let plane_fees = cell
-        .models
+        .lanes
         .iter()
-        .filter(|row| row.model.as_ref() == fee_lane.as_str())
+        .filter(|row| row.lane.as_ref() == fee_lane.as_str())
         .filter_map(|row| {
             row.cur
                 .get(busbar_kernel_ledger::cost::PER_REQUEST)
@@ -2607,9 +2607,9 @@ async fn delayed_settlement_and_refunds_keep_the_arrival_day_in_the_active_walle
         )]
     );
     let work = cell
-        .models
+        .lanes
         .iter()
-        .filter(|row| row.model.as_ref() == "lane")
+        .filter(|row| row.lane.as_ref() == "lane")
         .map(|row| (row.cohort(), row.cur["work"]))
         .collect::<BTreeMap<_, _>>();
     assert_eq!(
@@ -2736,7 +2736,7 @@ async fn test_hydrate_budgets_propagates_store_error() {
             &UsageLedger {
                 requests: 1,
                 billable_requests: 1,
-                models: vec![],
+                lanes: vec![],
             },
         )
         .await
@@ -2810,7 +2810,7 @@ async fn test_hydrate_budgets_trusts_billable_requests_even_when_it_looks_like_a
             &UsageLedger {
                 requests: 7,
                 billable_requests: 0,
-                models: vec![],
+                lanes: vec![],
             },
         )
         .await
@@ -2846,7 +2846,7 @@ async fn test_hydrate_budgets_trusts_billable_requests_even_when_it_looks_like_a
             &UsageLedger {
                 requests: 7,
                 billable_requests: 3,
-                models: vec![],
+                lanes: vec![],
             },
         )
         .await
@@ -3044,7 +3044,7 @@ mod signed_token {
         );
         assert!(binding.id.starts_with("vk_"));
         assert_eq!(binding.group.as_deref(), Some("growth"));
-        assert_eq!(binding.allowed_scopes, Some(vec![ScopeRef::pool("fast")]));
+        assert_eq!(binding.allowed_scopes, Some(vec![ScopeRef::set("fast")]));
 
         let resolved = g
             .verify_token(token.expose(&crate::seal::lend()), 1_500, None)
@@ -3466,7 +3466,7 @@ async fn test_budget_sweep_evicts_idle_attribution_cells_but_never_group_caps() 
         billable_requests: requests,
         flushed_requests: requests,
         flushed_billable_requests: requests,
-        models: Vec::new(),
+        lanes: Vec::new(),
         fee_eras: Default::default(),
         flushed_fee_eras: Default::default(),
         rolled: Vec::new(),
@@ -3546,7 +3546,7 @@ async fn test_hydrated_cells_survive_the_first_sweep() {
             &busbar_contract::records::UsageDelta {
                 requests: 42,
                 billable_requests: 42,
-                models: Vec::new(),
+                lanes: Vec::new(),
             },
         )
         .await
@@ -4651,7 +4651,7 @@ async fn test_budget_sweep_only_exempts_group_cells_that_still_enforce_a_cap() {
         billable_requests: 7,
         flushed_requests: 7,
         flushed_billable_requests: 7,
-        models: Vec::new(),
+        lanes: Vec::new(),
         fee_eras: Default::default(),
         flushed_fee_eras: Default::default(),
         rolled: Vec::new(),
@@ -4720,7 +4720,7 @@ async fn test_reclaim_group_cells_drops_every_window_and_scope_of_that_group() {
         billable_requests: 1,
         flushed_requests: 1,
         flushed_billable_requests: 1,
-        models: Vec::new(),
+        lanes: Vec::new(),
         fee_eras: Default::default(),
         flushed_fee_eras: Default::default(),
         rolled: Vec::new(),
@@ -4881,7 +4881,7 @@ async fn test_sweep_exemption_survives_a_group_name_containing_the_id_delimiters
         billable_requests: 7,
         flushed_requests: 7,
         flushed_billable_requests: 7,
-        models: Vec::new(),
+        lanes: Vec::new(),
         fee_eras: Default::default(),
         flushed_fee_eras: Default::default(),
         rolled: Vec::new(),
@@ -4936,7 +4936,7 @@ async fn test_reclaim_group_cells_never_takes_a_longer_name_that_shares_the_at_p
         billable_requests: 1,
         flushed_requests: 1,
         flushed_billable_requests: 1,
-        models: Vec::new(),
+        lanes: Vec::new(),
         fee_eras: Default::default(),
         flushed_fee_eras: Default::default(),
         rolled: Vec::new(),
@@ -5286,7 +5286,7 @@ async fn an_admin_rotate_then_a_pools_change_does_not_fork_the_binding() {
 
     assert_eq!(
         enabled[0].allowed_scopes,
-        Some(vec![busbar_contract::records::ScopeRef::pool(
+        Some(vec![busbar_contract::records::ScopeRef::set(
             "poolA".to_string()
         )]),
         "the changed pools must be persisted on the surviving binding"
@@ -5890,9 +5890,9 @@ async fn a_planes_request_fee_charges_its_requests_and_the_pools_fee_charges_the
     );
     let lane = plane_fee_lane("tp");
     let row = ledger
-        .models
+        .lanes
         .iter()
-        .find(|m| m.model == lane)
+        .find(|m| m.lane == lane)
         .expect("fee lane");
     assert_eq!(
         Count::from_stored(row.usage_units[PER_REQUEST], row.scale).unwrap(),
@@ -5958,9 +5958,9 @@ async fn a_planes_refund_returns_its_own_fee_unit_never_the_flat_base() {
     );
     let lane = busbar_kernel_ledger::cost::plane_fee_lane("tp");
     let row = ledger
-        .models
+        .lanes
         .iter()
-        .find(|m| m.model == lane)
+        .find(|m| m.lane == lane)
         .expect("fee lane");
     assert_eq!(
         Count::from_stored(
@@ -6049,7 +6049,7 @@ async fn the_metering_row_carries_every_class_the_budget_book_holds() {
         .unwrap();
     let row = |model: &str, provider: &str| {
         rows.iter()
-            .find(|r| r.key_id == k.id && r.model == model && r.provider == provider)
+            .find(|r| r.key_id == k.id && r.lane == model && r.provider == provider)
             .map(|r| {
                 (
                     r.requests,
@@ -6101,7 +6101,7 @@ async fn a_served_units_open_class_lands_on_its_providers_row() {
     let mine: Vec<_> = rows.iter().filter(|r| r.key_id == k.id).collect();
     assert_eq!(
         mine.iter()
-            .map(|r| (r.model.as_str(), r.provider.as_str()))
+            .map(|r| (r.lane.as_str(), r.provider.as_str()))
             .collect::<Vec<_>>(),
         [("m", "p")],
         "one row, attributed to the serving provider: {mine:?}"
@@ -6251,7 +6251,7 @@ async fn a_role_bound_standing_follows_the_live_bindings_and_lapses_when_the_bin
     let now = ask(&rb).expect("still bound").expect("governed");
     assert_eq!(
         now.allowed_scopes,
-        Some(vec![busbar_contract::records::ScopeRef::pool("p2")])
+        Some(vec![busbar_contract::records::ScopeRef::set("p2")])
     );
     assert_eq!(now.group.as_deref(), Some("finance"));
 
@@ -6531,7 +6531,7 @@ async fn metering_open_units_keep_the_pinned_keys_historical_group() {
             assert_eq!(
                 (
                     row.key_id.as_str(),
-                    row.model.as_str(),
+                    row.lane.as_str(),
                     row.provider.as_str()
                 ),
                 (key.id.as_str(), "m", "p")
@@ -6706,7 +6706,7 @@ async fn exhausted_unit_checkpoint_adds_no_lane_row() {
         .cloned()
         .expect("the admitted cell");
     assert!(
-        cell.models.iter().all(|m| !m.model.is_empty()),
+        cell.lanes.iter().all(|m| !m.lane.is_empty()),
         "a unit no lane served and that reported no counts adds no lane row"
     );
 
@@ -6768,10 +6768,10 @@ async fn exhausted_terminal_checkpoint_records_custody() {
             .expect("the admitted cell");
         assert_eq!(cell.requests, 1);
         assert_eq!(cell.last_touch, snapshot.arrived);
-        assert!(cell.models.iter().all(|m| !m.model.is_empty()));
+        assert!(cell.lanes.iter().all(|m| !m.lane.is_empty()));
         if correction_open {
             let branch = cell.correction.as_ref().expect("correction stays open");
-            assert!(branch.accepted.models.iter().all(|m| !m.model.is_empty()));
+            assert!(branch.accepted.lanes.iter().all(|m| !m.lane.is_empty()));
         }
         assert!(gov.unit_checkpoint_pending(&snapshot.id));
         assert!(

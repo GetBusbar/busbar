@@ -745,7 +745,7 @@ fn records_name_the_client_a_core_issued_token_was_minted_for() {
     body.extend_from_slice(&0u64.to_be_bytes());
     body.extend_from_slice(&0u64.to_be_bytes());
     text(&mut body, "minted_via");
-    text(&mut body, "oauth_as");
+    text(&mut body, "issuer");
     text(&mut body, "client-7f3a");
     let minted = busbar_kernel_audit::from_journal_body(&body, &|_: &str| None)
         .expect("a body carrying the minted-via tail decodes")
@@ -754,7 +754,7 @@ fn records_name_the_client_a_core_issued_token_was_minted_for() {
     let served = json::parse_value(served.as_bytes()).unwrap();
     assert_eq!(
         served["minted_via"]["issuer"].as_str(),
-        Some("oauth_as"),
+        Some("issuer"),
         "{served}"
     );
     assert_eq!(

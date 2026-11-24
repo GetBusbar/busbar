@@ -19,7 +19,7 @@ fn routes(pools: &str) -> RequestRoutes {
         &[ProviderPlane {
             instance: "seat".into(),
             image: "image".into(),
-            dialects: ["wire".into()].into(),
+            protocols: ["wire".into()].into(),
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".into()],
             group_paths: vec!["/*".into()],
@@ -48,7 +48,7 @@ async fn current_route_preserves_original_domain_and_authorized_fallback_reach()
     use super::credential_tests::{context, fixture, verified};
     let (gov, token) = fixture().await;
     let original =
-        routes("  p: {members: [m], on_exhausted: {fallback_pool: q}}\n  q: {members: [m]}\n");
+        routes("  p: {members: [m], on_exhausted: {fallback_set: q}}\n  q: {members: [m]}\n");
     let (ctx, _lease) = context(71, verified(&gov, &token));
     let walk = RequestWalk::new(&ctx).unwrap();
     let receipt = RequestAllocation::new(
@@ -72,7 +72,7 @@ async fn current_route_preserves_original_domain_and_authorized_fallback_reach()
         )
         .unwrap();
     let current =
-        routes("  p: {members: [m], on_exhausted: {fallback_pool: q}}\n  q: {members: [m]}\n");
+        routes("  p: {members: [m], on_exhausted: {fallback_set: q}}\n  q: {members: [m]}\n");
     let selected = current.catalog.as_ref().unwrap().select("q").unwrap();
     assert!(current.allows_current_pair(&admitted, admitted.key(), selected, "seat\u{1f}m"));
     let moved = routes("  p: {members: [m]}\n  q: {members: [m]}\n");
@@ -81,7 +81,7 @@ async fn current_route_preserves_original_domain_and_authorized_fallback_reach()
         "a removed fallback cannot be retained by name coincidence"
     );
     let member_changed =
-        routes("  p: {members: [m], on_exhausted: {fallback_pool: q}}\n  q: {members: [n]}\n");
+        routes("  p: {members: [m], on_exhausted: {fallback_set: q}}\n  q: {members: [n]}\n");
     assert!(!member_changed.allows_current_pair(
         &admitted,
         admitted.key(),
@@ -95,7 +95,7 @@ async fn current_route_preserves_original_domain_and_authorized_fallback_reach()
     let removed = routes("  q: {members: [m]}\n");
     assert!(!removed.allows_current_pair(&admitted, admitted.key(), selected, "seat\u{1f}m"));
     let mut narrowed = admitted.key().as_ref().clone();
-    narrowed.allowed_scopes = Some(vec![busbar_contract::records::ScopeRef::pool("p")]);
+    narrowed.allowed_scopes = Some(vec![busbar_contract::records::ScopeRef::set("p")]);
     assert!(!current.allows_current_pair(&admitted, &narrowed, selected, "seat\u{1f}m"));
 }
 

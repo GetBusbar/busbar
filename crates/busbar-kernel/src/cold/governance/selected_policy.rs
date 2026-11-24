@@ -8,7 +8,7 @@
 /// `selected_policy`: a group whose selected policy does not match the current group definition.
 #[cold]
 pub(crate) fn selected_policy_group_mismatch(name: &str) -> String {
-    format!("groups.{name}: selected policy does not match current group model")
+    format!("groups.{name}: selected policy does not match current group definition")
 }
 
 /// `selected_policy`: a group with more applicable selected-resource rules than one request may carry.

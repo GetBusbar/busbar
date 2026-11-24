@@ -10,7 +10,7 @@
 //!
 //! Expected data: [`FORMER_ROWS`] is what the llm, decisions and streaming planes stated as D_DIALECT_AUTH
 //! before the move (plane heads llm 0268a4c, decisions 580aefa, streaming 205deb1), and [`former_binding`] is
-//! core's former row-to-binding rule (`dialect_styles::dialect_binding`, deleted from core), kept here only as
+//! core's former row-to-binding rule (`outbound_styles::dialect_binding`, deleted from core), kept here only as
 //! the oracle. [`STATED`] is what each plane states now (the plane-side spec); the linked half checks every
 //! linked plane image states exactly that. The binding under test runs through core's real binder
 //! (`auth_bindings::bind_providers`). For the request-signing style the settings move the host rule into the
@@ -310,7 +310,7 @@ fn stated_rows() -> Vec<ProtocolAuth> {
         .map(|(word, style, settings)| ProtocolAuth {
             word: (*word).into(),
             style: (*style).into(),
-            settings: busbar_contract::config::dialect_styles::Settings::Stated((*settings).into()),
+            settings: busbar_contract::config::outbound_styles::Settings::Stated((*settings).into()),
         })
         .collect()
 }
@@ -496,10 +496,11 @@ fn every_keyed_provider_of_every_v155_corpus_config_binds_as_before() {
                 .unwrap_or_default();
             let Some(protocol) = protocol else { continue };
             let mut overrides: Vec<Option<&str>> = vec![None];
-            if let Some(models) = document.get("models").and_then(Yaml::as_mapping) {
-                for (_, model) in models.iter() {
-                    if text(model, "provider") == Some(name) {
-                        overrides.push(text(model, "protocol").or_else(|| text(model, "dialect")));
+            if let Some(members) = document.get("models").and_then(Yaml::as_mapping) {
+                for (_, member) in members.iter() {
+                    if text(member, "provider") == Some(name) {
+                        overrides
+                            .push(text(member, "protocol").or_else(|| text(member, "dialect")));
                     }
                 }
             }

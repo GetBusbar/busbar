@@ -502,8 +502,8 @@ impl NativeDataRoute {
             Err(_) => return Err(DataRefused::Unsupported),
         };
         // KA-F9/F45: a chain instance that states its own challenge (D_CHALLENGE) answers the
-        // route's 401 with it; else core's own where the chain names `keys` (OAUTH-CORE s3); the
-        // plane's route challenge stays only where neither does.
+        // route's 401 with it; else core's own where the chain names `keys` (the core-issuer
+        // design s3); the plane's route challenge stays only where neither does.
         let challenge = super::native_keys::route_challenge(
             owners.chain.challenge().filter(|_| !open),
             owners.chain.admits_keys(),
@@ -2012,9 +2012,9 @@ impl NativeDataAllocation {
         self.authorization.binding.request()
     }
 
-    /// Who minted the credential this request was admitted on, when core's issuer did (OAUTH-CORE
-    /// S14): the issuing provider's reserved name and the client the grant was issued to, as the
-    /// issuer asserts it. `None` for every other credential. What the unit's record seals.
+    /// Who minted the credential this request was admitted on, when core's issuer did (the
+    /// core-issuer design S14): the issuing provider's reserved name and the client the grant was
+    /// issued to, as the issuer asserts it. `None` for every other credential. What the unit's record seals.
     pub fn minted_via(&self) -> Option<(&'static str, &str)> {
         self.authorization.minted_via()
     }

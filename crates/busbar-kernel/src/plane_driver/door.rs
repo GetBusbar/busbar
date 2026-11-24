@@ -21,8 +21,8 @@ pub fn consumed_sections(decl: &PlaneDecl) -> &'static [&'static str] {
 }
 
 #[must_use]
-pub fn streaming_content_types(decl: &PlaneDecl) -> &'static [&'static str] {
-    row(decl).map_or(&[], |d| d.reg.streaming_content_types.as_slice())
+pub fn streamed_content_types(decl: &PlaneDecl) -> &'static [&'static str] {
+    row(decl).map_or(&[], |d| d.reg.stream_content_types.as_slice())
 }
 
 #[must_use]
@@ -35,10 +35,10 @@ pub fn provider_keys(
 }
 
 pub(crate) fn wire_formats(decl: &PlaneDecl) -> &'static [&'static str] {
-    row(decl).map_or(&[], |d| d.reg.dialects.as_slice())
+    row(decl).map_or(&[], |d| d.reg.protocols.as_slice())
 }
 
-pub(crate) fn provider_dialects(decl: &PlaneDecl) -> &'static [&'static str] {
+pub(crate) fn provider_protocols(decl: &PlaneDecl) -> &'static [&'static str] {
     row(decl).map_or(&[], |d| d.provider_formats)
 }
 

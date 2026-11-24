@@ -36,7 +36,7 @@ pub struct ScopeRef {
 
 impl ScopeRef {
     /// Build a `kind: "pool"` scope — today's only kind, and the one every wire-compat shim in
-    pub fn pool(value: impl Into<String>) -> Self {
+    pub fn set(value: impl Into<String>) -> Self {
         ScopeRef {
             kind: "pool".to_string(),
             value: value.into(),
@@ -175,7 +175,7 @@ mod virtual_key_wire {
             return None;
         }
         let mut list = Vec::new();
-        list.extend(pools.into_iter().flatten().map(ScopeRef::pool));
+        list.extend(pools.into_iter().flatten().map(ScopeRef::set));
 
         for (kind, values) in scope_fields {
             list.extend(values.into_iter().map(|value| ScopeRef {
@@ -566,29 +566,29 @@ pub const UNIT_CACHE_WRITE: &str = "cache_write";
 /// The reserved four, in canonical order — the set the pricer prices via the `RateNanos` tiers and
 pub const RESERVED_UNITS: [&str; 4] = [UNIT_INPUT, UNIT_OUTPUT, UNIT_CACHE_READ, UNIT_CACHE_WRITE];
 
-/// One model's accumulated billable-unit counts inside a [`UsageLedger`]. RAW counts, never money:
+/// One lane's accumulated billable-unit counts inside a [`UsageLedger`]. RAW counts, never money:
 /// every dollar figure is DERIVED at read time as `units x current rate card` (units are the ledger;
 /// dollars are always derived, never stored as truth).
 ///
 /// (1.6.0 M1b) `usage_units` is the SOLE neutral usage representation: the reserved four
 /// (`input`/`output`/`cache_read`/`cache_write`) ride as ordinary map keys BESIDE every open
 /// (non-reserved) keyed count. Opaque `key → count` DATA the store never interprets. An
-/// all-empty row serializes to `{"model":…}` (the map is skipped when empty); a 1.5.x persisted row
+/// all-empty row serializes to `{"lane":…}` (the map is skipped when empty); a 1.5.x persisted row
 /// with the old scalar `tokens` field is read through plugin-loader's legacy adapter on a 1.5.x
 /// store, and upgraded on disk by the store plugin's own `migrate()`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub struct ModelTokens {
+pub struct LaneTokens {
     /// Count encoding: absent/zero is legacy whole units; six is exact micro-units.
     #[serde(default, skip_serializing_if = "count_scale::is_whole")]
     pub scale: u32,
-    pub model: String,
+    pub lane: String,
     /// Nonnegative mantissas across the complete Count range, interpreted at `scale`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub usage_units: std::collections::BTreeMap<String, i128>,
 }
 
-impl ModelTokens {
-    /// This model's count for one reserved tier (0 if absent).
+impl LaneTokens {
+    /// This lane's count for one reserved tier (0 if absent).
     pub fn tier(&self, unit: &str) -> i128 {
         self.usage_units.get(unit).copied().unwrap_or(0)
     }
@@ -606,12 +606,12 @@ impl ModelTokens {
     }
 }
 
-/// The TOKEN LEDGER for one (bucket, window): the request count plus per-(model, tier) token
+/// The TOKEN LEDGER for one (bucket, window): the request count plus per-(lane, tier) token
 /// counts. This replaces the old scalar `Usage { spend_cents, tokens, requests }` - no dollar
 /// field crosses the store boundary; spend is recomputed from `ledger x rate_card` at read time,
 /// so correcting a rate is a config edit, never a data migration.
 ///
-/// `models` is a Vec (not a map): the models one bucket actually used is small, order is
+/// `lanes` is a Vec (not a map): the lanes one bucket actually used is small, order is
 /// deterministic, and consumers do a few multiply-adds over it.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct UsageLedger {
@@ -625,26 +625,26 @@ pub struct UsageLedger {
     /// `hydrate_budgets` seeds it from `requests` for such a row.
     #[serde(default)]
     pub billable_requests: u64,
-    pub models: Vec<ModelTokens>,
+    pub lanes: Vec<LaneTokens>,
 }
 
 impl UsageLedger {
-    /// This model's summed billable units (across every unit key), if the model is present.
-    pub fn tokens_for(&self, model: &str) -> Option<i128> {
-        self.models
+    /// This lane's summed billable units (across every unit key), if the lane is present.
+    pub fn tokens_for(&self, lane: &str) -> Option<i128> {
+        self.lanes
             .iter()
-            .find(|m| m.model == model)
-            .map(ModelTokens::total)
+            .find(|m| m.lane == lane)
+            .map(LaneTokens::total)
     }
 
-    /// Total TOKENS across every model — the reserved token classes only (the scalar `tokens`
+    /// Total TOKENS across every lane — the reserved token classes only (the scalar `tokens`
     pub fn total_tokens(&self) -> i128 {
         RESERVED_UNITS
             .iter()
             .fold(0i128, |acc, u| acc.saturating_add(self.total_tier(u)))
     }
 
-    /// Summed count of one reserved tier across every model — the durable counterpart of the
+    /// Summed count of one reserved tier across every lane — the durable counterpart of the
     fn total_tier(&self, unit: &str) -> i128 {
         self.total_where(|_, class| class == unit)
     }
@@ -655,44 +655,44 @@ impl UsageLedger {
     /// contract crate never decides which classes count: the caller passes the declared rule (the
     /// kernel's `units::counts_toward`), so this reader holds no class names of its own.
     pub fn total_where(&self, counts: impl Fn(&str, &str) -> bool) -> i128 {
-        self.models.iter().fold(0i128, |acc, m| {
+        self.lanes.iter().fold(0i128, |acc, m| {
             m.usage_units
                 .iter()
-                .filter(|(class, _)| counts(m.model.as_str(), class.as_str()))
+                .filter(|(class, _)| counts(m.lane.as_str(), class.as_str()))
                 .fold(acc, |acc, (_, v)| acc.saturating_add(*v))
         })
     }
 
-    /// UNCACHED-INPUT tokens across every model — the durable counterpart of the `tokens_input`
+    /// UNCACHED-INPUT tokens across every lane — the durable counterpart of the `tokens_input`
     pub fn total_input(&self) -> i128 {
         self.total_tier(UNIT_INPUT)
     }
 }
 
-/// One model's signed unit delta inside a [`UsageDelta`] — the fleet-additive flush primitive's
-/// per-model payload. (1.6.0 M1b) The signed twin of [`ModelTokens::usage_units`]: one name-keyed
+/// One lane's signed unit delta inside a [`UsageDelta`] — the fleet-additive flush primitive's
+/// per-lane payload. (1.6.0 M1b) The signed twin of [`LaneTokens::usage_units`]: one name-keyed
 /// map carrying the reserved four AND every open unit. `#[serde(default, skip_serializing_if)]` so
-/// an all-zero delta serializes to `{"model":…}`.
+/// an all-zero delta serializes to `{"lane":…}`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub struct ModelTokensDelta {
+pub struct LaneTokensDelta {
     /// Count encoding: absent/zero is legacy whole units; six is exact micro-units.
     #[serde(default, skip_serializing_if = "count_scale::is_whole")]
     pub scale: u32,
-    pub model: String,
+    pub lane: String,
     /// Signed mantissas across the complete Count range, interpreted at `scale`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub usage_units: std::collections::BTreeMap<String, i128>,
 }
 
-impl ModelTokensDelta {
-    /// Every unit delta zero (nothing to send for this model).
+impl LaneTokensDelta {
+    /// Every unit delta zero (nothing to send for this lane).
     pub fn is_zero(&self) -> bool {
         self.usage_units.values().all(|d| *d == 0)
     }
 }
 
 /// The additive cross-node reconciliation payload for one (bucket, window): a signed requests
-/// delta plus per-(model, tier) signed TOKEN deltas. No dollar delta crosses the wire - each node
+/// delta plus per-(lane, tier) signed TOKEN deltas. No dollar delta crosses the wire - each node
 /// derives spend locally from its own rate card.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct UsageDelta {
@@ -701,17 +701,17 @@ pub struct UsageDelta {
     /// Signed delta of the billable (fee-base, refundable) request count.
     #[serde(default)]
     pub billable_requests: i64,
-    pub models: Vec<ModelTokensDelta>,
+    pub lanes: Vec<LaneTokensDelta>,
 }
 
 impl UsageDelta {
-    /// Nothing to flush (both request deltas zero and every model delta zero).
+    /// Nothing to flush (both request deltas zero and every lane delta zero).
     pub fn is_zero(&self) -> bool {
-        self.requests == 0 && self.billable_requests == 0 && self.models.iter().all(|m| m.is_zero())
+        self.requests == 0 && self.billable_requests == 0 && self.lanes.iter().all(|m| m.is_zero())
     }
 }
 
-/// One per-(key, model, provider) metering accumulation from a completed response — RAW consumption
+/// One per-(key, lane, provider) metering accumulation from a completed response — RAW consumption
 /// counts, never money. Spend is DERIVED at read time from the operator's configured prices, and a
 /// third party with its own (special/negotiated) price catalog reconstructs cost from these counts:
 /// every class a plane ledgers prices on its own, so each is carried separately, by its class name,
@@ -729,13 +729,13 @@ pub struct MeteringDelta {
     /// The UTC-day bucket this response is attributed to; derived from the request's pinned
     /// header-arrival epoch, same as the budget charges.
     pub bucket: u64,
-    /// The SERVING lane's configured model name (post-failover — the lane that actually answered).
-    pub model: String,
+    /// The SERVING lane's configured name (post-failover — the lane that actually answered).
+    pub lane: String,
     /// The serving lane's provider name.
     pub provider: String,
     /// The number of completed responses this delta accumulates. On the wire (not derivable by the
     /// store) because a delta produced by a write-behind flush can coalesce more than one response
-    /// under the same (key, bucket, model, provider) key — the store cannot infer that count from
+    /// under the same (key, bucket, lane, provider) key — the store cannot infer that count from
     /// the class counts alone (a zero-count flat-fee response contributes to `requests` but nothing
     /// else).
     pub requests: u64,
@@ -766,7 +766,7 @@ pub struct MeteringDelta {
     /// was wrong" a repairable statement rather than a lost one.
     ///
     /// It is also the only thing that gives a UTC-DAY bucket an instant finer than the day. A
-    /// metering cell is an aggregate over `(key, bucket, model, provider)`; with nothing between
+    /// metering cell is an aggregate over `(key, bucket, lane, provider)`; with nothing between
     /// midnight and midnight to resolve at, a rate card published at noon either repriced the whole day
     /// or none of it, and both are wrong. This joins the accrual key, so a rate card edit SPLITS the
     /// day's cell at the edit and each half prices at the rate card it was earned under. Cardinality
@@ -790,7 +790,7 @@ pub struct MeteringDelta {
 }
 
 /// One accumulated metering row read back for a bucket (the raw material of `GET usage` by_model /
-/// by_key aggregations — the service aggregates in memory; buckets are bounded by (keys × models)).
+/// by_key aggregations — the service aggregates in memory; buckets are bounded by (keys × lanes)).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MeteringRow {
     /// Immutable selected role and additive original fee outcome evidence.
@@ -800,7 +800,7 @@ pub struct MeteringRow {
     #[serde(default, skip_serializing_if = "count_scale::is_whole")]
     pub scale: u32,
     pub key_id: String,
-    pub model: String,
+    pub lane: String,
     pub provider: String,
     pub requests: u64,
     #[serde(default)]

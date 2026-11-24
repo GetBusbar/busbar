@@ -9,7 +9,7 @@ use crate::redacted::Secret;
 
 /// The authenticated PRINCIPAL — who the caller IS, established at the auth stage and keyed to by
 /// everything downstream (governance, audit attribution, the hook `send_user` projection, admin
-/// scopes). IDENTITY ONLY: a module returns who; policy (allowed pools, group, admin scope) is
+/// scopes). IDENTITY ONLY: a module returns who; policy (allowed member sets, group, admin scope) is
 /// resolved by busbar from config (`auth.role_bindings:`, nested by module), never asserted by the
 /// module. NEVER carries the credential itself.
 #[derive(Debug, Clone, PartialEq, Eq)]

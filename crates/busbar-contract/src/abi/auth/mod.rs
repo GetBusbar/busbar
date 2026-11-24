@@ -108,7 +108,7 @@ pub struct Ops {
     /// seal; never pends (the first mint runs in the background on `tick`); `Call`. In
     /// `OpenOutboundIn` (fixed 152 B), out `OpenOutboundOut` (fixed 104 B). A handle is
     /// GENERATION DATA: the kernel re-opens every handle at each generation, and a handle is valid
-    /// until `retire` of the generation it was opened at. There is no close slot. The token cache
+    /// until `retire` of the generation it was opened at. There is no close slot. The credential cache
     /// behind a handle is keyed by (style, credential, settings) and outlives it.
     pub open_outbound: Option<Op>,
     /// The handle's `ready` fact, read by the health prober. OFF-PATH; never pends; `Call`. In

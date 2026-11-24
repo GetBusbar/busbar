@@ -51,8 +51,8 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
                 &model(&[]),
                 &super::super::Adjustment {
                     key_id: &first_key.id,
-                    pool: "",
-                    model: MODEL,
+                    set: "",
+                    lane: MODEL,
                     entry_era: era_now(),
                     entry_id: None,
                     rate_card_epoch_ms: card_epoch_millis(now),
@@ -77,8 +77,8 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
                     &cm,
                     &super::super::Adjustment {
                         key_id: &key.id,
-                        pool: "",
-                        model: MODEL,
+                        set: "",
+                        lane: MODEL,
                         entry_era: era_now(),
                         entry_id: None,
                         rate_card_epoch_ms: card_epoch_millis(now),
@@ -161,8 +161,8 @@ async fn correction_only_hydration_registers_its_group_for_reclamation() {
         &cm,
         &super::super::Adjustment {
             key_id: &key.id,
-            pool: "",
-            model: MODEL,
+            set: "",
+            lane: MODEL,
             entry_era: era_now(),
             entry_id: None,
             rate_card_epoch_ms: card_epoch_millis(now),
@@ -227,8 +227,8 @@ async fn correction_registers_a_second_owner_of_a_shared_legacy_bucket() {
         &corrected,
         &super::super::Adjustment {
             key_id: &corrected_key.id,
-            pool: "",
-            model: MODEL,
+            set: "",
+            lane: MODEL,
             entry_era: era_now(),
             entry_id: None,
             rate_card_epoch_ms: card_epoch_millis(now),
@@ -348,9 +348,9 @@ async fn a_failed_era_row_retries_without_repeating_the_successful_plain_row() {
         .await
         .unwrap();
     assert_eq!(
-        era.models
+        era.lanes
             .iter()
-            .find(|row| row.model == "42")
+            .find(|row| row.lane == "42")
             .map(|row| stored_whole_for_test(
                 row.usage_units
                     .get(super::super::ERA_FEE_UNIT)
@@ -415,8 +415,8 @@ async fn correction_hydration_preserves_an_older_inflight_eras_retry_and_group_o
         cell.flushed_requests = key_snapshot.requests;
         cell.flushed_billable_requests = key_snapshot.billable_requests;
         cell.flushed_fee_eras = key_snapshot.fee_eras.clone();
-        cell.advance_model_baselines(&key_snapshot.models, false);
-        cell.advance_model_baselines(&key_snapshot.models, true);
+        cell.advance_model_baselines(&key_snapshot.lanes, false);
+        cell.advance_model_baselines(&key_snapshot.lanes, true);
         cell.dirty = false;
     }
     store
@@ -431,8 +431,8 @@ async fn correction_hydration_preserves_an_older_inflight_eras_retry_and_group_o
                     &minute_fee_model(),
                     &super::super::Adjustment {
                         key_id: &correction_key.id,
-                        pool: "",
-                        model: "m",
+                        set: "",
+                        lane: "m",
                         entry_era: era_now(),
                         entry_id: None,
                         rate_card_epoch_ms: card_epoch_millis(next),
@@ -459,9 +459,9 @@ async fn correction_hydration_preserves_an_older_inflight_eras_retry_and_group_o
         .await
         .unwrap();
     assert_eq!(
-        era.models
+        era.lanes
             .iter()
-            .find(|row| row.model == "42")
+            .find(|row| row.lane == "42")
             .map(|row| stored_whole_for_test(
                 row.usage_units
                     .get(super::super::ERA_FEE_UNIT)

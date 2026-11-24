@@ -10,8 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use busbar_contract::config::dialect_styles::Settings;
 use busbar_contract::config::outbound_owner;
+use busbar_contract::config::outbound_styles::Settings;
 
 pub mod native;
 mod outbound;

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! What the admitted plane images declared they bill, as a present rate card is judged against it
-//! (ARCH-DECISIONS 2: core asks the plane what it bills). Core names no plane here: each row is an
+//! (architecture ruling 2: core asks the plane what it bills). Core names no plane here: each row is an
 //! instance name, the classes its image described (`D_USAGE_CLASS`) and whether it declared legacy
 //! names (`D_LEGACY_CLASS`), which makes it the plane an unqualified rate card lane belongs to. The rows
 //! come from the composition root, read from the images the configuration read admitted, never
@@ -149,7 +149,7 @@ fn judge_owner(
                 "{said}, which plane `{instance}` declares for this lane: a present rate card \
                  is AUTHORITATIVE and COMPLETE, and usage it cannot price is never served. \
                  Price each under {path}.units (0 explicitly makes a class free), or remove \
-                 the card to turn usage pricing off",
+                 the rate card to turn usage pricing off",
                 instance = plane.instance
             ))
             .into(),

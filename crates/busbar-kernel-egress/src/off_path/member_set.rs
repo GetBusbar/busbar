@@ -3,9 +3,9 @@
 
 //! Building a member set and its members: once, when the member-set configuration is loaded.
 
-use crate::pool::{Failover, Member, OnExhausted, Pool};
 use crate::ports::DestinationId;
 use crate::select::WeightedFloor;
+use crate::{Failover, Member, MemberSet, OnExhausted};
 
 /// A configured name as shared text: made here once, as the member set is built.
 fn shared(name: String) -> busbar_contract::kept::Text {
@@ -76,7 +76,7 @@ fn want_key(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
 }
 
-impl Pool {
+impl MemberSet {
     /// A member set of these members with every default.
     #[must_use]
     pub fn new(name: impl Into<String>, members: Vec<Member>) -> Self {

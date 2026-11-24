@@ -69,8 +69,8 @@ fn the_journals_cards_migrate_under_time_keys_and_collapse_duplicates() {
     let migrated = super::migrated(&chains, 9).expect("representable journal sequences");
     assert_eq!(migrated.len(), 2, "one opening and one edit: {migrated:#?}");
     assert_eq!(migrated[0].key.t_ms(), 1_000, "the oldest opening is kept");
-    assert_eq!(migrated[0].card, boot);
-    assert_eq!(migrated[1].card, edit);
+    assert_eq!(migrated[0].rate_card, boot);
+    assert_eq!(migrated[1].rate_card, edit);
     assert_eq!(migrated[1].key, EntryKey::new(5_000, 1u64.to_be_bytes(), 2));
 
     let snapshot = busbar_kernel::governance::persistence::prices::Snapshot {
@@ -158,7 +158,7 @@ fn the_migration_prices_every_instant_as_devs_rebuild_did_with_a_refused_correct
         };
         let (boot, edit) = (card(1.0, 0), card(1.0, 3));
         let (a0, a1) = (applied(&boot, 0, 1_000), applied(&edit, 5_000, 5_000));
-        let edit_digest = a1.form.card().digest();
+        let edit_digest = a1.form.rate_card().digest();
         let records = vec![
             record(1, a0.body()),
             record(2, a1.body()),

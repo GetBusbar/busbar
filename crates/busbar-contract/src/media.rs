@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE MEDIA CARRIERS (DECISIONS #83: contract = shapes) — the opaque media payload values a plane
+//! THE MEDIA CARRIERS (DESIGN RULING #83: contract = shapes) — the opaque media payload values a plane
 
 use base64::alphabet::STANDARD as STANDARD_ALPHABET;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};

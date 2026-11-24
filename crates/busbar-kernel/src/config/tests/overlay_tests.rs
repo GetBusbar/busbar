@@ -192,7 +192,7 @@ static LEGACY_CLASS_PLANE: crate::plane_driver::registry::PlaneDecl =
             want_keys: &[],
         },
         wire_format_names: |_| &[],
-        provider_dialects: |_| &[],
+        provider_protocols: |_| &[],
         claims: |_| Vec::new(),
         admission: |_| None,
         build: |_, _| None,

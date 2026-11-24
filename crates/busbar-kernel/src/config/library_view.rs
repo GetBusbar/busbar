@@ -96,7 +96,7 @@ impl LibraryView {
             .into_iter()
             .map(|(name, provider)| {
                 let entry = LibraryEntry {
-                    protocol: provider.dialect().to_owned(),
+                    protocol: provider.protocol().to_owned(),
                     deployed: true,
                     credential: Credential::of(
                         provider.auth.as_ref().map(super::ProviderAuth::as_str),
@@ -156,7 +156,7 @@ impl LibraryView {
             entry.plane = join
                 .planes
                 .iter()
-                .find(|(_, dialects)| dialects.iter().any(|word| *word == entry.protocol))
+                .find(|(_, protocols)| protocols.iter().any(|word| *word == entry.protocol))
                 .map(|(block, _)| block.clone());
         }
         for (path, name) in &join.references {

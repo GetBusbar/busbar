@@ -266,6 +266,37 @@ mod tests {
         assert_eq!(whole.len(), 1, "a transport that owns no line takes none");
     }
 
+    /// IF §13 round 23, moved from egress `RE_DERIVED`: the message-upgrade transport declares its four
+    /// handshake lines in `D_OWNED_HEAD`, so the head a plane hands the dial loses all four, compared ASCII
+    /// case-insensitively, and the wire never carries two of one.
+    #[test]
+    fn the_message_upgrade_handshake_lines_never_go_upstream() {
+        let owned: Vec<Box<str>> = [
+            "upgrade",
+            "connection",
+            "sec-websocket-key",
+            "sec-websocket-version",
+        ]
+        .into_iter()
+        .map(Box::from)
+        .collect();
+        let mut fields = vec![
+            (
+                "Sec-WebSocket-Key".to_owned(),
+                b"dGhlIHNhbXBsZSBub25jZQ==".to_vec(),
+            ),
+            ("sec-websocket-version".to_owned(), b"13".to_vec()),
+            ("upgrade".to_owned(), b"websocket".to_vec()),
+            ("connection".to_owned(), b"upgrade".to_vec()),
+            ("sec-websocket-protocol".to_owned(), b"chat".to_vec()),
+        ];
+        drop_owned_lines(&owned, &mut fields);
+        assert_eq!(
+            fields,
+            vec![("sec-websocket-protocol".to_owned(), b"chat".to_vec())]
+        );
+    }
+
     #[test]
     fn no_message_is_sent_before_the_101() {
         let mut upstream = Upstream::new();
