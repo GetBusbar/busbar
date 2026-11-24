@@ -2392,7 +2392,7 @@ apply (the next published configuration generation) is enough.
 |---|---|---|---|---|---|
 | `advanced.wait_for_commit` | boolean | `false` | `true` / `false` | Whether a metered response's last byte waits until its audit line is committed. Administrative changes always wait. | on apply (next generation) |
 | `advanced.usage_flush_interval_ms` | integer, milliseconds | `100` | 1 to 946,080,000,000 (30 years); `0` is raised to 1 with one warning | How often in-memory usage and budget counters are written out. | on apply |
-| `advanced.worker_threads` | positive integer, data-plane workers | one per CPU core the process may use (its CPU affinity and, on Linux, its container CPU limit) | 1 to 65,535; `0`, a larger number, a negative number or a non-number is refused, naming the key and the range | How many data-plane workers the engine runs. `BUSBAR_WORKER_THREADS`, when set to a positive integer, wins over it; it wins over `TOKIO_WORKER_THREADS`, as in 1.5.5. Not in `PUT /config/settings`. | on restart |
+| `advanced.worker_threads` | positive integer, data-plane workers | one per CPU core the process may use (its CPU affinity and, on Linux, its container CPU limit) | 1 or more, at most 128 run; `0`, a negative number or a non-number is refused, naming the key | How many data-plane workers the engine runs. `BUSBAR_WORKER_THREADS`, when set to a positive integer, wins over it; it wins over `TOKIO_WORKER_THREADS`, as in 1.5.5. Not in `PUT /config/settings`. | on restart |
 
 Old keys under `advanced`, accepted from an old configuration (file, `PUT /config/settings` body,
 stored overlay or document edit), never written back, one warning line each:
@@ -2520,11 +2520,14 @@ as in 1.5.5:
    the container's CPU limit (cgroup v1 or v2 quota), so a pod with a 2-CPU limit on a 64-core node
    runs 2 workers.
 
-The key must be a whole number from 1 to 65,535 (the most the Tokio scheduler can run): `0`, a
-larger number, a negative number or a non-number is refused when the configuration is read, naming
-the key and the range. A stated count (key or variable) starts exactly that many data workers, as
-1.5.5 did, also more than the CPU cores (the workers past the core count are not pinned to a core);
-a variable above 65,535 runs 65,535. Each launch variable that is set is said once at start
+The key must be a whole number of 1 or more: `0`, a negative number or a non-number is refused when
+the configuration is read, naming the key. A stated count (key or variable) starts that many data
+workers, as 1.5.5 did, also more than the CPU cores (the workers past the core count are not pinned
+to a core), but never more than 128 (one engine, one limit, every source, as in 1.5.5): a stated
+count above 128, from the key or either variable, runs 128 and is said once at start ("stated N,
+running 128", naming its source); it is not refused, so a 1.5.5 configuration that stated 256 still
+boots. On Unix each worker is its own thread, runtime and listening socket, which is what the limit
+protects. Each launch variable that is set is said once at start
 (`BUSBAR-3029`), never echoing its value; one that is not a positive integer is not read and the
 next source decides. The `busbar starting` line states the count (`data_workers`).
 Footprint-sensitive sidecars set 1 or 2.
