@@ -24,6 +24,7 @@ rate_card:
   claude:
     input_utok: 3
     output_utok: 15
+    cache_write_utok: 0 # no separate write tariff
     units:
       web_search: 0
 

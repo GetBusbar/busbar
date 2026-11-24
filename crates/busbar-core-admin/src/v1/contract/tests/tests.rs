@@ -6,6 +6,8 @@ use axum::http::Method;
 
 #[test]
 fn group_read_preserves_selected_policy_and_ordinary_limit_shape() {
+    // The `tokens` limit key names the fixture plane's sum; a plane image declares it in production.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     let group: busbar_kernel::config::GroupCfg = busbar_contract::yaml::from_str("limits:\n  - {requests: 9, per: minute}\n  - {id: selected, upstream_resource: plane/shared, tokens: 7, per: minute, per_key: true, enforcement: process}\nchild_default:\n  limits:\n    - {id: child, upstream_resource: plane/shared, requests: 2, per: minute, per_key: true, enforcement: process}\n").unwrap();
     let value = serde_json::to_value(GroupView::from_cfg("team", &group)).unwrap();
     assert_eq!(

@@ -5,6 +5,9 @@
 
 use super::*;
 use crate::json::JsonValueTrait as _;
+use crate::test_units::{
+    RESERVED_UNITS, UNIT_CACHE_READ, UNIT_CACHE_WRITE, UNIT_INPUT, UNIT_OUTPUT,
+};
 
 /// A name-keyed reserved-four unit map (test helper) — the M1b replacement for the old
 fn units<T: Copy + Default + PartialEq>(
@@ -406,7 +409,10 @@ fn usage_ledger_applies_deltas_and_floors_at_zero() {
         ),
         (100_000_000, 50_000_000, 10_000_000, 5_000_000)
     );
-    assert_eq!(l.total_tokens(), 165_000_000);
+    assert_eq!(
+        l.total_where(|_, class| RESERVED_UNITS.contains(&class)),
+        165_000_000
+    );
 
     l.checked_apply_delta(&UsageDelta {
         requests: 1,
@@ -419,7 +425,7 @@ fn usage_ledger_applies_deltas_and_floors_at_zero() {
     })
     .unwrap();
     assert_eq!(l.lanes.len(), 2);
-    assert_eq!(l.total_input(), 107_000_000);
+    assert_eq!(l.total_where(|_, class| class == UNIT_INPUT), 107_000_000);
 
     l.checked_apply_delta(&UsageDelta {
         requests: -10,
@@ -731,31 +737,19 @@ fn two_lane_ledger() -> UsageLedger {
     }
 }
 
-/// `total_where` re-expresses the old fixed-class readers with identical results: the reserved
-/// four (`total_tokens`), the uncached first class (`total_input`) and each single class
-/// (`total_tier`) equal the predicate form, and the open class never leaks into them.
+/// `total_where` carries the totals the removed fixed-class readers gave, each from a predicate
+/// the caller names: the four legacy classes together, the first alone and each single class,
+/// and the open class never leaks into them.
 #[test]
 fn total_where_matches_the_fixed_class_totals() {
     let l = two_lane_ledger();
     let reserved = |_: &str, class: &str| RESERVED_UNITS.contains(&class);
     // alpha: 1+2+3+4 = 10, beta: 10+20+30+40 = 100; widgets (5 + 50) excluded.
-    assert_eq!(l.total_tokens(), 110);
-    assert_eq!(l.total_where(reserved), l.total_tokens());
-    assert_eq!(l.total_input(), 11);
-    assert_eq!(
-        l.total_where(|_, class| class == UNIT_INPUT),
-        l.total_input()
-    );
-    for unit in RESERVED_UNITS {
-        assert_eq!(
-            l.total_where(|_, class| class == unit),
-            l.total_tier(unit),
-            "class {unit}"
-        );
-    }
-    assert_eq!(l.total_tier(UNIT_OUTPUT), 22);
-    assert_eq!(l.total_tier(UNIT_CACHE_READ), 33);
-    assert_eq!(l.total_tier(UNIT_CACHE_WRITE), 44);
+    assert_eq!(l.total_where(reserved), 110);
+    assert_eq!(l.total_where(|_, class| class == UNIT_INPUT), 11);
+    assert_eq!(l.total_where(|_, class| class == UNIT_OUTPUT), 22);
+    assert_eq!(l.total_where(|_, class| class == UNIT_CACHE_READ), 33);
+    assert_eq!(l.total_where(|_, class| class == UNIT_CACHE_WRITE), 44);
 }
 
 /// A made-up predicate counts exactly what it names: the open class alone, one lane alone, or

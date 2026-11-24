@@ -107,12 +107,12 @@ fn loopback_plaintext() -> Value {
 /// COMPLETE (config_validate: a configured model with no rate entry is refused), so a
 /// configuration that adds a model prices it too.
 fn priced(models: &[&str]) -> Value {
-    let rate = busbar_kernel::config::RateEntryCfg {
-        input_utok: 1.0,
-        output_utok: 1.0,
-        cache_write_utok: Some(1.0),
-        ..Default::default()
-    };
+    let rate = busbar_kernel::config::RateEntryCfg::of([
+        (busbar_contract::test_units::UNIT_INPUT, 1000),
+        (busbar_contract::test_units::UNIT_OUTPUT, 1000),
+        (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+        (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
+    ]);
     json::to_value(
         &models
             .iter()

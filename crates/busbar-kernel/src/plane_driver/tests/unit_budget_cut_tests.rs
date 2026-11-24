@@ -85,7 +85,6 @@ fn rate() -> crate::config::RateEntryCfg {
                 UnitRate::from_whole_micros(1).expect("a rate"),
             ),
         ]),
-        ..Default::default()
     }
 }
 

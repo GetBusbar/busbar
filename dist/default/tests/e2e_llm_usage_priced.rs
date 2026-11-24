@@ -25,7 +25,7 @@ use e2e_support::{chat_answer, post_json, Deployment, Scripted, WAIT};
 
 /// The model the calls name, the only lane the rate card prices.
 const MODEL: &str = "proof-evidence-model";
-/// The rate card's per-token prices, in micro-units (`input_utok`, `output_utok`).
+/// The rate card's per-token prices, in micro-units per token (`units.input`, `units.output`).
 const INPUT_UTOK: u128 = 2000;
 const OUTPUT_UTOK: u128 = 8000;
 /// What the scripted upstream reports for every call.
@@ -44,8 +44,8 @@ fn rate_card() -> String {
 
 /// One `pools.rate_card:` entry: the model priced per token, every declared class at the figure
 /// 1.5.5 billed it at (`common::llm_card`).
-fn rate_entry(model: &str, input_utok: u128, output_utok: u128) -> String {
-    common::llm_card::lane(model, input_utok, output_utok)
+fn rate_entry(model: &str, input: u128, output: u128) -> String {
+    common::llm_card::lane(model, input, output)
 }
 
 /// A decimal integer written as a JSON number or as a string.
