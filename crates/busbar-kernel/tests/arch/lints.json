@@ -49,7 +49,6 @@
       "crates/busbar-kernel/src/plane_driver/cancel.rs": ["MoneySeam"],
       "crates/busbar-kernel/src/plane_driver/hooks.rs": ["HookJournal"],
       "crates/busbar-kernel/src/plane_driver/host.rs": ["EngineHost"],
-      "crates/busbar-kernel/src/plane_driver/mod.rs": ["AuditSink"],
       "crates/busbar-kernel/src/plane_driver/money.rs": ["EndPost"],
       "crates/busbar-kernel/src/plane_driver/port_channels.rs": ["ChannelHost"],
       "crates/busbar-kernel/src/plane_driver/port_intents.rs": ["DurableWork", "IntentHost"],
@@ -108,6 +107,5 @@
     }
   },
   "admitted": {
-    "crates/busbar-kernel/src/persistence/journal/runtime.rs RecordIndex": "owner 24 Nov: real crate boundary, impl in root (audit page index)"
   }
 }
