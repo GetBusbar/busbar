@@ -64,6 +64,9 @@ pub struct LoginGuard {
     breakers: Mutex<HashMap<String, node::Breaker>>,
     admin: Mutex<node::AdminTable>,
     audit: Mutex<node::AuditGate>,
+    /// The same gate for the token-exchange refusal rows (`auth::exchange`): its own latches and
+    /// budget, so neither audit's summary nor budget counts the other's records.
+    exchange_audit: Mutex<node::AuditGate>,
     sustained: Mutex<node::Sustained>,
     store_degraded: AtomicBool,
     no_key_warned: AtomicBool,
@@ -107,6 +110,7 @@ impl LoginGuard {
             breakers: Mutex::default(),
             admin: Mutex::default(),
             audit: Mutex::default(),
+            exchange_audit: Mutex::default(),
             sustained: Mutex::default(),
             store_degraded: AtomicBool::new(false),
             no_key_warned: AtomicBool::new(false),
@@ -167,13 +171,7 @@ impl LoginGuard {
     fn audit(&self, action: &str, resource: &str, principal: &str, window: u64, now: u64) -> bool {
         let decision = lock(&self.audit).admit(action, principal, window, now);
         if let Some(count) = decision.summary {
-            let mut digits = [0u8; 20];
-            (self.sink)(
-                "auth.login_throttled.suppressed",
-                count_digits(&mut digits, count),
-                crate::audit_ring::OUTCOME_REJECTED,
-                "login-limiter",
-            );
+            self.write_summary(count);
         }
         if decision.record {
             let outcome = match action {
@@ -186,8 +184,55 @@ impl LoginGuard {
         decision.record
     }
 
-    /// Write every count the gate owes with no further refusal (red: nothing yet).
-    pub(crate) fn write_owed(&self, _login_now: u64, _exchange_now: u64) {}
+    /// The login gate's summary row: how many login records the minutes that passed suppressed.
+    fn write_summary(&self, count: u64) {
+        let mut digits = [0u8; 20];
+        (self.sink)(
+            "auth.login_throttled.suppressed",
+            count_digits(&mut digits, count),
+            crate::audit_ring::OUTCOME_REJECTED,
+            "login-limiter",
+        );
+    }
+
+    /// The gate the token-exchange refusals are audited through (`auth::exchange`).
+    pub(crate) fn exchange_audit(&self) -> &Mutex<node::AuditGate> {
+        &self.exchange_audit
+    }
+
+    /// Write what the gates owe with no further refusal: login's summary once its minute has
+    /// passed (`login_now`, Unix seconds), and each token-exchange key whose window has passed
+    /// with its suppressed repeats (`exchange_now`, monotonic seconds). The refresher's sweep calls
+    /// it once a minute; the shutdown write with every reading past every window. Rows are
+    /// written outside the gates' locks.
+    pub(crate) fn write_owed(&self, login_now: u64, exchange_now: u64) {
+        let summary = lock(&self.audit).take_owed(login_now).summary;
+        if let Some(count) = summary {
+            self.write_summary(count);
+        }
+        // Every exchange suppression is counted on a key (the subject-less one included), so the
+        // exchange gate's own summary is the same count again and is not written.
+        let owed = lock(&self.exchange_audit).take_owed(exchange_now).keys;
+        crate::auth::exchange::write_owed_refusals(owed);
+    }
+
+    /// The node's guard, kept in the host's refresher: its sweep writes the owed audit counts once
+    /// a minute and its last pass (the shutdown write, `refresh::last_pass`) writes every one left.
+    /// A refresher that did not start is logged: an owed count is then written only with a later
+    /// record of its key or by a full gate's sweep (the shutdown pass is the refresher's too).
+    #[must_use]
+    pub fn kept() -> Arc<Self> {
+        let guard = Arc::new(Self::default());
+        let kept = Arc::downgrade(&guard) as std::sync::Weak<dyn crate::refresh::Refreshable>;
+        if let Err(why) = crate::refresh::keep(kept, std::time::Instant::now() + AUDIT_SWEEP) {
+            tracing::error!(
+                reason = why,
+                "the audit gates' sweep is not running: suppressed login and token-exchange \
+                 refusal counts are written only with a later record of their key"
+            );
+        }
+        guard
+    }
 
     fn store_failed(&self, during: &'static str) {
         if !self.store_degraded.swap(true, Ordering::Relaxed) {
@@ -273,6 +318,21 @@ impl LoginGuard {
                 &crate::cold::auth::login::source_principal(&label),
             );
         }
+    }
+}
+
+/// How often the refresher sweeps the guard's audit gates: an owed count is written at most this
+/// long after its window (or minute) has passed.
+const AUDIT_SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl crate::refresh::Refreshable for LoginGuard {
+    fn refresh(&self, now: std::time::Instant) -> std::time::Instant {
+        self.write_owed(crate::store::now(), crate::auth::exchange::refusal_now());
+        now + AUDIT_SWEEP
+    }
+
+    fn last(&self) {
+        self.write_owed(u64::MAX, u64::MAX);
     }
 }
 

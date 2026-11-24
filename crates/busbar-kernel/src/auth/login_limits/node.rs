@@ -289,20 +289,32 @@ impl AdminTable {
     }
 }
 
-/// The global per-node budget of login audit records per minute.
+/// The global per-node budget of audit records per minute, per gate.
 const AUDIT_BUDGET_PER_MINUTE: u32 = 60;
 
 /// THE AUDIT GATE: first record per (action, subject) per window, within a per-node budget; every
-/// suppressed record is counted and summarised once its minute has passed.
+/// suppressed record is counted, never dropped: on its key's latch (written with the key's next
+/// record, or taken by a sweep once the key's window has passed) and in the gate's minute summary.
+/// A new subject the budget or a full gate holds back is counted under its action's one
+/// subject-less latch, so neither rows nor latches grow with a flood of distinct subjects.
 #[derive(Debug, Default)]
 pub(crate) struct AuditGate {
-    /// action -> subject -> the window its record was written in.
-    pub(crate) latches: HashMap<String, HashMap<String, u64>>,
+    /// action -> subject -> its latch.
+    pub(crate) latches: HashMap<String, HashMap<String, Latch>>,
     /// How many (action, subject) latches `latches` holds.
     pub(crate) latched: usize,
     minute: u64,
     spent: u32,
     suppressed: u64,
+}
+
+/// One (action, subject)'s latch: the window its record was last written in (or its count last
+/// moved to), that window's length, and the records it suppressed since its last record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Latch {
+    pub(crate) window: u64,
+    pub(crate) secs: u64,
+    pub(crate) owed: u64,
 }
 
 /// What the gate decided for one record.
@@ -312,6 +324,12 @@ pub(crate) struct AuditDecision {
     pub(crate) record: bool,
     /// A summary to write first: how many records the previous minutes suppressed.
     pub(crate) summary: Option<u64>,
+    /// With `record`: the records of this key suppressed since its last record (written with it).
+    pub(crate) carried: u64,
+    /// The record (or its count) is held under the action's subject-less latch.
+    pub(crate) bucketed: bool,
+    /// The expired latches a full gate gave up that owed a count, as `(action, subject, count)`.
+    pub(crate) owed: Vec<(String, String, u64)>,
 }
 
 /// What a sweep takes from the gate: the summary of the minutes that passed, and every latch whose
@@ -333,46 +351,117 @@ impl AuditGate {
         window_secs: u64,
         now: u64,
     ) -> AuditDecision {
-        let minute = now / 60;
-        let mut summary = None;
-        if minute != self.minute {
-            if self.suppressed > 0 {
-                summary = Some(self.suppressed);
+        let mut decision = AuditDecision {
+            record: false,
+            summary: self.roll(now),
+            carried: 0,
+            bucketed: false,
+            owed: Vec::new(),
+        };
+        let secs = window_secs.max(1);
+        let window = now / secs;
+        let mut subject = subject;
+        if self.latched >= MAX_TRACKED && !self.holds(action, subject) {
+            // Full: the expired latches go (their counts owed) until the action's subject-less
+            // latch exists; still full, the new subject is held under that latch.
+            if !self.holds(action, "") {
+                decision.owed = self.take_expired(now);
             }
-            self.minute = minute;
-            self.spent = 0;
-            self.suppressed = 0;
+            if self.latched >= MAX_TRACKED {
+                subject = "";
+                decision.bucketed = true;
+            }
         }
-        let window = now / window_secs.max(1);
-        let latched = self.latches.get(action).and_then(|s| s.get(subject)) == Some(&window);
-        if latched || self.spent >= AUDIT_BUDGET_PER_MINUTE {
-            self.suppressed = self.suppressed.saturating_add(1);
-            return AuditDecision {
-                record: false,
-                summary,
-            };
-        }
-        if self.latched >= MAX_TRACKED {
-            self.evict(window);
-        }
+        let spent = self.spent >= AUDIT_BUDGET_PER_MINUTE;
         match self
             .latches
             .get_mut(action)
             .and_then(|s| s.get_mut(subject))
         {
-            Some(w) => *w = window,
-            None => self.first_latch(action, subject, window),
+            Some(latch) if latch.window == window || spent => {
+                *latch = Latch {
+                    window,
+                    secs,
+                    owed: latch.owed.saturating_add(1),
+                };
+                self.suppressed = self.suppressed.saturating_add(1);
+            }
+            Some(latch) => {
+                decision.carried = latch.owed;
+                *latch = Latch {
+                    window,
+                    secs,
+                    owed: 0,
+                };
+                self.spent += 1;
+                decision.record = true;
+            }
+            None if spent => {
+                // A new subject with no budget left: counted under the action's subject-less latch.
+                self.suppressed = self.suppressed.saturating_add(1);
+                decision.bucketed = true;
+                match self.latches.get_mut(action).and_then(|s| s.get_mut("")) {
+                    Some(latch) => {
+                        *latch = Latch {
+                            window,
+                            secs,
+                            owed: latch.owed.saturating_add(1),
+                        }
+                    }
+                    None => self.first_latch(
+                        action,
+                        "",
+                        Latch {
+                            window,
+                            secs,
+                            owed: 1,
+                        },
+                    ),
+                }
+            }
+            None => {
+                self.first_latch(
+                    action,
+                    subject,
+                    Latch {
+                        window,
+                        secs,
+                        owed: 0,
+                    },
+                );
+                self.spent += 1;
+                decision.record = true;
+            }
         }
-        self.spent += 1;
-        AuditDecision {
-            record: true,
-            summary,
+        decision
+    }
+
+    /// Take what the gate owes at `now` with no further record: the summary once its minute has
+    /// passed, and every latch whose window has passed (removed), with the count it owed. A
+    /// reading past every window (`u64::MAX`, the shutdown write) takes everything.
+    pub(crate) fn take_owed(&mut self, now: u64) -> Owed {
+        Owed {
+            summary: self.roll(now),
+            keys: self.take_expired(now),
         }
     }
 
-    /// Take what the gate owes at `now` with no further record (red: nothing yet).
-    pub(crate) fn take_owed(&mut self, _now: u64) -> Owed {
-        Owed::default()
+    /// A new minute at `now`: the budget is restored and the minute's suppressed count answered.
+    fn roll(&mut self, now: u64) -> Option<u64> {
+        let minute = now / 60;
+        if minute == self.minute {
+            return None;
+        }
+        self.minute = minute;
+        self.spent = 0;
+        let suppressed = std::mem::take(&mut self.suppressed);
+        (suppressed > 0).then_some(suppressed)
+    }
+
+    fn holds(&self, action: &str, subject: &str) -> bool {
+        self.latches
+            .get(action)
+            .is_some_and(|s| s.contains_key(subject))
     }
 }
 

@@ -166,25 +166,36 @@ pub(crate) enum ExchangeError {
     SenderConstraint(super::sender::Refusal),
 }
 
-/// Whether `sub` is safe as a self-serve subject: not empty, no `/` route separator, no control
-/// character, no leading reserved `vk_`/`user:`/`group:` prefix. The one test of a subject, for
-/// the mint and for every refusal that would write one.
+/// Why `sub` is unsafe as a self-serve subject, or `None` when it is safe: empty, a `/` route
+/// separator, a control character, or a leading reserved `vk_`/`user:`/`group:` prefix. The one
+/// test of a subject, for the mint and for every refusal that would write one.
+fn self_sub_unsafe(sub: &str) -> Option<&'static str> {
+    if sub.is_empty() {
+        Some("empty")
+    } else if sub.contains('/') {
+        Some("route_separator")
+    } else if sub.chars().any(|c| c.is_control()) {
+        Some("control_char")
+    } else if sub.starts_with("vk_") || sub.starts_with("user:") || sub.starts_with("group:") {
+        Some("reserved_prefix")
+    } else {
+        None
+    }
+}
+
+/// Whether `sub` is safe as a self-serve subject ([`self_sub_unsafe`] finds no reason).
 pub(super) fn self_sub_safe(sub: &str) -> bool {
-    let leading_reserved =
-        sub.starts_with("vk_") || sub.starts_with("user:") || sub.starts_with("group:");
-    !(sub.is_empty()
-        || sub.contains('/')
-        || sub.chars().any(|c| c.is_control())
-        || leading_reserved)
+    self_sub_unsafe(sub).is_none()
 }
 
 fn sanitize_self_sub(sub: &str) -> Result<(), ExchangeError> {
-    if !self_sub_safe(sub) {
+    if let Some(reason) = self_sub_unsafe(sub) {
+        // A subject unsafe to write is not written to the log either: its length and the reason.
         diag_debug!(
             SELF_SUBJECT_UNSAFE,
-            sub = ?sub,
-            "token-exchange: refusing a principal id unsafe as a self-serve subject (empty, a '/' \
-             route separator, a control char, or a leading reserved 'vk_'/'user:'/'group:' prefix)"
+            len = sub.len(),
+            reason,
+            "token-exchange: refusing a principal id unsafe as a self-serve subject"
         );
         return Err(ExchangeError::BadSubject);
     }
