@@ -320,10 +320,12 @@ pub(crate) enum Revoked {
     /// The provider's verifier is configured otherwise than when it verified (a rotated, retired or
     /// re-pointed credential).
     CredentialRotated,
-    /// The admin key no longer stands with its `admin` grant.
-    KeyRevoked,
-    /// The bindings or ceiling no longer admit the original method and target.
-    BindingOrCeilingLowered,
+    /// The admin key no longer stands with its `admin` grant: revoked, disabled, expired, rotated,
+    /// deleted, stripped of the grant, or no governance state to judge it in.
+    KeyNotStanding,
+    /// The provider's ceiling changed (lowered or raised), or the bindings or ceiling no longer admit
+    /// the original method and target.
+    BindingOrCeilingChanged,
 }
 
 impl Revoked {
@@ -331,8 +333,8 @@ impl Revoked {
         match self {
             Self::ProviderRemoved => "provider_removed",
             Self::CredentialRotated => "credential_rotated",
-            Self::KeyRevoked => "key_revoked",
-            Self::BindingOrCeilingLowered => "binding_or_ceiling_lowered",
+            Self::KeyNotStanding => "key_not_standing",
+            Self::BindingOrCeilingChanged => "binding_or_ceiling_changed",
         }
     }
 }
@@ -403,7 +405,7 @@ impl ExecutionAdmission {
             (Some(_), None) => return Err(Revoked::ProviderRemoved),
             // Only the ceiling differs: the verifier is the one that verified, its cap moved.
             (Some(before), Some(after)) if only_ceiling_moved(before, after) => {
-                return Err(Revoked::BindingOrCeilingLowered)
+                return Err(Revoked::BindingOrCeilingChanged)
             }
             _ => return Err(Revoked::CredentialRotated),
         }
@@ -430,7 +432,7 @@ impl ExecutionAdmission {
             None => Ok(()),
             Some(core) => match core.standing_in(app, crate::store::now()) {
                 Ok(key) if key.admin.is_some() => Ok(()),
-                _ => Err(Revoked::KeyRevoked),
+                _ => Err(Revoked::KeyNotStanding),
             },
         }
     }
@@ -439,7 +441,7 @@ impl ExecutionAdmission {
     /// request's method and target.
     fn admitting_door(&self, app: &App) -> Result<super::AdminDoor, Revoked> {
         let (_, prepared) = self.native().ok_or(Revoked::ProviderRemoved)?;
-        let door = self.door_for(app).ok_or(Revoked::BindingOrCeilingLowered)?;
+        let door = self.door_for(app).ok_or(Revoked::BindingOrCeilingChanged)?;
         if super::admin_door_admits(
             &door,
             prepared.request().method(),
@@ -447,7 +449,7 @@ impl ExecutionAdmission {
         ) {
             Ok(door)
         } else {
-            Err(Revoked::BindingOrCeilingLowered)
+            Err(Revoked::BindingOrCeilingChanged)
         }
     }
 

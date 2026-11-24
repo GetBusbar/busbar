@@ -165,6 +165,17 @@ dry run) writes no row. A request refused for its scope is not that operation's
 row: it records `admin.forbidden`, once per principal per rate window, so a client
 that keeps hammering a forbidden write cannot flood the log.
 
+An admitted admin write that waits (queued behind another change, a key revocation included)
+is judged again immediately before its effect. If its authority no longer stands, the
+caller gets the same 403 and one `admin.forbidden` row is written, outcome `rejected`,
+naming the principal it was admitted as and the route without its query; its `data` is
+`{"reason": <class>}`, one of `provider_removed` (the verifying position or its
+definition is gone), `credential_rotated` (the verifier is configured otherwise),
+`key_not_standing` (the admin key is revoked, disabled, expired, rotated, deleted or no
+longer carries its admin grant) and `binding_or_ceiling_changed` (the provider's ceiling
+changed, or the bindings or ceiling no longer admit the write). The row never carries a
+credential, header or token.
+
 `GET /audit` is the newest-first (or, with `order=asc`, oldest-first feed), filtered
 keyset list of the admin audit (`semantics: "keyset"`). Its `returned_from` and
 `returned_to` identify the actual page bounds; `retained_from`, `retained_to` and
