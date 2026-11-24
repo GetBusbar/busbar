@@ -335,3 +335,91 @@ fn a_warm_bound_key_costs_no_allocation() {
     }
     assert_eq!(crate::ThreadAllocated::bytes(), 0);
 }
+
+/// Condition 1, the registered planes: the grant kinds a key carries are also read from the
+/// process plane list (`registry::plane_decls`), which a publication of the registered planes
+/// replaces whole: it can add a kind or take one away. A key bound before such a publication is
+/// never served after it: the next admission's key is what `synthesize_bound_key` writes under the
+/// planes as they are now, widened and narrowed alike.
+///
+/// The plane list is process-wide, so the fixture runs alone in its own child process.
+#[test]
+fn a_registered_plane_publication_judges_the_next_admission_by_the_planes_it_publishes() {
+    use crate::test_hooks::member_sets::{bind, Described};
+    const CHILD: &str = "BUSBAR_BOUND_KEY_PLANE_PUBLICATION_CHILD";
+    const WITNESS: &str = "bound key plane publication fixture completed";
+    const PLANE_TERM: &str = "bkplane";
+    if std::env::var_os(CHILD).is_none() {
+        let current = std::thread::current();
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", current.name().expect("test name"), "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .expect("run the plane publication fixture in its own process");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains(WITNESS),
+            "plane publication fixture failed: {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    let plane = |scope_kinds: &'static [&'static str]| Described {
+        key: "bkplane-instance",
+        fallback: false,
+        root_term: PLANE_TERM,
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        scope_kinds,
+        member_paths: &["/members/*"],
+        member_set_paths: &["/*"],
+    };
+    let kinds = |key: &VirtualKey| -> Vec<String> {
+        key.allowed_scopes
+            .iter()
+            .flatten()
+            .map(|scope| scope.kind.clone())
+            .collect()
+    };
+    bind(&[plane(&["bkplane_a"])]);
+    let mut app = (*crate::inbound::native::tests::app()).clone();
+    app.rebind(BTreeMap::from([(
+        PROVIDER.into(),
+        BTreeMap::from([(
+            "reader".into(),
+            RoleBindingCfg {
+                group: None,
+                admin_scope: None,
+                verbs: None,
+                plane_grants: BTreeMap::from([(
+                    format!("allowed_{PLANE_TERM}"),
+                    vec![String::from("chat")],
+                )]),
+            },
+        )]),
+    )]));
+    let same_as_synthesis = |app: &App| {
+        let served = bound(app, PROVIDER, "alice", &["reader"]);
+        let direct = synthesized(app, PROVIDER, "alice", &["reader"]);
+        assert!(
+            served.as_deref() == direct.as_deref(),
+            "the key served is not what synthesis writes under the planes published now"
+        );
+        served
+    };
+    let before = same_as_synthesis(&app).expect("bound under the first publication");
+    assert_eq!(kinds(&before), ["bkplane_a"]);
+
+    // Widened: a kind the plane now declares is granted from the next admission on.
+    bind(&[plane(&["bkplane_a", "bkplane_b"])]);
+    let widened = same_as_synthesis(&app).expect("bound under the widened publication");
+    assert_eq!(kinds(&widened), ["bkplane_a", "bkplane_b"]);
+
+    // Narrowed: a kind the plane no longer declares is not granted from the next admission on.
+    bind(&[plane(&["bkplane_b"])]);
+    let narrowed = same_as_synthesis(&app).expect("bound under the narrowed publication");
+    assert_eq!(kinds(&narrowed), ["bkplane_b"]);
+
+    println!("{WITNESS}");
+}
