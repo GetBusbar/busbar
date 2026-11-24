@@ -350,7 +350,11 @@ async fn a_fetch_whose_scheme_no_handed_over_transport_carries_is_refused_before
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let io = super::super::net::test_io();
-    io.carry_framed(vec![carrier(core_carrier::FRAMED_DUPLEX)], storage(), framer);
+    io.carry_framed(
+        vec![carrier(core_carrier::FRAMED_DUPLEX)],
+        storage(),
+        framer,
+    );
     let judge = Fixed1 {
         addrs: vec![addr],
         asked: Mutex::default(),

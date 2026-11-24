@@ -571,7 +571,7 @@ crate::kind! {
         /// "How is this pool doing now?" for the plane's admin views (beside TRUST_STATE). Tail = the pool
         /// name (UTF-8, 1..=128 bytes), a pool of this instance's own block. Allowed in `request` and `piece`
         /// answers only (BadRecords elsewhere); a DATA unit's answer may not state it. Answered by
-        /// POOL_HEALTH_ANS (P_POOL), in intent order.
+        /// MEMBER_SET_HEALTH_ANS (P_SET), in intent order.
         pub struct MemberSetRec {
             pub check: u32,
             pub _r: u32,
@@ -803,7 +803,7 @@ crate::kind! {
             /// the stream's U64Rec in a rendezvous stream's one P_HEAD piece on a D_ROUTE_MEDIA route. Never in
             /// an answer.
             STREAM_KIND = 0x017E;
-            /// The pool-health intent (PoolRec + pool name) and its core-built answer (PoolAns, P_POOL).
+            /// The pool-health intent (PoolRec + pool name) and its core-built answer (MemberSetAns, P_SET).
             MEMBER_SET_HEALTH = 0x0174;
             MEMBER_SET_HEALTH_ANS = 0x0175;
             /// A1 open request body (plane 1.0, additive): an empty record, allowed only in exchange 0's `upstream`
@@ -1371,7 +1371,7 @@ crate::kind! {
             ISSUE_ONCE: u32 = 1;
             MAX_ISSUED_RECORD: u64 = 65_536;
             P_ISSUED: u32 = 0x400_0000;
-        /// The FROM_CORE flag carrying POOL_HEALTH_ANS*, in intent order.
+        /// The FROM_CORE flag carrying MEMBER_SET_HEALTH_ANS*, in intent order.
             P_SET: u32 = 0x800_0000;
         /// 1.6 growth, the one generic "core ends a held unit with a reason" signal (SESSION-BUDGET-CUT,
         /// SESSION-DRAIN), FROM_CORE, exchange 0, sent only to an image that stated D_ENDING and only on a live

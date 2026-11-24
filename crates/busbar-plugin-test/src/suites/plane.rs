@@ -525,7 +525,8 @@ pub(super) fn run(
             let mut catalog_body = Reply::new();
             encode_catalog(&mut catalog_body, &["suite-member"])
                 .expect("plane suite: a catalog fits a reply");
-            if let Some(status) = render_status(&*port, &req, p::RENDER_CATALOG, catalog_body.as_bytes())
+            if let Some(status) =
+                render_status(&*port, &req, p::RENDER_CATALOG, catalog_body.as_bytes())
             {
                 assert_eq!(
                     status, 200,
