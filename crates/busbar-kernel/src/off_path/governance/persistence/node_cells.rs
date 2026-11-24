@@ -17,7 +17,8 @@
 //!   `N | NODE_USAGE | bucket | window_be8 | lane | counter | era | node_be8`
 //! - metering row: namespace `partition(NODE_METERING, day_be8)`, key
 //!   `N | NODE_METERING | day_be8 | key_id | lane | provider | priced_from_ms_be8 |
-//!    key_group_at_use | pricing_version | role | counter | node_be8`
+//!    key_group_at_use | pricing_version | counter | node_be8` (no role part: selected-session money
+//!   is deleted, rule a)
 //! - partition index (prune discovery, as the shared ledger's): namespace `NODE_USAGE` or
 //!   `NODE_METERING`, key `P | time_be8`, value `0x01 | time_be8`. Identical bytes from every node.
 //! - `counter` is `R` (admitted requests), `B` (billable requests) or `U` followed by the unit name.
@@ -203,8 +204,6 @@ pub struct MeterCell {
     pub priced_from_ms: u64,
     pub key_group_at_use: String,
     pub pricing_version: String,
-    /// Opaque selected accounting role; empty is the legacy (unselected) row.
-    pub role: String,
     pub counter: Counter,
 }
 impl NodeCell for MeterCell {
@@ -224,13 +223,11 @@ impl NodeCell for MeterCell {
             self.priced_from_ms.to_be_bytes().to_vec(),
             self.key_group_at_use.as_bytes().to_vec(),
             self.pricing_version.as_bytes().to_vec(),
-            self.role.as_bytes().to_vec(),
             self.counter.bytes(),
         ]
     }
     fn from_parts(parts: &[&[u8]]) -> Option<Self> {
-        let [day, key_id, lane, provider, priced_from_ms, group, pricing_version, role, counter] =
-            parts
+        let [day, key_id, lane, provider, priced_from_ms, group, pricing_version, counter] = parts
         else {
             return None;
         };
@@ -242,7 +239,6 @@ impl NodeCell for MeterCell {
             priced_from_ms: be_u64(priced_from_ms)?,
             key_group_at_use: text(group)?,
             pricing_version: text(pricing_version)?,
-            role: text(role)?,
             counter: Counter::parse(counter)?,
         })
     }
