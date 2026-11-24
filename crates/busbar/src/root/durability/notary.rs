@@ -347,6 +347,17 @@ struct Notary {
     drain_clock: Option<Arc<busbar_kernel::governance::drain::DrainClock>>,
 }
 
+/// Test-only (PERF-1 B, T-B1): while set, the process's notaries start no page, as a slow or
+/// stalled notary would; the page in flight, if any, still finishes.
+#[cfg(test)]
+static HOLD_PAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Test-only (PERF-1 B, T-B1): hold (or release) every notary's next page.
+#[cfg(test)]
+pub(crate) fn hold_pages(held: bool) {
+    HOLD_PAGES.store(held, Ordering::Release);
+}
+
 /// START THE NOTARY on the current runtime (the control runtime, from boot), with the cut's floor
 /// (b) source. On an Ephemeral journal the notary takes the
 /// journal's one cut and calls it after each confirmed stamp (SEALING-FIX §3.9).
@@ -932,6 +943,10 @@ impl Notary {
     /// Step 5: start a sign over `committed_through + 1 ..= head.seq`, or park.
     fn maybe_sign(&mut self, now: Instant, head: &Head) {
         if self.signing.is_some() || self.inflight.is_some() || self.stopping {
+            return;
+        }
+        #[cfg(test)]
+        if HOLD_PAGES.load(Ordering::Acquire) {
             return;
         }
         if head.seq <= self.committed_through {

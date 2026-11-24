@@ -41,6 +41,8 @@ impl std::error::Error for CapacityDenied {}
 #[derive(Debug)]
 struct Counts {
     total: Arc<Semaphore>,
+    #[cfg(any(test, feature = "test-support"))]
+    total_limit: usize,
     data: Arc<Semaphore>,
     data_limit: usize,
 }
@@ -87,6 +89,8 @@ impl ProcessAdmission {
             let data_limit = max_requests - reserved;
             Counts {
                 total: Arc::new(Semaphore::new(max_requests)),
+                #[cfg(any(test, feature = "test-support"))]
+                total_limit: max_requests,
                 data: Arc::new(Semaphore::new(data_limit)),
                 data_limit,
             }
@@ -112,6 +116,15 @@ impl ProcessAdmission {
     pub fn used(&self) -> (usize, usize) {
         let (total, data) = unpack(self.bytes.load(Ordering::Relaxed));
         (total as usize, data as usize)
+    }
+
+    /// Places (count permits, of either class) held now: one per request in flight.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn places_in_use(&self) -> usize {
+        self.counts.as_ref().map_or(0, |counts| {
+            counts.total_limit - counts.total.available_permits()
+        })
     }
 
     /// Immediate admission for network listeners. Never wait behind another request.
@@ -178,7 +191,7 @@ impl ProcessAdmission {
 
     fn lease(self: &Arc<Self>, class: AdmissionClass, permits: Permits) -> RequestLease {
         RequestLease(Arc::new(LeaseInner {
-            _permits: permits,
+            permits: std::sync::Mutex::new(permits),
             budget: Arc::clone(self),
             class,
         }))
@@ -307,7 +320,9 @@ impl Future for AcquirePair {
 
 #[derive(Debug)]
 struct LeaseInner {
-    _permits: Permits,
+    /// The request's places while its flight lasts; empty once [`RequestLease::end_flight`] gave
+    /// them back (its bytes stay charged to their credits).
+    permits: std::sync::Mutex<Permits>,
     budget: Arc<ProcessAdmission>,
     class: AdmissionClass,
 }
@@ -371,6 +386,23 @@ impl RequestLease {
     #[must_use]
     pub fn class(&self) -> AdmissionClass {
         self.0.class
+    }
+
+    /// THE FLIGHT ENDED (PERF-1 B): give this request's places back, its total count then its
+    /// covering Data count, the order a dropped lease gives them back in, while every byte
+    /// credit it charged stays valid and charged. Called where the request's answer was
+    /// delivered or its carrier retired; whatever custody of it is still retained (its audit
+    /// line, its money, its notary receipt) then waits on bytes, never on a place. Idempotent:
+    /// a lease whose flight ended, or a shed lease that held no place, gives back nothing.
+    pub fn end_flight(&self) {
+        let permits = std::mem::take(
+            &mut *self
+                .0
+                .permits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        drop(permits);
     }
 
     /// Reserve before retaining decoded input or making an independent copy.

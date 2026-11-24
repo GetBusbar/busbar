@@ -278,3 +278,145 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
     })
     .await;
 }
+
+/// PERF-1b: the retirement sweep does no money work for an entry that cannot retire yet. An entry
+/// retires only once the notary has delivered its original receipt; before that, every sweep used
+/// to resolve its fee transfers again (an awaited Store read per entry per sweep, on the control
+/// runtime), so a sweep cost every held entry and the main thread saturated as the book grew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sweep_resolves_no_fees_for_an_entry_the_notary_has_not_receipted() {
+    const UNITS: usize = 400;
+    let upstream = kept_alive_upstream().await;
+    let card = RateCard {
+        lanes: busbar_contract::json::json!({ MODEL: { "units": llm_lane_units(2000, 8000, 0, 2000) } }),
+        per_request_fee: 0,
+    };
+    with_native_fixture(deployment(card, &upstream), |fixture| async move {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let client = reqwest::Client::builder()
+            .pool_max_idle_per_host(CLIENTS)
+            .build()
+            .expect("the client builds");
+
+        serve(&client, addr, POOL, true, UNITS).await;
+        let (_, held) = settled_heap(&fixture).await;
+        let premature = fixture
+            .node
+            .fees_resolved_unreceipted
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            premature, 0,
+            "the sweep resolved fee transfers {premature} times for entries the notary had not \
+             receipted, over {UNITS} served units ({held})"
+        );
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}
+
+/// PERF-1 B (T-B1): a slow notary holds a finished unit's bytes, never its place. With
+/// `max_inbound_concurrent: 2` the gateway has one Data place (the other is the Operator reserve)
+/// and the notary signs no page, so no unit can retire: 100 sequential calls are each answered
+/// 200, the place is back as each answer is delivered, the book holds all 100 finished units and
+/// what they keep charged is bytes, at most [`RETAINED_UNIT_BYTES`] each. A unit that kept its
+/// request's place until it retired turned any durability delay into 503 "gateway full" at
+/// concurrency 1.
+///
+/// [`RETAINED_UNIT_BYTES`]: crate::root::plane_node::RETAINED_UNIT_BYTES
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_unit_gives_its_place_back_while_the_notary_holds_its_receipt() {
+    use crate::root::plane_node::RETAINED_UNIT_BYTES;
+    const UNITS: usize = 100;
+    let upstream = kept_alive_upstream().await;
+    let card = RateCard {
+        lanes: busbar_contract::json::json!({ MODEL: { "units": llm_lane_units(2000, 8000, 0, 2000) } }),
+        per_request_fee: 0,
+    };
+    let mut deployment = deployment(card, &upstream);
+    deployment
+        .sections
+        .push_str("limits:\n  max_inbound_concurrent: 2\n");
+    with_native_fixture(deployment, |fixture| async move {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let client = reqwest::Client::builder()
+            .pool_max_idle_per_host(1)
+            .build()
+            .expect("the client builds");
+
+        crate::root::durability::notary::hold_pages(true);
+        let held = fixture.node.native_pending();
+        let (_, charged_before) = fixture.admission.used();
+        for call in 0..UNITS {
+            let response = client
+                .post(format!("http://{addr}/v1/chat/completions"))
+                .json(&busbar_contract::json::json!({
+                    "model": MODEL,
+                    "messages": [{"role": "user", "content": "hi"}],
+                }))
+                .send()
+                .await
+                .expect("the chat call is answered");
+            let status = response.status();
+            let body = response.bytes().await.expect("the whole answer reads");
+            assert_eq!(
+                status,
+                200,
+                "call {call} of {UNITS}, one place and the notary held, was answered {status} \
+                 ({} places in use, {} units held): {}",
+                fixture.admission.places_in_use(),
+                fixture.node.native_pending(),
+                String::from_utf8_lossy(&body)
+            );
+            // The unit's end runs beside its delivered answer: its place is back soon after.
+            let freed = tokio::time::timeout(Duration::from_secs(5), async {
+                while fixture.admission.places_in_use() != 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .is_ok();
+            assert!(
+                freed,
+                "call {call}: its delivered unit still holds its place ({} places in use, {} \
+                 units held)",
+                fixture.admission.places_in_use(),
+                fixture.node.native_pending()
+            );
+        }
+        assert_eq!(
+            fixture.node.native_pending(),
+            held + UNITS,
+            "with the notary held every finished unit stays retained"
+        );
+        let (_, charged_after) = fixture.admission.used();
+        let charged = charged_after.saturating_sub(charged_before);
+        assert!(
+            charged > 0 && charged <= UNITS * RETAINED_UNIT_BYTES,
+            "{UNITS} retained units keep {charged} B charged to the Data account (bound \
+             {RETAINED_UNIT_BYTES} B each)"
+        );
+
+        // The notary resumes: every unit retires and settles.
+        crate::root::durability::notary::hold_pages(false);
+        let (_, settled) = settled_heap(&fixture).await;
+        assert_eq!(
+            fixture.node.native_pending(),
+            0,
+            "the units retire once the notary resumes ({settled})"
+        );
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}
