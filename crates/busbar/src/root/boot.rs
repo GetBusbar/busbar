@@ -86,23 +86,10 @@ fn authorize_native_image(bytes: &[u8], display: &str) -> Result<(), String> {
     }
 }
 
+/// Admit the store's record format, converting an older one this release reads (#319 r4 §5).
 pub(crate) async fn admit_format(
     backend: busbar_contract::persistence::axis::OpenedBackend,
     initialize_empty: bool,
-) -> Result<busbar_kernel::persistence::startup::Startup, String> {
-    admit_format_with(
-        backend,
-        initialize_empty,
-        busbar_migrate::records::RECORD_STEPS,
-    )
-    .await
-}
-
-/// [`admit_format`] converting older record formats with `steps` (#319 r4 §5).
-pub(crate) async fn admit_format_with(
-    backend: busbar_contract::persistence::axis::OpenedBackend,
-    initialize_empty: bool,
-    steps: &'static [busbar_migrate::records::RecordStep],
 ) -> Result<busbar_kernel::persistence::startup::Startup, String> {
     use busbar_kernel::persistence::{
         facade::Limits,
@@ -125,7 +112,7 @@ pub(crate) async fn admit_format_with(
     .map_err(|error| format!("Store format admission refused: {error:?}"))?
     // An older record format this release converts is opened and converted here, before any
     // ordinary admission, overlay read, hydration or listener (#319 r4 §5).
-    .with_format_chain(Arc::new(super::migrate_records::Chain(steps)));
+    .with_format_chain(Arc::new(super::migrate_records::Chain));
     let mut waits = 0u32;
     loop {
         let advanced = match startup.advance().await {
@@ -166,7 +153,7 @@ pub(crate) async fn admit_format_with(
                     "converting this store's records from format {} (the whole fleet must be stopped)",
                     owner.format()
                 );
-                let rows = super::migrate_records::evolve(owner, steps).await?;
+                let rows = super::migrate_records::evolve(owner).await?;
                 tracing::info!(
                     target: "busbar::migrate",
                     "the store's records were converted ({rows} rows); admitting"

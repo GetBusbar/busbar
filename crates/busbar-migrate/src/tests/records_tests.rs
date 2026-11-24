@@ -742,19 +742,6 @@ fn manifest_of(mem: &Mem) -> Vec<u8> {
         .unwrap()
 }
 
-/// The fixture step 1 → 2: prefixes every value of DATA_NS with `2:`.
-fn to_two(_: NamespaceId, _: &[u8], value: &[u8]) -> Result<SecureVec, Refusal> {
-    let mut out = b"2:".to_vec();
-    out.extend_from_slice(value);
-    Ok(SecureVec::from(out))
-}
-
-const FIXTURE: &[RecordStep] = &[RecordStep {
-    from: 1,
-    namespaces: &[DATA_NS],
-    convert: to_two,
-}];
-
 fn evolve_store(rows: usize, format: u32, tail: u32) -> Mem {
     let mem = Mem::default();
     mem.put(
@@ -768,21 +755,18 @@ fn evolve_store(rows: usize, format: u32, tail: u32) -> Mem {
     mem
 }
 
-fn evolve_once(mem: &Mem, steps: &[RecordStep], current: u32) -> Result<Option<u64>, Refusal> {
+fn evolve_once(mem: &Mem) -> Result<Option<u64>, Refusal> {
     let bytes = manifest_of(mem);
     let format = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
     let tail = u32::from_le_bytes(bytes[72..76].try_into().unwrap());
-    evolve_with(
+    evolve(
         mem,
-        steps,
-        current,
         &Manifest {
             ns: MANIFEST_NS,
             key: b"active",
             bytes: &bytes,
             format,
             migrating_to: tail,
-            encode: &manifest_bytes,
         },
     )
     .and_then(|publication| {
@@ -792,62 +776,7 @@ fn evolve_once(mem: &Mem, steps: &[RecordStep], current: u32) -> Result<Option<u
     })
 }
 
-/// (h) The record-format chain: a format-1 store with 9,000 rows is admitted at 2, every row
-/// converted, manifest (2, 0), one RECORDS_EVOLVED; killed after a page it resumes from the cursor
-/// with no row converted twice. (#319 r4 §7.3: the flip is its own zero-payload commit after the
-/// last page; see `the_final_publication_is_an_empty_commit_after_the_payload`.)
-#[test]
-fn the_record_format_chain_converts_in_pages_and_flips_atomically() {
-    let mem = opened_store(9000);
-    assert_eq!(evolve_once(&mem, FIXTURE, 2), Ok(Some(9000)));
-    assert_eq!(manifest_of(&mem), manifest_bytes(2, 0));
-    assert!(mem
-        .rows
-        .borrow()
-        .iter()
-        .filter(|((ns, _), _)| *ns == DATA_NS.0)
-        .all(|(_, v)| v.as_slice() == b"2:v"));
-    assert_eq!(
-        *mem.audit.borrow(),
-        vec![Audit::RecordsEvolved {
-            from: 1,
-            to: 2,
-            rows: 9000
-        }]
-    );
-    assert!(!mem
-        .rows
-        .borrow()
-        .contains_key(&(MANIFEST_NS.0, CURSOR_KEY.to_vec())));
-
-    // Killed after the first page: manifest (1, 2) and a cursor; the next boot resumes.
-    let mem = opened_store(9000);
-    mem.crash_at.set(Some(2));
-    assert!(evolve_once(&mem, FIXTURE, 2).is_err());
-    assert_eq!(manifest_of(&mem), manifest_bytes(1, 2));
-    mem.crash_at.set(None);
-    assert_eq!(evolve_once(&mem, FIXTURE, 2), Ok(Some(9000)));
-    assert!(
-        mem.rows
-            .borrow()
-            .iter()
-            .filter(|((ns, _), _)| *ns == DATA_NS.0)
-            .all(|(_, v)| v.as_slice() == b"2:v"),
-        "no row converted twice"
-    );
-
-    // A fault in the last payload page: manifest still (1, 2), the last page unconverted.
-    let mem = opened_store(9000);
-    mem.crash_at.set(Some(3));
-    assert!(evolve_once(&mem, FIXTURE, 2).is_err());
-    assert_eq!(manifest_of(&mem), manifest_bytes(1, 2));
-    assert_eq!(
-        mem.rows.borrow().get(&(DATA_NS.0, b"r08999".to_vec())),
-        Some(&b"v".to_vec())
-    );
-}
-
-/// The production chain advances 1 -> 2 without reading or rewriting any payload row.
+/// The record-format step advances 1 -> 2 without reading or rewriting any payload row.
 #[test]
 fn the_production_chain_preserves_payloads_and_refuses_future_formats() {
     assert_eq!(RECORD_FORMAT, 2);
@@ -856,9 +785,9 @@ fn the_production_chain_preserves_payloads_and_refuses_future_formats() {
     mem.put(
         MANIFEST_NS,
         CURSOR_KEY.to_vec(),
-        initial_cursor(RECORD_STEPS, 1).unwrap(),
+        initial_cursor(1).unwrap(),
     );
-    assert_eq!(evolve_once(&mem, RECORD_STEPS, RECORD_FORMAT), Ok(Some(0)));
+    assert_eq!(evolve_once(&mem), Ok(Some(0)));
     assert_eq!(manifest_of(&mem), manifest_bytes(2, 0));
     assert_eq!(mem.scans.get(), 0);
     for i in 0..3 {
@@ -872,7 +801,7 @@ fn the_production_chain_preserves_payloads_and_refuses_future_formats() {
     for (format, tail) in [(2, 3), (3, 0)] {
         let mem = evolve_store(3, format, tail);
         assert_eq!(
-            evolve_once(&mem, RECORD_STEPS, RECORD_FORMAT)
+            evolve_once(&mem)
                 .unwrap_err()
                 .word(),
             "NEWER"
@@ -880,7 +809,7 @@ fn the_production_chain_preserves_payloads_and_refuses_future_formats() {
         assert_eq!(mem.commits.get(), 0);
     }
     let mem = evolve_store(3, 2, 0);
-    assert_eq!(evolve_once(&mem, RECORD_STEPS, RECORD_FORMAT), Ok(None));
+    assert_eq!(evolve_once(&mem), Ok(None));
     assert_eq!((mem.scans.get(), mem.commits.get()), (0, 0));
 }
 
@@ -1041,21 +970,16 @@ fn evolve_through(
     store: &dyn RecordStore,
     finalize: &dyn Fn(Candidate, u32) -> Result<Committed, StoreFail>,
     mem: &Mem,
-    steps: &[RecordStep],
-    current: u32,
 ) -> Result<Option<u64>, Refusal> {
     let bytes = manifest_of(mem);
-    evolve_with(
+    evolve(
         store,
-        steps,
-        current,
         &Manifest {
             ns: MANIFEST_NS,
             key: b"active",
             bytes: &bytes,
             format: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
             migrating_to: u32::from_le_bytes(bytes[72..76].try_into().unwrap()),
-            encode: &manifest_bytes,
         },
     )
     .and_then(|publication| {
@@ -1074,110 +998,6 @@ fn data_values(mem: &Mem) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// #319 r4 §7.3: a short native page is not exhaustion. Nine rows behind a store that answers
-/// two per page are all converted before the manifest reads Current, and the audit counts nine.
-#[test]
-fn record_format_short_page_cannot_publish_current_with_unconverted_rows() {
-    let mem = opened_store(9);
-    let store = Capped::new(&mem, 2);
-    assert_eq!(
-        evolve_through(&store, &|c, f| store.finalize(c, f), &mem, FIXTURE, 2),
-        Ok(Some(9))
-    );
-    assert_eq!(manifest_of(&mem), manifest_bytes(2, 0));
-    assert!(data_values(&mem).iter().all(|v| v.as_slice() == b"2:v"));
-    assert_eq!(
-        *mem.audit.borrow(),
-        vec![Audit::RecordsEvolved {
-            from: 1,
-            to: 2,
-            rows: 9
-        }]
-    );
-}
-
-fn to_three(_: NamespaceId, _: &[u8], value: &[u8]) -> Result<SecureVec, Refusal> {
-    let old = value
-        .strip_prefix(b"2:")
-        .ok_or_else(|| Refusal::Verify("step 2 requires format-2 input".to_owned()))?;
-    let mut out = b"3:".to_vec();
-    out.extend_from_slice(old);
-    Ok(SecureVec::from(out))
-}
-
-const CHAIN: &[RecordStep] = &[
-    RecordStep {
-        from: 1,
-        namespaces: &[DATA_NS],
-        convert: to_two,
-    },
-    RecordStep {
-        from: 2,
-        namespaces: &[DATA_NS],
-        convert: to_three,
-    },
-];
-
-/// #319 r4 §7.3: a 1 → 2 → 3 chain never publishes a Current format-2 manifest (a format-2 binary
-/// would admit ordinary serving mid-chain); the dataset stays closed until format 3, tail 0.
-#[test]
-fn record_format_chain_never_publishes_intermediate_current() {
-    let mem = opened_store(3);
-    let mut store = Capped::new(&mem, PAGE);
-    store.intermediate = Some(2);
-    assert_eq!(
-        evolve_through(&store, &|c, f| store.finalize(c, f), &mem, CHAIN, 3),
-        Ok(Some(6))
-    );
-    assert!(
-        !store.published_intermediate.get(),
-        "a Current format-2 manifest admits a format-2 runtime during a target-3 migration"
-    );
-    assert_eq!(manifest_of(&mem), manifest_bytes(3, 0));
-    assert!(data_values(&mem).iter().all(|v| v.as_slice() == b"3:v"));
-    assert_eq!(
-        *mem.audit.borrow(),
-        vec![
-            Audit::RecordsEvolved {
-                from: 1,
-                to: 2,
-                rows: 3
-            },
-            Audit::RecordsEvolved {
-                from: 2,
-                to: 3,
-                rows: 3
-            },
-        ]
-    );
-}
-
-/// #319 r4 §7.3: payload drains through ordinary pages, then a separate zero-payload commit
-/// publishes Current. A fault in that completion leaves every row converted under the nonzero
-/// tail; the next run publishes once, with one audit, converting nothing twice.
-#[test]
-fn the_final_publication_is_an_empty_commit_after_the_payload() {
-    // 9,000 rows, the step opened by admission: three pages, then the completion (commit 4).
-    let mem = opened_store(9000);
-    mem.crash_at.set(Some(4));
-    assert!(evolve_once(&mem, FIXTURE, 2).is_err());
-    assert_eq!(manifest_of(&mem), manifest_bytes(1, 2));
-    assert!(data_values(&mem).iter().all(|v| v.as_slice() == b"2:v"));
-    assert!(mem.audit.borrow().is_empty());
-    mem.crash_at.set(None);
-    assert_eq!(evolve_once(&mem, FIXTURE, 2), Ok(Some(9000)));
-    assert_eq!(manifest_of(&mem), manifest_bytes(2, 0));
-    assert!(data_values(&mem).iter().all(|v| v.as_slice() == b"2:v"));
-    assert_eq!(
-        *mem.audit.borrow(),
-        vec![Audit::RecordsEvolved {
-            from: 1,
-            to: 2,
-            rows: 9000
-        }]
-    );
-}
-
 /// #319 r4 §7.3: the cursor is the versioned five-cell value. The prototype three-cell cursor, or
 /// any unknown version, is VERIFY before any write.
 #[test]
@@ -1193,7 +1013,7 @@ fn a_prototype_or_unknown_cursor_is_verify_before_any_write() {
     for cursor in [prototype, unknown] {
         let mem = evolve_store(3, 1, 2);
         mem.put(MANIFEST_NS, CURSOR_KEY.to_vec(), cursor);
-        assert_eq!(evolve_once(&mem, FIXTURE, 2).unwrap_err().word(), "VERIFY");
+        assert_eq!(evolve_once(&mem).unwrap_err().word(), "VERIFY");
         assert_eq!(mem.commits.get(), 0);
         assert!(data_values(&mem).iter().all(|v| v.as_slice() == b"v"));
     }
@@ -1213,21 +1033,21 @@ fn a_short_import_page_is_not_the_end_of_import() {
     assert!(mem.import().is_empty(), "IMPORT drained");
 }
 
-/// The initial v1 cursor of a one-namespace step, as the kernel's opening writes it.
+/// The initial v1 cursor of the step (it names no namespace), as the kernel's opening writes it.
 fn initial_cursor_bytes() -> Vec<u8> {
     cells::value(&[
         Cell::Int(1),
         Cell::Int(0),
         Cell::Int(0),
         Cell::Blob(b""),
-        Cell::Blob(&[0; 8]),
+        Cell::Blob(b""),
     ])
 }
 
 /// A format-1 store the kernel's admission already opened for the step to 2: manifest (1, 2) and
 /// the step's initial cursor (#319 r4 §6).
 fn opened_store(rows: usize) -> Mem {
-    assert_eq!(initial_cursor(FIXTURE, 1), Some(initial_cursor_bytes()));
+    assert_eq!(initial_cursor(1), Some(initial_cursor_bytes()));
     let mem = evolve_store(rows, 1, 2);
     mem.put(MANIFEST_NS, CURSOR_KEY.to_vec(), initial_cursor_bytes());
     mem
@@ -1239,7 +1059,7 @@ fn opened_store(rows: usize) -> Mem {
 #[test]
 fn the_driver_never_opens_a_step_itself() {
     let mem = evolve_store(3, 1, 0);
-    assert_eq!(evolve_once(&mem, FIXTURE, 2).unwrap_err().word(), "VERIFY");
+    assert_eq!(evolve_once(&mem).unwrap_err().word(), "VERIFY");
     assert_eq!(
         (mem.commits.get(), mem.registers.get(), mem.scans.get()),
         (0, 0, 0)
@@ -1255,8 +1075,8 @@ fn the_final_publication_is_not_an_ordinary_commit() {
     let mut store = Capped::new(&mem, PAGE);
     store.intermediate = Some(2);
     assert_eq!(
-        evolve_through(&store, &|c, f| store.finalize(c, f), &mem, FIXTURE, 2),
-        Ok(Some(5))
+        evolve_through(&store, &|c, f| store.finalize(c, f), &mem),
+        Ok(Some(0))
     );
     assert!(
         !store.published_intermediate.get(),
@@ -1265,103 +1085,31 @@ fn the_final_publication_is_not_an_ordinary_commit() {
     assert_eq!(manifest_of(&mem), manifest_bytes(2, 0));
 }
 
-/// A store that refuses (never-uncertain, nothing applied) any commit carrying more than
-/// `max` converted rows, recording the size of every candidate it was sent.
-struct Refusing<'a> {
-    mem: &'a Mem,
-    max: usize,
-    sizes: RefCell<Vec<usize>>,
-}
-
-impl Refusing<'_> {
-    fn rows_in(c: &Candidate) -> usize {
-        c.put.iter().filter(|(ns, _, _)| *ns == DATA_NS).count()
-    }
-}
-
-/// #319 r4 §7.2: a refused page shrinks to its first half, as fresh candidates, down to one
-/// complete row; every row is still converted, no applied candidate exceeds what the store took,
-/// and the audit counts every row once.
+/// #319 r4 §7.3: the step's one completion is a separate zero-payload commit. A fault in it leaves
+/// the tail kept and every row as it was; the next run publishes once, with one audit.
 #[test]
-fn a_refused_page_halves_to_complete_rows_and_converts_everything() {
-    let mem = opened_store(9);
-    let store = Refusing {
-        mem: &mem,
-        max: 2,
-        sizes: RefCell::new(Vec::new()),
-    };
-    assert_eq!(
-        evolve_through(&store, &|c, f| store.finalize(c, f), &mem, FIXTURE, 2),
-        Ok(Some(9))
-    );
-    assert!(data_values(&mem).iter().all(|v| v.as_slice() == b"2:v"));
+fn a_fault_in_the_final_publication_is_resumed_and_publishes_once() {
+    let mem = opened_store(9000);
+    mem.crash_at.set(Some(1));
+    let bytes = manifest_of(&mem);
+    let step = evolve_once(&mem);
+    assert!(step.is_err());
+    assert_eq!(manifest_of(&mem), bytes);
+    assert_eq!(manifest_of(&mem), manifest_bytes(1, 2));
+    assert!(data_values(&mem).iter().all(|v| v.as_slice() == b"v"));
+    assert!(mem.audit.borrow().is_empty());
+    mem.crash_at.set(None);
+    assert_eq!(evolve_once(&mem), Ok(Some(0)));
     assert_eq!(manifest_of(&mem), manifest_bytes(2, 0));
+    assert!(data_values(&mem).iter().all(|v| v.as_slice() == b"v"));
     assert_eq!(
         *mem.audit.borrow(),
         vec![Audit::RecordsEvolved {
             from: 1,
             to: 2,
-            rows: 9
+            rows: 0
         }]
     );
-    assert_eq!(
-        store.sizes.borrow().first(),
-        Some(&9),
-        "the first candidate carries the whole page"
-    );
-}
-
-/// #319 r4 §7.2: a store that refuses even one row stops the conversion after 1 + floor(log2 n)
-/// sizing candidates (9, 4, 2, 1), as STORE, with the cursor and the tail exactly as committed.
-#[test]
-fn a_one_row_refusal_stops_after_bounded_halving() {
-    let mem = opened_store(9);
-    let store = Refusing {
-        mem: &mem,
-        max: 0,
-        sizes: RefCell::new(Vec::new()),
-    };
-    assert_eq!(
-        evolve_through(&store, &|c, f| store.finalize(c, f), &mem, FIXTURE, 2)
-            .unwrap_err()
-            .word(),
-        "STORE"
-    );
-    assert_eq!(*store.sizes.borrow(), vec![9, 4, 2, 1]);
-    assert_eq!(manifest_of(&mem), manifest_bytes(1, 2));
-    assert_eq!(
-        mem.rows
-            .borrow()
-            .get(&(MANIFEST_NS.0, CURSOR_KEY.to_vec()))
-            .cloned(),
-        Some(initial_cursor_bytes())
-    );
-    assert!(data_values(&mem).iter().all(|v| v.as_slice() == b"v"));
-}
-
-impl RecordStore for Refusing<'_> {
-    fn scan(&self, ns: NamespaceId, after: Option<&[u8]>, limit: u32) -> Result<Page, StoreFail> {
-        self.mem.scan(ns, after, limit)
-    }
-
-    fn read(&self, ns: NamespaceId, key: &[u8]) -> Result<Option<SecureVec>, StoreFail> {
-        self.mem.read(ns, key)
-    }
-
-    fn commit(&self, c: Candidate) -> Result<Committed, StoreFail> {
-        let rows = Self::rows_in(&c);
-        if rows > 0 {
-            self.sizes.borrow_mut().push(rows);
-        }
-        if rows > self.max {
-            return Ok(Committed::Refused);
-        }
-        self.mem.commit(c)
-    }
-
-    fn register(&self) -> Result<(), StoreFail> {
-        self.mem.register()
-    }
 }
 
 /// The final publication as the kernel applies it: the completion with the Current manifest.
@@ -1377,12 +1125,6 @@ impl Mem {
 }
 
 impl Capped<'_> {
-    fn finalize(&self, c: Candidate, format: u32) -> Result<Committed, StoreFail> {
-        self.mem.finalize(c, format)
-    }
-}
-
-impl Refusing<'_> {
     fn finalize(&self, c: Candidate, format: u32) -> Result<Committed, StoreFail> {
         self.mem.finalize(c, format)
     }
