@@ -32,7 +32,7 @@ fn line(era: signed::BillingEra) -> AuditRecord {
                     preparation: n,
                     dispatch: Some(n),
                 },
-                kind: signed::TargetKind::Model,
+                kind: signed::TargetKind::Lane,
                 instance: "p".into(),
                 lane: "p\u{1f}model".into(),
                 provider: Some("actual-provider".into()),
