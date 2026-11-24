@@ -1020,3 +1020,37 @@ fn the_credential_form_seam_is_entered_only_for_a_bound_credential_login() {
         "a bound credential login (offered, as the held LDAP pin bump offers it)"
     );
 }
+
+/// Review 2B point 5: the bind refuses a hosted login whose `public_url` cannot carry its
+/// redirect, so a bound method carries the public URL it checked: its view names it, and the
+/// redirect address BEGIN and COMPLETE require is `<that URL>/auth/token`, read from the bound
+/// method rather than from the generation's optional field with an empty default.
+#[tokio::test]
+async fn a_bound_method_carries_the_public_url_its_bind_checked() {
+    let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+    let mut app = bound_app(port.clone());
+    assert_eq!(
+        login_method(&app, METHOD).map(|view| view.public_url),
+        Some(Arc::from("https://busbar.example")),
+        "the view carries the checked public URL"
+    );
+    // The generation's field is not read again: the checked URL is the bound method's.
+    app.public_url = None;
+    let start = begin(&app)
+        .await
+        .unwrap_or_else(|outcome| panic!("the checked redirect address begins: {outcome:?}"));
+    assert!(
+        matches!(
+            complete(&app, &start.sealed_state, "state-key-1").await.0,
+            LoginJudged::Plugin(_)
+        ),
+        "the checked redirect address completes"
+    );
+    assert_eq!(
+        begin_redirect_judged(&app, METHOD, "/auth/token", "state-key-1", "nonce-1")
+            .await
+            .err(),
+        Some(LoginJudged::NotRun),
+        "no empty-default redirect address is the generation's own"
+    );
+}
