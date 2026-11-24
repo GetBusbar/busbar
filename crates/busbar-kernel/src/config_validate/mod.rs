@@ -2057,7 +2057,7 @@ fn validate_providers_with(
                 if let Some(host) = metadata_blocked(&composed, &cfg.blocked_metadata_hosts) {
                     let composed = busbar_kernel_egress::trust::net::redact_userinfo(&composed);
                     errors.push(coded::config_provider_destination_blocked(format!(
-                        "provider '{provider_name}' base_url+path '{composed}' targets a blocked cloud-metadata host '{host}' (cloud-metadata/IMDS endpoints are denied; to override add the host to this provider's allow_metadata_hosts, or security.allow_metadata_hosts, or set security.allow_all_metadata: true)"
+                        "provider '{provider_name}' base_url+path '{composed}' targets a blocked cloud-metadata host '{host}' (cloud-metadata/IMDS endpoints are denied and no configuration admits them; security.blocked_metadata_hosts extends the denylist)"
                     )).into());
                 }
             }
@@ -2073,7 +2073,7 @@ fn validate_providers_with(
                 if let Some(host) = metadata_blocked(&composed, &cfg.blocked_metadata_hosts) {
                     let composed = busbar_kernel_egress::trust::net::redact_userinfo(&composed);
                     errors.push(coded::config_provider_destination_blocked(format!(
-                        "provider '{provider_name}' base_url+path_base '{composed}' targets a blocked cloud-metadata host '{host}' (cloud-metadata/IMDS endpoints are denied; to override add the host to this provider's allow_metadata_hosts, or security.allow_metadata_hosts, or set security.allow_all_metadata: true)"
+                        "provider '{provider_name}' base_url+path_base '{composed}' targets a blocked cloud-metadata host '{host}' (cloud-metadata/IMDS endpoints are denied and no configuration admits them; security.blocked_metadata_hosts extends the denylist)"
                     )).into());
                 }
             }
