@@ -904,9 +904,9 @@ impl PriceTableForm {
     }
 }
 
-/// Materialize amendments onto the stored card: each cell lands under its unit's name at its exact
-/// rate in its lane's entry (or its measurement's rates), so the lane's other units keep their
-/// stored prices.
+/// Materialize amendments onto the stored rate card: each cell lands under its unit's name at its
+/// exact rate in its lane's entry (or its measurement's rates), so the lane's other units keep
+/// their stored prices.
 pub(crate) fn cells_onto(
     card: &mut busbar_kernel::config::card::RateCardFields,
     cells: &[(busbar_kernel_ledger::cost::LaneClass, u64)],
@@ -946,7 +946,7 @@ pub(crate) fn legacy_cells_onto(
     fee: Option<i64>,
 ) -> busbar_kernel::config::card::RateCardFields {
     let mut composed = base.composed().unwrap_or_default();
-    // Every cell lands under its unit's name at its exact rate, as the card prices it.
+    // Every cell lands under its unit's name at its exact rate.
     for (lane, class, nanos) in cells {
         composed.entry(lane.clone()).or_default().units.insert(
             class.clone(),
