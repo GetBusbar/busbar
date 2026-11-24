@@ -2076,6 +2076,155 @@ async fn a_store_declaring_a_bound_too_small_for_one_record_is_refused_at_boot()
     assert!(owner.is_confirmed(&run).unwrap());
 }
 
+/// The log lines `run` emits, as the operator's log shows them (no colour, no target).
+fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let out = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        run()
+    });
+    let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    (out, text)
+}
+
+/// The number a log line states for `field` (`field=Some(N)`).
+fn logged_number(text: &str, field: &str) -> Option<usize> {
+    let (_, after) = text.split_once(&format!("{field}=Some("))?;
+    after
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .and_then(|digits| digits.parse().ok())
+}
+
+/// A journal over `backend` with core limits 4 records / 1 MiB, its three 60 KiB or 100 KiB runs staged.
+async fn three_runs(
+    backend: &Arc<Backend>,
+    bytes: usize,
+) -> (Arc<RuntimeJournal>, Vec<Arc<StagedRun>>) {
+    let store = CoreStore::attach(
+        backend.clone(),
+        WriterAuthority {
+            writer_epoch: 2,
+            writer: [4; 16],
+            execution_epoch: 3,
+        },
+        Limits {
+            pending_operations: 8,
+            conflict_retries: 1,
+            scan_items: 4,
+            scan_bytes: 1024 * 1024,
+        },
+    )
+    .await
+    .unwrap();
+    let owner = RuntimeJournal::open(
+        Arc::new(store),
+        7,
+        BufferBudget {
+            records: 64,
+            bytes: 1024 * 1024,
+        },
+    )
+    .await
+    .unwrap();
+    let runs = (0..3u8)
+        .map(|n| {
+            owner
+                .stage_run(&[busbar_kernel_wal::Entry::new(
+                    RecordClass::Transaction,
+                    vec![n; bytes],
+                )])
+                .unwrap()
+        })
+        .collect();
+    appended(backend);
+    (owner, runs)
+}
+
+/// M16 CHANGE 3 (designer 1A): a journal group the store refuses with no effect is reported under its own code,
+/// BUSBAR-1019, with the bound the store declares, the ENCODED size of the commit request (not value plus header
+/// bytes) and the kind of the refusal. Size is blamed only for the size failure: a request larger than the
+/// declared bound refused `Overloaded` before it was sent. A capacity refusal of a request within the bound (a
+/// store accepting less than it declares, AF2 F1) is a refusal, not a size failure.
+#[test]
+fn a_refused_journal_group_is_coded_with_the_declared_bound_its_encoded_size_and_the_kind() {
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    let declared = 256 * 1024;
+
+    // A capacity refusal: within the declared bound, above what the instance accepts.
+    let backend = Arc::new(Backend::default());
+    backend.commit_byte_limit.store(declared, Ordering::SeqCst);
+    backend
+        .accepted_byte_limit
+        .store(64 * 1024, Ordering::SeqCst);
+    let (flushed, text) = logged(|| {
+        runtime().block_on(async {
+            let (owner, _runs) = three_runs(&backend, 100 * 1024).await;
+            owner.flush().await
+        })
+    });
+    assert_eq!(flushed, Err(RuntimeError::Backend(Failure::Refused)));
+    assert!(text.contains("diag=BUSBAR-1019"), "coded: {text}");
+    assert!(text.contains("kind=\"refused\""), "the kind: {text}");
+    assert_eq!(
+        logged_number(&text, "declared"),
+        Some(declared),
+        "the declared bound: {text}"
+    );
+    let encoded = logged_number(&text, "encoded").expect("the encoded request size");
+    assert!(
+        encoded > 100 * 1024 && encoded > 64 * 1024 && encoded <= declared,
+        "the encoded request of one 100 KiB run: {encoded}"
+    );
+    assert!(!text.contains("larger than"), "size is not blamed: {text}");
+
+    // The size failure: the store now declares 128 KiB and refuses a larger request before it is sent.
+    let backend = Arc::new(Backend::default());
+    let (flushed, text) = logged(|| {
+        runtime().block_on(async {
+            let (owner, _runs) = three_runs(&backend, 60 * 1024).await;
+            backend
+                .commit_byte_limit
+                .store(128 * 1024, Ordering::SeqCst);
+            owner.flush().await
+        })
+    });
+    assert_eq!(flushed, Err(RuntimeError::Backend(Failure::Overloaded)));
+    assert!(backend.overloaded.load(Ordering::SeqCst) >= 1);
+    assert!(text.contains("diag=BUSBAR-1019"), "coded: {text}");
+    assert!(text.contains("kind=\"size\""), "the kind: {text}");
+    assert_eq!(logged_number(&text, "declared"), Some(128 * 1024), "{text}");
+    let encoded = logged_number(&text, "encoded").expect("the encoded request size");
+    assert!(
+        encoded > 128 * 1024 && encoded > 3 * 60 * 1024,
+        "the encoded request of the three-run group: {encoded}"
+    );
+    assert!(text.contains("larger than"), "size is blamed: {text}");
+}
+
 /// M16: the clamp itself. No declared bound changes nothing; a bound lowers `scan_bytes` so that `scan_items`
 /// records with their encoding headroom and the fixed parts of a candidate fit it, and lowers `scan_items` when
 /// the bound is too small to hold that many records' headroom.
