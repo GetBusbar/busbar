@@ -67,7 +67,6 @@
       "kind": "export",
       "alias": "request-log-file",
       "image": "libbusbar_export_file_plugin.so",
-      "declares": "export-file/declares.json",
       "lock_sha256": "212282c3c43383a252a93482332b567cf412adcf86d642b2aa5c15472e21f33f"
     },
     {
