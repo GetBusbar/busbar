@@ -960,3 +960,97 @@ fn a_background_success_sample_preserves_a_probe_won_after_a_newer_cooldown() {
     assert_eq!(cell.outcomes_in_window(now, 1), (1, 0));
     assert_eq!(cell.ok_count(), 0);
 }
+
+#[test]
+fn a_restored_maximum_streak_still_trips_a_closed_cell() {
+    let cfg = consecutive_cfg(10, 300);
+    let cell = BreakerCell::new();
+    cell.restore(crate::cell::CellSnapshot {
+        streak: u32::MAX,
+        ..cell.snapshot()
+    });
+
+    assert!(cell.record_failure(NOW, &cfg, None, 3600).tripped());
+    assert_eq!(cell.streak(), u32::MAX);
+}
+
+#[test]
+fn a_failed_recovery_probe_keeps_the_escalated_cooldown_at_maximum_streak() {
+    let cfg = consecutive_cfg(10, 300);
+    let cell = BreakerCell::new();
+    assert!(cell.hard_down(NOW, 1));
+    cell.restore(crate::cell::CellSnapshot {
+        streak: u32::MAX,
+        ..cell.snapshot()
+    });
+    let now = NOW + 1;
+    assert!(matches!(cell.acquire(now), ProbeAdmit::ProbeWon(_)));
+
+    let expected = cell.compute_cooldown_with_retry_after(now, &cfg, None, 3600);
+    assert_eq!(
+        cell.record_failure(now, &cfg, None, 3600),
+        FailureEffect::Reopened
+    );
+    assert_eq!(cell.cooldown_until(), now + expected);
+    assert_eq!(cell.streak(), u32::MAX);
+}
+
+#[test]
+fn restored_lifetime_counts_saturate_after_concurrent_outcomes() {
+    let cfg = consecutive_cfg(10, 300);
+    let unit = BreakerUnit::new();
+    let dest = DestinationId::new(9);
+    let cell = unit.cell("", dest);
+    cell.restore(crate::cell::CellSnapshot {
+        ok: u64::MAX - 2,
+        err: u64::MAX - 2,
+        ..cell.snapshot()
+    });
+    unit.restore_client_faults(dest, u64::MAX - 2);
+
+    for _ in 0..2 {
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    cell.count_ok();
+                    let _ = cell.record_failure(NOW, &cfg, None, 3600);
+                    unit.count_client_fault(dest);
+                });
+            }
+        });
+        assert_eq!(unit.lifetime(dest), Some((u64::MAX, u64::MAX)));
+        assert_eq!(unit.client_faults(dest), u64::MAX);
+    }
+}
+
+#[test]
+fn a_seeded_cell_inherits_the_live_suppression_start() {
+    let unit = BreakerUnit::new();
+    let dest = DestinationId::new(9);
+    assert!(unit.hard_down_all(dest, NOW));
+    let default = unit.cell("", dest);
+    let pool = unit.cell_seeded("pool", dest, |fresh| fresh.inherit_health(&default));
+
+    assert_eq!(pool.suppressed_since(), NOW);
+    assert_eq!(unit.suppressed_since(dest, NOW), Some(NOW));
+}
+
+#[test]
+fn an_unknown_restored_state_is_reported_as_suppressed() {
+    use crate::cell::{BreakerVerdict, CellSnapshot, DeniedBy};
+    let cell = BreakerCell::new();
+    let snapshot = CellSnapshot {
+        state: 3,
+        ..CellSnapshot::default()
+    };
+    cell.restore(snapshot);
+
+    let until = u64::MAX;
+    assert_eq!(cell.state(), BreakerState::Open { until });
+    assert_eq!(cell.verdict(NOW), BreakerVerdict::Open { until });
+    assert_eq!(cell.verdict(NOW), snapshot.verdict(NOW));
+    assert!(matches!(
+        cell.acquire(NOW),
+        ProbeAdmit::Denied(DeniedBy::Cooling { until: u64::MAX })
+    ));
+}

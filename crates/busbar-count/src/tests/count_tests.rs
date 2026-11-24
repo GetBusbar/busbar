@@ -640,3 +640,20 @@ fn a_float_spelled_count_is_the_count_and_never_a_silent_zero() {
         assert!(!e.to_string().is_empty(), "{e:?} must say what it refused");
     }
 }
+
+#[test]
+fn totals_check_the_final_signed_mantissa() {
+    let step = Count::EPSILON;
+    let debit = Count::from_micros(-1);
+    assert_eq!(Count::total([MAX, step, debit]), Ok(MAX));
+    assert_eq!(Count::total([MIN, debit, step]), Ok(MIN));
+    assert_eq!(Count::total([MAX, step]), Err(CountError::Overflow));
+    assert_eq!(Count::total([MIN, debit]), Err(CountError::Overflow));
+}
+
+#[test]
+fn complete_root_count_can_end_at_eof() {
+    assert_eq!(Count::read_at(b" 12.5", ""), Ok(Some(ok("12.5"))));
+    assert_eq!(Count::read_at(b"-3", ""), Err(CountError::Negative));
+    assert_eq!(Count::read_at(b"1e", ""), Err(CountError::Truncated));
+}
