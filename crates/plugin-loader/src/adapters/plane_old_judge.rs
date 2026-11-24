@@ -142,7 +142,7 @@ fn walk(
         }
         place(call, &mut s, &rec)?;
         let out = match rec.tag {
-            t::PROJECT_FIELD => project_field(&rec, declaration).map_err(fault)?,
+            t::PROJECT_FIELD => project_field(&rec, declaration, &mut s)?,
             t::CONTENT => content(&rec, declaration).map_err(fault)?,
             t::OUTPUT => output(&rec, declaration).map_err(fault)?,
             t::OUTPUT_UNREAD => output_unread(&rec, declaration).map_err(fault)?,
