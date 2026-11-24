@@ -8,13 +8,16 @@
 //! functions) are defined here, moved out of the old plugin interface folder `abi/`, whose
 //! `abi::mechanism::route` and `abi::transport::route` paths only re-export them until `abi/` is
 //! deleted. The auth points (`AuthPoint`, `AuthPoints`, `POINT_*`) are defined here too, moved
-//! out of `abi/auth`, whose `abi::auth` path only re-exports them. Nothing here is part of the
-//! plugin interface.
+//! out of `abi/auth`, whose `abi::auth` path only re-exports them, and so are the route and
+//! offered-points validators (`check_route_view`, `check_offered_points`), whose old path
+//! `abi::transport::check` only re-exports them. Nothing here is part of the plugin interface.
 
+mod check;
 mod declared;
 mod matcher;
 mod points;
 
+pub use check::{check_offered_points, check_route_view};
 pub use declared::{Route, RouteAuth, RouteMethod};
 pub use matcher::{
     field_holds, method_bit, path_matches, pattern_segments, Interner, RouteView, FIELD_PRESENT,
