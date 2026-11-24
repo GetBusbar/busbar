@@ -94,6 +94,9 @@ struct Backend {
     /// One-shot: the next commit that puts this row finds another candidate's value already
     /// there (written first), and is a definite ConditionConflict with no effect.
     steal_selection: Mutex<Option<(Address, Secret<Vec<u8>>)>>,
+    /// One-shot: the next recovery selection whose predicates hold is answered Applied, with its
+    /// receipt, but none of its rows is written (a store that answers without holding the effect).
+    forget_selection: AtomicBool,
 }
 /// The control row that fences writer `[1; 16]`: `true` moves the dataset root's writer epoch past
 /// it (its control row still admits it), `false` ends its control row's admission of epoch 3.
@@ -322,6 +325,14 @@ impl PersistenceBackend for Backend {
                 } {
                     return Ok(Decision::ConditionConflict);
                 }
+            }
+            if selects_recovery_row(&prepared)
+                && self.forget_selection.swap(false, Ordering::SeqCst)
+            {
+                state
+                    .receipts
+                    .insert(candidate.id.operation, prepared.fingerprint());
+                return Ok(Decision::Applied(candidate.result.clone()));
             }
             for mutation in &candidate.mutations {
                 match mutation {
@@ -3306,6 +3317,114 @@ async fn an_origin_parent_moved_after_the_pre_check_fails_the_post_write_verific
             selections_of(&backend, &child.operation_id),
             1,
             "foreign {foreign}: no re-select"
+        );
+    }
+}
+
+/// From now on, beside each store read, the number of commits the backend had been sent when it
+/// was made: the reads made after the last commit are the post-write verification's.
+fn reads_by_commit(backend: &Arc<Backend>) -> Arc<Mutex<Vec<usize>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    *backend.after_read.lock().unwrap() = Some(Arc::new(move |backend: &Backend, _: &Read| {
+        let sent = backend.state.lock().unwrap().sent.len();
+        log.lock().unwrap().push(sent);
+    }));
+    seen
+}
+
+/// Store round trips (reads) made after the last commit the backend was sent.
+fn reads_after_last_commit(backend: &Backend, seen: &Mutex<Vec<usize>>) -> usize {
+    let sent = backend.state.lock().unwrap().sent.len();
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter(|at| **at == sent)
+        .count()
+}
+
+/// WHO: the settlement flusher keeping an operation with no origin through Intent, Applied and
+/// Settled, alone and as a batch.
+/// DOES: (XRAY2-6, S1-a) after a DEFINITE Applied on the first crossing of this process's own
+/// selection CAS, the post-write verification is ONE store round trip: the read-back of the row
+/// that CAS wrote (PERF-STORE-GROUPING T7). Ancestry, ownership and custody are what that CAS's own
+/// predicates (H, O and admission of this owner, the selected original's R row, the predecessor
+/// `prepare` proved) decided atomically; they are not read a second time.
+/// WHY: the second verify re-proved all of it after every keep: about 2r+13 store round trips per
+/// keep of revision r, 135 of the 269 per buffered request (XRAY-ROUND2 section 3, G8 and G9).
+#[tokio::test]
+async fn a_definite_applied_selection_is_verified_by_one_read_back() {
+    let backend = Arc::new(Backend::default());
+    let recovery = sink(Arc::new(attach_wide(backend.clone(), 1).await), 7).await;
+    let seen = reads_by_commit(&backend);
+    let mut event = intent();
+    for state in [
+        RecoveryState::Intent,
+        RecoveryState::Applied,
+        RecoveryState::Settled,
+    ] {
+        if state != RecoveryState::Intent {
+            event = transition(&event, state);
+        }
+        let reads = seen.lock().unwrap().len();
+        let commits = backend.state.lock().unwrap().sent.len();
+        recovery.persist(&event).await.unwrap();
+        let keep = (
+            seen.lock().unwrap().len() - reads,
+            backend.state.lock().unwrap().sent.len() - commits,
+        );
+        assert_eq!(
+            reads_after_last_commit(&backend, &seen),
+            1,
+            "revision {}: the post-write verification after a definite Applied is one read-back \
+             (this keep: {} reads, {} commits)",
+            event.revision,
+            keep.0,
+            keep.1
+        );
+    }
+    let events: Vec<RecoveryEvent> = (2..=5u8).map(numbered_intent).collect();
+    for result in recovery.persist_batch(&events).await {
+        result.unwrap();
+    }
+    assert_eq!(
+        reads_after_last_commit(&backend, &seen),
+        events.len(),
+        "a batch's definite Applied is verified by one read-back per member"
+    );
+    backend.after_read.lock().unwrap().take();
+    for event in events.iter().chain([&event]) {
+        recovery.confirm_owned_checkpoint(event).await.unwrap();
+    }
+}
+
+/// WHO: the settlement flusher, against a store that answers a selection Applied without holding
+/// its row.
+/// DOES: (PERF-STORE-GROUPING T7) the one read-back after a definite Applied refuses it in the same
+/// keep, alone and as a batch: a definite answer from a store plugin is not proof.
+/// WHY: dropping the second verify must not drop the only read that sees the row.
+#[tokio::test]
+async fn a_selection_answered_applied_but_not_held_fails_its_keep() {
+    let backend = Arc::new(Backend::default());
+    let recovery = sink(Arc::new(attach_wide(backend.clone(), 1).await), 7).await;
+    backend.forget_selection.store(true, Ordering::SeqCst);
+    let event = intent();
+    assert!(
+        recovery.persist(&event).await.is_err(),
+        "a selection the store does not hold was accepted"
+    );
+    assert!(row(
+        &backend.state.lock().unwrap(),
+        &address(&event.operation_id)
+    )
+    .is_none());
+    backend.forget_selection.store(true, Ordering::SeqCst);
+    let events: Vec<RecoveryEvent> = (2..=3u8).map(numbered_intent).collect();
+    for (event, result) in events.iter().zip(recovery.persist_batch(&events).await) {
+        assert!(
+            result.is_err(),
+            "operation {:?}: a batch selection the store does not hold was accepted",
+            event.operation_id[0]
         );
     }
 }
