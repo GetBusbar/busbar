@@ -607,3 +607,75 @@ async fn prune_removes_only_expired_node_windows() {
     assert_eq!(store.ledger().get_usage("acme", old).await.unwrap(), shared);
     assert_eq!(prune_node_usage_before(&store, before).await.unwrap(), 0);
 }
+
+// SIGNED ROWS (money doctor decision 1, nurse CMP): a correction of another node's usage is a
+// negative delta in the correcting node's own row. Only the sum across nodes is never negative.
+
+#[tokio::test]
+async fn a_negative_own_row_is_stored_and_read_back_exactly() {
+    let (backend, store) = fixture().await;
+    let plain = widgets("acme", WINDOW, "widgets", "");
+    let dated = widgets("acme", WINDOW, "gadgets", ERA);
+    // Node 2 corrects 1.500001 widgets and 3 micro-gadgets of a dated era that node 1 accrued.
+    let write = node_cell_puts(
+        2,
+        [(&plain, -1_500_001i128), (&dated, -3i128)],
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        write.totals,
+        BTreeMap::from([(plain.clone(), -1_500_001), (dated.clone(), -3)])
+    );
+    assert!(commit(&store, Vec::new(), write.mutations).await.unwrap());
+    assert_eq!(rows_of(&backend, 2).len(), 2);
+    let read = read_bucket(&store, "acme", WINDOW).await.unwrap();
+    assert_eq!(
+        read.own(2),
+        BTreeMap::from([(plain.clone(), -1_500_001), (dated.clone(), -3)])
+    );
+    // A later tick moves the negative own total on from its committed value, exactly.
+    let previous = read.own(2);
+    let next = node_cell_puts(2, [(&plain, 500_000i128)], &previous).unwrap();
+    assert_eq!(next.totals, BTreeMap::from([(plain.clone(), -1_000_001)]));
+    assert!(commit(&store, Vec::new(), next.mutations).await.unwrap());
+    let read = read_bucket(&store, "acme", WINDOW).await.unwrap();
+    assert_eq!(read.own(2)[&plain], -1_000_001);
+    assert_eq!(read.own(2)[&dated], -3);
+}
+
+#[tokio::test]
+async fn a_positive_node_and_a_negative_node_sum_exactly() {
+    let (_backend, store) = fixture().await;
+    let plain = widgets("acme", WINDOW, "widgets", "");
+    let dated = widgets("acme", WINDOW, "widgets", ERA);
+    let fee = requests("acme", WINDOW, true);
+    let one = node_cell_puts(
+        1,
+        [(&plain, 2_250_000i128), (&dated, 7i128), (&fee, 5i128)],
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(commit(&store, Vec::new(), one.mutations).await.unwrap());
+    let two = node_cell_puts(
+        2,
+        [(&plain, -750_001i128), (&dated, -7i128), (&fee, -2i128)],
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(commit(&store, Vec::new(), two.mutations).await.unwrap());
+    let read = read_bucket(&store, "acme", WINDOW).await.unwrap();
+    let sum = read.sum().unwrap();
+    assert_eq!(sum[&plain], 1_499_999, "2.25 - 0.750001 widgets, exact");
+    assert_eq!(sum[&dated], 0, "a dated era corrected to exactly zero");
+    assert_eq!(sum[&fee], 3);
+    // Each node's view of the others is the signed partial sum.
+    assert_eq!(read.others(1).unwrap()[&plain], -750_001);
+    assert_eq!(read.others(2).unwrap()[&plain], 2_250_000);
+    // The dated view and the plain view keep the eras apart.
+    let undated = usage_ledger(&sum, Some("")).unwrap();
+    assert_eq!(undated.lanes[0].usage_units["widgets"], 1_499_999);
+    let era = usage_ledger(&sum, Some(ERA)).unwrap();
+    assert_eq!(era.lanes[0].usage_units["widgets"], 0);
+    assert_eq!(era.billable_requests, 0);
+}
