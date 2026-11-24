@@ -227,6 +227,10 @@ impl PortBilling {
     }
 
     /// Admits the request and opens it as a unit. A refusal (`LimitBlocked`) opened nothing and charged nothing.
+    #[expect(
+        clippy::result_large_err,
+        reason = "LimitBlocked is a public enum matched repo-wide; boxing it is a pt2 row"
+    )]
     pub fn open(&self, admit: Admit) -> Result<Unit, LimitBlocked> {
         let Admit {
             lane,
