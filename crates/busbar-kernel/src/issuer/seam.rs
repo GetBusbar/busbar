@@ -359,21 +359,36 @@ pub async fn judge(handle: &IssuerHandle, presentation: Presentation<'_>) -> Iss
 }
 
 /// Read a head's sender constraint through the owner ([`IssuerSeam::constraint`]), and each
-/// bearer line's [`LineVerdict`] into `verdict`. A build that links no owner names no sender
-/// constraint and binds nothing: every head is `Unbound` and no verdict is stated (the caller knows
-/// no owner is linked, [`seam`]).
+/// bearer line's [`LineVerdict`] into `verdict`. The reading is the installed owner's, or, in a
+/// build that links none, the no-owner reading ([`NO_OWNER_CONSTRAINT`]): one call either way, so
+/// a caller has one path and never branches on whether an owner is linked.
 pub fn constraint<'h>(
     headers: impl Iterator<Item = (&'h str, &'h [u8])>,
     reads: impl Fn(&str) -> bool,
     mut verdict: impl FnMut(LineVerdict),
 ) -> Constraint<'h> {
-    match SEAM.get() {
-        Some(seam) => {
-            let mut headers = headers;
-            (seam.constraint)(&mut headers, &reads, &mut verdict)
-        }
-        None => Constraint::Unbound,
+    let read: ConstraintFn = SEAM
+        .get()
+        .map_or(NO_OWNER_CONSTRAINT, |seam| seam.constraint);
+    let mut headers = headers;
+    read(&mut headers, &reads, &mut verdict)
+}
+
+/// The sender-constraint reading of a build that links no owner of core-issued credentials: it
+/// names no sender constraint and binds nothing, so every head is `Unbound` and every line it is
+/// given is stated unbound. The shipped composition root always installs its owner
+/// (`busbar-core-oauth2`), so this answers only a build or a test that installs none.
+pub const NO_OWNER_CONSTRAINT: ConstraintFn = no_owner_constraint;
+
+fn no_owner_constraint<'h>(
+    headers: &mut dyn Iterator<Item = (&'h str, &'h [u8])>,
+    _reads: &dyn Fn(&str) -> bool,
+    verdict: &mut dyn FnMut(LineVerdict),
+) -> Constraint<'h> {
+    for (at, _) in headers.enumerate() {
+        verdict(LineVerdict { at, bound: false });
     }
+    Constraint::Unbound
 }
 
 /// Whether a credential presented as a bearer is bound to a key ([`IssuerSeam::bound`]). A build

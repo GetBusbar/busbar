@@ -206,3 +206,95 @@ fn every_bearer_line_gets_its_one_verdict_by_position() {
         ]
     );
 }
+
+/// CRED-ONCE designer 2A: core no longer asks `bound` of a line on a native route; it takes the
+/// line's verdict from this one reading. So the two must be one function: over every row of the
+/// kernel's differential edge table (`cred_once_tests.rs`), each line the route reads as a token
+/// gets exactly one verdict, and that verdict IS `seam_bound` of its token; no other line gets one.
+#[test]
+fn every_line_verdict_is_seam_bound_of_its_token_over_the_edge_table() {
+    let not_text: &[u8] = &[0xff, 0xfe];
+    let unbound = unbound();
+    let bound = bound();
+    let unbound_bearer = format!("Bearer {unbound}");
+    let bound_bearer = format!("Bearer {bound}");
+    let padded_bound = format!(" {bound} ");
+    let dpop = format!("DPoP {bound}");
+    let long_carrier = format!("{unbound}{}", " ".repeat(64 * 1024));
+    let mut many: Vec<(&str, &[u8])> = vec![("authorization", unbound_bearer.as_bytes())];
+    many.extend(std::iter::repeat_n(
+        ("x-second-key", unbound.as_bytes()),
+        300,
+    ));
+    let rows: Vec<Vec<(&str, &[u8])>> = vec![
+        vec![("x-other", &b"v"[..])],
+        vec![
+            ("authorization", unbound_bearer.as_bytes()),
+            ("x-second-key", not_text),
+        ],
+        vec![
+            ("authorization", not_text),
+            ("x-second-key", unbound.as_bytes()),
+        ],
+        vec![
+            ("authorization", unbound_bearer.as_bytes()),
+            ("x-second-key", &b""[..]),
+        ],
+        vec![("authorization", &b"Bearer "[..])],
+        vec![
+            ("authorization", unbound_bearer.as_bytes()),
+            ("authorization", bound_bearer.as_bytes()),
+        ],
+        vec![("x-second-key", padded_bound.as_bytes())],
+        vec![("authorization", dpop.as_bytes()), ("dpop", &b"a.b.c"[..])],
+        vec![("authorization", &b"Bearer bbk_e30.c2ln"[..])],
+        vec![("x-second-key", &b"bbd_e30.c2ln"[..])],
+        vec![
+            ("authorization", &b"Bearer bbk_e30.c2ln"[..]),
+            ("x-second-key", unbound.as_bytes()),
+        ],
+        vec![
+            ("x-second-key", bound.as_bytes()),
+            ("x-second-key", bound.as_bytes()),
+        ],
+        vec![
+            ("authorization", &b"Basic dXNlcjpwYXNz"[..]),
+            ("x-other", bound.as_bytes()),
+        ],
+        vec![("x-second-key", long_carrier.as_bytes())],
+        many,
+    ];
+    // A route that reads only `x-second-key` beside `authorization`, and one whose member also
+    // declares the proof field as its proof carrier.
+    let with_proof = |name: &str| reads(name) || name.eq_ignore_ascii_case("dpop");
+    let readers: [&dyn Fn(&str) -> bool; 2] = [&reads, &with_proof];
+    for reads in readers {
+        for (row, head) in rows.iter().enumerate() {
+            let mut stated = std::collections::BTreeMap::new();
+            seam_constraint(&mut head.iter().copied(), reads, &mut |verdict| {
+                assert!(
+                    stated.insert(verdict.at, verdict.bound).is_none(),
+                    "row {row}: line {} stated twice",
+                    verdict.at
+                );
+            });
+            let expected: std::collections::BTreeMap<usize, bool> = head
+                .iter()
+                .enumerate()
+                .filter_map(|(at, (name, value))| {
+                    let text = std::str::from_utf8(value).ok()?;
+                    let token = if name.eq_ignore_ascii_case("authorization") {
+                        let (scheme, token) = text.split_once(' ')?;
+                        scheme.eq_ignore_ascii_case("Bearer").then_some(token)?
+                    } else if reads(name) {
+                        text
+                    } else {
+                        return None;
+                    };
+                    Some((at, super::seam_bound(token.trim())))
+                })
+                .collect();
+            assert_eq!(stated, expected, "row {row}");
+        }
+    }
+}
