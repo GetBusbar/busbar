@@ -809,3 +809,12 @@ fn direct_network_authority_normalizes_ipv6_address_spelling() {
         assert!(canonical_network_authority(authority, None).is_none());
     }
 }
+
+#[test]
+fn authority_debug_omits_credentials_and_query_values() {
+    let parts = url_authority("https://user:private@service.example/path?token=private");
+    assert_eq!(
+        format!("{parts:?}"),
+        "Authority { has_userinfo: true, web: true, .. }"
+    );
+}

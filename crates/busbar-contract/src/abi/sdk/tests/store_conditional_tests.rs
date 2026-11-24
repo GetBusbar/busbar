@@ -489,3 +489,14 @@ fn invalid_range_length_and_all_mutation_overlaps_refuse() {
         assert!(request.validate().is_err());
     }
 }
+
+#[test]
+fn conditional_request_diagnostics_only_show_structure() {
+    let request = candidate();
+    assert_eq!(
+        format!("{request:?}"),
+        "Request { version: 1, predicate_count: 1, mutation_count: 1, .. }"
+    );
+    assert_eq!(format!("{:?}", request.predicates[0]), "Predicate { .. }");
+    assert_eq!(format!("{:?}", request.mutations[0]), "Put { .. }");
+}
