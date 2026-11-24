@@ -148,8 +148,8 @@ pub struct LimitsCfg {
     pub request_body_max_bytes: usize,
     #[serde(default = "default_idle_conns_per_host")]
     pub idle_conns_per_host: usize,
-    /// Idle keep-alive lifetime (seconds) for pooled upstream connections — see
-    /// `DEFAULT_POOL_IDLE_TIMEOUT_SECS` for the 300s (vs reqwest's implicit 90s) rationale.
+    /// Idle keep-alive lifetime (seconds) for idle upstream connections; the default's doc gives the
+    /// 300s (vs reqwest's implicit 90s) rationale.
     #[serde(default = "default_idle_conn_timeout_secs")]
     pub idle_conn_timeout_secs: u64,
     /// Inbound concurrency cap. `0` (default) = unlimited: NO layer is added (a true no-op). When
