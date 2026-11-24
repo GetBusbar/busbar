@@ -1,6 +1,47 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+//! THE STATEMENT'S CANONICAL RENDERING: the one byte form of what a plugin states about itself,
+//! signed into its manifest by the packer and rebuilt and compared, byte for byte, when the plugin
+//! is admitted. Every reader that must not open the plugin reads the signed manifest's rendering.
+//!
+//! THE FORMAT. Deterministic, little-endian, no padding, and never a pointer:
+//!
+//! ```text
+//! magic            8 bytes  "BBSTMT04" ("BBSTMT03" omitted common units; "BBSTMT02" omitted need
+//!                           retention policy; "BBSTMT01" stated the tail's size alone)
+//! mechanism        u32      MECHANISM_VERSION the rendering was made under
+//! kind             u32
+//! kind_abi         u32
+//! max_inflight     u32
+//! name             str
+//! version          str
+//! families         list of { name str, help str, unit str, label_keys list of str, kind u8 }
+//! diag_ids         list of str
+//! kind_tail        u32      the tail's stated size; 0 = no tail
+//! kind_tail_facts  bytes    u32 length, then the kind tail's facts
+//! extensions       blob
+//! secret_refs      list of str
+//! settings_schema  blob
+//! marks            u64
+//! mark_words       list of { class u32, word str }
+//! rewrites         list of { class u32, from str, to str }
+//! sections         list of { name str, flags u32 }
+//! needs            list of { direction u32, egress_class u32, transport str, auth str,
+//!                            target_from str, trust_from str, details blob,
+//!                            keep_response_headers list of str, timeout_ms u64, keep_mode u32,
+//!                            deny_response_headers list of str }
+//! target_from      str
+//! trust_from       str
+//! answers          list of str
+//! claims           list of str
+//! measurement_classes list of { class str, family str }, at most 64
+//!
+//! str   = u32 length, then the bytes
+//! list  = u32 count, then each item
+//! blob  = u32 fmt, u32 flags, u32 length, then the bytes
+//! ```
+
 const MECHANISM_VERSION: u32 = crate::versions::MECHANISM.raw();
 
 /// The rendering's first eight bytes.
@@ -98,7 +139,7 @@ pub struct Read {
     pub diag_ids: Vec<String>,
     /// Its kind tail's stated size; `0` = none.
     pub kind_tail_size: u32,
-    /// Its kind tail's facts, as rendered (`rendering/tail.rs`; `read_auth_tail` reads an auth
+    /// Its kind tail's facts, as rendered (`read_auth_tail` reads an auth
     /// row's).
     pub kind_tail: Vec<u8>,
     /// Its extensions.

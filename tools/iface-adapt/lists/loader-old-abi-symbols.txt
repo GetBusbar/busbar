@@ -9,7 +9,6 @@
    3 busbar_contract::abi::mechanism::door::Rewrite
    3 busbar_contract::abi::mechanism::call::AbiStr
    2 busbar_contract::abi::transport::listener_bindings::read
-   2 busbar_contract::abi::mechanism::rendering::render
    2 busbar_contract::abi::mechanism::extensions::EXT_REFERENCE_FIELDS
    1 busbar_contract::abi::transport::listener_bindings::EXT_LISTENER_BINDINGS
    1 busbar_contract::abi::secret::ResolveOut
