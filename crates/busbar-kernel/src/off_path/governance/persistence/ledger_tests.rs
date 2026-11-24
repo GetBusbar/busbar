@@ -263,9 +263,9 @@ fn delta(amount: i128) -> UsageDelta {
     UsageDelta {
         requests: 1,
         billable_requests: 1,
-        models: vec![LaneTokensDelta {
+        lanes: vec![LaneTokensDelta {
             scale: 6,
-            model: "model".into(),
+            lane: "model".into(),
             usage_units: BTreeMap::from([("input".into(), amount)]),
         }],
     }
@@ -276,7 +276,7 @@ fn meter(key: &str, bucket: u64) -> MeteringDelta {
         scale: 6,
         key_id: key.into(),
         bucket,
-        model: "model".into(),
+        lane: "model".into(),
         provider: "provider".into(),
         tokens_input: 1,
         tokens_output: 0,
@@ -346,7 +346,7 @@ async fn logical_receipt_survives_attachment_and_preserves_original_body() {
         1
     );
     let mut changed = cells.clone();
-    changed[0].2.models[0].scale = 0;
+    changed[0].2.lanes[0].scale = 0;
     assert!(replacement
         .ledger()
         .add_usage_batch_deduped(op, &changed)
@@ -622,7 +622,7 @@ async fn sequential_refund_floor_and_metering_overflow_remain_atomic() {
         .unwrap();
     let row = store.ledger().get_usage("b", 1).await.unwrap();
     assert_eq!(row.requests, 1);
-    assert_eq!(row.models[0].usage_units["input"], 3);
+    assert_eq!(row.lanes[0].usage_units["input"], 3);
     let mut max = meter("max", 1);
     max.tokens_input = i128::MAX;
     store.ledger().add_metering(&max).await.unwrap();
@@ -665,7 +665,7 @@ async fn batches_prefetch_distinct_rows_once_and_keep_sequential_floor_order() {
         let row = store.ledger().get_usage(name, 1).await.unwrap();
         assert_eq!(row.requests, 1);
         assert_eq!(row.billable_requests, 1);
-        assert_eq!(row.models[0].usage_units["input"], 3);
+        assert_eq!(row.lanes[0].usage_units["input"], 3);
     }
     let deltas: Vec<_> = names
         .iter()

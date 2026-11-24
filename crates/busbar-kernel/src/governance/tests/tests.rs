@@ -209,7 +209,7 @@ fn sample_key(id: &str, hash: &str) -> VirtualKey {
         id: id.to_string(),
         generation_hash: hash.to_string(),
         name: "test-key".to_string(),
-        allowed_scopes: Some(vec![ScopeRef::pool("prod"), ScopeRef::pool("cheap")]),
+        allowed_scopes: Some(vec![ScopeRef::set("prod"), ScopeRef::set("cheap")]),
         enabled: true,
         created_at: 1_700_000_000,
         group: None,
@@ -508,7 +508,7 @@ async fn test_metering_accumulates_split_per_key_model_and_bucket() {
         usage_units: Default::default(),
         key_id: "vk_a".into(),
         bucket: day,
-        model: model.into(),
+        lane: model.into(),
         provider: "acme".into(),
         tokens_input: i128::from(input),
         tokens_output: i128::from(output),
@@ -536,10 +536,10 @@ async fn test_metering_accumulates_split_per_key_model_and_bucket() {
         .unwrap();
 
     let mut rows = s.ledger().list_metering(day).await.unwrap();
-    rows.sort_by(|a, b| a.model.cmp(&b.model));
+    rows.sort_by(|a, b| a.lane.cmp(&b.lane));
     assert_eq!(rows.len(), 2, "two models in this bucket: {rows:?}");
     let x = &rows[0];
-    assert_eq!((x.model.as_str(), x.provider.as_str()), ("gpt-x", "acme"));
+    assert_eq!((x.lane.as_str(), x.provider.as_str()), ("gpt-x", "acme"));
     assert_eq!(
         (
             stored_whole_for_test(x.tokens_input, x.scale),
@@ -557,7 +557,7 @@ async fn test_metering_accumulates_split_per_key_model_and_bucket() {
         (14, 6),
         "cache reads/writes carry separately (they price differently)"
     );
-    assert_eq!(rows[1].model, "gpt-y");
+    assert_eq!(rows[1].lane, "gpt-y");
     assert_eq!(rows[1].requests, 1);
 }
 
@@ -582,7 +582,7 @@ async fn test_record_metering_from_ir_usage_and_flat() {
     assert_eq!(rows.len(), 1);
     let r = &rows[0];
     assert_eq!(
-        (r.key_id.as_str(), r.model.as_str(), r.provider.as_str()),
+        (r.key_id.as_str(), r.lane.as_str(), r.provider.as_str()),
         ("vk_m", "model-z", "acme")
     );
     assert_eq!(
@@ -934,7 +934,7 @@ async fn test_generated_signed_credentials_are_distinct() {
 async fn test_govstate_lookup_pool_allowed_refresh() {
     let store = crate::real_store::core().await;
     let mut k = sample_key("k1", "binding:k1:gen1");
-    k.allowed_scopes = Some(vec![ScopeRef::pool("prod")]);
+    k.allowed_scopes = Some(vec![ScopeRef::set("prod")]);
     store.identity().put_key(&k).await.unwrap();
 
     let gov = GovState::new_with_core(store, None, None).await.unwrap();
@@ -2664,7 +2664,7 @@ async fn test_hydrate_budgets_propagates_store_error() {
             &UsageLedger {
                 requests: 1,
                 billable_requests: 1,
-                models: vec![],
+                lanes: vec![],
             },
         )
         .await
@@ -2738,7 +2738,7 @@ async fn test_hydrate_budgets_trusts_billable_requests_even_when_it_looks_like_a
             &UsageLedger {
                 requests: 7,
                 billable_requests: 0,
-                models: vec![],
+                lanes: vec![],
             },
         )
         .await
@@ -2774,7 +2774,7 @@ async fn test_hydrate_budgets_trusts_billable_requests_even_when_it_looks_like_a
             &UsageLedger {
                 requests: 7,
                 billable_requests: 3,
-                models: vec![],
+                lanes: vec![],
             },
         )
         .await
@@ -2972,7 +2972,7 @@ mod signed_token {
         );
         assert!(binding.id.starts_with("vk_"));
         assert_eq!(binding.group.as_deref(), Some("growth"));
-        assert_eq!(binding.allowed_scopes, Some(vec![ScopeRef::pool("fast")]));
+        assert_eq!(binding.allowed_scopes, Some(vec![ScopeRef::set("fast")]));
 
         let resolved = g
             .verify_token(token.expose(&crate::seal::lend()), 1_500, None)
@@ -3474,7 +3474,7 @@ async fn test_hydrated_cells_survive_the_first_sweep() {
             &busbar_contract::records::UsageDelta {
                 requests: 42,
                 billable_requests: 42,
-                models: Vec::new(),
+                lanes: Vec::new(),
             },
         )
         .await
@@ -5217,7 +5217,7 @@ async fn an_admin_rotate_then_a_pools_change_does_not_fork_the_binding() {
 
     assert_eq!(
         enabled[0].allowed_scopes,
-        Some(vec![busbar_contract::records::ScopeRef::pool(
+        Some(vec![busbar_contract::records::ScopeRef::set(
             "poolA".to_string()
         )]),
         "the changed pools must be persisted on the surviving binding"
@@ -5821,9 +5821,9 @@ async fn a_planes_request_fee_charges_its_requests_and_the_pools_fee_charges_the
     );
     let lane = plane_fee_lane("tp");
     let row = ledger
-        .models
+        .lanes
         .iter()
-        .find(|m| m.model == lane)
+        .find(|m| m.lane == lane)
         .expect("fee lane");
     assert_eq!(
         Count::from_stored(row.usage_units[PER_REQUEST], row.scale).unwrap(),
@@ -5889,9 +5889,9 @@ async fn a_planes_refund_returns_its_own_fee_unit_never_the_flat_base() {
     );
     let lane = busbar_kernel_ledger::cost::plane_fee_lane("tp");
     let row = ledger
-        .models
+        .lanes
         .iter()
-        .find(|m| m.model == lane)
+        .find(|m| m.lane == lane)
         .expect("fee lane");
     assert_eq!(
         Count::from_stored(
@@ -5980,7 +5980,7 @@ async fn the_metering_row_carries_every_class_the_budget_book_holds() {
         .unwrap();
     let row = |model: &str, provider: &str| {
         rows.iter()
-            .find(|r| r.key_id == k.id && r.model == model && r.provider == provider)
+            .find(|r| r.key_id == k.id && r.lane == model && r.provider == provider)
             .map(|r| {
                 (
                     r.requests,
@@ -6038,7 +6038,7 @@ async fn a_served_units_open_class_lands_on_its_providers_row() {
     let mine: Vec<_> = rows.iter().filter(|r| r.key_id == k.id).collect();
     assert_eq!(
         mine.iter()
-            .map(|r| (r.model.as_str(), r.provider.as_str()))
+            .map(|r| (r.lane.as_str(), r.provider.as_str()))
             .collect::<Vec<_>>(),
         [("m", "p")],
         "one row, attributed to the serving provider: {mine:?}"
@@ -6188,7 +6188,7 @@ async fn a_role_bound_standing_follows_the_live_bindings_and_lapses_when_the_bin
     let now = ask(&rb).expect("still bound").expect("governed");
     assert_eq!(
         now.allowed_scopes,
-        Some(vec![busbar_contract::records::ScopeRef::pool("p2")])
+        Some(vec![busbar_contract::records::ScopeRef::set("p2")])
     );
     assert_eq!(now.group.as_deref(), Some("finance"));
 
@@ -6468,7 +6468,7 @@ async fn metering_open_units_keep_the_pinned_keys_historical_group() {
             assert_eq!(
                 (
                     row.key_id.as_str(),
-                    row.model.as_str(),
+                    row.lane.as_str(),
                     row.provider.as_str()
                 ),
                 (key.id.as_str(), "m", "p")

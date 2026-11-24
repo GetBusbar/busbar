@@ -75,7 +75,7 @@ fn signed_wire_preserves_full_range_and_acknowledges_minimum() {
     for count in [i128::MIN, i128::MAX] {
         let mut debt = unit("model", count);
         let signed = debt.clone().signed().expect("full signed Count fits wire");
-        assert_eq!(signed.models[0].usage_units["input"], count);
+        assert_eq!(signed.lanes[0].usage_units["input"], count);
         debt.subtract(&signed);
         assert!(debt.is_zero());
     }
@@ -88,8 +88,8 @@ fn full_range_era_segments_stay_paired_in_one_operation() {
         let plain = unit("model", count);
         let dated = unit(&era, count);
         let (sent_plain, sent_dated) = SegmentedUsage::of(&plain, &dated).unwrap().chunk();
-        assert_eq!(sent_plain.models[0].usage_units["input"], count);
-        assert_eq!(sent_dated.models[0].usage_units["input"], count);
+        assert_eq!(sent_plain.lanes[0].usage_units["input"], count);
+        assert_eq!(sent_dated.lanes[0].usage_units["input"], count);
     }
 }
 
