@@ -850,10 +850,11 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
     wire_name: &str,
     members: &mut M,
     send: &mut S,
-    (carrier, protocol, resolver, effects): (
+    (carrier, protocol, resolver, books, effects): (
         Option<&CarrierSession>,
         &str,
         &Resolver<'_>,
+        &dyn Books,
         &dyn Effects,
     ),
 ) -> Result<(Attempted, WalkEnd), SessionError> {
@@ -869,13 +870,14 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
                 send,
                 resolver,
                 effects,
+                books,
             )
             .await?;
             Ok((walked, WalkEnd::of(&mapped)))
         }
         None => {
             let walked = run_attempts(
-                task, wants, protocol, wire_name, members, send, resolver, effects,
+                task, wants, protocol, wire_name, members, send, resolver, effects, books,
             )
             .await?;
             Ok((walked, WalkEnd::of(&*members)))
@@ -952,7 +954,13 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     return Err(SessionError::NotDriven);
                 };
                 let wire_name = wants.member.as_deref().unwrap_or_default();
-                let seams = (drive.carrier, drive.protocol, drive.resolver, drive.effects);
+                let seams = (
+                    drive.carrier,
+                    drive.protocol,
+                    drive.resolver,
+                    drive.books,
+                    drive.effects,
+                );
                 let walked = walk(task, &wants, wire_name, &mut *members, &mut *send, seams).await;
                 drive.members = Some(members);
                 drive.send = Some(send);

@@ -32,6 +32,7 @@ use crate::plane_driver::port_services::MediaHeld;
 use crate::plane_driver::port_session::{
     finish, Calls, Effects, MediaRule, SessionError, Task, UpExchange,
 };
+use crate::plane_driver::port_upstream::tests::NoAudits;
 use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
 
 /// What the fake carrier was asked: each dial's (route, opening), and each answer a dialled leg took.
@@ -474,6 +475,7 @@ fn walked<'p>(
         far,
         &resolver,
         &Quiet,
+        &NoAudits,
     ));
     (out, task)
 }
