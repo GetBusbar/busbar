@@ -320,8 +320,8 @@ An inline registration writes the connection keys beside its own (an MCP server 
 `allow_private`, for instance), and is an unnamed entry. Trust keys (`pin`, the approval cadence, `tools_allow`)
 stay on the registration in both forms: they are the record of a subject, not a property of the connection. An
 entry's own pin is `tls.pin_spki`. A far end whose key is not the pinned one, or whose certificate does not name
-the host the entry is written at, is refused before any request byte as not trusted (`403`, audited
-`upstream_untrusted`, counted on `busbar_upstream_untrusted_total`) and is never counted as an outage: see
+the host the entry is written at, is refused before any request byte as not trusted (`403`, recorded once as
+`egress.tls_verification_failed`, logged `upstream_untrusted`, counted on `busbar_upstream_untrusted_total`) and is never counted as an outage: see
 [Not trusted is not an outage](circuit-breaker.md#not-trusted-is-not-an-outage).
 
 **`protocol` names the owning plane and is never restated on a reference.** The plane that declares an entry's
