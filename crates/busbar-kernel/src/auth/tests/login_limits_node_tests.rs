@@ -231,6 +231,33 @@ fn audit_is_first_in_window_within_a_budget_and_summarises_what_it_suppressed() 
     );
 }
 
+/// The login audit budget is the rejections': sixty distinct rejection and throttle records in a
+/// minute spend it, and a success record in that minute is still written.
+#[test]
+fn a_success_record_is_never_budgeted_against_rejections() {
+    let mut g = AuditGate::default();
+    let now = T0 - T0 % 60;
+    for i in 0..30 {
+        assert!(
+            g.admit("auth.login_throttled", &format!("t{i}"), 60, now)
+                .record
+        );
+        assert!(
+            g.admit("auth.login_failed", &format!("f{i}"), 60, now)
+                .record
+        );
+    }
+    assert!(
+        !g.admit("auth.login_failed", "one-more", 60, now).record,
+        "the rejections' budget is spent"
+    );
+    assert!(
+        g.admit("auth.login_succeeded", "login:idp:alice", 60, now + 1)
+            .record,
+        "a success is written whatever the rejections spent"
+    );
+}
+
 #[test]
 fn an_account_throttled_for_more_than_four_consecutive_windows_is_sustained() {
     let mut s = Sustained::default();
