@@ -2,50 +2,64 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! M10 MW: MONEY'S OWN PER-NODE CANDIDATE PER TICK, decoupled from audit (AUDIT-FEATURE 4d, owner
-//! rule AUDIT-FINAL). Audit may be off; a slow audit destination never stalls billing: nothing
-//! here reads, waits on or attaches to the audit journal candidate.
+//! rule AUDIT-FINAL, CORRECT-NOW-MONEY section 4). Audit may be off; a slow audit destination
+//! never stalls billing: nothing here reads, waits on or attaches to the audit journal candidate.
 //!
 //! ONE CANDIDATE PER TICK (per chunk). Each tick the node folds the money tails it holds (B1
 //! [`fold`](super::super::fold)) into its OWN signed per-node rows (PN `node_cell_puts`, usage and
 //! metering) plus ONE per-node money watermark row `W` (key = the node id; value = sequence +
-//! digest of the batch). The only data predicate is `W`: `Exact(previous W)`, `Absent` for a fresh
-//! node. A node only ever writes its own rows and its own `W`, so no other node can make the
-//! candidate's predicate false (designer review: per-node rows, no cross-node predicate). The
-//! store's WRITER FENCE (dataset root at the writer epoch and the writer's epoch row at its
-//! execution epoch, `busbar_contract::persistence::control::fences`) is carried by the
-//! candidate's `AttemptId` (`CoreStore::next_id`): a zombie or a taken-over writer is fenced by
-//! the store, never by this module.
+//! digest of the batch). Beside them ride the node's RIDERS ([`Rider`]): caller-id receipt rows
+//! (RUN-ONCE run bindings and receipts, IX-D, `Absent`) and correction rows (C2X), each with its
+//! own predicates and Puts. The money predicate is `W`: `Exact(previous W)`. A node only ever
+//! writes its own rows and its own `W`, so no other node can make that predicate false (designer
+//! review: per-node rows, no cross-node predicate). The store's WRITER FENCE (dataset root at the
+//! writer epoch and the writer's epoch row at its execution epoch,
+//! `busbar_contract::persistence::control::fences`) is carried by the candidate's `AttemptId`
+//! (`CoreStore::next_id`): a zombie or a taken-over writer is fenced by the store.
+//!
+//! THE FRESH-NODE TAKE. [`MoneyWriter::open`] commits the node's `W` at sequence 0 under `Absent`
+//! (with a digest unique to this open). A second open of the same node id conflicts and is refused
+//! ([`MoneyCommitError::NotFresh`]): a double-started node id can never interleave two writers.
+//! A restart takes a new node id (the boot's `BootIdentity::take_node` id) and never resends.
 //!
 //! EXACTLY ONCE (build plan review ruling 4, the retained-attempt rule):
-//! - Applied: the batch's totals become this node's own totals and `W` advances, never before.
-//! - Lost ack / uncertain: the IDENTICAL retained candidate is re-driven (`CoreStore::retry`, same
-//!   attempt id and commit key). The store answers Applied as an equal-sequence replay, or the
-//!   `W` predicate fails.
-//! - A decided refusal (condition conflict): `W` is read. Equal to this batch's target: an earlier
-//!   send applied and its reply was lost: applied. Anything else: refused (sticky) and paged.
-//! - Applied nothing (`NoEffect`): a REBUILT candidate (same rows, a NEW attempt id) is sent only
-//!   after `W` was read unchanged, and never in the same tick as the send that applied nothing.
+//! - Applied: the batch's totals become this node's own totals and `W` advances, never before;
+//!   every tail and rider of THAT batch is reported committed ([`TickOutcome::committed`]).
+//! - Lost ack / uncertain / busy: the IDENTICAL retained candidate is re-driven
+//!   (`CoreStore::retry`, same attempt id and commit key).
+//! - A decided refusal (condition conflict): `W` is read. Equal to this batch's target: applied.
+//!   Unchanged with riders aboard: the riders' rows are read; each rider whose predicate no
+//!   longer holds leaves the batch ([`RiderEnd::Conflicted`], with what was read, for its owner's
+//!   judgement) and the batch is rebuilt without it. Anything else: refused (sticky, terminal).
+//! - Applied nothing (`NoEffect`): a REBUILT candidate (a NEW attempt id) is sent only after `W`
+//!   was read unchanged, and never in the same tick as the send that applied nothing.
 //! - Fenced: sticky; nothing more is ever sent by this writer.
+//! - A tick cancelled mid-send leaves its batch to be settled by a `W` read first.
 //!
-//! CHUNKING. A tick larger than the store's one request bound (`CoreStore::request_bound()`, the
-//! store's declared `max_commit_bytes`, lowered by M16's `within_commit_bound` exactly as the
-//! journal sizes its commits: rows <= the lowered `scan_items`, row bytes <= the lowered
-//! `scan_bytes`) is committed as consecutive candidates, each its own atomic batch advancing `W`
-//! by one and folding from the totals the previous one committed.
+//! CHUNKING AND LIVENESS. A batch is estimated under the store's one request bound
+//! (`CoreStore::request_bound()`, lowered by M16's `within_commit_bound` exactly as the journal
+//! sizes its commits) and, when the store declares a bound, checked against the REAL encoding
+//! before it is sent ([`crate::persistence::commit_size::encodes_within`]). A batch over it is
+//! HALVED, as is one the store refuses for size (`Overloaded`, or the same batch refused twice).
+//! One tail that can never commit (it alone encodes over the bound, its fold or the node's total
+//! leaves the exact range, or it carries selected money) is refused ALONE ([`Refusal`], counted,
+//! reported in [`TickOutcome::refused`] so its unit retires); the writer keeps moving.
 //!
-//! RESTART = A FRESH NODE. [`MoneyWriter::open`] refuses a node that already has a `W`: a new
-//! process takes a new node id (`BootIdentity::take_node`) and never resends what an earlier
-//! process may have committed. What the earlier process had not committed is lost (at most its
-//! unflushed tails: the published contract).
+//! STALL AND BOUND ([`MoneyLatch`], CORRECT-NOW-MONEY 4 point 5, designer SWF review point 2):
+//! money's OWN latch on `W`: no committed money batch for [`stall_limit`] = max(2 s, 3 x interval)
+//! refuses requests that would create a money tail (BUSBAR-2060 once per stall), and the next
+//! committed batch clears it. The outbox is BOUNDED: past the bound a request is refused, counted.
 //!
 //! No selected money (decision (a)): a tail carrying a selected role or selected-fee evidence is
-//! refused, never written.
+//! refused alone, never written.
 //!
 //! DARK: no production caller until the switch. The items are `pub` on the lib seam (as B1's fold,
 //! B6's final flush and the public `node_cells`), so the dark code needs no `dead_code` escape.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use busbar_contract::digest::sha256;
 use busbar_contract::persistence::{
@@ -54,12 +68,14 @@ use busbar_contract::persistence::{
 };
 use busbar_contract::records::{MeteringPricingV1, RecordStoreError};
 use busbar_contract::Secret;
+use tokio::time::Instant;
 
 use super::Pass;
 use crate::governance::batch::{CellKey, FoldError, MeterDelta, MoneyBatch, MoneyTail, Segment};
 use crate::governance::persistence::node_cells::{node_cell_puts, Counter, MeterCell, UsageCell};
 use crate::governance::MeterIdentity;
 use crate::persistence::commit::{NoEffectCause, SubmitResult};
+use crate::persistence::commit_size::encodes_within;
 use crate::persistence::facade::{AccessError, CoreStore, PendingId};
 use crate::persistence::journal::runtime::within_commit_bound;
 use crate::persistence::keys;
@@ -70,6 +86,11 @@ const WATERMARK_TAG: u8 = b'W';
 const WATERMARK_VERSION: u8 = 1;
 /// version | node be8 | seq be8 | digest 32.
 const WATERMARK_BYTES: usize = 1 + 8 + 8 + 32;
+/// Sends of the fresh-node take before `open` gives up (each undecided answer is re-driven).
+const TAKE_ATTEMPTS: usize = 8;
+/// Consecutive plain refusals of one identical batch after which it is halved (a store that
+/// accepts less than it declares answers a size refusal as a plain refusal).
+const REFUSALS_BEFORE_HALVING: u32 = 2;
 
 /// Encoded-size estimate of one row beyond its variable bytes: its mutation framing, its fixed key
 /// parts and an 18-byte value (B3's reserve; it over-counts every row). The candidate's fixed part
@@ -77,6 +98,7 @@ const WATERMARK_BYTES: usize = 1 + 8 + 8 + 32;
 pub const ROW_RESERVE: usize = 256;
 
 /// One node's committed money watermark: how many batches it committed and the digest of the last.
+/// Sequence 0 is the fresh-node take ([`MoneyWriter::open`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Watermark {
     pub seq: u64,
@@ -94,7 +116,7 @@ impl Watermark {
         bytes
     }
 
-    /// `None` unless `bytes` is a canonical watermark of `node` with a sequence of at least 1.
+    /// `None` unless `bytes` is a canonical watermark of `node`.
     pub fn decode(node: u64, bytes: &[u8]) -> Option<Self> {
         if bytes.len() != WATERMARK_BYTES || bytes.first() != Some(&WATERMARK_VERSION) {
             return None;
@@ -102,7 +124,7 @@ impl Watermark {
         let owner = u64::from_be_bytes(bytes.get(1..9)?.try_into().ok()?);
         let seq = u64::from_be_bytes(bytes.get(9..17)?.try_into().ok()?);
         let digest: [u8; 32] = bytes.get(17..WATERMARK_BYTES)?.try_into().ok()?;
-        (owner == node && seq != 0).then_some(Self { seq, digest })
+        (owner == node).then_some(Self { seq, digest })
     }
 }
 
@@ -116,34 +138,178 @@ pub fn watermark_address(node: u64) -> Result<Address, MoneyCommitError> {
     })
 }
 
+/// One consistent point read of `addresses` (`None` = absent), in order.
+pub async fn read_rows(
+    store: &CoreStore,
+    addresses: Vec<Address>,
+) -> Result<Vec<Option<Vec<u8>>>, MoneyCommitError> {
+    let wanted = addresses.len();
+    let observed = store
+        .backend()
+        .read(Arc::new(Read {
+            dataset: store.info().dataset,
+            addresses,
+            time: None,
+        }))
+        .await
+        .map_err(|failure| MoneyCommitError::Read(format!("{failure:?}")))?;
+    let ReadResult::Values { values, .. } = observed else {
+        return Err(MoneyCommitError::Read("the read answered no values".into()));
+    };
+    if values.len() != wanted {
+        return Err(MoneyCommitError::Corrupt);
+    }
+    let seal = crate::seal::lend();
+    Ok(values
+        .into_iter()
+        .map(|value| value.map(|bytes| bytes.expose(&seal).clone()))
+        .collect())
+}
+
 /// One point read of `node`'s watermark row (`None` = absent).
 pub async fn read_watermark(
     store: &CoreStore,
     node: u64,
 ) -> Result<Option<Watermark>, MoneyCommitError> {
-    let address = watermark_address(node)?;
-    let observed = store
-        .backend()
-        .read(Arc::new(Read {
-            dataset: store.info().dataset,
-            addresses: vec![address],
-            time: None,
-        }))
-        .await
-        .map_err(|failure| MoneyCommitError::Read(format!("{failure:?}")))?;
-    let ReadResult::Values { mut values, .. } = observed else {
-        return Err(MoneyCommitError::Read(
-            "the watermark read answered no values".into(),
-        ));
-    };
-    if values.len() != 1 {
-        return Err(MoneyCommitError::Corrupt);
-    }
-    match values.pop().flatten() {
+    let mut rows = read_rows(store, vec![watermark_address(node)?]).await?;
+    match rows.pop().flatten() {
         None => Ok(None),
-        Some(bytes) => Watermark::decode(node, bytes.expose(&crate::seal::lend()))
+        Some(bytes) => Watermark::decode(node, &bytes)
             .map(Some)
             .ok_or(MoneyCommitError::Corrupt),
+    }
+}
+
+/// The money stall limit, THE ONE FUNCTION: max(2 s, 3 x the flush interval).
+pub fn stall_limit(interval: Duration) -> Duration {
+    interval.saturating_mul(3).max(Duration::from_secs(2))
+}
+
+/// MONEY'S OWN STALL LATCH AND OUTBOX BOUND, shared by the request path (atomics only: no lock, no
+/// clock, no store) and the node's money writer and tick timer.
+#[derive(Debug)]
+pub struct MoneyLatch {
+    interval_ms: AtomicU64,
+    bound: usize,
+    held: AtomicUsize,
+    stalled: AtomicBool,
+    reported: AtomicBool,
+    refused: AtomicU64,
+    last_commit: Mutex<Instant>,
+}
+
+impl MoneyLatch {
+    /// A latch whose last committed batch is `now`, holding at most `bound` tails in the outbox.
+    pub fn new(interval: Duration, bound: usize, now: Instant) -> Arc<Self> {
+        Arc::new(Self {
+            interval_ms: AtomicU64::new(u64::try_from(interval.as_millis()).unwrap_or(u64::MAX)),
+            bound,
+            held: AtomicUsize::new(0),
+            stalled: AtomicBool::new(false),
+            reported: AtomicBool::new(false),
+            refused: AtomicU64::new(0),
+            last_commit: Mutex::new(now),
+        })
+    }
+
+    /// A config apply changed the flush interval: the limit is derived from it at each check.
+    pub fn set_interval(&self, interval: Duration) {
+        self.interval_ms.store(
+            u64::try_from(interval.as_millis()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// The current stall limit.
+    pub fn limit(&self) -> Duration {
+        stall_limit(Duration::from_millis(
+            self.interval_ms.load(Ordering::Relaxed),
+        ))
+    }
+
+    /// REQUEST PATH: may a request that would create a money tail be admitted? On `true` one outbox
+    /// place is held until the writer commits or refuses the tail (or the caller [`Self::release`]s
+    /// it for a unit that ends with no tail). Refused while stalled or past the bound, counted.
+    pub fn admit(&self) -> bool {
+        // RED: the latch admits everything.
+        if self.bound > 0 {
+            return true;
+        }
+        if self.stalled.load(Ordering::Acquire) {
+            self.refused.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        let held = self
+            .held
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                (held < self.bound).then_some(held + 1)
+            });
+        if held.is_err() {
+            self.refused.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        true
+    }
+
+    /// Return `n` outbox places (tails committed, refused, or never handed).
+    pub fn release(&self, n: usize) {
+        let _ = self
+            .held
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                Some(held.saturating_sub(n))
+            });
+    }
+
+    /// A money batch committed (or the writer held nothing): the stall clears.
+    pub fn committed(&self, now: Instant) {
+        *self
+            .last_commit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = now;
+        if self.stalled.swap(false, Ordering::AcqRel) {
+            self.reported.store(false, Ordering::Relaxed);
+            tracing::info!("money batches commit again; money-bearing requests are admitted");
+        }
+    }
+
+    /// THE TIMER'S CHECK (each tick, independent of a send that hangs): past the limit since the
+    /// last committed batch the latch stalls (BUSBAR-2060, once per stall). Answers whether stalled.
+    pub fn observe(&self, now: Instant) -> bool {
+        // RED: the latch never stalls.
+        if self.bound < usize::MAX {
+            return false;
+        }
+        let last = *self
+            .last_commit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let limit = self.limit();
+        if now.saturating_duration_since(last) > limit {
+            self.stalled.store(true, Ordering::Release);
+            if !self.reported.swap(true, Ordering::AcqRel) {
+                crate::diag_error!(
+                    crate::diagnostics::DURABILITY_STALLED,
+                    limit_ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX),
+                    "no money batch has committed for longer than the stall limit; requests that \
+                     would create a money tail are refused"
+                );
+            }
+        }
+        self.stalled.load(Ordering::Acquire)
+    }
+
+    pub fn stalled(&self) -> bool {
+        self.stalled.load(Ordering::Acquire)
+    }
+
+    /// Outbox places held.
+    pub fn held(&self) -> usize {
+        self.held.load(Ordering::Acquire)
+    }
+
+    /// Requests refused (stalled or past the bound).
+    pub fn refused(&self) -> u64 {
+        self.refused.load(Ordering::Relaxed)
     }
 }
 
@@ -171,23 +337,99 @@ impl OwnTotals {
     }
 }
 
-/// Why a writer could not open, or a batch could not be built. Nothing is written for either.
+/// The caller's handle of one finished unit's tail: reported back when ITS batch committed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TailId(pub u64);
+
+/// The caller's handle of one rider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RiderId(pub u64);
+
+/// What a rider's predicate requires of its address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Expect {
+    Absent,
+    Exact(Vec<u8>),
+}
+
+impl Expect {
+    fn holds(&self, seen: Option<&[u8]>) -> bool {
+        match (self, seen) {
+            (Self::Absent, None) => true,
+            (Self::Exact(bytes), Some(seen)) => bytes.as_slice() == seen,
+            _ => false,
+        }
+    }
+}
+
+/// What a rider is (for counters and its owner's dispatch).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RiderKind {
+    /// A caller-id receipt row: a RUN-ONCE run binding or run receipt (IX-D `RunEntry::row`),
+    /// written `Absent`; its run tail's money rides in [`Rider::money`].
+    Receipt,
+    /// A correction's rows (C2X `NodeCorrectionCells`: receipt `Absent`, the reads it judged
+    /// `Exact`, its own NODE_CORRECTION rows).
+    Correction,
+}
+
+/// ONE RIDER of the money candidate: rows that must commit in the same batch as the node's money,
+/// with their own predicates. Its money (a run tail) folds with the node's tails.
+#[derive(Clone, Debug)]
+pub struct Rider {
+    pub id: RiderId,
+    pub kind: RiderKind,
+    pub predicates: Vec<(Address, Expect)>,
+    pub puts: Vec<(Address, Secret<Vec<u8>>)>,
+    pub money: Option<MoneyTail>,
+}
+
+/// Why one tail or rider was refused alone. Its unit retires; nothing of it is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Its fold, or the node's total with it, leaves the exact range.
+    Overflow(String),
+    /// It carries selected money (decision (a)).
+    Selected,
+    /// Alone it encodes over the store's request bound.
+    TooLarge,
+}
+
+/// How one rider ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RiderEnd {
+    /// Its batch committed.
+    Committed(RiderId),
+    /// One of its predicates no longer holds: it left the batch unwritten. `seen` is what each of
+    /// its predicate addresses read (in order), for its owner's judgement (IX-D `RunBook::judge`:
+    /// same row = already applied, other = refused; C2X: rebuild from a fresh read).
+    Conflicted {
+        id: RiderId,
+        seen: Vec<Option<Vec<u8>>>,
+    },
+    /// Refused alone, never written.
+    Refused { id: RiderId, refusal: Refusal },
+}
+
+/// Why a writer could not open, or a batch could not be built.
 #[derive(Debug)]
 pub enum MoneyCommitError {
     /// Per-node rows need a journal node id (never zero).
     NodeZero,
-    /// The node already has a watermark: a restart must take a FRESH node id.
+    /// The node id is already taken (a double start, or a restart that reused its id).
     NotFresh,
-    /// The watermark row could not be read.
+    /// The store fenced the opening writer.
+    Fenced,
+    /// The fresh-node take was not decided.
+    Take(String),
+    /// A row could not be read.
     Read(String),
     /// A watermark row or key that is not canonical.
     Corrupt,
-    /// The fold of a tail left the exact range.
+    /// The fold of the batch left the exact range.
     Fold(FoldError),
     /// A row was refused (an invalid cell, or a total leaving the exact range).
     Rows(RecordStoreError),
-    /// A tail carries selected money (a selected role or selected-fee evidence): decision (a).
-    Selected,
     /// The row writer produced something other than a Put.
     NotPut,
     /// The node's watermark sequence is exhausted.
@@ -199,13 +441,15 @@ impl std::fmt::Display for MoneyCommitError {
         match self {
             Self::NodeZero => f.write_str("per-node money rows need a node id (never zero)"),
             Self::NotFresh => f.write_str(
-                "the node already has a money watermark: a restart takes a fresh node id",
+                "the node id is already taken: a double start or a reused id (a restart takes a \
+                 fresh node id)",
             ),
-            Self::Read(error) => write!(f, "the money watermark cannot be read: {error}"),
+            Self::Fenced => f.write_str("the store fenced the writer opening the node"),
+            Self::Take(why) => write!(f, "the fresh-node take was not decided: {why}"),
+            Self::Read(error) => write!(f, "money rows cannot be read: {error}"),
             Self::Corrupt => f.write_str("corrupt or unsupported money watermark row"),
             Self::Fold(error) => write!(f, "money fold refused: {error}"),
             Self::Rows(error) => write!(f, "money rows refused: {error}"),
-            Self::Selected => f.write_str("a money tail carries selected money (refused)"),
             Self::NotPut => f.write_str("the per-node row writer produced a non-Put mutation"),
             Self::Exhausted => f.write_str("the node's money watermark sequence is exhausted"),
         }
@@ -215,15 +459,15 @@ impl std::fmt::Display for MoneyCommitError {
 /// How one tick ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TickEnd {
-    /// Every tail the writer held is committed (also when it held none).
+    /// Every tail and rider the writer held is committed or refused alone.
     Applied,
-    /// The store fenced this writer: nothing more is ever sent (sticky).
+    /// The store fenced this writer: nothing more is ever sent (sticky, terminal).
     Fenced(String),
     /// Not decided applied (store down, refused before write, lost reply, busy): the batch in
     /// flight is retained and the next tick drives it first.
     Uncertain(String),
-    /// A watermark that is not this node's own target, or an outcome the store cannot decide:
-    /// refused and paged; nothing more is sent (sticky).
+    /// A watermark that is not this node's own, or an outcome the store cannot decide: refused and
+    /// paged; nothing more is sent (sticky, terminal).
     Refused(String),
 }
 
@@ -232,24 +476,35 @@ pub enum TickEnd {
 pub struct TickOutcome {
     /// Batches (chunks) applied by this tick, each advancing `W` by one.
     pub chunks: u32,
-    /// Tails those chunks committed.
-    pub tails: usize,
+    /// The tails whose batch committed in this tick (empty tails: at once), in order.
+    pub committed: Vec<TailId>,
+    /// The tails refused alone in this tick (their units retire; nothing written).
+    pub refused: Vec<(TailId, Refusal)>,
+    /// The riders decided in this tick.
+    pub riders: Vec<RiderEnd>,
     pub end: TickEnd,
     /// The committed watermark after the tick.
-    pub watermark: Option<Watermark>,
+    pub watermark: Watermark,
 }
 
 impl TickOutcome {
-    /// The B6 final-flush classification of this tick ([`Pass`]): applied / fenced / uncertain
-    /// (a refused writer is unavailable: its batch never applies).
+    /// The B6 final-flush classification of this tick ([`Pass`]): applied; fenced or refused are
+    /// TERMINAL (`Pass::Fenced`: nothing of the batch will ever apply from this process);
+    /// uncertain is `Pass::Unavailable` (driven again).
     pub fn pass(&self) -> Pass {
         match &self.end {
             TickEnd::Applied => Pass::Applied,
             TickEnd::Fenced(reason) => Pass::Fenced(reason.clone()),
-            TickEnd::Uncertain(reason) | TickEnd::Refused(reason) => {
-                Pass::Unavailable(reason.clone())
+            TickEnd::Refused(reason) => {
+                Pass::Fenced(format!("refused (terminal, paged): {reason}"))
             }
+            TickEnd::Uncertain(reason) => Pass::Unavailable(reason.clone()),
         }
+    }
+
+    /// Whether this writer will never commit again (fenced or refused).
+    pub fn terminal(&self) -> bool {
+        matches!(self.end, TickEnd::Fenced(_) | TickEnd::Refused(_))
     }
 }
 
@@ -262,29 +517,42 @@ pub struct MoneyStats {
     pub conflicts: u64,
     /// Watermark reads (only after doubt or a refusal; never on the happy path).
     pub watermark_reads: u64,
+    /// Batches halved for size.
+    pub halvings: u64,
+    /// Tails refused alone.
+    pub refused_tails: u64,
+    /// Riders refused alone or conflicted out of a batch.
+    pub refused_riders: u64,
 }
 
 /// What became of a batch's candidate.
 #[derive(Clone, Copy, Debug)]
 enum Sent {
-    /// Never handed to the store under any attempt: send under a new attempt id.
+    /// Never handed to the store: send under a new attempt id.
     Never,
     /// Retained by the store facade (uncertain or busy): re-drive the identical attempt.
     Retained(PendingId),
-    /// Its attempt is gone and applied nothing, or its outcome must be read: `W` is read first.
+    /// Its attempt is gone, applied nothing, or its send was cancelled: `W` is read first.
     Dropped,
 }
 
-/// One batch (chunk) pinned on the front `taken` tails: the identical rows every send carries.
+/// One batch pinned on the front `tails.len()` held tails and its riders: the identical rows every
+/// send carries.
 struct Chunk {
-    taken: usize,
-    previous: Option<Watermark>,
+    tails: Vec<TailId>,
+    riders: Vec<Rider>,
+    previous: Watermark,
     target: Watermark,
-    watermark_at: Address,
-    /// The node's own rows, then the `W` Put last.
+    /// `W` first, then every rider's predicates.
+    predicates: Vec<(Address, Expect)>,
+    /// The node's own rows and the riders' rows, then the `W` Put last.
     puts: Vec<(Address, Secret<Vec<u8>>)>,
     totals: OwnTotals,
     sent: Sent,
+    /// Plain refusals of this identical batch in a row.
+    refusals: u32,
+    /// Halve once `W` is read unchanged (a size refusal applied nothing).
+    halve: bool,
 }
 
 enum Prepare {
@@ -293,12 +561,19 @@ enum Prepare {
 }
 
 impl Chunk {
-    fn prepare(&self, store: &CoreStore, node: u64) -> Result<PreparedCandidate, Prepare> {
+    fn prepare(&self, store: &CoreStore) -> Result<PreparedCandidate, Prepare> {
         let id = store.next_id().map_err(Prepare::Access)?;
-        let expected = match &self.previous {
-            None => ExpectedValue::Absent,
-            Some(previous) => ExpectedValue::Exact(Secret::new(previous.encode(node))),
-        };
+        let predicates = self
+            .predicates
+            .iter()
+            .map(|(address, expect)| Predicate {
+                address: address.clone(),
+                expected: match expect {
+                    Expect::Absent => ExpectedValue::Absent,
+                    Expect::Exact(bytes) => ExpectedValue::Exact(Secret::new(bytes.clone())),
+                },
+            })
+            .collect();
         let mutations = self
             .puts
             .iter()
@@ -310,10 +585,7 @@ impl Chunk {
         PreparedCandidate::new(Candidate {
             id,
             codec: CANDIDATE_VERSION,
-            predicates: vec![Predicate {
-                address: self.watermark_at.clone(),
-                expected,
-            }],
+            predicates,
             mutations,
             time: None,
             result: Secret::new(Vec::new()),
@@ -328,41 +600,63 @@ enum Step {
     Stop(TickEnd),
     Fence(String),
     Refuse(String),
+    /// Too large: halve (or refuse the one item, when `proven` by the real encoding).
+    Shrink {
+        proven: bool,
+    },
+    /// These riders' predicates no longer hold (index, what their addresses read).
+    Eject(Vec<(usize, Vec<Option<Vec<u8>>>)>),
 }
 
-/// MONEY'S OWN WRITER for one node: the tails it holds, its own totals and watermark, and the batch
-/// in flight. One per node per process; the tick driver owns it (`&mut`).
+/// MONEY'S OWN WRITER for one node: the tails and riders it holds, its own totals and watermark,
+/// and the batch in flight. One per node per process; the tick driver owns it (`&mut`).
 pub struct MoneyWriter {
     store: Arc<CoreStore>,
     node: u64,
+    latch: Arc<MoneyLatch>,
     own: OwnTotals,
-    watermark: Option<Watermark>,
-    queue: VecDeque<MoneyTail>,
+    watermark: Watermark,
+    queue: VecDeque<(TailId, MoneyTail)>,
+    riders: VecDeque<Rider>,
     chunk: Option<Chunk>,
     stuck: Option<TickEnd>,
     stats: MoneyStats,
+    /// Most tails / riders the next batch may take (halved on a size refusal, doubled back on
+    /// each applied batch); `None` = as many as fit the estimate.
+    tail_cap: Option<usize>,
+    rider_cap: Option<usize>,
 }
 
 impl MoneyWriter {
-    /// Open the writer of a FRESH node: refused for node zero and for a node that already has a
-    /// watermark (a restart takes a new node id, the boot's `BootIdentity::take_node` id, and never
-    /// resends). Batches are sized to `store`'s one request bound (`CoreStore::request_bound`).
-    pub async fn open(store: Arc<CoreStore>, node: u64) -> Result<Self, MoneyCommitError> {
+    /// Open the writer of a FRESH node by TAKING it: `W` at sequence 0 committed under `Absent`.
+    /// Refused for node zero and for a node id already taken (a double start or a reused id).
+    /// Batches are sized to `store`'s one request bound (`CoreStore::request_bound`).
+    pub async fn open(
+        store: Arc<CoreStore>,
+        node: u64,
+        latch: Arc<MoneyLatch>,
+    ) -> Result<Self, MoneyCommitError> {
         if node == 0 {
             return Err(MoneyCommitError::NodeZero);
         }
-        if read_watermark(&store, node).await?.is_some() {
-            return Err(MoneyCommitError::NotFresh);
-        }
+        let watermark = Watermark {
+            seq: 0,
+            digest: [0; 32],
+        };
+        let _ = take;
         Ok(Self {
             store,
             node,
+            latch,
             own: OwnTotals::default(),
-            watermark: None,
+            watermark,
             queue: VecDeque::new(),
+            riders: VecDeque::new(),
             chunk: None,
             stuck: None,
             stats: MoneyStats::default(),
+            tail_cap: None,
+            rider_cap: None,
         })
     }
 
@@ -370,8 +664,8 @@ impl MoneyWriter {
         self.node
     }
 
-    /// The committed watermark (`None` until the first batch applies).
-    pub fn watermark(&self) -> Option<Watermark> {
+    /// The committed watermark (sequence 0 until the first batch applies).
+    pub fn watermark(&self) -> Watermark {
         self.watermark
     }
 
@@ -389,23 +683,60 @@ impl MoneyWriter {
         self.stats
     }
 
-    /// ONE TICK: take `tails` (finished units' money, by value), then commit everything held as
-    /// consecutive batches until all applied or one is not decided applied. The batch in flight
-    /// from an earlier tick is driven first, identical.
-    pub async fn tick(&mut self, tails: impl IntoIterator<Item = MoneyTail>) -> TickOutcome {
-        self.queue
-            .extend(tails.into_iter().filter(|tail| !tail.is_empty()));
-        let (mut chunks, mut taken) = (0u32, 0usize);
+    /// The retained attempt of the batch in flight, if the store holds one.
+    pub fn in_flight(&self) -> Option<PendingId> {
+        match self.chunk.as_ref().map(|chunk| chunk.sent) {
+            Some(Sent::Retained(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// A rider for the next batch (receipt rows, correction rows), after those already held.
+    pub fn ride(&mut self, rider: Rider) {
+        self.riders.push_back(rider);
+    }
+
+    /// ONE TICK: take `tails` (finished units' money, by value, each with its caller's handle),
+    /// then commit everything held as consecutive batches until all applied or one is not decided
+    /// applied. The batch in flight from an earlier tick is driven first, identical.
+    pub async fn tick(
+        &mut self,
+        tails: impl IntoIterator<Item = (TailId, MoneyTail)>,
+    ) -> TickOutcome {
+        let mut out = TickOutcome {
+            chunks: 0,
+            committed: Vec::new(),
+            refused: Vec::new(),
+            riders: Vec::new(),
+            end: TickEnd::Applied,
+            watermark: self.watermark,
+        };
+        for (id, tail) in tails {
+            if tail.is_empty() {
+                // No money: its unit retires at once.
+                out.committed.push(id);
+                self.latch.release(1);
+            } else {
+                self.queue.push_back((id, tail));
+            }
+        }
+        // RED: the stub commits nothing.
+        if self.stuck.is_none() {
+            out.watermark = self.watermark;
+            return out;
+        }
         let end = loop {
             if let Some(stuck) = &self.stuck {
                 break stuck.clone();
             }
             if self.chunk.is_none() {
-                if self.queue.is_empty() {
+                if self.queue.is_empty() && self.riders.is_empty() {
+                    self.latch.committed(Instant::now());
                     break TickEnd::Applied;
                 }
-                match self.next_chunk() {
-                    Ok(chunk) => self.chunk = Some(chunk),
+                match self.next_chunk(&mut out) {
+                    Ok(Some(chunk)) => self.chunk = Some(chunk),
+                    Ok(None) => continue,
                     Err(error) => {
                         self.refuse(format!("the money batch cannot be built: {error}"));
                         continue;
@@ -413,21 +744,20 @@ impl MoneyWriter {
                 }
             }
             match self.drive().await {
-                Step::Applied => {
-                    taken = taken.saturating_add(self.adopt());
-                    chunks = chunks.saturating_add(1);
-                }
+                Step::Applied => self.adopt(&mut out),
                 Step::Stop(end) => break end,
                 Step::Fence(reason) => self.stuck = Some(TickEnd::Fenced(reason)),
                 Step::Refuse(reason) => self.refuse(reason),
+                Step::Shrink { proven } => self.shrink(proven, &mut out),
+                Step::Eject(ejected) => self.eject(ejected, &mut out),
             }
         };
-        TickOutcome {
-            chunks,
-            tails: taken,
-            end,
-            watermark: self.watermark,
+        if end != TickEnd::Applied {
+            self.latch.observe(Instant::now());
         }
+        out.end = end;
+        out.watermark = self.watermark;
+        out
     }
 
     fn refuse(&mut self, reason: String) {
@@ -439,14 +769,114 @@ impl MoneyWriter {
         self.stuck = Some(TickEnd::Refused(reason));
     }
 
-    fn adopt(&mut self) -> usize {
+    /// Refuse the FRONT held tail alone: counted, reported, its outbox place returned.
+    fn refuse_front_tail(&mut self, refusal: Refusal, out: &mut TickOutcome) {
+        let Some((id, _)) = self.queue.pop_front() else {
+            return;
+        };
+        tracing::error!(
+            node = self.node,
+            tail = id.0,
+            refusal = ?refusal,
+            "a money tail is refused alone; nothing of it is written, its unit retires"
+        );
+        self.stats.refused_tails = self.stats.refused_tails.saturating_add(1);
+        self.latch.release(1);
+        out.refused.push((id, refusal));
+    }
+
+    fn refuse_front_rider(&mut self, refusal: Refusal, out: &mut TickOutcome) {
+        let Some(rider) = self.riders.pop_front() else {
+            return;
+        };
+        tracing::error!(
+            node = self.node,
+            rider = rider.id.0,
+            refusal = ?refusal,
+            "a money rider is refused alone; nothing of it is written"
+        );
+        self.stats.refused_riders = self.stats.refused_riders.saturating_add(1);
+        out.riders.push(RiderEnd::Refused {
+            id: rider.id,
+            refusal,
+        });
+    }
+
+    fn adopt(&mut self, out: &mut TickOutcome) {
         let Some(chunk) = self.chunk.take() else {
-            return 0;
+            return;
         };
         self.own.adopt(&chunk.totals);
-        self.watermark = Some(chunk.target);
-        self.queue.drain(..chunk.taken.min(self.queue.len()));
-        chunk.taken
+        self.watermark = chunk.target;
+        let n = chunk.tails.len().min(self.queue.len());
+        self.queue.drain(..n);
+        self.latch.release(n);
+        self.latch.committed(Instant::now());
+        out.committed.extend(chunk.tails);
+        out.riders.extend(
+            chunk
+                .riders
+                .iter()
+                .map(|rider| RiderEnd::Committed(rider.id)),
+        );
+        out.chunks = out.chunks.saturating_add(1);
+        // A halving is undone step by step (riders-alone, cap 0, ends at once).
+        let grow = |cap: Option<usize>| {
+            cap.filter(|cap| *cap > 0)
+                .and_then(|cap| cap.checked_mul(2))
+        };
+        self.tail_cap = grow(self.tail_cap);
+        self.rider_cap = grow(self.rider_cap);
+    }
+
+    /// Give a dropped batch's riders back, ahead of anything held since.
+    fn restore(&mut self, riders: Vec<Rider>) {
+        for rider in riders.into_iter().rev() {
+            self.riders.push_front(rider);
+        }
+    }
+
+    /// The batch in flight is too large: halve it, or refuse its one item when the real encoding
+    /// PROVES it alone over the bound. A plain refusal never refuses money (the store may be down):
+    /// a single item is then sent again as it is.
+    fn shrink(&mut self, proven: bool, out: &mut TickOutcome) {
+        let Some(chunk) = self.chunk.take() else {
+            return;
+        };
+        let (tails, riders) = (chunk.tails.len(), chunk.riders.len());
+        self.restore(chunk.riders);
+        self.stats.halvings = self.stats.halvings.saturating_add(1);
+        if tails > 1 {
+            self.tail_cap = Some(tails / 2);
+        } else if riders > 1 {
+            self.rider_cap = Some(riders / 2);
+        } else if tails == 1 && riders == 1 {
+            // Riders first (latency: the create's answer waits for its binding).
+            self.tail_cap = Some(0);
+        } else if proven && tails == 1 {
+            self.refuse_front_tail(Refusal::TooLarge, out);
+        } else if proven && riders == 1 {
+            self.refuse_front_rider(Refusal::TooLarge, out);
+        }
+    }
+
+    /// Riders whose predicates no longer hold leave the batch; the rest are rebuilt (same tails).
+    fn eject(&mut self, ejected: Vec<(usize, Vec<Option<Vec<u8>>>)>, out: &mut TickOutcome) {
+        let Some(chunk) = self.chunk.take() else {
+            return;
+        };
+        let mut seen: BTreeMap<usize, Vec<Option<Vec<u8>>>> = ejected.into_iter().collect();
+        let mut kept = Vec::with_capacity(chunk.riders.len());
+        for (at, rider) in chunk.riders.into_iter().enumerate() {
+            match seen.remove(&at) {
+                Some(seen) => {
+                    self.stats.refused_riders = self.stats.refused_riders.saturating_add(1);
+                    out.riders.push(RiderEnd::Conflicted { id: rider.id, seen });
+                }
+                None => kept.push(rider),
+            }
+        }
+        self.restore(kept);
     }
 
     /// Drive the batch in flight once.
@@ -454,14 +884,19 @@ impl MoneyWriter {
         let node = self.node;
         let store = Arc::clone(&self.store);
         let Some(chunk) = self.chunk.as_mut() else {
-            return Step::Stop(TickEnd::Applied);
+            return Step::Stop(TickEnd::Uncertain("no batch in flight".into()));
         };
         if matches!(chunk.sent, Sent::Dropped) {
             self.stats.watermark_reads = self.stats.watermark_reads.saturating_add(1);
             match read_watermark(&store, node).await {
                 Err(error) => return Step::Stop(TickEnd::Uncertain(error.to_string())),
                 Ok(seen) if seen == Some(chunk.target) => return Step::Applied,
-                Ok(seen) if seen == chunk.previous => chunk.sent = Sent::Never,
+                Ok(seen) if seen == Some(chunk.previous) => {
+                    if chunk.halve {
+                        return Step::Shrink { proven: false };
+                    }
+                    chunk.sent = Sent::Never;
+                }
                 Ok(seen) => {
                     return Step::Refuse(format!(
                         "the money watermark reads {seen:?}, neither this batch's previous nor \
@@ -473,14 +908,31 @@ impl MoneyWriter {
         let was = chunk.sent;
         let result = match was {
             Sent::Retained(id) => store.retry(id).await.map(|submission| (submission, None)),
-            Sent::Never => match chunk.prepare(&store, node) {
-                Ok(prepared) => store.submit_traced(prepared).await,
-                Err(Prepare::Access(error)) => Err(error),
-                Err(Prepare::Invalid(reason)) => {
-                    return Step::Refuse(format!("the money candidate is invalid: {reason}"))
+            Sent::Never => {
+                let prepared = match chunk.prepare(&store) {
+                    Ok(prepared) => prepared,
+                    Err(Prepare::Access(AccessError::Authority)) => {
+                        return Step::Fence("the store no longer admits this writer".into())
+                    }
+                    Err(Prepare::Access(error)) => {
+                        return Step::Stop(TickEnd::Uncertain(format!(
+                            "the money batch cannot be stamped: {error:?}"
+                        )))
+                    }
+                    Err(Prepare::Invalid(reason)) => {
+                        return Step::Refuse(format!("the money candidate is invalid: {reason}"))
+                    }
+                };
+                if let Some(bound) = store.request_bound() {
+                    if !encodes_within(&prepared, bound) {
+                        return Step::Shrink { proven: true };
+                    }
                 }
-            },
-            Sent::Dropped => return Step::Stop(TickEnd::Uncertain("unreachable".into())),
+                // A send cancelled from here on is settled by a W read first (ruling 4).
+                chunk.sent = Sent::Dropped;
+                store.submit_traced(prepared).await
+            }
+            Sent::Dropped => return Step::Stop(TickEnd::Uncertain("no batch to send".into())),
         };
         self.stats.sends = self.stats.sends.saturating_add(1);
         let (submission, cause) = match result {
@@ -505,25 +957,44 @@ impl MoneyWriter {
                     self.stats.conflicts = self.stats.conflicts.saturating_add(1);
                     chunk.sent = Sent::Dropped;
                     self.stats.watermark_reads = self.stats.watermark_reads.saturating_add(1);
-                    match read_watermark(&store, node).await {
-                        Ok(seen) if seen == Some(chunk.target) => Step::Applied,
-                        Ok(seen) => Step::Refuse(format!(
+                    let seen = match read_watermark(&store, node).await {
+                        Ok(seen) => seen,
+                        Err(error) => return Step::Stop(TickEnd::Uncertain(error.to_string())),
+                    };
+                    if seen == Some(chunk.target) {
+                        return Step::Applied;
+                    }
+                    if seen != Some(chunk.previous) || chunk.riders.is_empty() {
+                        return Step::Refuse(format!(
                             "the money batch was refused ({other:?}) and the watermark reads \
                              {seen:?}, not this batch's target"
-                        )),
-                        Err(error) => Step::Stop(TickEnd::Uncertain(error.to_string())),
+                        ));
                     }
+                    // W did not move: a rider's predicate is what failed.
+                    judge_riders(&store, &chunk.riders, &format!("{other:?}")).await
                 }
             },
             SubmitResult::NoEffect(failure) => {
                 if cause == Some(NoEffectCause::Fenced) {
-                    Step::Fence("the store fenced this writer".into())
-                } else {
-                    chunk.sent = Sent::Dropped;
-                    Step::Stop(TickEnd::Uncertain(format!(
-                        "the store applied nothing: {failure:?}"
-                    )))
+                    return Step::Fence("the store fenced this writer".into());
                 }
+                chunk.sent = Sent::Dropped;
+                match cause {
+                    Some(NoEffectCause::Backend(
+                        busbar_contract::persistence::Failure::Overloaded,
+                    )) => {
+                        chunk.halve = true;
+                    }
+                    _ => {
+                        chunk.refusals = chunk.refusals.saturating_add(1);
+                        if chunk.refusals >= REFUSALS_BEFORE_HALVING {
+                            chunk.halve = true;
+                        }
+                    }
+                }
+                Step::Stop(TickEnd::Uncertain(format!(
+                    "the store applied nothing: {failure:?}"
+                )))
             }
             SubmitResult::Uncertain | SubmitResult::Busy => {
                 chunk.sent = Sent::Retained(submission.id);
@@ -537,112 +1008,335 @@ impl MoneyWriter {
         }
     }
 
-    /// The next batch: the longest front run of held tails whose estimated candidate stays within
-    /// the bound and whose fold stays exact. The first tail is always taken (a single tail over the
-    /// bound is sent and refused by the store, as a single oversized line is today).
-    fn next_chunk(&self) -> Result<Chunk, MoneyCommitError> {
-        // M16: the store's one bound, lowered exactly as the journal lowers it (fixed headroom and
-        // per-record headroom off), so no money candidate is larger than a line group may be.
+    /// The next batch: riders first, then the longest front run of held tails whose estimated
+    /// candidate stays within the bound and whose fold stays exact. A front tail (or rider) that can
+    /// never commit is refused alone (`Ok(None)`: the caller builds again).
+    fn next_chunk(&mut self, out: &mut TickOutcome) -> Result<Option<Chunk>, MoneyCommitError> {
+        // Front items that can never commit, refused alone.
+        if let Some((_, front)) = self.queue.front() {
+            if selected(front) {
+                self.refuse_front_tail(Refusal::Selected, out);
+                return Ok(None);
+            }
+            if let Err(error) = MoneyBatch::default().add_tail(front) {
+                self.refuse_front_tail(Refusal::Overflow(error.to_string()), out);
+                return Ok(None);
+            }
+        }
+        if let Some(money) = self.riders.front().and_then(|rider| rider.money.as_ref()) {
+            if selected(money) {
+                self.refuse_front_rider(Refusal::Selected, out);
+                return Ok(None);
+            }
+            if let Err(error) = MoneyBatch::default().add_tail(money) {
+                self.refuse_front_rider(Refusal::Overflow(error.to_string()), out);
+                return Ok(None);
+            }
+        }
+        // M16: the store's one bound, lowered exactly as the journal lowers it.
         let limits = within_commit_bound(self.store.limits(), self.store.request_bound());
         let (bound, max_rows) = (limits.scan_bytes, limits.scan_items);
         let watermark_at = watermark_address(self.node)?;
         let watermark_row = ROW_RESERVE
             .saturating_add(watermark_at.key.len())
             .saturating_add(WATERMARK_BYTES);
-        // The W predicate and the W Put (one row).
-        let mut size = watermark_row.saturating_mul(2);
-        let mut rows = 1usize;
-        let mut batch = MoneyBatch::default();
-        let mut cells: BTreeSet<CellKey> = BTreeSet::new();
-        let mut meters: BTreeSet<(MeterIdentity, Option<String>)> = BTreeSet::new();
-        let mut times: BTreeSet<(bool, u64)> = BTreeSet::new();
-        let mut taken = 0usize;
-        for tail in &self.queue {
-            if selected(tail) {
-                if taken == 0 {
-                    return Err(MoneyCommitError::Selected);
-                }
-                break;
-            }
-            let mut own = MoneyBatch::default();
-            if let Err(error) = own.add_tail(tail) {
-                if taken == 0 {
-                    return Err(MoneyCommitError::Fold(error));
-                }
-                break;
-            }
-            let (mut next, mut next_rows) = (size, rows);
-            let mut new_cells = Vec::new();
-            let mut new_meters = Vec::new();
-            let mut new_times = BTreeSet::new();
-            for (key, _) in own.cells() {
-                if !cells.contains(key) {
-                    next = next.saturating_add(cell_bytes(key));
-                    next_rows = next_rows.saturating_add(1);
-                    new_cells.push(key.clone());
-                }
-                if !times.contains(&(false, key.window)) && new_times.insert((false, key.window)) {
-                    next = next.saturating_add(ROW_RESERVE);
-                    next_rows = next_rows.saturating_add(1);
-                }
-            }
-            for (identity, delta) in own.meters() {
-                for unit in meter_row_names(delta) {
-                    let row = (identity.clone(), unit);
-                    if !meters.contains(&row) {
-                        // A request name writes two rows (requests, billable requests).
-                        let count = if row.1.is_none() { 2 } else { 1 };
-                        next = next.saturating_add(count * meter_bytes(identity, row.1.as_ref()));
-                        next_rows = next_rows.saturating_add(count);
-                        new_meters.push(row);
-                    }
-                }
-                let day = identity.common.1;
-                if !times.contains(&(true, day)) && new_times.insert((true, day)) {
-                    next = next.saturating_add(ROW_RESERVE);
-                    next_rows = next_rows.saturating_add(1);
-                }
-            }
-            if taken > 0 && (next > bound || next_rows > max_rows) {
-                break;
-            }
-            if let Err(error) = batch.merge(&own) {
-                if taken == 0 {
-                    return Err(MoneyCommitError::Fold(error));
-                }
-                break;
-            }
-            cells.extend(new_cells);
-            meters.extend(new_meters);
-            times.extend(new_times);
-            (size, rows, taken) = (next, next_rows, taken + 1);
-        }
-        let (mut puts, totals) = own_rows(self.node, &batch, &self.own)?;
-        let seq = match self.watermark {
-            None => 1,
-            Some(previous) => previous
-                .seq
-                .checked_add(1)
-                .ok_or(MoneyCommitError::Exhausted)?,
+        let mut sizing = Sizing {
+            size: watermark_row.saturating_mul(2),
+            rows: 1,
+            bound,
+            max_rows,
+            cells: BTreeSet::new(),
+            meters: BTreeSet::new(),
+            times: BTreeSet::new(),
         };
+        let mut batch = MoneyBatch::default();
+        let mut riders = 0usize;
+        for rider in self
+            .riders
+            .iter()
+            .take(self.rider_cap.unwrap_or(usize::MAX))
+        {
+            let fixed = rider
+                .predicates
+                .iter()
+                .map(|(address, _)| ROW_RESERVE.saturating_add(address.key.len()))
+                .chain(rider.puts.iter().map(|(address, value)| {
+                    ROW_RESERVE
+                        .saturating_add(address.key.len())
+                        .saturating_add(value.expose(&crate::seal::lend()).len())
+                }))
+                .fold(0usize, usize::saturating_add);
+            let empty = MoneyTail::new();
+            let money = rider.money.as_ref().unwrap_or(&empty);
+            if !sizing.try_take(&mut batch, money, fixed, rider.puts.len(), riders == 0) {
+                break;
+            }
+            riders += 1;
+        }
+        let mut tails = Vec::new();
+        let tail_cap = match self.tail_cap {
+            // Riders alone was the halving; with none held, at least one tail.
+            Some(0) if riders == 0 => 1,
+            Some(cap) => cap,
+            None => usize::MAX,
+        };
+        for (id, tail) in self.queue.iter().take(tail_cap) {
+            if selected(tail) {
+                break;
+            }
+            if !sizing.try_take(&mut batch, tail, 0, 0, riders == 0 && tails.is_empty()) {
+                break;
+            }
+            tails.push(*id);
+        }
+        let (mut puts, totals) = match own_rows(self.node, &batch, &self.own) {
+            Ok(rows) => rows,
+            Err(_) if tails.len() > 1 => {
+                // A total leaves the exact range within this batch: halve towards the one tail.
+                self.tail_cap = Some(tails.len() / 2);
+                self.stats.halvings = self.stats.halvings.saturating_add(1);
+                return Ok(None);
+            }
+            Err(_) if riders > 1 && tails.is_empty() => {
+                self.rider_cap = Some(riders / 2);
+                self.stats.halvings = self.stats.halvings.saturating_add(1);
+                return Ok(None);
+            }
+            Err(error) if tails.len() == 1 && riders == 0 => {
+                self.refuse_front_tail(Refusal::Overflow(error.to_string()), out);
+                return Ok(None);
+            }
+            Err(error) if riders > 0 && tails.is_empty() => {
+                self.refuse_front_rider(Refusal::Overflow(error.to_string()), out);
+                return Ok(None);
+            }
+            Err(_) => {
+                // Riders and one tail: riders alone first.
+                self.tail_cap = Some(0);
+                return Ok(None);
+            }
+        };
+        let riders: Vec<Rider> = self.riders.drain(..riders).collect();
+        let seq = self
+            .watermark
+            .seq
+            .checked_add(1)
+            .ok_or(MoneyCommitError::Exhausted)?;
+        let mut predicates = vec![(
+            watermark_at.clone(),
+            Expect::Exact(self.watermark.encode(self.node)),
+        )];
+        for rider in &riders {
+            predicates.extend(rider.predicates.iter().cloned());
+            puts.extend(rider.puts.iter().cloned());
+        }
         let target = Watermark {
             seq,
-            digest: batch_digest(self.node, self.watermark.as_ref(), seq, &puts),
+            digest: batch_digest(self.node, &self.watermark, seq, &predicates, &puts),
         };
-        puts.push((watermark_at.clone(), Secret::new(target.encode(self.node))));
-        Ok(Chunk {
-            taken,
+        puts.push((watermark_at, Secret::new(target.encode(self.node))));
+        Ok(Some(Chunk {
+            tails,
+            riders,
             previous: self.watermark,
             target,
-            watermark_at,
+            predicates,
             puts,
             totals,
             sent: Sent::Never,
-        })
+            refusals: 0,
+            halve: false,
+        }))
     }
 }
 
-/// Whether a tail carries selected money (decision (a): refused, never written).
+/// Read every rider's predicate addresses after a conflict with `W` unchanged: the riders whose
+/// predicates no longer hold leave the batch. None: the conflict is unexplained (terminal).
+async fn judge_riders(store: &CoreStore, riders: &[Rider], decision: &str) -> Step {
+    let addresses: Vec<Address> = riders
+        .iter()
+        .flat_map(|rider| rider.predicates.iter().map(|(address, _)| address.clone()))
+        .collect();
+    let rows = match read_rows(store, addresses).await {
+        Ok(rows) => rows,
+        Err(error) => return Step::Stop(TickEnd::Uncertain(error.to_string())),
+    };
+    let mut ejected = Vec::new();
+    let mut at = 0usize;
+    for (index, rider) in riders.iter().enumerate() {
+        let seen: Vec<Option<Vec<u8>>> = rows
+            .get(at..at + rider.predicates.len())
+            .map(<[Option<Vec<u8>>]>::to_vec)
+            .unwrap_or_default();
+        at += rider.predicates.len();
+        let holds = rider
+            .predicates
+            .iter()
+            .zip(&seen)
+            .all(|((_, expect), seen)| expect.holds(seen.as_deref()));
+        if !holds {
+            ejected.push((index, seen));
+        }
+    }
+    if ejected.is_empty() {
+        return Step::Refuse(format!(
+            "the money batch was refused ({decision}); W and every rider's rows read unchanged"
+        ));
+    }
+    Step::Eject(ejected)
+}
+
+/// The running estimate of one batch.
+struct Sizing {
+    size: usize,
+    rows: usize,
+    bound: usize,
+    max_rows: usize,
+    cells: BTreeSet<CellKey>,
+    meters: BTreeSet<(MeterIdentity, Option<String>)>,
+    times: BTreeSet<(bool, u64)>,
+}
+
+impl Sizing {
+    /// Take `money` (plus `fixed` bytes over `fixed_rows` rows of its own) into `batch` when it
+    /// stays within the bound and folds exactly; the `first` item is always taken.
+    fn try_take(
+        &mut self,
+        batch: &mut MoneyBatch,
+        money: &MoneyTail,
+        fixed: usize,
+        fixed_rows: usize,
+        first: bool,
+    ) -> bool {
+        let mut own = MoneyBatch::default();
+        if own.add_tail(money).is_err() {
+            return false;
+        }
+        let mut next = self.size.saturating_add(fixed);
+        let mut next_rows = self.rows.saturating_add(fixed_rows);
+        let mut new_cells = Vec::new();
+        let mut new_meters = Vec::new();
+        let mut new_times = BTreeSet::new();
+        for (key, _) in own.cells() {
+            if !self.cells.contains(key) {
+                next = next.saturating_add(cell_bytes(key));
+                next_rows = next_rows.saturating_add(1);
+                new_cells.push(key.clone());
+            }
+            if !self.times.contains(&(false, key.window)) && new_times.insert((false, key.window)) {
+                next = next.saturating_add(ROW_RESERVE);
+                next_rows = next_rows.saturating_add(1);
+            }
+        }
+        for (identity, delta) in own.meters() {
+            for unit in meter_row_names(delta) {
+                let row = (identity.clone(), unit);
+                if !self.meters.contains(&row) {
+                    // A request name writes two rows (requests, billable requests).
+                    let count = if row.1.is_none() { 2 } else { 1 };
+                    next = next.saturating_add(count * meter_bytes(identity, row.1.as_ref()));
+                    next_rows = next_rows.saturating_add(count);
+                    new_meters.push(row);
+                }
+            }
+            let day = identity.common.1;
+            if !self.times.contains(&(true, day)) && new_times.insert((true, day)) {
+                next = next.saturating_add(ROW_RESERVE);
+                next_rows = next_rows.saturating_add(1);
+            }
+        }
+        if !first && (next > self.bound || next_rows > self.max_rows) {
+            return false;
+        }
+        if batch.merge(&own).is_err() {
+            return false;
+        }
+        self.cells.extend(new_cells);
+        self.meters.extend(new_meters);
+        self.times.extend(new_times);
+        (self.size, self.rows) = (next, next_rows);
+        true
+    }
+}
+
+/// THE FRESH-NODE TAKE: `W` at sequence 0, with a digest unique to this open, under `Absent`.
+async fn take(store: &CoreStore, node: u64) -> Result<Watermark, MoneyCommitError> {
+    let at = watermark_address(node)?;
+    let id = store
+        .next_id()
+        .map_err(|error| MoneyCommitError::Take(format!("{error:?}")))?;
+    let mut digest = [0u8; 32];
+    digest[..16].copy_from_slice(&id.operation);
+    let taken = Watermark { seq: 0, digest };
+    let candidate = |id| {
+        PreparedCandidate::new(Candidate {
+            id,
+            codec: CANDIDATE_VERSION,
+            predicates: vec![Predicate {
+                address: at.clone(),
+                expected: ExpectedValue::Absent,
+            }],
+            mutations: vec![Mutation::Put {
+                address: at.clone(),
+                value: Secret::new(taken.encode(node)),
+            }],
+            time: None,
+            result: Secret::new(Vec::new()),
+        })
+        .map_err(|invalid| MoneyCommitError::Take(format!("{invalid:?}")))
+    };
+    let mut sent = Sent::Never;
+    let mut first = Some(id);
+    for _ in 0..TAKE_ATTEMPTS {
+        let result = match sent {
+            Sent::Retained(pending) => store.retry(pending).await.map(|s| (s, None)),
+            Sent::Never => {
+                let id = match first.take() {
+                    Some(id) => id,
+                    None => store
+                        .next_id()
+                        .map_err(|error| MoneyCommitError::Take(format!("{error:?}")))?,
+                };
+                store.submit_traced(candidate(id)?).await
+            }
+            Sent::Dropped => match read_watermark(store, node).await? {
+                None => {
+                    sent = Sent::Never;
+                    continue;
+                }
+                Some(seen) if seen == taken => return Ok(taken),
+                Some(_) => return Err(MoneyCommitError::NotFresh),
+            },
+        };
+        let (submission, cause) = match result {
+            Ok(answered) => answered,
+            Err(AccessError::Authority) => return Err(MoneyCommitError::Fenced),
+            Err(error) => return Err(MoneyCommitError::Take(format!("{error:?}"))),
+        };
+        match submission.result {
+            SubmitResult::Decided(decision) => match &*decision {
+                Decision::Applied(_) => return Ok(taken),
+                Decision::Fenced => return Err(MoneyCommitError::Fenced),
+                _ => sent = Sent::Dropped,
+            },
+            SubmitResult::NoEffect(_) if cause == Some(NoEffectCause::Fenced) => {
+                return Err(MoneyCommitError::Fenced)
+            }
+            SubmitResult::NoEffect(_) => sent = Sent::Dropped,
+            SubmitResult::Uncertain | SubmitResult::Busy => sent = Sent::Retained(submission.id),
+            SubmitResult::Reconcile => {
+                return Err(MoneyCommitError::Take(
+                    "the store left the take for reconciliation".into(),
+                ))
+            }
+        }
+    }
+    Err(MoneyCommitError::Take(
+        "undecided after every attempt".into(),
+    ))
+}
+
+/// Whether a tail carries selected money (decision (a): refused alone, never written).
 fn selected(tail: &MoneyTail) -> bool {
     tail.meters().any(|(identity, delta)| {
         identity.role.is_some()
@@ -653,12 +1347,14 @@ fn selected(tail: &MoneyTail) -> bool {
     })
 }
 
-/// The digest a watermark carries: the node, the sequence, the previous digest and every row the
-/// batch writes, in order. Deterministic: the same batch over the same totals gives the same digest.
+/// The digest a watermark carries: the node, the sequence, the previous digest and every predicate
+/// and row the batch writes, in order. Deterministic: the same batch over the same totals gives the
+/// same digest.
 fn batch_digest(
     node: u64,
-    previous: Option<&Watermark>,
+    previous: &Watermark,
     seq: u64,
+    predicates: &[(Address, Expect)],
     puts: &[(Address, Secret<Vec<u8>>)],
 ) -> [u8; 32] {
     let seal = crate::seal::lend();
@@ -666,7 +1362,18 @@ fn batch_digest(
     bytes.extend_from_slice(&MONEY_WATERMARK.0);
     bytes.extend_from_slice(&node.to_be_bytes());
     bytes.extend_from_slice(&seq.to_be_bytes());
-    bytes.extend_from_slice(previous.map_or(&[0u8; 32], |watermark| &watermark.digest));
+    bytes.extend_from_slice(&previous.digest);
+    for (address, expect) in predicates {
+        bytes.extend_from_slice(&address.namespace);
+        push_part(&mut bytes, &address.key);
+        match expect {
+            Expect::Absent => bytes.push(0),
+            Expect::Exact(value) => {
+                bytes.push(1);
+                push_part(&mut bytes, value);
+            }
+        }
+    }
     for (address, value) in puts {
         bytes.extend_from_slice(&address.namespace);
         push_part(&mut bytes, &address.key);
@@ -714,8 +1421,6 @@ fn meter_cell(identity: &MeterIdentity, counter: Counter) -> MeterCell {
         priced_from_ms: *priced_from_ms,
         key_group_at_use: group.clone(),
         pricing_version: version.clone(),
-        // No selected role (decision (a)): selected tails are refused before this.
-        role: String::new(),
         counter,
     }
 }
