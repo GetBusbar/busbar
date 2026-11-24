@@ -162,45 +162,6 @@ impl std::fmt::Debug for OutboundAuthorization<'_> {
     }
 }
 
-/// What `snapshot.read` answers, before the loader lays it out.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Snapshot {
-    /// The families, in the host's order.
-    Families(Vec<crate::export_calls::Family>),
-    /// Not ready yet (the recorder is not installed): the caller answers "not ready, retry".
-    NotReady,
-    /// Refused, for this reason (the caller was not granted the snapshot, or the host has none).
-    Refused(&'static str),
-}
-
-impl Snapshot {
-    /// Pointer-free completion custody. The loader lays out ABI pointers only
-    /// when delivering into the current caller-owned buffer.
-    pub fn stored(self) -> Stored {
-        match self {
-            Self::Families(families) => match serde_json::to_vec(&families) {
-                Ok(bytes) => {
-                    let mut stored = Stored::ready(families.len() as u64);
-                    stored.bytes = bytes;
-                    stored
-                }
-                Err(_) => {
-                    let mut stored = Stored::refused("snapshot encoding failed");
-                    stored.outcome = Outcome::Failed;
-                    stored
-                }
-            },
-            Self::NotReady => {
-                let mut stored = Stored::refused("the snapshot is not ready");
-                stored.outcome = Outcome::Failed;
-                stored.value = crate::services::codes::service::SNAPSHOT_NOT_READY_VALUE;
-                stored
-            }
-            Self::Refused(why) => Stored::refused(why),
-        }
-    }
-}
-
 /// A `unit.nest` request, as the host copied it out of the caller's `in`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NestAsk {

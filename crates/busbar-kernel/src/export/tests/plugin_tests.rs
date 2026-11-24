@@ -17,8 +17,12 @@ fn def(module: &str) -> ExportDefCfg {
     serde_json::from_value(serde_json::json!({ "module": module })).expect("a minimal definition")
 }
 
-/// Each render a [`Port`] answered: its label, and whether the crossing held the scrape grant.
-type Renders = Arc<std::sync::Mutex<Vec<(&'static str, bool)>>>;
+/// Each render a [`Port`] answered: its label, the scope it rendered, and how many families the
+/// kernel handed it for that scope.
+type Renders = Arc<std::sync::Mutex<Vec<(&'static str, u32, usize)>>>;
+
+/// The label of a [`Port`] whose render unwinds after recording itself.
+const PANICS: &str = "panics";
 
 /// The kind-level export port under a real [`PortDoor`]: takes the logs stream, ACKs every line,
 /// and answers each declared scope with its label as the body.
@@ -77,12 +81,17 @@ impl ExportPort for Port {
     }
     fn render(
         &self,
-        _: u32,
-        _: &[FamilyIn<'_>],
+        scope: u32,
+        families: &[FamilyIn<'_>],
         sink: &mut dyn FnMut(&str, &[u8]),
     ) -> Result<(), PortError> {
-        let granted = crate::export::scrape::crossing_is_granted();
-        self.renders.lock().unwrap().push((self.label, granted));
+        self.renders
+            .lock()
+            .unwrap()
+            .push((self.label, scope, families.len()));
+        if self.label == PANICS {
+            panic!("a crossing unwinds");
+        }
         sink("text/plain; version=0.0.4", self.label.as_bytes());
         Ok(())
     }
@@ -269,8 +278,16 @@ fn replacement_export_cannot_lend_its_grant_to_the_old_named_instance() {
         assert_eq!(reply.status, 200);
         assert_eq!(reply.body, b"trusted");
         assert_eq!(
-            *called.lock().unwrap(),
-            [("trusted", true)],
+            (
+                called
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(label, _, _)| *label)
+                    .collect::<Vec<_>>(),
+                route.scrape
+            ),
+            (vec!["trusted"], true),
             "the old display name never confers the new module's grant"
         );
 
@@ -286,6 +303,199 @@ fn replacement_export_cannot_lend_its_grant_to_the_old_named_instance() {
             "an unopened replacement never falls back to the old module"
         );
     }
+}
+
+/// The metrics, hooks and an undefined scope, at the paths a scrape sink declares them.
+const SCRAPE_SCOPES: [(u32, &str); 3] = [
+    (x::SCOPE_METRICS, "/metrics"),
+    (x::SCOPE_HOOKS, "/metrics/hooks"),
+    (7, "/metrics/other"),
+];
+
+/// The configuration that admits `scrape` as the scrape sink and `other` as an ordinary metrics
+/// subscriber, and their opened instances, each over a door declaring every [`SCRAPE_SCOPES`] path.
+fn scrape_and_subscriber(
+    scrape: &'static str,
+    other: &'static str,
+    renders: &Renders,
+) -> (ExportCfg, Vec<PluginSink>) {
+    let settings = |name: &'static str, scrape: bool| crate::config::PluginExportSettings {
+        name: name.into(),
+        def: def(name),
+        projection: Projection::for_test(&[ExportStream::Metrics], &[]),
+        scrape,
+    };
+    let sink = |name: &'static str, scrape: bool| PluginSink {
+        granted: None,
+        name: name.into(),
+        module: name.into(),
+        sink: door_over(name, &SCRAPE_SCOPES, renders, Arc::new(Seen::default())),
+        scrape,
+        projection: Projection::for_test(&[ExportStream::Metrics], &[]),
+        span_record: false,
+        admission: Admission::of("fixture"),
+        started: std::sync::atomic::AtomicBool::new(false),
+        reads: None,
+    };
+    let cfg = ExportCfg {
+        read: Default::default(),
+        skipped: Vec::new(),
+        plugins: vec![settings(scrape, true), settings(other, false)],
+        ..ExportCfg::default()
+    };
+    (cfg, vec![sink(scrape, true), sink(other, false)])
+}
+
+/// The mounted dispatch serving `path`, as the admin listener looks it up.
+fn mounted(cfg: &ExportCfg, boot: &[PluginSink], path: &str) -> Arc<dyn PluginHttpDispatch> {
+    let routes = route_decls_from(cfg, boot);
+    let route = routes
+        .iter()
+        .find(|r| r.route.path == path)
+        .unwrap_or_else(|| panic!("{path} is mounted"));
+    Arc::clone(&route.dispatch)
+}
+
+/// Serve `path` through `dispatch` the way the admin listener serves a plugin route: on the
+/// blocking lane, under the request's exact App generation.
+async fn serve(
+    dispatch: Arc<dyn PluginHttpDispatch>,
+    app: &Arc<crate::state::App>,
+    path: &'static str,
+) -> EndpointResponse {
+    let app = Arc::clone(app);
+    tokio::task::spawn_blocking(move || dispatch.handle_http_with_app(&app, &get(path)))
+        .await
+        .expect("the dispatch returns")
+}
+
+/// The scopes `label` was handed a snapshot for, in order, with each snapshot's family count.
+fn handed(renders: &Renders, label: &str) -> Vec<(u32, usize)> {
+    renders
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(l, _, _)| *l == label)
+        .map(|(_, scope, families)| (*scope, *families))
+        .collect()
+}
+
+/// The snapshot reaches an export instance only as the admitted scrape sink, through its own mounted
+/// scope routes: an instance that is not the scrape sink mounts neither the whole-registry scope nor
+/// the hooks scope, so no dispatch ever hands it either snapshot.
+#[tokio::test]
+async fn an_ungranted_crossing_reads_no_snapshot() {
+    crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let renders = Renders::default();
+    let (cfg, boot) = scrape_and_subscriber("sink", "ungranted", &renders);
+    let app = crate::inbound::native::tests::app();
+    let routes = route_decls_from(&cfg, &boot);
+    let ungranted = |path: &str| {
+        routes
+            .iter()
+            .any(|r| r.source_instance == "ungranted" && r.route.path == path)
+    };
+    assert!(!ungranted("/metrics"), "no whole-registry route");
+    assert!(!ungranted("/metrics/hooks"), "no hooks route");
+    for route in &routes {
+        let path: &'static str = SCRAPE_SCOPES
+            .iter()
+            .map(|(_, path)| *path)
+            .find(|path| *path == route.route.path)
+            .expect("a declared scope path");
+        let _ = serve(Arc::clone(&route.dispatch), &app, path).await;
+    }
+    assert_eq!(handed(&renders, "ungranted"), Vec::new());
+}
+
+/// The scrape sink's own dispatch is where the snapshot is read: its whole-registry scope is handed
+/// the recorder's families, its hooks scope the families of the hooks this generation configures (none
+/// here), and a scope the kernel does not define is refused and never rendered. Before and after that
+/// crossing, the instance beside it that is not the scrape sink is handed nothing.
+#[tokio::test]
+async fn the_snapshot_lend_is_captured_inside_the_crossing() {
+    crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let renders = Renders::default();
+    let (cfg, boot) = scrape_and_subscriber("inside", "outside", &renders);
+    let app = crate::inbound::native::tests::app();
+    assert!(
+        route_decls_from(&cfg, &boot)
+            .iter()
+            .all(|r| r.source_instance != "outside"),
+        "outside the crossing no route reads the snapshot"
+    );
+    let whole = serve(mounted(&cfg, &boot, "/metrics"), &app, "/metrics").await;
+    let hooks = serve(
+        mounted(&cfg, &boot, "/metrics/hooks"),
+        &app,
+        "/metrics/hooks",
+    )
+    .await;
+    let unknown = serve(
+        mounted(&cfg, &boot, "/metrics/other"),
+        &app,
+        "/metrics/other",
+    )
+    .await;
+    assert_eq!(
+        (
+            whole.status,
+            handed(&renders, "inside").first().map(|r| r.0)
+        ),
+        (200, Some(x::SCOPE_METRICS)),
+        "the whole-registry scope is handed the recorder's families"
+    );
+    assert_eq!(
+        (hooks.status, handed(&renders, "inside").get(1).copied()),
+        (200, Some((x::SCOPE_HOOKS, 0))),
+        "an App configuring no hook is handed no hook families"
+    );
+    assert_eq!(
+        (unknown.status, handed(&renders, "inside").len()),
+        (404, 2),
+        "an undefined scope is refused, never rendered"
+    );
+    assert_eq!(handed(&renders, "outside"), Vec::new());
+}
+
+/// A scrape crossing that unwinds on the blocking lane leaves nothing behind for the next crossing
+/// on that thread: the scrape sink's next dispatches still refuse an undefined scope and hand the
+/// hooks scope its (empty) families, and the instance that is not the scrape sink is still handed
+/// nothing.
+#[tokio::test]
+async fn nested_and_panicking_crossings_restore_the_prior_lend() {
+    let renders = Renders::default();
+    let (unwinding_cfg, unwinding_boot) = scrape_and_subscriber(PANICS, "beside", &renders);
+    let (cfg, boot) = scrape_and_subscriber("after", "ungranted", &renders);
+    let unwinds = mounted(&unwinding_cfg, &unwinding_boot, "/metrics/hooks");
+    let other = mounted(&cfg, &boot, "/metrics/other");
+    let hooks = mounted(&cfg, &boot, "/metrics/hooks");
+    let app = crate::inbound::native::tests::app();
+    let (unknown, hooks) = tokio::task::spawn_blocking(move || {
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            unwinds.handle_http_with_app(&app, &get("/metrics/hooks"))
+        }));
+        assert!(unwound.is_err());
+        (
+            other.handle_http_with_app(&app, &get("/metrics/other")),
+            hooks.handle_http_with_app(&app, &get("/metrics/hooks")),
+        )
+    })
+    .await
+    .expect("the crossing after the unwound one returns");
+    assert_eq!(
+        (
+            unknown.status,
+            handed(&renders, "after").first().map(|r| r.0)
+        ),
+        (404, Some(x::SCOPE_HOOKS)),
+        "the undefined scope is still refused, never rendered"
+    );
+    assert_eq!(
+        (hooks.status, handed(&renders, "after")),
+        (200, vec![(x::SCOPE_HOOKS, 0)])
+    );
+    assert_eq!(handed(&renders, "ungranted"), Vec::new());
 }
 
 #[test]
