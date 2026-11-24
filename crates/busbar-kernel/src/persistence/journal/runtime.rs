@@ -1479,30 +1479,69 @@ impl RuntimeJournal {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Count a group the store refused with no effect and log the first of a run of them (the
-    /// next Applied group re-arms the log). The log carries no catalog code yet: NEEDS one from
-    /// DIAG (ledger-M10-J3).
+    /// Count a group the store refused with no effect and report the first of a run of them
+    /// (the next Applied group re-arms it) under BUSBAR-1019, with the bound the store declares,
+    /// the encoded size of the request that was refused and the kind of the refusal. Size is
+    /// blamed only for the size failure: `Overloaded` for a request larger than the declared
+    /// bound. A fence, a stale slot, a capacity refusal or a missing store is named as what it
+    /// is. The bound is read again and the request encoded again here, once per run of
+    /// refusals, never on a send.
     fn refused_group(
         &self,
         failure: busbar_contract::persistence::Failure,
+        sent: Option<&crate::persistence::facade::NoEffectSend>,
         group: &[Arc<StagedRun>],
     ) {
+        use super::super::commit::NoEffectCause;
+        use busbar_contract::persistence::Failure;
         let refused = self
             .refused_groups
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .saturating_add(1);
-        if !self
+        if self
             .refusal_logged
             .swap(true, std::sync::atomic::Ordering::Relaxed)
         {
-            let bytes: usize = group.iter().map(|run| run.bytes).sum();
-            tracing::error!(
+            return;
+        }
+        let declared = self.store.request_bound();
+        let encoded =
+            sent.and_then(crate::persistence::facade::NoEffectSend::encoded_request_bytes);
+        let cause = sent
+            .and_then(crate::persistence::facade::NoEffectSend::cause)
+            .unwrap_or(NoEffectCause::Backend(failure));
+        let over =
+            matches!((declared, encoded), (Some(declared), Some(encoded)) if encoded > declared);
+        let kind = match cause {
+            NoEffectCause::Backend(Failure::Overloaded) if over => "size",
+            NoEffectCause::Backend(Failure::Overloaded) => "overloaded",
+            NoEffectCause::Backend(Failure::Refused) => "refused",
+            NoEffectCause::Backend(_) => "backend",
+            NoEffectCause::Fenced => "fenced",
+            NoEffectCause::Stale => "stale",
+        };
+        let runs = group.len();
+        if kind == "size" {
+            crate::diag_error!(
+                crate::diagnostics::JOURNAL_GROUP_REFUSED,
                 node = self.node,
-                ?failure,
-                runs = group.len(),
-                bytes,
+                kind,
+                ?declared,
+                ?encoded,
+                runs,
                 refused,
-                "the store refused a journal group with no effect (its accepted request size may be below the bound it declares); the journal retries it every flush and stalls until the store accepts it"
+                "a journal group's encoded commit request is larger than the request bound the store declares; it was not sent and nothing applied; the journal retries it every flush and stalls until it is accepted"
+            );
+        } else {
+            crate::diag_error!(
+                crate::diagnostics::JOURNAL_GROUP_REFUSED,
+                node = self.node,
+                kind,
+                ?declared,
+                ?encoded,
+                runs,
+                refused,
+                "the store refused a journal group with no effect; nothing applied; the journal retries it every flush and stalls until it is accepted"
             );
         }
     }
@@ -1668,7 +1707,7 @@ impl RuntimeJournal {
                         busbar_contract::persistence::Failure::Refused
                             | busbar_contract::persistence::Failure::Overloaded
                     ) {
-                        self.refused_group(error, &group);
+                        self.refused_group(error, submission.no_effect.as_ref(), &group);
                     }
                     return Err(RuntimeError::Backend(error));
                 }
