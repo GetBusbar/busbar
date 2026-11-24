@@ -485,6 +485,86 @@ mod tests {
         );
     }
 
+    /// PERF-ANSWER-ONE-WALK, condition 5: a deferred OK answer is an `Unwalked`, not an `Answer`; its records
+    /// (a session opener's leading TOKEN kept out) are reached only by its one walk, which answers the envelope's
+    /// refusal of the whole answer before the decoder's own; any other status is judged whole up front.
+    #[test]
+    fn a_deferred_ok_answer_is_unwalked_and_only_its_walk_reaches_the_records() {
+        let tags = |recs: Records<'_>| {
+            recs.map(|rec| rec.map(|rec| rec.tag))
+                .collect::<Result<Vec<u16>, RecErr>>()
+                .map_err(FaultReason::BadRecords)
+        };
+        let mut opener = Reply::new();
+        opener
+            .put_pod(
+                tag::TOKEN,
+                &TokenRec {
+                    token: (1 << 63) | 5,
+                },
+            )
+            .expect("token");
+        opener.put(tag::TEXT, b"hello").expect("text");
+        opener.put(0x0150, b"kind record").expect("kind");
+        let Ok(DeferredAnswer::Unwalked(unwalked)) =
+            Answer::deferred_opener(Status::OK, opener.as_bytes())
+        else {
+            panic!("a deferred OK answer is unwalked");
+        };
+        assert_eq!(
+            unwalked.walk(tags),
+            Ok(vec![tag::TEXT, 0x0150]),
+            "the session TOKEN stays out of the walk"
+        );
+        // The same bytes outside an opener: the TOKEN is a forged context, and the envelope says so first.
+        let Ok(DeferredAnswer::Unwalked(unwalked)) =
+            Answer::deferred(Status::OK, opener.as_bytes())
+        else {
+            panic!("a deferred OK answer is unwalked");
+        };
+        assert_eq!(
+            unwalked.walk(|_| Err::<(), _>(FaultReason::UnknownTag(0x0150))),
+            Err(Refusal::Envelope(FaultReason::UnknownTag(tag::TOKEN)))
+        );
+        // An envelope fault after the decoder's refusal still outranks it.
+        let mut late = Reply::new();
+        late.put(0x0150, b"x").expect("kind");
+        late.put(tag::ERROR, b"").expect("error");
+        let Ok(DeferredAnswer::Unwalked(unwalked)) = Answer::deferred(Status::OK, late.as_bytes())
+        else {
+            panic!("a deferred OK answer is unwalked");
+        };
+        assert_eq!(
+            unwalked.walk(|_| Err::<(), _>(FaultReason::UnknownTag(0x0150))),
+            Err(Refusal::Envelope(FaultReason::UnknownTag(tag::ERROR)))
+        );
+        // A whole envelope: the decoder's refusal is the decoder's.
+        let mut whole = Reply::new();
+        whole.put(0x0150, b"x").expect("kind");
+        let Ok(DeferredAnswer::Unwalked(unwalked)) = Answer::deferred(Status::OK, whole.as_bytes())
+        else {
+            panic!("a deferred OK answer is unwalked");
+        };
+        assert_eq!(
+            unwalked.walk(|_| Err::<(), _>(FaultReason::UnknownTag(0x0150))),
+            Err(Refusal::Decode(FaultReason::UnknownTag(0x0150)))
+        );
+        // REFUSED is judged whole now, as `parse` judges it.
+        let refused = fail(Status::REFUSED, 1, "no");
+        assert!(matches!(
+            Answer::deferred(Status::REFUSED, refused.as_bytes()),
+            Ok(DeferredAnswer::Walked(answer)) if answer.fail() == Some((1, "no"))
+        ));
+        assert!(matches!(
+            Answer::deferred(Status::REFUSED, &[]),
+            Err(FaultReason::MissingFail)
+        ));
+        assert!(matches!(
+            Answer::deferred(Status::NEED, &[]),
+            Err(FaultReason::NeedOutsideAsync)
+        ));
+    }
+
     #[test]
     fn a_leading_token_outside_a_session_opener_faults_unknown_tag() {
         // P079B: only a session opener names a session; anywhere else a leading TOKEN is a forged context.
