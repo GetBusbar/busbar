@@ -1539,3 +1539,7 @@ mod switch_gate_tests;
 #[cfg(test)]
 #[path = "tests/switch_money_latch.rs"]
 mod switch_money_latch_tests;
+
+#[cfg(test)]
+#[path = "tests/switch_money_hang.rs"]
+mod switch_money_hang_tests;
