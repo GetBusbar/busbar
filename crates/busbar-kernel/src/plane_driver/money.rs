@@ -1284,7 +1284,9 @@ impl PlaneMoney {
 
     fn settle_removed(&self, key: UnitKey, mut open: Open, end: UnitEnd) {
         let caller_status = end.caller_status;
-        if open.releases_request(end) {
+        // Only the charge's owner releases its request count: a child or reservation shares
+        // the parent's admission (and a copy of its charge) but took no request of its own.
+        if open.fee.owner && open.releases_request(end) {
             self.gov.release_request(&open.money.charge);
         }
         if !open.ledgered {
