@@ -68,19 +68,6 @@ pub mod bootstrap {
     };
 }
 pub mod trust {}
-pub mod ticket {
-    use super::*;
-    pub fn legacy_ticket_expiry(
-        id: &str,
-        expires_at: u64,
-    ) -> Result<(Address, Secret<Vec<u8>>), &'static str> {
-        crate::governance::legacy_ticket_expiry(id, expires_at)
-            .map_err(|_| "invalid imported ticket expiry")
-    }
-    pub fn legacy_ticket_authorizes(address: &Address) -> bool {
-        crate::governance::legacy_ticket_authorizes(address)
-    }
-}
 pub mod keys {
     pub use crate::persistence::keys::{components, framed, KeyError};
 }

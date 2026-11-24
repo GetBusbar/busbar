@@ -16,23 +16,7 @@ use crate::admission::ConfigurationDeclaration;
 
 /// The statement-sections check over plain `(name, flags)` rows.
 fn check(sections: &[(&str, u32)]) -> Result<(), Fault> {
-    let got = busbar_contract::plugin_settings::sugar_words::check_statement_sections(sections);
-    assert_eq!(got, legacy_check(sections), "the legacy check disagrees");
-    got
-}
-
-/// The legacy check over `door::Section`, kept for one commit to prove the plain check equal.
-fn legacy_check(sections: &[(&str, u32)]) -> Result<(), Fault> {
-    use busbar_contract::abi::mechanism::{call::AbiStr, check, door::Section};
-    let sections: Vec<_> = sections
-        .iter()
-        .map(|(name, flags)| Section {
-            name: AbiStr::over(name.as_bytes()),
-            flags: *flags,
-            _reserved: 0,
-        })
-        .collect();
-    check::check_statement_sections(&sections)
+    busbar_contract::plugin_settings::sugar_words::check_statement_sections(sections)
 }
 
 fn refused(rule: Rule, field: &'static str) -> Result<(), Fault> {
