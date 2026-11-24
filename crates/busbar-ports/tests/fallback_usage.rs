@@ -13,7 +13,7 @@ fn classes() -> Vec<UsageClass> {
     vec![
         UsageClass {
             class: "tokens.in".into(),
-            unit: p::UNIT_TOKENS,
+            unit: p::UNIT_COUNT,
             expected_units: Some(20.0),
         },
         UsageClass {

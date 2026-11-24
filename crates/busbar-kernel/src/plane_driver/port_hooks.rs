@@ -170,6 +170,9 @@ impl Projection {
             if (busbar_plugin_abi::fail::fact::PJ_MEMBER
                 ..=busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE)
                 .contains(key)
+                && !busbar_plugin_abi::fail::fact::RETIRED_VALUES
+                    .iter()
+                    .any(|(_, retired)| retired == key)
             {
                 wipe_fact(take_one(&mut self.facts, |(held, _)| held == key));
                 self.facts.push((*key, value.clone()));

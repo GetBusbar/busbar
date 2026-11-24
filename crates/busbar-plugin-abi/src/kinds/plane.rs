@@ -713,7 +713,7 @@ crate::kind! {
             D_ROUTE = 0x0180;
             D_TICK_S = 0x0182;
             D_USAGE_CLASS = 0x0183;
-            /// Unique attempt-owned subset of D_USAGE_CLASS; every UNIT_TOKENS class must be included.
+            /// Unique attempt-owned subset of D_USAGE_CLASS: the classes the attempt reports cumulatively.
             /// Physical token quantities must be producer-normalized and disjoint; no semantic dedup in core.
             D_ATTEMPT_CLASS = 0x0198;
             D_PROVIDER_SCHEMA = 0x0185;
@@ -1157,7 +1157,8 @@ crate::kind! {
             SRC_ESTIMATED: u32 = 2;
             SRC_FLOOR: u32 = 3;
             UNIT_COUNT: u32 = 1;
-            UNIT_TOKENS: u32 = 2;
+        /// 2 was UNIT_TOKENS: retired. A plane states every counted class as UNIT_COUNT and names a total of some of
+        /// them with D_UNIT_SUM; a describe stating unit 2 is refused. Never reused.
             UNIT_BYTES: u32 = 3;
             UNIT_MILLISECONDS: u32 = 4;
             UNIT_CHARACTERS: u32 = 5;
@@ -1194,7 +1195,9 @@ crate::kind! {
         /// Core's walk prefers one stable member per key (the kept far_end.rs:260 rule, §8.6 affinity below).
             W_STREAM: u32 = 0x101;
             W_CAPABILITY: u32 = 0x102;
-            W_MAX_TOKENS: u32 = 0x103;
+        /// 0x103 was W_MAX_TOKENS: retired (nothing read it). A request cap is a projection field the plane states under
+        /// its own name (`PROJECT_FIELD`); the number is never reused and core reads no want of it.
+            RETIRED_VALUES: &[(&str, u32)] = &[("W_MAX_TOKENS", 0x103), ("UNIT_TOKENS", 2)];
             W_UPSTREAM: u32 = 0x104;
             W_AFFINITY: u32 = 0x105;
         /// protocol facts. 0x201..=0x205 and 0x20A (round 2's token counts and F_REQUESTS) are retired: usage is

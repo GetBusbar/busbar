@@ -12,7 +12,7 @@ use busbar_contract::caps::{Pass, Route};
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::services::Caller;
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{FB_ATTEMPT_USAGE, UNIT_TOKENS};
+use busbar_plugin_abi::plane::{FB_ATTEMPT_USAGE, UNIT_COUNT};
 use busbar_ports::plane::{route_who, PlanePort, PlaneSession, RouteInfo, UsageClass};
 use busbar_ports::CallCx;
 
@@ -285,7 +285,7 @@ impl Effects for OriginalEffects {
 fn classes() -> Vec<UsageClass> {
     vec![UsageClass {
         class: "tokens".into(),
-        unit: UNIT_TOKENS,
+        unit: UNIT_COUNT,
         expected_units: None,
     }]
 }
