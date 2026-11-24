@@ -10,7 +10,8 @@
 //! (`common::pinned_planes::resolve`), except A2A's explicitly pinned engine-owned test corpus:
 //! the binary is judged against the table of the recorded revision
 //! it links. ONE node is booted from the table's `deploy.yaml` with one far end per upstream
-//! dialect; then every row of `cells.tsv` runs under its own minted key and is held to six checks:
+//! dialect (a stream row's failing run is made later, on a node of its own round: `schedule`);
+//! then every row of `cells.tsv` runs under its own minted key and is held to six checks:
 //!
 //! 1. the caller's request is valid against the CALLER's pinned request shape (a failure here is a
 //!    bad case, never a product fault);
@@ -2906,18 +2907,41 @@ pub struct Pass {
     pub round: usize,
 }
 
-/// The order the table's runs are made in, and on which round's node: each cell's runs, in table
-/// order, on the table's own node.
+/// The order the table's runs are made in, and on which round's node.
+///
+/// A stream row's failing run (the far end cuts mid-stream) is one failure of its member, and the
+/// models plane benches a member on a failure below its trip threshold (docs/circuit-breaker.md;
+/// it does not state trip-only benching): on a lane of one member, every later call to it on that
+/// node is refused before egress until the bench ends. So every served and refused run is made
+/// first, in table order, on the table's own node (round 0); then the failing runs, the n-th to a
+/// far end on round n's node of its own, where it is the only failure of that member. No run is
+/// dropped, and the product's bench is not touched.
 pub fn schedule(cells: &[Cell]) -> Vec<Pass> {
-    cells
-        .iter()
-        .enumerate()
-        .map(|(at, cell)| Pass {
+    let mut plan = Vec::with_capacity(cells.len());
+    let mut failing = Vec::new();
+    let mut rounds: BTreeMap<&str, usize> = BTreeMap::new();
+    for (at, cell) in cells.iter().enumerate() {
+        let mut runs = runs_of(cell);
+        if runs.last() == Some(&Run::Failing) {
+            runs.pop();
+            let round = rounds.entry(cell.upstream.as_str()).or_insert(0);
+            *round += 1;
+            failing.push(Pass {
+                cell: at,
+                runs: vec![Run::Failing],
+                round: *round,
+            });
+        }
+        plan.push(Pass {
             cell: at,
-            runs: runs_of(cell),
+            runs,
             round: 0,
-        })
-        .collect()
+        });
+    }
+    // Round by round (one node each), table order within a round.
+    failing.sort_by_key(|pass| pass.round);
+    plan.extend(failing);
+    plan
 }
 
 /// A key's AWS credential: its access key id and secret access key.
