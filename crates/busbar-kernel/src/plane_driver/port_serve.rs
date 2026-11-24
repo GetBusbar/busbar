@@ -853,7 +853,14 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     };
     let mut forward = None;
     // The answers a failed channel write provoked follow the written ones and never forward.
-    let written = write_channels(task, &mut answers, drive.resolver, drive.effects).await?;
+    let written = write_channels(
+        task,
+        &mut answers,
+        drive.resolver,
+        drive.effects,
+        drive.books,
+    )
+    .await?;
     absorb(
         &mut ran,
         &mut forward,
@@ -879,7 +886,14 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             let mut answers = task.lend_answers();
             task.resolve(answer, &mut answers, drive.resolver, drive.effects)
                 .await?;
-            write_channels(task, &mut answers, drive.resolver, drive.effects).await?;
+            write_channels(
+                task,
+                &mut answers,
+                drive.resolver,
+                drive.effects,
+                drive.books,
+            )
+            .await?;
             absorb(&mut ran, &mut None, answers.drain(..), drive.books);
             task.hand_back_answers(answers);
             drive.effects.observed_usage(task.usage());
