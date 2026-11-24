@@ -180,7 +180,7 @@ async fn a_token_an_auth_plugin_verified_is_relayed_but_a_busbar_virtual_key_is_
             signed_authority: None,
         };
         let credential = unmarked(token);
-        if crate::auth::caller_credential::accepted_as_busbar_own(&verdict, false) {
+        if crate::auth::caller_credential::accepted_as_busbar_own(&verdict, false, &[]) {
             credential
         } else {
             credential.foreign_to_busbar()
@@ -428,5 +428,77 @@ fn a_passthrough_refusal_is_due_once_per_route_per_window() {
     assert!(
         due("plane", "set", "sec01-window", 5 + WINDOW),
         "due again once its window ran out"
+    );
+}
+
+/// SEC-01 doctor review: a token verified at a data-chain position whose provider `auth.admin_auth`
+/// also lists (an operator position, e.g. `admin-tokens` in both chains) is Busbar's own, judged from
+/// the configuration, never from a module word: the gate never marks it foreign, so a passthrough
+/// member of an admitted plane refuses it (`credential_unavailable`) and nothing is dialled. Control:
+/// a token whose provider `admin_auth` does not list (an OIDC provider) still relays.
+#[tokio::test]
+async fn an_operator_token_verified_on_the_data_chain_is_never_relayed() {
+    use crate::auth::ChainVerdict;
+    let admin_auth = vec!["admin-tokens".to_owned()];
+    let judged = |provider: &str, token: &[u8]| {
+        let verdict = ChainVerdict::Identified {
+            module: provider.into(),
+            principal: busbar_contract::auth::Principal::from_id("caller"),
+            resolved: None,
+            signed_authority: None,
+        };
+        let credential = unmarked(token);
+        if crate::auth::caller_credential::accepted_as_busbar_own(&verdict, false, &admin_auth) {
+            credential
+        } else {
+            credential.foreign_to_busbar()
+        }
+    };
+    let r = passthrough_rig(true);
+
+    // Control first: an OIDC provider admin_auth does not list: its token relays.
+    let t = token();
+    let far = r
+        .egress
+        .unit(carrying(judged("corp-oidc", b"eyJ-oidc-identity-token")));
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(
+        far.send(&t, request()).await,
+        "control: the OIDC token relays"
+    );
+    let _ = drain(&far, &t).await;
+    drop(far);
+    assert_eq!(
+        *r.auth.callers.lock().unwrap(),
+        vec![Some(b"eyJ-oidc-identity-token".to_vec())]
+    );
+    assert_eq!(r.table.opened.lock().unwrap().len(), 1);
+
+    // The operator token, verified by the provider admin_auth also lists.
+    let credential = judged("admin-tokens", b"operator-admin-token");
+    assert!(
+        !credential.is_foreign_to_busbar(),
+        "a token accepted at an operator position is Busbar's own"
+    );
+    let t = token();
+    let far = r.egress.unit(carrying(credential));
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(
+        !far.send(&t, request()).await,
+        "an operator token is never sent by passthrough"
+    );
+    assert_eq!(
+        r.auth.callers.lock().unwrap().len(),
+        1,
+        "the operator token was lent to no auth call"
+    );
+    assert_eq!(
+        r.table.opened.lock().unwrap().len(),
+        1,
+        "nothing was dialled for the operator token"
+    );
+    assert_eq!(
+        far.member(&t, 2).await,
+        Pick::Refused(busbar_contract::caps::ReasonCode::CredentialUnavailable)
     );
 }

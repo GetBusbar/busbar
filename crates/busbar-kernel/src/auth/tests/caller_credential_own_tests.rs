@@ -23,11 +23,11 @@ fn identified(module: &str, engine_key: bool) -> ChainVerdict {
 fn only_a_credential_no_busbar_verifier_accepted_is_marked_foreign() {
     // Control first: what Busbar did not verify as its own stays the caller's (BYOK relays it).
     assert!(
-        !accepted_as_busbar_own(&ChainVerdict::Open, false),
+        !accepted_as_busbar_own(&ChainVerdict::Open, false, &[]),
         "an open door verified nothing: the caller's provider key is its own"
     );
     assert!(
-        !accepted_as_busbar_own(&identified("corp-idp", false), false),
+        !accepted_as_busbar_own(&identified("corp-idp", false), false, &[]),
         "a third party's identity token is not Busbar's own"
     );
     assert!(
@@ -38,19 +38,19 @@ fn only_a_credential_no_busbar_verifier_accepted_is_marked_foreign() {
     );
 
     assert!(
-        accepted_as_busbar_own(&identified(crate::config::KEYS_MODULE, true), false),
+        accepted_as_busbar_own(&identified(crate::config::KEYS_MODULE, true), false, &[]),
         "a virtual key the keys verifier accepted is Busbar's own"
     );
     assert!(
-        accepted_as_busbar_own(&identified(crate::config::KEYS_MODULE, false), false),
+        accepted_as_busbar_own(&identified(crate::config::KEYS_MODULE, false), false, &[]),
         "whatever the keys verifier accepted is Busbar's own"
     );
     assert!(
-        accepted_as_busbar_own(&identified("delegated", true), false),
+        accepted_as_busbar_own(&identified("delegated", true), false, &[]),
         "an engine arm's resolved key (a delegated token) is Busbar's own"
     );
     assert!(
-        accepted_as_busbar_own(&ChainVerdict::Open, true),
+        accepted_as_busbar_own(&ChainVerdict::Open, true, &[]),
         "a spent Busbar ticket is Busbar's own"
     );
     let foreign = CallerCredential::verified("sk-provider-key").foreign_to_busbar();
