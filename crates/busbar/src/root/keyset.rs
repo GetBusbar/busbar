@@ -273,6 +273,11 @@ pub(crate) async fn bind_split(
         deployment_id.as_bytes(),
         super::records_capture::USER_KEY_INFO,
     ));
+    // BYOK-MODEL rule 8: the key a caller's upstream key is fingerprinted under in records (never the value).
+    busbar_kernel::auth_bindings::caller_source::bind_fingerprint_key(key.derived_key(
+        deployment_id.as_bytes(),
+        busbar_kernel::auth_bindings::caller_source::FINGERPRINT_KEY_INFO,
+    ));
     // Live and final pages are signed by a fresh per-boot key that the Bootstrap key certifies
     // (delegated audit certificate v2, bound to this node, chain sequence and predecessor) before
     // the notary signs its first live page; the deployment key itself signs only Bootstrap work.

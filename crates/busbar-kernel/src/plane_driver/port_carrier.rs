@@ -186,6 +186,10 @@ impl<M: Members + ?Sized> Members for Mapped<'_, M> {
     fn connect_required(&self) -> Option<Box<str>> {
         self.inner.connect_required()
     }
+
+    fn caller_carrier(&self) -> Option<Box<str>> {
+        self.inner.caller_carrier()
+    }
 }
 
 /// What a plane instance's sessions need of the carrier: its channels, the configured upstreams, the signal registry

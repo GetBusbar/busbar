@@ -380,3 +380,28 @@ fn a_caller_member_is_bound_to_its_own_keyless_instance() {
     assert_eq!(&**name, "openai-openai-caller-outbound");
     assert_ne!(Some(name), keyed.by_attempt.get(&key));
 }
+
+/// Rule 8 (audit M4), the fingerprint facility: a caller's key is fingerprinted under the deployment-derived key
+/// (HMAC-SHA256), so two callers' keys tell apart; the fingerprint never holds the value nor a prefix of it.
+#[test]
+fn rule8_a_caller_key_fingerprint_is_keyed_and_never_the_value() {
+    super::bind_fingerprint_key([7; 32]);
+    let one = super::fingerprint(b"sk-caller-one-0123456789").expect("keyed once bound");
+    let two = super::fingerprint(b"sk-caller-two-0123456789").expect("keyed once bound");
+    assert_ne!(one, two, "two callers' keys are told apart");
+    assert_eq!(
+        super::fingerprint(b"sk-caller-one-0123456789").as_deref(),
+        Some(&*one),
+        "one key, one fingerprint"
+    );
+    for printed in [&one, &two] {
+        assert!(
+            printed.starts_with("c_") && printed.len() == 34,
+            "{printed}"
+        );
+        assert!(
+            !printed.contains("sk-"),
+            "never the value nor a prefix: {printed}"
+        );
+    }
+}

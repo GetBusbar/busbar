@@ -243,7 +243,8 @@ impl Node {
             stated_ceiling_secs: 0,
             error_body_max: DEFAULT_ERROR_BODY_MAX,
             request_body_max: crate::config::limits::default_request_body_max_bytes(),
-            passthrough_admitted: true,
+            caller_fields: None,
+            caller_refusals: Default::default(),
         }
     }
 

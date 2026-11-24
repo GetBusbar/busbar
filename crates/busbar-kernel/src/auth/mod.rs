@@ -13,7 +13,6 @@ use axum::{
 use crate::diagnostics::{
     diag_debug, diag_error, diag_warn, ADMIN_AUTH_CHAIN_EMPTY, ADMIN_CHAIN_STALLED,
     ADMIN_FORBIDDEN_SUPPRESSED, ADMIN_MODULE_UNRESOLVED, ADMIN_OFFLOAD_SATURATED,
-    KEYS_IN_CHAIN_PASSTHROUGH_CONFLICT,
 };
 use crate::state::App;
 use busbar_contract::auth_calls::{
@@ -2163,12 +2162,6 @@ async fn auth_middleware_held(
     };
 
     let mut consumed = gate_consumed(&app, is_admin, proof_proven);
-    consumed.caller = verified_caller_credential(
-        inbound
-            .as_ref()
-            .map(|admission| admission.inner.credential.as_ref()),
-        client_token,
-    );
 
     if is_admin {
         // THE ADMIN DOOR'S FAILURE BUDGET: a source that has presented too many refused admin
@@ -2520,19 +2513,6 @@ async fn auth_middleware_held(
         });
     }
 
-    if app.auth.keys_in_chain && app.upstream_creds() == UpstreamCreds::Passthrough {
-        static WARN_ONCE: std::sync::Once = std::sync::Once::new();
-        WARN_ONCE.call_once(|| {
-            diag_warn!(
-                KEYS_IN_CHAIN_PASSTHROUGH_CONFLICT,
-                "auth.chain names `keys` with upstream_credentials: passthrough: the keys verifier \
-                 requires a valid virtual key on every request and supersedes passthrough's \
-                 accept-and-forward-caller-credential intent. Use upstream_credentials: own (or omit \
-                 it) alongside `keys`."
-            );
-        });
-    }
-
     // BA-F-9: a request that is not an admin request is admitted by the native data chain
     // (`NativeChain`) alone, before this router sees it. One reaching this layer with no native
     // admission was admitted by nobody: it is refused, and no chain runs here for it.
@@ -2696,8 +2676,7 @@ fn admits_ungoverned_under(
 pub mod admit;
 
 pub mod caller_credential;
-use caller_credential::verified_caller_credential;
-pub use caller_credential::{CallerCredential, ConsumedCredentials};
+pub use caller_credential::ConsumedCredentials;
 
 pub mod audience;
 
