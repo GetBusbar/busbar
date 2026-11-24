@@ -30,7 +30,7 @@ use std::borrow::Cow;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Signal {
-    /// The member the caller asked for. Catalog form of the RESERVED `RoutingRequest::requested_model`
+    /// The member the caller asked for. Catalog form of the RESERVED `RoutingRequest::requested_member`
     /// core field — still projected as a core field today (this design does not migrate any
     /// existing core field, see the module doc); listed here so a future outcome/log consumer can
     /// declare it without a struct change.

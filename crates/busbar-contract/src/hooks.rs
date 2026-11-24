@@ -20,7 +20,7 @@ pub struct RoutingRequest<'a> {
     /// The model the caller asked for (may be a pool name or a member model), if any. RESERVED for
     /// the gate/rewrite hook projections — the shared webhook/socket wire omits it today, so it has
     /// no reader yet.
-    pub requested_model: Option<&'a str>,
+    pub requested_member: Option<&'a str>,
     pub message_count: usize,
     /// Number of function definitions on the request. RESERVED for the hook seam (no reader yet).
     pub tool_count: usize,
