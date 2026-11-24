@@ -110,11 +110,12 @@ fn usage_unread_is_one_reason_byte_at_most_once_per_answer() {
         }
         decoded(Call::End, &r)
     };
-    // 1 = truncated: the one reason a plane states (the answer was cut before its usage arrived).
-    assert_eq!(unread(&[&[1]]), Ok(1), "truncated");
-    // 2..=5 (unpriced, refused_class, refused_scale, refused_source) are core's own judgements.
-    for reason in [2u8, 3, 4, 5] {
-        assert!(unread(&[&[reason]]).is_err(), "core's reason {reason}");
+    // The wire set is what a plane can know (designer 1A 14:43): 1 unreadable, 2 truncated (cut before its
+    // usage arrived). Core's own words (unpriced, refused_*, expired) are never on the wire.
+    assert_eq!(unread(&[&[1]]), Ok(1), "unreadable");
+    assert_eq!(unread(&[&[2]]), Ok(1), "truncated");
+    for reason in [3u8, 4, 5] {
+        assert!(unread(&[&[reason]]).is_err(), "no wire reason {reason}");
     }
     assert!(unread(&[&[1], &[1]]).is_err(), "twice in one answer");
     assert!(unread(&[&[0]]).is_err(), "no reason");
