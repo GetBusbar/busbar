@@ -4,8 +4,9 @@
 //! (key minting, plane connect, health) use.
 //!
 //! The shape is the upgrade harness's `Gateway::boot` (tests/upgrade): a work directory holding
-//! `config.yaml`, `providers.yaml` and `signing.key`, the binary spawned with `BUSBAR_CONFIG` /
-//! `BUSBAR_PROVIDERS` and the admin bearer in the environment, `/healthz` polled until it answers.
+//! `config.yaml`, `providers.yaml` and `signing.key`, the binary spawned with `BUSBAR_CONFIG` (and,
+//! for 1.6, `--providers` and `--log`; a 1.5 binary gets `BUSBAR_PROVIDERS` and `RUST_LOG`),
+//! `/healthz` polled until it answers.
 //! When that harness lands on dev, this module is the one to replace with it.
 
 use std::io::{Read, Write};
@@ -86,6 +87,8 @@ pub struct BootSpec<'a> {
     pub env: Vec<(String, String)>,
     pub listen: SocketAddr,
     pub admin: SocketAddr,
+    /// A 1.6 binary: the providers catalog and the log filter go on the command line.
+    pub v16: bool,
 }
 
 /// A running gateway.
@@ -106,15 +109,25 @@ impl Gateway {
         std::fs::write(spec.work.join("providers.yaml"), &spec.providers)
             .map_err(|e| e.to_string())?;
         let log = std::fs::File::create(spec.work.join("busbar.log")).map_err(|e| e.to_string())?;
+        let filter = std::env::var("HAMMER_RUST_LOG").unwrap_or("warn".into());
         let mut cmd = Command::new(spec.bin);
         cmd.current_dir(&spec.work)
-            .env("BUSBAR_CONFIG", spec.work.join("config.yaml"))
-            .env("BUSBAR_PROVIDERS", spec.work.join("providers.yaml"))
-            .env(
-                "RUST_LOG",
-                std::env::var("HAMMER_RUST_LOG").unwrap_or("warn".into()),
-            )
-            .stdin(Stdio::null())
+            .env("BUSBAR_CONFIG", spec.work.join("config.yaml"));
+        if spec.v16 {
+            // 1.6 reads neither BUSBAR_PROVIDERS nor RUST_LOG (each is named once at start as
+            // ignored, and the boot would train on that): the catalog is `--providers` and the log
+            // filter `--log`.
+            cmd.env_remove("BUSBAR_PROVIDERS")
+                .env_remove("RUST_LOG")
+                .arg("--providers")
+                .arg(spec.work.join("providers.yaml"))
+                .arg("--log")
+                .arg(&filter);
+        } else {
+            cmd.env("BUSBAR_PROVIDERS", spec.work.join("providers.yaml"))
+                .env("RUST_LOG", &filter);
+        }
+        cmd.stdin(Stdio::null())
             .stdout(log.try_clone().map_err(|e| e.to_string())?)
             .stderr(log);
         for (k, v) in &spec.env {
@@ -366,6 +379,7 @@ mod tests {
             env: Vec::new(),
             listen,
             admin: listen,
+            v16: false,
         });
         let refused = booted.is_err();
         drop(booted);
