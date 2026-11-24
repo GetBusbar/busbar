@@ -8,7 +8,9 @@
 //!
 //! The once rules live in [`Once`], the one place that knows whether this session already forwarded or began its
 //! client response: FORWARD (with its wants and EXPECTs) is accepted in the `request` answer or in a
-//! `piece(FROM_CORE)` answer, once, and never after the response began or beside a to-client item. A second or
+//! `piece(FROM_CORE)` answer, once, and never after the response began or beside a to-client item (answer first,
+//! the one exception: while the session holds an accepted rendezvous exchange that is still open, a
+//! `piece(FROM_CORE)` answer after the client response was ended; `Once::forward`). A second or
 //! late FORWARD is handled exactly as an adapter FAULT: the session ends (the handle is dropped, which cancels it)
 //! and the caller learns [`Violation`]; [`super::port_charge::charge`] hands it to the port's `charge` entry, which
 //! charges the image as the loader does for a break its own decode finds (the instance quarantined, `plugin_fault`
@@ -101,6 +103,17 @@ use prepared::{FrozenUsage, PreparationFacts};
 /// A plane's usage facts, its declared usage classes and its attempt classes (the plane's own shared lists).
 pub type UsageMetadata = (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>);
 
+/// What a session's route says of media sessions (a declared route capability, D_ROUTE_MEDIA), read once when
+/// the session begins from the mounted generation's port, so a running session can never widen it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MediaRule {
+    /// The route declares D_ROUTE_MEDIA: its accepts, remote leg and mirror rule, on every unit.
+    Declared(busbar_ports::plane::RouteMedia),
+    /// The route declares none: the session states no RENDEZVOUS and opens no datagram leg, on any unit.
+    #[default]
+    Closed,
+}
+
 /// The plane's calls on one session, as a driver sees them. The port implements it; a test implements it over a
 /// script.
 pub trait Calls {
@@ -128,9 +141,20 @@ pub trait Calls {
         &[]
     }
 
+    /// What `route` says of media sessions ([`MediaRule`]). The default: it declares none (closed).
+    fn route_media(&self, _route: u32) -> MediaRule {
+        MediaRule::Closed
+    }
+
     /// D_ENDING: the plane answers core's end-with-reason (`P_ENDING`) on its live sessions.
     fn ending(&self) -> bool {
         false
+    }
+
+    /// D_SESSION_CEILING_S: the longest the plane's sessions may last, in whole seconds; `0` = it states none
+    /// (`super::port::session_ceiling_secs`). A held media session ends at it.
+    fn session_ceiling_secs(&self) -> u64 {
+        0
     }
 
     fn request(
@@ -225,8 +249,16 @@ impl<'p> Calls for dyn PlanePort + 'p {
         PlanePort::protocols(self)
     }
 
+    fn route_media(&self, route: u32) -> MediaRule {
+        PlanePort::route_media(self, route).map_or(MediaRule::Closed, MediaRule::Declared)
+    }
+
     fn ending(&self) -> bool {
         PlanePort::ending(self)
+    }
+
+    fn session_ceiling_secs(&self) -> u64 {
+        PlanePort::session_ceiling_s(self).unwrap_or(0)
     }
 
     fn request(
@@ -312,7 +344,8 @@ pub enum Origin {
 pub enum Violation {
     /// A second FORWARD.
     SecondForward,
-    /// FORWARD after the client response began, or beside a to-client item.
+    /// FORWARD after the client response began (outside answer first, `Once::forward`), or beside a to-client
+    /// item.
     LateForward,
     /// FORWARD (or a WANT/EXPECT) in an answer that is not a `request` or `piece(FROM_CORE)` answer.
     ForwardOutOfPlace(Origin),
@@ -1001,38 +1034,138 @@ pub struct Once {
     ended: bool,
     /// The session's translation was counted (`busbar_translations_total`, once per session, STREAMS-P3 s2.9).
     translated: bool,
-    /// A DATA unit's session accepted its one caller offer (RENDEZVOUS RV_ACCEPT, [`Once::data_rendezvous`]).
-    rendezvous_accepted: bool,
+    /// What the session's route says of media sessions, read once when the session begins ([`Once::media`]).
+    media: MediaRule,
+    /// The client exchanges whose offers the session accepted (RV_ACCEPT), in order.
+    media_accepted: Vec<u32>,
+    /// The session's datagram legs opened by `mirror`: (exchange, the accepted client exchange it names).
+    media_legs: Vec<(u32, u64)>,
+    /// The route the session serves ([`Self::media`]'s rule is its): the route its refusal row names.
+    media_route: u32,
+    /// The static why of the media refusal that dropped the session, until its row is written on the
+    /// session's books (`Task::take_media_refusal`).
+    media_refused: Option<&'static str>,
     /// Exchange 0's reply as core fed it to the plane ([`Once::walk_piece`]): what a DATA unit's
     /// issue after it is judged on.
     walk: Walk,
     /// A DATA unit's session issued its one credential ([`Once::data_issue`]).
     issued: bool,
+    /// The session holds an accepted media bridge (an exchange it accepted an offer on whose bridge is still
+    /// held), as its task saw it before the plane's current call ([`Task::piece`]).
+    bridge_held: bool,
+    /// The session's one FORWARD came after its client response was complete ([`Once::answers_first`]).
+    answered_first: bool,
 }
 
 impl Once {
-    /// Whether a DATA unit drives the RENDEZVOUS intents of one answer (the session's one rendezvous: the
-    /// caller's own offer accepted, then the far end's answer for the side core opened to mirror it). Taken:
-    /// at most one RV_ACCEPT in the whole session, and RV_REMOTE only once that accept was stated (the
-    /// resolver answers RV_FAILED for an exchange holding no bridge of this session). Refused: any other
-    /// flag word, a second RV_ACCEPT, an RV_REMOTE before any accept. An answer stating no RENDEZVOUS is
-    /// untouched. A rendezvous is an opaque write to the pending screen, so it runs only once the unit is
+    /// The media-session gate of one answer, on every session whatever its unit: its RENDEZVOUS intents and
+    /// the datagram legs (CARRIER_DATAGRAM exchanges) it opens, judged by the route's [`MediaRule`]. `Err` is
+    /// the static why of the refusal, never a value of the answer; a refused answer commits nothing.
+    ///
+    /// - Declared: at most `accepts` RV_ACCEPT in the whole session; RV_REMOTE only with MS_REMOTE, after an
+    ///   accept (in intent order), for an exchange opened CARRIER_DATAGRAM whose opening is `mirror` = an
+    ///   accepted client exchange. A datagram leg needs MS_REMOTE (a dialled leg exists for its far end's
+    ///   answer); its `mirror` must name an accepted exchange, and with MS_MIRROR_ONLY it may open by nothing
+    ///   else. Any other flag word is refused.
+    /// - Closed: no RENDEZVOUS and no datagram leg at all.
+    ///
+    /// A rendezvous is an opaque write to the pending screen either way, so it runs only once the unit is
     /// admitted (`HeldWrites::hold`).
-    fn data_rendezvous(&mut self, intents: &[Intent]) -> bool {
-        use busbar_plugin_abi::plane::{RV_ACCEPT, RV_REMOTE};
-        let mut accepted = self.rendezvous_accepted;
+    fn media(&mut self, intents: &[Intent], exchanges: &[UpExchange]) -> Result<(), &'static str> {
+        let stated = intents
+            .iter()
+            .any(|intent| matches!(intent, Intent::Rendezvous { .. }));
+        let legs_opened = exchanges
+            .iter()
+            .any(|exchange| exchange.carrier == busbar_plugin_abi::plane::CARRIER_DATAGRAM);
+        if !stated && !legs_opened {
+            return Ok(());
+        }
+        let policy = match self.media {
+            MediaRule::Closed => return Err("the route declares no media session"),
+            MediaRule::Declared(policy) => policy,
+        };
+        // Commit on success: what a refused answer added is taken back.
+        let (accepted, legs) = (self.media_accepted.len(), self.media_legs.len());
+        let judged = self.media_declared(policy, intents, exchanges);
+        if judged.is_err() {
+            self.media_accepted.truncate(accepted);
+            self.media_legs.truncate(legs);
+        }
+        judged
+    }
+
+    /// [`Self::media`] on a declared route: the answer's accepts and legs are added to the session's as they
+    /// are judged; the caller takes them back on `Err`.
+    fn media_declared(
+        &mut self,
+        policy: busbar_ports::plane::RouteMedia,
+        intents: &[Intent],
+        exchanges: &[UpExchange],
+    ) -> Result<(), &'static str> {
+        use busbar_plugin_abi::plane::{
+            CARRIER_DATAGRAM, MS_MIRROR_ONLY, MS_REMOTE, RV_ACCEPT, RV_REMOTE,
+        };
+        let remote_leg = policy.flags & MS_REMOTE != 0;
+        let accepts = usize::try_from(policy.accepts).unwrap_or(usize::MAX);
         for intent in intents {
-            let Intent::Rendezvous { flags, .. } = intent else {
+            let Intent::Rendezvous {
+                exchange, flags, ..
+            } = intent
+            else {
                 continue;
             };
             match *flags {
-                RV_ACCEPT if !accepted => accepted = true,
-                RV_REMOTE if accepted => {}
-                _ => return false,
+                RV_ACCEPT if self.media_accepted.len() < accepts => {
+                    self.media_accepted.push(*exchange);
+                }
+                RV_ACCEPT => return Err("the answer states more accepts than the route declares"),
+                RV_REMOTE if !remote_leg => return Err("the route declares no remote leg"),
+                RV_REMOTE if self.media_accepted.is_empty() => {
+                    return Err("the answer states a remote answer before any accept")
+                }
+                RV_REMOTE => {}
+                _ => return Err("the answer states a rendezvous flag word the route cannot take"),
             }
         }
-        self.rendezvous_accepted = accepted;
-        true
+        for leg in exchanges
+            .iter()
+            .filter(|exchange| exchange.carrier == CARRIER_DATAGRAM)
+        {
+            if !remote_leg {
+                return Err("the route declares no remote leg");
+            }
+            let opening = leg
+                .headers
+                .iter()
+                .map(|(name, value)| (core::str::from_utf8(name).unwrap_or(""), value.as_slice()));
+            match crate::media::resolve(opening) {
+                Ok(crate::media::DialOpening::Mirror(of)) => {
+                    if !self
+                        .media_accepted
+                        .iter()
+                        .any(|client| u64::from(*client) == of)
+                    {
+                        return Err("a datagram leg mirrors no accepted offer");
+                    }
+                    self.media_legs.push((leg.id, of));
+                }
+                // An opening a dial cannot read is the plane task's FAULT downstream; on a mirror-only route it
+                // is refused here first, as lines are.
+                _ if policy.flags & MS_MIRROR_ONLY != 0 => {
+                    return Err("a datagram leg on a mirror-only route opens by lines")
+                }
+                _ => {}
+            }
+        }
+        let leg_of = |exchange: u32| self.media_legs.iter().any(|(leg, _)| *leg == exchange);
+        if intents.iter().any(|intent| {
+            matches!(intent, Intent::Rendezvous { exchange, flags, .. }
+                if *flags == RV_REMOTE && !leg_of(*exchange))
+        }) {
+            return Err("a remote answer names no leg that mirrors the accepted offer");
+        }
+        Ok(())
     }
 
     fn forward(&mut self, origin: Origin, here: &Answer) -> Result<(), Violation> {
@@ -1042,11 +1175,26 @@ impl Once {
         if self.forwarded || here.forward.is_some() {
             return Err(Violation::SecondForward);
         }
-        if self.responded || !here.client.is_empty() || here.head.is_some() {
+        if !here.client.is_empty() || here.head.is_some() {
             return Err(Violation::LateForward);
         }
+        if self.responded && !self.answers_first(origin) {
+            return Err(Violation::LateForward);
+        }
+        self.answered_first = self.responded;
         self.forwarded = true;
         Ok(())
+    }
+
+    /// Answer first (IF plane.rs `piece`, deferred FORWARD after the response, MEDIA-ANSWER-FIRST R1): a FORWARD
+    /// after the client response began is late, except the session's one deferred FORWARD in a
+    /// `piece(FROM_CORE)` answer once that response has been ended, while the session holds an accepted
+    /// rendezvous exchange that is still open (a held bridge). Keyed on the session's state alone: an accept is
+    /// only ever driven on a route that declares it (`Once::media`). Its walk then runs as after any deferred
+    /// FORWARD, with the client response already complete: any later to-client record is
+    /// [`Violation::AfterEnd`].
+    fn answers_first(&self, origin: Origin) -> bool {
+        origin == Origin::Piece(FROM_CORE) && self.ended && self.bridge_held
     }
 
     fn respond(&mut self, here: &Answer) -> Result<(), Violation> {
@@ -1908,6 +2056,9 @@ pub struct Task<'k, K: Calls + ?Sized> {
     messages: bool,
     /// Core told the plane why it ends the session (`P_ENDING`): it is told once ([`Task::ending`]).
     told_ending: bool,
+    /// MEDIA-ANSWER-FIRST R2: a walk of this session admitted a member and served. Until then the session's
+    /// accepted rendezvous exchanges are inert ([`Task::inert`]).
+    member_admitted: bool,
     /// The channels this session holds, by exchange; dropping the task detaches them.
     pub(super) held: Channels,
     /// The answers a resolve stage still has to resolve, reused stage to stage (`Task::resolve`).
@@ -2058,7 +2209,12 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // NEEDS 142 (SECURITY): the session keeps only the plane's declared classes; any other is refused.
         let usage = SessionUsage::declared(Arc::clone(&declaration.classes));
         let invocation = effects.invocation().cloned();
-        let mut once = Once::default();
+        // What the route says of media sessions, from the mounted generation's port: fixed for the session.
+        let mut once = Once {
+            media: calls.route_media(req.route),
+            media_route: req.route,
+            ..Once::default()
+        };
         let mut answer = Answer::default();
         let session = calls
             .request(req, body, &mut |out| {
@@ -2084,6 +2240,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             usage,
             messages: false,
             told_ending: false,
+            member_admitted: false,
             held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             answers: Vec::new(),
@@ -2097,6 +2254,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                     (&error, books)
                 {
                     books.refused(*why, &task.usage);
+                }
+                // A request answer its route's media rule refused: its `media_session_refused` row.
+                if let (Some(row), Some(books)) = (task.take_media_refusal(), books) {
+                    books.audit(&row);
                 }
                 return Err(error);
             }
@@ -2116,6 +2277,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let declaration = FrozenUsage::of(calls, None, None)?;
         let usage = SessionUsage::declared(Arc::clone(&declaration.classes));
         let invocation = effects.invocation().cloned();
+        // A probe serves no route, so no declaration opens a media session on it (closed).
         let mut once = Once {
             targeted: true,
             ..Once::default()
@@ -2141,6 +2303,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             usage,
             messages: false,
             told_ending: false,
+            member_admitted: false,
             held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             answers: Vec::new(),
@@ -2269,6 +2432,91 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         self.once.ended = false;
     }
 
+    /// Answer first: the session's FORWARD came after its client response was complete (a media session's
+    /// deferred FORWARD, `Once::forward`). Its walk can write the client nothing more: a walk that fails ends
+    /// the session in-session, with no second client response.
+    #[must_use]
+    pub(crate) fn answered_first(&self) -> bool {
+        self.once.answered_first
+    }
+
+    /// The session's client response has been ended (its END handed to core).
+    #[must_use]
+    pub(crate) fn response_ended(&self) -> bool {
+        self.once.ended
+    }
+
+    /// The session stated its FORWARD (in its request answer, deferred, or after its response).
+    #[must_use]
+    pub(crate) fn forwarded(&self) -> bool {
+        self.once.forwarded
+    }
+
+    /// The session holds an accepted rendezvous exchange that is still open: an exchange it accepted an offer
+    /// on (`Once::media`) whose bridge is still held.
+    #[must_use]
+    pub(crate) fn holds_accepted(&self) -> bool {
+        self.once.media_accepted.iter().any(|accepted| {
+            self.held
+                .get(accepted)
+                .is_some_and(|held| super::port_channels::Held::rendezvous(&**held))
+        })
+    }
+
+    /// MEDIA-ANSWER-FIRST R2, the inert window: from its accept until a walk of the session admitted a member,
+    /// an accepted rendezvous exchange carries nothing between the caller and the plane but core-written stream
+    /// heads. `true` for such an exchange while no member is admitted.
+    #[must_use]
+    pub(crate) fn inert(&self, exchange: u32) -> bool {
+        !self.member_admitted && self.once.media_accepted.contains(&exchange)
+    }
+
+    /// A walk of this session admitted a member and served: the inert window is over ([`Self::inert`]).
+    pub(crate) fn admit_member(&mut self) {
+        self.member_admitted = true;
+    }
+
+    /// MEDIA-ANSWER-FIRST R3/R5: core ends this session itself after its client response was complete (no
+    /// FORWARD within the window, or a walk that served no member). A plane that stated D_ENDING is handed
+    /// `piece(FROM_CORE, 0, P_ENDING, EndingRec{reason})` once; its answer may carry FACT*, USAGE*, METRIC*,
+    /// AUDIT* only. A to-client record is FAULT ([`Violation::AfterEnd`], the response being complete), as is
+    /// an intent, an upstream record, an EX_MSG, a FORWARD, a wake time or a DETACH
+    /// ([`Violation::BadRecords`]). `Ok(None)`: the plane states no D_ENDING, or was told already.
+    ///
+    /// # Errors
+    /// The plane refused, failed or faulted answering, or answered more than its accounting.
+    pub(crate) fn ending_after_answer(
+        &mut self,
+        reason: u32,
+        effects: &dyn Effects,
+    ) -> Result<Option<Answer>, SessionError> {
+        if !self.calls.ending() || std::mem::replace(&mut self.told_ending, true) {
+            return Ok(None);
+        }
+        let mut rec = [0u8; std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>()];
+        rec[..4].copy_from_slice(&reason.to_le_bytes());
+        let answer = self.piece(
+            FROM_CORE,
+            0,
+            busbar_plugin_abi::plane::P_ENDING,
+            &rec,
+            effects,
+        )?;
+        let accounting_only = answer.client.is_empty()
+            && answer.head.is_none()
+            && answer.forward.is_none()
+            && answer.exchanges.is_empty()
+            && answer.ex_msgs.is_empty()
+            && answer.intents.is_empty()
+            && answer.wake_at.is_none()
+            && answer.detach.is_none();
+        if !accounting_only {
+            self.session = None;
+            return Err(SessionError::Violation(Violation::BadRecords));
+        }
+        Ok(Some(answer))
+    }
+
     pub(crate) fn answered_attempt(&mut self) -> Result<(), SessionError> {
         if let Some(attempt) = self.active_attempt.as_mut() {
             attempt.answered().map_err(|_| SessionError::NotDriven)?;
@@ -2384,6 +2632,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // What the piece says of the walk is known before the plane answers it: an issue in the
         // answer to the far end's END is judged on that END.
         self.once.walk_piece(from, exchange, flags, bytes);
+        // Answer first: whether the session holds an accepted rendezvous exchange now, as the plane answers.
+        self.once.bridge_held = self.holds_accepted();
         let once = &mut self.once;
         let session = self.session.as_mut().ok_or(SessionError::Over)?;
         let mut answer = Answer::for_exchange(exchange);
@@ -2492,6 +2742,22 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         &self.usage
     }
 
+    /// The `media_session_refused` row of the media refusal that dropped this session ([`Once::media`]), once:
+    /// its route and core's static why, for the session's books (the audit chain its media rows all go to).
+    pub(crate) fn take_media_refusal(&mut self) -> Option<AuditRow> {
+        let why = self.once.media_refused.take()?;
+        Some(AuditRow {
+            verdict: AUDIT_REJECTED,
+            action: crate::media::unit::MEDIA_SESSION_REFUSED.into(),
+            resource: crate::media::unit::refused_resource(self.once.media_route, why).into(),
+        })
+    }
+
+    /// The session ceiling the plane states (D_SESSION_CEILING_S), in whole seconds; `0` = none.
+    pub(super) fn session_ceiling_secs(&self) -> u64 {
+        self.calls.session_ceiling_secs()
+    }
+
     pub(crate) fn selected_attempts(&self) -> bool {
         self.declaration.declaration().facts()
             & (busbar_plugin_abi::plane::FB_ATTEMPT_USAGE
@@ -2571,6 +2837,15 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             self.session = None;
             return Err(not_driven("the admitted request is no longer live"));
         }
+        // Media sessions are declared: every session's RENDEZVOUS and datagram legs meet its route's media
+        // rule, DATA or not ([`Once::media`]). A refusal drops the session and is audited with a static why.
+        if let Err(why) = self.once.media(&answer.intents, &answer.exchanges) {
+            self.session = None;
+            tracing::warn!(why, "a session's rendezvous is not one its route declares");
+            // Its `media_session_refused` row goes on the session's books (`take_media_refusal`).
+            self.once.media_refused = Some(why);
+            return Err(SessionError::NotDriven);
+        }
         // A message session (an upgrade request's, `Self::message_session`) carries MSG, UP_MSG on exchange 0
         // and WAKE_AT: the relay drives exactly those. Everything else a DATA unit does not drive stays
         // refused for it too.
@@ -2599,8 +2874,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 // An exchange beyond exchange 0 (UP_NEW) is driven by the attempt walk: it is sent once the
                 // reply in hand has ended (`port_upstream::run_attempts`).
                 Some("the answer writes messages to an exchange")
-            } else if !self.once.data_rendezvous(&answer.intents) {
-                Some("the answer states a rendezvous a DATA unit does not drive")
             // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
             // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
             // (STORE, DELETE, COMMIT) whose own flags bind every record to the caller
@@ -2626,7 +2899,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         // by core itself (`port_intents::issues`); a unit whose route dials a far
                         // end before it issues is a DATA unit.
                         | Intent::Issue { .. }
-                        // Already judged by `Once::data_rendezvous` above.
+                        // Already judged by `Once::media` above.
                         | Intent::Rendezvous { .. }
                 ) && !super::port_intents::verifies_destination(intent)
                     && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)

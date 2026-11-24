@@ -24,6 +24,11 @@ pub mod xdialect;
 /// forms by five operations, and the refused rows (`tests/e2e_xdialect.rs`, `e2e_xdialect_mcp`).
 pub mod xdialect_mcp;
 
+/// A real in-process WebRTC caller and provider peer on loopback (`tests/e2e_realtime_ticket.rs`;
+/// proven against each other in `tests/e2e_harness_caller.rs`).
+pub mod caller;
+pub use caller::{provider_answer, wait_until, Caller, ProviderPeer};
+
 /// The operator's token on every node these tests boot.
 pub const ADMIN_TOKEN: &str = "e2e-listener-admin";
 

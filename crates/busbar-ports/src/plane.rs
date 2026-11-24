@@ -394,6 +394,17 @@ pub struct TrustItem<'a> {
     pub sighted: Option<[u8; 32]>,
 }
 
+/// Media sessions: one route's D_ROUTE_MEDIA, as the loader judged it (`accepts` 1..=1, `flags` MS_REMOTE?
+/// | MS_MIRROR_ONLY?, MS_REMOTE only with MS_MIRROR_ONLY). Decoded once per image and fixed for the mounted
+/// generation: a running session reads it and can never widen it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouteMedia {
+    /// The most RENDEZVOUS RV_ACCEPT one session on the route may state.
+    pub accepts: u32,
+    /// MS_* bits.
+    pub flags: u32,
+}
+
 /// One declared route. `auth` = the core-internal admission bits ([`route_who`]) the loader derived from
 /// the route's caller class ([`route_who_of`]); a plugin's RouteRec.auth is always 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -492,6 +503,12 @@ pub trait PlanePort: Send + Sync + 'static {
     /// `None` is "not stated": the route charges every declared class (fails closed), so no route
     /// written before the item moves less money than it did.
     fn route_charges(&self, route: u32) -> Option<&[Box<str>]> {
+        let _ = route;
+        None
+    }
+    /// The media sessions `route` opens (D_ROUTE_MEDIA), if it declares any. `None`: the route states no
+    /// RENDEZVOUS on any unit (default closed).
+    fn route_media(&self, route: u32) -> Option<RouteMedia> {
         let _ = route;
         None
     }

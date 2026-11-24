@@ -21,7 +21,7 @@ use foldhash::HashMap;
 use std::sync::Arc;
 
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{tag as t, EmitRec, PushRec};
+use busbar_plugin_abi::plane::{tag as t, EmitRec, PushRec, MSG_ASK};
 use busbar_plugin_abi::records::{RecErr, Records};
 use busbar_ports::plane::{PlaneOut, PlanePort};
 use busbar_ports::PortError;
@@ -41,8 +41,29 @@ pub trait Held: Send {
         message: &'a [u8],
         ask: bool,
     ) -> BoxFut<'a, Result<(), RecordsDenied>>;
+    /// EX_MSG on the held exchange with its `stream` and MSG_* `flags` as the plane wrote them. A channel has no
+    /// streams and reads MSG_ASK only: the default is [`Held::send`]. A rendezvous carries the stream and every
+    /// flag on to its leg.
+    fn carry<'a>(
+        &'a mut self,
+        message: &'a [u8],
+        _stream: u64,
+        flags: u32,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        self.send(message, flags & MSG_ASK != 0)
+    }
     /// CH_READY: `tail` is handed to later attachers (only the greeting session's takes effect).
     fn ready(&mut self, tail: &[u8]) -> Result<(), RecordsDenied>;
+    /// This holds a rendezvous exchange (a media session), whose media streams alone take MSG_FLUSH and
+    /// MSG_PACED. A channel does not.
+    fn rendezvous(&self) -> bool {
+        false
+    }
+    /// The kind (`SK_MEDIA` or `SK_CHANNEL`) the core-written head of `stream` stated on a held rendezvous; `None`
+    /// before its head, and always for a channel.
+    fn stream_kind(&self, _stream: u64) -> Option<u32> {
+        None
+    }
     /// RV_REMOTE: the far end's answer for a dialled media session (§12.13). Only a media bridge takes one; the
     /// default refuses.
     fn remote<'a>(&'a mut self, _description: &'a str) -> BoxFut<'a, Result<(), RecordsDenied>> {
@@ -52,12 +73,27 @@ pub trait Held: Send {
     fn refusal(&self) -> Option<&str> {
         None
     }
+    /// A datagram leg's `mirror` (§12.13, round 27): the opening that mirrors this accepted (RV_ACCEPT) media
+    /// bridge's caller leg, once its lines have settled. Only an accepted media bridge has one; the default
+    /// refuses (`Invalid`).
+    fn opening(&mut self) -> BoxFut<'_, Result<Box<[u8]>, RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Invalid)))
+    }
     /// The next message from the far end, or the end of what this holds (`ChannelMsg::Ended`: a channel's generation
     /// ended, a media session closed). The default never resolves: a holder with nothing to say keeps its session
     /// alive and says nothing. Cancel safe: a dropped future loses nothing.
     fn recv(&mut self) -> BoxFut<'_, Option<ChannelMsg>> {
         Box::pin(std::future::pending())
     }
+    /// When the media session this holds opened; `None` = it holds none (a channel). A held media session makes
+    /// its session's unit a media unit (`crate::media::unit`): bounded by its plane's ceiling, live for its money,
+    /// and audited at its end.
+    fn media_opened(&self) -> Option<std::time::Instant> {
+        None
+    }
+    /// Core ends what this holds now, before letting it go: a media bridge closes its leg. The default does
+    /// nothing beyond the drop that follows.
+    fn close_now(&mut self) {}
 }
 
 /// The channels of one session, by exchange.
@@ -103,6 +139,21 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     ) -> Result<bool, RecordsDenied> {
         match self.held.get_mut(&exchange) {
             Some(channel) => channel.send(message, ask).await.map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// Carries an EX_MSG (`message` on `stream` with its MSG_* `flags`) to what `exchange` holds: a channel or a
+    /// rendezvous ([`Held::carry`]). `Ok(false)` = nothing is held there.
+    pub async fn carry_channel(
+        &mut self,
+        exchange: u32,
+        message: &[u8],
+        stream: u64,
+        flags: u32,
+    ) -> Result<bool, RecordsDenied> {
+        match self.held.get_mut(&exchange) {
+            Some(held) => held.carry(message, stream, flags).await.map(|()| true),
             None => Ok(false),
         }
     }

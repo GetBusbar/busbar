@@ -1,0 +1,1941 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The datagram session over a scripted transport and fake rules: what core decides about paths, security,
+//! liveness and the carry, with no socket and no plugin image.
+
+use super::*;
+use crate::datagram::SILENCE_LIMIT;
+use busbar_contract::secure::SecureVec;
+use std::sync::Mutex;
+
+const ROUTE: u32 = 7;
+const FP: &str = "sha-256 AA:BB:CC";
+
+fn far(n: u8) -> SocketAddr {
+    SocketAddr::from(([192, 0, 2, n], 40_000))
+}
+
+fn local() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 50_000))
+}
+
+/// Which call of the scripted transport a reply answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum When {
+    Begin,
+    Rendezvous,
+    Datagram,
+    /// EV_PATH with exactly these flags.
+    Path(u32),
+    Keying,
+    Emit,
+}
+
+/// What the scripted transport answers.
+#[derive(Clone)]
+enum Out {
+    Send {
+        path: u32,
+        secured: bool,
+        bytes: &'static [u8],
+    },
+    Secure {
+        path: u32,
+        role: u32,
+    },
+    Rendezvous(&'static str),
+    Target(&'static str),
+    Proven(u32),
+    Bind(u32, Option<u32>),
+    Head {
+        stream: u64,
+        pairs: Vec<(&'static str, &'static str)>,
+    },
+    Body {
+        stream: u64,
+        flags: u32,
+        bytes: &'static [u8],
+    },
+    End(u64),
+    Full(u64),
+    Writable(u64),
+}
+
+/// What the scripted transport saw, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Seen {
+    Path {
+        path: u32,
+        flags: u32,
+        addr: String,
+    },
+    Keying {
+        path: u32,
+        profile: u32,
+    },
+    Datagram {
+        path: u32,
+        secured: bool,
+        bytes: Vec<u8>,
+    },
+    Timer,
+    Emit {
+        stream: u64,
+        pieces: u32,
+        arg: u32,
+        body: Option<Vec<u8>>,
+    },
+}
+
+#[derive(Default)]
+struct Script {
+    replies: Vec<(When, Vec<Out>)>,
+    seen: Vec<Seen>,
+    began: Option<(u32, u32, String, Vec<u8>, String)>,
+    flush: bool,
+    paced: bool,
+}
+
+type Shared = Arc<Mutex<Script>>;
+
+/// A stream head's records: one PAIR per `(name, value)`.
+fn pairs(pairs: &[(&str, &str)]) -> Vec<u8> {
+    let mut head = Reply::new();
+    for (name, value) in pairs {
+        head.put_pair(tag::PAIR, name, value.as_bytes()).unwrap();
+    }
+    Vec::from(head.as_bytes())
+}
+
+fn emit_out(out: &Out, sink: &mut dyn FnMut(TransportOut<'_>)) {
+    match out {
+        Out::Send {
+            path,
+            secured,
+            bytes,
+        } => sink(TransportOut::SendTo {
+            path: *path,
+            secured: *secured,
+            bytes,
+        }),
+        Out::Secure { path, role } => {
+            let digest = [7_u8; 32];
+            sink(TransportOut::Secure {
+                path: *path,
+                role: *role,
+                alg: wire::FP_SHA256,
+                peer_fingerprint: &digest,
+            });
+        }
+        Out::Rendezvous(text) => sink(TransportOut::Rendezvous(text)),
+        Out::Target(text) => sink(TransportOut::PathTarget(text)),
+        Out::Proven(path) => sink(TransportOut::PathProven { path: *path }),
+        Out::Bind(path, from) => sink(TransportOut::PathBind {
+            path: *path,
+            from: *from,
+        }),
+        Out::Head { stream, pairs: p } => {
+            let head = pairs(p);
+            sink(TransportOut::StreamHead {
+                stream: *stream,
+                end_stream: false,
+                head: Records::new(&head),
+            });
+        }
+        Out::Body {
+            stream,
+            flags,
+            bytes,
+        } => sink(TransportOut::StreamBody {
+            stream: *stream,
+            flags: *flags,
+            bytes,
+        }),
+        Out::End(stream) => sink(TransportOut::StreamEnd(*stream)),
+        Out::Full(stream) => sink(TransportOut::StreamFull(*stream)),
+        Out::Writable(stream) => sink(TransportOut::StreamWritable(*stream)),
+    }
+}
+
+/// The first reply waiting for `when`, taken and answered.
+fn answer(script: &mut Script, when: When, sink: &mut dyn FnMut(TransportOut<'_>)) {
+    if let Some(at) = script.replies.iter().position(|(w, _)| *w == when) {
+        let (_, outs) = script.replies.remove(at);
+        for out in &outs {
+            emit_out(out, sink);
+        }
+    }
+}
+
+struct Fake(Shared);
+struct FakeLive(Shared);
+
+impl Opener for Fake {
+    fn begin(
+        &self,
+        conn: &ConnIn<'_>,
+        sink: &mut dyn FnMut(TransportOut<'_>),
+    ) -> Result<Box<dyn Live>, PortError> {
+        let mut script = self.0.lock().unwrap();
+        script.began = Some((
+            conn.role,
+            conn.flags,
+            String::from(conn.local),
+            Vec::from(conn.head),
+            String::from(conn.local_fingerprint),
+        ));
+        answer(&mut script, When::Begin, sink);
+        Ok(Box::new(FakeLive(Arc::clone(&self.0))))
+    }
+
+    fn flush_notice(&self) -> bool {
+        self.0.lock().unwrap().flush
+    }
+
+    fn paced_notice(&self) -> bool {
+        self.0.lock().unwrap().paced
+    }
+}
+
+impl Live for FakeLive {
+    fn event(
+        &mut self,
+        ev: TransportEvent<'_>,
+        sink: &mut dyn FnMut(TransportOut<'_>),
+    ) -> Result<(), PortError> {
+        let mut script = self.0.lock().unwrap();
+        match ev {
+            TransportEvent::Rendezvous(_) => answer(&mut script, When::Rendezvous, sink),
+            TransportEvent::Path { path, flags, addr } => {
+                script.seen.push(Seen::Path {
+                    path,
+                    flags,
+                    addr: String::from(addr),
+                });
+                answer(&mut script, When::Path(flags), sink);
+            }
+            TransportEvent::Keying { path, profile, .. } => {
+                script.seen.push(Seen::Keying { path, profile });
+                answer(&mut script, When::Keying, sink);
+            }
+        }
+        Ok(())
+    }
+
+    fn datagram(
+        &mut self,
+        path: u32,
+        secured: bool,
+        bytes: &[u8],
+        sink: &mut dyn FnMut(TransportOut<'_>),
+    ) -> Result<(), PortError> {
+        let mut script = self.0.lock().unwrap();
+        script.seen.push(Seen::Datagram {
+            path,
+            secured,
+            bytes: Vec::from(bytes),
+        });
+        answer(&mut script, When::Datagram, sink);
+        Ok(())
+    }
+
+    fn timer(&mut self, _sink: &mut dyn FnMut(TransportOut<'_>)) -> Result<(), PortError> {
+        self.0.lock().unwrap().seen.push(Seen::Timer);
+        Ok(())
+    }
+
+    fn emit(
+        &mut self,
+        stream: u64,
+        pieces: u32,
+        arg: u32,
+        parts: EmitParts<'_>,
+        sink: &mut dyn FnMut(TransportOut<'_>),
+    ) -> Result<(), PortError> {
+        let mut script = self.0.lock().unwrap();
+        script.seen.push(Seen::Emit {
+            stream,
+            pieces,
+            arg,
+            body: parts.body.map(Vec::from),
+        });
+        answer(&mut script, When::Emit, sink);
+        Ok(())
+    }
+}
+
+/// An egress judge that refuses the addresses it was given and records every question.
+#[derive(Default)]
+struct Judge {
+    refuse: Vec<SocketAddr>,
+    asked: Mutex<Vec<(u32, SocketAddr)>>,
+}
+
+impl TargetJudge for Judge {
+    fn judge(&self, route: u32, addr: SocketAddr) -> Result<(), PathRefusal> {
+        self.asked.lock().unwrap().push((route, addr));
+        if self.refuse.contains(&addr) {
+            Err(PathRefusal::Denied)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[derive(Default)]
+struct Audit(Mutex<Vec<String>>);
+
+impl DatagramAudit for Audit {
+    fn target_denied(&self, route: u32, addr: SocketAddr) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("target_denied {route} {addr}"));
+    }
+    fn fingerprint_mismatch(&self, route: u32) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("fingerprint_mismatch {route}"));
+    }
+    fn session_ended(&self, route: u32, reason: &'static str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("session_ended {route} {reason}"));
+    }
+    fn denied_then_heard(&self, route: u32, addr: SocketAddr) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("denied_then_heard {route} {addr}"));
+    }
+    fn targets_refused_unjudged(&self, route: u32, count: u64) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("targets_refused_unjudged {route} {count}"));
+    }
+}
+
+/// A host certificate whose security objects key on the record `\x16ok` (answering `\x16back`), fail as a
+/// certificate mismatch on `\x16bad`, open any other record as is, and seal by prefixing `\x17`.
+#[derive(Default)]
+struct Cert {
+    made: Mutex<Vec<(SecureRole, PeerDigest)>>,
+}
+
+impl HostCertificate for Cert {
+    fn fingerprint_text(&self) -> &str {
+        FP
+    }
+    fn secure(
+        &self,
+        role: SecureRole,
+        peer: PeerDigest,
+        _now: Instant,
+    ) -> Result<Box<dyn PathSecurity>, &'static str> {
+        self.made.lock().unwrap().push((role, peer));
+        Ok(Box::new(Sec))
+    }
+}
+
+struct Sec;
+
+impl PathSecurity for Sec {
+    fn input(&mut self, bytes: &[u8], _now: Instant, out: &mut Vec<SecureStep>) {
+        match bytes {
+            b"\x16ok" => {
+                out.push(SecureStep::Send(Vec::from(&b"\x16back"[..])));
+                out.push(SecureStep::Keyed(Keying {
+                    profile: 1,
+                    material: SecureVec::from(vec![9_u8; 4]),
+                }));
+            }
+            b"\x16bad" => out.push(SecureStep::Failed(FINGERPRINT_MISMATCH)),
+            other => out.push(SecureStep::Opened(Vec::from(other))),
+        }
+    }
+    fn seal(&mut self, plain: &[u8], out: &mut Vec<SecureStep>) -> Result<(), &'static str> {
+        let mut sealed = vec![0x17];
+        sealed.extend_from_slice(plain);
+        out.push(SecureStep::Send(sealed));
+        Ok(())
+    }
+    fn timeout(&mut self, _now: Instant, _out: &mut Vec<SecureStep>) {}
+    fn deadline(&self) -> Option<Instant> {
+        None
+    }
+}
+
+/// A budget of two datagrams per path.
+struct Two(u32);
+
+impl SendBudget for Two {
+    fn allow(&mut self, _len: usize, _now: Instant) -> bool {
+        if self.0 < 2 {
+            self.0 += 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn two(_now: Instant) -> Box<dyn SendBudget> {
+    Box::new(Two(0))
+}
+
+/// A budget that never refuses (the reflection guard alone is under test).
+struct Open;
+
+impl SendBudget for Open {
+    fn allow(&mut self, _len: usize, _now: Instant) -> bool {
+        true
+    }
+}
+
+fn open(_now: Instant) -> Box<dyn SendBudget> {
+    Box::new(Open)
+}
+
+/// The silence clock of the rule: started at new, restarted at rebind and by every datagram heard.
+struct Quiet(Instant);
+
+impl Silence for Quiet {
+    fn heard(&mut self, now: Instant) {
+        self.0 = now;
+    }
+    fn rebound(&mut self, now: Instant) {
+        self.0 = now;
+    }
+    fn expired(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.0) >= SILENCE_LIMIT
+    }
+    fn deadline(&self) -> Option<Instant> {
+        Some(self.0 + SILENCE_LIMIT)
+    }
+}
+
+fn quiet(now: Instant) -> Box<dyn Silence> {
+    Box::new(Quiet(now))
+}
+
+/// The PATH_PROVEN rule: core heard from the path since it was made.
+fn proven(path: &Path, now: Instant) -> Result<(), PathRefusal> {
+    match path.last_heard {
+        Some(heard) if heard >= path.made_at && heard <= now => Ok(()),
+        _ => Err(PathRefusal::Rejected),
+    }
+}
+
+#[derive(Default)]
+struct Setup {
+    dial: bool,
+    head: Vec<u8>,
+    replies: Vec<(When, Vec<Out>)>,
+    refuse: Vec<SocketAddr>,
+    flush: bool,
+    paced: bool,
+    /// The unproven budget (default: two per path).
+    budget: Option<fn(Instant) -> Box<dyn SendBudget>>,
+    /// The PATH_PROVEN judge (default: the made-since rule [`proven`]).
+    proof: Option<fn(&Path, Instant) -> Result<(), PathRefusal>>,
+}
+
+struct Rig {
+    s: DatagramSession,
+    script: Shared,
+    judge: Arc<Judge>,
+    audit: Arc<Audit>,
+    cert: Arc<Cert>,
+    t0: Instant,
+    fx: Vec<Effect>,
+}
+
+fn rig(setup: Setup) -> Rig {
+    let script = Arc::new(Mutex::new(Script {
+        replies: setup.replies,
+        flush: setup.flush,
+        paced: setup.paced,
+        ..Script::default()
+    }));
+    let judge = Arc::new(Judge {
+        refuse: setup.refuse,
+        ..Judge::default()
+    });
+    let audit = Arc::new(Audit::default());
+    let cert = Arc::new(Cert::default());
+    let rules = Rules {
+        opener: Arc::new(Fake(Arc::clone(&script))),
+        route: ROUTE,
+        targets: Arc::clone(&judge) as Arc<dyn TargetJudge>,
+        cert: Arc::clone(&cert) as Arc<dyn HostCertificate>,
+        audit: Arc::clone(&audit) as Arc<dyn DatagramAudit>,
+        new_budget: setup.budget.unwrap_or(two),
+        new_silence: quiet,
+        accept_proven: setup.proof.unwrap_or(proven),
+    };
+    let side = if setup.dial { Side::Dial } else { Side::Accept };
+    let t0 = Instant::now();
+    let mut fx = Vec::new();
+    let s = match DatagramSession::begin_on(rules, side, local(), &setup.head, t0, 1, &mut fx) {
+        Ok(s) => s,
+        Err(e) => panic!("begin refused: {e:?}"),
+    };
+    Rig {
+        s,
+        script,
+        judge,
+        audit,
+        cert,
+        t0,
+        fx,
+    }
+}
+
+impl Rig {
+    fn at(&self, secs: u64) -> Instant {
+        self.t0 + Duration::from_secs(secs)
+    }
+
+    fn offer(&mut self) {
+        let t0 = self.t0;
+        self.s
+            .rendezvous("the far end's description", t0, 1, &mut self.fx)
+            .unwrap();
+    }
+
+    fn hear(&mut self, from: SocketAddr, bytes: &[u8], secs: u64) {
+        let at = self.at(secs);
+        self.s.datagram(from, bytes, at, 1, &mut self.fx);
+    }
+
+    fn timer(&mut self, secs: u64) {
+        let at = self.at(secs);
+        self.s.timer(at, 1, &mut self.fx);
+    }
+
+    fn send(&mut self, stream: u64, flags: u32, payload: &[u8]) -> Result<bool, RecordsDenied> {
+        let t0 = self.t0;
+        self.s.send(stream, flags, payload, t0, 1, &mut self.fx)
+    }
+
+    fn reply(&self, when: When, outs: Vec<Out>) {
+        self.script.lock().unwrap().replies.push((when, outs));
+    }
+
+    fn seen(&self) -> Vec<Seen> {
+        self.script.lock().unwrap().seen.clone()
+    }
+
+    fn told(&self, flags: u32) -> Vec<(u32, String)> {
+        self.seen()
+            .into_iter()
+            .filter_map(|s| match s {
+                Seen::Path {
+                    path,
+                    flags: f,
+                    addr,
+                } if f == flags => Some((path, addr)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn emits(&self) -> Vec<Seen> {
+        self.seen()
+            .into_iter()
+            .filter(|s| matches!(s, Seen::Emit { .. }))
+            .collect()
+    }
+
+    fn sends(&self) -> Vec<(SocketAddr, Vec<u8>)> {
+        self.fx
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Send { to, bytes } => Some((*to, bytes.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pieces(&self) -> Vec<(u32, Vec<u8>)> {
+        self.fx
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Piece(p) => Some((p.flags, p.bytes.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn settled(&self) -> Vec<Lines> {
+        self.fx
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Settled(lines) => Some(lines.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn closed(&self) -> Vec<&'static str> {
+        self.fx
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Closed(reason) => Some(*reason),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn audited(&self) -> Vec<String> {
+        self.audit.0.lock().unwrap().clone()
+    }
+}
+
+fn lines(media: &[&str], channels: &[&str]) -> Lines {
+    Lines {
+        media: media.iter().map(|m| Box::from(*m)).collect(),
+        channels: channels.iter().map(|c| Box::from(*c)).collect(),
+    }
+}
+
+#[test]
+fn begin_hands_the_transport_the_datagram_terms() {
+    let opening = lines(&["audio"], &["events"]).write().unwrap();
+    let dial = rig(Setup {
+        dial: true,
+        head: Vec::from(&opening[..]),
+        replies: vec![(When::Begin, vec![Out::Rendezvous("the local offer")])],
+        ..Setup::default()
+    });
+    assert_eq!(
+        dial.script.lock().unwrap().began,
+        Some((
+            wire::ROLE_DATAGRAM,
+            wire::CONN_DIAL,
+            String::from("127.0.0.1:50000"),
+            Vec::from(&opening[..]),
+            String::from(FP),
+        ))
+    );
+    assert!(matches!(
+        dial.fx.first(),
+        Some(Effect::Rendezvous(text)) if &**text == "the local offer"
+    ));
+
+    // An accept never states a head, whatever it was handed.
+    let accept = rig(Setup {
+        head: Vec::from(&opening[..]),
+        ..Setup::default()
+    });
+    let began = accept.script.lock().unwrap().began.clone().unwrap();
+    assert_eq!((began.0, began.1), (wire::ROLE_DATAGRAM, wire::CONN_ACCEPT));
+    assert!(began.3.is_empty());
+}
+
+#[test]
+fn a_denied_target_never_gets_a_byte_and_is_audited() {
+    let mut r = rig(Setup {
+        refuse: vec![far(9)],
+        replies: vec![
+            (
+                When::Rendezvous,
+                vec![
+                    Out::Target("192.0.2.9:40000"),
+                    Out::Target("not an address"),
+                ],
+            ),
+            // The session tries to reach the refused address anyway, by every id it could name.
+            (
+                When::Path(wire::PATH_DENIED),
+                vec![
+                    Out::Send {
+                        path: 0,
+                        secured: false,
+                        bytes: b"check",
+                    },
+                    Out::Send {
+                        path: 1,
+                        secured: false,
+                        bytes: b"check",
+                    },
+                ],
+            ),
+        ],
+        ..Setup::default()
+    });
+    r.offer();
+
+    // The judge was asked once, for the address, under the route (it writes the egress audit row itself).
+    assert_eq!(*r.judge.asked.lock().unwrap(), vec![(ROUTE, far(9))]);
+    assert_eq!(
+        r.told(wire::PATH_DENIED),
+        vec![
+            (0, String::from("192.0.2.9:40000")),
+            (0, String::from("not an address"))
+        ]
+    );
+    // A target with no address the judge could see is refused and audited by the session.
+    assert_eq!(r.audited(), vec![String::from("target_denied 7 0.0.0.0:0")]);
+    assert!(r.told(wire::PATH_NEW).is_empty());
+    assert!(
+        r.sends().is_empty(),
+        "nothing is sent toward a refused target"
+    );
+    assert_eq!(r.s.dropped(), 2);
+}
+
+#[test]
+fn an_admitted_target_becomes_a_path() {
+    let mut r = rig(Setup {
+        replies: vec![(When::Rendezvous, vec![Out::Target(" 192.0.2.5:40000 ")])],
+        ..Setup::default()
+    });
+    r.offer();
+    assert_eq!(
+        r.told(wire::PATH_NEW),
+        vec![(1, String::from("192.0.2.5:40000"))]
+    );
+    assert!(r.audited().is_empty());
+}
+
+#[test]
+fn a_proven_path_not_heard_is_rejected() {
+    let mut r = rig(Setup {
+        replies: vec![
+            (When::Rendezvous, vec![Out::Target("192.0.2.5:40000")]),
+            (
+                When::Path(wire::PATH_NEW),
+                vec![Out::Proven(1), Out::Proven(9)],
+            ),
+            (When::Datagram, vec![Out::Proven(1)]),
+        ],
+        ..Setup::default()
+    });
+    r.offer();
+    // Path 1 was only named, never heard; path 9 does not exist.
+    assert_eq!(
+        r.told(wire::PATH_REJECTED),
+        vec![(1, String::from("192.0.2.5:40000")), (9, String::new())]
+    );
+    assert!(r.told(wire::PATH_VERIFIED).is_empty());
+
+    // Once core itself heard from its address, the same proof is accepted.
+    r.hear(far(5), b"check", 1);
+    assert_eq!(
+        r.told(wire::PATH_VERIFIED),
+        vec![(1, String::from("192.0.2.5:40000"))]
+    );
+}
+
+#[test]
+fn a_bind_of_a_path_that_is_not_verified_is_rejected() {
+    let mut r = rig(Setup {
+        replies: vec![(When::Datagram, vec![Out::Bind(1, None)])],
+        ..Setup::default()
+    });
+    r.hear(far(1), b"a", 0);
+    assert_eq!(r.told(wire::PATH_REJECTED), vec![(1, far(1).to_string())]);
+    assert!(r.told(wire::PATH_BOUND).is_empty());
+}
+
+#[test]
+fn a_secured_send_to_a_path_that_is_not_bound_is_dropped() {
+    let mut r = rig(Setup {
+        replies: vec![
+            (When::Datagram, vec![Out::Proven(1), Out::Bind(1, None)]),
+            (
+                When::Datagram,
+                vec![
+                    Out::Proven(2),
+                    Out::Secure {
+                        path: 1,
+                        role: wire::DTLS_SERVER,
+                    },
+                ],
+            ),
+            (
+                When::Keying,
+                vec![
+                    Out::Send {
+                        path: 2,
+                        secured: true,
+                        bytes: b"secret",
+                    },
+                    Out::Send {
+                        path: 1,
+                        secured: true,
+                        bytes: b"secret",
+                    },
+                ],
+            ),
+        ],
+        ..Setup::default()
+    });
+    r.hear(far(1), b"a", 0);
+    r.hear(far(2), b"b", 0);
+    assert_eq!(r.told(wire::PATH_VERIFIED).len(), 2);
+    assert_eq!(r.told(wire::PATH_BOUND), vec![(1, far(1).to_string())]);
+    assert_eq!(r.cert.made.lock().unwrap().len(), 1);
+
+    // The security record goes to path 1's security, which keys; the transport then seals to both paths.
+    r.hear(far(1), b"\x16ok", 0);
+    assert!(r.seen().contains(&Seen::Keying {
+        path: 1,
+        profile: 1
+    }));
+    assert_eq!(
+        r.sends(),
+        vec![
+            (far(1), Vec::from(&b"\x16back"[..])),
+            (far(1), Vec::from(&b"\x17secret"[..])),
+        ]
+    );
+    assert!(r.sends().iter().all(|(to, _)| *to != far(2)));
+    assert_eq!(r.s.dropped(), 1);
+}
+
+#[test]
+fn secure_on_an_unverified_path_is_rejected() {
+    let mut r = rig(Setup {
+        replies: vec![(
+            When::Datagram,
+            vec![Out::Secure {
+                path: 1,
+                role: wire::DTLS_CLIENT,
+            }],
+        )],
+        ..Setup::default()
+    });
+    r.hear(far(1), b"a", 0);
+    assert_eq!(r.told(wire::PATH_REJECTED), vec![(1, far(1).to_string())]);
+    assert!(
+        r.cert.made.lock().unwrap().is_empty(),
+        "no security was made"
+    );
+
+    // With no security on the path, a record-looking datagram is the session's own, clear.
+    r.hear(far(1), b"\x16ok", 1);
+    assert!(r.seen().contains(&Seen::Datagram {
+        path: 1,
+        secured: false,
+        bytes: Vec::from(&b"\x16ok"[..]),
+    }));
+    assert!(!r.seen().iter().any(|s| matches!(s, Seen::Keying { .. })));
+    assert!(r.sends().is_empty());
+}
+
+#[test]
+fn a_far_certificate_that_does_not_match_is_rejected_and_audited() {
+    let mut r = rig(Setup {
+        replies: vec![(
+            When::Datagram,
+            vec![
+                Out::Proven(1),
+                Out::Bind(1, None),
+                Out::Secure {
+                    path: 1,
+                    role: wire::DTLS_CLIENT,
+                },
+            ],
+        )],
+        ..Setup::default()
+    });
+    r.hear(far(1), b"a", 0);
+    assert_eq!(
+        *r.cert.made.lock().unwrap(),
+        vec![(
+            SecureRole::Client,
+            PeerDigest {
+                alg: wire::FP_SHA256,
+                digest: vec![7; 32]
+            }
+        )]
+    );
+    r.hear(far(1), b"\x16bad", 1);
+    assert_eq!(r.told(wire::PATH_REJECTED), vec![(1, far(1).to_string())]);
+    assert_eq!(r.audited(), vec![String::from("fingerprint_mismatch 7")]);
+    assert!(!r.seen().iter().any(|s| matches!(s, Seen::Keying { .. })));
+
+    // The failed security is gone: a later record never keys the path.
+    r.hear(far(1), b"\x16ok", 2);
+    assert!(!r.seen().iter().any(|s| matches!(s, Seen::Keying { .. })));
+}
+
+#[test]
+fn an_unverified_paths_sends_stop_when_the_budget_refuses() {
+    let three = || {
+        vec![
+            Out::Send {
+                path: 1,
+                secured: false,
+                bytes: b"x",
+            };
+            3
+        ]
+    };
+    let mut r = rig(Setup {
+        replies: vec![
+            (When::Datagram, three()),
+            (When::Datagram, vec![Out::Proven(1)]),
+            (When::Datagram, three()),
+        ],
+        ..Setup::default()
+    });
+    r.hear(far(1), b"a", 0);
+    assert_eq!(r.sends().len(), 2, "the budget allows two");
+    assert_eq!(r.s.dropped(), 1);
+
+    // A verified path is not budgeted.
+    r.hear(far(1), b"b", 0);
+    r.hear(far(1), b"c", 0);
+    assert_eq!(r.sends().len(), 5);
+    assert_eq!(r.s.dropped(), 1);
+}
+
+#[test]
+fn liveness_expiry_closes_and_audits() {
+    let mut r = rig(Setup {
+        replies: vec![(When::Datagram, vec![Out::Proven(1), Out::Bind(1, None)])],
+        ..Setup::default()
+    });
+    r.hear(far(1), b"a", 1);
+    assert_eq!(r.s.deadline(), Some(r.at(1) + SILENCE_LIMIT));
+    r.timer(30);
+    assert!(!r.s.is_closed());
+
+    r.timer(31);
+    assert!(r.s.is_closed());
+    assert_eq!(r.closed(), vec!["liveness"]);
+    assert_eq!(r.audited(), vec![String::from("session_ended 7 liveness")]);
+    assert_eq!(
+        r.emits(),
+        vec![Seen::Emit {
+            stream: 0,
+            pieces: wire::E_CLOSE,
+            arg: wire::CR_TIMEOUT,
+            body: None,
+        }]
+    );
+    assert_eq!(r.s.deadline(), None);
+
+    // Nothing more goes either way.
+    let before = r.seen().len();
+    r.hear(far(1), b"late", 32);
+    r.timer(40);
+    assert_eq!(r.seen().len(), before);
+    assert_eq!(
+        r.send(1, wire::MSG_TEXT, b"x"),
+        Err(RecordsDenied::Unavailable)
+    );
+    assert_eq!(r.closed(), vec!["liveness"]);
+}
+
+#[test]
+fn a_bound_path_heard_stays_alive() {
+    let mut r = rig(Setup {
+        replies: vec![(When::Datagram, vec![Out::Proven(1), Out::Bind(1, None)])],
+        ..Setup::default()
+    });
+    r.hear(far(1), b"a", 0);
+    r.hear(far(1), b"b", 20);
+    r.timer(45);
+    assert!(!r.s.is_closed());
+    r.timer(50);
+    assert_eq!(r.closed(), vec!["liveness"]);
+}
+
+fn stream_kind_head(stream: u64, kind: u32, line: u32, word: &str, head: &[u8]) -> Vec<u8> {
+    let mut record = Reply::new();
+    record
+        .put_pod_tail(
+            plane::tag::STREAM_KIND,
+            &plane::StreamKindRec { kind, line },
+            word.as_bytes(),
+        )
+        .unwrap();
+    let mut bytes = Vec::from(stream.to_le_bytes());
+    bytes.extend_from_slice(record.as_bytes());
+    bytes.extend_from_slice(head);
+    bytes
+}
+
+fn with_id(stream: u64, bytes: &[u8]) -> Vec<u8> {
+    let mut piece = Vec::from(stream.to_le_bytes());
+    piece.extend_from_slice(bytes);
+    piece
+}
+
+#[test]
+fn each_streams_first_piece_is_its_stream_kind_head() {
+    let audio = vec![("kind", "audio"), ("codec", "opus")];
+    let mut r = rig(Setup {
+        replies: vec![(
+            When::Rendezvous,
+            vec![
+                Out::Body {
+                    stream: 7,
+                    flags: wire::MSG_BINARY | wire::MSG_FIN,
+                    bytes: b"before its head",
+                },
+                Out::Head {
+                    stream: 7,
+                    pairs: audio.clone(),
+                },
+                Out::Body {
+                    stream: 7,
+                    flags: wire::MSG_BINARY | wire::MSG_FIN,
+                    bytes: b"frame",
+                },
+                Out::Body {
+                    stream: 9,
+                    flags: wire::MSG_TEXT | wire::MSG_FIN,
+                    bytes: b"no head",
+                },
+                Out::Head {
+                    stream: 8,
+                    pairs: vec![("label", "chat")],
+                },
+                Out::Head {
+                    stream: 7,
+                    pairs: vec![("kind", "video")],
+                },
+                Out::Body {
+                    stream: 8,
+                    flags: wire::MSG_TEXT | wire::MSG_FIN,
+                    bytes: b"hi",
+                },
+                Out::End(8),
+                Out::Body {
+                    stream: 8,
+                    flags: wire::MSG_TEXT | wire::MSG_FIN,
+                    bytes: b"after its end",
+                },
+            ],
+        )],
+        ..Setup::default()
+    });
+    r.offer();
+    assert_eq!(
+        r.pieces(),
+        vec![
+            (
+                plane::P_HEAD,
+                stream_kind_head(7, plane::SK_MEDIA, 0, "audio", &pairs(&audio))
+            ),
+            (plane::P_BINARY | plane::P_FIN, with_id(7, b"frame")),
+            (
+                plane::P_HEAD,
+                stream_kind_head(
+                    8,
+                    plane::SK_CHANNEL,
+                    1,
+                    "chat",
+                    &pairs(&[("label", "chat")])
+                )
+            ),
+            (plane::P_TEXT | plane::P_FIN, with_id(8, b"hi")),
+            (plane::P_END, with_id(8, b"")),
+        ]
+    );
+    assert_eq!(r.s.unannounced(), 3);
+    assert_eq!(r.s.stream_kind(7), Some(plane::SK_MEDIA));
+    assert_eq!(r.s.stream_kind(8), Some(plane::SK_CHANNEL));
+    assert_eq!(r.s.stream_kind(9), None);
+    assert_eq!(r.settled(), vec![lines(&["audio"], &["chat"])]);
+}
+
+/// A session whose transport stated a media line on stream 1 and a channel on stream 2.
+fn carrying(flush: bool, paced: bool) -> Rig {
+    let mut r = rig(Setup {
+        flush,
+        paced,
+        replies: vec![(
+            When::Rendezvous,
+            vec![
+                Out::Head {
+                    stream: 1,
+                    pairs: vec![("kind", "audio")],
+                },
+                Out::Head {
+                    stream: 2,
+                    pairs: vec![("label", "chat")],
+                },
+            ],
+        )],
+        ..Setup::default()
+    });
+    r.offer();
+    r
+}
+
+#[test]
+fn flush_and_paced_go_only_toward_images_that_declared_them() {
+    let mut declared = carrying(true, true);
+    assert_eq!(declared.send(1, plane::MSG_FLUSH, b""), Ok(true));
+    assert_eq!(
+        declared.send(1, plane::MSG_BINARY | plane::MSG_PACED, b"f"),
+        Ok(true)
+    );
+    assert_eq!(
+        declared.emits(),
+        vec![
+            Seen::Emit {
+                stream: 1,
+                pieces: wire::E_FLUSH,
+                arg: 0,
+                body: None,
+            },
+            Seen::Emit {
+                stream: 1,
+                pieces: wire::E_BODY | wire::E_PACED,
+                arg: wire::MSG_BINARY,
+                body: Some(Vec::from(&b"f"[..])),
+            },
+        ]
+    );
+
+    let mut plain = carrying(false, false);
+    assert_eq!(
+        plain.send(1, plane::MSG_FLUSH, b""),
+        Ok(true),
+        "taken, no call"
+    );
+    assert_eq!(
+        plain.send(1, plane::MSG_BINARY | plane::MSG_PACED, b"f"),
+        Ok(true)
+    );
+    assert_eq!(
+        plain.emits(),
+        vec![Seen::Emit {
+            stream: 1,
+            pieces: wire::E_BODY,
+            arg: wire::MSG_BINARY,
+            body: Some(Vec::from(&b"f"[..])),
+        }]
+    );
+}
+
+#[test]
+fn flush_or_paced_on_a_stream_that_is_not_media_or_not_known_is_invalid() {
+    let mut r = carrying(true, true);
+    assert_eq!(
+        r.send(2, plane::MSG_FLUSH, b""),
+        Err(RecordsDenied::Invalid)
+    );
+    assert_eq!(
+        r.send(2, plane::MSG_TEXT | plane::MSG_PACED, b"x"),
+        Err(RecordsDenied::Invalid)
+    );
+    assert_eq!(
+        r.send(3, plane::MSG_TEXT, b"x"),
+        Err(RecordsDenied::Invalid)
+    );
+    assert!(r.emits().is_empty());
+    assert_eq!(r.send(2, plane::MSG_TEXT | plane::MSG_FIN, b"x"), Ok(true));
+    let now = r.t0;
+    r.s.close(now, 1, &mut r.fx);
+    assert_eq!(r.closed(), vec!["closed"]);
+    assert_eq!(
+        r.send(2, plane::MSG_TEXT, b"x"),
+        Err(RecordsDenied::Unavailable)
+    );
+}
+
+#[test]
+fn a_full_stream_holds_the_next_message_until_writable() {
+    let mut r = carrying(false, false);
+    r.reply(When::Emit, vec![Out::Full(2)]);
+    assert_eq!(
+        r.send(2, plane::MSG_TEXT | plane::MSG_FIN, b"one"),
+        Ok(true)
+    );
+    assert_eq!(
+        r.send(2, plane::MSG_TEXT | plane::MSG_FIN, b"two"),
+        Ok(false)
+    );
+    assert_eq!(r.emits().len(), 1, "the held message made no call");
+
+    r.reply(When::Datagram, vec![Out::Writable(2)]);
+    r.hear(far(1), b"a", 0);
+    assert!(r.fx.iter().any(|e| matches!(e, Effect::Writable(2))));
+    assert_eq!(
+        r.send(2, plane::MSG_TEXT | plane::MSG_FIN, b"two"),
+        Ok(true)
+    );
+    assert_eq!(r.emits().len(), 2);
+}
+
+#[test]
+fn an_accepted_leg_settles_only_once_no_opening_is_pending() {
+    let mut r = rig(Setup {
+        replies: vec![
+            (
+                When::Rendezvous,
+                vec![Out::Head {
+                    stream: 1,
+                    pairs: vec![("kind", "audio"), ("opening-pending", "1")],
+                }],
+            ),
+            (
+                When::Datagram,
+                vec![Out::Head {
+                    stream: 2,
+                    pairs: vec![("label", "chat"), ("opening-pending", "0")],
+                }],
+            ),
+            (
+                When::Datagram,
+                vec![Out::Head {
+                    stream: 3,
+                    pairs: vec![("label", "more")],
+                }],
+            ),
+        ],
+        ..Setup::default()
+    });
+    r.offer();
+    assert!(
+        r.settled().is_empty(),
+        "a channel the offer named is still pending"
+    );
+
+    r.hear(far(1), b"a", 0);
+    assert_eq!(r.settled(), vec![lines(&["audio"], &["chat"])]);
+
+    r.hear(far(1), b"b", 0);
+    assert_eq!(r.settled().len(), 1, "settled is told once");
+}
+
+#[test]
+fn a_dialled_leg_settles_after_its_answer_and_its_opening_channels() {
+    let opening = lines(&["audio"], &["events"]).write().unwrap();
+    let mut r = rig(Setup {
+        dial: true,
+        head: Vec::from(&opening[..]),
+        replies: vec![
+            (
+                When::Begin,
+                vec![
+                    Out::Rendezvous("the local offer"),
+                    Out::Head {
+                        stream: 1,
+                        pairs: vec![("kind", "audio")],
+                    },
+                ],
+            ),
+            (
+                When::Datagram,
+                vec![Out::Head {
+                    stream: 2,
+                    pairs: vec![("label", "events")],
+                }],
+            ),
+        ],
+        ..Setup::default()
+    });
+    assert!(r.settled().is_empty(), "no answer yet");
+    r.offer();
+    assert!(
+        r.settled().is_empty(),
+        "the opening's channel has not opened"
+    );
+    r.hear(far(1), b"a", 0);
+    assert_eq!(r.settled(), vec![lines(&["audio"], &["events"])]);
+}
+
+#[test]
+fn the_transports_wake_is_its_timer() {
+    let mut r = rig(Setup::default());
+    // WAKE_AT is on the clock of the call that answered it: mono 1 ns at t0, so 5 s later.
+    r.s.acts.push(Act::Wake(1 + 5_000_000_000));
+    let t0 = r.t0;
+    r.s.apply(t0, 1, &mut r.fx);
+    assert_eq!(r.s.deadline(), Some(r.at(5)));
+    r.timer(4);
+    assert!(!r.seen().contains(&Seen::Timer));
+    r.timer(5);
+    assert!(r.seen().contains(&Seen::Timer));
+}
+
+/// Bytes of `n` copies of `b`.
+fn n_bytes(n: usize) -> &'static [u8] {
+    const ALL: &[u8; 64] = &[b'x'; 64];
+    &ALL[..n]
+}
+
+#[test]
+fn a_denied_address_never_gets_a_byte_before_it_was_heard() {
+    let check = || Out::Send {
+        path: 1,
+        secured: false,
+        bytes: b"check",
+    };
+    let mut r = rig(Setup {
+        refuse: vec![far(9)],
+        replies: vec![
+            (
+                When::Rendezvous,
+                vec![Out::Target("192.0.2.9:40000"), check()],
+            ),
+            (When::Path(wire::PATH_DENIED), vec![check(), check()]),
+        ],
+        ..Setup::default()
+    });
+    r.offer();
+    let t0 = r.t0;
+    r.s.timer(t0, 1, &mut r.fx);
+    assert!(r.sends().is_empty(), "no byte toward a refused address");
+    assert!(r.told(wire::PATH_NEW).is_empty(), "no path for it");
+    assert_eq!(r.s.dropped(), 3);
+}
+
+#[test]
+fn heard_after_deny_becomes_a_budgeted_unverified_path() {
+    let reply = || Out::Send {
+        path: 1,
+        secured: false,
+        bytes: b"r",
+    };
+    let mut r = rig(Setup {
+        refuse: vec![far(9)],
+        replies: vec![
+            (When::Rendezvous, vec![Out::Target("192.0.2.9:40000")]),
+            (When::Datagram, vec![reply(), reply(), reply()]),
+        ],
+        ..Setup::default()
+    });
+    r.offer();
+    // The refused address sends to the session's own port itself: inbound, so it may become a heard path.
+    r.hear(far(9), n_bytes(60), 1);
+    assert_eq!(r.told(wire::PATH_NEW), vec![(1, far(9).to_string())]);
+    assert!(r.seen().contains(&Seen::Datagram {
+        path: 1,
+        secured: false,
+        bytes: Vec::from(n_bytes(60)),
+    }));
+    // Unverified: the budget (two) holds it, well under the reflection guard's 180 bytes.
+    assert_eq!(r.sends(), vec![(far(9), Vec::from(&b"r"[..])); 2]);
+    assert!(r.told(wire::PATH_VERIFIED).is_empty());
+}
+
+#[test]
+fn the_reflection_ratio_caps_sends_to_an_inbound_unproven_path() {
+    let ten = || Out::Send {
+        path: 1,
+        secured: false,
+        bytes: n_bytes(10),
+    };
+    let mut r = rig(Setup {
+        budget: Some(open),
+        replies: vec![
+            (When::Datagram, vec![ten(), ten(), ten(), ten()]),
+            (When::Datagram, vec![ten(), ten()]),
+            (When::Datagram, vec![Out::Proven(1)]),
+            (When::Datagram, vec![ten(), ten(), ten()]),
+        ],
+        ..Setup::default()
+    });
+    // Made by hearing 10 bytes: at most 30 bytes back while it is unproven.
+    r.hear(far(1), n_bytes(10), 0);
+    assert_eq!(r.sends().len(), 3);
+    assert_eq!(r.s.dropped(), 1);
+    // 5 more bytes heard: 45 allowed in all, 30 sent, so one more 10-byte datagram and no second.
+    r.hear(far(1), n_bytes(5), 0);
+    assert_eq!(r.sends().len(), 4);
+    assert_eq!(r.s.dropped(), 2);
+    // A verified path is past the guard.
+    r.hear(far(1), n_bytes(1), 0);
+    r.hear(far(1), n_bytes(1), 0);
+    assert_eq!(r.sends().len(), 7);
+    assert_eq!(r.s.dropped(), 2);
+}
+
+#[test]
+fn a_targeted_path_never_heard_takes_its_first_check() {
+    let mut r = rig(Setup {
+        budget: Some(open),
+        replies: vec![
+            (When::Rendezvous, vec![Out::Target("192.0.2.5:40000")]),
+            (
+                When::Path(wire::PATH_NEW),
+                vec![Out::Send {
+                    path: 1,
+                    secured: false,
+                    bytes: b"first check",
+                }],
+            ),
+        ],
+        ..Setup::default()
+    });
+    r.offer();
+    // Admitted by egress and never heard: core sends first (the budget alone holds it).
+    assert_eq!(r.sends(), vec![(far(5), Vec::from(&b"first check"[..]))]);
+}
+
+#[test]
+fn denied_then_heard_writes_its_audit() {
+    let mut r = rig(Setup {
+        refuse: vec![far(9)],
+        replies: vec![(When::Rendezvous, vec![Out::Target("192.0.2.9:40000")])],
+        ..Setup::default()
+    });
+    r.offer();
+    assert!(
+        r.audited().is_empty(),
+        "the judge writes the refusal's own row"
+    );
+    r.hear(far(9), b"a", 1);
+    r.hear(far(9), b"b", 2);
+    assert_eq!(
+        r.audited(),
+        vec![String::from("denied_then_heard 7 192.0.2.9:40000")],
+        "once, when the path is made"
+    );
+}
+
+/// The `n`th of many distinct far addresses (10.0.0.0/16, port 40000).
+fn many(n: usize) -> SocketAddr {
+    let hi = u8::try_from(n / 256).unwrap();
+    let lo = u8::try_from(n % 256).unwrap();
+    SocketAddr::from(([10, 0, hi, lo], 40_000))
+}
+
+#[test]
+fn a_thousand_denied_targets_write_64_rows_and_one_closing_count() {
+    let refused: Vec<SocketAddr> = (0..1_000).map(many).collect();
+    let mut targets: Vec<Out> = refused
+        .iter()
+        .map(|a| Out::Target(Box::leak(a.to_string().into_boxed_str())))
+        .collect();
+    // Past the cap even an address egress would admit is refused without being judged.
+    targets.push(Out::Target("192.0.2.5:40000"));
+    let mut r = rig(Setup {
+        refuse: refused,
+        replies: vec![(When::Rendezvous, targets)],
+        ..Setup::default()
+    });
+    r.offer();
+
+    // The judge writes one `datagram_target_denied` row per refusal: it is asked 64 times, never again.
+    let asked = r.judge.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 64, "64 judged refusals = 64 rows");
+    assert_eq!(asked, (0..64).map(|n| (ROUTE, many(n))).collect::<Vec<_>>());
+    assert!(!asked.contains(&(ROUTE, far(5))));
+    // Every one of them is still answered PATH_DENIED, and none is a path or gets a byte.
+    assert_eq!(r.told(wire::PATH_DENIED).len(), 1_001);
+    assert!(r.told(wire::PATH_NEW).is_empty());
+    assert!(r.sends().is_empty());
+    assert!(
+        r.audited().is_empty(),
+        "no closing row before the session ends"
+    );
+
+    let t0 = r.t0;
+    r.s.close(t0, 1, &mut r.fx);
+    assert_eq!(
+        r.audited(),
+        vec![String::from("targets_refused_unjudged 7 937")],
+        "one closing row states the count refused unjudged"
+    );
+}
+
+#[test]
+fn a_denied_then_heard_address_is_audited_once_per_session() {
+    let mut r = rig(Setup {
+        refuse: vec![far(9)],
+        replies: vec![
+            (When::Rendezvous, vec![Out::Target("192.0.2.9:40000")]),
+            // Once heard, the transport names the same address again: judged, and denied again.
+            (When::Datagram, vec![Out::Target("192.0.2.9:40000")]),
+        ],
+        ..Setup::default()
+    });
+    r.offer();
+    r.hear(far(9), b"a", 1);
+    assert_eq!(r.judge.asked.lock().unwrap().len(), 2, "denied twice");
+    // The path is forgotten (PATH_GONE, or evicted for a newer heard address), then heard again.
+    let at = r.at(1);
+    let id = r.s.paths.heard(far(9), at).unwrap();
+    r.s.paths.remove(id);
+    r.hear(far(9), b"b", 2);
+    assert_eq!(r.told(wire::PATH_NEW).len(), 2, "heard again: a new path");
+    assert_eq!(
+        r.audited(),
+        vec![String::from("denied_then_heard 7 192.0.2.9:40000")],
+        "one denied-then-heard row per address per session"
+    );
+}
+
+// Row S5 "setup without end": a session that never finishes setting up still ends.
+
+/// The handshake timeout of the stalled security below (the DTLS engine's own default whole-handshake limit).
+const HANDSHAKE: Duration = Duration::from_secs(40);
+
+/// A host certificate whose security never completes: it takes every record and answers nothing, and fails
+/// (`DTLS_FAILED`) once its own handshake deadline passed.
+struct StallCert;
+
+impl HostCertificate for StallCert {
+    fn fingerprint_text(&self) -> &str {
+        FP
+    }
+    fn secure(
+        &self,
+        _role: SecureRole,
+        _peer: PeerDigest,
+        now: Instant,
+    ) -> Result<Box<dyn PathSecurity>, &'static str> {
+        Ok(Box::new(Stall {
+            due: now + HANDSHAKE,
+        }))
+    }
+}
+
+struct Stall {
+    due: Instant,
+}
+
+impl PathSecurity for Stall {
+    fn input(&mut self, _bytes: &[u8], _now: Instant, _out: &mut Vec<SecureStep>) {}
+    fn seal(&mut self, _plain: &[u8], _out: &mut Vec<SecureStep>) -> Result<(), &'static str> {
+        Err(crate::datagram::secure::NOT_SECURED)
+    }
+    fn timeout(&mut self, now: Instant, out: &mut Vec<SecureStep>) {
+        if now >= self.due {
+            out.push(SecureStep::Failed(crate::datagram::secure::DTLS_FAILED));
+        }
+    }
+    fn deadline(&self) -> Option<Instant> {
+        Some(self.due)
+    }
+}
+
+/// The rig with the production silence clock (`liveness::new_silence`) in place of the test one.
+fn live_rig(setup: Setup) -> Rig {
+    let mut r = rig(setup);
+    r.s.silence = crate::datagram::liveness::new_silence(r.t0);
+    r
+}
+
+#[test]
+fn s5_a_session_that_never_binds_a_path_ends_at_the_silence_limit_from_its_creation() {
+    let mut r = live_rig(Setup {
+        // Path 1 is heard and verified but never bound.
+        replies: vec![(When::Datagram, vec![Out::Proven(1)])],
+        ..Setup::default()
+    });
+    assert_eq!(r.s.deadline(), Some(r.t0 + SILENCE_LIMIT));
+    // Datagrams from paths that are not bound never wind the clock on.
+    r.hear(far(1), b"a", 5);
+    r.hear(far(1), b"b", 20);
+    r.hear(far(2), b"c", 29);
+    assert_eq!(r.told(wire::PATH_VERIFIED).len(), 1);
+    assert!(r.told(wire::PATH_BOUND).is_empty());
+    assert_eq!(r.s.deadline(), Some(r.t0 + SILENCE_LIMIT));
+    r.timer(29);
+    assert!(!r.s.is_closed());
+    r.timer(30);
+    assert!(r.s.is_closed(), "ends at SILENCE_LIMIT from its creation");
+    assert_eq!(r.closed(), vec!["liveness"]);
+    assert_eq!(r.audited(), vec![String::from("session_ended 7 liveness")]);
+    assert_eq!(r.s.deadline(), None);
+}
+
+#[test]
+fn s5_a_session_whose_bound_path_is_gone_and_never_rebinds_ends_30_s_later() {
+    let mut r = live_rig(Setup {
+        replies: vec![(When::Datagram, vec![Out::Proven(1), Out::Bind(1, None)])],
+        ..Setup::default()
+    });
+    r.hear(far(1), b"a", 0);
+    assert_eq!(r.told(wire::PATH_BOUND), vec![(1, far(1).to_string())]);
+    r.hear(far(1), b"b", 10);
+    assert_eq!(r.s.deadline(), Some(r.at(10) + SILENCE_LIMIT));
+
+    // PATH_GONE for the bound path at 10 s: it is unbound and nothing rebinds.
+    r.s.paths.remove(1);
+    assert!(r.s.paths.bound().is_none());
+    // The old address keeps sending: it is a new path that is not bound and never winds the clock on.
+    r.hear(far(1), b"c", 15);
+    r.hear(far(1), b"d", 39);
+    assert_eq!(r.told(wire::PATH_NEW).len(), 2, "path 1, then the new path");
+    assert_eq!(r.s.deadline(), Some(r.at(40)));
+    r.timer(39);
+    assert!(!r.s.is_closed());
+    r.timer(40);
+    assert!(
+        r.s.is_closed(),
+        "ends 30 s after the bound path was last heard"
+    );
+    assert_eq!(r.closed(), vec!["liveness"]);
+}
+
+#[test]
+fn s5_secure_that_never_completes_ends_at_its_own_deadline_and_the_session_by_liveness() {
+    let mut r = live_rig(Setup {
+        replies: vec![(
+            When::Datagram,
+            vec![
+                Out::Proven(1),
+                Out::Bind(1, None),
+                Out::Secure {
+                    path: 1,
+                    role: wire::DTLS_CLIENT,
+                },
+            ],
+        )],
+        ..Setup::default()
+    });
+    r.s.rules.cert = Arc::new(StallCert) as Arc<dyn HostCertificate>;
+    r.hear(far(1), b"a", 0);
+    assert_eq!(r.told(wire::PATH_BOUND), vec![(1, far(1).to_string())]);
+    assert_eq!(r.s.security.len(), 1, "SECURE runs on the bound path");
+
+    // The far side keeps the handshake going with records that never complete it.
+    for at in [10, 20, 30, 39] {
+        r.hear(far(1), b"\x16hello", at);
+    }
+    assert!(!r.s.is_closed());
+    assert_eq!(
+        r.s.deadline(),
+        Some(r.t0 + HANDSHAKE),
+        "the security's own deadline is owed"
+    );
+
+    // At its deadline the security fails: the path is closed with PATH_REJECTED.
+    r.timer(40);
+    assert_eq!(r.told(wire::PATH_REJECTED), vec![(1, far(1).to_string())]);
+    assert!(r.s.security.is_empty());
+    assert!(!r.seen().iter().any(|s| matches!(s, Seen::Keying { .. })));
+    assert!(!r.s.is_closed());
+
+    // It was the only path: whatever the far side still sends, the session ends by liveness 30 s after the
+    // closed path was last heard as the bound one.
+    for at in [45, 55, 65] {
+        r.hear(far(1), b"\x16hello", at);
+    }
+    r.timer(68);
+    assert!(!r.s.is_closed());
+    r.timer(69);
+    assert!(r.s.is_closed(), "the session still ends by liveness");
+    assert_eq!(r.closed(), vec!["liveness"]);
+    assert_eq!(r.audited(), vec![String::from("session_ended 7 liveness")]);
+}
+
+/// A spoofed source: one address per `n` (an off-path sender can name any it likes).
+fn spoof(n: u16) -> SocketAddr {
+    SocketAddr::from(([198, 51, 100, 1], 20_000 + n))
+}
+
+#[test]
+fn spoofed_sources_never_lock_out_the_caller_or_evict_a_target() {
+    let mut r = rig(Setup {
+        replies: vec![(
+            When::Rendezvous,
+            vec![
+                Out::Target("192.0.2.1:40000"),
+                Out::Target("192.0.2.2:40000"),
+            ],
+        )],
+        ..Setup::default()
+    });
+    r.s.rules.accept_proven = crate::datagram::proof::accept_proven;
+    r.offer();
+    // 64 spoofed sources, 32 a second (under the admission rate): each becomes a heard path (ids 3..=66) and the
+    // one heard from longest ago gives way, so heard-only paths never hold more than their 16 slots.
+    for n in 0..64_u16 {
+        r.hear(spoof(n), b"x", u64::from(n / 32));
+    }
+    let heard_max = crate::datagram::HEARD_MAX_PATHS;
+    let gone: Vec<u32> = r
+        .told(wire::PATH_GONE)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let expected: Vec<u32> = (3..=50).collect();
+    assert_eq!(gone, expected, "the oldest heard paths give way, in order");
+    assert_eq!(r.s.paths.len(), 2 + heard_max);
+    assert!(
+        r.s.paths.get(1).is_some() && r.s.paths.get(2).is_some(),
+        "a targeted path survives the flood"
+    );
+    assert!(r.s.paths.get(3).is_none(), "an evicted path's id is gone");
+    assert_eq!(r.s.unadmitted(), 0);
+
+    // The real caller: it still becomes a path (id 67), takes a check and is proven by its answer.
+    let caller = far(9);
+    r.reply(
+        When::Datagram,
+        vec![Out::Send {
+            path: 67,
+            secured: false,
+            bytes: b"check",
+        }],
+    );
+    r.hear(caller, b"hello", 2);
+    assert!(r.told(wire::PATH_NEW).contains(&(67, caller.to_string())));
+    assert!(r.sends().contains(&(caller, Vec::from(&b"check"[..]))));
+    r.reply(
+        When::Datagram,
+        vec![Out::Proven(67), Out::Target("192.0.2.3:40000")],
+    );
+    r.hear(caller, b"answer", 3);
+    assert_eq!(r.told(wire::PATH_VERIFIED), vec![(67, caller.to_string())]);
+    // A PATH_TARGET still finds room after the flood.
+    assert!(r.told(wire::PATH_NEW).contains(&(68, far(3).to_string())));
+    let gone: Vec<u32> = r
+        .told(wire::PATH_GONE)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert!(
+        !gone.iter().any(|id| [1, 2, 67, 68].contains(id)),
+        "never a targeted or verified path"
+    );
+}
+
+#[test]
+fn past_fifty_new_sources_a_second_are_dropped_and_counted() {
+    let mut r = rig(Setup {
+        replies: vec![(When::Rendezvous, vec![Out::Target("192.0.2.1:40000")])],
+        ..Setup::default()
+    });
+    r.offer();
+    for n in 0..51_u16 {
+        r.hear(spoof(n), b"x", 1);
+    }
+    let made = r.told(wire::PATH_NEW);
+    assert_eq!(made.len(), 1 + 50, "the target and 50 new sources");
+    assert!(!made.iter().any(|(_, a)| *a == spoof(50).to_string()));
+    assert_eq!(r.s.unadmitted(), 1, "the 51st is dropped and counted");
+    let delivered = |r: &Rig| {
+        r.seen()
+            .iter()
+            .filter(|s| matches!(s, Seen::Datagram { .. }))
+            .count()
+    };
+    assert_eq!(delivered(&r), 50, "the 51st never reaches the transport");
+
+    // A source that already has a path is not held by the admission rate.
+    r.hear(far(1), b"y", 1);
+    assert!(r.seen().contains(&Seen::Datagram {
+        path: 1,
+        secured: false,
+        bytes: Vec::from(&b"y"[..]),
+    }));
+    assert_eq!(r.s.unadmitted(), 1);
+
+    // The next second admits new sources again.
+    r.hear(spoof(50), b"x", 2);
+    assert!(r
+        .told(wire::PATH_NEW)
+        .iter()
+        .any(|(_, a)| *a == spoof(50).to_string()));
+    assert_eq!(r.s.unadmitted(), 1);
+}
+
+/// A datagram of the unproven size cap.
+const FULL: &[u8] = &[b'y'; crate::datagram::UNPROVEN_MAX_DATAGRAM];
+
+#[test]
+fn a_never_answering_target_receives_at_most_its_grant_then_nothing() {
+    use crate::datagram::{TARGET_GRANT, UNPROVEN_PER_SECOND};
+    let full = || Out::Send {
+        path: 1,
+        secured: false,
+        bytes: FULL,
+    };
+    let per_second = || vec![full(); UNPROVEN_PER_SECOND as usize];
+    let mut replies = vec![(When::Rendezvous, vec![Out::Target("192.0.2.5:40000")])];
+    // Another far address keeps the transport talking, once a second for ten seconds: every time it asks for a
+    // full second's budget of the largest datagram toward the target, which never answers.
+    for _ in 0..10 {
+        replies.push((When::Datagram, per_second()));
+    }
+    let mut r = rig(Setup {
+        budget: Some(crate::datagram::budget::new_budget),
+        replies,
+        ..Setup::default()
+    });
+    r.offer();
+    for secs in 1..=10 {
+        r.hear(far(2), b"keepalive", secs);
+    }
+    let toward = |r: &Rig| -> u64 {
+        r.sends()
+            .iter()
+            .filter(|(to, _)| *to == far(5))
+            .map(|(_, b)| b.len() as u64)
+            .sum()
+    };
+    // The grant and not a byte more, in total, whatever the time.
+    assert_eq!(toward(&r), TARGET_GRANT);
+    assert_eq!(
+        r.sends().len() as u64,
+        TARGET_GRANT / FULL.len() as u64,
+        "16 datagrams"
+    );
+    assert_eq!(r.s.dropped(), 10 * u64::from(UNPROVEN_PER_SECOND) - 16);
+}
+
+#[test]
+fn a_heard_path_that_sent_n_bytes_receives_at_most_3n() {
+    let ten = || Out::Send {
+        path: 1,
+        secured: false,
+        bytes: n_bytes(10),
+    };
+    let mut r = rig(Setup {
+        budget: Some(crate::datagram::budget::new_budget),
+        replies: vec![
+            (When::Datagram, vec![ten(); 20]),
+            (When::Datagram, vec![ten(); 20]),
+            (When::Datagram, vec![ten(); 20]),
+        ],
+        ..Setup::default()
+    });
+    let mut heard = 0_u64;
+    for secs in [0, 2, 4] {
+        r.hear(far(1), n_bytes(40), secs);
+        heard += 40;
+        let sent: u64 = r.sends().iter().map(|(_, b)| b.len() as u64).sum();
+        // A heard path has no grant: three times what it sent, never more (and the cap is reached).
+        assert_eq!(sent, REFLECTION_FACTOR * heard);
+    }
+}
+
+#[test]
+fn the_sessions_unverified_sends_are_capped_per_second_across_its_paths() {
+    use crate::datagram::SESSION_UNPROVEN_PER_SECOND;
+    let to = |path: u32| Out::Send {
+        path,
+        secured: false,
+        bytes: b"x",
+    };
+    let mut first = vec![
+        Out::Target("192.0.2.5:40000"),
+        Out::Target("192.0.2.6:40000"),
+    ];
+    first.extend(vec![to(1); 60]);
+    first.extend(vec![to(2); 60]);
+    let mut second = vec![to(1); 50];
+    second.extend(vec![to(2); 50]);
+    second.push(to(1));
+    let mut r = rig(Setup {
+        // No per-path budget: the session's own cap alone is under test.
+        budget: Some(open),
+        replies: vec![(When::Rendezvous, first), (When::Datagram, second)],
+        ..Setup::default()
+    });
+    r.offer();
+    let cap = SESSION_UNPROVEN_PER_SECOND as usize;
+    assert_eq!(r.sends().len(), cap, "two paths, one session cap");
+    assert_eq!(r.s.dropped(), 20);
+    // One second later the window rolled: another full second's worth, and still not one more.
+    r.hear(far(7), b"a", 1);
+    assert_eq!(r.sends().len(), 2 * cap);
+    assert_eq!(r.s.dropped(), 21);
+}
+
+#[test]
+fn red_a_path_heard_but_never_sent_to_cannot_be_proven() {
+    let mut r = rig(Setup {
+        budget: Some(open),
+        proof: Some(crate::datagram::proof::accept_proven),
+        replies: vec![
+            (When::Datagram, vec![Out::Proven(1)]),
+            (
+                When::Datagram,
+                vec![
+                    Out::Send {
+                        path: 1,
+                        secured: false,
+                        bytes: b"ping",
+                    },
+                    Out::Proven(1),
+                ],
+            ),
+            (When::Datagram, vec![Out::Proven(1)]),
+        ],
+        ..Setup::default()
+    });
+    // Heard (a spoofed source is heard too) and never sent to: no proof can be taken.
+    r.hear(far(1), b"hello", 0);
+    assert_eq!(r.told(wire::PATH_REJECTED), vec![(1, far(1).to_string())]);
+    // Core sends to it, but nothing was heard after that send yet.
+    r.hear(far(1), b"hello", 1);
+    assert_eq!(r.sends(), vec![(far(1), Vec::from(&b"ping"[..]))]);
+    assert_eq!(r.told(wire::PATH_REJECTED).len(), 2);
+    assert!(r.told(wire::PATH_VERIFIED).is_empty());
+    // Heard after core's first send: the far address answered, the proof is taken.
+    r.hear(far(1), b"pong", 2);
+    assert_eq!(r.told(wire::PATH_VERIFIED), vec![(1, far(1).to_string())]);
+    assert_eq!(r.told(wire::PATH_REJECTED).len(), 2);
+}
+
+#[test]
+fn a_far_side_naming_heard_spoofed_sources_as_targets_cannot_fill_the_table() {
+    // 64 spoofed sources the egress judge refuses: each is heard, then the far side names it as a target.
+    let spoofs: Vec<SocketAddr> = (0..64_u16).map(spoof).collect();
+    let mut r = rig(Setup {
+        refuse: spoofs.clone(),
+        ..Setup::default()
+    });
+    for (n, addr) in spoofs.iter().enumerate() {
+        let text: &'static str = Box::leak(addr.to_string().into_boxed_str());
+        r.reply(When::Datagram, vec![Out::Target(text)]);
+        r.hear(*addr, b"x", u64::try_from(n / 32).unwrap());
+    }
+    // Every naming went through the judge, was refused and audited (64 rows, S4's cap), and made no target.
+    assert_eq!(r.judge.asked.lock().unwrap().len(), 64);
+    assert_eq!(r.told(wire::PATH_DENIED).len(), 64);
+    assert_eq!(r.s.paths.targeted_made(), 0);
+    // The heard paths stayed heard-only: they gave way to each other and never hold more than their slots.
+    assert_eq!(r.s.paths.len(), crate::datagram::HEARD_MAX_PATHS);
+    assert!(spoofs
+        .iter()
+        .filter_map(|a| r.s.paths.by_addr(*a))
+        .all(|p| !p.targeted && p.grant == 0));
+    // The real caller still becomes a path.
+    let caller = far(9);
+    r.hear(caller, b"hello", 2);
+    assert!(r
+        .told(wire::PATH_NEW)
+        .iter()
+        .any(|(_, a)| *a == caller.to_string()));
+}
+
+#[test]
+fn heard_addresses_named_as_targets_count_toward_the_lifetime_cap() {
+    use crate::datagram::MAX_TARGETED_PATHS;
+    let mut r = rig(Setup::default());
+    // The session already made 255 targeted paths in its life (each forgotten again).
+    let t0 = r.t0;
+    for n in 0..MAX_TARGETED_PATHS - 1 {
+        let id = r.s.paths.make(many(n as usize), true, t0).unwrap();
+        r.s.paths.remove(id);
+    }
+    // A heard source named as a target and admitted: the 256th targeted path, once, with no grant.
+    r.reply(When::Datagram, vec![Out::Target("198.51.100.1:20000")]);
+    r.hear(spoof(0), b"x", 0);
+    let named = r.s.paths.by_addr(spoof(0)).unwrap();
+    assert!(named.targeted);
+    assert_eq!(named.grant, 0);
+    assert_eq!(r.s.paths.targeted_made(), MAX_TARGETED_PATHS);
+    assert_eq!(*r.judge.asked.lock().unwrap(), vec![(ROUTE, spoof(0))]);
+    // The 257th naming, of another heard source: refused before it is judged, and the path stays heard-only.
+    r.reply(When::Datagram, vec![Out::Target("198.51.100.1:20001")]);
+    r.hear(spoof(1), b"x", 0);
+    assert!(r
+        .told(wire::PATH_REJECTED)
+        .iter()
+        .any(|(_, a)| a == "198.51.100.1:20001"));
+    assert!(!r.s.paths.by_addr(spoof(1)).unwrap().targeted);
+    assert_eq!(r.judge.asked.lock().unwrap().len(), 1, "not judged");
+    assert_eq!(r.s.paths.targeted_made(), MAX_TARGETED_PATHS);
+}
