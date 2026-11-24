@@ -77,12 +77,14 @@ pub const RETIRED_AXES: &[&str] = &[
 pub const CARRIERS_TABLE: &str = "package.metadata.busbar.carriers";
 
 /// Each key of [`CARRIERS_TABLE`] and the path of the carrier constant it names (a `core_carrier` constant, or the
-/// datagram carrier constant of the plane ABI). The child-process carrier is core's own and has no key.
+/// datagram carrier constant of the plane ABI). A key is core's own word for the carrier, by its framing, as
+/// `root::min3_framers` `CARRIERS` names it, never a transport's protocol: which image carries it is the manifest's
+/// data, and what that image frames is its own declaration. The child-process carrier is core's own and has no key.
 #[rustfmt::skip]
 pub const CARRIER_KEYS: &[(&str, &str)] = &[
     ("http", "::busbar_ports::plane::core_carrier::HTTP"),
-    ("grpc", "::busbar_ports::plane::core_carrier::FRAMED_MESSAGES"),
-    ("websocket", "::busbar_ports::plane::core_carrier::FRAMED_DUPLEX"),
+    ("framed-messages", "::busbar_ports::plane::core_carrier::FRAMED_MESSAGES"),
+    ("framed-duplex", "::busbar_ports::plane::core_carrier::FRAMED_DUPLEX"),
     ("rtc", "::busbar_plugin_abi::plane::CARRIER_DATAGRAM"),
 ];
 
