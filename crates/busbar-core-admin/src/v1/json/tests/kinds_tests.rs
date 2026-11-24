@@ -597,7 +597,8 @@ async fn view_continuation_only_pages_the_same_ordered_projection() {
         let bytes = axum::body::to_bytes(expired.into_body(), 16 * 1024)
             .await
             .unwrap();
-        let error: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        use busbar_contract::json::JsonValueTrait as _;
+        let error = busbar_contract::json::parse_value(&bytes).unwrap();
         let restart = error["error"]["details"]["oldest_available"]
             .as_str()
             .expect("the expired response includes a restart cursor");
