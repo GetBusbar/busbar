@@ -594,13 +594,6 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Connections a listener accepted past its connection cap and closed unanswered",
     ),
     row(
-        PLUGIN_TEXT_CUT_TOTAL,
-        Counter,
-        &["plugin", "field"],
-        None,
-        "Over-cap values received in plugin and hook replies, by plugin and field",
-    ),
-    row(
         PLUGIN_INSPECT_CAP_REFUSALS_TOTAL,
         Counter,
         &[],
