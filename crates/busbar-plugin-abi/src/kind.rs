@@ -7,7 +7,8 @@
 //! one `Call` into the typed trait call the plugin author implements), the kind's table as an array of
 //! entries, and the host-side packer of every method (`pack::<method>`), from the one signature.
 
-/// Declares one kind: its trait, its module (views, pods, tags, consts, KIND, ABI, MINOR, FP, ALL, ENTRIES,
+/// Declares one kind: its trait, its module (views, pods, tags, consts, KIND, ABI, MINOR, REVISION, FP,
+/// ADDITIONS_FP, tag::ADDED, ALL, ENTRIES,
 /// METHODS, `slot`, `pack`, the table and the image's adapters) (IF §7.6).
 ///
 /// ```text
@@ -21,6 +22,10 @@
 ///         tags   { $( $(#[doc = $td:literal])* $TAG:ident = $tv:literal ; )* }
 ///         consts { $( $(#[doc = $cd:literal])* $C:ident : $ct:ty = $cv:expr ; )* }
 ///         $( retired { $( $rt:literal ),* $(,)? } )?
+///         $( added {   // row 24 A: needs a `retired { .. }` before it, which may be empty
+///             tags   { $( $(#[doc = $atd:literal])* $ATAG:ident = $atv:literal, since = $ats:literal, absent = (not_stated | strict) ; )* }
+///             consts { $( $(#[doc = $acd:literal])* $AC:ident : $act:ty = $acv:expr, since = $acs:literal ; )* }
+///         } )?
 ///         $(
 ///             sync fn $m ( &self, h: &Host $(, $a : $at)* , out: &mut Out<'_> ) -> Result<(), Fail> ($def | ;)
 ///         |   sync open fn $m ( &self, h: &Host $(, $a : $at)* , out: &mut Out<'_> ) -> Result<Session, Fail> ($def | ;)
@@ -73,7 +78,8 @@ macro_rules! kind {
     (@number 7 $($rest:tt)*) => { $crate::kind! { @module transport Transport $($rest)* } };
 
     (@module $m:ident $K:ident [$(#[$doc:meta])*] $Trait:ident $kind:tt $abi:tt [$($session:ident)?]
-        [$($views:tt)*] [$($pods:tt)*] [$($tags:tt)*] [$($consts:tt)*] [$($retired:tt)*] [$($methods:tt)*]
+        [$($views:tt)*] [$($pods:tt)*] [$($tags:tt)*] [$($consts:tt)*] [$($retired:tt)*] [$($atags:tt)*] [$($aconsts:tt)*]
+        [$($methods:tt)*]
     ) => {
         pub mod $m {
             $crate::kind! { @views $($views)* }
@@ -82,8 +88,52 @@ macro_rules! kind {
             /// 0x0180..=0x01FF and 0x4000..=0x4FFF. 0x5000 and up is never used (interface revision D.2).
             pub mod tag {
                 $crate::kind! { @tags $($tags)* }
+                $crate::kind! { @added_tags $($atags)* }
             }
             $crate::kind! { @consts $($consts)* }
+            $crate::kind! { @added_consts $($aconsts)* }
+
+            /// This kind's interface revision (row 24): an image stamps it as `kind_revision`; the loader
+            /// admits an image at or below it whose `FP` is equal, and sends it only the ADDED items whose
+            /// `since` is at or below the image's revision.
+            pub const REVISION: u32 = $crate::versions::revision_of(KIND);
+            /// The additions hash (row 24 A): the ADDED tags and constants with their `since`, folded as
+            /// `FP` is (names, numbers, types, order; never a comment). `FP` does not cover them, so an
+            /// addition moves this value and the pin beside the fingerprint, never the fingerprint.
+            pub const ADDITIONS_FP: u64 = $crate::fp::fp_parts(&[
+                tag::FP_ADDED_TAGS.as_bytes(),
+                FP_ADDED_CONSTS.as_bytes(),
+            ]);
+            const _: () = assert!(
+                !$crate::call::shares(tag::LIST, tag::ADDED_LIST),
+                "an ADDED tag repeats a BASE tag"
+            );
+            const _: () = assert!(
+                !$crate::call::shares(tag::ADDED_LIST, RETIRED_TAGS),
+                "an ADDED tag is on the kind's retired list"
+            );
+            const _: () = assert!(
+                tag::ADDED.len() <= $crate::versions::MAX_ADDED,
+                "a kind has at most 64 ADDED tags"
+            );
+            const _: () = {
+                let mut i = 0;
+                while i < tag::ADDED.len() {
+                    assert!(
+                        tag::ADDED[i].since >= 1 && tag::ADDED[i].since <= REVISION,
+                        "an ADDED tag's since is not in 1..=REVISION"
+                    );
+                    i += 1;
+                }
+                let mut i = 0;
+                while i < ADDED_CONST_SINCE.len() {
+                    assert!(
+                        ADDED_CONST_SINCE[i] >= 1 && ADDED_CONST_SINCE[i] <= REVISION,
+                        "an ADDED constant's since is not in 1..=REVISION"
+                    );
+                    i += 1;
+                }
+            };
 
             /// Tags this kind once used and never will again: a declared tag on this list does not compile,
             /// and one seen in the field is a fault for ever (interface revision D.2).
@@ -193,6 +243,32 @@ macro_rules! kind {
         $( $(#[$cd])* pub const $C: $ct = $cv; )*
         /// The constants' wire text: names, types and values.
         const FP_CONSTS: &str = stringify!($( $C: $ct = $cv; )*);
+    };
+    // ---- ADDED items (row 24 A): declared like BASE ones plus `since = n`; hashed into ADDITIONS_FP only ----
+    (@added_tags $( $(#[$td:meta])* $TAG:ident = $tv:literal , since = $ts:literal , absent = $ab:ident ; )*) => {
+        $( $(#[$td])* pub const $TAG: u16 = $tv; )*
+        $( const _: () = assert!(
+            ($TAG >= 0x0100 && $TAG <= 0x01FF) || ($TAG >= 0x0200 && $TAG <= 0x4FFF),
+            "a kind tag is outside 0x0100..=0x4FFF"
+        ); )*
+        /// The ADDED tags with the revision each arrived in, in declaration order (none at revision 1).
+        pub const ADDED: &[$crate::versions::Added] = &[
+            $( $crate::versions::Added { tag: $TAG, since: $ts, absent: $crate::kind!(@absent $ab) } ),*
+        ];
+        /// The ADDED tags' numbers, in declaration order.
+        pub const ADDED_LIST: &[u16] = &[$($TAG),*];
+        /// The ADDED tags' wire text: names, numbers and `since`.
+        pub(super) const FP_ADDED_TAGS: &str = stringify!($( $TAG = $tv, since = $ts, absent = $ab; )*);
+    };
+    // How an ADDED tag reads when absent: optional (`not_stated`) or authority (`strict`, d2A binding b).
+    (@absent not_stated) => { $crate::versions::Absent::NotStated };
+    (@absent strict) => { $crate::versions::Absent::Strict };
+    (@added_consts $( $(#[$cd:meta])* $C:ident : $ct:ty = $cv:expr , since = $cs:literal ; )*) => {
+        $( $(#[$cd])* pub const $C: $ct = $cv; )*
+        /// Each ADDED constant's `since`, in declaration order.
+        const ADDED_CONST_SINCE: &[u32] = &[$($cs),*];
+        /// The ADDED constants' wire text: names, types, values and `since`.
+        const FP_ADDED_CONSTS: &str = stringify!($( $C: $ct = $cv, since = $cs; )*);
     };
 
     // ---- methods: one at a time, in declaration order (= slot = M_ bit) ----
@@ -706,7 +782,24 @@ macro_rules! kind {
         }
     };
 
-    // ---- the entry: the IF §7.6 grammar, with or without a retired list ----
+    // ---- the entry: the IF §7.6 grammar, with or without a retired list, and with an optional `added`
+    // block after it (row 24 A; `retired {}` may be empty) ----
+    (
+        $(#[$doc:meta])*
+        pub trait $Trait:ident : kind = $kind:tt , abi = $abi:tt $(, $session:ident)? {
+            views { $($views:tt)* }
+            pods { $($pods:tt)* }
+            tags { $($tags:tt)* }
+            consts { $($consts:tt)* }
+            retired { $($retired:tt)* }
+            added { tags { $($atags:tt)* } consts { $($aconsts:tt)* } }
+            $($methods:tt)*
+        }
+    ) => {
+        $crate::kind! { @number $kind [$(#[$doc])*] $Trait $kind $abi [$($session)?]
+            [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [$($retired)*] [$($atags)*] [$($aconsts)*]
+            [$($methods)*] }
+    };
     (
         $(#[$doc:meta])*
         pub trait $Trait:ident : kind = $kind:tt , abi = $abi:tt $(, $session:ident)? {
@@ -719,7 +812,7 @@ macro_rules! kind {
         }
     ) => {
         $crate::kind! { @number $kind [$(#[$doc])*] $Trait $kind $abi [$($session)?]
-            [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [$($retired)*] [$($methods)*] }
+            [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [$($retired)*] [] [] [$($methods)*] }
     };
     (
         $(#[$doc:meta])*
@@ -732,7 +825,7 @@ macro_rules! kind {
         }
     ) => {
         $crate::kind! { @number $kind [$(#[$doc])*] $Trait $kind $abi [$($session)?]
-            [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [] [$($methods)*] }
+            [$($views)*] [$($pods)*] [$($tags)*] [$($consts)*] [] [] [] [$($methods)*] }
     };
 }
 
@@ -1246,6 +1339,71 @@ pub mod tests {
                 }
             }
         }
+    }
+
+    // `fp_a` with one ADDED tag and one ADDED const (row 24): the base fingerprint must not move.
+    pub mod fp_d {
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+                retired {}
+                added {
+                    tags {
+                        /// An optional record introduced at revision 1.
+                        LATER = 0x0300, since = 1, absent = not_stated;
+                        /// An added authority limit: absent reads strict (d2A binding b).
+                        LIMIT = 0x0301, since = 1, absent = strict;
+                    }
+                    consts {
+                        FB_LATER: u32 = 0b10, since = 1;
+                    }
+                }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
+                    let _ = (h, reference);
+                    Ok(crate::records::Reply::new())
+                }
+            }
+        }
+    }
+
+    /// Row 24 (A): an ADDED item is not in the kind fingerprint and moves the kind's additions hash.
+    #[test]
+    fn an_added_item_moves_the_additions_hash_not_the_fingerprint() {
+        assert_eq!(
+            fp_a::secret::FP,
+            fp_d::secret::FP,
+            "an ADDED item is not hashed into the kind fingerprint"
+        );
+        assert_ne!(
+            fp_a::secret::ADDITIONS_FP,
+            fp_d::secret::ADDITIONS_FP,
+            "an ADDED item moves the additions hash"
+        );
+        assert_eq!(fp_a::secret::ADDITIONS_FP, fp_b::secret::ADDITIONS_FP);
+        assert_eq!(fp_d::secret::tag::LATER, 0x0300);
+        assert_eq!(fp_d::secret::FB_LATER, 0b10);
+        assert_eq!(
+            fp_d::secret::tag::ADDED,
+            &[
+                crate::versions::Added {
+                    tag: 0x0300,
+                    since: 1,
+                    absent: crate::versions::Absent::NotStated,
+                },
+                crate::versions::Added {
+                    tag: 0x0301,
+                    since: 1,
+                    absent: crate::versions::Absent::Strict,
+                },
+            ]
+        );
+        assert!(fp_a::secret::tag::ADDED.is_empty());
+        assert_eq!(
+            fp_d::secret::REVISION,
+            crate::versions::revision_of(fp_d::secret::KIND)
+        );
+        // Every real kind: revision 1, nothing ADDED (all current items are BASE).
+        assert!(crate::plane::tag::ADDED.is_empty() && crate::plane::REVISION == 1);
     }
 
     /// The default bodies are not hashed; the signatures and docs are (IF §7.5).
