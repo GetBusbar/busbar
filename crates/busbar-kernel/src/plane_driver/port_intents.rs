@@ -791,6 +791,9 @@ pub struct Resolver<'h> {
     anonymous: bool,
     /// The anonymous caller's scope, from the session's HANDLE (the session's, so it outlives one answer).
     handle: std::sync::Mutex<Handle>,
+    /// The session's books ([`Self::with_books`]): where its media rows (`media_session_opened`,
+    /// `media_session_refused`) go, the audit chain its `media_session_closed` goes to. `None`: traced only.
+    books: Option<&'h dyn super::port_serve::Books>,
 }
 
 /// What the session's HANDLE intents made of the anonymous caller's caller reference.
@@ -841,6 +844,7 @@ impl<'h> Resolver<'h> {
             deadline: None,
             anonymous: false,
             handle: std::sync::Mutex::new(Handle::Unset),
+            books: None,
         }
     }
 
@@ -901,6 +905,45 @@ impl<'h> Resolver<'h> {
     pub fn with_route(mut self, route: u32) -> Self {
         self.route = route;
         self
+    }
+
+    /// The session's books: its media rows are written there (`Books::audit`), on the same audit chain as the
+    /// media session's end.
+    #[must_use]
+    pub fn with_books(mut self, books: &'h dyn super::port_serve::Books) -> Self {
+        self.books = Some(books);
+        self
+    }
+
+    /// One media row (`crate::media::unit`: opened or refused) on the session's books, and in the trace.
+    #[cold]
+    fn media_audit(&self, verdict: u32, action: &'static str, resource: String) {
+        tracing::info!(audit = action, route = self.route, resource = %resource, "a media session row");
+        if let Some(books) = self.books {
+            books.audit(&super::port_money::AuditRow {
+                verdict,
+                action: action.into(),
+                resource: resource.into(),
+            });
+        }
+    }
+
+    /// `media_session_refused` for `why` (static) on this request's route.
+    fn media_refused(&self, why: &'static str) {
+        self.media_audit(
+            busbar_plugin_abi::plane::AUDIT_REJECTED,
+            crate::media::unit::MEDIA_SESSION_REFUSED,
+            crate::media::unit::refused_resource(self.route, why),
+        );
+    }
+
+    /// `media_session_opened` for the session held under `exchange` on this request's route.
+    fn media_opened(&self, exchange: u32) {
+        self.media_audit(
+            busbar_plugin_abi::plane::AUDIT_APPLIED,
+            crate::media::unit::MEDIA_SESSION_OPENED,
+            crate::media::unit::opened_resource(self.route, exchange),
+        );
     }
 
     /// The mounted route the request arrived on ([`Self::with_route`]): the route a media unit is audited on.
@@ -1413,30 +1456,18 @@ impl<'h> Resolver<'h> {
         match flags {
             // Defence in depth: the route must hold a declaration, whatever the session gate let through.
             RV_ACCEPT if self.host.route_media(self.route).is_none() => {
-                tracing::warn!(
-                    audit = "media_session_refused",
-                    route = self.route,
-                    why = "the route holds no media declaration",
-                    "an offer reached the resolver on a route that declares no media session"
-                );
+                self.media_refused("the route holds no media declaration");
                 Some(rv_failed(exchange, &RecordsDenied::Unavailable, None))
             }
             // D-ANON-MINT-NO-DIAL: a caller that is not a verified principal (the anonymous one, or none) never
             // reaches a carrier: its offer is refused here and nothing is accepted or held.
             RV_ACCEPT if !self.media_caller() => {
-                tracing::info!(
-                    route = self.route,
-                    "a media session refused: its caller is not a verified principal"
-                );
+                self.media_refused("the caller is not a verified principal");
                 Some(media_caller_refused(exchange))
             }
             RV_ACCEPT => match self.host.rendezvous_accept(self.route, description).await {
                 Ok((local, bridge)) => {
-                    tracing::info!(
-                        audit = "media_session_opened",
-                        route = self.route,
-                        "a media session accepted its caller's offer"
-                    );
+                    self.media_opened(exchange);
                     held.insert(exchange, bridge);
                     Some(Piece {
                         exchange,
@@ -1469,12 +1500,7 @@ impl<'h> Resolver<'h> {
     ) -> Piece<'i> {
         match self.dial_leg(held, exchange, pairs).await {
             Ok((offer, bridge)) => {
-                tracing::info!(
-                    audit = "media_session_opened",
-                    route = self.route,
-                    exchange,
-                    "a datagram leg was dialled"
-                );
+                self.media_opened(exchange);
                 held.insert(exchange, bridge);
                 Piece {
                     exchange,
@@ -1484,12 +1510,12 @@ impl<'h> Resolver<'h> {
             }
             Err(denied) => {
                 tracing::warn!(
-                    audit = "media_session_refused",
                     route = self.route,
                     exchange,
                     ?denied,
                     "a datagram leg was not dialled"
                 );
+                self.media_refused("the datagram leg was not dialled");
                 rv_failed(exchange, &denied, None)
             }
         }
@@ -1932,11 +1958,8 @@ pub fn media_dial_permitted(
 ) -> Result<(), RecordsDenied> {
     use busbar_plugin_abi::plane::{MS_MIRROR_ONLY, MS_REMOTE};
     let refused = |why: &'static str| {
-        tracing::warn!(
-            audit = "media_session_refused",
-            why,
-            "a datagram leg was refused before its dial"
-        );
+        // The caller (`Resolver::dial`) writes the one `media_session_refused` row of the refused dial.
+        tracing::info!(why, "a datagram leg was refused before its dial");
         Err(RecordsDenied::Unavailable)
     };
     let Some(policy) = policy else {

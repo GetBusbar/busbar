@@ -1037,6 +1037,11 @@ pub struct Once {
     media_accepted: Vec<u32>,
     /// The session's datagram legs opened by `mirror`: (exchange, the accepted client exchange it names).
     media_legs: Vec<(u32, u64)>,
+    /// The route the session serves ([`Self::media`]'s rule is its): the route its refusal row names.
+    media_route: u32,
+    /// The static why of the media refusal that dropped the session, until its row is written on the
+    /// session's books (`Task::take_media_refusal`).
+    media_refused: Option<&'static str>,
     /// Exchange 0's reply as core fed it to the plane ([`Once::walk_piece`]): what a DATA unit's
     /// issue after it is judged on.
     walk: Walk,
@@ -2179,6 +2184,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // What the route says of media sessions, from the mounted generation's port: fixed for the session.
         let mut once = Once {
             media: calls.route_media(req.route),
+            media_route: req.route,
             ..Once::default()
         };
         let mut answer = Answer::default();
@@ -2219,6 +2225,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                     (&error, books)
                 {
                     books.refused(*why, &task.usage);
+                }
+                // A request answer its route's media rule refused: its `media_session_refused` row.
+                if let (Some(row), Some(books)) = (task.take_media_refusal(), books) {
+                    books.audit(&row);
                 }
                 return Err(error);
             }
@@ -2615,6 +2625,17 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         &self.usage
     }
 
+    /// The `media_session_refused` row of the media refusal that dropped this session ([`Once::media`]), once:
+    /// its route and core's static why, for the session's books (the audit chain its media rows all go to).
+    pub(crate) fn take_media_refusal(&mut self) -> Option<AuditRow> {
+        let why = self.once.media_refused.take()?;
+        Some(AuditRow {
+            verdict: AUDIT_REJECTED,
+            action: crate::media::unit::MEDIA_SESSION_REFUSED.into(),
+            resource: crate::media::unit::refused_resource(self.once.media_route, why).into(),
+        })
+    }
+
     /// The session ceiling the plane states (D_SESSION_CEILING_S), in whole seconds; `0` = none.
     pub(super) fn session_ceiling_secs(&self) -> u64 {
         self.calls.session_ceiling_secs()
@@ -2703,11 +2724,9 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // rule, DATA or not ([`Once::media`]). A refusal drops the session and is audited with a static why.
         if let Err(why) = self.once.media(&answer.intents, &answer.exchanges) {
             self.session = None;
-            tracing::warn!(
-                audit = "media_session_refused",
-                why,
-                "a session's rendezvous is not one its route declares"
-            );
+            tracing::warn!(why, "a session's rendezvous is not one its route declares");
+            // Its `media_session_refused` row goes on the session's books (`take_media_refusal`).
+            self.once.media_refused = Some(why);
             return Err(SessionError::NotDriven);
         }
         // A message session (an upgrade request's, `Self::message_session`) carries MSG, UP_MSG on exchange 0

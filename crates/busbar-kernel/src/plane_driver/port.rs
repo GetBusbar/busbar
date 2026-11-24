@@ -2287,6 +2287,8 @@ async fn drive_session(
             (Some(books), None) => books,
             (None, None) => &audit_books,
         };
+        // The session's media rows (opened, refused) go on the same books as its end (`media_session_closed`).
+        let resolver = resolver.with_books(books);
         let run = SessionRun {
             port,
             req,
