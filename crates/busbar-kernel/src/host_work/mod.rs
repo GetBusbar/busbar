@@ -43,7 +43,11 @@ pub type Owner = [u8; 32];
 /// The bounds of one instance's work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkBounds {
-    /// The most live handles one instance holds; the next open is refused.
+    /// The most live handles one instance holds; the next open is refused. For RUNS (RUN-ONCE B)
+    /// the bound is fleet-wide: each node counts its own live runs plus the other nodes' live
+    /// runs its tick last read, so the fleet may exceed it by at most the runs the other nodes
+    /// open within one tick interval (nodes x opens in one interval; longer only while the read
+    /// fails, and a failed read never admits more than the last count allowed).
     pub max_live: usize,
     /// How long a settled handle is retained, in milliseconds.
     pub retain_ms: u64,
@@ -334,9 +338,18 @@ struct Book {
     /// Store crossings in flight: a legacy settlement, or a native open whose reference
     /// has yet to publish. Both retain their live capacity charge.
     in_flight: HashSet<u64>,
+    /// RUN-ONCE B: the live RUN rows of each instance this book does not count itself (other
+    /// nodes', or an earlier process's), as the tick's last complete read found them.
+    peer_runs: HashMap<Arc<str>, usize>,
 }
 
 impl Book {
+    /// The live runs this process may still hold for `instance`: `max_live` less the peers' runs
+    /// the tick last saw.
+    fn run_room(&self, instance: &str, max_live: usize) -> usize {
+        max_live.saturating_sub(self.peer_runs.get(instance).copied().unwrap_or(0))
+    }
+
     fn at_bound(&self, instance: &str, max_live: usize) -> bool {
         self.handles
             .values()
@@ -529,8 +542,37 @@ impl WorkBook {
 
     /// A run's open (RUN-ONCE B): the live charge is taken on the request, the row is written by
     /// the tick. The handle stays in flight until [`Self::publish_open`].
+    /// The bound counts this process's live runs plus the peers' runs the tick last saw
+    /// ([`Self::observe_peer_runs`]).
     pub(crate) fn reserve_run(&self, work: Work, max_live: usize) -> Option<u64> {
-        self.reserve_inner(work, max_live, true)
+        let mut book = self.lock();
+        let room = book.run_room(&work.instance, max_live);
+        if book.at_bound(&work.instance, room) {
+            return None;
+        }
+        let handle = book.insert(work);
+        book.in_flight.insert(handle);
+        Some(handle)
+    }
+
+    /// [`Self::reserve_run`]'s room for `instance`: `max_live` less the peers' live runs.
+    pub(crate) fn run_room(&self, instance: &str, max_live: usize) -> usize {
+        self.lock().run_room(instance, max_live)
+    }
+
+    /// RUN-ONCE B: the tick's complete read found `live` live run rows of `instance` that this
+    /// book does not count itself. Only a complete read sets it; a failed one keeps the last.
+    pub(crate) fn observe_peer_runs(&self, instance: &Arc<str>, live: usize) {
+        self.lock().peer_runs.insert(Arc::clone(instance), live);
+    }
+
+    /// Whether this book counts `reference` against `instance`'s live bound itself.
+    pub(crate) fn counts_live(&self, instance: &Arc<str>, reference: Reference) -> bool {
+        let book = self.lock();
+        book.by_ref
+            .get(&(Arc::clone(instance), reference))
+            .and_then(|h| book.handles.get(h))
+            .is_some_and(|w| w.live && w.opened_by.is_some())
     }
 
     /// The row of an open reserved with [`Self::reserve_run`] is durable.
