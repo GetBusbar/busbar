@@ -740,12 +740,10 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   it. `POST /api/v1/admin/keys/{id}/rotate` rotates the bearer credential of a minted virtual key.
 - **`keys` is still core's.** Busbar mints virtual keys through `POST /api/v1/admin/keys` for an
   authorized administrator or through `POST /auth/token` for an eligible IdP identity.
-- **Native auth providers require `browser_login` to be absent.** The first-boot upgrade moves a
-  1.5.5 `browser_login.client_id` and `client_secret` into the provider's `settings`, then removes
-  the `browser_login` block (with its `max_failures` and `failure_window` overrides) and reports
-  each removal. A configuration you write for 1.6 must do the same, including removing empty
-  blocks. The kernel refuses boot or reload with the block, even for a plugin that declares
-  `M_LOGIN`. For inbound identity and
+- **Native auth providers require `browser_login` to be absent.** When preparing the 1.6
+  configuration, carry any `client_id` or `client_secret` required by the provider into its
+  `settings`, then remove `browser_login`, including empty blocks. The kernel refuses boot or
+  reload with the block, even for a plugin that declares `M_LOGIN`. For inbound identity and
   self-serve exchange, use a plugin that verifies IdP bearer tokens and include its provider
   name in `auth.chain`. [Token exchange](token-exchange.md)
 - **Operator plugins are first-party only.** `plugins.trust.operator` is reserved; a
