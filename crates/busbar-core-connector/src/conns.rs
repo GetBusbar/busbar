@@ -29,7 +29,6 @@ pub mod raw_progress;
 pub mod reuse;
 pub mod secure_vec;
 pub mod socket;
-pub mod spawn_env;
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::off_path::conns::test_support;
 // Loopback stand-ins for the far side of a dial: a scripted HTTP/1.1 provider and a CONNECT proxy,
@@ -785,8 +784,6 @@ pub struct Connector {
     pub(crate) flagged: Mutex<HashSet<(InstanceId, u16)>>,
     /// THE PROXY ENVIRONMENT ([`proxy`]); `None` = every dial direct.
     proxy: Option<Arc<proxy::ProxyChoice>>,
-    /// HOW A PROGRAM'S ENVIRONMENT REFERENCES RESOLVE ([`spawn_env`]): the resolver the composition
-    spawn_secrets: Option<spawn_env::SpawnSecretFn>,
     /// THE OUTBOUND TLS TRUST STORE (`outbound.tls`), selected by the guard-judged dial host;
     /// empty = the connector's own config (`tls`) for every dial.
     trust: arc_swap::ArcSwapOption<tls::store::TrustStore>,
@@ -833,7 +830,6 @@ impl Default for Connector {
             plaintext_owners: Mutex::new(HashSet::new()),
             flagged: Mutex::new(HashSet::new()),
             proxy: None,
-            spawn_secrets: None,
             trust: arc_swap::ArcSwapOption::empty(),
             proxy_by_address: std::sync::atomic::AtomicBool::new(true),
             redials: std::sync::atomic::AtomicU64::new(0),
@@ -889,13 +885,6 @@ impl Connector {
         let mut connector = Self::serving(judge, Some(config), wake);
         connector.tls_policy = Some(trust);
         Ok(connector)
-    }
-
-    /// The same connector resolving its programs' environment references through `secrets`, at
-    #[must_use]
-    pub fn resolving_spawn_secrets(mut self, secrets: spawn_env::SpawnSecretFn) -> Self {
-        self.spawn_secrets = Some(secrets);
-        self
     }
 
     /// INSTALL THE TRUST STORE every later dial selects its TLS configuration from (boot-time; a

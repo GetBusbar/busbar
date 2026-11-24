@@ -23,7 +23,7 @@ use crate::guard::{is_loopback, names_loopback, Guard, Resolve, SystemResolver};
 use crate::{DialJudge, Judged, JudgedAll, Verdict};
 
 /// THE PROCESS'S CONNECTOR, built once on the boot path (off the request path: see its definition).
-pub use crate::off_path::process::build_with_secrets;
+pub use crate::off_path::process::build;
 
 /// THE PROXY POSTURE, said once at boot (BUSBAR-3149) and audited: the proxy endpoints (never their
 /// credentials), `NO_PROXY`, and whether the guard judges a proxied target by address
