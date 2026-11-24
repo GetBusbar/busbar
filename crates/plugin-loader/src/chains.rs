@@ -383,8 +383,9 @@ pub(crate) fn decode_described(
         invalid(
             "describe.endpoint_path",
             "an invalid endpoint-path declaration",
-            "at most 16 distinct RFC 6901 pointers, never \"\" and never a D_TRUST_PATH position, each with \
-             purpose fetch (1) or browser-redirect (2) and a zero reserved field",
+            "at most 16 RFC 6901 pointers, none overlapping another, never \"\" and never a D_TRUST_PATH \
+             position, each of at most 8 tokens and 256 bytes with a literal first token and `*` in at most one \
+             token, with purpose fetch (1) or browser-redirect (2) and a zero reserved field",
         )
     })?;
     if kind == KindCode::Auth {
