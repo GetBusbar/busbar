@@ -299,6 +299,60 @@ fn admin_bearer() -> Result<String, String> {
     Ok(format!("hammer-admin-{}", hex(&b)))
 }
 
+/// The SHA-256 of the admin bearer, lower-case hex: 1.6 states the operator credential as its
+/// digest (`{ADMIN_BEARER_SHA256}` in a scenario).
+fn sha256_hex(text: &str) -> String {
+    hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, text.as_bytes()).as_ref())
+}
+
+/// The `POST /api/v1/admin/keys` body of a `mint_key` step. Each `allow` entry is a plane root term,
+/// granted every item of that kind (`allowed_<term>: ["*"]`), or `<term>=<a> <b>`, granted exactly
+/// those items (a plane that needs two kinds for one action names both in its one list).
+/// `audience` binds the key to one plane's audience.
+fn mint_body(
+    save_as: &str,
+    group: &str,
+    allow: &[String],
+    audience: Option<&str>,
+) -> Result<String, String> {
+    // Every word is checked to be plain (no quote, backslash or control character), so the body is
+    // written as text.
+    let plain = |w: &str| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'*'))
+    };
+    if !plain(save_as) || !plain(group) {
+        return Err(format!("mint_key: bad name or group {save_as:?} {group:?}"));
+    }
+    let mut body = format!("{{\"name\":\"hammer-{save_as}\",\"group\":\"{group}\"");
+    for grant in allow {
+        let (term, items) = match grant.split_once('=') {
+            Some((term, items)) => (term.trim(), items.split_whitespace().collect::<Vec<_>>()),
+            None => (grant.trim(), vec!["*"]),
+        };
+        if !plain(term)
+            || term.contains('*')
+            || items.is_empty()
+            || !items.iter().all(|&i| plain(i))
+        {
+            return Err(format!(
+                "mint_key: bad grant {grant:?} (want `<term>` or `<term>=<a> <b>`)"
+            ));
+        }
+        let list: Vec<String> = items.iter().map(|i| format!("\"{i}\"")).collect();
+        body.push_str(&format!(",\"allowed_{term}\":[{}]", list.join(",")));
+    }
+    if let Some(aud) = audience {
+        if aud.is_empty() || aud.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
+            return Err(format!("mint_key: bad audience {aud:?}"));
+        }
+        body.push_str(&format!(",\"audience\":\"{aud}\""));
+    }
+    body.push('}');
+    Ok(body)
+}
+
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -385,8 +439,14 @@ fn run_steps(
     for step in steps {
         match step {
             Step::SleepMs(ms) => std::thread::sleep(Duration::from_millis(*ms)),
-            Step::MintKey { save_as, group } => {
-                let body = format!("{{\"name\":\"hammer-{save_as}\",\"group\":\"{group}\"}}");
+            Step::MintKey {
+                save_as,
+                group,
+                allow,
+                audience,
+            } => {
+                let audience = audience.as_deref().map(|a| scenario::fill(a, vars));
+                let body = mint_body(save_as, group, allow, audience.as_deref())?;
                 let r = gateway::call(
                     gw.1,
                     "POST",
@@ -651,6 +711,7 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
     vars.insert("WORK".into(), work.display().to_string());
     // The far ends' own variables (`far-ends.yaml`), the signing key's included.
     vars.extend(mock.vars.iter().cloned());
+    vars.insert("ADMIN_BEARER_SHA256".into(), sha256_hex(&bearer));
     vars.insert("ADMIN_BEARER".into(), bearer);
     vars.insert("FREE_PORT_A".into(), ports.ports[2].to_string());
     vars.insert("FREE_PORT_B".into(), ports.ports[3].to_string());
@@ -694,6 +755,7 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
         env: genv,
         listen,
         admin,
+        v16,
     }) {
         Ok(g) => g,
         Err(e) => return vec![failed(s, "-", format!("boot: {e}"))],
