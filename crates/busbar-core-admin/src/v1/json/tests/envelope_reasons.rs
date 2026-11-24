@@ -138,6 +138,10 @@ const TRUST_REASONS: &[&str] = &[
 const CANDIDATE_REASONS: &[&str] = &["config_candidate_refused"];
 
 #[cfg(feature = "openapi-schema")]
+/// SW-1: `GET /operations/{key}` naming another principal, which no scope reads.
+const OWNER_REASONS: &[&str] = &["foreign_principal"];
+
+#[cfg(feature = "openapi-schema")]
 const PLUGIN_REFUSALS: &[&str] = &[
     "integrity",
     "signature",
@@ -325,6 +329,7 @@ fn reason_table_is_closed() {
         .chain(CODE_REASONS)
         .chain(TRUST_REASONS)
         .chain(CANDIDATE_REASONS)
+        .chain(OWNER_REASONS)
         .map(|s| s.to_string())
         .collect();
     let have: std::collections::BTreeSet<String> = table.keys().cloned().collect();

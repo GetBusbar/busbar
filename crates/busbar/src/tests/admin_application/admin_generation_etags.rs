@@ -357,6 +357,95 @@ async fn idempotent_replay_every_mutation() {
     println!("{WITNESS}");
 }
 
+/// SW-1: `GET /operations/{key}` serves the caller's own operation and no other. `?principal=`
+/// naming the caller is the same read; naming anyone else is refused 403 `forbidden`, reason
+/// `foreign_principal`, at every scope (this caller holds `full`): the answer names no scope and
+/// sends no scope challenge (no credential would pass), echoes nothing the caller sent, holds no
+/// part of any operation, and is the same whether the key is known or not.
+#[tokio::test]
+async fn another_principals_operation_is_refused_at_every_scope_without_blaming_scope() {
+    isolated!(CHILD, WITNESS, witness = "generation");
+    let s = serve("foreign-principal", false).await;
+    let body = json::json!({"name": "user:own", "config": {"parent": "team"}}).to_string();
+    let sent = s
+        .send(reqwest::Method::POST, "/groups")
+        .header("idempotency-key", "own-op-1")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert!(sent.status().is_success(), "{}", sent.status());
+    let own = s.get("/operations/own-op-1").send().await.unwrap();
+    assert_eq!(own.status().as_u16(), 200);
+    let own = json::parse_value(&own.bytes().await.unwrap()).unwrap();
+    let actor = own["principal"]
+        .as_str()
+        .expect("the record names its principal")
+        .to_string();
+
+    let named_self = s
+        .get("/operations/own-op-1")
+        .query(&[("principal", actor.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        named_self.status().as_u16(),
+        200,
+        "naming the caller is the caller's own read"
+    );
+    let named_self = json::parse_value(&named_self.bytes().await.unwrap()).unwrap();
+    assert_eq!(named_self["principal"], actor.as_str());
+    assert_eq!(named_self["state"], "applied");
+
+    let mut refusals = Vec::new();
+    for key in ["own-op-1", "never-sent"] {
+        let refused = s
+            .get(&format!("/operations/{key}"))
+            .query(&[("principal", "sw1-someone-else")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status().as_u16(), 403, "{key}");
+        assert!(
+            refused.headers().get("www-authenticate").is_none(),
+            "{key}: no scope reads another principal's operation, so no scope challenge is sent"
+        );
+        let text = String::from_utf8(refused.bytes().await.unwrap().to_vec()).unwrap();
+        assert!(
+            !text.contains("sw1-someone-else") && !text.contains(key),
+            "{key}: the refusal echoes caller input: {text}"
+        );
+        let refused = json::parse_value(text.as_bytes()).unwrap();
+        let error = &refused["error"];
+        assert_eq!(error["code"], "forbidden", "{text}");
+        assert_eq!(error["reason"], "foreign_principal", "{text}");
+        assert_eq!(error["retryable"], false, "{text}");
+        assert!(
+            error["details"]
+                .as_object()
+                .is_some_and(|details| details.is_empty()),
+            "{key}: the refusal names no required scope: {text}"
+        );
+        let message = error["message"].as_str().expect("a message").to_string();
+        assert!(
+            !message.contains("scope"),
+            "{key}: the refusal blames scope: {message}"
+        );
+        assert!(
+            refused.get("state").is_none() && refused.get("principal").is_none(),
+            "{key}: the refusal carries an operation: {text}"
+        );
+        refusals.push((error["code"].clone(), error["reason"].clone(), message));
+    }
+    assert_eq!(
+        refusals[0], refusals[1],
+        "a known and an unknown key are refused alike, so the refusal says nothing of either"
+    );
+    s.finish();
+    println!("{WITNESS}");
+}
+
 /// The admin audit row's `config_generation` is the durable configuration generation the change
 /// published (what `/info` and the config ETag report), not the per-process `config_version`.
 #[tokio::test]
