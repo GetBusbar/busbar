@@ -51,7 +51,7 @@ pub struct OpsHead {
     pub refresh: Option<Op>,
     /// After the RCU drain of a generation. Returns [`OutHead`].
     pub retire: Option<Op>,
-    /// The kernel clock. Returns [`TickOut`].
+    /// The kernel clock. Returns `TickOut`.
     pub tick: Option<Op>,
     /// A driver ticket woke. Returns [`OutHead`].
     pub drive: Option<Op>,
@@ -74,17 +74,6 @@ pub struct OpenOut {
     /// Bytes of refusal text written to the caller’s error buffer when open did not return READY.
     /// Zero means no text. A length above the buffer capacity is a fault.
     pub err_len: usize,
-}
-
-/// `tick`'s `out`.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct TickOut {
-    /// The head.
-    pub head: OutHead,
-    /// When to tick next; `0` = no tick scheduled until the next wake of the instance's driver
-    /// ticket (R-PUSH): a wake runs `drive` and then re-polls `tick`, so `0` is not "never".
-    pub next_tick_ns: u64,
 }
 
 /// `cancel`'s `out`.
