@@ -3,225 +3,24 @@
 
 //! THE PLANE KIND'S ANSWER VALIDATORS, which live beside the shapes they judge: one pure `check_<op>` per answer, built from the shared helpers in
 
-pub use crate::abi::mechanism::check::{Fault, Rule};
-
 use super::{
-    CatalogOut, Claim, OutField, PlaneTail, RecordWrite, CANCEL_ABORTED, CANCEL_OK_PARTIAL,
-    CLAIM_CATALOG, CLAIM_ENTRY, CLAIM_EXACT, CLAIM_OPEN, CLAIM_PATTERN, CLAIM_RAW_AFFIX,
-    CLAIM_SIGNED_INGRESS, CLAIM_TICKET, INGRESS_ACCEPT_LOOP, INGRESS_DUPLEX_SESSION,
+    PlaneTail, CLAIM_EXACT, CLAIM_PATTERN, INGRESS_ACCEPT_LOOP, INGRESS_DUPLEX_SESSION,
     INGRESS_REQUEST_RESPONSE, INGRESS_RESPONSE_STREAM, INGRESS_SUBSCRIPTION, MAX_METRIC_LANES,
-    RECORD_AUDIT, RECORD_PUT, SHAPE_PIECEWISE, SHAPE_WHOLE, TAIL_FALLBACK, TAIL_HOOKS_GATED,
-    TAIL_PROBES, TAIL_REFUSED_PIECE,
+    SHAPE_PIECEWISE, SHAPE_WHOLE, TAIL_FALLBACK, TAIL_HOOKS_GATED, TAIL_PROBES, TAIL_REFUSED_PIECE,
 };
-use crate::abi::mechanism::call::{AbiStr, Outcome};
-use crate::abi::mechanism::check::{
-    bits, code, fault, first, index, listed, results, span, text, Dim, MAX_BYTES,
-};
+use crate::abi::mechanism::call::AbiStr;
+use crate::abi::mechanism::check::{bits, code, fault, listed, text, Fault, Rule};
 use crate::grammar::{PathSeg, Selector};
 
-/// The most unit counts one answer may carry.
-pub const MAX_UNITS: u64 = 64;
-/// The most head fields one answer may carry.
-pub const MAX_FIELDS: u64 = 1024;
-/// The most record writes one answer may carry.
-pub const MAX_RECORDS: u64 = 1024;
 /// The most claims, admin routes or listed names one snapshot may carry, and the most admin routes
 /// a plane tail may state.
 pub const MAX_ROUTES: u64 = 1024;
-/// The most ready sessions one `drive` answer may name.
-pub const MAX_SESSIONS: u64 = 1024;
-
-/// The capacities the host gave one call, from its `in` (`0` for a buffer the op has none of).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Caps {
-    /// `reply_cap`.
-    pub reply: u64,
-    /// `units_cap`.
-    pub units: u64,
-    /// `records_cap`.
-    pub records: u64,
-    /// `fields_cap`.
-    pub fields: u64,
-    /// `arena_cap`.
-    pub arena: u64,
-}
-
-/// The tail's list lengths an answer's indices are judged against.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Bounds {
-    /// `op_classes_len`.
-    pub op_classes: u64,
-    /// `protocols_len`.
-    pub protocols: u64,
-    /// `billable_classes_len`.
-    pub billable_classes: u64,
-    /// `record_kinds_len`.
-    pub record_kinds: u64,
-}
-
-impl Bounds {
-    /// The bounds a tail states.
-    #[must_use]
-    pub fn of(t: &PlaneTail) -> Self {
-        Self {
-            op_classes: t.op_classes_len as u64,
-            protocols: t.protocols_len as u64,
-            billable_classes: t.billable_classes_len as u64,
-            record_kinds: t.record_kinds_len as u64,
-        }
-    }
-}
 
 fn named(s: AbiStr, field: &'static str) -> Result<(), Fault> {
     if s.len == 0 {
         return Err(fault(Rule::Missing, field));
     }
     text(s, field)
-}
-
-fn fields(buf: &[OutField], arena: u64) -> Result<(), Fault> {
-    for f in buf {
-        span(f.name.offset, f.name.len, arena, "field.name")?;
-        span(f.value.offset, f.value.len, arena, "field.value")?;
-    }
-    Ok(())
-}
-
-fn records(buf: &[RecordWrite], n: u64, arena: u64, b: &Bounds) -> Result<(), Fault> {
-    for r in first(buf, n, "record")? {
-        match r.op {
-            RECORD_PUT => index(r.kind, b.record_kinds, "record.kind")?,
-
-            RECORD_AUDIT => {
-                code(
-                    u64::from(r.kind),
-                    u64::from(super::AUDIT_APPLIED),
-                    u64::from(super::AUDIT_DEGRADED),
-                    "record.audit_outcome",
-                )?;
-                if r.key.len == 0 {
-                    return Err(fault(Rule::Contradiction, "record.audit_without_action"));
-                }
-            }
-            _ => return Err(fault(Rule::UnknownCode, "record.op")),
-        }
-        span(r.key.offset, r.key.len, arena, "record.key")?;
-        span(r.value.offset, r.value.len, arena, "record.value")?;
-    }
-    Ok(())
-}
-
-/// A reply is one short answer over body, fields, arena and records. Judge every dimension
-fn reply(
-    outcome: Outcome,
-    op: [&'static str; 5],
-    wn: [(u64, u64); 4],
-    fields_buf: &[OutField],
-    records_buf: &[RecordWrite],
-    caps: &Caps,
-    b: &Bounds,
-) -> Result<(), Fault> {
-    let caps = [caps.reply, caps.fields, caps.arena, caps.records];
-    let max = [MAX_BYTES, MAX_FIELDS, MAX_BYTES, MAX_RECORDS];
-    let dims: [Dim; 4] = core::array::from_fn(|i| Dim {
-        written: wn[i].0,
-        needed: wn[i].1,
-        cap: caps[i],
-        max: max[i],
-        field: op[i],
-    });
-    results(outcome, op[4], &dims)?;
-    let written_fields = first(fields_buf, wn[1].0, "field")?;
-    for dimension in dims {
-        if dimension.written > dimension.max {
-            return Err(fault(Rule::OverMax, dimension.field));
-        }
-    }
-    fields(written_fields, wn[2].0)?;
-    records(records_buf, wn[3].0, wn[2].0, b)
-}
-
-/// `catalog`: the reply is valid. This operation has no record buffer.
-pub fn check_catalog(
-    outcome: Outcome,
-    out: &CatalogOut,
-    fields_buf: &[OutField],
-    caps: &Caps,
-) -> Result<(), Fault> {
-    code(u64::from(out._reserved), 0, 0, "catalog._reserved")?;
-    reply(
-        outcome,
-        [
-            "catalog.reply",
-            "catalog.fields",
-            "catalog.arena",
-            "catalog.records",
-            "catalog",
-        ],
-        [
-            (out.reply_written, out.reply_needed),
-            (u64::from(out.fields_written), u64::from(out.fields_needed)),
-            (out.arena_written, out.arena_needed),
-            (0, 0),
-        ],
-        fields_buf,
-        &[],
-        caps,
-        &Bounds::default(),
-    )
-}
-
-/// The lifecycle `cancel`'s disposition: on READY, one of the plane's three (`0` = unwritten is
-pub const fn check_cancel(outcome: Outcome, disposition: u32) -> Result<(), Fault> {
-    if !matches!(outcome, Outcome::Ready) {
-        if disposition != 0 {
-            return Err(fault(Rule::Contradiction, "cancel.disposition"));
-        }
-        return Ok(());
-    }
-    code(
-        disposition as u64,
-        CANCEL_OK_PARTIAL as u64,
-        CANCEL_ABORTED as u64,
-        "cancel.disposition",
-    )
-}
-
-/// Every snapshot claim: a verb, a target, a carrier, known flags, never EXACT with PATTERN, and a
-pub fn check_claims(claims: &[Claim], protocols_len: u64) -> Result<(), Fault> {
-    for c in claims {
-        named(c.verb, "claim.verb")?;
-        named(c.target, "claim.target")?;
-        named(c.carrier, "claim.carrier")?;
-        bits(
-            u64::from(c.flags),
-            u64::from(
-                CLAIM_OPEN
-                    | CLAIM_EXACT
-                    | CLAIM_PATTERN
-                    | CLAIM_CATALOG
-                    | CLAIM_SIGNED_INGRESS
-                    | CLAIM_RAW_AFFIX
-                    | CLAIM_TICKET
-                    | CLAIM_ENTRY,
-            ),
-            "claim.flags",
-        )?;
-        if protocols_len > 0 || c.refusal_protocol != 0 {
-            index(
-                u32::from(c.refusal_protocol),
-                protocols_len,
-                "claim.refusal_protocol",
-            )?;
-        }
-        if c.flags & CLAIM_EXACT != 0 && c.flags & CLAIM_PATTERN != 0 {
-            return Err(fault(Rule::Contradiction, "claim.flags"));
-        }
-        if c.flags & CLAIM_OPEN != 0 && c.flags & CLAIM_TICKET != 0 {
-            return Err(fault(Rule::Contradiction, "claim.flags"));
-        }
-    }
-    Ok(())
 }
 
 /// THE PATTERN GRAMMAR, once: the target starts with `/`, and each `/`-separated segment is a
@@ -253,7 +52,7 @@ fn pattern_shape(target: &str) -> Result<(), Fault> {
     Ok(())
 }
 
-/// A [`CLAIM_RAW_AFFIX`] target's two affixes, `(prefix, suffix)`, or `None` when it is not one:
+/// A `CLAIM_RAW_AFFIX` target's two affixes, `(prefix, suffix)`, or `None` when it is not one:
 #[must_use]
 pub fn raw_affix(target: &str) -> Option<(&str, &str)> {
     let (prefix, suffix) = target.split_once('*')?;
@@ -398,101 +197,5 @@ pub fn check_tail(t: &PlaneTail) -> Result<(), Fault> {
             t.caller_credential_refusal,
             "tail.caller_credential_refusal",
         )
-    }
-}
-
-/// Validate every instance-local collection relationship before admission.
-pub fn check_record_collections(
-    collections: &[super::RecordCollection],
-    kinds: u64,
-) -> Result<(), Fault> {
-    use super::CollectionMode;
-    let mut indices = std::collections::BTreeMap::new();
-    for (i, c) in collections.iter().enumerate() {
-        index(c.kind, kinds, "collection.kind")?;
-        if indices.insert(c.kind, i).is_some() {
-            return Err(fault(Rule::Contradiction, "collection.kind_twice"));
-        }
-    }
-    for c in collections {
-        if let Some(parent) = c.parent {
-            index(parent, kinds, "collection.parent")?;
-            let parent = indices
-                .get(&parent)
-                .map(|&i| &collections[i])
-                .ok_or_else(|| fault(Rule::Missing, "collection.parent"))?;
-            if parent.mode != CollectionMode::Upsert {
-                return Err(fault(Rule::Contradiction, "collection.parent_mode"));
-            }
-        }
-    }
-    // Each vertex is visited once: 0 unvisited, 1 on this path, 2 completed.
-    let mut colors = vec![0u8; collections.len()];
-    for start in 0..collections.len() {
-        if colors[start] != 0 {
-            continue;
-        }
-        let mut path = Vec::new();
-        let mut next = Some(start);
-        while let Some(i) = next {
-            match colors[i] {
-                1 => return Err(fault(Rule::Contradiction, "collection.cycle")),
-                2 => break,
-                _ => {}
-            }
-            colors[i] = 1;
-            path.push(i);
-            next = collections[i].parent.and_then(|p| indices.get(&p).copied());
-        }
-        for i in path {
-            colors[i] = 2;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod catalog_tests {
-    use super::*;
-    use crate::abi::mechanism::call::{Blob, Envelope, OutHead, RawOutcome};
-
-    #[test]
-    fn completed_fields_respect_the_plane_limit_even_with_a_larger_buffer() {
-        let count = u32::try_from(MAX_FIELDS).unwrap();
-        let fields = vec![OutField::ZERO; usize::try_from(count + 1).unwrap()];
-        let caps = Caps {
-            fields: u64::from(count + 1),
-            ..Caps::default()
-        };
-        let mut out = CatalogOut {
-            head: OutHead {
-                size: u32::try_from(size_of::<CatalogOut>()).unwrap(),
-                outcome: RawOutcome::of(Outcome::Ready),
-                _reserved: [0; 3],
-                wake_at_ns: 0,
-                lease: 0,
-                error: AbiStr::ZERO,
-                envelope: Envelope::ZERO,
-                extensions: Blob::ZERO,
-            },
-            reply_written: 0,
-            reply_needed: 0,
-            arena_written: 0,
-            arena_needed: 0,
-            status: 200,
-            fields_written: count,
-            fields_needed: 0,
-            _reserved: 0,
-        };
-        assert_eq!(check_catalog(Outcome::Ready, &out, &fields, &caps), Ok(()));
-        out.fields_written += 1;
-        assert_eq!(
-            check_catalog(Outcome::Ready, &out, &fields[..fields.len() - 1], &caps),
-            Err(fault(Rule::OverCap, "field"))
-        );
-        assert_eq!(
-            check_catalog(Outcome::Ready, &out, &fields, &caps),
-            Err(fault(Rule::OverMax, "catalog.fields"))
-        );
     }
 }
