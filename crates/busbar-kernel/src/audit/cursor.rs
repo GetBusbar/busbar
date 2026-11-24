@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! What an ascending `GET /audit` cursor knows of the rows behind it (M6-audit-late-fork, the
+//! designer's digest ruling of 2026-11-24).
+//!
+//! A row can arrive behind a cursor already handed out: a fork of a seq the reader read (a restored
+//! node, split brain, tampering), a lagging node's next row stamped below the cursor, or a whole
+//! chain whose clock is behind. A position alone cannot see it. So a cursor carries, per chain that
+//! has rows behind it, a fixed-size digest of what the reader was handed:
+//!
+//! - `head`: the chain's newest row the reader passed. The rows reached from it by `prev_hash` are
+//!   the chain's line; every other row behind the cursor is OFF the line (a fork, or a late row).
+//! - `forks` and `digest`: how many off-line rows the reader was handed, and an order-free digest of
+//!   their `(seq, hash)` (the XOR of one 16-byte SHA-256 prefix per row, so a re-read can fold rows as
+//!   it serves them).
+//!
+//! A read recomputes both over the rows behind the cursor now. A mismatch means a row arrived: that
+//! chain is RE-READ (a "pass"): every off-line row behind the cursor, in `(seq, hash)` order, before
+//! any row past the cursor, with the page flagged `late`. Rows repeat, none is skipped. A pass is
+//! resumable (it keeps its marker in the cursor), so a reader always finishes it; a row that arrives
+//! above the marker joins the running pass, one that arrives below it is served by exactly one
+//! further pass after this one ends, so passes batch arrivals instead of restarting on each. A chain
+//! holding more than [`FORK_BOUND`] off-line rows is served complete (its line too) in `(seq, hash)`
+//! order, flagged `overflow`. There is no cap that ends a read in Expired.
+//!
+//! A cursor without evidence (keys from before v4, row positions, restart positions) keeps the
+//! keyset behaviour it always had; the next page it reads mints a v4 cursor.
+//!
+//! The v4 key is `v4:` and base64url (no padding) of: the position's earlier key text
+//! (length-prefixed), then per chain in ascending chain order its name, flags, head, counts and
+//! digests, then 4 check bytes (a SHA-256 prefix of everything before). A key that does not decode
+//! exactly, or whose check fails, is refused (`None`), never interpreted.
+
+use base64::Engine as _;
+
+use crate::audit_ring::AuditEntry;
+use crate::hashing::Sha256;
+
+/// Past this many off-line rows behind a cursor, a pass serves the chain complete (`overflow`).
+pub const FORK_BOUND: u64 = 32;
+
+/// A 16-byte SHA-256 prefix.
+pub type Digest16 = [u8; 16];
+
+const NO_DIGEST: Digest16 = [0; 16];
+
+/// What a cursor was handed of every chain with rows behind it, by chain id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CursorEvidence {
+    /// Strictly ascending by `chain`.
+    pub chains: Vec<ChainEvidence>,
+}
+
+/// One chain's evidence (see the module documentation).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChainEvidence {
+    pub chain: String,
+    /// [`row_tag`] of the chain's newest row the reader passed; `None` when it passed none of the
+    /// chain's line (every row it was handed came in a pass).
+    pub head: Option<Digest16>,
+    /// How many off-line rows the reader was handed, and their [`set_digest`].
+    pub forks: u64,
+    pub digest: Digest16,
+    /// A re-read in progress.
+    pub pass: Option<ForkPass>,
+}
+
+/// A re-read of one chain in progress: what it served so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ForkPass {
+    /// The `(seq, hash)` of the last row the pass walked; `None` before its first.
+    pub marker: Option<(u64, String)>,
+    /// The off-line rows it served, and their digest.
+    pub forks: u64,
+    pub digest: Digest16,
+    /// It serves the chain complete (it began over [`FORK_BOUND`] off-line rows).
+    pub overflow: bool,
+}
+
+impl CursorEvidence {
+    #[must_use]
+    pub fn chain(&self, chain: &str) -> Option<&ChainEvidence> {
+        self.chains
+            .binary_search_by(|held| held.chain.as_str().cmp(chain))
+            .ok()
+            .map(|i| &self.chains[i])
+    }
+}
+
+/// The tag a `head` names a row's hash by.
+#[must_use]
+pub fn row_tag(hash: &str) -> Digest16 {
+    prefix(&Sha256::digest(hash.as_bytes()))
+}
+
+/// One row's share of a [`set_digest`].
+#[must_use]
+pub fn row_digest(entry: &AuditEntry) -> Digest16 {
+    let mut hasher = Sha256::new();
+    hasher.update(entry.seq.to_be_bytes());
+    hasher.update(entry.hash.as_bytes());
+    prefix(&hasher.finalize())
+}
+
+/// Fold `entry` into the set digest `digest`.
+pub fn fold(digest: &mut Digest16, entry: &AuditEntry) {
+    for (held, add) in digest.iter_mut().zip(row_digest(entry)) {
+        *held ^= add;
+    }
+}
+
+/// How many `rows` there are, and their order-free digest.
+#[must_use]
+pub fn set_digest<'a>(rows: impl IntoIterator<Item = &'a AuditEntry>) -> (u64, Digest16) {
+    let mut digest = NO_DIGEST;
+    let mut count = 0u64;
+    for entry in rows {
+        fold(&mut digest, entry);
+        count += 1;
+    }
+    (count, digest)
+}
+
+fn prefix(digest: &[u8; 32]) -> Digest16 {
+    let mut out = NO_DIGEST;
+    out.copy_from_slice(&digest[..16]);
+    out
+}
+
+const VERSION: u8 = 4;
+const HAS_HEAD: u8 = 1;
+const HAS_PASS: u8 = 2;
+const PASS_OVERFLOW: u8 = 4;
+const PASS_MARKER: u8 = 8;
+const FLAGS: u8 = HAS_HEAD | HAS_PASS | PASS_OVERFLOW | PASS_MARKER;
+const CHECK: usize = 4;
+
+/// The v4 key text after `v4:`: `base` (the position's earlier key) and `evidence`.
+#[must_use]
+pub fn encode(base: &str, evidence: &CursorEvidence) -> String {
+    let mut out = vec![VERSION];
+    put_bytes(&mut out, base.as_bytes());
+    put_varint(&mut out, evidence.chains.len() as u64);
+    for chain in &evidence.chains {
+        put_bytes(&mut out, chain.chain.as_bytes());
+        let mut flags = 0;
+        if chain.head.is_some() {
+            flags |= HAS_HEAD;
+        }
+        if let Some(pass) = &chain.pass {
+            flags |= HAS_PASS;
+            if pass.overflow {
+                flags |= PASS_OVERFLOW;
+            }
+            if pass.marker.is_some() {
+                flags |= PASS_MARKER;
+            }
+        }
+        out.push(flags);
+        if let Some(head) = &chain.head {
+            out.extend_from_slice(head);
+        }
+        put_counted(&mut out, chain.forks, &chain.digest);
+        if let Some(pass) = &chain.pass {
+            put_counted(&mut out, pass.forks, &pass.digest);
+            if let Some((seq, hash)) = &pass.marker {
+                put_varint(&mut out, *seq);
+                put_bytes(&mut out, hash.as_bytes());
+            }
+        }
+    }
+    let check = Sha256::digest(&out);
+    out.extend_from_slice(&check[..CHECK]);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(out)
+}
+
+/// The base key text and evidence [`encode`] wrote; `None` for anything else.
+#[must_use]
+pub fn decode(text: &str) -> Option<(String, CursorEvidence)> {
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(text)
+        .ok()?;
+    let (body, check) = bytes.split_at_checked(bytes.len().checked_sub(CHECK)?)?;
+    if Sha256::digest(body)[..CHECK] != *check {
+        return None;
+    }
+    let mut at = Reader(body);
+    if at.byte()? != VERSION {
+        return None;
+    }
+    let base = at.text()?;
+    let count = at.varint()?;
+    let mut chains: Vec<ChainEvidence> = Vec::new();
+    for _ in 0..count {
+        let chain = at.text()?;
+        if chains.last().is_some_and(|held| held.chain >= chain) {
+            return None;
+        }
+        let flags = at.byte()?;
+        if flags & !FLAGS != 0
+            || (flags & HAS_PASS == 0 && flags & (PASS_OVERFLOW | PASS_MARKER) != 0)
+        {
+            return None;
+        }
+        let head = if flags & HAS_HEAD != 0 {
+            Some(at.digest()?)
+        } else {
+            None
+        };
+        let (forks, digest) = at.counted()?;
+        let pass = if flags & HAS_PASS != 0 {
+            let (forks, digest) = at.counted()?;
+            let marker = if flags & PASS_MARKER != 0 {
+                Some((at.varint()?, at.text()?))
+            } else {
+                None
+            };
+            Some(ForkPass {
+                marker,
+                forks,
+                digest,
+                overflow: flags & PASS_OVERFLOW != 0,
+            })
+        } else {
+            None
+        };
+        chains.push(ChainEvidence {
+            chain,
+            head,
+            forks,
+            digest,
+            pass,
+        });
+    }
+    if !at.0.is_empty() {
+        return None;
+    }
+    Some((base, CursorEvidence { chains }))
+}
+
+/// A count, then its digest when the count is not zero (the digest of no rows is all zero).
+fn put_counted(out: &mut Vec<u8>, count: u64, digest: &Digest16) {
+    put_varint(out, count);
+    if count != 0 {
+        out.extend_from_slice(digest);
+    }
+}
+
+fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    put_varint(out, bytes.len() as u64);
+    out.extend_from_slice(bytes);
+}
+
+fn put_varint(out: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let low = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(low);
+            return;
+        }
+        out.push(low | 0x80);
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn byte(&mut self) -> Option<u8> {
+        let (&first, rest) = self.0.split_first()?;
+        self.0 = rest;
+        Some(first)
+    }
+
+    fn take(&mut self, len: usize) -> Option<&[u8]> {
+        let (taken, rest) = self.0.split_at_checked(len)?;
+        self.0 = rest;
+        Some(taken)
+    }
+
+    /// A minimal LEB128 `u64`.
+    fn varint(&mut self) -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let byte = self.byte()?;
+            let part = u64::from(byte & 0x7f);
+            if shift == 63 && part > 1 {
+                return None;
+            }
+            value |= part << shift;
+            if byte & 0x80 == 0 {
+                // A trailing zero group is not the minimal form.
+                return (shift == 0 || part != 0).then_some(value);
+            }
+        }
+        None
+    }
+
+    fn text(&mut self) -> Option<String> {
+        let len = usize::try_from(self.varint()?).ok()?;
+        String::from_utf8(self.take(len)?.to_vec()).ok()
+    }
+
+    fn digest(&mut self) -> Option<Digest16> {
+        self.take(16)?.try_into().ok()
+    }
+
+    fn counted(&mut self) -> Option<(u64, Digest16)> {
+        let count = self.varint()?;
+        let digest = if count == 0 {
+            NO_DIGEST
+        } else {
+            self.digest()?
+        };
+        Some((count, digest))
+    }
+}

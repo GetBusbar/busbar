@@ -33,6 +33,7 @@ fn at(seq: u64) -> AuditPosition {
         chain: "admin".into(),
         fork_hash: None,
         fleet_resume: None,
+        evidence: None,
         seq,
     }
 }
