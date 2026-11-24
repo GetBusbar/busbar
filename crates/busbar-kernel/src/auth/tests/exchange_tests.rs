@@ -88,8 +88,16 @@ async fn mode_refused_exchange_leaves_its_verified_identitys_replay_claim_unclai
                 None => true,
             }
         };
-        let error = match admit_exchange_mint(&verdict, &bindings, &policy, 3600, Some(&gov), claim)
-            .await
+        let error = match admit_exchange_mint(
+            &verdict,
+            &bindings,
+            &policy,
+            3600,
+            Some(&gov),
+            &std::sync::Mutex::default(),
+            claim,
+        )
+        .await
         {
             Ok(_) => {
                 panic!("the mode policy must refuse before claiming the verified replay identity")
@@ -516,15 +524,22 @@ async fn rows_for(resource: &str) -> Vec<crate::audit_ring::AuditEntry> {
 }
 
 async fn run_admit(
+    refusals: &std::sync::Mutex<crate::auth::login_limits::node::AuditGate>,
     verdict: &crate::auth::ChainVerdict,
     bindings: &crate::config::RoleBindings,
     policy: &crate::governance::mint_policy::MintPolicy,
     gov: &std::sync::Arc<crate::governance::GovState>,
     claim_wins: bool,
 ) -> Result<(), ExchangeError> {
-    admit_exchange_mint(verdict, bindings, policy, 3600, Some(gov), async move {
-        claim_wins
-    })
+    admit_exchange_mint(
+        verdict,
+        bindings,
+        policy,
+        3600,
+        Some(gov),
+        refusals,
+        async move { claim_wins },
+    )
     .await
     .map(|_| ())
 }
@@ -533,6 +548,8 @@ async fn run_admit(
 async fn each_exchange_refusal_writes_one_rejected_audit_row() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
     let gov = exchange_gov().await;
+    // The test's own audit gate (the node's is the login guard's).
+    let refusals = std::sync::Mutex::default();
 
     let f = Fixture::new("disabled");
     let policy = crate::governance::mint_policy::MintPolicy {
@@ -541,7 +558,7 @@ async fn each_exchange_refusal_writes_one_rejected_audit_row() {
     };
     let verdict = f.verdict(&f.id);
     assert_eq!(
-        run_admit(&verdict, &f.bindings(), &policy, &gov, true).await,
+        run_admit(&refusals, &verdict, &f.bindings(), &policy, &gov, true).await,
         Err(ExchangeError::SelfMintDisabled)
     );
     let rows = rows_for(&f.resource("self_mint_disabled")).await;
@@ -555,6 +572,7 @@ async fn each_exchange_refusal_writes_one_rejected_audit_row() {
     let verdict = f.verdict(&f.id);
     assert_eq!(
         run_admit(
+            &refusals,
             &verdict,
             &Default::default(),
             &Default::default(),
@@ -576,7 +594,7 @@ async fn each_exchange_refusal_writes_one_rejected_audit_row() {
     };
     let verdict = f.verdict(&f.id);
     assert!(matches!(
-        run_admit(&verdict, &f.bindings(), &policy, &gov, true).await,
+        run_admit(&refusals, &verdict, &f.bindings(), &policy, &gov, true).await,
         Err(ExchangeError::OverCeiling(_))
     ));
     let rows = rows_for(&f.resource("over_ceiling")).await;
@@ -587,7 +605,15 @@ async fn each_exchange_refusal_writes_one_rejected_audit_row() {
     let f = Fixture::new("badsub");
     let verdict = f.verdict("vk_reserved");
     assert_eq!(
-        run_admit(&verdict, &f.bindings(), &Default::default(), &gov, true).await,
+        run_admit(
+            &refusals,
+            &verdict,
+            &f.bindings(),
+            &Default::default(),
+            &gov,
+            true
+        )
+        .await,
         Err(ExchangeError::BadSubject)
     );
     let rows = rows_for(&f.resource("bad_subject")).await;
@@ -600,7 +626,15 @@ async fn each_exchange_refusal_writes_one_rejected_audit_row() {
 
     let f = Fixture::new("replay");
     let verdict = f.verdict(&f.id);
-    let lost = run_admit(&verdict, &f.bindings(), &Default::default(), &gov, false).await;
+    let lost = run_admit(
+        &refusals,
+        &verdict,
+        &f.bindings(),
+        &Default::default(),
+        &gov,
+        false,
+    )
+    .await;
     assert!(lost.is_err(), "a lost replay claim refuses");
     let rows = rows_for(&f.resource("replay_lost")).await;
     assert_eq!(rows.len(), 1, "replay_lost: {rows:?}");
@@ -612,10 +646,13 @@ async fn each_exchange_refusal_writes_one_rejected_audit_row() {
 async fn exchange_refusal_audit_is_rate_limited_per_principal_and_reason() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
     let gov = exchange_gov().await;
+    // The test's own audit gate (the node's is the login guard's).
+    let refusals = std::sync::Mutex::default();
     let f = Fixture::new("rate");
     let verdict = f.verdict(&f.id);
     for _ in 0..5 {
         let _ = run_admit(
+            &refusals,
             &verdict,
             &Default::default(),
             &Default::default(),
@@ -630,7 +667,15 @@ async fn exchange_refusal_audit_is_rate_limited_per_principal_and_reason() {
         "five identical refusals inside a window write one row"
     );
     let other = f.verdict(&format!("{}-other", f.id));
-    let _ = run_admit(&other, &Default::default(), &Default::default(), &gov, true).await;
+    let _ = run_admit(
+        &refusals,
+        &other,
+        &Default::default(),
+        &Default::default(),
+        &gov,
+        true,
+    )
+    .await;
     assert_eq!(
         rows_for(&f.resource("unbound")).await.len(),
         2,
@@ -642,13 +687,20 @@ async fn exchange_refusal_audit_is_rate_limited_per_principal_and_reason() {
 async fn a_successful_exchange_admission_writes_no_refusal_row() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
     let gov = exchange_gov().await;
+    // The test's own audit gate (the node's is the login guard's).
+    let refusals = std::sync::Mutex::default();
     let f = Fixture::new("ok");
     let verdict = f.verdict(&f.id);
-    assert!(
-        run_admit(&verdict, &f.bindings(), &Default::default(), &gov, true)
-            .await
-            .is_ok()
-    );
+    assert!(run_admit(
+        &refusals,
+        &verdict,
+        &f.bindings(),
+        &Default::default(),
+        &gov,
+        true
+    )
+    .await
+    .is_ok());
     for reason in [
         "self_mint_disabled",
         "unbound",
@@ -663,26 +715,28 @@ async fn a_successful_exchange_admission_writes_no_refusal_row() {
 #[tokio::test]
 async fn suppressed_exchange_refusal_repeats_are_counted_not_lost() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
-    const S: u64 = 1_000_000_000;
+    // The gate's clock is in seconds; its windows are whole minutes.
+    const S: u64 = 1;
     let f = Fixture::new("count");
-    // The test's own table: the process sweep never moves its injected clock.
-    let table = std::sync::Mutex::new(RefusalWindows::new());
+    // The test's own gate: the process sweep never moves its injected clock.
+    let guard = crate::auth::login_limits::LoginGuard::default();
+    let table = guard.exchange_audit();
     let at = |secs: u64| {
         audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &f.id, secs * S)
     };
-    at(100);
-    at(101);
-    at(130);
-    at(159);
+    at(120);
+    at(121);
+    at(150);
+    at(179);
     assert_eq!(
         rows_for(&f.resource("unbound")).await.len(),
         1,
         "one row for the window"
     );
-    at(161);
+    at(181);
     let rows = rows_for(&f.resource("unbound;suppressed=3")).await;
     assert_eq!(rows.len(), 1, "the next row states suppressed=3: {rows:?}");
-    at(230);
+    at(250);
     assert_eq!(
         rows_for(&f.resource("unbound")).await.len(),
         2,
@@ -697,6 +751,8 @@ async fn suppressed_exchange_refusal_repeats_are_counted_not_lost() {
 async fn an_unsafe_subject_is_never_written_whatever_the_refusal_reason() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
     let gov = exchange_gov().await;
+    // The test's own audit gate (the node's is the login guard's).
+    let refusals = std::sync::Mutex::default();
 
     let f = Fixture::new("unsafe-off");
     let subject = format!("vk_{}", f.id);
@@ -706,7 +762,7 @@ async fn an_unsafe_subject_is_never_written_whatever_the_refusal_reason() {
     };
     let verdict = f.verdict(&subject);
     assert_eq!(
-        run_admit(&verdict, &f.bindings(), &policy, &gov, true).await,
+        run_admit(&refusals, &verdict, &f.bindings(), &policy, &gov, true).await,
         Err(ExchangeError::SelfMintDisabled)
     );
     let rows = rows_for(&f.resource("self_mint_disabled")).await;
@@ -722,6 +778,7 @@ async fn an_unsafe_subject_is_never_written_whatever_the_refusal_reason() {
     let verdict = f.verdict(&unbound_subject);
     assert_eq!(
         run_admit(
+            &refusals,
             &verdict,
             &Default::default(),
             &Default::default(),
@@ -749,27 +806,32 @@ async fn an_unsafe_subject_is_never_written_whatever_the_refusal_reason() {
             "the unsafe subject {written:?} is in no audit row"
         );
         assert!(
-            REFUSAL_WINDOWS
+            refusals
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .keys()
-                .all(|(_, principal, _)| principal != written),
+                .latches
+                .iter()
+                .all(|(action, subjects)| !action.contains(written.as_str())
+                    && subjects.keys().all(|principal| principal != written)),
             "the unsafe subject {written:?} is no window key"
         );
     }
 }
 
-const WINDOW_S: u64 = REFUSAL_AUDIT_WINDOW_NS / 1_000_000_000;
-const SEC: u64 = 1_000_000_000;
+/// The gate's window and clock are in seconds.
+const WINDOW_S: u64 = REFUSAL_AUDIT_WINDOW_SECS;
+const SEC: u64 = 1;
 
 /// CODES-C4 (designer 1, point 2): a count owed by a key nobody refuses again is written by itself
 /// once its window has expired, with no further refusal of that key.
 #[tokio::test]
 async fn a_suppressed_count_is_written_without_another_refusal_of_that_key() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
-    let table = std::sync::Mutex::new(RefusalWindows::new());
+    let guard = crate::auth::login_limits::LoginGuard::default();
+    let table = guard.exchange_audit();
     let f = Fixture::new("owed");
-    for secs in [100, 101, 102] {
+    // Inside one window of the gate (whole minutes).
+    for secs in [120, 121, 122] {
         audit_exchange_refusal_at(
             &table,
             &ExchangeError::Unbound,
@@ -779,14 +841,14 @@ async fn a_suppressed_count_is_written_without_another_refusal_of_that_key() {
         );
     }
     assert_eq!(rows_for(&f.resource("unbound")).await.len(), 1);
-    sweep_refusal_windows_at(&table, (100 + WINDOW_S - 1) * SEC);
+    guard.write_owed(0, (120 + WINDOW_S - 1) * SEC);
     assert!(
         rows_for(&f.resource("unbound;suppressed=2"))
             .await
             .is_empty(),
         "a window still open owes nothing yet"
     );
-    sweep_refusal_windows_at(&table, (100 + WINDOW_S) * SEC);
+    guard.write_owed(0, (120 + WINDOW_S) * SEC);
     let rows = rows_for(&f.resource("unbound;suppressed=2")).await;
     assert_eq!(
         rows.len(),
@@ -795,7 +857,7 @@ async fn a_suppressed_count_is_written_without_another_refusal_of_that_key() {
     );
     assert_eq!(rows[0].outcome, "rejected");
     assert_eq!(rows[0].principal, f.id);
-    sweep_refusal_windows_at(&table, (100 + 3 * WINDOW_S) * SEC);
+    guard.write_owed(0, (120 + 3 * WINDOW_S) * SEC);
     assert_eq!(
         rows_for(&f.resource("unbound;suppressed=2")).await.len(),
         1,
@@ -808,19 +870,20 @@ async fn a_suppressed_count_is_written_without_another_refusal_of_that_key() {
 #[tokio::test]
 async fn the_table_empties_after_the_windows_expire() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
-    let table = std::sync::Mutex::new(RefusalWindows::new());
+    let guard = crate::auth::login_limits::LoginGuard::default();
+    let table = guard.exchange_audit();
     let f = Fixture::new("empties");
     for n in 0..8u64 {
         let id = format!("{}-{n}", f.id);
-        audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 100 * SEC);
+        audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 120 * SEC);
         if n % 2 == 0 {
-            audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 101 * SEC);
+            audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 121 * SEC);
         }
     }
-    assert_eq!(table.lock().unwrap().len(), 8);
-    sweep_refusal_windows_at(&table, (101 + WINDOW_S) * SEC);
+    assert_eq!(table.lock().unwrap().latched, 8);
+    guard.write_owed(0, (121 + WINDOW_S) * SEC);
     assert!(
-        table.lock().unwrap().is_empty(),
+        table.lock().unwrap().latches.is_empty(),
         "expired windows are removed, those that owed a count included"
     );
     assert_eq!(
@@ -836,14 +899,22 @@ async fn the_table_empties_after_the_windows_expire() {
 #[tokio::test]
 async fn a_full_table_counts_new_subjects_in_one_bucket_never_unlimited() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
-    let table = std::sync::Mutex::new(RefusalWindows::new());
+    let guard = crate::auth::login_limits::LoginGuard::default();
+    let table = guard.exchange_audit();
     let f = Fixture::new("flood");
     {
+        // The gate full of latches open in this window.
+        use crate::auth::login_limits::node::{Latch, MAX_TRACKED};
         let mut windows = table.lock().unwrap();
-        for n in 0..REFUSAL_AUDIT_KEYS {
-            windows.insert(
-                (format!("seed-{n}"), String::new(), "unbound"),
-                (100 * SEC, 0),
+        for n in 0..MAX_TRACKED {
+            windows.first_latch(
+                &format!("seed-{n}"),
+                "",
+                Latch {
+                    window: 100 * SEC / WINDOW_S,
+                    secs: WINDOW_S,
+                    owed: 0,
+                },
             );
         }
     }
@@ -852,16 +923,18 @@ async fn a_full_table_counts_new_subjects_in_one_bucket_never_unlimited() {
         audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 100 * SEC);
     }
     assert_eq!(
-        table.lock().unwrap().len(),
-        REFUSAL_AUDIT_KEYS + 1,
+        table.lock().unwrap().latched,
+        crate::auth::login_limits::node::MAX_TRACKED + 1,
         "past the cap only the subject-less bucket of (module, reason) is added"
     );
     assert_eq!(
         table
             .lock()
             .unwrap()
-            .get(&(f.module.clone(), String::new(), "unbound"))
-            .map(|(_, count)| *count),
+            .latches
+            .get(&f.resource("unbound"))
+            .and_then(|subjects| subjects.get(""))
+            .map(|latch| latch.owed),
         Some(49),
         "the other forty-nine refusals are counted in the bucket"
     );
@@ -927,7 +1000,8 @@ async fn a_lost_replay_is_actionable_and_warned_once_per_window() {
         ));
     }
 
-    let table = std::sync::Mutex::new(RefusalWindows::new());
+    let guard = crate::auth::login_limits::LoginGuard::default();
+    let table = guard.exchange_audit();
     let f = Fixture::new("replay-warn");
     let lines = warn_lines(|| {
         for secs in [100, 101, 102] {
@@ -976,14 +1050,15 @@ async fn a_lost_replay_is_actionable_and_warned_once_per_window() {
     );
 }
 
-/// CODES-C4 (designer 1, point 2): the refresher's sweep runs once a window, so a window expired at
-/// `t` is written and gone by `t` plus one window (an owed count waits at most two windows).
+/// CODES-C4 (designer 1, point 2): the refresher's sweep of the one audit gate (the login guard's)
+/// runs once a window, so a window expired at `t` is written and gone by `t` plus one window (an
+/// owed count waits at most two windows).
 #[test]
 fn the_refusal_sweep_is_due_again_within_one_window() {
     use crate::refresh::Refreshable as _;
     let now = std::time::Instant::now();
     assert_eq!(
-        RefusalSweep.refresh(now),
-        now + std::time::Duration::from_nanos(REFUSAL_AUDIT_WINDOW_NS)
+        crate::auth::login_limits::LoginGuard::default().refresh(now),
+        now + std::time::Duration::from_secs(REFUSAL_AUDIT_WINDOW_SECS)
     );
 }
