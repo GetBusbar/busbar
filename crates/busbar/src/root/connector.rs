@@ -201,13 +201,8 @@ pub(crate) fn idle_posture(settings: &TransportSettings) -> ReusePosture {
     }
 }
 
-#[must_use]
-pub(crate) fn spawn_secret_resolver() -> busbar_core_connector::spawn_env::SpawnSecretFn {
-    busbar_core_connector::spawn_env::linked_spawn_secret
-}
-
 /// THE PROCESS'S ONE CONNECTOR, built once at boot: its reactor, the destination guard, the
-/// engine's own listen addresses (never dialled), the idle-connection posture and the spawn-secret resolver.
+/// engine's own listen addresses (never dialled) and the idle-connection posture.
 /// It frames no transport of its own: an outbound carrier is the admitted MIN-3 transport image the
 /// build's carrier table assigns (`min3_boot`, `Connector::carry_natively`).
 pub fn boot(
@@ -220,12 +215,11 @@ pub fn boot(
     // No framer door is linked or dropped in, and no old-interface instance waits on a ticket: a
     // native caller polls its connection with its own task's waker, so the ticket wake has no one
     // to resume.
-    let built = process::build_with_secrets(
+    let built = process::build(
         dest,
         &process::own_ports(listens),
         Arc::new(|_, _| {}),
         idle_posture(settings),
-        spawn_secret_resolver(),
     );
     let connector = built.unwrap_or_else(|refusal| {
         eprintln!("busbar: the connector did not build: {refusal}");
