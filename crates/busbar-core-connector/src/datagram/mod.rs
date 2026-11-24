@@ -79,8 +79,9 @@ pub const REFLECTION_FACTOR: u64 = 3;
 /// has a grant of 0: it is sent at most [`REFLECTION_FACTOR`] times what it sent.
 pub const TARGET_GRANT: u64 = 9_600;
 
-/// The most paths one session makes by PATH_TARGET in its whole life. Forgetting a path (PATH_GONE) gives
-/// nothing back; the next PATH_TARGET past it is refused (EV_PATH PATH_REJECTED, counted).
+/// The most paths one session makes by PATH_TARGET in its whole life (a heard path a PATH_TARGET names counts
+/// once too). Forgetting a path (PATH_GONE) gives nothing back; the next PATH_TARGET past it is refused
+/// (EV_PATH PATH_REJECTED, counted).
 pub const MAX_TARGETED_PATHS: u32 = 256;
 
 /// The most datagrams per rolling second core sends to unverified paths of one session, all paths together.
