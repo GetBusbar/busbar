@@ -1387,7 +1387,7 @@ async fn run(
     let root::boot_app::ReadyCandidate {
         startup: store_admission,
         app,
-        book,
+        mut book,
         limits: boot_limits,
         node_lease_task,
         ..
@@ -1412,6 +1412,9 @@ async fn run(
     // The one flusher of every core's audit state (design 2, A3): it starts with the bound journal
     // and before any listener loop makes a core.
     let core_flusher = tokio::spawn(root::plane_node::node().run_core_flusher());
+    // THE SWITCH: the cold read of other nodes' spend leaves the book here; its loop starts with
+    // the governance tick below.
+    let cold_reads = book.cold_reads.take();
     let book = Some(book);
     // The same durably confirmed generation becomes live before any producer starts.
     boot_limits.keep().notify();
@@ -1729,6 +1732,15 @@ async fn run(
     });
     if governance.is_none() {
         tokio::spawn(Arc::clone(&core_watch).run_alone());
+    }
+    // THE SWITCH (point 1 (f)): other nodes' spend is merged by the cold-read loop, one tick per
+    // `usage_flush_interval_ms`, on this control runtime (never on a request).
+    if let (Some(gov), Some(reads)) = (governance.clone(), cold_reads) {
+        tokio::spawn(root::durability::run_cold_reads(
+            gov,
+            reads,
+            shutdown_tx.subscribe(),
+        ));
     }
     let budget_flusher = governance.clone().map(|gov| {
         tokio::spawn(busbar_kernel::governance::run_budget_flusher(
