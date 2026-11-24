@@ -47,6 +47,14 @@ fn context_with_key(
     unit: u64,
     key: Arc<VirtualKey>,
 ) -> (InvocationContext, NativeInvocationAdmission) {
+    context_with_principal(unit, Some(key))
+}
+
+/// A unit whose record holds `principal`: `None` is a caller no credential verified.
+fn context_with_principal(
+    unit: u64,
+    principal: Option<Arc<VirtualKey>>,
+) -> (InvocationContext, NativeInvocationAdmission) {
     let core = Arc::new(KernelServices::new());
     let caller = Caller::for_test(Arc::from("seat"), KindCode::Plane);
     let lease = core.admit_native_invocation(&caller).unwrap();
@@ -54,7 +62,7 @@ fn context_with_key(
         unit,
         &caller,
         UnitRecord {
-            principal: Some(key),
+            principal,
             depth: 0,
             delegate: None,
         }
@@ -175,6 +183,11 @@ fn catalog_routes() -> RequestRoutes {
 }
 
 fn catalog_routes_with(scope_kind: Option<Arc<str>>) -> RequestRoutes {
+    RequestRoutes::new("seat", scope_kind, Some(catalog_plan()), None).unwrap()
+}
+
+/// The seat's provider catalog: walks `p` and `q` and the member `m` walked on its own.
+fn catalog_plan() -> Arc<CatalogPlan> {
     use crate::config::{self, providers};
     use crate::plane_driver::provider_catalog::ProviderPlane;
     let grammar = crate::tests::pools_grammar("seat");
@@ -205,13 +218,7 @@ fn catalog_routes_with(scope_kind: Option<Arc<str>>) -> RequestRoutes {
         }],
     )
     .unwrap();
-    RequestRoutes::new(
-        "seat",
-        scope_kind,
-        Some(Arc::new(resolved.catalogs.remove("seat").unwrap())),
-        None,
-    )
-    .unwrap()
+    Arc::new(resolved.catalogs.remove("seat").unwrap())
 }
 
 #[test]
