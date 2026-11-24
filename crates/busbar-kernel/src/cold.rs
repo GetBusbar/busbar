@@ -7,37 +7,6 @@
 //! `#[cold]` or `#[inline(never)]`; none holds a loop or sweeps request data (BP17). Each section
 //! is named for the request-path module it serves.
 
-// --- hooks::text_cut ---
-
-/// `hooks::text_cut`: mark `field` cut for `plugin` (the first cut of that field, or of anything
-/// from that plugin): its shared name, and whether this was the first such cut. A plugin's name is
-/// keyed once, on its first cut text, and shared from then on.
-#[cold]
-pub(crate) fn text_cut_latch(
-    plugin: &str,
-    field: busbar_contract::hook_wire::reply::TextField,
-) -> (std::sync::Arc<str>, bool) {
-    use crate::hooks::text_cut::{bit, WARNED};
-    let mut guard = WARNED.write().unwrap_or_else(|e| e.into_inner());
-    let map = guard.get_or_insert_with(foldhash::HashMap::default);
-    match map
-        .get_key_value(plugin)
-        .map(|(name, _)| std::sync::Arc::clone(name))
-    {
-        Some(name) => {
-            let bits = map.entry(std::sync::Arc::clone(&name)).or_default();
-            let first = *bits & bit(field) == 0;
-            *bits |= bit(field);
-            (name, first)
-        }
-        None => {
-            let name: std::sync::Arc<str> = std::sync::Arc::from(plugin);
-            map.insert(std::sync::Arc::clone(&name), bit(field));
-            (name, true)
-        }
-    }
-}
-
 // Sections as submodules (cold/<section>.rs), so the slices that fill them do not collide.
 pub(crate) mod auth;
 pub(crate) mod export_pump;
