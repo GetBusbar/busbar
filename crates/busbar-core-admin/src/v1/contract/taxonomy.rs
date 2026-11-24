@@ -91,7 +91,6 @@ pub enum Cond {
     GovernanceOff,
     NoSigningKey,
     IdempotencyInFlight,
-    RecoveryConflict,
     AtKeyCap,
     /// A PATCH would re-enable a revoked key. Revoked is terminal (BUSBAR-4044).
     KeyRevoked,
@@ -167,7 +166,6 @@ impl Cond {
             Cond::GovernanceOff => "governance_off",
             Cond::NoSigningKey => "no_signing_key",
             Cond::IdempotencyInFlight => "idempotency_in_flight",
-            Cond::RecoveryConflict => "recovery_conflict",
             Cond::AtKeyCap => "at_key_cap",
             Cond::KeyRevoked => "key_revoked",
             Cond::ParentWithoutGroup => "parent_without_group",
@@ -222,9 +220,6 @@ impl Cond {
             Cond::StillParent => "another group still names it as parent",
             Cond::GovernanceOff => "governance is not enabled on this server",
             Cond::NoSigningKey => "no signing key is configured for signed-token minting",
-            Cond::RecoveryConflict => {
-                "the retained operation, recovery version, verdict or resolution authority conflicts with the request"
-            }
             Cond::IdempotencyInFlight => "an `Idempotency-Key` request is already in flight",
             Cond::AtKeyCap => "the group is at the `limits.max_keys_per_principal` cap",
             Cond::KeyRevoked => "the key is revoked, and a revoked key is never re-enabled",
@@ -360,10 +355,6 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
         };
     }
     match (method, rel) {
-        (Post, "/ledger/recovery/list") => de![Validation / MalformedBody],
-        (Post, "/ledger/recovery/resolve") => {
-            de![Validation / MalformedBody, Conflict / RecoveryConflict]
-        }
         (Post, "/hooks") => de![
             Validation / MalformedBody,
             Validation / MalformedIfMatch,

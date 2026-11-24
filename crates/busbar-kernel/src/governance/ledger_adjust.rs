@@ -263,6 +263,9 @@ impl GovState {
         action_id: Option<&str>,
     ) -> RecordStoreResult<Result<(), AdjustRefused>> {
         let _claim = self.correction_claims.claim_async(adj.key_id.into()).await;
+        if crate::governance::batch::seam::building() {
+            return self.correct_usage_cold(cost, adj, action_id).await;
+        }
         if self.resume_usage_correction(adj, action_id).await? {
             return Ok(Ok(()));
         }
@@ -300,6 +303,56 @@ impl GovState {
 
         let day = crate::governance::metering_bucket(epoch);
         self.correct_usage(cost, adj, day, action_id).await
+    }
+
+    /// THE SWITCH (D4): a correction is ONE candidate of its own (C1/C2X: its own signed
+    /// correction rows, exact predicates and its receipt in one commit), under the key's
+    /// correction claim the caller holds. Its operation id is the STABLE one derived from the
+    /// caller's action id (`correction_op_id`), so a retry of an outcome left unknown re-runs the
+    /// effect under the SAME id and the receipt answers AlreadyApplied (R1). Acknowledged only on
+    /// Applied or AlreadyApplied; nothing goes to custody.
+    async fn correct_usage_cold(
+        &self,
+        cost: &crate::cost::CostBasis,
+        adj: &Adjustment<'_, Count>,
+        action_id: Option<&str>,
+    ) -> RecordStoreResult<Result<(), AdjustRefused>> {
+        use crate::off_path::governance::correction_candidate::{
+            apply_correction_candidate, correction_op_id, correction_targets, CorrectionOutcome,
+            StoreCorrectionCells,
+        };
+        if let Err(refused) = check_epoch(adj.rate_card_epoch_ms, crate::store::now_ms()) {
+            return Ok(Err(refused));
+        }
+        if nonzero(adj.delta).next().is_none() {
+            return Ok(Err(AdjustRefused::Empty));
+        }
+        let key = match self.core_store()?.identity().get_key(adj.key_id).await {
+            Ok(Some(key)) => key,
+            Ok(None) => return Ok(Err(AdjustRefused::UnknownKey)),
+            Err(error) => {
+                return Ok(Err(AdjustRefused::Preparation {
+                    reason: crate::governance::rendered_error(std::convert::identity, error),
+                }));
+            }
+        };
+        let epoch = adj.rate_card_epoch_ms / 1_000;
+        let targets = correction_targets(cost, &key, adj.set, epoch);
+        let history = crate::rate_apply::dated_history();
+        let cells = StoreCorrectionCells::new(self.core_store()?);
+        match apply_correction_candidate(
+            &cells,
+            correction_op_id(action_id),
+            adj,
+            &targets,
+            history.as_deref(),
+            crate::store::now_ms(),
+        )
+        .await?
+        {
+            Ok(CorrectionOutcome::Applied(_) | CorrectionOutcome::AlreadyApplied) => Ok(Ok(())),
+            Err(refused) => Ok(Err(refused)),
+        }
     }
 
     pub async fn usage_adjustments_exact_async(

@@ -339,15 +339,22 @@ impl crate::governance::GovState {
         {
             return true;
         }
+        // THE SWITCH (E4): once the cold path is on, a dirty cell, a rolled window or a pending
+        // metering count is not governance's unsettled persistence: its counts left in a money
+        // tail when they were applied, and the node's final batch answers whether they committed
+        // (root `shutdown::incomplete`). Judged here they would fail every graceful stop, since
+        // nothing writes the shared cells any more.
+        let tailed = crate::governance::batch::seam::building();
         for index in 0..crate::governance::GOV_SHARDS {
             let map = self.budget.shard_at(index).read();
-            if map.values().any(|cell| {
-                cell.dirty
-                    || cell.flushing != 0
-                    || cell.correction.is_some()
-                    || !cell.rolled.is_empty()
-                    || !cell.rolled_eras.is_empty()
-            }) {
+            if map
+                .values()
+                .any(|cell| cell.flushing != 0 || cell.correction.is_some())
+                || (!tailed
+                    && map.values().any(|cell| {
+                        cell.dirty || !cell.rolled.is_empty() || !cell.rolled_eras.is_empty()
+                    }))
+            {
                 return true;
             }
         }
@@ -358,7 +365,7 @@ impl crate::governance::GovState {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .is_empty()
-            || state_metering_nonzero(&metering.shards[..])
+            || (!tailed && state_metering_nonzero(&metering.shards[..]))
         {
             return true;
         }

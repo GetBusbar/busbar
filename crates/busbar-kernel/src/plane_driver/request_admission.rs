@@ -597,6 +597,12 @@ impl RequestAllocation {
             return;
         }
         if let Some(governance) = &self.downgrades {
+            // THE SWITCH (E3, B5 part B): admission makes no store call. It opens this node's
+            // lease in memory; the tick renews grants into it ahead of use.
+            if crate::governance::batch::seam::building() {
+                governance.open_fleet_leases(&self.cost, &self.key, self.arrived);
+                return;
+            }
             self.fleet_admission = governance
                 .prepare_fleet_admission(
                     &self.cost,

@@ -1757,13 +1757,10 @@ async fn run(
         .as_ref()
         .and_then(|book| book.audit.as_ref().map(|audit| (book, audit)))
     {
-        // SEALING-FIX §3.9 floor (b): an Ephemeral journal's cut never passes the oldest audit
-        // line a checkpoint in custody names. Weak: governance owns the book's sinks.
-        let floor = governance.as_ref().map(|gov| {
-            let gov = Arc::downgrade(gov);
-            Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
-                as root::durability::notary::FloorHints
-        });
+        // SEALING-FIX §3.9 floor (b), THE SWITCH: no unit checkpoint is in custody, so no line is
+        // named by one and an Ephemeral journal's cut has no custody floor. A line's money commits
+        // in the same candidate as the line (`durability::money_tails`).
+        let floor: Option<root::durability::notary::FloorHints> = None;
         audit.start_notary(
             audit_seal_every,
             Arc::clone(&drain_clock),

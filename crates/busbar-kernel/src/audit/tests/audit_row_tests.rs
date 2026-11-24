@@ -881,8 +881,6 @@ const VERB_TABLE_ACTIONS: &[&str] = &[
     "commit_upgrade",
     "adjust",
     "amend_rate_history",
-    "recovery_list",
-    "recovery_resolve",
     "hook.attach",
     "hook.detach",
     "trust_approve",

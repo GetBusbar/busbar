@@ -418,9 +418,21 @@ impl GovState {
         });
         self.revoke_claimed_async(id, "key deleted", claim).await?;
         let _correction = self.correction_claims.claim_async(id.into()).await;
-        self.settle_correction_for_delete_async(id).await?;
-        let _budget = self.hold_budget_flush_deletion(id);
-        if self.budget_fee_obligated(id) {
+        let tailed = crate::governance::batch::seam::building();
+        if tailed {
+            // THE SWITCH (D5, designer 1 ruling F2): no correction custody and no budget flight
+            // exist, and the delete does not wait. It removes the key's STATE at once (no new
+            // admission; history is never touched) and returns. The key's money cell RETIRES by
+            // the entry rule: kept below while it holds counts not yet committed, let go by the
+            // release pass once its last tail committed and by the sweep once no admission holds
+            // it. A request still in flight ends against the kept cell (refund and release once).
+        } else {
+            self.settle_correction_for_delete_async(id).await?;
+        }
+        let _budget = (!tailed).then(|| self.hold_budget_flush_deletion(id));
+        if tailed {
+            // Money rides the tails waited for above: no budget flight to settle.
+        } else if self.budget_fee_obligated(id) {
             // FEE-DEBT r1: a native unit admitted on this key (the one its revocation cut
             // included) still owns the key's cell. The key goes; the cell is kept below for
             // the flusher to carry that unit's charge and refund to Applied, and the sweep
@@ -451,10 +463,11 @@ impl GovState {
         // Only the local memo/cell is retired; historical ledgers stay durable. A cell a
         // correction or a native fee observer still owns stays until the sweep retires it.
         let mut cells = self.budget.write(id);
-        if !cells
-            .get(id)
-            .is_some_and(|cell| cell.correction.is_some() || cell.fee_obligations != 0)
-        {
+        if !cells.get(id).is_some_and(|cell| {
+            // THE SWITCH: a cell changed after the flusher's committed watermark stays until
+            // the release pass lets it go (RT F3).
+            cell.correction.is_some() || cell.fee_obligations != 0 || (tailed && cell.dirty)
+        }) {
             cells.remove(id);
         }
         drop(cells);

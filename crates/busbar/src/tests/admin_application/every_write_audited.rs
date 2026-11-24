@@ -121,13 +121,6 @@ const REFUSED: &[(&str, &str, &str, Option<&str>)] = &[
         "/ledger/amend-rate-history",
         Some("{}"),
     ),
-    ("recovery_list", "POST", "/ledger/recovery/list", Some("{")),
-    (
-        "recovery_resolve",
-        "POST",
-        "/ledger/recovery/resolve",
-        Some("{}"),
-    ),
     (
         "put_hooks_name_attachments_target",
         "PUT",
