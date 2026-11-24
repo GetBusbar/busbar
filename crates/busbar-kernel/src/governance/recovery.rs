@@ -301,6 +301,9 @@ struct RecoveryAdoption {
     inspection: RecoveryInspection,
     resolution: RecoveryResolution,
     transitions: Vec<RecoveryEvent>,
+    /// RESOLVE-EVIDENCE: the receipt and empty ledger cells a not_landed verdict relied on, each
+    /// expected Absent in the handover's selection CAS; empty for any other verdict.
+    guards: std::sync::Arc<[busbar_contract::persistence::Predicate]>,
     imported: bool,
 }
 
@@ -677,15 +680,17 @@ impl RecoveryAdmin<'_> {
                 return Ok(item);
             }
             // A cross-node adoption meets the same ledger evidence as a local verdict: a
-            // foreign quarantine's receipt is just as gone after a removal.
-            if resolution.verdict == RecoveryVerdict::NotLanded
+            // foreign quarantine's receipt is just as gone after a removal. Admitted, the handover
+            // commits under the absences the verdict relied on, never read-then-write.
+            let guards = if resolution.verdict == RecoveryVerdict::NotLanded
                 && matches!(
                     event.state,
                     RecoveryState::Intent | RecoveryState::LandedUnknown
-                )
-            {
-                governance.refuse_not_landed_over_ledger(event).await?;
-            }
+                ) {
+                governance.refuse_not_landed_over_ledger(event).await?
+            } else {
+                Vec::new()
+            };
             let transitions = match event.kind {
                 RecoveryKind::Correction => {
                     super::GovState::stage_foreign_correction_verdict(event, &resolution)?
@@ -703,6 +708,7 @@ impl RecoveryAdmin<'_> {
                 inspection,
                 resolution: resolution.clone(),
                 transitions,
+                guards: guards.into(),
                 imported: false,
             };
             governance
@@ -785,7 +791,7 @@ impl RecoveryAdmin<'_> {
                 RecoveryError::Unavailable("recovery Store is not attached".into())
             })?;
         let selection = match sink
-            .adopt_verdict_selection(&resolution, &adoption.transitions)
+            .adopt_verdict_selection_guarded(&resolution, &adoption.transitions, &adoption.guards)
             .await
         {
             Ok(selection) => selection,
