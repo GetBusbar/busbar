@@ -447,7 +447,10 @@ fn walked<'p>(
     far: &mut Far,
 ) -> (Result<Attempted, SessionError>, Task<'p, Plane>) {
     *plane.upstream.lock().unwrap() = VecDeque::from([leg]);
-    let resolver = Resolver::new(host, None).with_route(7);
+    // A verified caller: only one ever causes a media session, an accept or a dial (D-ANON-MINT-NO-DIAL).
+    let resolver = Resolver::new(host, None)
+        .with_route(7)
+        .with_principal("alice", b"");
     let (mut task, first) = Task::begin(plane, &req(), b"", &Quiet).unwrap();
     finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
     let mut members = Walk {
