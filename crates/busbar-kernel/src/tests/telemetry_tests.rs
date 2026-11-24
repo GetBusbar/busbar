@@ -1034,6 +1034,90 @@ fn phase_observations_follow_callsites_and_survive_reload_without_off_metrics_bu
     assert!(later.1 >= generation.1);
 }
 
+/// A mounted plane's phase observation goes into the recording thread's own bank, never under the
+/// request store's process-wide state lock; the reader folds every thread's samples, so two threads
+/// recording at once produce the summed histogram.
+#[test]
+fn mounted_phase_records_into_the_thread_bank_and_two_threads_sum() {
+    const CHILD: &str = "BUSBAR_TEST_PHASE_BANK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let full = concat!(
+            module_path!(),
+            "::mounted_phase_records_into_the_thread_bank_and_two_threads_sum"
+        );
+        let (_, name) = full.split_once("::").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    const PLANE: &str = "telemetry-mounted-phase";
+    crate::plane_driver::registry::publish_planes(&[&TELEMETRY_PLANE, &TELEMETRY_MOUNTED_PHASE]);
+    crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let slots = AppSlots::build(&[("phase-set", vec![])], &[], |_| None, TELEMETRY_PLANE.key);
+    let protocol = declared_wire_formats(PLANE)[0];
+    let phase = slots.mounted[PLANE][0].phase[0];
+    let takes = || crate::snapshot::request_store::STATE_LOCK_TAKES.with(std::cell::Cell::get);
+    let record = |seconds: f64| {
+        request_finished_in(
+            &slots,
+            PLANE,
+            protocol,
+            MEMBER_SET_LABEL_UNRESOLVED,
+            "ok",
+            seconds,
+        );
+    };
+
+    let before = takes();
+    for _ in 0..100 {
+        record(0.001);
+    }
+    assert_eq!(
+        takes() - before,
+        0,
+        "a recorded phase took the process-wide request store lock on the request thread"
+    );
+    assert!(bank_internals::hist_chunk_materialized(phase));
+
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                start.wait();
+                for _ in 0..500 {
+                    record(0.002);
+                }
+                assert_eq!(takes(), 0, "a recording thread took the request store lock");
+            });
+        }
+    });
+
+    let projection = crate::snapshot::request_snapshot(32).unwrap();
+    let identity = projection
+        .identities
+        .iter()
+        .find(|identity| {
+            identity.plane == PLANE
+                && identity.phase == RESPONSE_READY
+                && identity.ingress_protocol == protocol
+        })
+        .expect("the mounted phase identity is captured");
+    assert_eq!(identity.count, 1100);
+    assert_eq!(identity.sum_us, 100 * 1000 + 1000 * 2000);
+    assert_eq!(identity.bins.iter().sum::<u64>(), 1100);
+    assert_eq!(identity.errors, 0);
+    assert_eq!(identity.client_errors, 0);
+}
+
 static TELEMETRY_MOUNTED_PHASE: crate::plane_driver::registry::PlaneDecl =
     crate::plane_driver::registry::PlaneDecl {
         declaration: crate::plane_driver::registry::PlaneDeclaration {
