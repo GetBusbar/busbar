@@ -11254,6 +11254,13 @@
         },
         "noun": "datagram_target_denied"
       },
+      "datagram_targets_refused_unjudged": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "datagram_targets_refused_unjudged"
+      },
       "diagnostic.raised": {
         "data_schema": {
           "additionalProperties": true,
