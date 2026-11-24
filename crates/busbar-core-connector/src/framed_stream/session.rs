@@ -2180,6 +2180,59 @@ fn finished<S>(flow: Flow, mut conn: TransportConn, mut io: DeliveryIo<S>) -> Ou
     }
 }
 
+/// [`finished`], and then what the framer's closing answer handed core is core's. A framer that
+/// closes the connection (CLOSE or CLOSE_ABORT) in the answer that also hands up the peer's last items
+/// (transport-ws on a caller's last message and its close frame read in one ingest: STREAM_BODY,
+/// STREAM_END, CLOSE) leaves them in `task.pending`; they go up the inbound lane in order, as the
+/// items read before EOF do. The outcome is fixed first (every open answer's verdict frozen, the
+/// connection let go), and what core feeds the session is let go before the lane is waited on: nothing
+/// can be written now, so no answer core is producing waits on this session while core reads the lane.
+/// A stream the closing answer itself opened is not served: its head and items stay unread. A core
+/// that let the lane go takes nothing more.
+async fn finished_handing_up<S>(
+    flow: Flow,
+    conn: TransportConn,
+    io: DeliveryIo<S>,
+    task: &mut Task,
+    lanes: &mut SessionLanes,
+) -> Outcome<S> {
+    let closed = matches!(flow, Flow::Closed | Flow::Aborted);
+    let outcome = finished(flow, conn, io);
+    if !closed || task.pending.is_empty() {
+        return outcome;
+    }
+    task.slots = Slots::default();
+    lanes.make();
+    let Some(ends) = lanes.ends.as_mut() else {
+        return outcome;
+    };
+    ends.feeds.close();
+    while ends.feeds.try_recv().is_ok() {}
+    ends.registrations.close();
+    while ends.registrations.try_recv().is_ok() {}
+    let mut opened: smallvec::SmallVec<[u64; 2]> = smallvec::SmallVec::new();
+    while let Some(item) = task.pending.pop_front() {
+        let stream = match &item {
+            Inbound::Head { stream, .. } => {
+                opened.push(*stream);
+                continue;
+            }
+            Inbound::Body { stream, .. }
+            | Inbound::Trailers { stream, .. }
+            | Inbound::Reset { stream, .. } => *stream,
+            Inbound::End(stream) | Inbound::Stalled(stream) => *stream,
+        };
+        if opened.contains(&stream) {
+            continue;
+        }
+        match ends.inbound.reserve().await {
+            Ok(permit) => permit.send(item),
+            Err(_) => break,
+        }
+    }
+    outcome
+}
+
 /// THE WAKE'S CLOCK: the session clock's one reading for this wake (the OS instant and the host's
 /// `mono` taken together), read the first time the wake asks and kept for the rest of it.
 fn wake_clock(at: &mut Option<(Instant, u64)>) -> (Instant, u64) {
@@ -2358,7 +2411,9 @@ where
         // A write turn's future exists only while the turn runs (see [`turn`]).
         match turn(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await {
             Flow::Go => {}
-            flow => return finished(flow, conn, io),
+            flow => {
+                return Box::pin(finished_handing_up(flow, conn, io, &mut task, &mut lanes)).await
+            }
         }
 
         loop {
@@ -2613,7 +2668,12 @@ where
                         .await;
                         match flow {
                             Flow::Go => continue,
-                            flow => return finished(flow, conn, io),
+                            flow => {
+                                return Box::pin(finished_handing_up(
+                                    flow, conn, io, &mut task, &mut lanes,
+                                ))
+                                .await
+                            }
                         }
                     } else {
                         // The stream output is over (its end mark, a reset), or the transport never
@@ -2659,7 +2719,10 @@ where
             }
             match turn(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await {
                 Flow::Go => {}
-                flow => return finished(flow, conn, io),
+                flow => {
+                    return Box::pin(finished_handing_up(flow, conn, io, &mut task, &mut lanes))
+                        .await
+                }
             }
         }
     }
