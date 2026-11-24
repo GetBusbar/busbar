@@ -2431,6 +2431,17 @@ fn session_ending(ran: &Result<Ran, SessionError>) -> SessionEnding {
     use super::timing::Reason;
     use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
     let (outcome, reason) = match ran {
+        // MEDIA-ANSWER-FIRST R6: the session answered its caller first and core ended it after (no FORWARD
+        // within the window, or a walk that served no member): the delivered answer stays the line's status,
+        // the walk's outcome is the unit's, elected once.
+        Ok(Ran {
+            after_answer: Some(Reason::Refused(code)),
+            ..
+        }) => ("refused", Some(Reason::Refused(*code))),
+        Ok(Ran {
+            after_answer: Some(Reason::Failed(code)),
+            ..
+        }) => ("failed", Some(Reason::Failed(*code))),
         Ok(ran) if ran.exhausted => ("failed", Some(Reason::Refused(R_NO_ROUTE))),
         // The unit's output gates refused what its member answered (pm/OUTPUT-GATE-DESIGN.md section 3).
         Ok(Ran {
