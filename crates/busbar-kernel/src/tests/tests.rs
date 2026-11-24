@@ -801,6 +801,41 @@ pub(crate) fn pools_plane(
     }
 }
 
+/// The llm plane as a described plane row (the fallback plane, root term `pools`, scope kind
+/// `pool`, its 1.5.5 nouns): what a test binds when it reads a 1.5.5 limit's `pool:` scope key or
+/// pins a refusal in the llm plane's words. Core spells no scope kind of its own; a limit's scope
+/// key is a word an admitted plane declares (`config::groups::scope_kinds`).
+pub(crate) const LLM_DESCRIBED: crate::test_hooks::member_sets::Described =
+    crate::test_hooks::member_sets::Described {
+        key: LLM,
+        fallback: true,
+        root_term: POOLS,
+        words: busbar_contract::member_set::MemberSetWords {
+            set: "pool",
+            sets: "pools",
+            member: "model",
+            members: "models",
+        },
+        scope_kinds: &["pool"],
+        member_paths: &["/models/*"],
+        member_set_paths: &["/*"],
+    };
+
+/// Publish the llm plane ([`LLM_DESCRIBED`]) as the process's one registered plane, as a boot that
+/// admits plane-llm does: its scope kind `pool` is then a limit's scope key.
+pub(crate) fn bind_llm_plane() {
+    bind_llm_plane_as(LLM);
+}
+
+/// [`bind_llm_plane`] under the plane instance `instance`: for a test whose seat is the models plane
+/// under its own instance name (so the seat declares the scope kind `pool`).
+pub(crate) fn bind_llm_plane_as(instance: &'static str) {
+    crate::test_hooks::member_sets::bind(&[crate::test_hooks::member_sets::Described {
+        key: instance,
+        ..LLM_DESCRIBED
+    }]);
+}
+
 /// The llm plane's member-set facts as plane-llm states them: members at `/models/*`, member sets
 /// at `/*`, its nouns and its want key.
 pub(crate) const LLM_SETS: crate::config::member_sets::MemberSetDecl<'static> =

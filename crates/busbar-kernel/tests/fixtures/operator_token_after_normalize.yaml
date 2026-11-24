@@ -90,7 +90,7 @@ pools:
     members:
       - model: claude-sonnet
       - model: gpt-4o
-    on_exhausted: { fallback_pool: overflow }
+    on_exhausted: { fallback_set: overflow }
   overflow:
     members:
       - model: claude-haiku

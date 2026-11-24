@@ -61,6 +61,7 @@ fn command_scope_cannot_alias_a_catalog_or_an_unrelated_default_registration() {
 
 #[tokio::test]
 async fn command_uses_original_pool_chain_and_one_request_count() {
+    crate::tests::bind_llm_plane();
     use crate::config::groups::GroupCfg;
     use crate::plane_driver::{EndPost, PlaneMoney};
     struct Posted;
@@ -1014,10 +1015,11 @@ fn member_granted_section_pool_walks_only_the_granted_members() {
     );
 }
 
-/// Errata §2.3 R5: member-granted pools apply to the core kind `pool` only; any other declared
-/// kind keeps R2 (the pool's own name).
+/// Errata §2.3 R5, kind-generic (ZW-228): a member-granted set is gated on its members under any
+/// declared scope kind, not only `pool`: a key granting member m1 of kind `server` reaches p on m1
+/// alone, and p's own name is no grant. No kind is singled out.
 #[test]
-fn member_granted_is_ignored_for_a_non_pool_kind() {
+fn member_granted_gates_any_declared_kind_on_its_members() {
     let routes = section_routes("server");
     let walk_of = |unit: u64, key: Arc<VirtualKey>| {
         let (ctx, _lease) = context_with_key(unit, key);
@@ -1028,11 +1030,13 @@ fn member_granted_is_ignored_for_a_non_pool_kind() {
     };
     assert_eq!(
         walk_of(64, server_scoped("member", &["m1"])),
-        Err(AdmissionError::Scope)
+        Ok(Some(lanes(&["m1"]))),
+        "a key granting member m1 reaches p, and only m1"
     );
     assert_eq!(
         walk_of(65, server_scoped("name", &["p"])),
-        Ok(Some(lanes(&["m1", "m2"])))
+        Err(AdmissionError::Scope),
+        "a member-granted set's own name is no grant"
     );
 }
 
