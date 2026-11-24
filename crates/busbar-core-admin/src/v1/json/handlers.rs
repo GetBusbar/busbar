@@ -1923,9 +1923,28 @@ fn record_group_version(installed: &Arc<busbar_kernel::state::App>, actor: &str,
     installed.record_version(actor, summary);
 }
 
+/// `GET /audit`: the presenting principal is the subject of a refused cursor's audit row.
+pub(crate) async fn get_audit_for(
+    principal: Option<axum::Extension<busbar_kernel::auth::AuthPrincipal>>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let principal = principal.map_or_else(String::new, |p| p.0.actor_id().to_string());
+    audit_feed(&principal, headers, q).await
+}
+
+#[cfg(test)]
 pub(crate) async fn get_audit(
     headers: axum::http::HeaderMap,
     Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    audit_feed("", headers, q).await
+}
+
+async fn audit_feed(
+    principal: &str,
+    headers: axum::http::HeaderMap,
+    q: std::collections::HashMap<String, String>,
 ) -> Response {
     // A cursor too long for a URL (more than 2 KB: a fleet of many chains) comes in this header.
     let header = match headers.get(cursor::CURSOR_HEADER).map(|v| v.to_str()) {
@@ -1938,7 +1957,8 @@ pub(crate) async fn get_audit(
             )
         }
     };
-    get_audit_on_with(
+    get_audit_as(
+        principal,
         q,
         header.as_deref(),
         &busbar_kernel::audit::auditlog::AUDIT_LOG,
@@ -1954,7 +1974,17 @@ pub(super) async fn get_audit_on(
     get_audit_on_with(q, None, log).await
 }
 
+#[cfg(test)]
 pub(super) async fn get_audit_on_with(
+    q: std::collections::HashMap<String, String>,
+    header_cursor: Option<&str>,
+    log: &busbar_kernel::audit::auditlog::PlaneAuditLog,
+) -> Response {
+    get_audit_as("", q, header_cursor, log).await
+}
+
+async fn get_audit_as(
+    principal: &str,
     q: std::collections::HashMap<String, String>,
     header_cursor: Option<&str>,
     log: &busbar_kernel::audit::auditlog::PlaneAuditLog,
@@ -2037,10 +2067,11 @@ pub(super) async fn get_audit_on_with(
         Some(key) => match AuditPosition::parse_in(key, &scope) {
             Some(at) => Some(at),
             None => {
+                AuditPosition::note_refused(key, &scope, principal);
                 return err_json_cond(
                     &AdminError::Validation("invalid pagination cursor".into()),
                     Cond::MalformedCursor,
-                )
+                );
             }
         },
     };

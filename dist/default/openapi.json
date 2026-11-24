@@ -11065,6 +11065,13 @@
         },
         "noun": "adjust"
       },
+      "admin.audit_cursor_refused": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "admin"
+      },
       "admin.auth_throttled": {
         "data_schema": {
           "additionalProperties": true,
