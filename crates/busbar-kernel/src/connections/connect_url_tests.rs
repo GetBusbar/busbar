@@ -283,7 +283,9 @@ fn the_refusal_is_followed_by_the_url() {
     let url = format!("{PREFIX}abc");
     let mut out = Reply::new();
     connect_required(&mut out, &refusal(R_CONNECT_REQUIRED), &url).expect("fits");
-    let recs: Vec<_> = Records::new(out.as_bytes()).flatten().collect();
+    let recs: Vec<_> = Records::new(out.as_bytes())
+        .collect::<Result<_, _>>()
+        .expect("well-formed reply");
     assert_eq!(recs.len(), 2);
     assert_eq!(recs[0].tag, tag::REFUSAL);
     let (head, _) = recs[0].pod_tail::<RefusalRec>().expect("REFUSAL");
@@ -301,8 +303,7 @@ fn only_connect_required_carries_a_url_and_never_an_oversized_one() {
     connect_required(&mut long, &refusal(R_CONNECT_REQUIRED), &oversized).expect("fits");
     for out in [other, long] {
         let tags: Vec<u16> = Records::new(out.as_bytes())
-            .flatten()
-            .map(|r| r.tag)
+            .map(|r| r.expect("well-formed reply").tag)
             .collect();
         assert_eq!(tags, vec![tag::REFUSAL]);
     }

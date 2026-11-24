@@ -240,7 +240,12 @@ fn bounded() -> (Arc<Http>, Arc<UpgradePipe>, tokio::time::Instant) {
 }
 
 async fn next_event(pipe: &UpgradePipe) -> ClientEvent {
-    std::future::poll_fn(|cx| pipe.caller.poll_message(cx)).await
+    tokio::time::timeout(
+        LIMIT + Duration::from_secs(1),
+        std::future::poll_fn(|cx| pipe.caller.poll_message(cx)),
+    )
+    .await
+    .expect("the caller event arrives within the fixture deadline")
 }
 
 /// An upgraded session is bounded. A session idle at its limit (a caller that is connected and

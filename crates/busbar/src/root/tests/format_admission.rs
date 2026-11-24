@@ -94,7 +94,9 @@ fn exercise_conversion(from: u32, expected: &[u8], audit_count: usize) {
         rt.handle().clone(),
     );
     let rows = now.scan(DATA_NS, None, 16).unwrap().rows;
-    assert_eq!(rows.len(), 5);
+    let mut keys: Vec<_> = rows.iter().map(|(key, _)| key.clone()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, (0..5u8).map(|key| vec![key]).collect::<Vec<_>>());
     assert!(rows.iter().all(|(_, value)| value.to_vec() == expected));
     let published = now.read(ns, &manifest.key).unwrap().unwrap().to_vec();
     assert_eq!(published[8..12], 2u32.to_le_bytes());

@@ -5,15 +5,34 @@ use super::{early_cli_flags_of, render_help, Argv};
 
 #[test]
 fn the_list_plugins_header_heads_the_row_formats_columns() {
-    let names: Vec<&str> = super::LIST_PLUGINS_HEADER.split_whitespace().collect();
-    assert_eq!(names.len(), 7, "six columns and STATUS");
-    assert_eq!(
-        super::LIST_PLUGINS_HEADER,
-        format!(
-            "{:<34} {:<24} {:<12} {:<6} {:<9} {:<24} {}",
-            names[0], names[1], names[2], names[3], names[4], names[5], names[6]
-        )
-    );
+    let names = [
+        "FILE",
+        "NAME",
+        "ALIAS",
+        "KIND",
+        "VERSION",
+        "SIGNATURE",
+        "STATUS",
+    ];
+    let values = [
+        "demo.tar.gz",
+        "inventory",
+        "example",
+        "store",
+        "1.2.3",
+        "trusted",
+        "ready",
+    ];
+    let row = super::PluginInventoryRow(values).to_string();
+    for (heading, value) in names.into_iter().zip(values) {
+        assert_eq!(
+            row.find(value).expect("row has the value"),
+            super::LIST_PLUGINS_HEADER
+                .find(heading)
+                .expect("header has the heading"),
+            "{heading}"
+        );
+    }
 }
 
 #[test]

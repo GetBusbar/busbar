@@ -125,16 +125,18 @@ models:
     .unwrap();
 
     let stderr_path = dir.join("stderr.log");
-    let mut child = product(&[
-        "--principal-transition",
-        receipt.to_str().expect("the receipt path is UTF-8"),
-        "--transition-action",
-        "initialize-fresh-and-serve",
-    ])
-    .stdout(Stdio::null())
-    .stderr(std::fs::File::create(&stderr_path).unwrap())
-    .spawn()
-    .expect("spawn busbar");
+    let mut child = common::boot::Reap(
+        product(&[
+            "--principal-transition",
+            receipt.to_str().expect("the receipt path is UTF-8"),
+            "--transition-action",
+            "initialize-fresh-and-serve",
+        ])
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&stderr_path).unwrap())
+        .spawn()
+        .expect("spawn busbar"),
+    );
     let read = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
 
     let deadline = Instant::now() + Duration::from_secs(30);

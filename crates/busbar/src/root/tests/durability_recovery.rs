@@ -124,6 +124,32 @@ async fn a_chain_break_is_on_the_chain_after_a_restart_over_the_same_store() {
     );
 }
 
+#[tokio::test]
+async fn a_late_confirmation_leaves_the_next_break_in_custody() {
+    let (book, _) = boot(crate::root::real_store::core().await).await;
+    let journal = book.lock().unwrap().runtime_journal();
+    let recovery = NodeRecovery {
+        book,
+        pending: Mutex::new(None),
+        store: STORE.into(),
+    };
+    let entry = || {
+        let mut body = BodyWriter::new();
+        body.text(OPERATOR_BREAK_TAG).num(1);
+        Entry::new(RecordClass::ChainBreak, body.finish()).at(1, 0)
+    };
+    let first = journal.stage_run(&[entry()]).unwrap();
+    *recovery.pending.lock().unwrap() = Some(first.clone());
+    journal.confirm(&first).await.unwrap();
+    recovery.confirmed(&first);
+    let second = journal.stage_run(&[entry()]).unwrap();
+    *recovery.pending.lock().unwrap() = Some(second.clone());
+    recovery.confirmed(&first);
+    recovery.chain_break(&admin()).await.unwrap();
+    assert!(journal.is_confirmed(&second).unwrap());
+    assert_eq!(breaks(&verified_chain(&recovery.book).await), 2);
+}
+
 async fn events_of<F: std::future::Future>(run: F) -> (F::Output, Vec<String>) {
     #[derive(Clone, Default)]
     struct EventLog(Arc<Mutex<Vec<String>>>);

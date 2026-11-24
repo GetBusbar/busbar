@@ -944,11 +944,45 @@ pub(crate) async fn seek(view: &dyn AuditView, from_ms: u64, head: u64) -> Resul
         match arrived? {
             Some(ms) if ms < from_ms => lo = mid + 1,
             Some(_) => hi = mid,
-            // A position not retained is before every retained one: search above it.
-            None => lo = mid + 1,
+            // Certificates use positions without a unit. Resolve the missing midpoint
+            // against the nearest preceding retained unit, then resume binary search.
+            None => match preceding_unit(view, lo, mid).await? {
+                Some((seq, ms)) if ms >= from_ms => hi = seq,
+                _ => lo = mid + 1,
+            },
         }
     }
     Ok(lo)
+}
+
+/// Find the nearest unit in [lo, end), skipping certificate-only windows.
+async fn preceding_unit(
+    view: &dyn AuditView,
+    lo: u64,
+    mut end: u64,
+) -> Result<Option<(u64, u64)>, ()> {
+    loop {
+        let floor = lo.max(view.retained_from().unwrap_or(lo));
+        if end <= floor {
+            return Ok(None);
+        }
+        let start = end.saturating_sub(AUDIT_RING as u64).max(floor);
+        let mut found = Err(());
+        view.read_window(start, end - 1, &mut |_chain, records| {
+            found = records.ok_or(()).map(|records| {
+                records
+                    .iter()
+                    .filter(|row| row.seq >= start && row.seq < end)
+                    .max_by_key(|row| row.seq)
+                    .map(|row| (row.seq, arrived_at_ms(row)))
+            });
+        })
+        .await;
+        if let Some(unit) = found? {
+            return Ok(Some(unit));
+        }
+        end = start;
+    }
 }
 
 fn json_answer(status: u16, body: Vec<u8>) -> AdminAnswer {
@@ -957,6 +991,17 @@ fn json_answer(status: u16, body: Vec<u8>) -> AdminAnswer {
         headers: vec![("content-type".to_string(), "application/json".to_string())],
         body,
     }
+}
+
+fn expired_cursor_answer(node: u64, first: u64) -> AdminAnswer {
+    let oldest = Cursor { node, next: first }.encode();
+    refused(
+        410,
+        "invalid_request",
+        Some("cursor_expired"),
+        "the cursor's position is no longer retained",
+        Some(("oldest_available", oldest.as_str())),
+    )
 }
 
 fn refused(
@@ -1049,17 +1094,8 @@ pub(crate) async fn records_answer(
         Ok(scanned) => scanned,
         Err(()) => return refused(503, "unavailable", None, "the chain did not answer", None),
     };
-    if let Some(cursor) = cursor {
-        if let Some(first) = scanned.expired(view, cursor.next) {
-            let oldest = Cursor { node, next: first }.encode();
-            return refused(
-                410,
-                "invalid_request",
-                Some("cursor_expired"),
-                "the cursor's position is no longer retained",
-                Some(("oldest_available", oldest.as_str())),
-            );
-        }
+    if let Some(first) = cursor.and_then(|cursor| scanned.expired(view, cursor.next)) {
+        return expired_cursor_answer(node, first);
     }
     let mut head = head;
     if query.wait > 0 && scanned.items.is_empty() && scanned.next >= head {
@@ -1070,6 +1106,11 @@ pub(crate) async fn records_answer(
             Ok(scanned) => scanned,
             Err(()) => return refused(503, "unavailable", None, "the chain did not answer", None),
         };
+        if cursor.is_some() {
+            if let Some(first) = scanned.expired(view, at) {
+                return expired_cursor_answer(node, first);
+            }
+        }
     }
     let items = priced(scanned.items);
     let page = RecordsPage {

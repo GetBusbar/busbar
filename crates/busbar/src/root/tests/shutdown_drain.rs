@@ -178,7 +178,13 @@ async fn a_held_retirement_write_is_detached_and_the_writer_stays_open() {
     let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
     let drain = seen.drain(DrainClock::new(SHORT));
     coordinate_test(&drain, &shutdown_tx);
-    let (code, _) = finished(post, &drain).await;
+    let mut finishing = std::pin::pin!(finish(post, &drain));
+    let code = tokio::time::timeout(SHORT + SLACK, async {
+        super::tests::until_entered(finishing.as_mut(), &gate).await;
+        finishing.await
+    })
+    .await
+    .expect("the blocked retirement ends within the drain budget plus slack");
     assert_eq!(code, 75, "an unconfirmed retirement is never a clean exit");
     assert!(drain.detached() >= 1, "the retirement was detached");
     // At exit the writer is open (the held write is the lease release, before retirement).
@@ -276,10 +282,12 @@ async fn a_second_signal_ends_the_drain_at_once() {
     let returned = std::time::Instant::now();
     signals.await.unwrap();
     let signalled = signalled.lock().unwrap().expect("the second signal fired");
+    let elapsed = returned
+        .checked_duration_since(signalled)
+        .expect("the drain cannot finish before the second signal");
     assert!(
-        returned.duration_since(signalled) < Duration::from_millis(100),
-        "the deadline branch within 100 ms of the second signal: {:?}",
-        returned.duration_since(signalled)
+        elapsed < Duration::from_millis(100),
+        "the deadline branch within 100 ms of the second signal: {elapsed:?}"
     );
     assert_eq!(code, 75);
     assert!(drain.clock().expired());

@@ -372,6 +372,26 @@ async fn records_wait_wakes() {
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
 
+#[tokio::test]
+async fn records_wait_returns_expired_when_the_resume_position_is_retired() {
+    let view = Memory::sealed([1_000]);
+    let (_, first) = page(&view, "").await;
+    let query = format!("?wait=20&cursor={}", first["next_cursor"].as_str().unwrap());
+    let mut read = std::pin::pin!(page(&view, &query));
+    tokio::select! {
+        biased;
+        _ = &mut read => panic!("a caught-up long poll should wait"),
+        () = std::future::ready(()) => {}
+    }
+    view.seal(2_000);
+    view.seal(3_000);
+    view.0.lock().unwrap().1.retain(|record| record.seq >= 3);
+    crate::root::durability::records_pulse().notify_waiters();
+
+    let (status, body) = read.await;
+    assert_eq!(status, 410, "{body}");
+}
+
 /// Admits the fallback plane: an unqualified (1.5.5) lane is served under its root term, read off
 /// its declaration (the llm plane's image declares `pools`; test code may spell it).
 fn bind_fallback_plane() {
@@ -1091,4 +1111,19 @@ async fn seek_refuses_an_unavailable_midpoint() {
         crate::root::units_admin::records::seek(&Missing, 100, 5).await,
         Err(())
     );
+}
+
+#[tokio::test]
+async fn records_from_ms_does_not_skip_units_before_a_non_unit_position() {
+    let view = Memory::sealed([1_000, 2_000, 3_000, 4_000, 5_000]);
+    // Model the AuditView contract: a certificate occupies position 3 but is not
+    // a unit row. The chain head remains 6, making 3 the first seek midpoint.
+    view.0.lock().unwrap().1.retain(|record| record.seq != 3);
+    let (status, body) = page(&view, "?from_ms=2000").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(seqs(&body), vec![2, 4, 5]);
+    let (status, body) = page(&view, "?from_ms=6000").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(seqs(&body).is_empty());
+    assert_eq!(body["complete"], true);
 }

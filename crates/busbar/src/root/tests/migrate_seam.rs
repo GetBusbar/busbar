@@ -185,14 +185,7 @@ fn a_stamped_boot_reads_config_yaml_alone() {
     };
     assert_eq!(run_in(&config, false, false, &probe), Ok(()));
     assert_eq!(*paths.borrow(), [config.clone()]);
-    assert!(
-        !variables
-            .borrow()
-            .iter()
-            .any(|name| name == "BUSBAR_CONFIG_OVERLAY"),
-        "{:?}",
-        variables.borrow()
-    );
+    assert_eq!(*variables.borrow(), [MIGRATED_ENV.to_owned()]);
     assert!(PENDING.get().is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1009,6 +1002,7 @@ mod records_step {
         let rt = runtime();
         let store = store(&rt);
         put(&store, IMPORT_NS, &fixture());
+        let before = all(&store, IMPORT_NS);
         let scratch = Scratch::new("records-328");
         let config = scratch.config(super::CONFIG_1_5_5);
         let plan = super::step1(&config, false, false, &super::accept)
@@ -1028,8 +1022,9 @@ mod records_step {
             refused.contains("a plane refused the settled document"),
             "{refused}"
         );
-        assert!(
-            !all(&store, IMPORT_NS).is_empty(),
+        assert_eq!(
+            all(&store, IMPORT_NS),
+            before,
             "IMPORT is untouched: the store was not converted"
         );
         assert!(!has_native_key(&store), "no native record was written");

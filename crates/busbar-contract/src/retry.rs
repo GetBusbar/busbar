@@ -70,7 +70,7 @@ impl Backoff {
 /// `every` spread by ±`spread` (a fraction, `0.1` = ±10 %), bounded by [`FLOOR`] and [`Duration::MAX`].
 #[must_use]
 pub fn spread(every: Duration, spread: f64, unit: f64) -> Duration {
-    let factor = 1.0 - spread + 2.0 * spread * clamp_unit(unit);
+    let factor = 1.0 + spread * (2.0 * clamp_unit(unit) - 1.0);
     saturating_scale(every, factor.max(0.0)).max(FLOOR)
 }
 

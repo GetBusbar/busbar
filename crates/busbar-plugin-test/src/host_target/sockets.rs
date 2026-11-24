@@ -446,30 +446,7 @@ impl SocketTargets {
         let deadline = self.deadline(cx, self.limits.connect)?;
         let (key, config) = self.plan(cx, &n)?;
         let owner = (cx.instance, cx.chain, id);
-        let (entry, conn, reused) = {
-            let mut s = lock(&self.state);
-            s.idle
-                .retain(|i| i.since.elapsed() < self.limits.idle_lifetime);
-            if let Some(at) = s.idle.iter().position(|i| i.conn.key == key) {
-                let idle = s.idle.swap_remove(at);
-                (idle.entry, Some(idle.conn), true)
-            } else {
-                if self.count.load(Ordering::Acquire) >= self.limits.live {
-                    return Err(NeedErr::Limit);
-                }
-                self.count.fetch_add(1, Ordering::AcqRel);
-                (
-                    Arc::new(Entry {
-                        revoked: AtomicBool::new(false),
-                        notify: Notify::new(),
-                        shutdown: Mutex::new(None),
-                        count: Arc::clone(&self.count),
-                    }),
-                    None,
-                    false,
-                )
-            }
-        };
+        let (entry, conn, reused) = self.reserve(&key)?;
         let lease = Lease {
             host: self,
             owner,
@@ -505,6 +482,35 @@ impl SocketTargets {
             id,
             pooled,
         })
+    }
+    /// Reserve under the same lock that publishes the finish verdict: a previously planned
+    /// opening cannot acquire a physical reservation after finish succeeds.
+    fn reserve(&self, key: &ConnKey) -> Result<(Arc<Entry>, Option<Connection>, bool), NeedErr> {
+        let mut s = lock(&self.state);
+        if s.finished {
+            return Err(NeedErr::Closed);
+        }
+        s.idle
+            .retain(|i| i.since.elapsed() < self.limits.idle_lifetime);
+        if let Some(at) = s.idle.iter().position(|i| &i.conn.key == key) {
+            let idle = s.idle.swap_remove(at);
+            Ok((idle.entry, Some(idle.conn), true))
+        } else {
+            if self.count.load(Ordering::Acquire) >= self.limits.live {
+                return Err(NeedErr::Limit);
+            }
+            self.count.fetch_add(1, Ordering::AcqRel);
+            Ok((
+                Arc::new(Entry {
+                    revoked: AtomicBool::new(false),
+                    notify: Notify::new(),
+                    shutdown: Mutex::new(None),
+                    count: Arc::clone(&self.count),
+                }),
+                None,
+                false,
+            ))
+        }
     }
     fn take(&self, cx: &Caller<'_>, id: u64) -> Result<Lease<'_>, NeedErr> {
         let owner = (cx.instance, cx.chain, id);
@@ -895,6 +901,35 @@ pub use session::{SocketCaller, SocketSession};
 #[cfg(test)]
 mod history_tests {
     use super::*;
+    #[test]
+    fn a_planned_open_cannot_reserve_after_finish() {
+        let targets = SocketTargets::new(Limits {
+            connect: Duration::from_secs(1),
+            io: Duration::from_secs(1),
+            live: 1,
+            idle: 1,
+            idle_lifetime: Duration::from_secs(1),
+            read: 64,
+        })
+        .expect("limits");
+        // Planning has produced this value but has not reserved anything yet.
+        let planned = ConnKey {
+            instance: 1,
+            generation: 0,
+            addr: "127.0.0.1:1234".parse().expect("address"),
+            mode: 0,
+            sni: String::new(),
+            alpn: String::new(),
+            trust: 0,
+            cert: None,
+            egress: 0,
+        };
+        targets.finish().expect("no outstanding reservation");
+        assert!(matches!(targets.reserve(&planned), Err(NeedErr::Closed)));
+        assert_eq!(targets.count.load(Ordering::Acquire), 0);
+        assert!(lock(&targets.state).slots.is_empty());
+    }
+
     #[test]
     fn event_overflow_is_bounded_and_cannot_silently_pass() {
         let mut state = State::default();

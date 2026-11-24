@@ -727,12 +727,22 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
         );
         assert_eq!(
             busbar_kernel::config::limits::installed().map(|limits| limits.request_body_max_bytes),
-            before_limits.map(|limits| limits.request_body_max_bytes)
+            before_limits
+                .as_ref()
+                .map(|limits| limits.request_body_max_bytes)
         );
         faults
             .refuse
             .store(false, std::sync::atomic::Ordering::SeqCst);
         let (next, limits) = build(fee, Some(&before)).await;
+        let candidate_body_max = next.limits.as_ref().unwrap().request_body_max_bytes;
+        assert_ne!(
+            before_limits
+                .as_ref()
+                .map(|limits| limits.request_body_max_bytes),
+            Some(candidate_body_max),
+            "the candidate must change the installed limit"
+        );
         handle
             .reload_rates_and_swap(
                 next.clone(),
@@ -744,6 +754,11 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
             .unwrap();
         assert!(Arc::ptr_eq(&handle.load(), &next));
         assert_eq!(handle.load().config_version, before.config_version + 1);
+        assert_eq!(
+            busbar_kernel::config::limits::installed().map(|limits| limits.request_body_max_bytes),
+            Some(candidate_body_max),
+            "confirmed publication installs the candidate's limit"
+        );
         assert_eq!(store.own(), Some((candidate, card)));
         assert_eq!(
             PriceTableRepricer

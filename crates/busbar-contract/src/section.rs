@@ -184,11 +184,8 @@ where
     use serde::de::Error as _;
 
     // Each member is read as serde_yaml read a `Value`: repeated keys refused, tags kept.
-    let mut raw: indexmap::IndexMap<String, crate::yaml::Value> =
-        indexmap::IndexMap::<String, crate::yaml::UntypedValue>::deserialize(deserializer)?
-            .into_iter()
-            .map(|(name, value)| (name, value.0))
-            .collect();
+    let mut raw =
+        indexmap::IndexMap::<String, crate::yaml::UntypedValue>::deserialize(deserializer)?;
 
     for reserved in RESERVED_SECTION_KEYS {
         if *reserved == USAGE_OBSERVATIONS_KEY {
@@ -196,7 +193,7 @@ where
         }
         if raw
             .get(*reserved)
-            .is_some_and(|v| matches!(v, crate::yaml::Value::Map(_)))
+            .is_some_and(|v| matches!(&v.0, crate::yaml::Value::Map(_)))
         {
             return Err(D::Error::custom(reserved_name_refusal(
                 section, noun, reserved,
@@ -206,17 +203,19 @@ where
 
     let hooks: Vec<String> = match raw.shift_remove("hooks") {
         None => Vec::new(),
-        Some(v) => crate::yaml::from_value::<Vec<String>>(v).map_err(|e| {
-            D::Error::custom(format!(
-                "the reserved `{section}.hooks:` all-{section} attach must be a list of hook \
+        Some(crate::yaml::UntypedValue(v)) => {
+            crate::yaml::from_value::<Vec<String>>(v).map_err(|e| {
+                D::Error::custom(format!(
+                    "the reserved `{section}.hooks:` all-{section} attach must be a list of hook \
                  names: {e}"
-            ))
-        })?,
+                ))
+            })?
+        }
     };
 
     let upstream_credentials = match raw.shift_remove("upstream_credentials") {
         None => None,
-        Some(v) => {
+        Some(crate::yaml::UntypedValue(v)) => {
             let word = crate::yaml::ValueExt::as_str(&v).map(str::to_owned);
             Some(
                 crate::yaml::from_value::<crate::config::UpstreamCreds>(v).map_err(|e| {
@@ -237,11 +236,11 @@ where
 
     let mut entries = indexmap::IndexMap::new();
     if let Some(value) = raw.shift_remove(USAGE_OBSERVATIONS_KEY) {
-        usage_observation_policies(value).map_err(|_| {
+        usage_observation_policies(value.0).map_err(|_| {
             D::Error::custom(format!("invalid `{section}.{USAGE_OBSERVATIONS_KEY}`: expected a mapping of named usage observation policies"))
         })?;
     }
-    for (name, value) in raw {
+    for (name, crate::yaml::UntypedValue(value)) in raw {
         if RESERVED_SECTION_KEYS.contains(&name.as_str()) {
             return Err(D::Error::custom(reserved_name_refusal(
                 section, noun, &name,
