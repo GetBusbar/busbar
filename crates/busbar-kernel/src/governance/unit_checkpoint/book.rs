@@ -480,7 +480,6 @@ impl PendingGuard<'_> {
             }
             _ => {
                 self.audit_misses.fetch_add(1, Ordering::Relaxed);
-                metrics::counter!(crate::snapshot::UNIT_AUDIT_MISSES_TOTAL).increment(1);
                 Err(UnitAuditMiss)
             }
         }
