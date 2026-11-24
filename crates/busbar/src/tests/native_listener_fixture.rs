@@ -977,11 +977,27 @@ pub(crate) async fn with_native_fixture_serving<F, Fut>(
     F: FnOnce(NativeFixture) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    with_native_fixture_serving_keyed(card, model, upstream, None, exercise).await;
+}
+
+/// [`with_native_fixture_serving`] with the upstream provider carrying `upstream_key` as its api key
+/// (a `file:` secret reference to a scratch file holding it) instead of `api_key: none`; `None` is
+/// the keyless upstream.
+pub(crate) async fn with_native_fixture_serving_keyed<F, Fut>(
+    card: RateCard,
+    model: &str,
+    upstream: &str,
+    upstream_key: Option<&str>,
+    exercise: F,
+) where
+    F: FnOnce(NativeFixture) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     if !in_own_process() {
         return;
     }
     let (keys, auth) = keyed_auth();
-    let deployment = llm_deployment(
+    let mut deployment = llm_deployment(
         card,
         model,
         upstream,
@@ -991,6 +1007,17 @@ pub(crate) async fn with_native_fixture_serving<F, Fut>(
              {SECOND_SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n"
         ),
     );
+    if let Some(secret) = upstream_key {
+        let secret_file = keys.join("upstream-key");
+        std::fs::write(&secret_file, secret).expect("write the upstream key");
+        deployment.sections = deployment.sections.replace(
+            "api_key: none",
+            &format!(
+                "api_key: {{ file: {:?} }}",
+                secret_file.display().to_string()
+            ),
+        );
+    }
     with_native_fixture(deployment, exercise).await;
     std::fs::remove_dir_all(&keys).expect("remove the signing key's directory");
 }
