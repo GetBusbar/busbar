@@ -329,4 +329,13 @@ mod tests {
         assert_eq!(parsed.hooks, ["gate"]);
         assert_eq!(parsed.entries.len(), 1);
     }
+
+    #[test]
+    fn connection_is_an_accepted_credential_mode() {
+        let parsed = parse(r#"{"upstream_credentials":"connection"}"#).unwrap();
+        assert_eq!(
+            parsed.upstream_credentials,
+            Some(crate::config::UpstreamCreds::Connection)
+        );
+    }
 }
