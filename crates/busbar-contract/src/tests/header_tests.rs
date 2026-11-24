@@ -7,7 +7,7 @@ use super::*;
 
 #[test]
 fn a_named_response_field_remains_local_if_the_connection_nominates_it() {
-    use crate::abi::host::conn::connector::{keeps_response_field_of, KEEP_NAMED};
+    use crate::conn::codes::{keeps_response_field_of, KEEP_NAMED};
     let kept = ["x-trace", "x-result"];
     let denied: [&str; 0] = [];
     let connection = [b"keep-alive, X-Trace".as_slice()];

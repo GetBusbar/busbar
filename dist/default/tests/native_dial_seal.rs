@@ -27,10 +27,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::abi::host::conn::connector::{
-    CAUSE_FRAMER, DIRECTION_OUTBOUND, EGRESS_DEFAULT, KEEP_NAMED,
-};
 use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
+use busbar_contract::conn::codes::{CAUSE_FRAMER, DIRECTION_OUTBOUND, EGRESS_DEFAULT, KEEP_NAMED};
 use busbar_contract::conn::{
     ConnError, ConnId, Conns, DeclaredConns, InstanceId, NeedId, OpenDesc, PieceKind, PollConns,
 };

@@ -5,11 +5,6 @@
 
 use crate::abi::mechanism::call::{AbiStr, Blob};
 
-/// [`Need::direction`]: the plugin is reached (it listens).
-pub const DIRECTION_INBOUND: u32 = 1;
-/// [`Need::direction`]: the plugin reaches out (it dials).
-pub const DIRECTION_OUTBOUND: u32 = 2;
-
 /// [`Need::egress_class`]: the connector's default class.
 pub const EGRESS_DEFAULT: u32 = 0;
 /// [`Need::egress_class`] `provider`: upstreams a plane reaches — the allow-list, and cloud
@@ -97,97 +92,3 @@ impl Need {
             => deny_response_headers_ptr, with_deny_response_headers, with_raw_deny_response_headers;
     }
 }
-
-/// [`Need::keep_mode`]: only the fields [`Need::keep_response_headers`] names cross.
-pub const KEEP_NAMED: u32 = 0;
-
-/// [`Need::keep_mode`]: every response head field crosses but the kernel's [`ALWAYS_DENIED`] and
-pub const KEEP_ALL_EXCEPT_DENIED: u32 = 1;
-
-/// What [`KEEP_ALL_EXCEPT_DENIED`] always strips, the kernel's list: every hop-by-hop field
-pub const ALWAYS_DENIED: &[&str] = &["content-length", "content-encoding"];
-
-/// `keeps_response_field` over the lists as the caller holds them (`String`s or `&str`s).
-#[must_use]
-pub fn keeps_response_field_of<'a>(
-    mode: u32,
-    kept: &[impl AsRef<str>],
-    denied: &[impl AsRef<str>],
-    name: &str,
-    nominated: impl IntoIterator<Item = &'a [u8]>,
-) -> bool {
-    let allowed = match mode {
-        KEEP_NAMED => kept.iter().any(|k| k.as_ref() == name) && !NEVER_KEPT.contains(&name),
-        KEEP_ALL_EXCEPT_DENIED => {
-            !ALWAYS_DENIED.contains(&name) && !denied.iter().any(|d| d.as_ref() == name)
-        }
-        _ => false,
-    };
-    allowed && !crate::abi::transport::fields::hop_by_hop(name, nominated)
-}
-
-/// The response head fields no `KEEP_NAMED` keep list may name: hop-by-hop fields (the connection's, not the
-/// message's) and the like. The caller-side request strip uses this set unconditionally;
-/// `KEEP_ALL_EXCEPT_DENIED` strips hop-by-hop fields, `ALWAYS_DENIED` and the plugin's deny list instead.
-/// The vendor credential fields at the tail stay until a declared carrier replaces them (ratchet D1:
-/// the sealed set becomes the union of the auth instances' `D_CARRIER` fields and the plane's declared
-/// key field); dropping one before that declaration reaches this check would let it cross.
-pub const NEVER_KEPT: &[&str] = &[
-    "connection",
-    "keep-alive",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-    "authorization",
-    "proxy-authorization",
-    "proxy-authenticate",
-    "cookie",
-    "set-cookie",
-    "x-api-key",
-    "api-key",
-    "x-goog-api-key",
-    "x-amz-security-token",
-];
-
-/// The separator between the addresses of [`EstablishIn::within`].
-pub const WITHIN_SEPARATOR: &str = ",";
-
-/// THE REQUEST FIELD BY WHICH A PLUGIN PINS A REQUEST'S DIAL (SEC-8F1), the request-path twin of
-pub const WITHIN_REQUEST_FIELD: &str = "busbar-dial-within";
-
-/// Whether the request field `name` is [`WITHIN_REQUEST_FIELD`] (a field name compares
-#[must_use]
-pub fn is_within_field(name: &[u8]) -> bool {
-    name.eq_ignore_ascii_case(WITHIN_REQUEST_FIELD.as_bytes())
-}
-
-/// The address set a [`WITHIN_REQUEST_FIELD`] value states: `None` when an entry is not an IP
-/// literal (an empty entry included); an empty value is `Some` of an empty set (no pin).
-#[must_use]
-pub fn within_of(value: &[u8]) -> Option<Vec<std::net::IpAddr>> {
-    let text = std::str::from_utf8(value).ok()?;
-    if text.trim().is_empty() {
-        return Some(Vec::new());
-    }
-    text.split(WITHIN_SEPARATOR)
-        .map(str::trim)
-        .map(|a| a.parse().ok())
-        .collect()
-}
-
-/// `ServiceOut::value` on a failure: the socket's open failed; `error` is the socket's error.
-pub const CAUSE_CONNECT: u64 = 1;
-/// `ServiceOut::value` on a failure: connection security failed; `error` is its own error.
-pub const CAUSE_SECURITY: u64 = 2;
-/// `ServiceOut::value` on a failure: the open connection failed; `error` is the socket's error.
-pub const CAUSE_EXCHANGE: u64 = 3;
-/// `ServiceOut::value` on a failure: a deadline the host keeps passed.
-pub const CAUSE_DEADLINE: u64 = 4;
-/// `ServiceOut::value` on a failure: the open connection's framer failed it; `error` is its own.
-pub const CAUSE_FRAMER: u64 = 5;
-/// On a failure: the operator's egress proxy failed or refused the tunnel (its host unreachable, its
-/// own TLS, its answer to CONNECT). The proxy's, never a provider's: no breaker is charged for it.
-/// Core's own numbering, never lowered to the plugin interface.
-pub const CAUSE_PROXY: u64 = 9;

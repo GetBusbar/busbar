@@ -1794,7 +1794,7 @@ async fn a_failing_answers_location_never_reaches_the_plane() {
         );
         for route in r.egress.routes.values_mut() {
             route.keep = super::ResponseKeep {
-                mode: busbar_contract::abi::host::conn::connector::KEEP_ALL_EXCEPT_DENIED,
+                mode: busbar_contract::conn::codes::KEEP_ALL_EXCEPT_DENIED,
                 ..super::ResponseKeep::default()
             };
         }
@@ -4901,7 +4901,7 @@ async fn a_far_query_credential_preserves_the_signed_target_and_same_named_plane
 
 #[tokio::test]
 async fn a_far_request_is_dialled_within_the_address_set_its_plane_judged() {
-    use busbar_contract::abi::host::conn::connector::WITHIN_REQUEST_FIELD;
+    use busbar_contract::conn::codes::WITHIN_REQUEST_FIELD;
     let r = rig(
         &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
         OnExhausted::Status503,
