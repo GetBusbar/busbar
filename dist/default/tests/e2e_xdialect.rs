@@ -27,8 +27,8 @@ use busbar_plugin_test::spec::{self, Cell, Expect, MessageKind, Mode, Shapes};
 use e2e_support::xdialect::{
     self, answer_valid, bill_holds, billing_identity, bind_call_id, caller_request_valid,
     cell_line, crc32, door_entries, ends_failed, ends_whole, semantics, stream_holds, tool_call_id,
-    AnswerExpect, Answered, Cut, Entries, Exchange, Fault, Framing, Messages, Rule, Run,
-    StreamEvent, StreamExpect,
+    AnswerExpect, Answered, Cut, Entries, Exchange, Fault, Framing, Messages, PlaneBilling, Rule,
+    Run, StreamEvent, StreamExpect,
 };
 
 #[cfg(linked_section_pools)]
@@ -292,16 +292,108 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
     let sealed = tree(
         r#"{"usage":{"classes":{"input":"2","output":"3","request_bytes":"40"},"fee_count":0}}"#,
     );
+    let plain = PlaneBilling::default();
     reported(
         &gamma,
-        &bill_holds(&cell, &planted, std::slice::from_ref(&sealed)),
+        &bill_holds(&cell, &planted, std::slice::from_ref(&sealed), &plain),
         6,
         &["output"],
     );
     let right = tree(
         r#"{"usage":{"classes":{"input":"2","output":"1","request_bytes":"40"},"fee_count":0}}"#,
     );
-    assert!(bill_holds(&cell, &planted, std::slice::from_ref(&right)).is_empty());
+    assert!(bill_holds(&cell, &planted, std::slice::from_ref(&right), &plain).is_empty());
+
+    // 3b. A plane's fee unit and measured class, read from its declared facts: a stated fee is
+    //     judged against `fee_count`, a measured class billed above 0 and left out of the
+    //     cross-pair comparison; a measured class declared in another family is judged exactly.
+    let billing = PlaneBilling::of(&tree(
+        r#"{"fee_units":["per_session"],"billable_classes":[
+            {"class":"input","family":"count"},{"class":"per_session","family":"count"},
+            {"class":"session_ms","family":"duration"}]}"#,
+    ))
+    .expect("declared facts read");
+    assert!(billing.fee_units.contains("per_session") && billing.measured.contains("session_ms"));
+    let counted = PlaneBilling::of(&tree(
+        r#"{"fee_units":[],"billable_classes":[{"class":"session_ms","family":"count"}]}"#,
+    ))
+    .expect("declared facts read");
+    assert!(
+        counted.measured.is_empty(),
+        "a count-family class is judged exactly"
+    );
+    let fee_case = xdialect::case_of(
+        "fee",
+        r#"{"id":"fee","op":"chat","caller":{"alpha":{"whole":{}}},"upstream":{"beta":{"whole":{}}},
+            "facts":[],"units":{"input":2,"per_session":1}}"#,
+    );
+    let session = |classes: &str, fees: u8| {
+        tree(&format!(
+            r#"{{"usage":{{"classes":{{{classes}}},"fee_count":{fees}}}}}"#
+        ))
+    };
+    let held = session(r#""input":"2","session_ms":"41""#, 1);
+    assert!(
+        bill_holds(&cell, &fee_case, std::slice::from_ref(&held), &billing).is_empty(),
+        "a stated fee in fee_count and a measured class above 0 hold"
+    );
+    reported(
+        &cell,
+        &bill_holds(
+            &cell,
+            &fee_case,
+            &[session(r#""input":"2","session_ms":"41""#, 0)],
+            &billing,
+        ),
+        6,
+        &["fee", "per_session"],
+    );
+    reported(
+        &cell,
+        &bill_holds(&cell, &fee_case, &[session(r#""input":"2""#, 1)], &billing),
+        6,
+        &["session_ms", "above 0"],
+    );
+    reported(
+        &cell,
+        &bill_holds(
+            &cell,
+            &fee_case,
+            &[session(r#""input":"2","session_ms":"0""#, 1)],
+            &billing,
+        ),
+        6,
+        &["session_ms", "above 0"],
+    );
+    reported(
+        &cell,
+        &bill_holds(
+            &cell,
+            &fee_case,
+            &[session(r#""input":"3","session_ms":"41""#, 1)],
+            &billing,
+        ),
+        6,
+        &["input"],
+    );
+    let later = session(r#""input":"2","session_ms":"47""#, 1);
+    let measured_bills = vec![
+        (cell.label(), "beta".to_owned(), billing.comparable(&held)),
+        (gamma.label(), "beta".to_owned(), billing.comparable(&later)),
+    ];
+    assert!(
+        billing_identity(&fee_case, &measured_bills).is_empty(),
+        "a measured class differs between runs and is never compared"
+    );
+    let unmeasured_bills = vec![
+        (cell.label(), "beta".to_owned(), plain.comparable(&held)),
+        (gamma.label(), "beta".to_owned(), plain.comparable(&later)),
+    ];
+    assert_eq!(
+        billing_identity(&fee_case, &unmeasured_bills).len(),
+        1,
+        "a class the plane does not measure is compared across pairs"
+    );
 
     // 4. An answer the caller's document refuses: alpha's `text` is a string.
     let read = Answered {
