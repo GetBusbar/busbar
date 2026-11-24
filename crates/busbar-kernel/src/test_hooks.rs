@@ -106,7 +106,7 @@ pub mod metric_words {
 
 /// A fallback plane that states [`metric_words::FALLBACK`] and nothing else (D298), for a test that
 /// reads core's series with no plane of its own bound.
-pub static METRIC_WORDS_PLANE: crate::plane_driver::registry::PlaneDecl =
+static METRIC_WORDS_PLANE: crate::plane_driver::registry::PlaneDecl =
     crate::plane_driver::registry::PlaneDecl {
         declaration: crate::plane_driver::registry::PlaneDeclaration {
             key: "metric-words",
@@ -160,7 +160,7 @@ pub static METRIC_WORDS_PLANE: crate::plane_driver::registry::PlaneDecl =
         door: None,
     };
 
-/// Bind [`METRIC_WORDS_PLANE`] as the process's only registered plane.
+/// Bind `METRIC_WORDS_PLANE` as the process's only registered plane.
 pub fn bind_metric_words_plane() {
     crate::plane_driver::registry::publish_planes(&[&METRIC_WORDS_PLANE]);
 }

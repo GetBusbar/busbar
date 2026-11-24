@@ -631,18 +631,6 @@ pub struct StreamOwner {
     flows: Flows,
 }
 impl StreamOwner {
-    /// Ask this request's session to finish before its physical owner is cancelled.
-    pub fn end_session(&self, ending: crate::plane_driver::port_session::SessionEnding) {
-        self.state.ending.send_if_modified(|current| {
-            if current.is_some() {
-                false
-            } else {
-                *current = Some(ending);
-                true
-            }
-        });
-    }
-
     fn retire(&self) -> bool {
         let removed = {
             let mut flows = self.flows.lock().unwrap_or_else(PoisonError::into_inner);
