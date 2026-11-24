@@ -337,3 +337,4 @@ BUSBAR-8033	ledger-total-below-zero	1.6.0
 BUSBAR-8034	money-result-refused	1.6.0
 BUSBAR-8036	money-tail-refused	1.6.0
 BUSBAR-1019	journal-group-refused	1.6.0
+BUSBAR-8037	ledger-total-read-below-zero	1.6.0

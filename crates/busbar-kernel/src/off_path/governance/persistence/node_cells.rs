@@ -403,16 +403,18 @@ pub fn node_cell_puts<'a, K: NodeCell + 'a>(
     Ok(NodeCellWrite { mutations, totals })
 }
 
-/// The detail of a negative ledger total's BUSBAR-8033 report ([`negative_total_report`]).
+/// The detail of a negative ledger total's BUSBAR-8037 report ([`negative_total_report`]).
 pub const NEGATIVE_TOTAL: &str =
     "a ledger total (frozen base plus every node's rows) is below zero";
 
-/// The BUSBAR-8033 (`LEDGER_TOTAL_BELOW_ZERO`) report text of a total that read below zero by
-/// `deficit`. A report, never a refusal (ruling M10-REFUND-AFTER-CORRECTION): the writer of the
-/// repair row emits it once per cell and window.
+/// The BUSBAR-8037 (`LEDGER_TOTAL_READ_BELOW_ZERO`, ledger-total-read-below-zero) report text of
+/// a segment total that read below zero by `deficit`. A report, never a refusal (ruling
+/// M10-REFUND-AFTER-CORRECTION). Its emitters: the cold tick, once per repair it lands (a usage
+/// segment), and the metering reader, on every read of a metering total below zero (no metering
+/// correction family). BUSBAR-8033 is retired on dev (no emitter there) and never reused.
 pub fn negative_total_report(deficit: i128) -> String {
     crate::diagnostics::coded(
-        &crate::diagnostics::LEDGER_TOTAL_BELOW_ZERO,
+        &crate::diagnostics::LEDGER_TOTAL_READ_BELOW_ZERO,
         format_args!("{NEGATIVE_TOTAL} by {deficit}"),
     )
 }

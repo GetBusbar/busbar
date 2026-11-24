@@ -15,9 +15,10 @@
 //!
 //! THE ONE READER ([`read_ledger_cell`], designer points 1, 4, 5): a bucket-window's totals are
 //! the frozen shared base (`busbar.usage.v1` plain + dated rows) + every node's usage rows + every
-//! node's correction rows, read as ONE observation: the correction partition's generation is taken
-//! first, then the base rows, the usage rows and the correction rows are read, and the read is
-//! linearized by `CoreStore::guards_hold` on the generation and on every base and usage row it
+//! node's correction rows, read as ONE observation: the correction partition's generation and the
+//! base partition's generation are taken first (the base's so a base rewritten to equal bytes
+//! cannot pass), then the base rows, the usage rows and the correction rows are read, and the read is
+//! linearized by `CoreStore::guards_hold` on both generations and on every base and usage row it
 //! summed; a correction committed in between makes the read retry, so it is seen whole or not at
 //! all. [`LedgerCell::reading`] shapes it with hydrate's one shaping (`hydrate::with_node_sums`,
 //! correction rows being one more addend of each cell), so every reader (admin views, budgets,
@@ -26,7 +27,8 @@
 //!
 //! REPAIR ([`repair_below_zero`], point 3): every deficit gets ONE signed row in the correction
 //! family on the detecting node, in a candidate predicated on every row its read summed, so two
-//! detectors land one repair. The caller (the cold tick) reports BUSBAR-8033 once per repair.
+//! detectors land one repair. The caller (the cold tick) reports BUSBAR-8037 once per repair (8033
+//! is retired, never reused).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -176,8 +178,8 @@ pub(crate) struct LedgerCell {
     pub(crate) usage: Vec<StoredRow<UsageCell>>,
     /// Every node's correction row of the bucket-window.
     pub(crate) corrections: Vec<StoredRow<UsageCell>>,
-    /// What the read observed: the correction partition's generation, the base rows, every usage
-    /// row summed. A candidate built from this read predicates all of it.
+    /// What the read observed: the correction and base partitions' generations, the base rows,
+    /// every usage row summed. A candidate built from this read predicates all of it.
     pub(crate) expects: Vec<Expect>,
 }
 
@@ -211,6 +213,9 @@ pub(crate) async fn read_ledger_cell(
 ) -> RecordStoreResult<LedgerCell> {
     for _ in 0..=store.limits().conflict_retries {
         let corrections_seen = generation(store, time_partition(NODE_CORRECTION, window)).await?;
+        // The base partition's generation (join3 designer 1A BINDING): a value re-check alone
+        // passes a base rewritten to the same bytes while the node rows moved under it.
+        let base_seen = generation(store, time_partition(shared::USAGE, window)).await?;
         let base = read_points(
             store,
             vec![
@@ -222,7 +227,12 @@ pub(crate) async fn read_ledger_cell(
         let [plain_seen, dated_seen] = <[Expect; 2]>::try_from(base).map_err(|_| corrupt())?;
         let usage = bucket_rows(store, NODE_USAGE, bucket, window).await?;
         let corrections = bucket_rows(store, NODE_CORRECTION, bucket, window).await?;
-        let mut expects = vec![corrections_seen, plain_seen.clone(), dated_seen.clone()];
+        let mut expects = vec![
+            corrections_seen,
+            base_seen,
+            plain_seen.clone(),
+            dated_seen.clone(),
+        ];
         expects.extend(usage.iter().map(|row| Expect {
             address: row.address.clone(),
             value: Some(row.value.clone()),
@@ -351,9 +361,12 @@ pub(crate) fn decided(result: &SubmitResult) -> RecordStoreResult<Option<Landed>
 }
 
 /// The correction cells one repair credits for `deficits` (hydrate's deficits of one
-/// bucket-window). A dated deficit is that era's cell; it also lifts the aggregate row by as much
-/// (every era adds to it), so an aggregate deficit takes only what its dated repairs left, on the
-/// undated era. The fee base of a dated era (`ERA_FEE_UNIT` micro-units) is whole requests.
+/// bucket-window). Every deficit is ONE SEGMENT of the cell (hydrate's one clamp,
+/// `hydrate::segment_totals`; join3 designer 1A BLOCKER 2), so each is credited to exactly that
+/// segment's correction cell, by exactly its deficit: the segment then sums to zero, which is what
+/// the clamp already read, so a repair never raises any total above what every reader reads. A
+/// dated fee era's deficit is in micro-units (its dated lane's unit) and credits whole requests.
+/// A metering deficit has no correction family and is not repaired here.
 fn repair_cells(
     bucket: &str,
     window: u64,
@@ -367,55 +380,30 @@ fn repair_cells(
         era: era.to_owned(),
     };
     let mut cells: BTreeMap<UsageCell, i128> = BTreeMap::new();
-    let mut lifted: BTreeMap<(String, Counter), i128> = BTreeMap::new();
     for (at, deficit) in deficits {
         let DeficitAt::Usage {
-            dated: true,
+            dated,
             lane,
             counter,
         } = at
         else {
             continue;
         };
-        let Counter::Unit(unit) = counter else {
-            return Err(corrupt());
-        };
-        let (row, aggregate, by) = match lane.split_once(ERA_LANE_SEP) {
-            Some((era, lane)) => (
-                cell(lane, counter.clone(), era),
-                (lane.to_owned(), counter.clone()),
-                *deficit,
-            ),
-            None if unit == ERA_FEE_UNIT && deficit % MICROS == 0 => (
-                cell("", Counter::BillableRequests, lane),
-                (String::new(), Counter::BillableRequests),
-                deficit / MICROS,
-            ),
-            None => return Err(corrupt()),
+        let (row, by) = match (dated, counter) {
+            (false, Counter::Requests | Counter::BillableRequests) if lane.is_empty() => {
+                (cell("", counter.clone(), ""), *deficit)
+            }
+            (false, Counter::Unit(_)) => (cell(lane, counter.clone(), ""), *deficit),
+            (true, Counter::Unit(unit)) => match lane.split_once(ERA_LANE_SEP) {
+                Some((era, lane)) => (cell(lane, counter.clone(), era), *deficit),
+                None if unit == ERA_FEE_UNIT && deficit % MICROS == 0 => {
+                    (cell("", Counter::BillableRequests, lane), deficit / MICROS)
+                }
+                None => return Err(corrupt()),
+            },
+            _ => return Err(corrupt()),
         };
         add(cells.entry(row).or_default(), by)?;
-        add(lifted.entry(aggregate).or_default(), by)?;
-    }
-    for (at, deficit) in deficits {
-        let DeficitAt::Usage {
-            dated: false,
-            lane,
-            counter,
-        } = at
-        else {
-            continue;
-        };
-        let rest = deficit
-            - lifted
-                .get(&(lane.clone(), counter.clone()))
-                .copied()
-                .unwrap_or(0);
-        if rest > 0 {
-            add(
-                cells.entry(cell(lane, counter.clone(), "")).or_default(),
-                rest,
-            )?;
-        }
     }
     cells.retain(|_, by| *by != 0);
     Ok(cells)
@@ -443,10 +431,23 @@ pub(crate) async fn repair_below_zero(
         }
         let own = cell.own_corrections(node);
         let mut mutations = Vec::new();
+        // The receipt of each credited row: a row this node did not hold is expected ABSENT (a
+        // row it held is expected at its read bytes, below), so the candidate lands only on the
+        // state the deficits were read from.
+        let mut receipts = Vec::new();
         for (row, by) in &credits {
             let mut total = own.get(row).copied().unwrap_or(0);
             add(&mut total, *by)?;
-            mutations.push(node_cells::family_put(NODE_CORRECTION, row, node, total)?);
+            let put = node_cells::family_put(NODE_CORRECTION, row, node, total)?;
+            if !own.contains_key(row) {
+                if let Mutation::Put { address, .. } = &put {
+                    receipts.push(Expect {
+                        address: address.clone(),
+                        value: None,
+                    });
+                }
+            }
+            mutations.push(put);
         }
         mutations.push(node_cells::family_index_put(NODE_CORRECTION, window)?);
         let mut expects = cell.expects.clone();
@@ -454,6 +455,7 @@ pub(crate) async fn repair_below_zero(
             address: row.address.clone(),
             value: Some(row.value.clone()),
         }));
+        expects.extend(receipts);
         let candidate = prepare(store, predicates(&expects), mutations)?;
         let mut submission = store.submit(candidate).await.map_err(access)?;
         let mut sends = 0;
