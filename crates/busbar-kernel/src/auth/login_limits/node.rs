@@ -314,6 +314,16 @@ pub(crate) struct AuditDecision {
     pub(crate) summary: Option<u64>,
 }
 
+/// What a sweep takes from the gate: the summary of the minutes that passed, and every latch whose
+/// window has passed while it owed a count, as `(action, subject, count)`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Owed {
+    /// How many records the minutes that passed suppressed (the gate's summary).
+    pub(crate) summary: Option<u64>,
+    /// Each expired key's records suppressed since its last record.
+    pub(crate) keys: Vec<(String, String, u64)>,
+}
+
 impl AuditGate {
     /// Judge one record of `action` about `subject` under a latch of `window_secs`.
     pub(crate) fn admit(
@@ -358,6 +368,11 @@ impl AuditGate {
             record: true,
             summary,
         }
+    }
+
+    /// Take what the gate owes at `now` with no further record (red: nothing yet).
+    pub(crate) fn take_owed(&mut self, _now: u64) -> Owed {
+        Owed::default()
     }
 }
 
