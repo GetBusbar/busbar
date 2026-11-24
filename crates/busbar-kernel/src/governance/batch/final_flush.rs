@@ -229,8 +229,7 @@ impl FinalFlush {
         };
         // Only the claim holder writes, and it found the outcome unset under the claim: the
         // write always lands. It happens before the claim lets go (`Claim::drop`, Release).
-        let _ = self.ended.set(ended.clone());
-        ended
+        self.ended.get_or_init(|| ended).clone()
     }
 }
 
