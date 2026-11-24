@@ -44,8 +44,11 @@ subtle = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-# The integration tests under `tests/` read `abi::sdk::test_support` and `canary_scan`.
+# The integration tests under `tests/` read `test_support` and `canary_scan`.
 busbar-contract = { path = ".", features = ["test-support"] }
+# The one audited test allocator (busbar-ffi `test_watch::Watch`, re-exported there) for
+# tests/kept_allocations.rs. Never busbar-ffi directly (E12 dependents).
+busbar-plugin-test = { path = "../busbar-plugin-test" }
 busbar-secure = { path = "../busbar-secure", features = ["test-support"] }
 # This crate's own unit tests mint with the test seals (`SlotSeal::acquire_for_tests`).
 busbar-seal = { path = "../busbar-seal", features = ["test-seal"] }
@@ -68,7 +71,7 @@ axum = ["busbar-json/axum"]
 # Test-only; named only in [dev-dependencies], absent from release builds.
 test-seal = ["test-support", "busbar-seal/test-seal"]
 
-# Ordinary ABI test support (`abi::sdk::test_support`): the all-zero value of a reviewed ABI
+# Ordinary test support (`test_support`, `canary_scan`): the all-zero value of a reviewed ABI
 # struct, `Default` on it, and the lending pairs. It forges nothing; sealed credentials stay
 # behind the dev-dependency-only `test-seal` feature.
 test-support = ["busbar-crypto/test-support", "busbar-secure/test-support"]
@@ -80,7 +83,7 @@ tls = ["busbar-crypto/tls"]
 # [dev-dependencies]; without it every probe call compiles to nothing.
 stage-probe = []
 
-# Test-only; named only in [dev-dependencies]. Counts every entry `abi::sdk::expiry::Counted`
+# Test-only; named only in [dev-dependencies]. Counts every entry `work_count::Counted`
 # reads or yields, so a test can assert that a request-path operation does not walk its state.
 visit-count = []
 

@@ -17,7 +17,7 @@ pub const DEFAULT_INFLIGHT: u32 = 64;
 pub const MAX_QUEUED_LINES: usize = 4096;
 
 /// One metric family of a host recorder's snapshot, in the recorder's render order. The loader
-/// lowers it to `crate::abi::export::ScrapeFamily` for the `scrape` op.
+/// lowers it to `ScrapeFamily` for the `scrape` op.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Family {
     /// The raw metric family name; exporters own wire identifier normalization.
@@ -71,7 +71,7 @@ impl Drop for Sample {
 /// ```
 #[must_use]
 pub const fn type_word(kind: u8) -> Option<&'static str> {
-    use crate::abi::export as x;
+    use crate::export_calls::codes as x;
     match kind {
         x::SCRAPE_KIND_COUNTER => Some("counter"),
         x::SCRAPE_KIND_GAUGE => Some("gauge"),
@@ -92,7 +92,7 @@ pub const fn type_word(kind: u8) -> Option<&'static str> {
 /// ```
 #[must_use]
 pub fn kind_of(word: &str) -> Option<u8> {
-    use crate::abi::export as x;
+    use crate::export_calls::codes as x;
     Some(match word {
         "counter" => x::SCRAPE_KIND_COUNTER,
         "gauge" => x::SCRAPE_KIND_GAUGE,

@@ -68,8 +68,8 @@ fn door_hook_services_are_gone() {
     // interface is deleted, not kept dark. No source of the services' two halves names them.
     let sources = [
         (
-            "abi/host/service.rs",
-            include_str!("../abi/host/service.rs"),
+            "services/codes/legacy.rs",
+            include_str!("../services/codes/legacy.rs"),
         ),
         ("services.rs", include_str!("../services.rs")),
         (

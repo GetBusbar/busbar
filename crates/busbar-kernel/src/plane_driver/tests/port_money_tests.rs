@@ -6,8 +6,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::abi::plane::UnitCount;
 use busbar_contract::caps::{OriginKind, ReasonCode};
+use busbar_contract::measurement::UnitCount;
 use busbar_contract::measurement::{UNITS_ESTIMATED, UNITS_FLOOR, UNITS_REPORTED};
 use busbar_contract::plane::codes::{CANCEL_ABORTED, CANCEL_OK_PARTIAL};
 use busbar_contract::UnitKey;

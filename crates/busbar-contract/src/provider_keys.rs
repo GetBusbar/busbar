@@ -149,7 +149,7 @@ pub fn decode(bytes: &[u8]) -> Result<ProviderKeys, String> {
 
 /// The descriptor a Statement's extensions blob states under [`EXT_PROVIDER_KEYS`]; `None` when it
 pub fn stated(extensions: &[u8]) -> Result<Option<ProviderKeys>, String> {
-    crate::abi::mechanism::extensions::get(extensions, EXT_PROVIDER_KEYS)
+    crate::extensions::get(extensions, EXT_PROVIDER_KEYS)
         .map(decode)
         .transpose()
 }

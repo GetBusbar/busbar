@@ -257,7 +257,7 @@ async fn neutral_runtime_custody_reserves_settles_and_reattaches_original_tariff
     assert_eq!(
         money.checkpoint(
             &ctx,
-            &[busbar_contract::abi::plane::UnitCount {
+            &[busbar_contract::measurement::UnitCount {
                 class: 0,
                 source: busbar_contract::measurement::UNITS_REPORTED,
                 amount: 20,

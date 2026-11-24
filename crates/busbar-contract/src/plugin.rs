@@ -164,7 +164,7 @@ pub mod markers {
 }
 
 /// The native plugin interface generation a plugin was built against.
-pub use crate::abi::versions::AbiVersion;
+pub use crate::versions::AbiVersion;
 
 /// The base trait every plugin implements.
 pub trait Plugin: Send + Sync + 'static {

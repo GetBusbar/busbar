@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-use busbar_contract::abi::plane::UnitCount;
 use busbar_contract::caps::{CallId, OriginKind, ReasonCode};
+use busbar_contract::measurement::UnitCount;
 use busbar_contract::records::VirtualKey;
 use busbar_contract::vocab::OUTCOME_APPLIED;
 use busbar_contract::{Count, UnitKey};

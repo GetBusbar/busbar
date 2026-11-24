@@ -50,21 +50,22 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use busbar_contract::abi::auth::{AuthPoint, AuthPoints, STYLE_NEEDS_HEADERS};
-use busbar_contract::abi::host::conn::connector::CAUSE_FRAMER;
-use busbar_contract::abi::plane::RefusalCode;
-use busbar_contract::abi::transport::{
-    FAULT_NONE, STATUS_CALLER_FAULT, STATUS_FAR_END_FAULT, STATUS_OTHER, STATUS_SUCCESS,
-};
+use busbar_contract::auth_calls::codes::STYLE_NEEDS_HEADERS;
 use busbar_contract::auth_calls::{AuthField, Fields, FieldsRequest, OutboundAuth};
 use busbar_contract::caps::{CallId, Pass, ReasonCode, Route};
 use busbar_contract::clock::{Deadline, HostClock, Reading as HostReading};
+use busbar_contract::conn::codes::CAUSE_FRAMER;
 use busbar_contract::conn::codes::CAUSE_PROXY;
 use busbar_contract::conn::{
     ConnCause, ConnError, ConnId, InstanceId, NeedId, OpenDesc, PieceKind,
 };
 use busbar_contract::kept::Text;
+use busbar_contract::plane::codes::RefusalCode;
+use busbar_contract::route::{AuthPoint, AuthPoints};
 use busbar_contract::secure::SecureVec;
+use busbar_contract::transport::codes::{
+    FAULT_NONE, STATUS_CALLER_FAULT, STATUS_FAR_END_FAULT, STATUS_OTHER, STATUS_SUCCESS,
+};
 use busbar_contract::transport::wire::{WireFault, WireStatus, WireStatusClass};
 use busbar_kernel_egress::{
     ports::{
@@ -234,7 +235,7 @@ pub struct ResponseKeep {
 impl ResponseKeep {
     #[must_use]
     pub fn keeps<'a>(&self, name: &str, nominated: impl IntoIterator<Item = &'a [u8]>) -> bool {
-        busbar_contract::abi::host::conn::connector::keeps_response_field_of(
+        busbar_contract::conn::codes::keeps_response_field_of(
             self.mode,
             &self.kept,
             &self.denied,
@@ -828,7 +829,7 @@ impl Live {
 fn wire_code(piece: &busbar_contract::conn::Piece) -> Option<WireStatus> {
     let namespace = piece.status_namespace.as_deref()?;
     if namespace.is_empty()
-        || namespace.len() > busbar_contract::abi::transport::status::MAX_NAMESPACE_BYTES
+        || namespace.len() > busbar_contract::transport::codes::MAX_NAMESPACE_BYTES
     {
         return None;
     }
@@ -2235,13 +2236,13 @@ impl EgressFarEnd<'_> {
         let mut kept = 0;
         for at in 0..request.fields.len() {
             let (name, value) = &mut request.fields[at];
-            if busbar_contract::abi::auth::is_scope_field(name) {
+            if busbar_contract::auth_calls::codes::is_scope_field(name) {
                 if scope.is_none() {
                     scope = Some(std::mem::take(value));
                 }
-            } else if busbar_contract::abi::auth::is_no_member_auth_field(name) {
+            } else if busbar_contract::auth_calls::codes::is_no_member_auth_field(name) {
                 waived = true;
-            } else if busbar_contract::abi::host::conn::connector::is_within_field(name) {
+            } else if busbar_contract::conn::codes::is_within_field(name) {
                 pin = Some(std::mem::take(value));
             } else if !busbar_contract::conn::is_sealed_query_field(name) {
                 request.fields.swap(kept, at);
@@ -2250,7 +2251,7 @@ impl EgressFarEnd<'_> {
         }
         request.fields.truncate(kept);
         let scope = scope.or_else(|| request.scope.take());
-        let extensions = busbar_contract::abi::auth::scope_extensions(scope.as_deref());
+        let extensions = busbar_contract::auth_calls::codes::scope_extensions(scope.as_deref());
 
         let live = {
             let w = self.lock();
@@ -2366,7 +2367,7 @@ impl EgressFarEnd<'_> {
         }
 
         let Some(within) = pin.as_deref().map_or(Some(Vec::new()), |v| {
-            busbar_contract::abi::host::conn::connector::within_of(v)
+            busbar_contract::conn::codes::within_of(v)
         }) else {
             self.lock().unsent = Some(RefusalCode::UnsentOpenRefused);
             self.settle_attempt(&record);
@@ -3449,7 +3450,7 @@ impl EgressFarEnd<'_> {
         block: &[u8],
         at: Clocked,
     ) -> FarPiece {
-        use busbar_contract::abi::transport::fields::lines;
+        use busbar_contract::transport::fields::lines;
         let ride = {
             let w = self.lock();
             w.live
@@ -3478,9 +3479,7 @@ impl EgressFarEnd<'_> {
             // `from_utf8_lossy` reads it) into its own slot, judged there; a kept line's value
             // follows it, a dropped line's slot goes.
             answer.head.clear();
-            if keep.mode == busbar_contract::abi::host::conn::connector::KEEP_NAMED
-                && keep.kept.is_empty()
-            {
+            if keep.mode == busbar_contract::conn::codes::KEEP_NAMED && keep.kept.is_empty() {
                 return answer;
             }
             let connection_fields = || {

@@ -31,7 +31,7 @@ use super::*;
 use crate::native_listener_fixture::{
     the_rest_free, with_native_fixture_serving, NativeFixture, RateCard, SERVING_POOL,
 };
-use busbar_contract::abi::mechanism::KindCode;
+use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::work_count::{Tally, KIND_SLOTS};
 
 const BUDGET: &str = include_str!("../../../../perf/work-budget.toml");
