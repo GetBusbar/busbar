@@ -17,7 +17,7 @@ fn secret_metadata() -> busbar_contract::plugin_rows::Row {
             first_party: false,
         },
         ephemeral: false,
-        linked: false,
+        provenance: busbar_contract::plugin_rows::Provenance::Directory,
         needs_prompt: NeedLevel::No,
         needs_user: NeedLevel::No,
         settings_schema: None,

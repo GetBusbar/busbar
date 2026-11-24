@@ -194,7 +194,7 @@ fn linked_catalog_exposes_the_same_schema_and_error_as_inspection() {
                 first_party: true,
             },
             ephemeral: false,
-            linked: true,
+            provenance: busbar_contract::plugin_rows::Provenance::Bundled,
             needs_prompt: Default::default(),
             needs_user: Default::default(),
             settings_schema: Some(text.into()),
