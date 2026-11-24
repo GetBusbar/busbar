@@ -536,8 +536,13 @@ pub struct RequestAllocation {
     arrived: u64,
     selection: Option<Arc<SelectedResources>>,
     /// The governance book whose `on_exhaust: downgrade` budgets re-route a forwarded walk
-    /// ([`Self::with_downgrades`]); `None` re-routes nothing.
+    /// ([`Self::with_downgrades`]); `None` re-routes nothing. Absent (`None`) when the unit's
+    /// rates declare no downgrade ([`CostBasis::declares_downgrade`], decided at config apply):
+    /// the stage is then not in the pipeline at all (DECIDE-ONCE 4/8).
     downgrades: Option<Arc<GovState>>,
+    /// The governance book whose fleet caps [`Self::prepare_fleet_caps`] tops up, set by
+    /// [`Self::with_downgrades`] whether or not any budget downgrades.
+    fleet: Option<Arc<GovState>>,
     /// The unit's route charges a money unit (DESIGN-REFINE MONEY-DECLARED-UNITS): its one
     /// admission judges a price and a budget. `false` only by [`Self::counted`].
     charges: bool,
@@ -565,6 +570,7 @@ impl RequestAllocation {
             arrived,
             selection: None,
             downgrades: None,
+            fleet: None,
             charges: true,
             fleet_admission: None,
             armed: true,
@@ -574,9 +580,16 @@ impl RequestAllocation {
         &self.context
     }
     /// Honour `on_exhaust: downgrade` on this unit's forwarded walk, judged by `governance` (the
-    /// book that will admit it): see [`Self::downgraded`].
+    /// book that will admit it): see [`Self::downgraded`]. The same book prepares the unit's fleet
+    /// caps ([`Self::prepare_fleet_caps`]). The downgrade stage is built only for rates that
+    /// declare one ([`CostBasis::declares_downgrade`], decided when they were resolved); for every
+    /// other book it is absent and the walk never reads it.
     pub fn with_downgrades(mut self, governance: Arc<GovState>) -> Self {
-        self.downgrades = Some(governance);
+        self.downgrades = self
+            .cost
+            .declares_downgrade()
+            .then(|| Arc::clone(&governance));
+        self.fleet = Some(governance);
         self
     }
     /// A counted unit: its route charges no money unit
@@ -596,7 +609,7 @@ impl RequestAllocation {
         if self.fleet_admission.is_some() {
             return;
         }
-        if let Some(governance) = &self.downgrades {
+        if let Some(governance) = &self.fleet {
             self.fleet_admission = governance
                 .prepare_fleet_admission(
                     &self.cost,
@@ -699,13 +712,7 @@ impl RequestAllocation {
         routes: &RequestRoutes,
         asked: &RequestDomain,
     ) -> Option<(RequestDomain, String)> {
-        // DECIDE-ONCE 4/8: rates whose budgets declare no `on_exhaust: downgrade` (decided once
-        // when they were resolved) cannot answer a downgrade, so the read is absent here: the
-        // key's chain is resolved once, by the admission's plan, never also up front.
-        let governance = self
-            .downgrades
-            .as_ref()
-            .filter(|_| self.charges && self.cost.declares_downgrade())?;
+        let governance = self.downgrades.as_ref().filter(|_| self.charges)?;
         let selection = self.selection.as_deref();
         // The hops taken, in order: the chain has walked the asked member set and each of theirs, and
         // the last is where the unit moves. Each member set is read by its plane and its name, never
