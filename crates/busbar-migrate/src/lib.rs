@@ -63,7 +63,6 @@ mod renamed_groups;
 mod secret_instances;
 mod settle;
 mod steps;
-mod styles;
 mod templates;
 mod version;
 pub use version::Grammar;
@@ -366,8 +365,6 @@ pub struct Plan {
     /// The 1.5.5 overlay path 1b selected (`None`: locked, or not a 1.5.5 source).
     overlay: Option<overlay::Selected>,
     ignore_overlay: bool,
-    /// The styles `resolve_styles` resolved the deferred bindings with, re-applied by the write's re-run.
-    styles: Vec<(String, Vec<String>)>,
     /// The 1.5.5 credential slots core marks at the migrating bind (LEGACY-KEYFILE-MARKER r2 §3).
     marks: Vec<Mark>,
     /// Every change the chain made, typed (M2.8).
@@ -393,49 +390,6 @@ impl Plan {
     #[must_use]
     pub fn legacy_marks(&self) -> &[Mark] {
         &self.marks
-    }
-
-    /// `config::resolve_styles` (IF §12.10 item 3, §12.18): after every image is admitted and before
-    /// `boot_plan`, the gateway hands the styles the admitted auth images declared
-    /// (`Registry::outbound_styles`); each deferred `{"$style": w}` binding of the plan becomes the
-    /// identity of the unique image declaring `w`. The boot then reads the resolved document, and the write
-    /// re-applies the same resolution to its re-run. Called directly, in process: no frame.
-    ///
-    /// # Errors
-    /// CONFIG naming the binding and the style when none, or several, declare it.
-    #[cold]
-    #[inline(never)]
-    pub fn resolve_styles(&mut self, styles: &[(&str, &[&str])]) -> Result<(), Refusal> {
-        entered!(other);
-        let (text, lines) = styles::resolve(&self.planned, styles)?;
-        self.planned = text;
-        self.report.extend(lines);
-        self.styles = styles
-            .iter()
-            .map(|(identity, words)| {
-                (
-                    (*identity).to_owned(),
-                    words.iter().map(|word| (*word).to_owned()).collect(),
-                )
-            })
-            .collect();
-        Ok(())
-    }
-
-    /// The resolved styles as `resolve` takes them.
-    fn with_styles<T>(&self, then: impl FnOnce(&[(&str, &[&str])]) -> T) -> T {
-        let words: Vec<Vec<&str>> = self
-            .styles
-            .iter()
-            .map(|(_, words)| words.iter().map(String::as_str).collect())
-            .collect();
-        let view: Vec<(&str, &[&str])> = self
-            .styles
-            .iter()
-            .zip(&words)
-            .map(|((identity, _), words)| (identity.as_str(), words.as_slice()))
-            .collect();
-        then(&view)
     }
 
     /// The lines the boot logs at WARN (an overlay that is not folded, each dropped plugin pin). A root
@@ -648,7 +602,6 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
         warnings,
         overlay: selected,
         ignore_overlay: inputs.ignore_overlay,
-        styles: Vec::new(),
         marks: chained.marks,
         changes: chained.changes,
     })
@@ -806,10 +759,6 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
         read.as_ref(),
         &mut Vec::new(),
     )?;
-    if !plan.styles.is_empty() {
-        let (resolved, _) = plan.with_styles(|styles| styles::resolve(&again.text, styles))?;
-        again.text = resolved;
-    }
     if again.text != plan.planned || again.catalog != plan.catalog || again.marks != plan.marks {
         return Err(Refusal::Config(format!(
             "the upgrade of {} did not plan the same document twice from the same bytes ({}); \
