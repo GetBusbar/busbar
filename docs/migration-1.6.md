@@ -143,10 +143,12 @@ that links after it, is set aside and named in the restart findings as
 newer release wrote, and upgrading the node clears it; when every node runs the same release,
 treat it as tampering.
 
-During a rolling upgrade, do not add a budget of a unit or a second named cap to a group until
-every node on the shared Store runs 1.6.0: an older node cannot read the fleet cap record of
-such a bucket and refuses its traffic until it is upgraded, and after a rollback such buckets
-are refused until their window rolls.
+Fleet cap records are new in 1.6.0: 1.5.5 writes none and reads none. 1.6.0 keeps each unit's
+granted count in the record under the unit's name. A fleet cap record written by a 1.6.0
+pre-release build is not read: its bucket is refused until its window rolls, reported once per
+bucket and window as [BUSBAR-8032](errors/1.6/BUSBAR-8032.md), and the next window starts a new
+record. A lifetime (`total`) window never rolls, so a store holding any pre-release fleet cap
+record is refused at boot as [BUSBAR-9029](errors/1.6/BUSBAR-9029.md).
 
 ## Configuration and persistence
 
