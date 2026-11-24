@@ -959,3 +959,7 @@ mod awaiting_restart_tests {
             .is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "tests/switch_boot.rs"]
+mod switch_boot_tests;

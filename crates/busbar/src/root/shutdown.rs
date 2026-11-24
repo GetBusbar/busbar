@@ -1518,3 +1518,7 @@ mod export_tests;
 #[cfg(test)]
 #[path = "tests/shutdown_deregister.rs"]
 mod deregister_tests;
+
+#[cfg(test)]
+#[path = "tests/switch_gate.rs"]
+mod switch_gate_tests;
