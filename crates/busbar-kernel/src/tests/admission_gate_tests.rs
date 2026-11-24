@@ -482,12 +482,11 @@ fn in_own_process(child: &str, witness: &str) -> bool {
 
 /// The shared-lock takes of one admission with a real decision: the role-binding key the
 /// principal is admitted as (`App::bound_key`, what `governed_key` asks for every principal a
-/// role binding grants). Today the generation's key table takes its read lock once per call
-/// (`state/bound_keys.rs`): 1 per admission, so the admission is not yet "a lock no other core
-/// holds". ONCE row: "bound_keys read lock per admission: 1 shared RMW -> 0" (the next target;
-/// this bound only goes down, to 0 when the table is read without a lock).
+/// role binding grants). Once the principal is bound, a hit reads the generation's key table
+/// without a lock (`state/bound_keys.rs`): 0 per admission. ONCE row: "bound_keys read lock per
+/// admission: 1 shared RMW -> 0".
 #[test]
-fn an_admission_with_a_role_binding_key_takes_at_most_the_key_table_read() {
+fn an_admission_with_a_role_binding_key_takes_no_shared_lock() {
     use busbar_contract::work_count::Tally;
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -525,7 +524,7 @@ fn an_admission_with_a_role_binding_key_takes_at_most_the_key_table_read() {
             std::num::NonZeroU64::new(id).expect("ids start at 1"),
         )
     };
-    // The first sight binds the key (the table's write lock, once per principal per generation).
+    // The first sight binds the key (once per principal per generation; not measured).
     live.admit_current(&app, invocation(1), decide)
         .unwrap_or_else(|_| panic!("admitted under the serving generation"));
     let before = Tally::now();
@@ -538,10 +537,10 @@ fn an_admission_with_a_role_binding_key_takes_at_most_the_key_table_read() {
         "WORK-COUNT section=admission bound_key_shared_locks_per_request={}",
         took / MEASURED
     );
-    assert!(
-        took <= MEASURED,
-        "{took} shared-lock takes over {MEASURED} admissions with a role-binding key: more than \
-         the key table's one read each"
+    assert_eq!(
+        took, 0,
+        "{took} shared-lock takes over {MEASURED} admissions with a role-binding key: a hit in \
+         the key table takes a lock every core takes"
     );
     println!("{WITNESS}");
 }
