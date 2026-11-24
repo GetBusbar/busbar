@@ -36,6 +36,42 @@ pub trait DatagramLeg: Send + Sync + 'static {
     fn closed(&self) -> BoxFut<'_, ()> {
         Box::pin(std::future::pending())
     }
+    /// The kind the core-written head of `stream` stated (`SK_MEDIA` or `SK_CHANNEL`); `None` before its head.
+    /// One lookup in the session's state. The default carries no streams.
+    fn stream_kind(&self, _stream: u64) -> Option<u32> {
+        None
+    }
+    /// The plane's EX_MSG on `stream` (`flags` = its MSG_*), handed to `TransportPort::emit` under the session's
+    /// lock (`E_BODY`, with `E_PACED` for MSG_PACED toward an image that stated D_PACED; `E_FLUSH` alone for
+    /// MSG_FLUSH toward one that stated D_FLUSH, no call otherwise). A stream with no head or one that ended =
+    /// `Invalid`; MSG_FLUSH or MSG_PACED on a stream that is not SK_MEDIA = `Invalid`; a closed leg = `Unavailable`.
+    /// A stream the transport answered `StreamFull` on holds this message until its `StreamWritable`. The default
+    /// carries nothing.
+    fn send<'a>(
+        &'a self,
+        _stream: u64,
+        _flags: u32,
+        _payload: &'a [u8],
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    /// The next piece of this leg for the plane, in the order the transport said it: one core-written `P_HEAD`
+    /// per stream before its first message (U64Rec stream id, STREAM_KIND, the transport's PAIR*), its messages
+    /// (`P_TEXT` or `P_BINARY`, with `P_FIN`), and `P_END` when the stream ended or was reset. The bytes start
+    /// with the stream id (8 bytes LE). `None` once the session has closed. Cancel safe: a piece is taken only
+    /// when returned. The default has none.
+    fn next(&self) -> BoxFut<'_, Option<LegPiece>> {
+        Box::pin(std::future::ready(None))
+    }
+}
+
+/// One piece of a datagram leg for the plane: its `P_*` flags and its bytes (stream id, then the head records or
+/// the message), copied once from the transport's buffer into this piece.
+pub struct LegPiece {
+    /// The piece's P_* flags.
+    pub flags: u32,
+    /// The stream id (8 bytes LE), then the head records or the message.
+    pub bytes: Vec<u8>,
 }
 
 /// A carrier's answer: the transport's RENDEZVOUS text and the leg it began.
