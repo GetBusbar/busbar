@@ -325,17 +325,6 @@ pub(crate) fn pinned_roots_config(roots: &[Vec<u8>]) -> Result<rustls::ClientCon
     .map_err(|e| e.to_string())
 }
 
-/// The client config for a need whose `trust_from` names an operator CA (`pem`, the PEM the need's
-/// destination holds).
-pub(crate) fn operator_ca_config(pem: &[u8]) -> Result<rustls::ClientConfig, String> {
-    let trust = EgressTrust {
-        extra_anchors: operator_ca_anchors(pem)?,
-        ..EgressTrust::default()
-    };
-    let config = build_client_config(&trust).map_err(|e| e.to_string())?;
-    Ok(config)
-}
-
 /// Parse and validate the public certificate roots in an operator PEM bundle.
 pub(crate) fn operator_ca_anchors(pem: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     let certs = rustls_pki_types::CertificateDer::pem_slice_iter(pem)

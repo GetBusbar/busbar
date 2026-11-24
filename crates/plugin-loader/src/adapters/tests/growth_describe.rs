@@ -456,3 +456,48 @@ fn output_gate_describe_states_the_output_document_type_once() {
     route(&mut r, p::CALLER_HOLDER);
     assert!(!format!("{:?}", describe(&r).expect("loads")).contains("busbar.output"));
 }
+
+/// The D_ROUTE_ADMISSION body layout is a cross-repo contract (planes pin the same bytes): four little-endian
+/// u32 words (route, scope, money, callers) then the walk kind as UTF-8. Written out literally here, not built
+/// by [`admission`], so a change of layout fails this test. A body shorter than the four words is refused.
+#[test]
+fn a_route_admission_body_is_pinned_and_a_short_one_is_refused() {
+    const BODY: [u8; 20] = [
+        7, 0, 0, 0, // route 7
+        2, 0, 0, 0, // scope: walk
+        2, 0, 0, 0, // money: unit
+        1, 0, 0, 0, // callers: shared
+        b'p', b'o', b'o', b'l', // walk kind
+    ];
+    let route = p::RouteRec {
+        route: 7,
+        methods: POST,
+        flags: 0,
+        auth: 0,
+    };
+    let mut r = Reply::new();
+    r.put_pod_tail(t::D_ROUTE, &route, b"/v1/x").unwrap();
+    r.put(t::D_ROUTE_ADMISSION, &BODY).unwrap();
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route: 7,
+            class: p::CALLER_HOLDER,
+        },
+    )
+    .unwrap();
+    let d = describe(&r).expect("the pinned admission body loads");
+    let a = &d.route_admissions[0];
+    assert_eq!(
+        (a.route, a.scope, a.money, a.callers, &*a.walk_kind),
+        (7, 2, 2, 1, "pool")
+    );
+
+    let mut short = Reply::new();
+    short.put_pod_tail(t::D_ROUTE, &route, b"/v1/x").unwrap();
+    short.put(t::D_ROUTE_ADMISSION, &BODY[..15]).unwrap();
+    assert_eq!(
+        describe(&short).unwrap_err(),
+        DescribeInvalid("describe.route_admission")
+    );
+}

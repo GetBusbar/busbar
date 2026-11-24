@@ -125,11 +125,16 @@ fn identity_ref() -> Value {
 /// that name the source.
 fn custody(leaf: Option<&Issued>) -> busbar_kernel::config::secret::SecretResolver {
     let held = leaf.map(|leaf| format!("{}{}", leaf.pem, leaf.key_pem));
-    busbar_kernel::config::secret::SecretResolver::with_plugin(Box::new(
-        move |_: &str, _: &busbar_contract::plugin_settings::Settings| {
+    busbar_kernel::config::secret::SecretResolver::with_scoped_plugin(Box::new(
+        move |_: &str,
+              _: &busbar_contract::plugin_settings::Settings,
+              _: Option<&busbar_contract::config_time::ConfigScope>| {
             held.clone()
                 .map(|text| busbar_contract::Secret::new(text.into_bytes()))
-                .ok_or_else(|| UNAVAILABLE.to_owned())
+                .ok_or_else(|| busbar_contract::secret::SecretRefused {
+                    error_kind: busbar_contract::secret::codes::ERROR_KIND_INTERNAL,
+                    text: UNAVAILABLE.to_owned(),
+                })
         },
     ))
 }

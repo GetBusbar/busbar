@@ -9,7 +9,6 @@
 use std::sync::Arc;
 
 pub mod client;
-pub mod explain;
 pub mod store;
 mod write_progress;
 

@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::tls::explain::handshake_refusal;
+use crate::cold::tls::handshake_refusal;
 
 fn invalid(e: rustls::CertificateError) -> rustls::Error {
     rustls::Error::InvalidCertificate(e)

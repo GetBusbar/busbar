@@ -1146,8 +1146,8 @@ fn a_record_is_what_its_plane_states() {
 #[test]
 fn the_record_on_the_wire() {
     use crate::auth::route_record::wire::{
-        decode_admission, encode_admission, AdmissionItem, CALLERS_DISTINCT, CALLERS_SHARED,
-        MONEY_NONE, MONEY_UNIT, SCOPE_NONE, SCOPE_SELECTED, SCOPE_WALK,
+        AdmissionItem, CALLERS_DISTINCT, CALLERS_SHARED, MONEY_NONE, MONEY_UNIT, SCOPE_NONE,
+        SCOPE_SELECTED, SCOPE_WALK,
     };
     use busbar_plugin_abi::plane::ROUTE_CATALOG;
     use busbar_ports::plane::route_who;
@@ -1160,10 +1160,6 @@ fn the_record_on_the_wire() {
         callers: CALLERS_DISTINCT,
         walk_kind: "alpha_server",
     };
-    let body = encode_admission(&item);
-    assert_eq!(body.len(), 16 + "alpha_server".len());
-    assert_eq!(decode_admission(&body), Some(item));
-    assert_eq!(decode_admission(&body[..15]), None);
     let record =
         RouteRecord::from_wire(0, route_who::PRINCIPAL, None, &tools, &item, Some("Bearer"))
             .expect("a stated record");
@@ -1248,12 +1244,12 @@ fn an_empty_chain_is_refused_with_its_remedy() {
 }
 
 /// THE BOUNDARY, with a stand-in on the plane's side: every route of the reference plane is
-/// written to the wire as a plane states it and read back as core reads it, and comes back the
-/// same record with the same admission. The bytes of one item are pinned here and, word for word,
-/// in each plane's `route_record.rs` test: the two sides meet on these bytes.
+/// stated as the admission item a plane writes and read back as core reads it, and comes back the
+/// same record with the same admission. The words of one item are pinned here and, word for word,
+/// in each plane's `route_record.rs` test: the two sides meet on these words.
 #[test]
 fn the_reference_plane_crosses_the_wire_unchanged() {
-    use crate::auth::route_record::wire::{decode_admission, encode_admission};
+    use crate::auth::route_record::wire::{CALLERS_SHARED, MONEY_UNIT, SCOPE_WALK};
     for route in reference_plane::routes() {
         let flags = match route.record.class {
             RouteClass::Data => 0,
@@ -1263,8 +1259,7 @@ fn the_reference_plane_crosses_the_wire_unchanged() {
             RouteClass::Recovery => busbar_plugin_abi::plane::ROUTE_RECOVERY,
             RouteClass::Upgrade => busbar_plugin_abi::plane::ROUTE_UPGRADE,
         };
-        let body = encode_admission(&route.record.admission_item(route.route));
-        let item = decode_admission(&body).expect("a whole item");
+        let item = route.record.admission_item(route.route);
         assert_eq!(item.route, route.route);
         let read = RouteRecord::from_wire(
             flags,
@@ -1284,23 +1279,29 @@ fn the_reference_plane_crosses_the_wire_unchanged() {
             route.pattern
         );
     }
-    // The pinned bytes: route 7, walk, a unit, shared callers, kind `pool` (the bytes a plane
-    // pins on its side; the reference plane itself states neutral kinds).
+    // The pinned words: route 7, walk, a unit, shared callers, kind `pool` (the words a plane
+    // pins on its side; the reference plane itself states neutral kinds). The byte layout is the
+    // contract's `RouteAdmissionRec`, decoded by the loader.
     let walk = stated(
         RouteClass::Data,
         Who::PRINCIPAL,
         Scope::walk("pool"),
         Money::Unit,
     );
+    let item = walk.admission_item(7);
     assert_eq!(
-        encode_admission(&walk.admission_item(7)),
-        [
-            7, 0, 0, 0, // route
-            2, 0, 0, 0, // scope: walk
-            2, 0, 0, 0, // money: unit
-            1, 0, 0, 0, // callers: shared
-            b'p', b'o', b'o', b'l',
-        ]
+        (
+            item.route,
+            item.scope,
+            item.money,
+            item.callers,
+            item.walk_kind
+        ),
+        (7, 2, 2, 1, "pool")
+    );
+    assert_eq!(
+        (item.scope, item.money, item.callers),
+        (SCOPE_WALK, MONEY_UNIT, CALLERS_SHARED)
     );
 }
 

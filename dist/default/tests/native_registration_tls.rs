@@ -559,11 +559,16 @@ const UNAVAILABLE: &str = "the source at /run/secrets/client.pem is unavailable"
 /// A secret custody answering every reference with `held` (one PEM text), or, with `None`, refusing in words
 /// that name the source.
 fn custody(held: Option<String>) -> busbar_kernel::config::secret::SecretResolver {
-    busbar_kernel::config::secret::SecretResolver::with_plugin(Box::new(
-        move |_: &str, _: &busbar_contract::plugin_settings::Settings| {
+    busbar_kernel::config::secret::SecretResolver::with_scoped_plugin(Box::new(
+        move |_: &str,
+              _: &busbar_contract::plugin_settings::Settings,
+              _: Option<&busbar_contract::config_time::ConfigScope>| {
             held.clone()
                 .map(|text| busbar_contract::Secret::new(text.into_bytes()))
-                .ok_or_else(|| UNAVAILABLE.to_owned())
+                .ok_or_else(|| busbar_contract::secret::SecretRefused {
+                    error_kind: busbar_contract::secret::codes::ERROR_KIND_INTERNAL,
+                    text: UNAVAILABLE.to_owned(),
+                })
         },
     ))
 }

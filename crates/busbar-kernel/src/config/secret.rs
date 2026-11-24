@@ -26,10 +26,6 @@ pub struct SecretResolver {
     sources: std::sync::Arc<busbar_contract::secret_ref::Sugars>,
 }
 
-pub(crate) type PluginResolveFn = Box<
-    dyn Fn(&str, &busbar_contract::plugin_settings::Settings) -> Result<Held, String> + Send + Sync,
->;
-
 pub type Held = busbar_contract::redacted::Secret<Vec<u8>>;
 
 pub type HeldText = busbar_contract::redacted::Secret<String>;
@@ -69,21 +65,6 @@ impl SecretResolver {
     #[must_use]
     pub fn sugars(&self) -> &busbar_contract::secret_ref::Sugars {
         &self.sources
-    }
-
-    pub fn with_plugin(plugin: PluginResolveFn) -> Self {
-        Self {
-            plugin: Some(std::sync::Arc::new(
-                move |module: &str,
-                      settings: &busbar_contract::plugin_settings::Settings,
-                      _: Option<&busbar_contract::config_time::ConfigScope>| {
-                    plugin(module, settings).map_err(|text| {
-                        refusal(busbar_contract::secret::codes::ERROR_KIND_INTERNAL, text)
-                    })
-                },
-            )),
-            sources: std::sync::Arc::default(),
-        }
     }
 
     pub fn with_scoped_plugin(plugin: ScopedPluginResolveFn) -> Self {

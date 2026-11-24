@@ -547,16 +547,6 @@ impl RouteRecord {
                 Charges::Only(names) => !names.is_empty(),
             }
     }
-
-    /// Whether this route may charge `class`. A class it may not is dropped from the unit's usage
-    /// with the undeclared-class diagnostic, as a class the plane never declared is.
-    pub fn charges_class(&self, class: &str) -> bool {
-        self.money == Money::Unit
-            && match &self.charges {
-                Charges::Every => true,
-                Charges::Only(names) => names.iter().any(|name| &**name == class),
-            }
-    }
 }
 
 /// One plane image's claim on scope kinds, for the rule that every kind belongs to the one image
@@ -597,9 +587,6 @@ pub mod wire {
         SCOPE_WALK,
     };
 
-    /// The fixed part of a `D_ROUTE_ADMISSION` body.
-    const ADMISSION_FIXED: usize = 16;
-
     /// A decoded `D_ROUTE_ADMISSION` body.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct AdmissionItem<'a> {
@@ -608,32 +595,6 @@ pub mod wire {
         pub money: u32,
         pub callers: u32,
         pub walk_kind: &'a str,
-    }
-
-    fn word(body: &[u8], index: usize) -> Option<u32> {
-        let bytes = body.get(index * 4..index * 4 + 4)?;
-        Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-    }
-
-    /// `None`: the body is short or its tail is not text.
-    pub fn decode_admission(body: &[u8]) -> Option<AdmissionItem<'_>> {
-        Some(AdmissionItem {
-            route: word(body, 0)?,
-            scope: word(body, 1)?,
-            money: word(body, 2)?,
-            callers: word(body, 3)?,
-            walk_kind: std::str::from_utf8(body.get(ADMISSION_FIXED..)?).ok()?,
-        })
-    }
-
-    /// The body of a `D_ROUTE_ADMISSION` item.
-    pub fn encode_admission(item: &AdmissionItem<'_>) -> Vec<u8> {
-        let mut body = [item.route, item.scope, item.money, item.callers]
-            .map(u32::to_le_bytes)
-            .concat();
-        body.reserve(item.walk_kind.len());
-        body.extend_from_slice(item.walk_kind.as_bytes());
-        body
     }
 }
 
