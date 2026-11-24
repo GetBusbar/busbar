@@ -310,7 +310,7 @@ fn stated_rows() -> Vec<ProtocolAuth> {
         .map(|(word, style, settings)| ProtocolAuth {
             word: (*word).into(),
             style: (*style).into(),
-            settings: busbar_contract::config::dialect_styles::Settings::Stated((*settings).into()),
+            settings: busbar_contract::config::outbound_styles::Settings::Stated((*settings).into()),
         })
         .collect()
 }
