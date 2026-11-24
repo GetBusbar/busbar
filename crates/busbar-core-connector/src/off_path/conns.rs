@@ -142,15 +142,15 @@ impl crate::Connector {
                     None => Ok(()),
                 }),
             _ => {
-                why = Some(NeedRefusal::Policy(if credentialed {
-                    refusal_text::CREDENTIALED
+                why = Some(if credentialed {
+                    NeedRefusal::Policy(refusal_text::CREDENTIALED)
                 } else if unresolved {
-                    refusal_text::UNRESOLVED
+                    NeedRefusal::Policy(refusal_text::UNRESOLVED)
                 } else if untrusted {
-                    refusal_text::TRUST
+                    NeedRefusal::TRUST_ANCHORS
                 } else {
-                    refusal_text::CHECKS
-                }));
+                    NeedRefusal::Policy(refusal_text::CHECKS)
+                });
                 self.set_native_need(owner, need, None);
                 Err(ConnError::Refused)
             }
@@ -203,7 +203,7 @@ impl crate::Connector {
                 Err(ConnError::Refused)
             }
             Err(_) => {
-                why = Some(NeedRefusal::Policy(refusal_text::TRUST));
+                why = Some(NeedRefusal::TRUST_ANCHORS);
                 self.set_native_need(owner, need, None);
                 Err(ConnError::Refused)
             }

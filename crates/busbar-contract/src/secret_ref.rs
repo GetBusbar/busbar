@@ -189,7 +189,7 @@ impl SecretRef {
             .with_role(crate::plugin_settings::sugar_words::SUGAR_ROLE_FILL)
             .ok_or("no admitted source declares the template fill role")?;
         if source.ambiguous {
-            return Err("template fill source is ambiguous: name the secret instance with module:");
+            return Err("template fill source is ambiguous: configure a single source instance for template filling");
         }
         if !source.answers(&template.source.module) || template.source.setting != source.setting {
             return Err("template source differs from the admitted fill source declaration");
@@ -679,6 +679,7 @@ impl Sugars {
 
     /// A reference in the shorthand its admitted owner declared, `word:value` (1.5.5's `env:VAR`
     /// and `file:/path`), when it is exactly one declared sugar's single setting; any other
+    /// a bound instance or alias is identified by shorthand and source name; any other
     /// reference is named by its source metadata alone ([`SecretRef::describe`]). The value of a
     /// declared sugar is the locator the operator wrote, never resolved material.
     pub fn describe(&self, reference: &SecretRef) -> String {
@@ -695,10 +696,18 @@ impl Sugars {
         };
         self.sugars
             .iter()
-            .find(|sugar| sugar.plugin == source.module && sugar.setting == *key)
+            .find(|sugar| {
+                sugar.answers(&source.module) && !sugar.ambiguous && sugar.setting == *key
+            })
             .map_or_else(
                 || reference.describe(),
-                |sugar| format!("{}:{value}", sugar.word),
+                |sugar| {
+                    if sugar.plugin == source.module {
+                        format!("{}:{value}", sugar.word)
+                    } else {
+                        format!("{} (source {})", sugar.word, source.module)
+                    }
+                },
             )
     }
 

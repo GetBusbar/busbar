@@ -29,7 +29,8 @@
 //!   on into an enum, `!Variant` selects the variant; written out, the tag is written back.
 //! - A typed enum is written as serde_yaml wrote it: a unit variant as its plain name (`Variant`),
 //!   a newtype, tuple or struct variant as `!Variant` over its payload (`!Size 127`, `!Rgb` over
-//!   a sequence, `!Color` over a mapping), never serde-saphyr's `Variant: payload` mapping.
+//!   a sequence, `!Color` over a mapping). Values outside the compatibility writer's supported
+//!   shapes fall back to serde-saphyr's native encoding.
 //! - A character outside YAML's printable set anywhere in the text (`\u{7}`, `\u{7f}`) refuses
 //!   the document, as libyaml's reader refused it.
 //! - A byte order mark after the first character is content, as libyaml read it, in an untyped
@@ -128,13 +129,17 @@ impl<'a> IntoIterator for &'a mut Mapping {
 
 impl FromIterator<(Value, Value)> for Mapping {
     fn from_iter<T: IntoIterator<Item = (Value, Value)>>(iter: T) -> Self {
-        Self(iter.into_iter().collect())
+        let mut mapping = Self::new();
+        mapping.extend(iter);
+        mapping
     }
 }
 
 impl Extend<(Value, Value)> for Mapping {
     fn extend<T: IntoIterator<Item = (Value, Value)>>(&mut self, iter: T) {
-        self.0.extend(iter);
+        for (key, value) in iter {
+            self.0.insert_key(key, value);
+        }
     }
 }
 
@@ -190,12 +195,35 @@ pub fn same_tree(a: &Value, b: &Value) -> bool {
 
 /// [`same_tree`] over two mappings' pairs.
 fn same_pairs(a: &[(Value, Value)], b: &[(Value, Value)]) -> bool {
-    a.len() == b.len()
-        && a.iter().all(|(key, value)| {
-            b.iter()
-                .find(|(other, _)| same_tree(key, other))
-                .is_some_and(|(_, other)| same_tree(value, other))
-        })
+    if a.len() != b.len() {
+        return false;
+    }
+    if b.len() >= 16 && b.iter().all(|(key, _)| key.as_text().is_some()) {
+        let mut by_name: HashMap<_, _> = b
+            .iter()
+            .filter_map(|(key, value)| Some((key.as_text()?, value)))
+            .collect();
+        if by_name.len() == b.len() {
+            return a.iter().all(|(key, value)| {
+                key.as_text()
+                    .and_then(|name| by_name.remove(name))
+                    .is_some_and(|other| same_tree(value, other))
+            });
+        }
+    }
+    // Raw pairs can be edited directly. Each right-hand entry can match only once.
+    let mut matched = vec![false; b.len()];
+    for (key, value) in a {
+        let Some(index) = b
+            .iter()
+            .enumerate()
+            .position(|(i, (k, v))| !matched[i] && same_tree(key, k) && same_tree(value, v))
+        else {
+            return false;
+        };
+        matched[index] = true;
+    }
+    true
 }
 
 /// Everything a YAML call site needs in scope: the tree, the mapping, and their lookups.
@@ -267,6 +295,7 @@ fn refuse_control_characters(text: &str) -> Result<(), Error> {
         if !libyaml_printable(c) {
             return Err(Error {
                 message: "control characters are not allowed".to_owned(),
+                writer_source: None,
                 path: None,
                 location: located(line, column),
                 placed_suffix: true,
@@ -292,58 +321,11 @@ fn located(line: u64, column: u64) -> Option<Location> {
     Location::deserialize(deserializer(fields)).ok()
 }
 
-/// A byte order mark after the first character, read as libyaml read it: an ordinary printable
-/// character, content of the scalar it is in, or the first character of a plain scalar
-/// (`k: \u{feff}[x]` is the string `"\u{feff}[x]"`). granit-parser refuses one that starts a token
-/// (`BomInsideDocument`), so for an untyped read each is swapped for a private-use character the
-/// text does not hold, which granit-parser reads as libyaml read the mark, and swapped back in the
-/// tree ([`restore_byte_order_marks`]). The leading mark, which both skip, is kept as it is.
-fn shield_inner_byte_order_marks(text: &str) -> (std::borrow::Cow<'_, str>, Option<char>) {
-    use std::borrow::Cow;
-    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if !body.contains('\u{feff}') {
-        return (Cow::Borrowed(text), None);
-    }
-    let Some(stand_in) = ('\u{F0000}'..='\u{FFFFD}').find(|c| !text.contains(*c)) else {
-        return (Cow::Borrowed(text), None);
-    };
-    let lead = &text[..text.len() - body.len()];
-    let shielded = format!(
-        "{lead}{}",
-        body.replace('\u{feff}', stand_in.encode_utf8(&mut [0; 4]))
-    );
-    (Cow::Owned(shielded), Some(stand_in))
-}
-
-/// Undo [`shield_inner_byte_order_marks`] in a tree: strings, keys and tag names.
-fn restore_byte_order_marks(value: &mut Value, stand_in: char) {
-    match value {
-        Value::Text(s) if s.contains(stand_in) => *s = s.replace(stand_in, "\u{feff}"),
-        Value::Array(items) => {
-            for item in items {
-                restore_byte_order_marks(item, stand_in);
-            }
-        }
-        Value::Map(pairs) => {
-            for (key, item) in pairs {
-                restore_byte_order_marks(key, stand_in);
-                restore_byte_order_marks(item, stand_in);
-            }
-        }
-        Value::Tag(id, inner) => {
-            if let Some(name) = tag_name(*id).filter(|name| name.contains(stand_in)) {
-                *id = tag_id(&name.replace(stand_in, "\u{feff}"));
-            }
-            restore_byte_order_marks(inner, stand_in);
-        }
-        _ => {}
-    }
-}
-
 /// A YAML read or write failure: the message, and where in the text it happened when known.
 #[derive(Debug)]
 pub struct Error {
     message: String,
+    writer_source: Option<std::io::Error>,
     /// The document path to the failing node (`a.b[0].c`), as serde_yaml printed it; `None` at
     /// the root.
     path: Option<String>,
@@ -361,18 +343,12 @@ impl Error {
 
     fn unplaced(message: impl fmt::Display) -> Self {
         Self {
+            writer_source: None,
             message: message.to_string(),
             path: None,
             location: None,
             placed_suffix: false,
         }
-    }
-
-    /// Undo [`shield_inner_byte_order_marks`] in the message and path (a key named in them).
-    fn restore_byte_order_marks(mut self, stand_in: char) -> Self {
-        self.message = self.message.replace(stand_in, "\u{feff}");
-        self.path = self.path.map(|path| path.replace(stand_in, "\u{feff}"));
-        self
     }
 }
 
@@ -391,7 +367,13 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.writer_source
+            .as_ref()
+            .map(|err| err as &(dyn std::error::Error + 'static))
+    }
+}
 
 impl serde::de::Error for Error {
     fn custom<T: fmt::Display>(msg: T) -> Self {
@@ -434,6 +416,7 @@ impl From<serde_saphyr::Error> for Error {
         }
         Self {
             message,
+            writer_source: None,
             path: None,
             location,
             placed_suffix,
@@ -529,7 +512,11 @@ fn duplicate_entry(key: &Value) -> String {
 
 impl From<serde_saphyr::SerializeError> for Error {
     fn from(error: serde_saphyr::SerializeError) -> Self {
-        Self::unplaced(error)
+        let mut wrapped = Self::unplaced(&error);
+        if let serde_saphyr::SerializeError::IO { error } = error {
+            wrapped.writer_source = Some(error);
+        }
+        wrapped
     }
 }
 
@@ -539,15 +526,7 @@ impl From<serde_saphyr::SerializeError> for Error {
 /// a repeated mapping key is refused, and an application tag is kept as a [`Value::Tag`].
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
     if untyped_target::<T>() {
-        let (shielded, stand_in) = shield_inner_byte_order_marks(text);
-        let mut tree =
-            with_deserializer(&shielded, |d| Node.deserialize(d)).map_err(|e| match stand_in {
-                Some(stand_in) => e.restore_byte_order_marks(stand_in),
-                None => e,
-            })?;
-        if let Some(stand_in) = stand_in {
-            restore_byte_order_marks(&mut tree, stand_in);
-        }
+        let tree = with_deserializer(text, |d| Node.deserialize(d))?;
         return from_value(tree);
     }
     with_deserializer(text, |d| T::deserialize(d))
@@ -569,7 +548,7 @@ pub fn untyped<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Valu
     Node.deserialize(deserializer)
 }
 
-/// A [`Value`] read through [`untyped`], for containers (`IndexMap<String, Untyped>`) whose
+/// A [`Value`] read through [`untyped`], for containers (`IndexMap<String, UntypedValue>`) whose
 /// members serde would otherwise read with ciborium's own `Deserialize`.
 #[derive(Debug, Clone)]
 pub struct UntypedValue(pub Value);
@@ -739,13 +718,21 @@ impl<'de> DeserializeSeed<'de> for UntypedSeed {
 
 /// A mapping key, refused when it repeats one of `0` (the pairs read so far). Refused while the
 /// key is read, so serde-saphyr places the refusal at the repeat.
-struct Key<'p>(&'p [(Value, Value)]);
+struct Key<'p>(
+    &'p [(Value, Value)],
+    &'p mut std::collections::HashSet<String>,
+);
 
 impl<'de> DeserializeSeed<'de> for Key<'_> {
     type Value = Value;
     fn deserialize<D: serde::Deserializer<'de>>(self, de: D) -> Result<Value, D::Error> {
         let key = Node.deserialize(de)?;
-        if self.0.iter().any(|(seen, _)| same_tree(seen, &key)) {
+        let duplicate = if let Some(name) = key.as_text() {
+            !self.1.insert(name.to_owned())
+        } else {
+            self.0.iter().any(|(seen, _)| same_tree(seen, &key))
+        };
+        if duplicate {
             return Err(serde::de::Error::custom(duplicate_entry(&key)));
         }
         Ok(key)
@@ -812,8 +799,9 @@ impl<'de> serde::de::Visitor<'de> for Untyped {
     }
     fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Value, M::Error> {
         let mut pairs = Pairs::with_capacity(map.size_hint().unwrap_or(0).min(4096));
+        let mut names = std::collections::HashSet::new();
         while let Some(key) = hop(Hop::KeyRead, || {
-            unmirrored(|| map.next_key_seed(Key(&pairs)))
+            unmirrored(|| map.next_key_seed(Key(&pairs, &mut names)))
         })? {
             let name = key.as_text().map(str::to_owned);
             let value = hop(Hop::Key(name), || map.next_value_seed(Node))?;
@@ -1113,8 +1101,8 @@ impl<'de> serde::de::Visitor<'de> for FindTagInside {
 
 /// Write `value` as a YAML document. Every tagged [`Value`] in it, at any depth (the whole value,
 /// or one inside a struct field, an `Option`, a map or a sequence), writes its application tag
-/// back (`!Name value`), as serde_yaml wrote a `Value::Tagged`; every enum variant with content
-/// is written as serde_yaml wrote it, `!Variant` over the content (a unit variant: `Variant`).
+/// back (`!Name value`). A data-bearing enum variant uses a local tag when its name is
+/// supported, otherwise it uses the native serializer. A unit variant uses its plain name.
 pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String, Error> {
     Ok(serde_saphyr::to_string(&Tagging(value))?)
 }
@@ -1608,10 +1596,7 @@ impl<S: serde::Serializer> serde::ser::SerializeStructVariant for TagWriterStruc
 fn variant_tag(variant: &str) -> Option<String> {
     let plain = !variant.is_empty()
         && !variant.contains([':', '!'])
-        && !matches!(
-            variant,
-            "null" | "bool" | "int" | "float" | "map" | "seq" | "str"
-        );
+        && !matches!(variant, "null" | "bool" | "int" | "float" | "seq" | "str");
     plain.then(|| format!("!{variant}"))
 }
 
@@ -2309,10 +2294,39 @@ impl ValueDeserializer {
         self,
         visitor: V,
     ) -> Result<V::Value, Error> {
-        match untag(self.value) {
-            Value::Integer(i) => visit_integer(i, visitor),
-            Value::Float(f) => visitor.visit_f64(f),
-            other => Err(invalid_type(&other, &visitor)),
+        let mut value = self.value;
+        loop {
+            match value {
+                Value::Tag(tag @ (2 | 3), inner) if matches!(&*inner, Value::Bytes(_)) => {
+                    let Value::Bytes(bytes) = *inner else {
+                        unreachable!()
+                    };
+                    let range_error =
+                        || Error::unplaced("integer exceeds the supported 128-bit range");
+                    let magnitude = bytes
+                        .into_iter()
+                        .try_fold(0u128, |n, b| n.checked_mul(256)?.checked_add(u128::from(b)))
+                        .ok_or_else(range_error)?;
+                    return if tag == 2 {
+                        if let Ok(n) = u64::try_from(magnitude) {
+                            visitor.visit_u64(n)
+                        } else {
+                            visitor.visit_u128(magnitude)
+                        }
+                    } else {
+                        let value = !i128::try_from(magnitude).map_err(|_| range_error())?;
+                        if let Ok(n) = i64::try_from(value) {
+                            visitor.visit_i64(n)
+                        } else {
+                            visitor.visit_i128(value)
+                        }
+                    };
+                }
+                Value::Tag(_, inner) => value = *inner,
+                Value::Integer(i) => return visit_integer(i, visitor),
+                Value::Float(f) => return visitor.visit_f64(f),
+                other => return Err(invalid_type(&other, &visitor)),
+            }
         }
     }
 }
@@ -3171,4 +3185,84 @@ pub fn untyped_option<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<Value>, D::Error> {
     let value = untyped(deserializer)?;
     Ok((!value.is_null()).then_some(value))
+}
+
+#[cfg(test)]
+mod mapping_regressions {
+    use super::*;
+
+    #[test]
+    fn a_writer_error_preserves_its_kind() {
+        struct Closed;
+        impl std::io::Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let error = to_writer(Closed, &"fixture").unwrap_err();
+        let source = std::error::Error::source(&error)
+            .unwrap()
+            .downcast_ref::<std::io::Error>()
+            .unwrap();
+        assert_eq!(source.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn wide_integer_trees_round_trip_through_numeric_visitors() {
+        assert_eq!(
+            from_value::<u128>(Value::from(u128::MAX)).unwrap(),
+            u128::MAX
+        );
+        assert_eq!(
+            from_value::<i128>(Value::from(i128::MIN)).unwrap(),
+            i128::MIN
+        );
+    }
+
+    #[test]
+    fn pair_equality_consumes_each_match_once() {
+        let row = (Value::from("a"), Value::from(1));
+        let duplicate = Mapping::from(vec![row.clone(), row.clone()]);
+        let other = Mapping::from(vec![row, (Value::from("b"), Value::from(1))]);
+        assert_ne!(duplicate, other);
+        assert_ne!(other, duplicate);
+    }
+
+    #[test]
+    fn a_variant_named_map_keeps_its_local_tag() {
+        #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+        enum Example {
+            #[serde(rename = "map")]
+            Record(u32),
+        }
+        let text = to_string(&Example::Record(7)).unwrap();
+        assert!(text.contains("!map"));
+        assert_eq!(from_str::<Example>(&text).unwrap(), Example::Record(7));
+    }
+
+    #[test]
+    fn extend_replaces_an_existing_value_in_place() {
+        let pair = |k: &str, v: u64| (Value::from(k), Value::from(v));
+        let mut mapping: Mapping = [pair("a", 1), pair("b", 2), pair("a", 3)]
+            .into_iter()
+            .collect();
+        mapping.extend([pair("a", 4)]);
+        assert_eq!(mapping.0, vec![pair("a", 4), pair("b", 2)]);
+    }
+
+    #[test]
+    fn an_escaped_scalar_survives_restoration_of_a_neighboring_mark() {
+        let yaml = "[\"left\u{feff}right\", \"\\U000F0000\"]";
+        let tree: Value = from_str(yaml).unwrap();
+        assert_eq!(
+            tree,
+            Value::Array(vec![
+                Value::from("left\u{feff}right"),
+                Value::from("\u{F0000}")
+            ])
+        );
+    }
 }

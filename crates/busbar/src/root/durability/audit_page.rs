@@ -5,15 +5,19 @@ use super::*;
 use busbar_contract::json::{self, json, Value};
 use busbar_core_admin::GovernanceError;
 use busbar_kernel::persistence::boot_identity::{read_seal_row, SealOutcome, SealRow};
+use busbar_kernel::persistence::journal::{
+    runtime::{Carried, RecordIndex, RuntimeError},
+    AuditTail,
+};
 use busbar_kernel_audit::journal::head_from_journal_body;
 use busbar_kernel_audit::{
     break_from_journal_body, expose, notary_key_from_journal_body, stamp_from_journal_body,
     BreakNotice, NotaryKeyRecord, Stamp,
 };
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
-/// Positions projected into one response after native whole-history verification
-/// within the configured memory budget. The ring holds at most AUDIT_RING records.
+/// At most this many source WAL positions are read for one stored page.
 const SCAN_POSITIONS: u64 = 64;
 
 /// At most this many lines after a page's last record are returned as `cover`, the walk from the
@@ -127,26 +131,6 @@ struct Evidence {
 }
 
 impl Evidence {
-    /// Sort every stamp, notice and certificate out of the journal rows. A body that names one of
-    /// their tags but does not decode is left out: it authenticates nothing, so the lines it would
-    /// have vouched for stay unauthenticated at verify.
-    fn read(rows: &[JournalRecord]) -> Self {
-        let mut evidence = Evidence::default();
-        for row in rows {
-            if row.class != RecordClass::Transaction {
-                continue;
-            }
-            if let Ok(Some(stamp)) = stamp_from_journal_body(&row.body) {
-                evidence.stamps.push((row.node_seq, stamp));
-            } else if let Ok(Some(notice)) = break_from_journal_body(&row.body) {
-                evidence.breaks.push((row.node_seq, notice));
-            } else if let Ok(Some(cert)) = notary_key_from_journal_body(&row.body) {
-                evidence.certs.insert(row.node_seq, cert);
-            }
-        }
-        evidence
-    }
-
     /// The certificate lines whose chain `seq` lies in `from..=to`, as lines.
     fn cert_lines(&self, from: u64, to: u64) -> impl Iterator<Item = Line> + '_ {
         self.certs
@@ -156,11 +140,236 @@ impl Evidence {
     }
 }
 
-/// THE COVER (SEALING-FIX §3.5 "Reads"): the lines `after ..= to`, oldest first, from the journal
-/// rows, stopping at the first position the journal does not hold. Authentication evidence, not
-/// part of the range.
+struct IndexedPosition {
+    hash: [u8; 32],
+    bytes: usize,
+    audit_seq: Option<u64>,
+}
+
+/// One sparse index for the book. Non-audit frames retain only their WAL hash and size.
+/// Cover lines and authentication evidence are selected from verified Applied originals.
+pub(super) struct PageIndex {
+    budget: BufferBudget,
+    rows: Mutex<IndexedRows>,
+}
+
+#[derive(Default)]
+struct IndexedRows {
+    positions: BTreeMap<u64, IndexedPosition>,
+    units: BTreeMap<(u64, u64), Arc<JournalRecord>>,
+    stamps: BTreeMap<u64, Stamp>,
+    breaks: BTreeMap<u64, BreakNotice>,
+    certs: BTreeMap<u64, NotaryKeyRecord>,
+    bytes: usize,
+    base: Option<(u64, AuditTail)>,
+    evicted: u64,
+    published: u64,
+    conflicting: bool,
+}
+
+impl PageIndex {
+    pub(super) fn new(budget: BufferBudget) -> Self {
+        Self {
+            budget,
+            rows: Mutex::default(),
+        }
+    }
+    fn read(&self) -> Result<std::sync::MutexGuard<'_, IndexedRows>, GovernanceError> {
+        let rows = self.rows.lock().map_err(|_| GovernanceError::Store)?;
+        if rows.conflicting || rows.evicted > rows.base.map_or(0, |(seq, _)| seq) {
+            return Err(GovernanceError::Store);
+        }
+        Ok(rows)
+    }
+}
+
+impl IndexedRows {
+    /// The latest fully indexed group, excluding every later or merely staged row.
+    fn bounds(&self) -> (u64, u64) {
+        let wal = self
+            .published
+            .max(self.base.map_or(0, |(through, _)| through));
+        let last_unit = self
+            .units
+            .keys()
+            .rev()
+            .find(|(_, at)| *at <= wal)
+            .map_or(0, |(seq, _)| *seq);
+        let last_cert = self
+            .certs
+            .range(..=wal)
+            .next_back()
+            .map_or(0, |(_, cert)| cert.seq);
+        (
+            wal.saturating_add(1),
+            last_unit
+                .max(last_cert)
+                .max(self.base.map_or(0, |(_, tail)| tail.chain_seq)),
+        )
+    }
+
+    fn pop(&mut self) -> Option<u64> {
+        let (at, position) = self.positions.pop_first()?;
+        self.bytes -= position.bytes;
+        if let Some(seq) = position.audit_seq {
+            self.units.remove(&(seq, at));
+        }
+        self.stamps.remove(&at);
+        self.breaks.remove(&at);
+        self.certs.remove(&at);
+        Some(at)
+    }
+
+    fn evidence(&self, end: u64, first: u64, last: u64) -> Evidence {
+        let covering = self
+            .stamps
+            .range(..end)
+            .filter(|(_, stamp)| stamp.to >= last)
+            .min_by_key(|(_, stamp)| stamp.to)
+            .map(|(at, stamp)| (*at, stamp.to));
+        let walked_to = covering.map_or(last, |(_, to)| to.min(last.saturating_add(COVER_LINES)));
+        let mut out = Evidence::default();
+        for (&at, stamp) in self.stamps.range(..end) {
+            if (stamp.from <= last && stamp.to >= first)
+                || covering.is_some_and(|(seq, _)| seq == at)
+            {
+                out.stamps.push((at, stamp.clone()));
+                if let Some(cert) = self
+                    .certs
+                    .get(&stamp.key_cert)
+                    .filter(|_| stamp.key_cert < end)
+                {
+                    out.certs.insert(stamp.key_cert, cert.clone());
+                }
+            }
+        }
+        for (&at, notice) in self.breaks.range(..end) {
+            if notice.unsealed_from <= walked_to.saturating_add(1)
+                && notice.unsealed_to.saturating_add(1) >= first
+            {
+                out.breaks.push((at, notice.clone()));
+            }
+        }
+        for (&at, cert) in self.certs.range(..end) {
+            if cert.seq >= first && cert.seq <= walked_to {
+                out.certs.insert(at, cert.clone());
+            }
+        }
+        out
+    }
+
+    fn cover_rows(&self, end: u64, after: u64, to: u64) -> Vec<Arc<JournalRecord>> {
+        if after >= to {
+            return Vec::new();
+        }
+        self.units
+            .range((after + 1, 0)..=(to, u64::MAX))
+            .filter(|((_, at), _)| *at < end)
+            .map(|(_, row)| Arc::clone(row))
+            .collect()
+    }
+}
+
+impl RecordIndex for PageIndex {
+    fn applied(&self, row: &JournalRecord) {
+        let mut rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
+        let at = row.node_seq;
+        if at <= rows.evicted || rows.base.is_some_and(|(through, _)| at <= through) {
+            return;
+        }
+        if let Some(held) = rows.positions.get(&at) {
+            if held.hash != row.hash {
+                rows.conflicting = true;
+            }
+            return;
+        }
+        let bytes = row
+            .body
+            .len()
+            .saturating_add(busbar_kernel_wal::journal::JOURNAL_HEADER_BYTES);
+        // Make room before copying or decoding any domain body, including during boot replay
+        // when a newer live group may already have reached the same index.
+        if bytes > self.budget.bytes || self.budget.records == 0 {
+            while rows
+                .positions
+                .first_key_value()
+                .is_some_and(|(&seq, _)| seq <= at)
+            {
+                rows.pop();
+            }
+            rows.evicted = rows.evicted.max(at);
+            return;
+        }
+        while rows.positions.len() >= self.budget.records || rows.bytes > self.budget.bytes - bytes
+        {
+            if rows
+                .positions
+                .first_key_value()
+                .is_none_or(|(&seq, _)| seq >= at)
+            {
+                rows.evicted = rows.evicted.max(at);
+                return;
+            }
+            if let Some(seq) = rows.pop() {
+                rows.evicted = rows.evicted.max(seq);
+            }
+        }
+        let mut audit_seq = None;
+        if row.class == RecordClass::Transaction {
+            if let Ok(Some(stamp)) = stamp_from_journal_body(&row.body) {
+                rows.stamps.insert(at, stamp);
+            } else if let Ok(Some(notice)) = break_from_journal_body(&row.body) {
+                rows.breaks.insert(at, notice);
+            } else if let Ok(Some(cert)) = notary_key_from_journal_body(&row.body) {
+                rows.certs.insert(at, cert);
+            } else if let Ok(Some(head)) = head_from_journal_body(&row.body) {
+                audit_seq = Some(head.head.seq);
+                rows.units
+                    .insert((head.head.seq, at), Arc::new(row.clone()));
+            }
+        }
+        rows.bytes += bytes;
+        rows.positions.insert(
+            at,
+            IndexedPosition {
+                hash: row.hash,
+                bytes,
+                audit_seq,
+            },
+        );
+    }
+
+    fn indexed_through(&self, through: u64) {
+        let mut rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
+        rows.published = rows.published.max(through);
+    }
+
+    fn invalid(&self) {
+        self.rows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .conflicting = true;
+    }
+
+    fn cut(&self, through: u64, tail: AuditTail) {
+        let mut rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
+        if rows.base.is_some_and(|(current, _)| current >= through) {
+            return;
+        }
+        while rows
+            .positions
+            .first_key_value()
+            .is_some_and(|(&seq, _)| seq <= through)
+        {
+            rows.pop();
+        }
+        rows.base = Some((through, tail));
+    }
+}
+
+/// Reconstruct the contiguous cover using the verified audit-position index.
 fn cover_lines(
-    rows: &[JournalRecord],
+    rows: &[Arc<JournalRecord>],
     evidence: &Evidence,
     after: u64,
     to: u64,
@@ -170,27 +379,16 @@ fn cover_lines(
         .map(|line| (line.seq(), line))
         .collect();
     for row in rows {
-        if row.class != RecordClass::Transaction {
-            continue;
-        }
-        let Ok(Some(head)) = head_from_journal_body(&row.body) else {
-            continue;
-        };
-        if head.head.seq <= after || head.head.seq > to {
-            continue;
-        }
         if let Some(unit) = decode_audit(row).map_err(|_| GovernanceError::Store)? {
             lines.insert(unit.seq, Line::Unit(Box::new(unit)));
         }
     }
     let mut cover = Vec::new();
-    let mut next = after.saturating_add(1);
-    while next <= to {
-        let Some(line) = lines.remove(&next) else {
+    for seq in after.saturating_add(1)..=to {
+        let Some(line) = lines.remove(&seq) else {
             break;
         };
         cover.push(line);
-        next = next.saturating_add(1);
     }
     Ok(cover)
 }
@@ -227,7 +425,7 @@ pub(crate) struct AuditPagePlan {
     body: Value,
     cursor: Cursor,
     records: Vec<Line>,
-    chain: ChainAt,
+    index: Arc<PageIndex>,
     journal: Arc<RuntimeJournal>,
     scan: bool,
     scan_end: u64,
@@ -257,13 +455,16 @@ impl Durability {
             }
             cursor
         } else {
+            let (journal_end, audit_tip) = self.page_index.read()?.bounds();
             Cursor {
                 node: self.journal.node(),
                 incarnation: self.incarnation,
                 from,
                 to,
-                snapshot_to: to.min(self.record.next_seq().saturating_sub(1)),
-                journal_end: self.journal.next_seq(),
+                snapshot_to: to
+                    .min(audit_tip)
+                    .min(self.record.next_seq().saturating_sub(1)),
+                journal_end,
                 next_journal: 1,
                 next_audit: from.max(1),
                 incomplete: false,
@@ -304,7 +505,7 @@ impl Durability {
             body,
             cursor,
             records,
-            chain: self.chain_at(),
+            index: Arc::clone(&self.page_index),
             journal: self.journal.clone(),
             scan,
             scan_end,
@@ -314,18 +515,13 @@ impl Durability {
 }
 
 impl AuditPagePlan {
-    pub async fn finish(mut self) -> Result<Vec<u8>, GovernanceError> {
-        // One read of the node's journal, from its replay base (SEALING-FIX §3.9), serves the
-        // page's scan and its evidence.
-        let walked = self
-            .chain
-            .read_walk()
-            .await
-            .map_err(|_| GovernanceError::Store)?;
-        let mut gaps = Vec::new();
-        if let Some(base) = walked.base_tail {
-            self.scan = true;
-            self.records.clear();
+    fn retention(&mut self, gaps: &mut Vec<Value>) -> Result<bool, GovernanceError> {
+        if let Some((base_wal, base)) = self
+            .journal
+            .index_floor()
+            .map_err(|_| GovernanceError::Store)?
+        {
+            self.index.cut(base_wal, base);
             let lost_end = base.chain_seq.min(self.cursor.to);
             if self.cursor.next_audit <= lost_end {
                 gaps.push(
@@ -339,38 +535,81 @@ impl AuditPagePlan {
             self.cursor.next_audit = self.cursor.next_audit.max(base.chain_seq.saturating_add(1));
             // The base may be a non-audit row. Start at the first retained WAL row, not at the
             // audit tail's WAL position; the two are deliberately independent.
-            if let Some(first) = walked.rows.first() {
-                self.cursor.next_journal = self.cursor.next_journal.max(first.node_seq);
-                self.scan_end = self
-                    .cursor
-                    .next_journal
-                    .saturating_add(SCAN_POSITIONS)
-                    .min(self.cursor.journal_end);
-            }
+            self.cursor.next_journal = self
+                .cursor
+                .next_journal
+                .max(base_wal.saturating_add(1))
+                .min(self.cursor.journal_end);
+            self.records.retain(|record| record.seq() > base.chain_seq);
+            return Ok(true);
         }
-        let rows = walked.rows;
-        let evidence = Evidence::read(&rows);
+        Ok(false)
+    }
+
+    pub async fn finish(mut self) -> Result<Vec<u8>, GovernanceError> {
+        // The snapshot end belongs to the first page. The verified index includes only
+        // Applied originals, so a later commit never extends the cursor's authority.
+        self.journal
+            .confirm_index_owner()
+            .await
+            .map_err(|_| GovernanceError::Store)?;
+        let mut gaps = Vec::new();
+        if self.retention(&mut gaps)? {
+            self.scan = true;
+            self.records.clear();
+            self.scan_end = self
+                .cursor
+                .next_journal
+                .saturating_add(SCAN_POSITIONS)
+                .min(self.cursor.journal_end);
+        }
         let first_audit = self.cursor.next_audit;
         let scanned = if self.scan {
-            let window: Vec<_> = rows
-                .iter()
-                .filter(|record| {
-                    record.node_seq >= self.cursor.next_journal && record.node_seq < self.scan_end
+            let window: Vec<_> = self
+                .index
+                .read()?
+                .positions
+                .range(self.cursor.next_journal..self.scan_end)
+                .map(|(&seq, row)| {
+                    (
+                        Carried {
+                            seq,
+                            hash: row.hash,
+                        },
+                        row.bytes,
+                    )
                 })
                 .collect();
-            let incomplete =
-                window.len() as u64 != self.scan_end.saturating_sub(self.cursor.next_journal);
             let scanned = self.scan_end.saturating_sub(self.cursor.next_journal);
-            self.cursor.incomplete |= incomplete;
-            for record in window {
-                if let Some(audit) = decode_audit(record).map_err(|_| GovernanceError::Store)? {
-                    if audit.seq >= self.cursor.next_audit && audit.seq <= self.cursor.snapshot_to {
-                        self.records.push(Line::Unit(Box::new(audit)));
+            self.cursor.incomplete |= window.len() as u64 != scanned;
+            for (position, bytes) in window {
+                if bytes > 256 * 512 {
+                    self.cursor.incomplete = true;
+                    continue;
+                }
+                let row = match self.journal.indexed_record(position, bytes).await {
+                    Ok(row) => row,
+                    Err(RuntimeError::Truncated) => {
+                        self.cursor.incomplete = true;
+                        continue;
                     }
-                } else if let Some(cert) = evidence.certs.get(&record.node_seq) {
-                    if cert.seq >= self.cursor.next_audit && cert.seq <= self.cursor.snapshot_to {
-                        self.records
-                            .push(Line::NotaryKey(record.node_seq, Box::new(cert.clone())));
+                    Err(_) => return Err(GovernanceError::Store),
+                };
+                let line =
+                    if let Some(unit) = decode_audit(&row).map_err(|_| GovernanceError::Store)? {
+                        Some(Line::Unit(Box::new(unit)))
+                    } else if row.class == RecordClass::Transaction {
+                        notary_key_from_journal_body(&row.body)
+                            .ok()
+                            .flatten()
+                            .map(|cert| Line::NotaryKey(row.node_seq, Box::new(cert)))
+                    } else {
+                        None
+                    };
+                if let Some(line) = line {
+                    if line.seq() >= self.cursor.next_audit && line.seq() <= self.cursor.snapshot_to
+                    {
+                        self.records.push(line);
                     }
                 }
             }
@@ -380,14 +619,23 @@ impl AuditPagePlan {
         } else {
             // The ring holds unit lines only: a certificate line in the window comes from the
             // journal read.
-            let certs: Vec<_> = evidence
-                .cert_lines(first_audit, self.cursor.snapshot_to)
-                .collect();
-            self.records.extend(certs);
+            self.records.extend(
+                self.index
+                    .read()?
+                    .certs
+                    .range(..self.cursor.journal_end)
+                    .filter(|(_, cert)| {
+                        cert.seq >= first_audit && cert.seq <= self.cursor.snapshot_to
+                    })
+                    .map(|(&at, cert)| Line::NotaryKey(at, Box::new(cert.clone()))),
+            );
             self.records.sort_by_key(Line::seq);
             self.exhausted = true;
             0
         };
+        // A cut may have passed a stored read or the captured ring while it was in flight.
+        // Trim and describe the pruned prefix without re-reading any of the page's positions.
+        self.retention(&mut gaps)?;
         // Audit positions are monotonic even though the journal also carries non-audit records.
         for record in &self.records {
             let seq = record.seq();
@@ -411,11 +659,32 @@ impl AuditPagePlan {
             .map(Line::json)
             .collect::<Result<Vec<_>, _>>()?;
         self.body["records"] = Value::from(records);
+        let (evidence, cover) =
+            if let (Some(first), Some(last)) = (self.records.first(), self.records.last()) {
+                let end = self.cursor.journal_end;
+                let rows = self.index.read()?;
+                let evidence = rows.evidence(end, first.seq(), last.seq());
+                let to = evidence
+                    .stamps
+                    .iter()
+                    .filter(|(_, stamp)| stamp.to >= last.seq())
+                    .map(|(_, stamp)| stamp.to)
+                    .min()
+                    .unwrap_or(last.seq());
+                let cover = rows.cover_rows(
+                    end,
+                    last.seq(),
+                    to.min(last.seq().saturating_add(COVER_LINES)),
+                );
+                (evidence, cover)
+            } else {
+                (Evidence::default(), Vec::new())
+            };
         page_evidence(
             &mut self.body,
             &self.records,
             &self.journal,
-            &rows,
+            &cover,
             &evidence,
         )
         .await?;
@@ -442,7 +711,7 @@ async fn page_evidence(
     body: &mut Value,
     records: &[Line],
     journal: &RuntimeJournal,
-    rows: &[JournalRecord],
+    rows: &[Arc<JournalRecord>],
     evidence: &Evidence,
 ) -> Result<(), GovernanceError> {
     let seal_row = read_seal_row(journal)
@@ -558,12 +827,13 @@ mod tests {
         *fixture.faults.on_read.lock().unwrap() = Some(Arc::new(move |request| {
             let (observed, flag, held) = (observed.clone(), flag.clone(), held.clone());
             Box::pin(async move {
-                if request
+                let originals = request
                     .addresses
                     .iter()
-                    .any(|at| at.key.get(24) == Some(&b'R'))
-                {
-                    observed.fetch_add(1, Ordering::Relaxed);
+                    .filter(|at| at.key.get(24) == Some(&b'R'))
+                    .count();
+                if originals > 0 {
+                    observed.fetch_add(originals, Ordering::Relaxed);
                     let book = held.upgrade().unwrap();
                     // Native reads must cross the Store boundary outside the book lock.
                     drop(
@@ -583,6 +853,10 @@ mod tests {
         loop {
             let before = scans.load(Ordering::Relaxed);
             let body = page(&view, 1, count, cursor.as_deref()).await;
+            assert!(
+                scans.load(Ordering::Relaxed) - before <= SCAN_POSITIONS as usize,
+                "a page reads at most 64 native originals, including on concurrent append"
+            );
             if body["scanned_positions"] != "0" {
                 assert!(
                     scans.load(Ordering::Relaxed) > before,
@@ -615,6 +889,35 @@ mod tests {
         assert!(pages > 1);
         assert_eq!(positions, (1..=count).collect::<Vec<_>>());
         *fixture.faults.on_read.lock().unwrap() = None;
+    }
+
+    #[tokio::test]
+    async fn range_captures_only_confirmed_groups_even_when_the_ring_already_has_a_line() {
+        use crate::root::durability::tests::{audit_inputs, audit_pass, token};
+        let fixture = NativeFixture::new(47).await;
+        let book = book(&fixture, 1).await;
+        let (_, run) = book
+            .lock()
+            .unwrap()
+            .stage_unit(audit_inputs(2), audit_pass(), &token())
+            .unwrap();
+        let view = NodeAudit::new(Arc::clone(&book));
+        let before = page(&view, 1, 2, None).await;
+        assert_eq!(before["snapshot_to"], "1");
+        assert_eq!(before["records"].as_array().unwrap().len(), 1);
+        fixture.journal.confirm(&run).await.unwrap();
+        assert_eq!(page(&view, 1, 2, None).await["snapshot_to"], "2");
+    }
+
+    #[tokio::test]
+    async fn a_stored_window_refuses_a_changed_original() {
+        let fixture = NativeFixture::new(47).await;
+        let book = book(&fixture, AUDIT_RING as u64 + 1).await;
+        fixture.corrupt_original(1).await;
+        assert!(matches!(
+            NodeAudit::new(book).range_page(1, 1, None).await,
+            Err(GovernanceError::Store)
+        ));
     }
 
     #[tokio::test]

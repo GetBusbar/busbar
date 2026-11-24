@@ -285,10 +285,27 @@ mod exact_count_validation_tests {
 
     #[test]
     fn exact_count_validation_preserves_legacy_and_scaled_wire_fingerprints() {
-        for (scale, quantity) in [(0, 2), (6, 123_456), (6, i128::MAX)] {
+        for (scale, quantity, digest_hex) in [
+            (
+                0,
+                2,
+                "667d2e01c1847494ad3098af1eda1062af9ede3d2ebdb41f227bda8e2c97474f",
+            ),
+            (
+                6,
+                123456,
+                "0ba562c316dbfcb496a333e63d20f1995b80ed77a75724262ddb9ab6e9597a27",
+            ),
+            (
+                6,
+                i128::MAX,
+                "d50ba9c9e39a0bb393ea6b5f7f5543f7b434a258f8666338ba040fe6a71a84c4",
+            ),
+        ] {
             let original = request(scale, quantity);
             let bytes = crate::json::to_vec(&original).unwrap();
             let fingerprint = original.fingerprint();
+            assert_eq!(hex::encode(fingerprint), digest_hex);
             original.validate().unwrap();
             assert_eq!(original.encode().unwrap(), bytes);
             let decoded = Request::decode(&bytes).unwrap();
@@ -297,7 +314,13 @@ mod exact_count_validation_tests {
             assert_eq!(decoded.usage[0].expected.lanes[0].scale, scale);
             assert_eq!(decoded.metering[0].scale, scale);
             if scale == 0 {
-                assert!(!String::from_utf8(bytes).unwrap().contains("\"scale\""));
+                assert_eq!(
+                    bytes,
+                    include_str!("fixtures/correction-legacy.json")
+                        .trim_end()
+                        .as_bytes()
+                );
+                assert_ne!(fingerprint, request(scale, quantity + 1).fingerprint());
             }
         }
     }

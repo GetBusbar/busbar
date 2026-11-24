@@ -31,9 +31,13 @@ BEGIN {
   OFS = "\t"
   print "test", "file", "fate", "verdict", "present", "missing"
 }
-NR == 1 && $1 == "test" { next }
+NR == 1 {
+  # The root table declares its columns. Lower-crate rows have no header.
+  root_table = ($1 == "test" && $2 == "file")
+  if (root_table) next
+}
 {
-  if ($1 ~ /\//) {
+  if (!root_table) {
     # The lower-crates table: file, test, kind, and a fourth column only when the row changed.
     test = $2; file = $1; why = $4; fate = why; sub(/[:(].*/, "", fate); sub(/ +$/, "", fate)
     if (fate == "") fate = "kept"

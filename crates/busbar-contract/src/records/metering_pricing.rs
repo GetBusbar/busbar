@@ -206,7 +206,7 @@ impl MeteringPricingV1 {
         matches!(self, Self::SelectedFee { charged, refunded, unknown, .. } if *charged != 0 || *refunded != 0 || *unknown != 0)
     }
 
-    /// Zero fee evidence is allowed only while assembling an empty destination before addition.
+    /// Validate the role-specific request counts, quantity presence and optional fee lane.
     pub fn validate_counts(
         &self,
         requests: u64,

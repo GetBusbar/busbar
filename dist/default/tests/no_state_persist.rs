@@ -79,16 +79,18 @@ fn a_running_busbar_writes_no_state_file() {
 
     let before = tree(&dir);
 
-    let mut child = Command::new(common::boot::exe())
-        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
-        .env_remove("BUSBAR_PROVIDERS")
-        .env("BUSBAR_STATE_FILE", &state_file)
-        .env("MOCK_KEY", "x")
-        .env("RUST_LOG", "info")
-        .stdout(log)
-        .stderr(log_err)
-        .spawn()
-        .expect("spawn busbar");
+    let mut child = common::boot::Reap(
+        Command::new(common::boot::exe())
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env_remove("BUSBAR_PROVIDERS")
+            .env("BUSBAR_STATE_FILE", &state_file)
+            .env("MOCK_KEY", "x")
+            .env("RUST_LOG", "info")
+            .stdout(log)
+            .stderr(log_err)
+            .spawn()
+            .expect("spawn busbar"),
+    );
 
     let booted = wait_for(Duration::from_secs(30), || {
         if let Some(status) = child.try_wait().expect("try_wait") {
@@ -152,23 +154,26 @@ fn a_running_busbar_writes_no_state_file() {
 }
 
 fn tree(dir: &Path) -> BTreeSet<PathBuf> {
-    let mut out = BTreeSet::new();
-    collect(dir, dir, &mut out);
-    out
-}
-
-fn collect(root: &Path, dir: &Path, out: &mut BTreeSet<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect(root, &path, out);
-        } else if let Ok(rel) = path.strip_prefix(root) {
-            out.insert(rel.to_path_buf());
+    fn collect(root: &Path, dir: &Path, out: &mut BTreeSet<PathBuf>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                collect(root, &path, out)?;
+            } else {
+                out.insert(
+                    path.strip_prefix(root)
+                        .expect("entry below fixture root")
+                        .to_path_buf(),
+                );
+            }
         }
+        Ok(())
     }
+    let mut out = BTreeSet::new();
+    collect(dir, dir, &mut out)
+        .unwrap_or_else(|e| panic!("enumerate fixture {}: {e}", dir.display()));
+    out
 }
 
 fn wait_for(budget: Duration, mut cond: impl FnMut() -> bool) -> bool {

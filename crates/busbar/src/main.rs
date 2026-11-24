@@ -1740,8 +1740,11 @@ async fn run(
             Some(core_watch.tick()),
         ))
     });
-    let work_recovery =
-        recovery_served.spawn_work_recovery(app_handle.clone(), shutdown_tx.subscribe());
+    let work_recovery = recovery_served.spawn_work_recovery(
+        app_handle.clone(),
+        Arc::clone(&generation_workers),
+        shutdown_tx.subscribe(),
+    );
     drop(recovery_served);
 
     busbar_kernel::boot::start_planes(&app_handle).unwrap_or_else(|e| die(e));
@@ -2138,7 +2141,11 @@ fn serve_thread_per_core(
                              runtime {i}): {e}"
                             ))
                         });
-                    watch.enrol(listener.stopper());
+                    let stop = listener.stopper();
+                    if let Some(balance) = &balancer {
+                        balance.watch_listener(stop.clone());
+                    }
+                    watch.enrol(stop);
                     tracing::debug!(listen = %listen, "data door listening through the connector");
                     serve_listener(
                         listener,

@@ -211,23 +211,21 @@ where
                     let _grant =
                         match admit_line_limits(&app, identity, seat.lane.as_str()) {
                             Ok(grant) => {
-                                // DIAGNOSTIC (stdio serve line budget): every admitted line, by its number.
-                                tracing::warn!(
+                                tracing::debug!(
                                     request_id,
                                     lane = seat.lane.as_str(),
                                     governed = grant.is_some(),
-                                    line = %String::from_utf8_lossy(line.as_ref()),
-                                    "DIAG stdio line admitted"
+                                    bytes = line.as_ref().len(),
+                                    "stdio line admitted"
                                 );
                                 grant
                             }
                             Err(refusal) => {
-                                // DIAGNOSTIC (stdio serve line budget): the refused line, by its number.
                                 tracing::warn!(
                                     request_id,
                                     lane = seat.lane.as_str(),
-                                    line = %String::from_utf8_lossy(line.as_ref()),
-                                    "DIAG stdio line refused by its group limit"
+                                    bytes = line.as_ref().len(),
+                                    "stdio line refused by its group limit"
                                 );
                                 match Box::pin(seat.refuse_owned_line(
                                     carrier, request_id, line, identity, refusal,
@@ -240,7 +238,8 @@ where
                                     Ok(_) => {}
                                     Err(refused) => {
                                         tracing::warn!(
-                                            ?refused,
+                                            request_id,
+                                            reason = line_failure_kind(&refused),
                                             "a refused line got no answer from its plane"
                                         )
                                     }
@@ -278,7 +277,7 @@ where
                             }
                             Ok(_) => {}
                             Err(refused) => {
-                                tracing::warn!(?refused, "a line got no answer from its plane")
+                                tracing::warn!(request_id, reason = line_failure_kind(&refused), "a line got no answer from its plane")
                             }
                         },
                         () = held_past_input => {}
@@ -293,6 +292,16 @@ where
         driver.carrier_ended(*carrier).await;
     }
     code
+}
+
+fn line_failure_kind(error: &busbar_kernel::plane_driver::port::LineRefused) -> &'static str {
+    use busbar_kernel::plane_driver::port::LineRefused;
+    match error {
+        LineRefused::NoLineRoute => "no_line_route",
+        LineRefused::Capacity => "capacity",
+        LineRefused::Session(_) => "session",
+        LineRefused::Cancelled => "cancelled",
+    }
 }
 
 async fn run_io<R, W, S, Open, Answer, Unit, Close>(
@@ -388,9 +397,6 @@ where
     let mut stop = std::pin::pin!(stop);
     let mut writer_ended = false;
     loop {
-        // Reap only between reads: cancelling caller.read() on a unit completion
-        // would discard a partially read line.
-        while units.try_join_next().is_some() {}
         let request = tokio::select! {
             biased;
             () = &mut stop => break,
@@ -399,7 +405,7 @@ where
                 writer_ended = true;
                 break;
             }
-            request = admission.enter(AdmissionClass::Data) => match request {
+            request = supervise(&mut units, &failure, admission.enter(AdmissionClass::Data)) => match request {
                 Ok(request) => request,
                 Err(_) => {
                     failure.record("input", std::io::Error::new(std::io::ErrorKind::WouldBlock, "the gateway is at input capacity"));
@@ -414,7 +420,7 @@ where
                 writer_ended = true;
                 break;
             }
-            line = next_line(&*caller, request, stop.as_mut()) => line,
+            line = supervise(&mut units, &failure, next_line(&*caller, request, stop.as_mut())) => line,
         };
         let Some(line) = line else { break };
         let request = line.request().clone();
@@ -423,8 +429,6 @@ where
             let _request = request;
             answer.await;
         });
-
-        while units.try_join_next().is_some() {}
     }
     // Reading has stopped: an answered line's held session ends now; an unanswered line has the grace.
     caller.input_over.cancel();
@@ -438,7 +442,7 @@ where
                 writer_ended = true;
                 None
             }
-            ended = drain_units(&mut units, deadline) => Some(ended),
+            ended = drain_units(&mut units, deadline, &failure) => Some(ended),
         }
     };
     let ended = if let Some(ended) = drained {
@@ -446,7 +450,9 @@ where
     } else {
         let ended = units.len();
         units.abort_all();
-        while units.join_next().await.is_some() {}
+        while let Some(result) = units.join_next().await {
+            record_unit(result, &failure);
+        }
         ended
     };
     if ended > 0 {
@@ -491,12 +497,37 @@ where
     }
 }
 
+fn record_unit(result: Result<(), tokio::task::JoinError>, failure: &IoFailure) {
+    if result.is_err_and(|error| error.is_panic()) {
+        failure.record("worker", std::io::Error::other("a line worker panicked"));
+    }
+}
+
+async fn supervise<F: std::future::Future>(
+    units: &mut tokio::task::JoinSet<()>,
+    failure: &IoFailure,
+    operation: F,
+) -> F::Output {
+    // A completion does not cancel a partially consumed line or reset the admission wait.
+    let mut operation = std::pin::pin!(operation);
+    loop {
+        tokio::select! {
+            biased;
+            Some(result) = units.join_next(), if !units.is_empty() => record_unit(result, failure),
+            result = &mut operation => return result,
+        }
+    }
+}
+
 async fn drain_units(
     units: &mut tokio::task::JoinSet<()>,
     deadline: tokio::time::Instant,
+    failure: &IoFailure,
 ) -> usize {
     let finished = tokio::time::timeout_at(deadline, async {
-        while units.join_next().await.is_some() {}
+        while let Some(result) = units.join_next().await {
+            record_unit(result, failure);
+        }
     })
     .await;
     if finished.is_ok() {
@@ -504,7 +535,9 @@ async fn drain_units(
     }
     let ended = units.len();
     units.abort_all();
-    while units.join_next().await.is_some() {}
+    while let Some(result) = units.join_next().await {
+        record_unit(result, failure);
+    }
     ended
 }
 
@@ -589,15 +622,6 @@ fn admit_line_limits(
     };
     let now = busbar_kernel::store::now();
     let admitted = gov.try_admit(&current.cost, key, lane, now);
-    // DIAGNOSTIC (stdio serve line budget): the key, its group and the admission outcome.
-    tracing::warn!(
-        key = %key.id,
-        group = ?key.group,
-        lane,
-        now,
-        outcome = ?admitted.as_ref().map(|_| ()),
-        "DIAG stdio line governance admission"
-    );
     admitted
         .map(Some)
         .map_err(|blocked| crate::root::port_mount::blocked_client(&blocked).0)

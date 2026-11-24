@@ -61,7 +61,7 @@ pub use std::net::{
     AddrParseError, IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6,
 };
 
-/// Well-known cloud-metadata / internal DNS names that resolve, at connect time, to the IMDS family
+/// Well-known cloud metadata and internal DNS names.
 pub const METADATA_HOSTS: &[&str] = &[
     "metadata.google.internal",
     "metadata.internal",
@@ -71,7 +71,7 @@ pub const METADATA_HOSTS: &[&str] = &[
     "instance-data.ec2.internal",
 ];
 
-/// TRUE for an IPv4 literal no busbar guard may connect to: loopback, link-local (which is where the
+/// Whether the IPv4 address belongs to a range excluded by the connection guard.
 pub fn ipv4_is_internal(v4: &Ipv4Addr) -> bool {
     /// The platform wire-server address (168.63.129.16): a cloud VM's hypervisor services answer on it.
     const PLATFORM_WIRE_SERVER_V4: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
@@ -138,7 +138,7 @@ pub fn ip_is_internal(addr: &IpAddr) -> bool {
     }
 }
 
-/// TRUE for a DNS NAME that is internal by definition rather than by resolution: the cloud-metadata
+/// Whether this name denotes localhost, a localhost subdomain, or a known metadata endpoint.
 pub fn dns_name_is_internal(host: &str) -> bool {
     let host = host.strip_suffix('.').unwrap_or(host);
     if METADATA_HOSTS.iter().any(|m| host.eq_ignore_ascii_case(m)) {
@@ -166,13 +166,13 @@ pub fn is_link_local_v6(addr: &Ipv6Addr) -> bool {
     (addr.segments()[0] & 0xffc0) == 0xfe80
 }
 
-/// RFC 6598 Shared Address Space (CGNAT). Not covered by `is_private()`, yet it
+/// Whether the address belongs to RFC 6598 shared address space.
 pub fn is_cgnat_shared_v4(v4: &Ipv4Addr) -> bool {
     let o = v4.octets();
     o[0] == 100 && (o[1] & 0xC0) == 64
 }
 
-/// Unwrap an embedded IPv4 target from an IPv6 literal, covering EVERY form a connecting stack
+/// Extract the IPv4 address from a recognized embedded IPv6 representation.
 pub fn embedded_ipv4(v6: &Ipv6Addr) -> Option<Ipv4Addr> {
     if let Some(v4) = v6.to_ipv4() {
         return Some(v4);
@@ -212,7 +212,7 @@ pub fn embedded_ipv4(v6: &Ipv6Addr) -> Option<Ipv4Addr> {
     None
 }
 
-/// True when `host` is an alternate (non-dotted-quad) IPv4 encoding that `IpAddr::from_str` rejects
+/// Whether the host uses an alternate IPv4 spelling rejected by Rust's ordinary IP parser.
 pub fn is_alternate_ipv4_encoding(host: &str) -> bool {
     if host.is_empty() {
         return false;
@@ -246,7 +246,7 @@ pub fn is_alternate_ipv4_encoding(host: &str) -> bool {
     host.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Expand an alternate (non-dotted-quad) IPv4 encoding to the address the name resolver would
+/// Expand an alternate IPv4 spelling into its IPv4 address.
 pub fn expand_alternate_ipv4(host: &str) -> Option<Ipv4Addr> {
     if host.is_empty() {
         return None;
@@ -316,7 +316,7 @@ pub fn expand_alternate_ipv4(host: &str) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from(addr))
 }
 
-/// The address a normalized host names, in any spelling the resolver accepts as a literal: a
+/// Parse a normalized host as an IP literal in a spelling accepted by the resolver.
 pub fn host_ip(host: &str) -> Option<IpAddr> {
     let literal = if host.contains(':') {
         host.split('%').next().unwrap_or(host)
@@ -329,19 +329,19 @@ pub fn host_ip(host: &str) -> Option<IpAddr> {
         .or_else(|| expand_alternate_ipv4(literal).map(IpAddr::V4))
 }
 
-/// TRUE when a normalized host is a cloud-metadata endpoint by NAME ([`METADATA_HOSTS`], case-blind,
+/// Whether the normalized host names or resolves syntactically to a known metadata endpoint.
 pub fn host_is_cloud_metadata(host: &str) -> bool {
     let name = host.strip_suffix('.').unwrap_or(host);
     METADATA_HOSTS.iter().any(|m| name.eq_ignore_ascii_case(m))
         || host_ip(name).is_some_and(|ip| ip_is_cloud_metadata(&ip))
 }
 
-/// TRUE when a normalized host is an IPv6 link-local literal (fe80::/10, [`is_link_local_v6`]) in
+/// Whether the normalized host is an IPv6 link-local literal.
 pub fn host_is_link_local_v6(host: &str) -> bool {
     matches!(host_ip(host), Some(IpAddr::V6(v6)) if is_link_local_v6(&v6))
 }
 
-/// True when `host` (already normalized) is a private, loopback, link-local, unspecified or CGNAT
+/// Whether the normalized host names localhost or a private, local, unspecified or shared address.
 pub fn host_is_private_or_loopback(host: &str) -> bool {
     // Defensively strip a trailing FQDN-root dot, like dns_name_is_internal and
     // host_is_cloud_metadata do, so a non-normalized "localhost." or "127.0.0.1." is
@@ -388,7 +388,7 @@ pub fn scheme_is(url: &str, scheme: &str) -> bool {
         .is_some_and(|(s, _)| s.eq_ignore_ascii_case(scheme))
 }
 
-/// Strip a web scheme (`https` or its plaintext twin) case-insensitively, returning the
+/// Strip an HTTP or HTTPS scheme case-insensitively and return the remaining text.
 fn strip_scheme(url: &str) -> Option<&str> {
     let (scheme, rest) = url.split_once("://")?;
     (scheme.eq_ignore_ascii_case(http::uri::Scheme::HTTPS.as_str())
@@ -396,7 +396,7 @@ fn strip_scheme(url: &str) -> Option<&str> {
     .then_some(rest)
 }
 
-/// Percent-decode a host string (`%XX` → byte). An invalid escape is left verbatim, so a malformed
+/// Percent-decode valid host escapes while preserving malformed escapes.
 fn percent_decode_host(host: &str) -> Cow<'_, str> {
     if !host.contains('%') {
         return Cow::Borrowed(host);
@@ -428,7 +428,7 @@ pub fn percent_decoded_bytes(s: &str) -> Vec<u8> {
     out
 }
 
-/// The WHATWG basic URL parser's first step, both halves, in its order: trim leading and trailing C0
+/// Trim leading and trailing C0 controls and spaces, then remove tab, LF and CR throughout.
 fn strip_whatwg_removed(s: &str) -> Cow<'_, str> {
     let s = s.trim_matches(|c: char| c <= '\u{1f}' || c == ' ');
     if s.contains(['\t', '\n', '\r']) {
@@ -440,37 +440,31 @@ fn strip_whatwg_removed(s: &str) -> Cow<'_, str> {
     }
 }
 
-/// THE HOST NORMALIZATION every reader here shares: percent-decoded, then one trailing FQDN-root dot
+/// Percent-decode the host and remove one trailing root dot.
 pub fn normalize_host(raw: &str) -> String {
     let decoded = percent_decode_host(raw);
     let decoded = decoded.as_ref();
     decoded.strip_suffix('.').unwrap_or(decoded).to_string()
 }
 
-/// The host a dialling stack would read out of an `https://` (or plaintext) URL, after every
+/// Extract the normalized host from an HTTP or HTTPS URL.
 pub fn extract_normalized_host(url: &str) -> Option<String> {
-    let url = strip_whatwg_removed(url);
-    let rest = strip_scheme(url.as_ref())?;
-    normalize_authority(rest)
+    with_clean_url(url, |url| normalize_authority(strip_scheme(url)?))
 }
 
-/// The same host extraction over an authority that names no scheme at all (`host:port`). Anything
+/// Extract the normalized host from a schemeless authority.
 pub fn extract_normalized_authority_host(authority: &str) -> Option<String> {
-    let authority = strip_whatwg_removed(authority);
-    if authority.contains("://") {
-        return None;
-    }
-    normalize_authority(&authority)
+    with_clean_url(authority, |authority| {
+        if authority.contains("://") {
+            return None;
+        }
+        normalize_authority(authority)
+    })
 }
 
-/// Everything [`extract_normalized_host`] does once the scheme is out of the way, shared by both
+/// Normalize the authority after the scheme has been removed.
 fn normalize_authority(rest: &str) -> Option<String> {
-    let rest: Cow<'_, str> = if rest.contains('\\') {
-        Cow::Owned(rest.replace('\\', "/"))
-    } else {
-        Cow::Borrowed(rest)
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest.as_ref());
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or(rest);
     let host_port = authority.rsplit('@').next().unwrap_or(authority);
     let host: &str = if let Some(after_bracket) = host_port.strip_prefix('[') {
         match after_bracket.split_once(']') {
@@ -530,7 +524,7 @@ impl UrlFamily {
 }
 
 /// A URL read into the parts a destination check needs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UrlParts {
     /// The scheme, lower-cased.
     pub scheme: String,
@@ -550,6 +544,27 @@ pub struct UrlParts {
     /// `https://h?q` gives `/?q`) and every `\` is `/`; for [`UrlFamily::Generic`] it is verbatim
     /// and may be empty.
     pub path: String,
+}
+
+impl std::fmt::Debug for UrlParts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UrlParts")
+            .field("family", &self.family)
+            .field("userinfo", &self.userinfo)
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn url_parts_debug_only_exposes_structural_facts() {
+    let parts = parse_url("https://example.invalid:8080/fixture?blue=sample#green").unwrap();
+    let rendered = format!("{parts:?}");
+    assert!(rendered.contains("8080"));
+    assert!(
+        !rendered.contains("blue") && !rendered.contains("green") && !rendered.contains("fixture")
+    );
 }
 
 /// Why [`parse_url`] would not read a string as a URL with a host.
@@ -595,7 +610,7 @@ fn forbidden_in_host(c: char) -> bool {
         )
 }
 
-/// A code point `url` 2.5.8 refuses in an opaque host, checked on the spelling itself, before any
+/// Whether the character is forbidden in an opaque host spelling.
 fn forbidden_in_opaque_host(c: char) -> bool {
     matches!(
         c,
@@ -618,7 +633,7 @@ fn forbidden_in_opaque_host(c: char) -> bool {
     )
 }
 
-/// A decoded host read as the ASCII name a dialling stack dials: an ASCII host as it is, a non-ASCII
+/// Convert a decoded non-ASCII host to an ASCII domain name; borrow ASCII input directly.
 pub fn url_host_to_ascii(host: &str) -> Result<Cow<'_, str>, UrlRefusal> {
     if host.is_ascii() {
         return Ok(Cow::Borrowed(host));
@@ -627,7 +642,7 @@ pub fn url_host_to_ascii(host: &str) -> Result<Cow<'_, str>, UrlRefusal> {
         .map_err(|_| UrlRefusal::NoHost)
 }
 
-/// `url` 2.5.8's IPv4 READING of a host already mapped to ASCII ([`url_host_to_ascii`]), the step
+/// Parse a numeric-ending ASCII host as IPv4 under URL rules.
 pub fn url_host_ipv4(host: &str) -> Result<Option<Ipv4Addr>, UrlRefusal> {
     if !ends_in_a_number(host) {
         return Ok(None);
@@ -635,7 +650,7 @@ pub fn url_host_ipv4(host: &str) -> Result<Option<Ipv4Addr>, UrlRefusal> {
     url_ipv4(host).map(Some).ok_or(UrlRefusal::NoHost)
 }
 
-/// THE HOST A DESTINATION JUDGE COMPARES, read as the name or address a URL client dials: the
+/// Normalize a host for comparison with a destination rule.
 pub fn judged_host(host: &str) -> Result<String, UrlRefusal> {
     let h = host.trim_start_matches('[').trim_end_matches(']');
     if let Some(at) = h.find('%') {
@@ -665,7 +680,7 @@ pub fn parse_url(url: &str) -> Result<UrlParts, UrlRefusal> {
     parse_url_raw(url).map(|(parts, _)| parts)
 }
 
-/// [`parse_url`], and the host exactly as the authority spelled it (the IPv6 literal without its
+/// Return the parsed URL together with the original host spelling, excluding IPv6 brackets.
 fn parse_url_raw(url: &str) -> Result<(UrlParts, String), UrlRefusal> {
     with_clean_url(url, parse_clean_url)
 }
@@ -740,13 +755,13 @@ fn parse_clean_url(url: &str) -> Result<(UrlParts, String), UrlRefusal> {
     ))
 }
 
-/// One of `url`'s SPECIAL schemes with a dialled host (WHATWG: the four web schemes and `ftp`), whose
+/// Whether the scheme uses the special host rules for web URLs or FTP.
 #[must_use]
 pub fn is_special_scheme(scheme: &str) -> bool {
     UrlFamily::of(scheme) == UrlFamily::Web || scheme == "ftp"
 }
 
-/// `url`'s opaque host serialisation (`Host::parse_opaque`): every byte outside printable ASCII
+/// Serialize an opaque host with bytes outside printable ASCII percent-encoded.
 fn opaque_host(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for b in raw.bytes() {
@@ -759,7 +774,7 @@ fn opaque_host(raw: &str) -> String {
     out
 }
 
-/// `url`'s ends-in-a-number check (WHATWG): the last label, or the one before an empty last label,
+/// Check the final nonempty domain label for URL IPv4-number syntax.
 fn ends_in_a_number(host: &str) -> bool {
     let mut labels = host.rsplit('.');
     let last = match labels.next() {
@@ -800,7 +815,7 @@ fn ipv4_number(mut part: &str) -> Option<Option<u32>> {
     Some(u32::from_str_radix(part, radix).ok())
 }
 
-/// `url`'s IPv4 parser (WHATWG): up to four numbers, one trailing empty label ignored, the last
+/// Parse a URL IPv4 address with up to four number components and an optional trailing dot.
 fn url_ipv4(host: &str) -> Option<Ipv4Addr> {
     let mut parts: Vec<&str> = host.split('.').collect();
     if parts.last() == Some(&"") {
@@ -832,23 +847,24 @@ pub fn url_host(url: &str) -> Option<String> {
     parse_url(url).ok().map(|p| p.host)
 }
 
-/// The host of a DIAL TARGET, which may be spelled as a URL or as a bare `host`, `host:port`,
+/// Extract the host from a URL or a schemeless dial target.
 #[must_use]
 pub fn target_host(target: &str) -> Option<String> {
-    let trimmed = strip_whatwg_removed(target);
-    let web_scheme = trimmed
-        .split_once(':')
-        .is_some_and(|(s, _)| UrlFamily::of(&s.to_ascii_lowercase()) == UrlFamily::Web);
-    if web_scheme || trimmed.contains("://") {
-        let (parts, raw) = parse_url_raw(&trimmed).ok()?;
-        let literal = parts.host.contains(':');
-        if !literal && percent_decode_host(&raw).contains(forbidden_in_host) {
-            return None;
+    with_clean_url(target, |trimmed| {
+        let web_scheme = trimmed
+            .split_once(':')
+            .is_some_and(|(s, _)| UrlFamily::of(&s.to_ascii_lowercase()) == UrlFamily::Web);
+        if web_scheme || trimmed.contains("://") {
+            let (parts, raw) = parse_clean_url(trimmed).ok()?;
+            let literal = parts.host.contains(':');
+            if !literal && percent_decode_host(&raw).contains(forbidden_in_host) {
+                return None;
+            }
+            Some(parts.host)
+        } else {
+            normalize_authority(trimmed)
         }
-        Some(parts.host)
-    } else {
-        extract_normalized_authority_host(&trimmed)
-    }
+    })
 }
 
 /// A URL's AUTHORITY, split where the dialling stack splits it, borrowed from the string.

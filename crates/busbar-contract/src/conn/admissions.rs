@@ -219,12 +219,17 @@ impl EnforcedAdmissions {
                         AdmissionRefused::Connection(error)
                     }
                 });
-            let trust_refused_at = (answer.is_err() && trust.is_some() && !unresolved)
-                .then(|| need.trust_from.clone());
+            let anchor_failure = matches!(
+                answer,
+                Err(AdmissionRefused::Connection(ConnError::Refused))
+            ) && self.table.refusal(self.owner, id)
+                == Some(super::NeedRefusal::TRUST_ANCHORS);
+            let trust_refused_at =
+                (anchor_failure && trust.is_some()).then(|| need.trust_from.clone());
             results.push(AdmittedNeed {
                 need: id,
                 result: answer,
-                report: unresolved || !trust_unwritten,
+                report: !anchor_failure || !trust_unwritten,
                 trust_refused_at,
             });
         }
@@ -392,6 +397,30 @@ mod tests {
         assert_eq!(results[0].result, Err(AdmissionRefused::TargetUnresolved));
         assert!(results[0].report);
         assert!(!format!("{first:?} {results:?}").contains("admitted-target-canary"));
+    }
+
+    #[test]
+    fn ordinary_declaration_refusals_are_reported_with_or_without_trust_settings() {
+        let table = Arc::new(Table::default());
+        let authority = AdmissionAuthority {
+            table,
+            sources: Arc::default(),
+        };
+        let mut spec = need();
+        spec.trust_from = "settings.roots".into();
+        let admitted = authority.bind(InstanceId(1), &[spec]);
+        for doc in [
+            serde_json::json!({"destination":"unserved"}),
+            serde_json::json!({"destination":"unserved","roots":"fixture"}),
+        ] {
+            let settings: Settings = serde_json::from_value(doc).unwrap();
+            let row = admitted
+                .apply(Some(&settings), None, None)
+                .unwrap()
+                .remove(0);
+            assert!(row.result.is_err() && row.report);
+            assert_eq!(row.trust_refused_at, None);
+        }
     }
 
     #[test]

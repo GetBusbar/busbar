@@ -346,6 +346,7 @@ cp "$f" "$out"
             .env("PATH", self.root.join("bin"))
             .env("HOST", self.root.join("host"))
             .env("REQUESTS", self.root.join("requests"))
+            .env("RENAME_INJECTED", self.root.join("rename-injected"))
             .env("BUSBAR_INSTALL_DIR", self.root.join("installed"))
             .env_remove("BUSBAR_STAGE")
             .env_remove("BUSBAR_VERSION");
@@ -622,11 +623,23 @@ fn a_failed_binary_rename_restores_the_previous_catalog() {
     std::fs::write(
         &mv,
         r#"#!/bin/sh
-case "$3" in */installed/busbar) exit 1 ;; esac
+case "$3" in */installed/busbar) printf '%s\n' binary-rename-injected > "$RENAME_INJECTED"; exit 1 ;; esac
 exec real-mv "$@"
 "#,
     )
     .unwrap();
     sh(&fixture.root, "chmod 755 bin/mv");
-    assert_refused(&fixture.run(None, Some("1.6.0")));
+    let result = fixture.run(None, Some("1.6.0"));
+    assert_refused(&result);
+    assert!(
+        result.output.contains("could not install busbar"),
+        "{}",
+        result.output
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("rename-injected"))
+            .unwrap()
+            .trim(),
+        "binary-rename-injected"
+    );
 }

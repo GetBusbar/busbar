@@ -236,6 +236,112 @@ pub trait Breaker: Send + Sync {
     fn refund_budget(&self, destination: DestinationId);
 }
 
+/// Concurrency shared by every serving generation of one configured catalog member.
+#[derive(Debug)]
+pub struct MemberSlots {
+    state: std::sync::Mutex<SlotCounts>,
+    queue: tokio::sync::Mutex<()>,
+    changed: tokio::sync::Notify,
+}
+
+#[derive(Debug)]
+struct SlotCounts {
+    limit: usize,
+    used: usize,
+    waiting: usize,
+}
+
+impl MemberSlots {
+    /// Create the member's first generation of slots.
+    #[must_use]
+    pub fn new(limit: usize) -> Self {
+        Self {
+            state: std::sync::Mutex::new(SlotCounts {
+                limit,
+                used: 0,
+                waiting: 0,
+            }),
+            queue: tokio::sync::Mutex::new(()),
+            changed: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn counts(&self) -> std::sync::MutexGuard<'_, SlotCounts> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Publish a new limit. Existing streams retain their slots until completion.
+    pub fn set_limit(&self, limit: usize) {
+        self.counts().limit = limit;
+        self.changed.notify_one();
+    }
+
+    /// Free slots under the published limit.
+    #[must_use]
+    pub fn available_permits(&self) -> usize {
+        let state = self.counts();
+        state.limit.saturating_sub(state.used)
+    }
+
+    /// Acquire immediately without passing a queued waiter.
+    pub fn try_acquire(self: &Arc<Self>) -> Result<MemberSlot, tokio::sync::TryAcquireError> {
+        let mut state = self.counts();
+        if state.waiting != 0 || state.used >= state.limit {
+            return Err(tokio::sync::TryAcquireError::NoPermits);
+        }
+        state.used += 1;
+        Ok(MemberSlot(Arc::clone(self)))
+    }
+
+    async fn acquire(self: Arc<Self>) -> MemberSlot {
+        struct Waiting<'a>(&'a MemberSlots);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.counts().waiting -= 1;
+            }
+        }
+
+        self.counts().waiting += 1;
+        let _registered = Waiting(&self);
+        let _turn = self.queue.lock().await;
+        loop {
+            {
+                let mut state = self.counts();
+                if state.used < state.limit {
+                    state.used += 1;
+                    return MemberSlot(Arc::clone(&self));
+                }
+            }
+            self.changed.notified().await;
+        }
+    }
+}
+
+/// One charged slot, retained through the lifetime of the streamed answer.
+#[derive(Debug)]
+pub struct MemberSlot(Arc<MemberSlots>);
+
+impl Drop for MemberSlot {
+    fn drop(&mut self) {
+        self.0.counts().used -= 1;
+        self.0.changed.notify_one();
+    }
+}
+
+#[derive(Debug)]
+enum Slots {
+    Fixed(Arc<Semaphore>),
+    Shared(Arc<MemberSlots>),
+}
+
+#[derive(Debug)]
+enum Held {
+    Fixed { _permit: OwnedSemaphorePermit },
+    Shared { _permit: MemberSlot },
+}
+
 /// A held concurrency slot on one member.
 ///
 /// Dropping it frees the slot. It is held for the whole life of a streamed answer and dropped on
@@ -245,7 +351,7 @@ pub trait Breaker: Send + Sync {
 pub struct Permit {
     destination: DestinationId,
     /// `None` for a member with no limit.
-    _held: Option<OwnedSemaphorePermit>,
+    _held: Option<Held>,
 }
 
 impl Permit {
@@ -261,22 +367,37 @@ impl Permit {
 /// is never at capacity.
 #[derive(Debug, Default)]
 pub struct MemberPermits {
-    limits: HashMap<DestinationId, Arc<Semaphore>>,
+    limits: HashMap<DestinationId, Slots>,
 }
 
 /// A pending slot acquisition of a wait-for-any.
-type Wait = Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, AcquireError>> + Send>>;
+type Wait = Pin<Box<dyn Future<Output = Result<Held, AcquireError>> + Send>>;
 
 impl MemberPermits {
     /// The limited members' slots, each shared with the sealed catalog that sized it.
     #[must_use]
     pub fn new(limits: impl IntoIterator<Item = (DestinationId, Arc<Semaphore>)>) -> Self {
         let mut held = HashMap::default();
-        held.extend(limits);
+        held.extend(
+            limits
+                .into_iter()
+                .map(|(d, slots)| (d, Slots::Fixed(slots))),
+        );
         Self { limits: held }
     }
 
-    fn slot(destination: DestinationId, held: Option<OwnedSemaphorePermit>) -> Permit {
+    /// Route destinations to the member accounts shared by serving generations.
+    #[must_use]
+    pub fn shared(limits: impl IntoIterator<Item = (DestinationId, Arc<MemberSlots>)>) -> Self {
+        Self {
+            limits: limits
+                .into_iter()
+                .map(|(d, slots)| (d, Slots::Shared(slots)))
+                .collect(),
+        }
+    }
+
+    fn slot(destination: DestinationId, held: Option<Held>) -> Permit {
         Permit {
             destination,
             _held: held,
@@ -288,10 +409,14 @@ impl MemberPermits {
     pub fn try_acquire(&self, destination: DestinationId) -> Option<Permit> {
         match self.limits.get(&destination) {
             None => Some(Self::slot(destination, None)),
-            Some(slots) => Arc::clone(slots)
+            Some(Slots::Fixed(slots)) => Arc::clone(slots)
                 .try_acquire_owned()
                 .ok()
-                .map(|held| Self::slot(destination, Some(held))),
+                .map(|held| Self::slot(destination, Some(Held::Fixed { _permit: held }))),
+            Some(Slots::Shared(slots)) => slots
+                .try_acquire()
+                .ok()
+                .map(|held| Self::slot(destination, Some(Held::Shared { _permit: held }))),
         }
     }
 
@@ -334,7 +459,25 @@ impl MemberPermits {
         let mut waits = Vec::with_capacity(destinations.len());
         for d in destinations {
             if let Some(slots) = self.limits.get(d) {
-                waits.push((*d, Box::pin(Arc::clone(slots).acquire_owned()) as Wait));
+                let wait: Wait = match slots {
+                    Slots::Fixed(slots) => {
+                        let slots = Arc::clone(slots);
+                        Box::pin(async move {
+                            Ok(Held::Fixed {
+                                _permit: slots.acquire_owned().await?,
+                            })
+                        })
+                    }
+                    Slots::Shared(slots) => {
+                        let slots = Arc::clone(slots);
+                        Box::pin(async move {
+                            Ok(Held::Shared {
+                                _permit: slots.acquire().await,
+                            })
+                        })
+                    }
+                };
+                waits.push((*d, wait));
             }
         }
         waits
@@ -414,4 +557,27 @@ pub mod net {
     /// The operator's egress proxy failed or refused the tunnel: the member was never reached and is not
     /// charged.
     pub const PROXY: &str = "proxy";
+}
+
+#[cfg(test)]
+mod member_slot_reload_tests {
+    use super::MemberSlots;
+    use std::sync::Arc;
+
+    #[test]
+    fn lowering_the_limit_charges_streams_until_each_completes() {
+        let old = Arc::new(MemberSlots::new(2));
+        let one = old.try_acquire().unwrap();
+        let two = old.try_acquire().unwrap();
+        let next = Arc::clone(&old);
+        next.set_limit(1);
+        drop(one);
+        assert!(next.try_acquire().is_err());
+        drop(two);
+        let current = next.try_acquire().unwrap();
+        assert!(old.try_acquire().is_err());
+        next.set_limit(2);
+        assert!(old.try_acquire().is_ok());
+        drop(current);
+    }
 }
