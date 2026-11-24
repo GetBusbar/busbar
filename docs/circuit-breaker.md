@@ -29,6 +29,8 @@ The split matters for operator decisions:
 
 Direct routes (`POST /<model>/v1/messages`) and the ad-hoc route (`POST /<provider>/<model>/v1/messages`) use a special lane-default breaker cell (pool name `""`), shared only among direct callers and `/stats`. An active health probe that succeeds clears the breaker in **all** cells for that lane simultaneously.
 
+A named pool's first cell inherits the lane-default state, deadline and failure streak, including a direct route's transient cooldown. A readiness read before creation projects that same state. If the default cell already has a probe in flight, the new cell starts Open and can win its own probe when the deadline permits.
+
 ---
 
 ## What is per-pool vs lane-global
@@ -123,6 +125,10 @@ breaker:
     min_requests: 5     # never trip on fewer than 5 in-window outcomes
 ```
 
+Each breaker cell retains counts for its most recent 1,024 seconds with at least one recorded
+outcome. All outcomes within each retained second contribute to the rate. A longer window
+can omit older outcomes once the cell has recorded traffic in more than 1,024 distinct seconds.
+
 **`consecutive`**: trips after `consecutive_n` consecutive failures, regardless of interspersed successes in the wider window. More aggressive; a good choice for a pool whose members are either fully up or fully down (batch APIs, fine-tuned models with narrow failure modes).
 
 ```yaml
@@ -164,7 +170,7 @@ Default cooldowns (no `breaker:` block, or block present with fields omitted): `
 
 A hard-down lane is still recoverable: a successful active health probe (or the organic half-open probe on cooldown expiry) brings it back automatically, no restart needed. Hard-down deliberately does **not** set the permanent `dead` flag (that would block recovery).
 
-After an auth or billing hard-down, `/stats` shows the lane with `usable: false`, `breaker_state: "open"`, `availability: "breaker_open"`, a non-zero `cooldown_remaining_s`, and a `dead_reason` holding the reason the upstream's plane stated for the fault, rather than `dead: true`. Fix the credential behind the provider's `api_key` reference for an auth fault or fund the account for a billing fault, and Busbar recovers on the next successful probe.
+After an auth or billing hard-down, `/stats` shows the lane with `usable: false`, `breaker_state: "open"`, `availability: "breaker_open"`, a non-zero `cooldown_remaining_s`, and `dead_reason: "upstream hard-down"`. The plane's diagnostic is reserved for operators. Fix the credential behind the provider's `api_key` reference for an auth fault or fund the account for a billing fault, and Busbar recovers on the next successful probe.
 
 ## Circuit breaker configuration
 

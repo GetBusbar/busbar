@@ -156,9 +156,21 @@ fn writer_address(w: u8) -> Address {
     }
 }
 
+fn birth(owner: Option<u8>) -> Vec<u8> {
+    let mut row = super::super::first_start::Birth::new(DatasetId([1; 16]));
+    row.owner = owner.map(|w| [w; 16]);
+    row.encode().unwrap()
+}
+
 /// A Register-shaped (A) candidate: W absent → open, birth record Exact → owned.
 fn register() -> PreparedCandidate {
-    let birth = busbar_contract::persistence::witness::birth();
+    let address = busbar_contract::persistence::witness::birth();
+    let mut mutations =
+        control::writer_put([7; 16], None, control::Writer::decode(&open()).unwrap()).unwrap();
+    mutations.push(Mutation::Put {
+        address: address.clone(),
+        value: Secret::new(birth(Some(7))),
+    });
     PreparedCandidate::new(Candidate {
         id: AttemptId {
             dataset: DatasetId([1; 16]),
@@ -174,20 +186,11 @@ fn register() -> PreparedCandidate {
                 expected: ExpectedValue::Absent,
             },
             Predicate {
-                address: birth.clone(),
-                expected: ExpectedValue::Exact(Secret::new(b"pending".to_vec())),
+                address,
+                expected: ExpectedValue::Exact(Secret::new(birth(None))),
             },
         ],
-        mutations: vec![
-            Mutation::Put {
-                address: writer_address(7),
-                value: Secret::new(open()),
-            },
-            Mutation::Put {
-                address: birth,
-                value: Secret::new(b"owned".to_vec()),
-            },
-        ],
+        mutations,
         time: None,
         result: Secret::new(Vec::new()),
     })
@@ -517,7 +520,7 @@ async fn readback_absent_witness_present_is_applied() {
         Some(Err(Failure::Unknown)),
         Some(Ok(Decision::ConditionConflict)),
     ])
-    .reading(vec![observed(vec![Some(open()), Some(b"owned".to_vec())])]);
+    .reading(vec![observed(vec![Some(open()), Some(birth(Some(7)))])]);
     let attempt = fenced(register(), &backend);
     assert!(matches!(attempt.submit().await, SubmitResult::Uncertain));
     assert!(matches!(
@@ -535,7 +538,7 @@ async fn readback_definitive_losses_resolve() {
         Some(Err(Failure::Unknown)),
         Some(Ok(Decision::Fenced)),
     ])
-    .reading(vec![observed(vec![None, Some(b"peer".to_vec())])]);
+    .reading(vec![observed(vec![None, Some(birth(Some(8)))])]);
     let attempt = fenced(register(), &backend);
     assert!(matches!(attempt.submit().await, SubmitResult::Uncertain));
     assert!(matches!(decided(attempt.submit().await), Decision::Fenced));
@@ -543,11 +546,206 @@ async fn readback_definitive_losses_resolve() {
         Some(Err(Failure::Unknown)),
         Some(Ok(Decision::ConditionConflict)),
     ])
-    .reading(vec![observed(vec![None, Some(b"peer".to_vec())])]);
+    .reading(vec![observed(vec![None, Some(birth(Some(8)))])]);
     let attempt = fenced(register(), &backend);
     assert!(matches!(attempt.submit().await, SubmitResult::Uncertain));
     assert!(matches!(
         decided(attempt.submit().await),
+        Decision::ConditionConflict
+    ));
+}
+
+/// An admissible fresh-writer registration with independent predicates.
+fn guarded_registration(guards: Vec<(Address, Option<Vec<u8>>)>) -> PreparedCandidate {
+    let next = control::Writer {
+        retired_through: 0,
+        admitted_through: 1,
+    };
+    let mut predicates = vec![Predicate {
+        address: writer_address(7),
+        expected: ExpectedValue::Absent,
+    }];
+    predicates.extend(guards.into_iter().map(|(address, expected)| Predicate {
+        address,
+        expected: expected.map_or(ExpectedValue::Absent, |bytes| {
+            ExpectedValue::Exact(Secret::new(bytes))
+        }),
+    }));
+    let candidate = PreparedCandidate::new(Candidate {
+        id: register().candidate().id,
+        codec: CANDIDATE_VERSION,
+        predicates,
+        mutations: control::writer_put([7; 16], None, next).unwrap(),
+        time: None,
+        result: Secret::default(),
+    })
+    .unwrap();
+    assert_eq!(control::admit(&candidate), Ok(()));
+    candidate
+}
+
+async fn conflict_readback(
+    candidate: PreparedCandidate,
+    values: Vec<Option<Vec<u8>>>,
+) -> SubmitResult {
+    let backend = Backend::new(vec![
+        Some(Err(Failure::Unknown)),
+        Some(Ok(Decision::ConditionConflict)),
+    ])
+    .reading(vec![observed(values)]);
+    let attempt = fenced(candidate, &backend);
+    assert!(matches!(attempt.submit().await, SubmitResult::Uncertain));
+    attempt.submit().await
+}
+
+fn root(epoch: u64) -> Vec<u8> {
+    control::Dataset {
+        id: DatasetId([1; 16]),
+        writer_epoch: epoch,
+    }
+    .encode()
+    .unwrap()
+    .to_vec()
+}
+
+#[tokio::test]
+async fn readback_keeps_returning_and_future_predicates_in_reconciliation() {
+    for (address, expected, current) in [
+        (
+            control::epoch_row([8; 16], 2),
+            None,
+            Some(control::EPOCH_VALUE.to_vec()),
+        ),
+        (
+            super::super::first_start::r0_progress_address(),
+            None,
+            super::super::first_start::R0Progress {
+                version: 1,
+                pages: 1,
+                cursor: Vec::new(),
+            }
+            .encode(),
+        ),
+        (super::super::startup::cursor_address(), None, Some(vec![2])),
+        (writer_address(8), Some(open()), None),
+        (writer_address(8), Some(closed(1)), Some(open())),
+        (
+            super::super::startup::root_address(),
+            Some(root(2)),
+            Some(root(1)),
+        ),
+        (
+            super::super::first_start::address(),
+            Some(birth(Some(8))),
+            Some(birth(None)),
+        ),
+        // The candidate never read writer 8. A later takeover could still register it.
+        (
+            super::super::first_start::address(),
+            Some(birth(Some(8))),
+            Some(birth(Some(9))),
+        ),
+    ] {
+        let candidate = guarded_registration(vec![(address, expected)]);
+        assert!(matches!(
+            conflict_readback(candidate, vec![None, current]).await,
+            SubmitResult::Reconcile
+        ));
+    }
+}
+
+#[tokio::test]
+async fn readback_one_permanent_failure_settles_a_mixed_candidate() {
+    for (address, expected, current) in [
+        (writer_address(8), Some(open()), closed(1)),
+        (
+            super::super::startup::root_address(),
+            Some(root(1)),
+            root(2),
+        ),
+    ] {
+        let candidate = guarded_registration(vec![
+            (control::epoch_row([9; 16], 2), None),
+            (address, expected),
+        ]);
+        let result = conflict_readback(
+            candidate,
+            vec![None, Some(control::EPOCH_VALUE.to_vec()), Some(current)],
+        )
+        .await;
+        assert!(matches!(decided(result), Decision::ConditionConflict));
+    }
+}
+
+#[tokio::test]
+async fn losing_initialize_is_final_when_the_root_exists() {
+    let candidate = super::super::fences::initialize(DatasetId([1; 16]), [7; 16], [3; 16]).unwrap();
+    assert!(control::initialization(
+        &candidate,
+        candidate.candidate().id.dataset
+    ));
+    let result = conflict_readback(candidate, vec![None, Some(root(1)), None]).await;
+    assert!(matches!(decided(result), Decision::ConditionConflict));
+}
+
+#[tokio::test]
+async fn legacy_intent_readback_uses_pair_equality_then_its_namespace_rule() {
+    use busbar_contract::persistence::witness;
+
+    fn pair(op: u8, state: u8) -> (Vec<u8>, Vec<u8>) {
+        let mut guard = vec![0; witness::GUARD_LEN];
+        guard[..8].copy_from_slice(b"BSMIGD1\0");
+        guard[8..24].fill(9);
+        guard[24..40].fill(op);
+        guard[40] = state;
+        let mut payload = vec![0; 160];
+        payload[..8].copy_from_slice(b"BSMINT1\0");
+        payload[8..24].fill(1);
+        payload[24..40].fill(9);
+        payload[40..56].fill(op);
+        payload[56..88].fill(10);
+        payload[88..104].fill(3);
+        payload[128..144].fill(4);
+        payload[144..152].copy_from_slice(&1u64.to_le_bytes());
+        payload[152..160].copy_from_slice(&1u64.to_le_bytes());
+        (guard, payload)
+    }
+    let (guard, payload) = pair(5, 2);
+    let mut predicates = Vec::new();
+    let mut mutations = Vec::new();
+    for (kind, bytes) in [(b'g', guard), (b'p', payload)] {
+        let address = witness::intent(kind, [9; 16]);
+        predicates.push(Predicate {
+            address: address.clone(),
+            expected: ExpectedValue::Absent,
+        });
+        mutations.push(Mutation::Put {
+            address,
+            value: Secret::new(bytes),
+        });
+    }
+    let candidate = PreparedCandidate::new(Candidate {
+        id: register().candidate().id,
+        codec: CANDIDATE_VERSION,
+        predicates,
+        mutations,
+        time: None,
+        result: Secret::default(),
+    })
+    .unwrap();
+    assert_eq!(control::admit(&candidate), Ok(()));
+    let read_pair =
+        |(guard, payload)| conflict_readback(candidate.clone(), vec![Some(guard), Some(payload)]);
+    assert!(matches!(
+        decided(read_pair(pair(5, 2)).await),
+        Decision::Applied(_)
+    ));
+    assert!(matches!(
+        decided(read_pair(pair(5, 3)).await),
+        Decision::ConditionConflict
+    ));
+    assert!(matches!(
+        decided(read_pair(pair(6, 2)).await),
         Decision::ConditionConflict
     ));
 }
@@ -568,7 +766,7 @@ async fn readback_without_evidence_stays_uncertain() {
         Some(Err(Failure::Unknown)),
         Some(Err(Failure::Refused)),
     ])
-    .reading(vec![observed(vec![None, Some(b"pending".to_vec())])]);
+    .reading(vec![observed(vec![None, Some(birth(None))])]);
     let attempt = fenced(register(), &backend);
     assert!(matches!(attempt.submit().await, SubmitResult::Uncertain));
     assert!(matches!(attempt.submit().await, SubmitResult::Uncertain));
@@ -620,7 +818,7 @@ async fn readback_ambiguity_is_audited_reconcile() {
         Some(Err(Failure::Unknown)),
         Some(Ok(Decision::ConditionConflict)),
     ])
-    .reading(vec![observed(vec![None, Some(b"pending".to_vec())])]);
+    .reading(vec![observed(vec![None, Some(birth(None))])]);
     let attempt = fenced(register(), &backend);
     assert!(matches!(attempt.submit().await, SubmitResult::Uncertain));
     assert!(matches!(attempt.submit().await, SubmitResult::Reconcile));

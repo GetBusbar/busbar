@@ -482,3 +482,25 @@ fn insert_reuses_a_freed_slot_with_a_new_generation() {
     assert_eq!(*s.get(A, third).unwrap().1, "three");
     assert_eq!(*s.get(A, second).unwrap().1, "two");
 }
+
+#[test]
+fn closing_the_final_generation_retires_its_slot() {
+    let slab = slab();
+    let original = slab.insert(A, NEED, "original").unwrap();
+    slab.remove(A, original).unwrap();
+    // Seed the final reusable generation without cycling through four billion opens.
+    {
+        let mut entries = slab.lock();
+        let Entry::Free { generation } = &mut entries[ConnSlab::<&str>::index(original)] else {
+            panic!("closed slot must be free");
+        };
+        *generation = u32::MAX;
+    }
+    let last = slab.insert(A, NEED, "last").unwrap();
+    assert_eq!(last.0 >> 32, u64::from(u32::MAX));
+    slab.remove(A, last).unwrap();
+    let next = slab.insert(A, NEED, "new").unwrap();
+    assert_eq!(*slab.get(A, next).unwrap().1, "new");
+    assert_eq!(slab.get(A, original).unwrap_err(), ConnError::Closed);
+    assert_eq!(slab.get(A, last).unwrap_err(), ConnError::Closed);
+}

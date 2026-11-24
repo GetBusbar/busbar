@@ -1263,6 +1263,85 @@ fn normalize_in(
     Ok(())
 }
 
+/// What a converting boot's judgement takes out of an operator entry: its 1.5.5 reference and the
+/// settings it held, put back as they were.
+#[cfg(test)]
+type Held = (
+    Option<busbar_contract::secret_ref::SecretRef>,
+    busbar_contract::plugin_settings::Settings,
+);
+
+/// The planned document, as the converting boot judges it: each operator definition's 1.5.5
+/// `token:` stands as the `settings: {sha256}` step 5 writes in its place, so the document is
+/// judged as the stamped boot judges it rather than refused for the `token:` the write replaces.
+/// Judgement retains the authored settings and defaults a missing digest to
+/// [`busbar_migrate::VALIDATE_DIGEST`]. It restores the reference for step 5 to resolve through
+/// the opened secret instances.
+#[cfg(test)]
+pub(crate) fn judged_with_operator_digest<R>(
+    cfg: &mut busbar_kernel::config::RootCfg,
+    judge: impl FnOnce(&busbar_kernel::config::RootCfg) -> R,
+) -> R {
+    fn swap(
+        module: &str,
+        token: &mut Option<busbar_contract::secret_ref::SecretRef>,
+        settings: &mut busbar_contract::plugin_settings::Settings,
+    ) -> Option<Held> {
+        if token.is_none() || !busbar_kernel::config::names_operator(module.trim()) {
+            return None;
+        }
+        let defaults =
+            busbar_contract::plugin_settings::Settings::from(serde_json::Map::from_iter([(
+                "sha256".to_owned(),
+                busbar_migrate::VALIDATE_DIGEST.into(),
+            )]));
+        let judged = defaults
+            .edit(settings, &[])
+            .expect("an edit with no removals cannot conflict");
+        Some((token.take(), std::mem::replace(settings, judged)))
+    }
+    let mut defs = Vec::new();
+    for (index, def) in cfg.identity_providers.values_mut().enumerate() {
+        if let Some(held) = swap(&def.module, &mut def.token, &mut def.settings) {
+            defs.push((index, held));
+        }
+    }
+    let mut entries = Vec::new();
+    if let Some(auth) = cfg.auth.as_mut() {
+        for (index, entry) in auth
+            .chain
+            .iter_mut()
+            .chain(auth.admin_auth.iter_mut())
+            .enumerate()
+        {
+            if let Some(held) = swap(&entry.module, &mut entry.token, &mut entry.settings) {
+                entries.push((index, held));
+            }
+        }
+    }
+    let verdict = judge(cfg);
+    for (index, (token, settings)) in defs {
+        if let Some(def) = cfg.identity_providers.values_mut().nth(index) {
+            def.token = token;
+            def.settings = settings;
+        }
+    }
+    if let Some(auth) = cfg.auth.as_mut() {
+        for (index, (token, settings)) in entries {
+            if let Some(entry) = auth
+                .chain
+                .iter_mut()
+                .chain(auth.admin_auth.iter_mut())
+                .nth(index)
+            {
+                entry.token = token;
+                entry.settings = settings;
+            }
+        }
+    }
+    verdict
+}
+
 /// The top-level keys whose value differs between `before` and `after` (added, removed or
 /// changed), comma-separated, in `after`'s order then the removed ones; `?` when either does not
 /// read as a mapping. Names only: a value may hold a secret.

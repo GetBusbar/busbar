@@ -361,29 +361,46 @@ impl Index {
     }
 
     /// `entry` was voided: it prices nothing any more.
-    fn void(&mut self, entry: &PriceEntry) {
+    fn void(&mut self, entry: &PriceEntry, entries: &[PriceEntry]) {
         self.live
             .remove(entry.key, entry.effective_from, entry.effective_until);
+        if entry.key.t_ms() == u64::MAX
+            && !matches!(entry.author, Author::Amend { .. })
+            && entries
+                .iter()
+                .any(|other| other.key == entry.key && matches!(other.author, Author::Amend { .. }))
+        {
+            self.amends.restore_amendment_cuts(entry, entries);
+        }
         self.amends
             .remove(entry.key, entry.effective_from, entry.effective_until);
     }
 }
 
-/// **WHICH LIVE ENTRIES PRICE AN INSTANT**: the instants cut at every live entry's bounds, each
-/// piece by its first instant to the keys, ascending, of the live entries that price all of it. An
-/// instant before the first piece is priced by nothing. The resolution rule is then one range step
-/// to the piece holding the instant and one binary search for the highest key a view can see. Kept
-/// by the mutators (`off_path::history`), which run on a configuration write, an amendment, a void
-/// or a fleet read, never per request.
+/// The live entries pricing an instant. Ordinary configuration changes are open-ended and
+/// advance in both key and effective time. They occupy one slot each, and the entries eligible
+/// at an instant and snapshot bound form a prefix. Other intervals are indexed by the pieces
+/// between their bounds. Mutators maintain both indexes off the request path.
 #[derive(Clone, Default)]
-pub(crate) struct Cover(pub(crate) std::collections::BTreeMap<u64, Vec<EntryKey>>);
+pub(crate) struct Cover {
+    /// Open-ended entries in strictly increasing key and nondecreasing start order.
+    pub(crate) open: Vec<(EntryKey, u64)>,
+    /// Piece start to sorted keys of the remaining intervals covering that piece.
+    pub(crate) pieces: std::collections::BTreeMap<u64, Vec<EntryKey>>,
+}
 
 impl Cover {
     /// The highest key, at or below `bound`, of the live entries pricing `t`.
     fn highest(&self, t: u64, bound: EntryKey) -> Option<EntryKey> {
-        let (_, keys) = self.0.range(..=t).next_back()?;
-        let seen = keys.partition_point(|key| *key <= bound);
-        seen.checked_sub(1).map(|at| keys[at])
+        let seen = self
+            .open
+            .partition_point(|&(key, from)| key <= bound && from <= t);
+        let open = self.open[..seen].last().map(|&(key, _)| key);
+        let other = self.pieces.range(..=t).next_back().and_then(|(_, keys)| {
+            let seen = keys.partition_point(|key| *key <= bound);
+            keys[..seen].last().copied()
+        });
+        open.max(other)
     }
 }
 
@@ -516,10 +533,9 @@ impl History {
     pub fn void(&mut self, key: &EntryKey) -> bool {
         match self.entries.binary_search_by(|e| e.key.cmp(key)) {
             Ok(at) => {
-                let entry = &mut self.entries[at];
-                if !entry.voided {
-                    entry.voided = true;
-                    self.index.void(entry);
+                if !self.entries[at].voided {
+                    self.entries[at].voided = true;
+                    self.index.void(&self.entries[at], &self.entries);
                 }
                 true
             }

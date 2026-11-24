@@ -546,7 +546,8 @@ afterwards. A missing pool, or one this node has not configured, is refused `400
 with a message naming the fault. `POST /api/v1/admin/ledger/amend-rate-history` appends a correction to the dated
 rate-card history, attributed to the authenticated admin principal (it carries no signature). The
 body takes `effective_from` and `effective_until` (epoch milliseconds; the window must be closed
-and must not reach past the request's arrival) and a nonblank `reason`, all required, plus `rates[]`
+and both ends must be UTC midnight, with the exclusive end no later than the request's arrival)
+and a nonblank `reason`, all required, plus `rates[]`
 (`{lane, class, micro_per_unit}`), `per_request_fee` and `plane`; it must correct at least one rate
 or the fee, and a body carrying `currency` is refused. Each corrected rate's `micro_per_unit` is a
 decimal in micro-units per unit, and it must be exact to one nano-unit (a multiple of `0.001`): the
@@ -619,13 +620,14 @@ Every money figure in `rate_card` is a decimal string, never a JSON number:
   keys it: `<plane>` U+001F `<lane>` for another plane's, the spelling `amend-rate-history`
   takes) and `rates[]`. A plane with no card in `cards` is not priced by the entry; a card that
   names no lane refuses to price that lane.
-- `rates[]`: `class`, `micro_per_unit` (the rate as stored, in **micro-units of the cost unit per
-  unit of the class**, exact decimal text that reads back to the stored figure exactly) and
+- `rates[]`: `class`, `micro_per_unit` (the stored or inherited rate, in **micro-units of the cost
+  unit per unit of the class**, as exact decimal text) and
   `nanos_per_unit` (the rate the card prices with, in **nano-units of the cost unit per unit of the
   class**; `nanos_per_unit` = `micro_per_unit` x 1000, an integer). `null` means the stored figure
   is finer than one nano-unit (more than three decimal places of micro-units) and the card holds
   that class **unpriced**: it is never rounded and never read as zero. See "A rate finer than one
-  nano-unit" below. A lane with no `cache_write` row prices cache writes at its `input` rate.
+  nano-unit" below. Legacy lanes list their inherited cache-write rate when no separate tariff
+  was configured. An omitted class is unpriced.
 - `plane_fees[]`: each other plane's `per_request_minor` and `per_session_minor`, in **minor
   units**.
 - `measurements[]`: plugin measurement rates by `kind` and `namespace`, with the same `rates[]`.
@@ -904,6 +906,13 @@ The fleet FinOps read. Design principle: Busbar exposes the **raw inputs of cost
 - `as_of` marks read freshness (counters accumulate live). With no keys minted the aggregations are truthfully empty. Key ids/names only, never a token.
 
 Per-key budget *enforcement* state lives on `GET /keys/{id}/usage`, not here.
+
+From Store record format 2, new budget counts and request fees retain the source UTC day alongside
+the serving rate-card identity. A later refund uses the day and wallet its original fee charged.
+A one-day rate amendment therefore reprices that day's contributions even in a monthly or lifetime
+budget. Older wide budget rows can combine several days under one rate-card identity. Such rows
+keep their historical window-based price. The daily report can still price its own retained
+metering rows, but it does not identify the historical pool-scoped wallet for every request.
 
 ---
 

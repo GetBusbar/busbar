@@ -1,32 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The outcome window's counts, against the walk they replaced.
+//! The outcome window's counts against a direct scan of occupied seconds.
 
-use super::OutcomeWindow;
+use std::collections::BTreeMap;
 
-/// The window as it was: every entry visited, in push order, bounded by the capacity.
+use super::{OutcomeBucket, OutcomeCounts, OutcomeWindow};
+
+/// Counts per second without cumulative totals.
 struct Model {
-    entries: std::collections::VecDeque<(u64, bool)>,
+    by_second: BTreeMap<u64, (usize, usize)>,
     capacity: usize,
 }
 
 impl Model {
-    fn push(&mut self, ts: u64, is_error: bool) {
-        if self.entries.len() >= self.capacity {
-            self.entries.pop_front();
+    fn push(&mut self, second: u64, is_error: bool) {
+        let second = self
+            .by_second
+            .last_key_value()
+            .map_or(second, |(&newest, _)| second.max(newest));
+        let (total, errors) = self.by_second.entry(second).or_default();
+        *total += 1;
+        *errors += usize::from(is_error);
+        if self.by_second.len() > self.capacity {
+            self.by_second.pop_first();
         }
-        self.entries.push_back((ts, is_error));
     }
 
     fn outcomes_in_window(&self, now: u64, window_s: u64) -> (usize, usize) {
         let start = now.saturating_sub(window_s);
         let (mut total, mut errors) = (0, 0);
-        for (ts, is_error) in &self.entries {
-            if *ts >= start {
-                total += 1;
-                errors += usize::from(*is_error);
-            }
+        for (_, (second_total, second_errors)) in self.by_second.range(start..) {
+            total += second_total;
+            errors += second_errors;
         }
         (total, errors)
     }
@@ -41,11 +47,11 @@ fn next(state: &mut u64) -> u64 {
 }
 
 #[test]
-fn counts_equal_the_walk_for_non_decreasing_seconds() {
-    // Capacity 1,024 is crossed several times, so the drop of the oldest entry is covered.
+fn counts_equal_the_per_second_walk() {
+    // More than 1,024 distinct seconds occur, so the oldest buckets are evicted.
     let mut window = OutcomeWindow::new(1024);
     let mut model = Model {
-        entries: std::collections::VecDeque::new(),
+        by_second: BTreeMap::new(),
         capacity: 1024,
     };
     let (mut state, mut second) = (0x9E37_79B9_7F4A_7C15_u64, 1_000_u64);
@@ -53,11 +59,16 @@ fn counts_equal_the_walk_for_non_decreasing_seconds() {
         let roll = next(&mut state);
         // Several outcomes in one second, and now and then a pause.
         second += (roll >> 8) % 3 / 2 + u64::from(roll.is_multiple_of(97)) * 40;
+        let recorded_second = if roll.is_multiple_of(17) {
+            second - 5
+        } else {
+            second
+        };
         let is_error = roll % 5 < 2;
-        window.push(second, is_error);
-        model.push(second, is_error);
+        window.push(recorded_second, is_error);
+        model.push(recorded_second, is_error);
         if step % 7 == 0 {
-            for window_s in [1, 30, 60, 600] {
+            for window_s in [0, 1, 30, 60, 600, u64::MAX] {
                 assert_eq!(
                     window.outcomes_in_window(second, window_s),
                     model.outcomes_in_window(second, window_s),
@@ -90,14 +101,41 @@ fn clear_forgets_every_outcome_and_the_counts_start_again() {
     assert_eq!(window.outcomes_in_window(21, 0), (2, 1));
 }
 
-/// The one named change: an outcome stamped earlier than the newest entry is held at the newest
-/// entry's second (the binary search needs the ring in time order). Before, it kept its own earlier
-/// second and so left the window sooner.
 #[test]
-fn an_outcome_stamped_earlier_is_held_at_the_newest_second() {
-    let mut window = OutcomeWindow::new(1024);
+fn an_outcome_stamped_earlier_counts_in_the_newest_bucket_at_capacity() {
+    let mut window = OutcomeWindow::new(2);
+    window.push(80, false);
     window.push(100, false);
     window.push(90, true);
-    // Window of 5 seconds ending at 100: both are inside (the late one counts at second 100).
-    assert_eq!(window.outcomes_in_window(100, 5), (2, 1));
+    assert_eq!(window.outcomes_in_window(100, 0), (2, 1));
+    assert_eq!(window.outcomes_in_window(100, 20), (3, 1));
+    assert_eq!(window.buckets.len(), 2);
+
+    window.push(101, true);
+    assert_eq!(window.outcomes_in_window(101, 21), (3, 2));
+    assert_eq!(window.buckets.len(), 2);
+}
+
+#[test]
+fn cumulative_counter_rollover_preserves_window_counts() {
+    let mut window = OutcomeWindow::new(2);
+    window.before_oldest = OutcomeCounts {
+        total: u64::MAX - 1,
+        errors: u64::MAX - 1,
+    };
+    window.buckets.push_back(OutcomeBucket {
+        second: 10,
+        through: OutcomeCounts {
+            total: u64::MAX,
+            errors: u64::MAX,
+        },
+    });
+
+    window.push(10, true);
+    assert_eq!(window.outcomes_in_window(10, 0), (2, 2));
+    window.push(11, false);
+    assert_eq!(window.outcomes_in_window(11, 1), (3, 2));
+    assert_eq!(window.outcomes_in_window(11, 0), (1, 0));
+    window.push(12, true);
+    assert_eq!(window.outcomes_in_window(12, 2), (2, 1));
 }

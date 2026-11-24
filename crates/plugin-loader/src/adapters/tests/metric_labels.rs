@@ -125,6 +125,31 @@ fn a_pair_off_the_grammar_is_refused() {
 }
 
 #[test]
+fn public_help_family_recognizes_exactly_the_loader_help_slots() {
+    use busbar_contract::plane::metric_labels::{help_family, HELP_PREFIX, MAX_SLOT};
+
+    let longest = "a".repeat(MAX_SLOT - HELP_PREFIX.len());
+    let longest_slot = format!("{HELP_PREFIX}{longest}");
+    let oversized = format!("{longest_slot}x");
+    for (slot, expected) in [
+        ("help.:queue_2", Some(":queue_2")),
+        (longest_slot.as_str(), Some(longest.as_str())),
+        (oversized.as_str(), None),
+        ("help.", None),
+        ("help.9queue", None),
+        ("help.a.b", None),
+        ("unknown", None),
+    ] {
+        assert_eq!(help_family(slot), expected, "{slot:?}");
+        assert_eq!(
+            describe(&[pair(slot, "text")]).is_ok(),
+            expected.is_some(),
+            "{slot:?}"
+        );
+    }
+}
+
+#[test]
 fn a_pair_missing_its_word_or_carrying_more_is_refused() {
     let mut slot_only = Reply::new();
     slot_only.put_text(t::ML_SLOT, "member_label").unwrap();

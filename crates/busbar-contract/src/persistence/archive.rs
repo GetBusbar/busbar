@@ -376,9 +376,8 @@ fn row_parts<'a>(bytes: &'a [u8], header: &Header) -> Result<(u32, &'a [u8], &'a
 }
 
 /// Owned catalogue metadata charged against `index_bytes` before any row index entry.
-fn index_metadata(header: &Header, limits: Limits) -> Result<usize, Error> {
-    let metadata = encode_header(header, limits)?
-        .len()
+fn index_metadata(header: &Header, encoded_len: usize) -> Result<usize, Error> {
+    let metadata = encoded_len
         .checked_add(
             header
                 .tables
@@ -423,7 +422,10 @@ impl<W: Write> Writer<W> {
     pub fn new(output: W, header: Header, limits: Limits) -> Result<Self, Error> {
         let encoded = encode_header(&header, limits)?;
         let layout_digest = digest(&encoded);
-        let metadata = index_metadata(&header, limits)?;
+        let metadata = index_metadata(&header, encoded.len())?;
+        if metadata > limits.index_bytes {
+            return Err(Error::Budget);
+        }
         let mut writer = Self {
             output,
             header,
@@ -744,7 +746,14 @@ pub fn read<R: Read + Seek + Send>(
     let encoded = get(&mut source, &mut hash, &mut bytes, size, limits)?;
     let header = decode_header(&encoded, limits)?;
     let layout_digest = digest(&encoded);
-    let metadata = index_metadata(&header, limits)?;
+    let metadata = index_metadata(&header, encoded.len())?;
+    let entry_bytes = std::mem::size_of::<RowIndex>() + std::mem::size_of::<usize>();
+    let max_entries = limits
+        .index_bytes
+        .checked_sub(metadata)
+        .ok_or(Error::Budget)?
+        / entry_bytes;
+    let max_entries = max_entries.min(usize::try_from(limits.rows).unwrap_or(usize::MAX));
     let mut index: Vec<RowIndex> = Vec::new();
     loop {
         let before = hash.clone();
@@ -774,8 +783,13 @@ pub fn read<R: Read + Seek + Send>(
                 _ => return Err(Error::Integrity),
             }
             let mut extra = [0];
-            if source.read(&mut extra).map_err(io)? != 0 {
-                return Err(Error::Malformed);
+            loop {
+                match source.read(&mut extra) {
+                    Ok(0) => break,
+                    Ok(_) => return Err(Error::Malformed),
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(io(error)),
+                }
             }
             let summary = Summary {
                 rows: index.len() as u64,
@@ -791,7 +805,7 @@ pub fn read<R: Read + Seek + Send>(
                 .try_reserve_exact(index.len())
                 .map_err(|_| Error::Allocation)?;
             lookup.extend(0..index.len());
-            lookup.sort_by_key(|ordinal| {
+            lookup.sort_unstable_by_key(|ordinal| {
                 let entry = &index[*ordinal];
                 (entry.table, entry.key_hash)
             });
@@ -814,16 +828,7 @@ pub fn read<R: Read + Seek + Send>(
         if tag != ROW {
             return Err(Error::Malformed);
         }
-        if index.len() as u64 >= limits.rows
-            || metadata
-                .checked_add(
-                    (index.len() + 1)
-                        .checked_mul(std::mem::size_of::<RowIndex>() + std::mem::size_of::<usize>())
-                        .ok_or(Error::Budget)?,
-                )
-                .ok_or(Error::Budget)?
-                > limits.index_bytes
-        {
+        if index.len() >= max_entries {
             return Err(Error::Budget);
         }
         let size = get(&mut source, &mut hash, &mut bytes, 8, limits)?;
@@ -834,7 +839,12 @@ pub fn read<R: Read + Seek + Send>(
         let offset = bytes;
         let frame = get(&mut source, &mut hash, &mut bytes, length, limits)?;
         let (table, key, _) = row_parts(&frame, &header)?;
-        index.try_reserve(1).map_err(|_| Error::Allocation)?;
+        if index.len() == index.capacity() {
+            let target = index.len().saturating_mul(2).max(4).min(max_entries);
+            index
+                .try_reserve_exact(target - index.len())
+                .map_err(|_| Error::Allocation)?;
+        }
         index.push(RowIndex {
             table,
             offset,

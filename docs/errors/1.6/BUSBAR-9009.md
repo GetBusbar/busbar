@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-9009
 
 ## What it means
 
-A graceful-shutdown signal handler (SIGINT/ctrl_c, SIGTERM on unix, or CTRL_CLOSE/CTRL_SHUTDOWN on Windows) failed to register. busbar fails soft — that one branch parks forever so the others still trigger the drain — but a stop delivered ONLY via the failed signal will kill the process without draining in-flight requests.
+A graceful-shutdown signal handler (SIGINT/ctrl_c, SIGTERM on unix, or CTRL_BREAK/CTRL_CLOSE/CTRL_SHUTDOWN on Windows) failed to register. busbar fails soft — that one branch parks forever so the others still trigger the drain — but a stop delivered ONLY via the failed signal will kill the process without draining in-flight requests.
 
 ## How to fix it
 

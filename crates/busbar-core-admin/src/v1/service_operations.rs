@@ -2217,7 +2217,7 @@ fn price_selected_metering_row(
         .iter()
         .map(|(class, n)| (class.clone(), Count::from_micros(*n)))
         .collect();
-    let has_units = !classes.is_empty();
+    let has_units = classes.values().any(|count| !count.is_zero());
     pricing
         .validate_counts(r.requests, r.billable_requests, has_units)
         .map_err(|_| AdminError::Internal)?;
@@ -2356,10 +2356,37 @@ mod selected_meter_pricing_tests {
         let mut r = row(Pricing::SelectedRequest, String::new());
         r.requests = 9;
         r.billable_requests = 9;
+        r.usage_units.insert("input".into(), 0);
+        r.normalize_scale6().unwrap();
         let priced =
             price_selected_metering_row(None, 0, &r, r.pricing.as_ref().unwrap(), false).unwrap();
+        assert!(priced.priced);
         assert_eq!(priced.rollup.usage.requests, 9);
+        assert_eq!(priced.rollup.usage.classes["input"].count, Count::ZERO);
         assert_eq!(priced.rollup.exact, 0);
+    }
+
+    #[test]
+    fn request_and_fee_rows_reject_nonzero_named_units() {
+        for pricing in [
+            Pricing::SelectedRequest,
+            Pricing::SelectedFee {
+                lane: None,
+                charged: 0,
+                refunded: 1,
+                unknown: 0,
+            },
+        ] {
+            let mut r = row(pricing, String::new());
+            for units in [-1, 1] {
+                r.usage_units.insert("input".into(), units);
+                assert!(r.normalize_scale6().is_err());
+                assert!(matches!(
+                    price_selected_metering_row(None, 0, &r, r.pricing.as_ref().unwrap(), true),
+                    Err(AdminError::Internal)
+                ));
+            }
+        }
     }
 
     #[test]
@@ -2392,7 +2419,7 @@ mod selected_meter_pricing_tests {
             author: Author::Config { policy_epoch: 0 },
         });
         let key = history.entries()[0].key();
-        let r = row(
+        let mut r = row(
             Pricing::SelectedFee {
                 lane: None,
                 charged: 1,
@@ -2401,6 +2428,8 @@ mod selected_meter_pricing_tests {
             },
             key.id().metering_version(),
         );
+        r.usage_units.insert("input".into(), 0);
+        r.normalize_scale6().unwrap();
         let answer = price_selected_metering_row(
             Some(&history.current()),
             0,

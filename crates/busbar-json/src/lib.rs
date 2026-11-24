@@ -34,6 +34,7 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -210,9 +211,7 @@ pub fn parse_str<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Error> {
 /// # Errors
 /// As [`parse`].
 pub fn parse_value(bytes: &[u8]) -> Result<Value, Error> {
-    let mut value: Value = parse(bytes)?;
-    keep_last(&mut value);
-    Ok(value)
+    parse_value_bounded(bytes, MAX_JSON_DEPTH)
 }
 
 /// Drop every object member that a later member of the same name overrides.
@@ -393,7 +392,7 @@ pub fn number_text(value: &Value) -> Option<String> {
 
 /// The member a JSON Pointer (RFC 6901) names: `""` is the whole tree, every other pointer starts
 /// with `/`; `~1` reads `/` and `~0` reads `~`; an array step is a decimal index without a sign or a
-/// leading zero. `None` when a step names nothing.
+/// leading zero. `None` for a malformed pointer or a step that names nothing.
 pub fn pointer<'v>(value: &'v Value, pointer: &str) -> Option<&'v Value> {
     if pointer.is_empty() {
         return Some(value);
@@ -401,10 +400,10 @@ pub fn pointer<'v>(value: &'v Value, pointer: &str) -> Option<&'v Value> {
     pointer
         .strip_prefix('/')?
         .split('/')
-        .map(pointer_token)
-        .try_fold(value, |target, token| {
+        .try_fold(value, |target, step| {
+            let token = pointer_token(step)?;
             if target.is_object() {
-                target.get(token.as_str())
+                target.get(token.as_ref())
             } else if target.is_array() {
                 pointer_index(&token).and_then(|at| target.get(at))
             } else {
@@ -421,10 +420,10 @@ pub fn pointer_mut<'v>(value: &'v mut Value, pointer: &str) -> Option<&'v mut Va
     pointer
         .strip_prefix('/')?
         .split('/')
-        .map(pointer_token)
-        .try_fold(value, |target, token| {
+        .try_fold(value, |target, step| {
+            let token = pointer_token(step)?;
             if target.is_object() {
-                target.get_mut(token.as_str())
+                target.get_mut(token.as_ref())
             } else if target.is_array() {
                 pointer_index(&token).and_then(move |at| target.get_mut(at))
             } else {
@@ -433,13 +432,33 @@ pub fn pointer_mut<'v>(value: &'v mut Value, pointer: &str) -> Option<&'v mut Va
         })
 }
 
-/// One pointer step, unescaped (`~1` first, so `~01` reads `~1`).
-fn pointer_token(step: &str) -> String {
-    step.replace("~1", "/").replace("~0", "~")
+/// Decode each escape once, so `~01` reads `~1`.
+fn pointer_token(step: &str) -> Option<Cow<'_, str>> {
+    let Some(first_escape) = step.find('~') else {
+        return Some(Cow::Borrowed(step));
+    };
+
+    let (prefix, escaped) = step.split_at(first_escape);
+    let mut decoded = String::with_capacity(step.len());
+    decoded.push_str(prefix);
+    let mut chars = escaped.chars();
+    while let Some(c) = chars.next() {
+        decoded.push(if c == '~' {
+            match chars.next()? {
+                '0' => '~',
+                '1' => '/',
+                _ => return None,
+            }
+        } else {
+            c
+        });
+    }
+    Some(Cow::Owned(decoded))
 }
 
 /// An array step: decimal digits, no sign, no leading zero.
-fn pointer_index(token: &str) -> Option<usize> {
+#[must_use]
+pub fn pointer_index(token: &str) -> Option<usize> {
     if token.starts_with('+') || (token.starts_with('0') && token.len() != 1) {
         return None;
     }
@@ -514,10 +533,19 @@ pub fn past_string_body(bytes: &[u8], body: usize) -> Option<usize> {
 /// Read the same exact-number, last-key-wins tree with an additional caller depth bound.
 /// The facade's global depth ceiling remains in force.
 pub fn parse_value_bounded(bytes: &[u8], max_depth: usize) -> Result<Value, Error> {
-    if exceeds_max_depth(bytes, max_depth) {
+    let limit = max_depth.min(MAX_JSON_DEPTH);
+    if exceeds_max_depth(bytes, limit) {
+        // When both limits are exceeded, report the caller's limit as before.
+        let reported_limit = if max_depth > limit && exceeds_max_depth(bytes, max_depth) {
+            max_depth
+        } else {
+            limit
+        };
         return Err(Error::refused(format_args!(
-            "JSON nesting exceeds {max_depth}"
+            "JSON nesting exceeds {reported_limit}"
         )));
     }
-    parse_value(bytes)
+    let mut value = sonic_rs::from_slice(bytes)?;
+    keep_last(&mut value);
+    Ok(value)
 }

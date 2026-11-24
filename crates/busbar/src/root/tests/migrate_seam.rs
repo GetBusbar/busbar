@@ -6,6 +6,45 @@
 use super::*;
 
 #[test]
+fn temporary_operator_digest_defaults_only_the_missing_member_and_restores_the_reference() {
+    use busbar_kernel::config;
+    use serde_json::json;
+    let deploy = config::deploy_from_deserializer(
+        json!({"providers": {}, "store": {"module":"fixture-store"}, "auth": {"chain":[], "admin_auth":[]}}),
+        &config::Grammar::empty(),
+    ).unwrap();
+    let mut cfg = config::resolve(&deploy, &Default::default()).unwrap();
+    let module = crate::root::test_plugins::bind_operator();
+    for (name, settings) in [
+        ("missing", json!({"other":{"keep":true}})),
+        ("present", json!({"sha256":"authored","other":false})),
+    ] {
+        cfg.identity_providers.insert(
+            name.to_owned(),
+            serde_json::from_value(json!({
+                "module":module, "token":{"module":"legacy-source"}, "settings":settings
+            }))
+            .unwrap(),
+        );
+    }
+    let original = cfg.identity_providers.clone();
+    judged_with_operator_digest(&mut cfg, |judged| {
+        for (name, expected) in [
+            (
+                "missing",
+                json!({"sha256":busbar_migrate::VALIDATE_DIGEST,"other":{"keep":true}}),
+            ),
+            ("present", json!({"sha256":"authored","other":false})),
+        ] {
+            let def = &judged.identity_providers[name];
+            assert!(def.token.is_none());
+            assert!(def.settings == serde_json::from_value(expected).unwrap());
+        }
+    });
+    assert!(cfg.identity_providers == original);
+}
+
+#[test]
 fn native_refusal_uses_its_own_verdict_and_full_width_count() {
     assert_eq!(
         native_admission_refusal(9, Err("key resolver refused".to_owned())),
@@ -1138,11 +1177,11 @@ store: {module: memory}
     }
 
     /// Step 3 (§6a, red (h) with the production chain): a store whose format record a newer busbar
-    /// wrote (format 2, or format 1 migrating to 2) is refused NEWER at admission, before any write.
+    /// wrote (format 3, or format 2 migrating to 3) is refused NEWER at admission, before any write.
     #[test]
     fn a_newer_format_record_is_refused_newer() {
         let rt = runtime();
-        for (format, tail) in [(2u32, 0u32), (1, 2)] {
+        for (format, tail) in [(3u32, 0u32), (2, 3)] {
             let backend = rt.block_on(crate::root::real_store::native_backend());
             let core = rt.block_on(crate::root::real_store::core_over(backend.clone()));
             let store = Store::new(core, rt.handle().clone());

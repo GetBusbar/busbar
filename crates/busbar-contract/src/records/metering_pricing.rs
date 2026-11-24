@@ -60,8 +60,11 @@ struct FlatWire {
     /// `Some(lane)` when the key is present (its value may be null), `None` when absent.
     #[serde(default, deserialize_with = "present")]
     lane: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
     charged: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
     refunded: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
     unknown: Option<u64>,
 }
 
@@ -73,10 +76,10 @@ enum FlatRole {
     Fee,
 }
 
-fn present<'de, D: serde::Deserializer<'de>>(
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     decoder: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(decoder).map(Some)
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(decoder).map(Some)
 }
 
 impl<'de> Deserialize<'de> for Wire {

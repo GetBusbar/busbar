@@ -76,6 +76,102 @@ async fn metered_entry(store: &CoreStore, key: &VirtualKey, era: RawRateEra, now
 }
 
 #[tokio::test]
+async fn correcting_one_day_drains_its_share_before_using_historical_capacity_by_class() {
+    use busbar_contract::records::{LaneTokensDelta, UNIT_INPUT, UNIT_OUTPUT};
+    let store = crate::real_store::core().await;
+    let gov = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    let key = key("vk_correction_day_refill", None);
+    store.identity().put_key(&key).await.unwrap();
+    let cm = model(&[]);
+    let now = crate::store::now();
+    let yesterday = now - 86_400;
+    let raw = RawRateEra::entry(0, EntryId([91; 12]));
+    let historical = UsageDelta {
+        models: vec![LaneTokensDelta {
+            scale: 0,
+            model: MODEL.into(),
+            usage_units: BTreeMap::from([(UNIT_INPUT.into(), 7)]),
+        }],
+        ..Default::default()
+    };
+    let era_bucket = era_bucket(&key.id);
+    store
+        .ledger()
+        .add_usage(&key.id, 0, &historical)
+        .await
+        .unwrap();
+    store
+        .ledger()
+        .add_usage(&era_bucket, 0, &dated_delta(&historical, raw))
+        .await
+        .unwrap();
+    for (at, n) in [(yesterday, 11), (now, 3)] {
+        gov.record_usage_served_in_era(&cm, &key, "", MODEL, None, &toks(n, 1), at, raw);
+    }
+    gov.flush_metering().await;
+    metered_entry(store.core().as_ref(), &key, raw, now).await;
+    for (delta, output, balance, remaining) in [
+        (-3, 0, 0, 7),
+        (-2, -1, 0, 5),
+        (3, 0, 3, 5),
+        (-4, 0, 0, 4),
+        (5, 0, 5, 4),
+    ] {
+        let changes = BTreeMap::from([
+            (UNIT_INPUT.to_owned(), delta),
+            (UNIT_OUTPUT.to_owned(), output),
+        ]);
+        let adj = super::super::Adjustment {
+            entry_era: raw.effective_from,
+            entry_id: raw.entry_id,
+            ..correction(&key, &changes, now)
+        };
+        gov.adjust_usage_async(&cm, &adj).await.unwrap().unwrap();
+        let plain = store.ledger().get_usage(&key.id, 0).await.unwrap();
+        let dated = store.ledger().get_usage(&era_bucket, 0).await.unwrap();
+        assert_eq!(input(&plain), remaining + 11 + balance);
+        if delta == -2 {
+            let name = cohort_model(BudgetEra::at(raw, now), MODEL);
+            assert!(!dated.lanes.iter().any(|m| m.lane == name));
+        }
+        for (cohort, expected) in [
+            (BudgetEra::from(raw), remaining),
+            (BudgetEra::at(raw, yesterday), 11),
+            (BudgetEra::at(raw, now), balance),
+        ] {
+            let name = cohort_model(cohort, MODEL);
+            let count = dated
+                .lanes
+                .iter()
+                .find(|m| m.lane == name)
+                .and_then(|m| {
+                    m.usage_units
+                        .get(UNIT_INPUT)
+                        .map(|n| Count::from_stored(*n, m.scale).unwrap().whole_for_test())
+                })
+                .unwrap_or(0);
+            assert_eq!(count, expected, "{cohort:?}");
+        }
+    }
+    let changes = BTreeMap::from([(UNIT_INPUT.to_owned(), -10)]);
+    let adj = super::super::Adjustment {
+        entry_era: raw.effective_from,
+        entry_id: raw.entry_id,
+        ..correction(&key, &changes, now)
+    };
+    assert!(matches!(
+        gov.adjust_usage_async(&cm, &adj).await.unwrap(),
+        Err(super::super::AdjustRefused::Exceeds { count, .. }) if count.whole_for_test() == 9
+    ));
+    assert_eq!(
+        input(&store.ledger().get_usage(&key.id, 0).await.unwrap()),
+        20
+    );
+}
+
+#[tokio::test]
 async fn exact_entry_correction_cannot_take_counts_from_a_same_timestamp_sibling() {
     let store = crate::real_store::core().await;
     let gov = GovState::new_with_core(store.core(), None, None)
@@ -212,9 +308,9 @@ async fn correction_acceptance_durably_captures_unflushed_raw_counts_and_fee_epo
         .await
         .unwrap();
     if era_now() != 0 {
-        assert!(era_row.lanes.iter().any(|lane| {
-            lane.lane == era_now().to_string()
-                && lane
+        assert!(era_row.lanes.iter().any(|model| {
+            model.lane == cohort_tag(BudgetEra::at(RawRateEra::legacy(era_now()), now))
+                && model
                     .usage_units
                     .get(super::super::ERA_FEE_UNIT)
                     .is_some_and(|n| Count::from_stored(*n, lane.scale).unwrap() == Count::ONE)
@@ -655,7 +751,7 @@ async fn correction_common_positives_keep_same_timestamp_fee_refunds_in_both_raw
         let mut before = BudgetCell::fresh(0);
         before.requests = 1;
         before.billable_requests = 1;
-        before.fee_eras.charge(old);
+        before.fee_eras.charge(old.into());
         before
             .accrue_raw(MODEL, old, &whole_counts(&toks(INITIAL_INPUT, 0)))
             .unwrap();
@@ -676,8 +772,8 @@ async fn correction_common_positives_keep_same_timestamp_fee_refunds_in_both_raw
         }));
         before.mutate(|branch| {
             branch.requests += 1;
-            branch.fee_eras.refund(old);
-            branch.fee_eras.charge(new);
+            branch.fee_eras.refund(old.into());
+            branch.fee_eras.charge(new.into());
             branch
                 .accrue_raw(MODEL, new, &whole_counts(&toks(CONCURRENT_INPUT, 0)))
                 .unwrap();
@@ -1428,9 +1524,12 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
     let (_, capacity) = gov
         .quarantined_correction_negative_capacity(&key.id, 0)
         .unwrap();
-    assert_eq!(exact_count(&capacity, &era_lane(entry_b, &lane)), 2);
     assert_eq!(
-        exact_count(&capacity, &era_lane(entry_a, &lane)),
+        exact_count(&capacity, &cohort_model(BudgetEra::at(entry_b, now), &lane)),
+        2
+    );
+    assert_eq!(
+        exact_count(&capacity, &cohort_model(BudgetEra::at(entry_a, now), &lane)),
         0,
         "distinct entries sharing a start never grant each other dependency capacity"
     );
@@ -1444,7 +1543,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
                 .get_usage(&era_bucket(&key.id), 0)
                 .await
                 .unwrap(),
-            &era_lane(entry_a, &lane)
+            &cohort_model(BudgetEra::at(entry_a, now), &lane)
         ),
         1
     );
@@ -1462,7 +1561,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
                 .get_usage(&era_bucket(&key.id), 0)
                 .await
                 .unwrap(),
-            &era_lane(entry_a, &lane)
+            &cohort_model(BudgetEra::at(entry_a, now), &lane)
         ),
         0,
         "independent era-A negative reaches the actual Store while era-B stays quarantined"
@@ -1476,7 +1575,10 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
         ..Default::default()
     };
     let plain = ExactUsageDelta::from_signed(&negative);
-    let dated = ExactUsageDelta::from_signed(&dated_delta(&negative, entry_b));
+    let dated = ExactUsageDelta::from_signed(&crate::off_path::governance::state::mod_dated_delta(
+        &negative,
+        BudgetEra::at(entry_b, now),
+    ));
     let held = gov
         .capture_usage_recovery(
             &key.id,
@@ -1510,7 +1612,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
         .quarantined_correction_negative_capacity(&key.id, 0)
         .unwrap();
     assert_eq!(
-        exact_count(&capacity, &era_lane(entry_b, &lane)),
+        exact_count(&capacity, &cohort_model(BudgetEra::at(entry_b, now), &lane)),
         1,
         "confirmed absorbed custody reduces only the matching entry's capacity"
     );
@@ -1532,7 +1634,10 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
     let (_, capacity) = restarted
         .quarantined_correction_negative_capacity(&key.id, 0)
         .unwrap();
-    assert_eq!(exact_count(&capacity, &era_lane(entry_b, &lane)), 1);
+    assert_eq!(
+        exact_count(&capacity, &cohort_model(BudgetEra::at(entry_b, now), &lane)),
+        1
+    );
 }
 
 #[tokio::test]

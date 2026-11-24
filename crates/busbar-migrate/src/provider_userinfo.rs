@@ -17,8 +17,8 @@
 
 use std::path::Path;
 
+use busbar_contract::secure::SecureVec;
 use busbar_contract::yaml::{MappingExt as _, Pairs, Value, ValueExt};
-use zeroize::Zeroize as _;
 
 use crate::settle::SecretFile;
 use crate::{patch, Refusal};
@@ -43,28 +43,46 @@ const CREDENTIAL_AT: &str = "/settings/credential";
 struct Split {
     stripped: String,
     user: Vec<u8>,
-    password: Vec<u8>,
+    password: SecureVec,
 }
 
-impl Drop for Split {
-    fn drop(&mut self) {
-        self.password.zeroize();
+impl Split {
+    fn basic_user(&self) -> Result<&str, &'static str> {
+        let user = std::str::from_utf8(&self.user)
+            .map_err(|_| "1.5.5 could not decode the Basic username as UTF-8")?;
+        if user.trim().is_empty() || user.contains(':') {
+            return Err("the current basic style requires a nonblank username without a colon");
+        }
+        let password = std::str::from_utf8(&self.password).map_err(|_| {
+            "1.5.5 treated the non-UTF-8 password as absent and sent Basic with an empty password; \
+             the current credential must be nonblank"
+        })?;
+        if password.is_empty() {
+            return Err(
+                "1.5.5 sent Basic with an empty password; the current credential must be nonblank",
+            );
+        }
+        if password.trim().is_empty() {
+            return Err("1.5.5 sent the whitespace-only password as written; the current credential must be nonblank");
+        }
+        Ok(user)
     }
 }
 
 /// `url` without its userinfo, and that userinfo decoded; `None` when it carries none.
 fn split(url: &str) -> Option<Split> {
-    let parts = busbar_contract::net::url_authority(url);
-    let userinfo = parts.userinfo?;
-    let stripped = match parts.scheme {
-        Some(scheme) => format!("{scheme}://{}{}", parts.host_port, parts.tail),
-        None => format!("{}{}", parts.host_port, parts.tail),
-    };
-    let (user, password) = userinfo.split_once(':').unwrap_or((userinfo, ""));
-    Some(Split {
-        stripped,
-        user: busbar_contract::net::percent_decoded_bytes(user),
-        password: busbar_contract::net::percent_decoded_bytes(password),
+    busbar_contract::net::with_url_authority(url, |parts| {
+        let userinfo = parts.userinfo?;
+        let stripped = match parts.scheme {
+            Some(scheme) => format!("{scheme}://{}{}", parts.host_port, parts.tail),
+            None => format!("{}{}", parts.host_port, parts.tail),
+        };
+        let (user, password) = userinfo.split_once(':').unwrap_or((userinfo, ""));
+        Some(Split {
+            stripped,
+            user: busbar_contract::net::percent_decoded_bytes(user),
+            password: SecureVec::from(busbar_contract::net::percent_decoded_bytes(password)),
+        })
     })
 }
 
@@ -133,18 +151,13 @@ pub(crate) fn lift(
             ));
             continue;
         }
-        let user = match std::str::from_utf8(&parts.user) {
-            Ok(user)
-                if !user.trim().is_empty() && !user.contains(':') && !parts.password.is_empty() =>
-            {
-                user.to_owned()
-            }
-            _ => {
+        let user = match parts.basic_user() {
+            Ok(user) => user.to_owned(),
+            Err(reason) => {
                 report.push(format!(
-                    "providers.{name}.base_url: its userinfo was removed and not carried: it holds no \
-                     user and password the basic style can present (RFC 7617). Bind the provider's \
-                     credential with `providers.{name}.api_key` and the `auth:` style its backend \
-                     takes; the 1.5.5 URL is in config.yaml.1.5.5"
+                    "providers.{name}.base_url: its userinfo was removed and not carried: {reason}. \
+                     Bind the provider's credential with `providers.{name}.api_key` and the `auth:` \
+                     style its backend takes; the 1.5.5 URL is in config.yaml.1.5.5"
                 ));
                 continue;
             }
@@ -162,12 +175,7 @@ pub(crate) fn lift(
             )));
         }
         let at = vec![SECTION.to_owned(), instance.clone()];
-        let file = SecretFile::lifted(
-            config,
-            &at,
-            CREDENTIAL_AT,
-            std::mem::take(&mut parts.password),
-        )?;
+        let file = SecretFile::lifted(config, &at, CREDENTIAL_AT, &mut parts.password)?;
         let shown = file.path().display().to_string();
         let block = Value::Map(vec![
             (Value::from("module"), Value::from(MODULE)),

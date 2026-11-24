@@ -263,7 +263,10 @@ impl Diagnostic {
 fn take_inner_code(detail: &mut String) -> Option<u16> {
     let mut from = 0;
     while let Some(at) = detail[from..].find("BUSBAR-").map(|i| i + from) {
-        let digits = detail.get(at + 7..at + 11)?;
+        from = at + 7;
+        let Some(digits) = detail.get(from..from + 4) else {
+            continue;
+        };
         let code: Option<u16> = digits
             .bytes()
             .all(|b| b.is_ascii_digit())
@@ -277,7 +280,6 @@ fn take_inner_code(detail: &mut String) -> Option<u16> {
                 return Some(code);
             }
         }
-        from = at + 7;
     }
     None
 }
@@ -427,3 +429,17 @@ pub static CONTRACT_TEXTS: &[ErrorText] = &[ErrorText {
         "<section>:\n  hooks:            # a registration named `hooks`\n    members: [<member>]",
     example_detail: "a registration may not be named `hooks` (reserved in `<section>:`)",
 }];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unrelated_unicode_mention_cannot_hide_the_inner_code() {
+        let inner = PLUGIN_TICK_FAILED.coded("the tick failed");
+        let outer = CONFIG_RESERVED_NAME.coded(format!("seen BUSBAR-é日 before {inner}"));
+        assert_eq!(outer.code(), inner.code());
+        assert_eq!(outer.detail(), "seen BUSBAR-é日 before the tick failed");
+        assert_eq!(outer.to_string().matches(". See ").count(), 1);
+    }
+}

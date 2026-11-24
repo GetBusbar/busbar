@@ -398,6 +398,7 @@ pub enum Error {
     Invalid,
     Corrupt,
     Conflict,
+    StaleAmendment,
     Missing,
     WrongPhase,
     Access(AccessError),
@@ -547,6 +548,17 @@ fn intent(entry: StoredEntry, status: &Status) -> StoredIntent {
     }
 }
 
+fn exact_guards(addresses: Vec<Address>, values: Vec<Option<Secret<Vec<u8>>>>) -> Vec<Predicate> {
+    addresses
+        .into_iter()
+        .zip(values)
+        .map(|(address, value)| Predicate {
+            address,
+            expected: value.map_or(ExpectedValue::Absent, ExpectedValue::Exact),
+        })
+        .collect()
+}
+
 impl Prices<'_> {
     async fn read(&self, addresses: Vec<Address>) -> Result<Vec<Option<Secret<Vec<u8>>>>> {
         let count = addresses.len();
@@ -574,20 +586,14 @@ impl Prices<'_> {
 
     fn plan(
         &self,
-        guards: Vec<(Address, Option<Secret<Vec<u8>>>)>,
+        predicates: Vec<Predicate>,
         changes: Vec<(Address, Secret<Vec<u8>>)>,
         publication: Option<StoredIntent>,
     ) -> Result<PricePlan> {
         let candidate = PreparedCandidate::new(Candidate {
             id: self.store.next_id()?,
             codec: CANDIDATE_VERSION,
-            predicates: guards
-                .into_iter()
-                .map(|(address, value)| Predicate {
-                    address,
-                    expected: value.map_or(ExpectedValue::Absent, ExpectedValue::Exact),
-                })
-                .collect(),
+            predicates,
             mutations: changes
                 .into_iter()
                 .map(|(address, value)| Mutation::Put { address, value })
@@ -607,10 +613,57 @@ impl Prices<'_> {
 
     /// Persist the full original. Own configured prices are inert until activated;
     /// historical amendments/imports publish with this operation's Applied decision.
-    /// `base` remains the author's actual predecessor, which can differ from the
-    /// fleet's newest entry; both its bytes and the observed head are guarded.
+    /// A live amendment's base must still price its whole window in the fleet history.
+    /// Configured prices and imports guard the observed bytes of their actual predecessor
+    /// and the fleet head.
     pub async fn prepare(&self, entry: StoredEntry, own: bool) -> Result<PricePlan> {
         validate_entry(&entry).map_err(|_| Error::Invalid)?;
+        let (head, guards) = if !own && matches!(entry.author, EntryAuthor::Amend { .. }) {
+            let snapshot = self.snapshot().await?;
+            if snapshot.intents.contains_key(&entry.key) {
+                return Err(Error::Conflict);
+            }
+            // Only the entry key matters. Use the same cutovers, voids, and opening
+            // arbitration as the fleet projection, without materializing prices.
+            let history = snapshot.history(|_| RateCard::absent(0));
+            let base = history
+                .current()
+                .sole_entry_over(entry.effective_from, entry.effective_until)
+                .map(|base| base.key());
+            if !base.is_some_and(|base| entry.base == Some(base) && entry.key > base) {
+                return Err(Error::StaleAmendment);
+            }
+            // A void or a lower-keyed activation can change the winner without moving H.
+            let generation = snapshot.generation.ok_or(Error::Corrupt)?;
+            (snapshot.head, vec![scan_guard(PRICES, generation)])
+        } else {
+            self.predecessor_guards(&entry).await?
+        };
+        let bytes = Secret::new(entry.value());
+        // Validate the encoded form too; never persist a lossy/default encoding.
+        let status = Status {
+            version: 1,
+            digest: sha256(bytes.expose(&crate::seal::lend())),
+            own,
+            phase: if own { Phase::Prepared } else { Phase::Active },
+            activation: None,
+        };
+        let status_bytes = encode(&status)?;
+        validated(entry.key, &bytes, &status_bytes)?;
+        let mut changes = vec![
+            (at(b'E', Some(entry.key)), bytes),
+            (at(b'S', Some(entry.key)), status_bytes),
+        ];
+        if !own && head.is_none_or(|head| entry.key > head) {
+            changes.push((at(b'H', None), Secret::new(entry.key.as_bytes().to_vec())));
+        }
+        let publication = (!own).then(|| intent(entry, &status));
+        self.plan(guards, changes, publication)
+    }
+    async fn predecessor_guards(
+        &self,
+        entry: &StoredEntry,
+    ) -> Result<(Option<EntryKey>, Vec<Predicate>)> {
         let mut addresses = vec![
             at(b'E', Some(entry.key)),
             at(b'S', Some(entry.key)),
@@ -635,30 +688,7 @@ impl Prices<'_> {
                 return Err(Error::WrongPhase);
             }
         }
-        let bytes = Secret::new(entry.value());
-        // Validate the encoded form too; never persist a lossy/default encoding.
-        let status = Status {
-            version: 1,
-            digest: sha256(bytes.expose(&crate::seal::lend())),
-            own,
-            phase: if own { Phase::Prepared } else { Phase::Active },
-            activation: None,
-        };
-        let status_bytes = encode(&status)?;
-        validated(entry.key, &bytes, &status_bytes)?;
-        let mut changes = vec![
-            (at(b'E', Some(entry.key)), bytes),
-            (at(b'S', Some(entry.key)), status_bytes),
-        ];
-        if !own && head.is_none_or(|head| entry.key > head) {
-            changes.push((at(b'H', None), Secret::new(entry.key.as_bytes().to_vec())));
-        }
-        let publication = (!own).then(|| intent(entry, &status));
-        self.plan(
-            addresses.into_iter().zip(values).collect(),
-            changes,
-            publication,
-        )
+        Ok((head, exact_guards(addresses, values)))
     }
 
     /// Persist authorization and the immutable cutover before final publication.
@@ -712,11 +742,7 @@ impl Prices<'_> {
             changes.push((at(b'H', None), Secret::new(key.as_bytes().to_vec())));
         }
         let publication = (to == Phase::Active).then(|| intent(entry, &status));
-        self.plan(
-            addresses.into_iter().zip(values).collect(),
-            changes,
-            publication,
-        )
+        self.plan(exact_guards(addresses, values), changes, publication)
     }
 
     /// Persist a future-only void, retaining its audit fields and target identity.
@@ -746,7 +772,7 @@ impl Prices<'_> {
             return Err(Error::Conflict);
         }
         self.plan(
-            addresses.into_iter().zip(values).collect(),
+            exact_guards(addresses, values),
             vec![(void_at, encode(&record)?)],
             None,
         )

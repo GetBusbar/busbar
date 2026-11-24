@@ -142,7 +142,7 @@ fn fractional_counts_remain_exact_through_debt_and_mixed_scale_hydration() {
     assert_eq!(hydrated.total_tokens(), whole_count(3));
     assert_eq!(hydrated.requests, 3);
     assert_eq!(hydrated.billable_requests, 3);
-    assert_eq!(hydrated.fee_eras.dated(), &[(era, 3)]);
+    assert_eq!(hydrated.fee_eras.dated(), &[(BudgetEra::from(era), 3)]);
     assert_eq!(
         hydrated.lanes.iter().find(|m| m.era == era).unwrap().cur["input"],
         Count::parse("2.000002").unwrap()
@@ -169,6 +169,49 @@ fn exact_count_overflow_refuses_without_partial_model_update() {
     );
     assert_eq!(cell.lanes[0].cur.len(), 1);
     assert_eq!(cell.lanes[0].cur["z"], busbar_contract::count::MAX);
+}
+
+#[test]
+fn budget_cohorts_keep_the_plain_lane_count_representable() {
+    use std::collections::BTreeMap;
+    let mut cell = BudgetCell::fresh(0);
+    let raw = RawRateEra::legacy(0);
+    let max = BTreeMap::from([("units".into(), busbar_contract::count::MAX)]);
+    cell.accrue_cohort("model", BudgetEra::at(raw, 0), &max)
+        .unwrap();
+    let one = BTreeMap::from([("units".into(), Count::EPSILON)]);
+    assert_eq!(
+        cell.accrue_cohort("model", BudgetEra::at(raw, SECS_PER_DAY), &one),
+        Err(CountError::Overflow)
+    );
+    assert_eq!(cell.lanes.len(), 1);
+    assert_eq!(cell.lanes[0].cur, max);
+}
+
+#[test]
+fn budget_day_tags_roundtrip_and_unknown_days_keep_the_legacy_wire() {
+    let raw = RawRateEra::entry(51, EntryId([0xab; 12]));
+    for cohort in [
+        BudgetEra::from(raw),
+        BudgetEra::at(raw, SECS_PER_DAY + 21),
+        BudgetEra::at(RawRateEra::legacy(0), 0),
+    ] {
+        let tag = cohort_tag(cohort);
+        assert_eq!(parse_cohort_tag(&tag).unwrap(), Some(cohort));
+        assert_eq!(
+            cohort_model(cohort, "llm\u{1f}lane"),
+            format!("{tag}{ERA_LANE_SEP}llm\u{1f}lane")
+        );
+    }
+    assert_eq!(cohort_tag(raw.into()), era_tag(raw));
+    for tag in [
+        "busbar.budget-day.v1:1:0",
+        "busbar.budget-day.v1:00:0",
+        "busbar.budget-day.v1:0:00",
+        "busbar.budget-day.v1:86400:bad",
+    ] {
+        assert!(parse_cohort_tag(tag).is_err(), "{tag}");
+    }
 }
 
 #[test]

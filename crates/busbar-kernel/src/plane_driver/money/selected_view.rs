@@ -123,6 +123,7 @@ impl PlaneMoney {
             provider: None,
             era_at: era.effective_from,
             era_entry: era.entry_id.map(|entry| entry.0),
+            budget_by_arrival_day: true,
             units: BTreeMap::new(),
             targets,
             metered: false,

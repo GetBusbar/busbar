@@ -4,7 +4,7 @@
 //! The journal codec the store journal borrows: the fixed record, the chain over it, the body
 //! fields, and the quarantine note an already written journal can carry.
 
-use crate::journal::{JOURNAL_MAGIC, JOURNAL_VERSION};
+use crate::journal::{at, JOURNAL_MAGIC, JOURNAL_VERSION};
 use crate::{
     body_digest, decode_run, verify_journal as verify, BodyReader, BodyWriter, Entry, JournalBreak,
     JournalBreakKind, JournalRecord, QuarantineNote, Record, RecordClass, JOURNAL_HEADER_BYTES,
@@ -152,6 +152,41 @@ fn the_record_header_is_fixed() {
     assert_eq!(&bytes[JOURNAL_HEADER_BYTES..], b"a body");
 
     assert_eq!(JournalRecord::decode(&bytes).expect("decodes"), record);
+}
+
+#[test]
+fn decode_run_rejects_nonzero_reserved_header_bytes() {
+    let mut header = vec![0; JOURNAL_HEADER_BYTES];
+    header[at::MAGIC..at::VERSION].copy_from_slice(&JOURNAL_MAGIC);
+    header[at::VERSION..at::CLASS].copy_from_slice(&JOURNAL_VERSION.to_le_bytes());
+    header[at::CLASS] = RecordClass::Transaction.code();
+
+    let first = Record::new(1, 1, header.clone());
+    assert!(decode_run(std::slice::from_ref(&first)).is_ok());
+    for offset in std::iter::once(at::RESERVED).chain(at::RESERVED2..at::BODY_HASH) {
+        let mut damaged = header.clone();
+        damaged[offset] ^= 1;
+        assert_eq!(
+            decode_run(&[first.clone(), Record::new(1, 2, damaged)])
+                .expect_err("reserved header bytes must be zero"),
+            JournalBreak {
+                at_index: 2,
+                kind: JournalBreakKind::NotARecord,
+            },
+            "corrupted header byte {offset}"
+        );
+    }
+
+    let unknown_version = JOURNAL_VERSION + 1;
+    header[at::VERSION..at::CLASS].copy_from_slice(&unknown_version.to_le_bytes());
+    header[at::RESERVED] = 1;
+    let error = JournalRecord::decode(&header).expect_err("the version is unknown");
+    assert_eq!(
+        error.kind,
+        JournalBreakKind::UnknownVersion {
+            found: unknown_version,
+        }
+    );
 }
 
 /// `encodes_as` answers exactly what `encode() == bytes` answers: yes for the record's own bytes,

@@ -1,28 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The capability seals and the one place they are minted.
+//! The capability seals and their mint functions.
 //!
-//! **Why this is a crate of its own.** It holds a key and nothing else. [`KernelSeal`] mints every
-//! capability token (`busbar_contract::caps::{Pass, Grant, CallId}`) and [`SlotSeal`] mints every
-//! slotted commit key. Rust cannot say "this public function may be called by one other crate", but
-//! it can say "a crate that does not list this one in its manifest cannot name it". So the mint is
-//! two FREE functions, [`mint_kernel`] and [`mint_slot`], in a crate only two manifests may list:
+//! [`KernelSeal`] authorizes minting capability tokens (`busbar_contract::caps::{Pass, Grant, CallId}`).
+//! [`SlotSeal`] authorizes minting slotted commit keys. Two dependency allowlists control access
+//! to the mint and the kernel facade.
 //!
-//! - `busbar-kernel`, which mints (its `seal` and `persistence` modules call the two functions);
-//! - `busbar-contract`, which defines the tokens the seals mint and re-exports the two TYPES only.
-//!   A re-exported type carries its associated functions with it, a free function does not, so
-//!   `busbar_contract::caps::KernelSeal` gives a caller a name for the seal and no way to make one.
+//! - Only `busbar-kernel` and `busbar-contract` may depend directly on `busbar-seal` and name
+//!   the free mint functions, [`mint_kernel`] and [`mint_slot`]. The contract re-exports the two
+//!   seal types. With `test-seal` disabled, those re-exports let callers name the types without
+//!   giving them a way to construct either seal.
+//! - Crates allowed to depend on `busbar-kernel`, including the `busbar` and `busbar-default`
+//!   composition roots, can obtain a fresh kernel seal through `busbar_kernel::seal::acquire`
+//!   or a signing grant through `busbar_kernel::seal::lend`. The kernel's slot-seal minting
+//!   stays inside its persistence facade.
 //!
-//! The rule that keeps the manifests honest is the `busbar-seal` row of `deny.toml`
-//! (`wrappers = ["busbar-contract", "busbar-kernel"]`, cargo-deny's bans) and the test
-//! `only_the_named_crates_may_depend_on_the_seal_and_the_kernel` in the `busbar-ci-checks` crate, which walks
-//! every manifest in the repository and fails if any other one names this crate, or if the row
-//! changes. Every other crate cannot mint: the compiler refuses the name (`busbar-ports` holds the
-//! `compile_fail` fixture).
-//!
-//! Without that row this crate is bloat; with it, it is the only thing between "depends on the
-//! contract" and "can mint a capability". Do not add anything here that is not a seal.
+//! The `busbar-seal` and `busbar-kernel` rows of `deny.toml` declare the allowlists.
+//! The `busbar-ci-checks` test `only_the_named_crates_may_depend_on_the_seal_and_the_kernel`
+//! checks both rows against the repository's manifests. The `busbar-ports`
+//! `src/cannot_mint.md` fixture checks that the free mint functions are inaccessible through
+//! a contract-only dependency.
 //!
 #![cfg_attr(not(feature = "test-seal"), doc = include_str!("no_release_seal.md"))]
 #![forbid(unsafe_code)]
@@ -30,12 +28,14 @@
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]
 
-/// The proof that the caller is the kernel: every `Pass`, `Grant` and `CallId` is minted with one.
-/// Neither `Clone` nor `Copy`, and its field is private: [`mint_kernel`] is the only constructor.
+/// The authority to mint capability tokens such as `Pass`, `Grant`, and `CallId`.
+/// Its field is private and it implements neither `Clone` nor `Copy`. With `test-seal` disabled,
+/// [`mint_kernel`] is its only public constructor.
 pub struct KernelSeal(());
 
-/// The persistence facade's authority to mint slotted commit keys. Neither `Clone` nor `Copy`, and
-/// its field is private: [`mint_slot`] is the only constructor.
+/// The persistence facade's authority to mint slotted commit keys. Its field is private and it
+/// implements neither `Clone` nor `Copy`. With `test-seal` disabled, [`mint_slot`] is its only public
+/// constructor.
 pub struct SlotSeal(());
 
 /// Mint a kernel seal. Only a crate that lists `busbar-seal` in its manifest can name this.
@@ -51,10 +51,10 @@ pub fn mint_slot() -> SlotSeal {
 }
 
 impl KernelSeal {
-    /// A seal for TESTS. It exists only under the dev-only `test-seal` feature, which
-    /// `busbar-contract/tests/test_seal_is_dev_only.rs` keeps off every non-dev dependency edge, so
-    /// no release build has it (`busbar-contract`'s `fixtures/no_release_seal.md` is the
-    /// `compile_fail` proof).
+    /// A seal for tests, available only with the `test-seal` feature, which shipped builds leave
+    /// disabled. The manifest guard is in `busbar-contract/tests/test_seal_is_dev_only.rs`.
+    /// This crate's `src/no_release_seal.md` supplies the compile-fail examples for builds
+    /// without the feature.
     #[doc(hidden)]
     #[cfg(feature = "test-seal")]
     #[must_use]

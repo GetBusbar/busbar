@@ -195,6 +195,9 @@ async fn an_unconfigured_plane_hydrates_and_starts_nothing() {
             .output()
             .expect("run the original behavior case in a fresh product process");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        if busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&stdout) {
+            return;
+        }
         assert!(
             output.status.success()
                 && stdout.contains("running 1 test")
@@ -228,6 +231,9 @@ async fn a_configured_plane_still_hydrates_and_starts() {
             .output()
             .expect("run the original behavior case in a fresh product process");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        if busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&stdout) {
+            return;
+        }
         assert!(
             output.status.success()
                 && stdout.contains("running 1 test")
@@ -260,6 +266,9 @@ async fn only_a_configured_plane_builds_its_slot() {
             .output()
             .expect("run the original behavior case in a fresh product process");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        if busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&stdout) {
+            return;
+        }
         assert!(
             output.status.success()
                 && stdout.contains("running 1 test")

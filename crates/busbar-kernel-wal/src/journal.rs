@@ -344,7 +344,7 @@ pub struct JournalBreak {
 /// What is wrong with a run of journal records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalBreakKind {
-    /// The bytes are not a journal record: too short, or no magic.
+    /// The header is too short, has invalid magic, or has nonzero reserved bytes.
     NotARecord,
     /// A layout version this build does not read.
     UnknownVersion {

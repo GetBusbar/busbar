@@ -81,11 +81,11 @@ impl ServingFixture {
             .filter(|instance| instance.kind == KindCode::Auth)
             .collect();
         // No plane opens here with route auth facts written.
-        let no_route_auth = std::collections::BTreeMap::new();
+        let no_plane_facts = Default::default();
         let specs = specifications(
             &configured,
             cfg.public_url.as_deref(),
-            &no_route_auth,
+            &no_plane_facts,
             false,
         );
         let provisioning = crate::root::provisioning::prepare(

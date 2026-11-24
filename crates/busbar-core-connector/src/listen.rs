@@ -7,7 +7,7 @@
 use std::future::Future;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -15,8 +15,101 @@ use std::time::Duration;
 use crate::io::{self as reactor, Registered};
 use crate::socket;
 
-/// A listener's connection cap when its settings name none (new in 1.6.0).
-pub const DEFAULT_MAX_CONNS: usize = 1024;
+/// A listener's connection cap when its settings name none, read once from the process: half of
+/// what the soft open-files limit (`RLIMIT_NOFILE`) leaves past the descriptors open when it is
+/// first read (at boot, as the listeners are planned). Each admitted connection may hold one
+/// upstream socket while it is proxied, so the half keeps a descriptor for that dial. No limit (or
+/// no such limit on this platform): no derived cap, as 1.5.5 capped no connections (an accept that
+/// runs out of descriptors backs off, [`AcceptBackoff`]). The operator raises it by raising
+/// `ulimit -n` / `LimitNOFILE` (PERF-3: 1.6.0 had a fixed 1,024; 1.5.5 held 10,000 idle
+/// keep-alive connections).
+#[must_use]
+pub fn default_max_conns() -> usize {
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| match open_files_limit() {
+        None => usize::MAX,
+        Some(soft) => (soft.saturating_sub(open_descriptors()) / 2).max(1),
+    })
+}
+
+/// The soft open-files limit; `None` when there is none.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn open_files_limit() -> Option<usize> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes the one `rlimit` it is given.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0
+        || limit.rlim_cur == libc::RLIM_INFINITY
+    {
+        return None;
+    }
+    Some(usize::try_from(limit.rlim_cur).unwrap_or(usize::MAX))
+}
+
+/// No open-files limit to derive from off unix.
+#[cfg(not(unix))]
+fn open_files_limit() -> Option<usize> {
+    None
+}
+
+/// The descriptors this process holds now (the listing's own descriptor not counted); 0 when they
+/// cannot be listed.
+fn open_descriptors() -> usize {
+    let dir = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    std::fs::read_dir(dir).map_or(0, |entries| entries.count().saturating_sub(1))
+}
+
+/// What the listeners of one bind hold between them: the connections they admitted, one cap for
+/// all of them (each per-core data listener takes its slots here), and the connections refused past
+/// it, each also handed to the meter it was made with.
+#[derive(Debug)]
+pub struct ConnCount {
+    live: AtomicUsize,
+    refused: AtomicU64,
+    meter: fn(),
+}
+
+impl Default for ConnCount {
+    fn default() -> Self {
+        Self::new(|| {})
+    }
+}
+
+impl ConnCount {
+    /// A count no connection holds yet; `meter` is called once for each connection refused.
+    #[must_use]
+    pub fn new(meter: fn()) -> Self {
+        Self {
+            live: AtomicUsize::new(0),
+            refused: AtomicU64::new(0),
+            meter,
+        }
+    }
+
+    /// The connections held now.
+    #[must_use]
+    pub fn live(&self) -> usize {
+        self.live.load(Ordering::Acquire)
+    }
+
+    /// The connections refused past the cap so far.
+    #[must_use]
+    pub fn refused(&self) -> u64 {
+        self.refused.load(Ordering::Acquire)
+    }
+
+    fn refuse(&self) {
+        self.refused.fetch_add(1, Ordering::AcqRel);
+        (self.meter)();
+    }
+}
 
 /// A TLS handshake's bound when its settings name none: 1.5.5's `limits.tls_handshake_timeout_secs`
 pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -69,7 +162,7 @@ pub struct AcceptLimits {
 impl Default for AcceptLimits {
     fn default() -> Self {
         Self {
-            max_conns: DEFAULT_MAX_CONNS,
+            max_conns: default_max_conns(),
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
         }
     }
@@ -77,25 +170,27 @@ impl Default for AcceptLimits {
 
 /// One of a listener's connection slots, held by the connection it admitted and freed on drop.
 #[derive(Debug)]
-pub struct Slot(Arc<AtomicUsize>);
+pub struct Slot(Arc<ConnCount>);
 
 impl Slot {
-    /// Take a slot of `live` when fewer than `max` are held; `None` = the listener is full.
+    /// Take a slot of `count` when fewer than `max` are held; `None` = the listener is full.
     // `fetch_update`, not `try_update`: this crate's MSRV floor predates `try_update`. (The
     // toolchain this tree builds with raises no deprecation on it, so nothing is allowed here.)
     #[must_use]
-    pub fn take(live: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
-        live.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-            (n < max).then_some(n + 1)
-        })
-        .ok()
-        .map(|_| Self(Arc::clone(live)))
+    pub fn take(count: &Arc<ConnCount>, max: usize) -> Option<Self> {
+        count
+            .live
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < max).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Self(Arc::clone(count)))
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        self.0.live.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -180,7 +275,7 @@ pub struct Listening {
     sock: Registered<TcpListener>,
     local: SocketAddr,
     max_conns: usize,
-    live: Arc<AtomicUsize>,
+    count: Arc<ConnCount>,
     backoff: AcceptBackoff,
     sleep: Option<Pin<Box<tokio::time::Sleep>>>,
     /// Shared with this listener's [`ListenStop`].
@@ -199,13 +294,24 @@ impl Listening {
     /// A STREAM LISTENER, for the root's own binds: `bind` (`ip:port`) on the calling worker's
     /// reactor, address and port reused.
     pub fn bind_stream(bind: &str, limits: AcceptLimits) -> std::io::Result<Self> {
+        Self::bind_stream_counted(bind, limits, Arc::default())
+    }
+
+    /// A STREAM LISTENER as [`Listening::bind_stream`] binds it, whose slots are taken from `count`:
+    /// the per-core listeners of one bind share one count, so its cap is held across all of them, and
+    /// each connection refused past it is counted there.
+    pub fn bind_stream_counted(
+        bind: &str,
+        limits: AcceptLimits,
+        count: Arc<ConnCount>,
+    ) -> std::io::Result<Self> {
         let l = socket::listen(bind)?;
         let local = l.local_addr()?;
         Ok(Self {
             sock: reactor::register(l)?,
             local,
             max_conns: limits.max_conns,
-            live: Arc::new(AtomicUsize::new(0)),
+            count,
             backoff: AcceptBackoff::default(),
             sleep: None,
             stop: Arc::default(),
@@ -218,10 +324,10 @@ impl Listening {
         self.local
     }
 
-    /// How many connections this listener holds now.
+    /// How many connections this listener (and the others of its bind) hold now.
     #[must_use]
     pub fn live(&self) -> usize {
-        self.live.load(Ordering::Acquire)
+        self.count.live()
     }
 
     /// This listener's stop, to be held off its worker.
@@ -265,13 +371,14 @@ impl Listening {
             }
             match std::task::ready!(self.sock.poll_accept(cx)) {
                 Ok((stream, peer)) => {
-                    let Some(slot) = Slot::take(&self.live, self.max_conns) else {
+                    let Some(slot) = Slot::take(&self.count, self.max_conns) else {
                         // Past the cap: closed unanswered, never in silence. The listener backs off
                         // as for a failing accept (its AcceptBackoff, 5 ms doubling to 250 ms, reset
                         // only by a connection it admits), so what arrives meanwhile waits in the
                         // backlog for a freed slot instead of being closed too, and each connection
-                        // closed here is said: one line per backoff window.
+                        // closed here is said: one line per backoff window, and counted (each one).
                         drop(stream);
+                        self.count.refuse();
                         let full = std::io::Error::other("the listener holds its connection cap");
                         if let Some(d) = self.next_delay(&full) {
                             tracing::warn!(

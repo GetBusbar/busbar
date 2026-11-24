@@ -3,6 +3,7 @@
 
 //! The per-(member set, destination) circuit-breaker state machine.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -13,78 +14,120 @@ const ST_CLOSED: u64 = 0;
 const ST_OPEN: u64 = 1;
 const ST_HALF_OPEN: u64 = 2;
 
-/// Bounded capacity of a cell's sliding outcome window (recent request outcomes feeding the
-const OUTCOME_WINDOW_CAPACITY: usize = 1024;
+/// Maximum number of occupied seconds retained in one cell's outcome window.
+const OUTCOME_WINDOW_BUCKET_CAPACITY: usize = 1024;
 
 /// Lock a `std::sync::Mutex` without panicking on poison — a poisoned outcome-window or
 fn lock_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A bounded sliding window of recent outcomes (success/error), used to compute the error-rate trip
-/// signal. Backed by a `VecDeque` so dropping the oldest entry at capacity is O(1). Each entry
-/// carries the errors recorded up to and including itself, so the counts inside any window are two
-/// subtractions after one binary search.
+#[derive(Clone, Copy, Debug, Default)]
+struct OutcomeCounts {
+    total: u64,
+    errors: u64,
+}
+
+#[derive(Clone, Debug)]
+struct OutcomeBucket {
+    second: u64,
+    /// Cumulative outcome and error counts through this second.
+    through: OutcomeCounts,
+}
+
+/// Recent outcomes for the error-rate trip signal. Every occupied second takes one bucket.
+/// Dropping the oldest bucket at capacity is O(1). Window counts are two subtractions after one
+/// binary search.
 #[derive(Debug, Clone)]
 struct OutcomeWindow {
-    /// `(timestamp_secs, errors recorded up to and including this outcome)`, oldest at the front.
-    /// Timestamps never decrease from front to back (`push` holds a late outcome at the newest
-    /// second).
-    entries: std::collections::VecDeque<(u64, u64)>,
+    /// Buckets sorted by second, oldest at the front.
+    buckets: VecDeque<OutcomeBucket>,
     capacity: usize,
-    /// Errors recorded in all outcomes ever pushed.
-    errors_pushed: u64,
-    /// The error count of the last outcome dropped at the front (0 when none was).
-    errors_dropped: u64,
+    /// Cumulative counts through the most recently evicted bucket, or zero before any eviction.
+    before_oldest: OutcomeCounts,
 }
 
 impl OutcomeWindow {
     fn new(capacity: usize) -> Self {
         Self {
-            entries: std::collections::VecDeque::new(),
+            buckets: VecDeque::new(),
             capacity,
-            errors_pushed: 0,
-            errors_dropped: 0,
+            before_oldest: OutcomeCounts::default(),
         }
     }
 
-    fn push(&mut self, ts: u64, is_error: bool) {
-        if self.entries.len() >= self.capacity {
-            if let Some((_, through)) = self.entries.pop_front() {
-                self.errors_dropped = through;
+    fn push(&mut self, second: u64, is_error: bool) {
+        let mut through = self
+            .buckets
+            .back()
+            .map_or(self.before_oldest, |bucket| bucket.through);
+        through.total = through.total.wrapping_add(1);
+        through.errors = through.errors.wrapping_add(u64::from(is_error));
+
+        if let Some(newest) = self.buckets.back_mut() {
+            // An outcome stamped earlier than the newest one counts in the newest second.
+            if second <= newest.second {
+                newest.through = through;
+                return;
             }
         }
-        // An outcome stamped earlier than the newest one is held at the newest one's second.
-        let ts = self
-            .entries
-            .back()
-            .map_or(ts, |(newest, _)| ts.max(*newest));
-        self.errors_pushed = self.errors_pushed.saturating_add(u64::from(is_error));
-        self.entries.push_back((ts, self.errors_pushed));
+
+        if self.buckets.len() == self.capacity {
+            if let Some(oldest) = self.buckets.pop_front() {
+                self.before_oldest = oldest.through;
+            }
+        }
+        self.buckets.push_back(OutcomeBucket { second, through });
     }
 
     /// How many outcomes fall inside the window, and how many of those were errors, in one lookup.
     fn outcomes_in_window(&self, now: u64, window_s: u64) -> (usize, usize) {
-        let start = now.saturating_sub(window_s);
-        let first = self.entries.partition_point(|(ts, _)| *ts < start);
-        let total = self.entries.len() - first;
-        let before = match first.checked_sub(1).and_then(|at| self.entries.get(at)) {
-            Some((_, through)) => *through,
-            None => self.errors_dropped,
+        let Some(newest) = self.buckets.back() else {
+            return (0, 0);
         };
-        let errors = usize::try_from(self.errors_pushed - before).unwrap_or(usize::MAX);
-        (total, errors)
+        let start = now.saturating_sub(window_s);
+        let first = self.buckets.partition_point(|bucket| bucket.second < start);
+        let before = if first == 0 {
+            self.before_oldest
+        } else {
+            self.buckets[first - 1].through
+        };
+
+        // Wrapping differences recover the window counts even if the lifetime prefixes rolled over.
+        let total = newest.through.total.wrapping_sub(before.total);
+        let errors = newest.through.errors.wrapping_sub(before.errors);
+        (
+            usize::try_from(total).unwrap_or(usize::MAX),
+            usize::try_from(errors).unwrap_or(usize::MAX),
+        )
     }
 
     fn clear(&mut self) {
-        self.entries.clear();
-        self.errors_dropped = self.errors_pushed;
+        self.buckets.clear();
+        self.before_oldest = OutcomeCounts::default();
     }
 }
 
 #[cfg(test)]
 #[path = "tests/window.rs"]
 mod window_tests;
+
+#[derive(Clone, Copy)]
+pub(crate) enum ProbeOwner {
+    /// Direct cell operations and active health observations can resolve the current probe.
+    Current,
+    /// An organic attempt can resolve only the probe it won at admission.
+    Attempt(Option<u64>),
+}
+
+impl ProbeOwner {
+    fn can_resolve(self, cell: &BreakerCell) -> bool {
+        match self {
+            Self::Current => true,
+            Self::Attempt(epoch) => epoch == Some(cell.probe_epoch()),
+        }
+    }
+}
 
 /// One breaker cell: the FSM state for a single `(member set, destination)` pair.
 pub struct BreakerCell {
@@ -94,6 +137,8 @@ pub struct BreakerCell {
     /// Unix seconds this cell last began suppressing (see [`Self::suppressed_since`]); 0 when
     /// unknown: never suppressed here, or restored suppressed from a snapshot.
     suppressed_since: AtomicU64,
+    /// The current suppression includes a stated hard-down. Serialized with FSM transitions.
+    reported_hard_down: AtomicBool,
     probe_in_flight: AtomicBool,
     /// Monotonic single-flight probe generation, bumped each time a probe is WON (an Open→HalfOpen
     probe_epoch: AtomicU64,
@@ -122,11 +167,12 @@ impl BreakerCell {
             streak: AtomicU32::new(0),
             cooldown_until: AtomicU64::new(0),
             suppressed_since: AtomicU64::new(0),
+            reported_hard_down: AtomicBool::new(false),
             probe_in_flight: AtomicBool::new(false),
             probe_epoch: AtomicU64::new(0),
             err: AtomicU64::new(0),
             ok: AtomicU64::new(0),
-            outcome_window: Mutex::new(OutcomeWindow::new(OUTCOME_WINDOW_CAPACITY)),
+            outcome_window: Mutex::new(OutcomeWindow::new(OUTCOME_WINDOW_BUCKET_CAPACITY)),
             transition_lock: Mutex::new(()),
         }
     }
@@ -190,27 +236,47 @@ impl BreakerCell {
         self.probe_in_flight.load(Ordering::Acquire)
     }
 
-    /// `(outcomes, errors)` recorded within `window_s` seconds of `now` — the error-rate trip
+    /// `(outcomes, errors)` since `now - window_s` inclusive, from the most recent 1,024 occupied
+    /// seconds retained by the cell.
     pub fn outcomes_in_window(&self, now: u64, window_s: u64) -> (usize, usize) {
         lock_recover(&self.outcome_window).outcomes_in_window(now, window_s)
     }
 
     /// What survives a rebuild of this cell: its state and cooldown read as ONE pair under the
     pub fn snapshot(&self) -> CellSnapshot {
-        let (state, cooldown_until) = {
-            let _tx = lock_recover(&self.transition_lock);
-            (
-                self.breaker_state.load(Ordering::Acquire),
-                self.cooldown_until.load(Ordering::Acquire),
-            )
-        };
+        let _tx = lock_recover(&self.transition_lock);
+        self.snapshot_locked()
+    }
+
+    fn snapshot_locked(&self) -> CellSnapshot {
         CellSnapshot {
-            state,
-            cooldown_until,
+            state: self.breaker_state.load(Ordering::Acquire),
+            cooldown_until: self.cooldown_until.load(Ordering::Acquire),
             streak: self.streak.load(Ordering::Relaxed),
             err: self.err.load(Ordering::Relaxed),
             ok: self.ok.load(Ordering::Relaxed),
         }
+    }
+
+    pub(crate) fn reported_hard_down(&self) -> bool {
+        self.reported_hard_down.load(Ordering::Acquire)
+    }
+
+    /// Carry a live default cell's health into a new pool, keeping its active diagnostic with
+    /// the captured FSM state and leaving the new pool's lifetime counters at zero.
+    pub fn inherit_health(&self, default: &BreakerCell) {
+        let (snapshot, reported) = {
+            let _tx = lock_recover(&default.transition_lock);
+            (default.snapshot_locked(), default.reported_hard_down())
+        };
+        self.restore_with_cause(
+            CellSnapshot {
+                ok: 0,
+                err: 0,
+                ..snapshot
+            },
+            reported,
+        );
     }
 
     /// Hold the transition lock, for a test that must park a transition at it.
@@ -221,12 +287,17 @@ impl BreakerCell {
 
     /// Carry a [`Self::snapshot`] into this cell. A snapshot taken mid-probe restores as Open: the
     pub fn restore(&self, snap: CellSnapshot) {
+        self.restore_with_cause(snap, false);
+    }
+
+    fn restore_with_cause(&self, snap: CellSnapshot, reported: bool) {
         let _tx = lock_recover(&self.transition_lock);
         let state = if snap.state == ST_HALF_OPEN {
             ST_OPEN
         } else {
             snap.state
         };
+        self.reported_hard_down.store(reported, Ordering::Release);
         self.cooldown_until
             .store(snap.cooldown_until, Ordering::Release);
         self.suppressed_since.store(0, Ordering::Release);
@@ -498,6 +569,7 @@ impl BreakerCell {
             max_honored_retry_after_secs,
         );
 
+        self.reported_hard_down.store(false, Ordering::Release);
         self.suppress_locked(now_time);
         self.cooldown_until
             .fetch_max(now_time.saturating_add(duration), Ordering::Release);
@@ -520,11 +592,18 @@ impl BreakerCell {
 
     /// `close` body, assuming the caller already holds `transition_lock`.
     fn close_locked(&self) {
+        self.recover_locked(0);
+    }
+
+    fn recover_locked(&self, until: u64) {
+        self.reported_hard_down.store(false, Ordering::Release);
         self.streak.store(0, Ordering::Release);
 
         lock_recover(&self.outcome_window).clear();
-        self.cooldown_until.store(0, Ordering::Release);
-        self.suppressed_since.store(0, Ordering::Release);
+        self.cooldown_until.store(until, Ordering::Release);
+        if until == 0 {
+            self.suppressed_since.store(0, Ordering::Release);
+        }
         self.breaker_state.store(ST_CLOSED, Ordering::Release);
         self.probe_in_flight.store(false, Ordering::Release);
     }
@@ -538,6 +617,10 @@ impl BreakerCell {
     /// Recovery close for an out-of-band health probe: closes the cell ONLY if no peer has since
     pub fn close_if_recoverable(&self, now: u64, observed_cooldown: u64) -> bool {
         let _tx = lock_recover(&self.transition_lock);
+        self.close_if_recoverable_locked(now, observed_cooldown)
+    }
+
+    fn close_if_recoverable_locked(&self, now: u64, observed_cooldown: u64) -> bool {
         if self.cooldown_until.load(Ordering::Acquire) > observed_cooldown {
             return false;
         }
@@ -547,6 +630,19 @@ impl BreakerCell {
             self.close_locked();
         }
         suppressed
+    }
+
+    /// Fold an active probe's success into the window even when a newer suppression vetoes recovery.
+    pub(crate) fn record_background_success(&self, now: u64, observed_cooldown: Option<u64>) {
+        let _tx = lock_recover(&self.transition_lock);
+        if let Some(observed) = observed_cooldown {
+            self.close_if_recoverable_locked(now, observed);
+        } else if self.breaker_state.load(Ordering::Acquire) == ST_CLOSED
+            && self.cooldown_until() <= now
+        {
+            self.streak.store(0, Ordering::Release);
+        }
+        lock_recover(&self.outcome_window).push(now, false);
     }
 
     /// Release an UNDISPATCHED single-flight probe (owner-checked): a strict no-op unless
@@ -600,10 +696,36 @@ impl BreakerCell {
         retry_after: Option<u64>,
         max_honored_retry_after_secs: u64,
     ) -> FailureEffect {
+        self.record_failure_from(
+            now_time,
+            cfg,
+            retry_after,
+            max_honored_retry_after_secs,
+            ProbeOwner::Current,
+        )
+    }
+
+    pub(crate) fn record_failure_from(
+        &self,
+        now_time: u64,
+        cfg: &BreakerCfg,
+        retry_after: Option<u64>,
+        max_honored_retry_after_secs: u64,
+        owner: ProbeOwner,
+    ) -> FailureEffect {
         lock_recover(&self.outcome_window).push(now_time, true);
         self.err.fetch_add(1, Ordering::Relaxed);
 
         let _tx = lock_recover(&self.transition_lock);
+        // A positive upstream wait applies to this cell regardless of which request observed it.
+        if cfg.honor_retry_after {
+            let wait = retry_after.unwrap_or(0).min(max_honored_retry_after_secs);
+            if wait > 0 {
+                self.suppress_locked(now_time);
+                self.cooldown_until
+                    .fetch_max(now_time.saturating_add(wait), Ordering::Release);
+            }
+        }
         match self.breaker_state.load(Ordering::Acquire) {
             ST_CLOSED => {
                 self.streak.fetch_add(1, Ordering::Relaxed);
@@ -611,15 +733,6 @@ impl BreakerCell {
                     self.open_locked(now_time, cfg, retry_after, max_honored_retry_after_secs);
                     FailureEffect::Tripped
                 } else if !cfg.bench_below_trip_threshold {
-                    if cfg.honor_retry_after {
-                        if let Some(asked) = retry_after {
-                            self.suppress_locked(now_time);
-                            self.cooldown_until.fetch_max(
-                                now_time.saturating_add(asked.min(max_honored_retry_after_secs)),
-                                Ordering::Release,
-                            );
-                        }
-                    }
                     FailureEffect::Nothing
                 } else {
                     let duration = self.compute_cooldown_with_retry_after(
@@ -635,19 +748,22 @@ impl BreakerCell {
                 }
             }
 
-            ST_HALF_OPEN => {
+            ST_HALF_OPEN if owner.can_resolve(self) => {
                 self.streak.fetch_add(1, Ordering::Relaxed);
                 self.open_locked(now_time, cfg, retry_after, max_honored_retry_after_secs);
                 FailureEffect::Reopened
             }
 
-            ST_OPEN => FailureEffect::Nothing,
             _ => FailureEffect::Nothing,
         }
     }
 
     /// Record a success against the cell: reset the streak (unless the cell is Open — see below),
     pub fn record_success(&self, now_time: u64) -> bool {
+        self.record_success_from(now_time, ProbeOwner::Current)
+    }
+
+    pub(crate) fn record_success_from(&self, now_time: u64, owner: ProbeOwner) -> bool {
         if self.breaker_state.load(Ordering::Acquire) == ST_CLOSED
             && self.streak.load(Ordering::Acquire) == 0
         {
@@ -657,27 +773,39 @@ impl BreakerCell {
 
         let _tx = lock_recover(&self.transition_lock);
 
-        if self.breaker_state.load(Ordering::Acquire) != ST_OPEN {
-            self.streak.store(0, Ordering::Release);
-        }
         lock_recover(&self.outcome_window).push(now_time, false);
-        if self
-            .breaker_state
-            .compare_exchange(ST_HALF_OPEN, ST_CLOSED, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            self.close_locked();
-            return true;
+        match self.breaker_state.load(Ordering::Acquire) {
+            ST_CLOSED => self.streak.store(0, Ordering::Release),
+            ST_HALF_OPEN if owner.can_resolve(self) => {
+                // A peer can receive Retry-After while the recovery probe is in flight.
+                let until = self.cooldown_until();
+                let keep_wait = matches!(owner, ProbeOwner::Attempt(_)) && until > now_time;
+                self.recover_locked(if keep_wait { until } else { 0 });
+                return true;
+            }
+            _ => {}
         }
         false
     }
 
     /// Trip this cell hard-down: a sticky cooldown of `hard_down_cooldown_secs`, unconditionally
     pub fn hard_down(&self, now_time: u64, hard_down_cooldown_secs: u64) -> bool {
+        self.hard_down_reported(now_time, hard_down_cooldown_secs, false)
+    }
+
+    pub(crate) fn hard_down_reported(
+        &self,
+        now_time: u64,
+        hard_down_cooldown_secs: u64,
+        reported: bool,
+    ) -> bool {
         let _tx = lock_recover(&self.transition_lock);
+        if reported {
+            self.reported_hard_down.store(true, Ordering::Release);
+        }
         let was_closed = self.breaker_state.load(Ordering::Acquire) == ST_CLOSED;
         self.suppress_locked(now_time);
-        self.cooldown_until.store(
+        self.cooldown_until.fetch_max(
             now_time.saturating_add(hard_down_cooldown_secs),
             Ordering::Release,
         );

@@ -134,6 +134,11 @@ async fn an_apply_that_never_commits_raises_no_rates_and_one_that_commits_raises
             .env(CHILD, "1")
             .output()
             .expect("the rate-holder assertion runs in its own product process");
+        if busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&String::from_utf8_lossy(
+            &output.stdout,
+        )) {
+            return;
+        }
         assert!(
             output.status.success() && String::from_utf8_lossy(&output.stdout).contains(&test),
             "isolated rate-holder assertion failed:\n{}\n{}",

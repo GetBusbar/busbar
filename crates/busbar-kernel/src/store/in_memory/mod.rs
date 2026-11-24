@@ -151,11 +151,7 @@ impl HealthState {
         let c = self
             .unit
             .cell_seeded(member_set, lane_destination(lane), |fresh| {
-                fresh.restore(CellSnapshot {
-                    err: 0,
-                    ok: 0,
-                    ..self.lanes[lane].cell.snapshot()
-                })
+                fresh.inherit_health(&self.lanes[lane].cell)
             });
         per_lane.push((Box::from(member_set), c.clone()));
         c

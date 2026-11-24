@@ -514,6 +514,125 @@ fn the_boot_types_only_the_declared_registration_table() {
         .is_some());
 }
 
+#[test]
+fn a_plane_receives_only_its_own_resolved_credential_facts() {
+    use busbar_contract::json::{json, Value};
+    use busbar_kernel::auth_bindings::OperatorAuth;
+    use busbar_plugin_abi::auth::{STYLE_CALLER, STYLE_SCOPE};
+    use busbar_plugin_abi::plane::{tag::D_CALLER_UPSTREAMS_PATH, FB_UPSTREAM_BINDING_FACTS};
+
+    let operator = [
+        OperatorAuth {
+            name: "exchange",
+            module: "auth",
+            style: Some("oauth-token-exchange"),
+            settings_keys: Vec::new(),
+        },
+        OperatorAuth {
+            name: "member",
+            module: "auth",
+            style: Some("oauth-connection"),
+            settings_keys: Vec::new(),
+        },
+        OperatorAuth {
+            name: "service",
+            module: "auth",
+            style: Some("bearer"),
+            settings_keys: Vec::new(),
+        },
+    ];
+    let mut declarations = std::collections::BTreeMap::new();
+    let mut instances = Vec::new();
+    for (name, binding, mode) in [
+        ("first", "member", "connection"),
+        ("second", "service", "own"),
+        ("third", "exchange", "own"),
+    ] {
+        let authored = json!({ "servers": {
+            "shared": { "url": "https://shared.example/", "auth": binding, "upstream_credentials": mode }
+        }});
+        let mut split = busbar_kernel::upstreams::declared(
+            name,
+            &authored,
+            &["/servers/*"],
+            &busbar_kernel::plugin_config::upstream_anchor,
+        )
+        .unwrap();
+        split
+            .resolve_bindings(
+                &[(
+                    "auth",
+                    vec!["oauth-connection", "bearer", "oauth-token-exchange"],
+                )],
+                &operator,
+                &|_, style| match style {
+                    "oauth-connection" => STYLE_CALLER,
+                    "oauth-token-exchange" => STYLE_SCOPE,
+                    _ => 0,
+                },
+            )
+            .unwrap();
+        instances.push(Configured {
+            kind: KindCode::Plane,
+            identity: "plane".to_owned(),
+            name: name.to_owned(),
+            config: busbar_contract::json::to_vec(&split.visible_bag).unwrap(),
+            limits: Default::default(),
+        });
+        declarations.insert(name.to_owned(), split);
+    }
+    let facts = PlaneConfigFacts {
+        registrations: registration_facts(&declarations),
+        ..Default::default()
+    };
+    let mut description = busbar_plugin_loader::instance::Described {
+        kind: KindCode::Plane,
+        methods: 0,
+        facts: FB_UPSTREAM_BINDING_FACTS,
+        items: vec![(D_CALLER_UPSTREAMS_PATH, b"/callers".to_vec())],
+        schema: None,
+        metrics: Vec::new(),
+    };
+    let specs = specifications(&instances, None, &facts, false);
+    for ((_, spec), (callers, exchanges)) in specs.iter().zip([
+        (json!(["shared"]), json!([])),
+        (json!([]), json!([])),
+        (json!([]), json!(["shared"])),
+    ]) {
+        let object =
+            json!({"caller_upstreams":callers.clone(), "token_exchange_upstreams":exchanges});
+        for (bits, expected) in [(FB_UPSTREAM_BINDING_FACTS, &object), (0, &callers)] {
+            description.facts = bits;
+            let mut bag: Value = busbar_contract::json::parse_value(spec.config_json).unwrap();
+            assert_eq!(bag["servers"]["shared"], json!({}));
+            description
+                .write_core_values(
+                    &mut bag,
+                    spec.public_url,
+                    spec.caller_upstreams,
+                    spec.token_exchange_upstreams,
+                    spec.route_auth,
+                    spec.name,
+                )
+                .unwrap();
+            assert_eq!(&bag["callers"], expected);
+        }
+        // A host writing the legacy array refuses an authored structured slot even with
+        // matching callers. An operator cannot pass it off as the newer capability.
+        let mut bag = json!({"callers": object});
+        assert!(description
+            .write_core_values(
+                &mut bag,
+                spec.public_url,
+                spec.caller_upstreams,
+                spec.token_exchange_upstreams,
+                spec.route_auth,
+                spec.name
+            )
+            .is_err());
+    }
+}
+
 /// PV-1-WIRE: a plane registration naming a `providers:` entry (`provider: <name>`) resolves against the load's
 /// providers library, never an empty one. The MCP plane as it is pinned (D_UPSTREAM_PATH `/servers/*`, D_PROVIDER_PROTOCOL
 /// `mcp`, no provider schema) walks its servers as registrations; a server naming the operator's

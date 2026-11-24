@@ -196,8 +196,8 @@ pub struct RateHistoryLane {
     /// `<lane>` for another plane's (the spelling the amend verb takes).
     #[serde(rename = "rate_card_lane")]
     pub rate_card_lane: String,
-    /// Every class the lane prices. A lane with no `cache_write` row prices cache writes at its
-    /// `input` rate.
+    /// Each lane's rates, including any inherited legacy cache-write rate. An omitted class is
+    /// unpriced.
     pub rates: Vec<RateHistoryRate>,
 }
 
@@ -207,12 +207,12 @@ pub struct RateHistoryLane {
 pub struct RateHistoryRate {
     /// The billable class.
     pub class: String,
-    /// The rate as stored, in micro-units of the cost unit per unit of the class, as exact
-    /// decimal text: it reads back to the stored figure exactly.
+    /// The stored or inherited rate, in micro-units of the cost unit per unit of the class, as
+    /// exact decimal text.
     pub micro_per_unit: String,
-    /// The rate the rate card prices with, in nano-units of the cost unit per unit of the class, as
-    /// decimal text. Null: the stored figure is finer than one nano-unit, so the rate card cannot
-    /// hold it and refuses to price the class.
+    /// The rate the card prices with, in nano-units of the cost unit per unit of the class, as
+    /// decimal text. Null when the stored rate is unrepresentable or conflicting figures
+    /// resolve to the same class, so the card refuses to price it.
     pub nanos_per_unit: Option<String>,
 }
 
@@ -434,34 +434,51 @@ fn rate_card(fields: &RateCardFields) -> RateHistoryRateCard {
     }
 }
 
-/// A lane's rates: the four token classes as the configuration stores them (`cache_write` only
-/// when configured) and every open class, each with the figure the rate card prices it at.
+/// Read each class once, retaining the source figure of an unpriced legacy tier.
 fn lane_rates(lane: &str, rate_card_lane: String, rates: &RateEntryCfg) -> RateHistoryLane {
-    let priced = rates.raw_tier_rates();
-    let tiers = [
-        ("input", Some(rates.input_utok), priced.input),
-        ("output", Some(rates.output_utok), priced.output),
-        ("cache_read", Some(rates.cache_read_utok), priced.cache_read),
-        ("cache_write", rates.cache_write_utok, priced.cache_write),
+    let token_units = rates.prices_tokens_by_units();
+    let micro_rates = [
+        rates.input_utok,
+        rates.output_utok,
+        rates.cache_read_utok,
+        rates.cache_write_rate(),
     ];
-    let mut out: Vec<RateHistoryRate> = tiers
+    let priced = rates.class_rates();
+    let mut out = Vec::new();
+    for (((fallback, legacy_nanos), field), micro) in rates
+        .legacy_raw_tier_rates()
+        .units()
         .into_iter()
-        .filter_map(|(class, stored, nanos)| {
-            stored.map(|micro| RateHistoryRate {
-                class: class.to_string(),
-                // Rust spells a double as its shortest decimal that reads back to the same bits,
-                // and never with an exponent: exact text for the stored figure.
-                micro_per_unit: micro.to_string(),
-                nanos_per_unit: nanos.map(|nanos| nanos.to_string()),
-            })
-        })
-        .collect();
-    out.extend(
-        rates
-            .units
-            .iter()
-            .map(|(class, rate)| exact_rate(class, rate.nanos_per_unit())),
-    );
+        .zip(RateEntryCfg::LEGACY_RATE_FIELDS)
+        .zip(micro_rates)
+    {
+        let class = busbar_kernel::governance::units::legacy_class(field).unwrap_or(fallback);
+        if out.iter().any(|row: &RateHistoryRate| row.class == class) {
+            continue;
+        }
+        if token_units {
+            if let Some(rate) = rates.units.get(class) {
+                out.push(exact_rate(class, rate.nanos_per_unit()));
+                continue;
+            }
+            // An amendment can move the representable tiers to units while leaving
+            // the original, unrepresentable figure in the legacy field.
+            if legacy_nanos.is_some() {
+                continue;
+            }
+        }
+        out.push(RateHistoryRate {
+            class: class.to_string(),
+            micro_per_unit: micro.to_string(),
+            nanos_per_unit: priced.get(class).flatten().map(|nanos| nanos.to_string()),
+        });
+    }
+    let legacy_len = out.len();
+    for (class, rate) in &rates.units {
+        if !out[..legacy_len].iter().any(|row| row.class == *class) {
+            out.push(exact_rate(class, rate.nanos_per_unit()));
+        }
+    }
     RateHistoryLane {
         lane: lane.to_string(),
         rate_card_lane,

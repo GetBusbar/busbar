@@ -352,6 +352,14 @@ async fn catalog_with_registration_collision(collision: bool) -> (CatalogSeat, S
 /// destination is allocated one place later (the last wraps to the first), as an apply whose
 /// candidate orders the routes differently allocates them (destinations are positional).
 async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, String, String) {
+    catalog_with_cap(collision, rotated, -1).await
+}
+
+async fn catalog_with_cap(
+    collision: bool,
+    rotated: bool,
+    cap: i64,
+) -> (CatalogSeat, String, String) {
     use super::super::{min3_auth, min3_outbound_auth, min3_provider_catalog};
     use busbar_kernel::config::grammar::{Item, ItemKind, Standing};
     use busbar_kernel::config::{self, Grammar};
@@ -374,7 +382,7 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
         String::new()
     };
     let deploy = config::deploy_from_yaml_str(
-        &format!("providers:\n  p: {{api_key: none}}\nmcp:\n  models:\n    m: {{provider: p, upstream_model: wire-model, max_concurrent: 1, attempt_timeout_ms: 321}}\n  pools:\n    fast:\n{FAST}{collided}    slow:\n      members: [m]\n      on_exhausted: {{queue: {{max_ms: 100}}}}\n"),
+        &format!("providers:\n  p: {{api_key: none}}\nmcp:\n  models:\n    m: {{provider: p, upstream_model: wire-model, max_concurrent: 1, max_requests: {cap}, attempt_timeout_ms: 321}}\n  pools:\n    fast:\n{FAST}{collided}    slow:\n      members: [m]\n      on_exhausted: {{queue: {{max_ms: 100}}}}\n"),
         &grammar,
     ).unwrap();
     let defs = config::providers::catalog_from_str(
@@ -472,9 +480,12 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
         cache,
     )
     .unwrap();
+    let sealed = staged.seal(&prepared).unwrap();
+    let (_, budgets) = lifetime_budgets(&plan, &sealed, None).unwrap();
     (
         CatalogSeat {
-            sealed: staged.seal(&prepared).unwrap(),
+            budgets,
+            sealed,
             groups: plan.member_sets().clone(),
             plan: Arc::new(plan),
         },
@@ -2443,6 +2454,73 @@ mod breaker_across_applies {
             no_member_auth: false,
             open_body: false,
         }
+    }
+
+    #[tokio::test]
+    async fn a_retiring_route_spends_and_refunds_its_own_budget_after_cap_changes() {
+        let retained = RetainedBreaker::new();
+        let (capped, fast, slow) = catalog_with_cap(false, false, 1).await;
+        let pool = seat(&upstreams(), Some(&capped));
+        let fast_dest = pool.pools[fast.as_str()].members[0].destination;
+        let slow_dest = pool.pools[slow.as_str()].members[0].destination;
+        let capped_walk = (generation(&pool, Some(&capped), &retained).breaker)();
+        assert!(capped_walk.spend_budget(fast_dest));
+        assert!(
+            !capped_walk.admissible(slow_dest),
+            "groups share the member's cap"
+        );
+
+        let (unlimited, _, _) = catalog().await;
+        let pool = seat(&upstreams(), Some(&unlimited));
+        let unlimited_walk = (generation(&pool, Some(&unlimited), &retained).breaker)();
+        let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
+        assert!(unlimited_walk.ready(&fast, fast_dest, 0, &token));
+        assert!(unlimited_walk
+            .unavailable(&fast, fast_dest, 0, &token)
+            .is_none());
+        assert!(unlimited_walk.try_admit(&fast, fast_dest, 0).is_ok());
+        assert!(unlimited_walk.spend_budget(fast_dest));
+
+        let (fresh, _, _) = catalog_with_cap(false, false, 1).await;
+        let pool = seat(&upstreams(), Some(&fresh));
+        let fresh_walk = (generation(&pool, Some(&fresh), &retained).breaker)();
+        assert!(fresh_walk.spend_budget(slow_dest));
+        capped_walk.refund_budget(fast_dest);
+        unlimited_walk.refund_budget(fast_dest);
+        assert!(!fresh_walk.admissible(fast_dest));
+        assert!(
+            capped_walk.spend_budget(slow_dest),
+            "the old capped request refunded its own ledger"
+        );
+        assert!(
+            !fresh_walk.spend_budget(slow_dest),
+            "neither old refund credited the reinstalled cap"
+        );
+    }
+
+    #[tokio::test]
+    async fn preparing_a_lower_cap_preserves_parallel_spends_and_refunds_on_the_live_ledger() {
+        let (live, _, _) = catalog_with_cap(false, false, 1_000).await;
+        let (published, _) = lifetime_budgets(&live.plan, &live.sealed, None).unwrap();
+        let (lower, _, _) = catalog_with_cap(false, true, 1).await;
+        let (_, ledger) = published.values().next().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..500 {
+                    assert!(ledger.spend());
+                    assert!(ledger.spend());
+                    ledger.refund();
+                }
+            });
+            for _ in 0..1_000 {
+                let (candidate, routes) =
+                    lifetime_budgets(&lower.plan, &lower.sealed, Some(&published)).unwrap();
+                assert_eq!(candidate.len(), 1);
+                assert!(routes.values().all(|budget| Arc::ptr_eq(budget, ledger)));
+                // Dropping the completed candidate simulates refusal after its budgets have been prepared.
+            }
+        });
+        assert_eq!(ledger.remaining(), Some(500));
     }
 
     /// G:28: across an apply that reorders the routes and one that removes a route, each surviving

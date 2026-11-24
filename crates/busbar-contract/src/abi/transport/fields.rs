@@ -32,7 +32,9 @@ pub fn hop_by_hop<'a>(name: &str, nominated: impl IntoIterator<Item = &'a [u8]>)
         })
 }
 
-/// A field block's fields, `(name, value)`, in order. A line without [`SEPARATOR`] or
+/// Yields a field block's `(name, value)` pairs in order. Iteration stops without reporting
+/// an error when the next [`LINE_END`]-delimited line lacks [`SEPARATOR`] or the remaining
+/// bytes contain no [`LINE_END`].
 pub fn lines(block: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     let mut rest = block;
     std::iter::from_fn(move || {

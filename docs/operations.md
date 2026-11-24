@@ -446,8 +446,18 @@ PGO). Platform differences:
 | **Operator-supplied config and secret files** (`config.yaml`, `file:` references) | Restrict with file and directory permissions | Restrict with filesystem ACLs; Unix mode bits do not apply. |
 | **Plugin staging** ([plugins](plugins.md)) | Per-process staging dir `0700`, file `0600`; the boot sweep removes staging left by a crashed process | Directory and file inherit the `%TEMP%` ACL (per-user in a default setup). The **boot sweep removes nothing**: it cannot tell whether the prior process is dead, so an abandoned staging directory accumulates per crash under `%TEMP%`. This costs disk, not integrity: a staged file is regenerated from the verified in-memory bytes on every load. |
 | **Durable write** (`fsync` of the directory after a rename) | The directory entry is fsynced, so a publish survives power loss | **Not performed**. File contents are still fsynced before the rename, so a power loss can lose the rename (old file, or no file) but never yields a torn file. |
-| **Orderly shutdown** | `SIGINT` and `SIGTERM` both drain | Busbar handles `CTRL_C`, `CTRL_CLOSE` and `CTRL_SHUTDOWN` (Ctrl+C, a closing console, `docker stop` on a Windows container, machine shutdown). `TerminateProcess` (Task Manager "End task", `taskkill /F`) cannot be intercepted and does **not** drain. |
+| **Orderly shutdown** | `SIGINT` and `SIGTERM` both drain | Busbar handles `CTRL_C`, `CTRL_BREAK`, `CTRL_CLOSE` and `CTRL_SHUTDOWN` (Ctrl+C, Ctrl+Break, a closing console, `docker stop` on a Windows container, machine shutdown). `TerminateProcess` (Task Manager "End task", `taskkill /F`) cannot be intercepted and does **not** drain. |
 | **Data-plane topology** | One pinned single-threaded runtime per worker, each with its own `SO_REUSEPORT` listener | One multi-threaded data runtime (threads `busbar-data`) with one listener, sized by the same worker count; `SO_REUSEPORT` load distribution has no Windows equivalent. |
+
+**Run busbar under a service wrapper.** Busbar 1.6.0 is not a native Windows service: it does not
+register with the Service Control Manager. To run it as a service, use a service wrapper that
+starts `busbar.exe` as a console process and stops it by sending Ctrl+C or Ctrl+Break, with a stop
+timeout of at least the drain budget: `deregister_delay + 20s + 6s + operator margin`, 26 s before
+margin with the default (see [Readiness propagation before
+shutdown](#readiness-propagation-before-shutdown)). Send one stop event only: a second one ends the
+drain at once. Closing the console window starts the same drain, but Windows ends the process about
+5 seconds after a close, so only what settles in that time is drained. `taskkill /F`, Task Scheduler
+"End" and anything else that calls `TerminateProcess` end the process at once and do **not** drain.
 
 **Select an explicit config path.** The default `/etc/busbar/config.yaml` is not a Windows path. Use
 `-c C:\ProgramData\busbar\config.yaml` or set `BUSBAR_CONFIG`.

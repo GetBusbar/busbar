@@ -18,6 +18,14 @@ const OPEN_UNIT: &str = "bytes";
 const OPEN_UNIT_MICROS: u64 = 2;
 
 fn raw_cost(rate: f64, fee: i64) -> CostBasis {
+    raw_cost_in(rate, fee, busbar_kernel::config::groups::LimitWindow::Day)
+}
+
+fn raw_cost_in(
+    rate: f64,
+    fee: i64,
+    window: busbar_kernel::config::groups::LimitWindow,
+) -> CostBasis {
     let mut groups = BTreeMap::new();
     groups.insert(
         "team".to_string(),
@@ -28,7 +36,7 @@ fn raw_cost(rate: f64, fee: i64) -> CostBasis {
                 of: None,
                 metric: busbar_kernel::config::groups::LimitMetric::Budget,
                 amount: 1_000,
-                per: Some(busbar_kernel::config::groups::LimitWindow::Day),
+                per: Some(window),
                 scope: None,
                 on_exhaust: None,
                 downgrade_to: None,
@@ -281,7 +289,8 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
             .unwrap()
             .unwrap()
             .spend_cents,
-        10
+        30,
+        "a newly recorded legacy-zero count keeps the actual arrival day"
     );
     let group = &second.groups()[0].buckets[0];
     assert_eq!(
@@ -311,8 +320,83 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
             .unwrap()
             .unwrap()
             .spend_cents,
-        10
+        30,
+        "a newly recorded legacy-zero count keeps the actual arrival day"
     );
+}
+
+#[tokio::test]
+async fn day_amendment_reprices_only_the_matching_part_of_month_and_lifetime_budgets() {
+    use busbar_kernel::config::groups::LimitWindow;
+    use busbar_kernel::governance::WINDOW_MONTH;
+
+    let (holder, _serial) = holder_opening(raw_card(1.0, OPENING_FEE)).await;
+    holder.1.store(true, std::sync::atomic::Ordering::Relaxed);
+    let store = real_store::core().await;
+    let key = team_key(store.as_ref(), "vk_day_amendment").await;
+    let cost = raw_cost_in(1.0, OPENING_FEE, LimitWindow::Month);
+    let group = &cost.groups()[0].buckets[0];
+    let first = metering_bucket(1_700_000_000);
+    let second = first + SECS_PER_DAY;
+    let gov = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    let first_grant = accrue(&gov, &cost, &key, first);
+    let second_grant = accrue(&gov, &cost, &key, second);
+    assert_eq!(
+        first_grant.charge().raw_era(),
+        second_grant.charge().raw_era()
+    );
+    let assert_spend = async |gov: &GovState, cents| {
+        let key_view = gov
+            .usage_for_async(&cost, &key.id, second)
+            .await
+            .unwrap()
+            .unwrap();
+        let month = gov
+            .derived_bucket_usage_async(&cost, &group.bucket_id, WINDOW_MONTH, true, second)
+            .await
+            .unwrap();
+        assert_eq!(key_view, month);
+        assert_eq!(key_view.requests, 2);
+        assert_eq!(key_view.tokens, busbar_contract::Count::from(2 * RAW_COUNT));
+        assert_eq!(key_view.spend_cents, cents);
+    };
+    assert_spend(&gov, 30).await;
+    let amendment = {
+        let mut held = holder.0.lock().unwrap();
+        let history = Arc::make_mut(&mut *held);
+        history.append(PriceEntryDraft {
+            effective_from: second * 1_000,
+            effective_until: Some((second + SECS_PER_DAY) * 1_000),
+            rate_card: raw_card(2.0, 9),
+            appended_at: (second + SECS_PER_DAY + 1) * 1_000,
+            author: Author::Amend {
+                reason_hash: [7; 32],
+            },
+        });
+        history.entries().last().unwrap().key()
+    };
+    assert_spend(&gov, 44).await;
+    gov.refund_charge(first_grant.charge());
+    drop(first_grant);
+    drop(second_grant);
+    assert_spend(&gov, 39).await;
+    gov.flush_budgets_final().await;
+    drop(gov);
+
+    let restarted = GovState::new_with_core(store, None, None).await.unwrap();
+    assert_spend(&restarted, 39).await;
+    restarted
+        .hydrate_budgets_async(&cost, second)
+        .await
+        .unwrap();
+    assert_spend(&restarted, 39).await;
+    {
+        let mut held = holder.0.lock().unwrap();
+        assert!(Arc::make_mut(&mut *held).void(&amendment));
+    }
+    assert_spend(&restarted, 25).await;
 }
 
 #[tokio::test]

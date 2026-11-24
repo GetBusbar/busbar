@@ -165,10 +165,12 @@ fn arch_1_6_moves_a_1_5_5_config_to_the_plane_owned_shapes() {
         at(&doc, &[TERM, "limits", "default_max_tokens"]).and_then(ValueExt::as_u64),
         Some(4096)
     );
+    // Core's own connection key keeps its value under its 1.6.0 name (formats/1.5.5/key-moves.tsv).
     assert_eq!(
         at(&doc, &["limits", "idle_conns_per_host"]).and_then(ValueExt::as_u64),
         Some(8)
     );
+    assert!(at(&doc, &["limits", "pool_max_idle_per_host"]).is_none());
     assert!(at(&doc, &["limits", "default_max_tokens"]).is_none());
 
     // D3a: the card and the fee sit under the plane's block, every field a declared class, priced

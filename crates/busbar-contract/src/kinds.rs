@@ -25,17 +25,20 @@ pub struct Challenge {
     pub rounds_left: u8,
 }
 
-/// One fixed-size record's bytes.
+/// One variable-length record payload, up to [`MAX_RECORD_BYTES`] bytes.
 ///
-/// The size ceiling is the design's, and it is a ceiling on the *record*, not on the batch: a
-/// journal of fixed-size records is a journal whose replay cost is arithmetic rather than a scan.
+/// The limit applies to each record. Empty payloads are valid.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordBytes {
     bytes: Vec<u8>,
 }
 
 impl RecordBytes {
-    /// Take bytes as a record.
+    /// Take ownership of the record bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the supplied length if it exceeds [`MAX_RECORD_BYTES`].
     pub fn new(bytes: Vec<u8>) -> Result<Self, usize> {
         if bytes.len() > MAX_RECORD_BYTES {
             return Err(bytes.len());

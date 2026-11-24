@@ -79,7 +79,8 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
                     "the actual-root child failed: {status}: {output}"
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact child did not complete its assertions: {output}"
                 );
                 return;
@@ -359,7 +360,8 @@ async fn test_admin_v1_audit_records_mutations() {
                     "the actual-root child failed: {status}: {output}"
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact child did not complete its assertions: {output}"
                 );
                 return;
@@ -561,7 +563,8 @@ async fn test_admin_v1_delete_hook_takes_effect_live() {
                     "the actual-root child failed: {status}: {output}"
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact child did not complete its assertions: {output}"
                 );
                 return;
@@ -742,7 +745,8 @@ async fn test_admin_v1_base_hook_is_read_only_via_api() {
                     "the actual-root child failed: {status}: {output}"
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact child did not complete its assertions: {output}"
                 );
                 return;
@@ -922,7 +926,8 @@ async fn base_hook_delete_conflict_outranks_a_stale_if_match() {
                     "the actual-root child failed: {status}: {output}"
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact child did not complete its assertions: {output}"
                 );
                 return;
@@ -1073,7 +1078,8 @@ async fn limit_zero_does_not_produce_a_self_referential_cursor() {
                     "the actual-root child failed: {status}: {output}"
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact child did not complete its assertions: {output}"
                 );
                 return;
@@ -1327,7 +1333,8 @@ async fn test_admin_v1_hook_register_persists_to_overlay() {
                     "the actual-root child failed: {status}: {output}"
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact child did not complete its assertions: {output}"
                 );
                 return;

@@ -30,7 +30,7 @@ const NAMESPACE: NamespaceId = witness::FORMAT_NAMESPACE;
 const KEY: &[u8] = b"active";
 /// The record-format cursor's key (`busbar_migrate::records::CURSOR_KEY` names the same bytes).
 const CURSOR_KEY: &[u8] = b"step";
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// Base stall window: longer than the longest legitimate gap between two progress writes of an
 /// owner that resumes nothing: one READY plus margin for opens, driver builds and the

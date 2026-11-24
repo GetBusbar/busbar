@@ -82,6 +82,7 @@ pub(crate) fn recovery_batch<W>(
     instance: &Arc<str>,
     pending: &mut VecDeque<(Vec<u8>, Secret<Vec<u8>>)>,
     batch: usize,
+    mut terminal: impl FnMut(&Work),
     mut claim: impl FnMut(Reference) -> bool,
     mut make: impl FnMut(Reference, RecoveryBinding, String) -> W,
 ) -> Vec<W> {
@@ -97,6 +98,7 @@ pub(crate) fn recovery_batch<W>(
             continue;
         };
         if !work.live {
+            terminal(&work);
             continue;
         }
         let Some(binding) = work.recovery else {

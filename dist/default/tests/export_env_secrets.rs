@@ -30,6 +30,7 @@ const HEARD: Duration = Duration::from_secs(30);
 /// The image `variable` names. Unset is this test's failure, never a skip: the default
 /// distribution links no exporter, so the image is the only way the sink exists.
 fn image(variable: &str) -> PathBuf {
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
     let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
         panic!("{variable} is unset: it names the export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
     }));

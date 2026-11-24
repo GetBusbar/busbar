@@ -6,6 +6,20 @@
 use super::*;
 
 #[test]
+fn a_named_response_field_remains_local_if_the_connection_nominates_it() {
+    use crate::abi::host::conn::connector::{keeps_response_field_of, KEEP_NAMED};
+    let kept = ["x-trace", "x-result"];
+    let denied: [&str; 0] = [];
+    let connection = [b"keep-alive, X-Trace".as_slice()];
+    assert!(!keeps_response_field_of(
+        KEEP_NAMED, &kept, &denied, "x-trace", connection
+    ));
+    assert!(keeps_response_field_of(
+        KEEP_NAMED, &kept, &denied, "x-result", connection
+    ));
+}
+
+#[test]
 fn header_value_rule_rejects_control_bytes_but_a_tab() {
     assert!(is_legal_header_value("normal value"));
     assert!(is_legal_header_value("has\ta\ttab"));
