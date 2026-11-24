@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! (a) The admission gate under reload: many admissions run while generations are published, and
+//! each is judged under exactly one generation.
+//!
+//! What [`AppHandle::admit_current`] gives every request, checked here from inside its decision:
+//! - the generation the request holds is the serving one for the WHOLE decision (no publication
+//!   lands between the gate's generation check and the end of `authorize`);
+//! - everything a publication writes before it stores the generation is that generation's while
+//!   the decision runs: the shared `config_generation` cell (every route's chain epoch is judged
+//!   against it), the process's installed limits (`publish_limits`), and the role-binding key the
+//!   request is admitted as (`App::bound_key`, from the generation's own bindings), never a mix;
+//! - no admission after a publication is judged under the generation it replaced. "After" is
+//!   exact: an `admit_current` call that starts once the publishing `swap_with_commit` has
+//!   returned (its `current.store` and the release of the admission gate both happened before
+//!   the call, ordered here through `published`). Such a call is either judged under that
+//!   generation or a later one, or, holding an older one, refused as `StaleGeneration`.
+//!
+//! The publications and the installed limits are process-wide, so the fixture runs alone in its
+//! own child process.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+
+use crate::state::{AdmissionRefusal, App, AppHandle, InvocationId};
+
+const CHILD: &str = "BUSBAR_ADMISSION_RELOAD_RACE_CHILD";
+const WITNESS: &str = "admission reload race fixture completed";
+/// Generations published after the first.
+const GENERATIONS: u64 = 64;
+/// Threads admitting requests while they are published.
+const READERS: u64 = 6;
+
+/// A generation's tag: stated in its limits, its bindings' group and the epoch it publishes.
+fn tag_of(app: &App) -> u64 {
+    app.limits
+        .as_ref()
+        .expect("every fixture generation states its limits")
+        .key_gauge_limit as u64
+}
+
+fn group_of(tag: u64) -> String {
+    format!("g{tag}")
+}
+
+fn generation(base: &App, tag: u64) -> Arc<App> {
+    let mut next = base.clone();
+    next.limits = Some(crate::config::LimitsResolved {
+        key_gauge_limit: tag as usize,
+        ..Default::default()
+    });
+    next.role_bindings = BTreeMap::from([(
+        crate::auth::native_chain::ANONYMOUS.into(),
+        BTreeMap::from([(
+            crate::config::auth::UNGOVERNED_ROLE.into(),
+            crate::config::RoleBindingCfg {
+                group: Some(group_of(tag)),
+                admin_scope: None,
+                verbs: None,
+                plane_grants: BTreeMap::new(),
+            },
+        )]),
+    )]);
+    Arc::new(next)
+}
+
+/// Publish `next` as epoch `tag`, as a confirmed reload does: the shared generation cell, the
+/// limits and the App all change at the one publication point.
+async fn publish(live: &AppHandle, next: Arc<App>, tag: u64) {
+    let _application = live.application.lock().await;
+    let next = live
+        .swap_with_commit(next, None, Some(tag), || Ok(None), &mut false)
+        .expect("a fixture generation publishes");
+    live.finish_apply(&next).await;
+}
+
+/// Everything the decision reads must be the held generation's, while it runs.
+fn judge(live: &AppHandle, app: &App) -> Result<(), &'static str> {
+    let tag = tag_of(app);
+    if !std::ptr::eq(&*live.load(), app) {
+        return Err("a publication landed inside the decision");
+    }
+    if app.config_generation.load(Ordering::Acquire) != tag {
+        return Err("the shared generation cell is another generation's");
+    }
+    let installed = crate::config::limits::installed().map(|limits| limits.key_gauge_limit as u64);
+    if installed != Some(tag) {
+        return Err("the installed limits are another generation's");
+    }
+    let key = app
+        .bound_key(
+            crate::auth::native_chain::ANONYMOUS,
+            "anonymous",
+            std::iter::empty::<&str>,
+        )
+        .ok_or("the generation's bindings bind the anonymous principal")?;
+    if key.group.as_deref() != Some(group_of(tag).as_str()) {
+        return Err("the role-binding key is another generation's");
+    }
+    Ok(())
+}
+
+fn invocation(id: u64) -> InvocationId {
+    InvocationId::from_request_id(std::num::NonZeroU64::new(id).expect("ids start at 1"))
+}
+
+#[test]
+fn every_admission_during_reloads_is_judged_under_one_generation_and_never_a_replaced_one() {
+    if std::env::var_os(CHILD).is_none() {
+        let current = std::thread::current();
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", current.name().expect("test name"), "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .expect("run the reload race in its own process");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains(WITNESS),
+            "reload race fixture failed: {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    let base = crate::inbound::native::tests::app();
+    let first = generation(&base, 0);
+    assert_eq!(first.config_generation.load(Ordering::Acquire), 0);
+    first.publish_limits();
+    let next: Vec<Arc<App>> = (1..=GENERATIONS)
+        .map(|tag| generation(&base, tag))
+        .collect();
+    let live = AppHandle::new(first);
+
+    // The highest tag whose publication has returned.
+    let published = AtomicU64::new(0);
+    let done = AtomicBool::new(false);
+    let admitted = AtomicU64::new(0);
+    let refused_stale = AtomicU64::new(0);
+
+    std::thread::scope(|scope| {
+        for reader in 0..READERS {
+            let (live, published, done) = (&live, &published, &done);
+            let (admitted, refused_stale) = (&admitted, &refused_stale);
+            scope.spawn(move || {
+                let mut id = reader * 100_000_000 + 1;
+                while !done.load(Ordering::Acquire) {
+                    let floor = published.load(Ordering::Acquire);
+                    let held = live.load();
+                    match live.admit_current(&held, invocation(id), |app| judge(live, app)) {
+                        Ok(lease) => {
+                            assert!(Arc::ptr_eq(lease.generation(), &held));
+                            let tag = tag_of(lease.generation());
+                            assert!(
+                                tag >= floor,
+                                "admitted under generation {tag} after generation {floor} was \
+                                 published"
+                            );
+                            admitted.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(AdmissionRefusal::StaleGeneration) => {
+                            assert!(
+                                tag_of(&live.load()) > tag_of(&held),
+                                "refused as stale while its generation still serves"
+                            );
+                            refused_stale.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(AdmissionRefusal::Policy(why)) => {
+                            panic!("a torn admission (generation {}): {why}", tag_of(&held))
+                        }
+                    }
+                    id += 1;
+                }
+            });
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the publisher's runtime");
+        runtime.block_on(async {
+            let mut id = 900_000_000_000;
+            for (tag, next) in (1..=GENERATIONS).zip(next) {
+                let replaced = live.load();
+                publish(&live, next, tag).await;
+                published.store(tag, Ordering::Release);
+                // A request still holding the generation this publication replaced, admitted
+                // after it: refused, never judged under the replaced generation.
+                id += 1;
+                assert!(matches!(
+                    live.admit_current(&replaced, invocation(id), |_| Ok::<(), &str>(())),
+                    Err(AdmissionRefusal::StaleGeneration)
+                ));
+                // A request starting now is judged under this generation.
+                id += 1;
+                let now = live.load();
+                assert_eq!(tag_of(&now), tag);
+                let lease = live
+                    .admit_current(&now, invocation(id), |app| judge(&live, app))
+                    .expect("admitted under the generation just published");
+                assert_eq!(tag_of(lease.generation()), tag);
+                std::thread::yield_now();
+            }
+        });
+        done.store(true, Ordering::Release);
+    });
+
+    assert!(
+        admitted.load(Ordering::Relaxed) > 0,
+        "the readers admitted requests"
+    );
+    println!(
+        "admitted={} refused_stale={}",
+        admitted.load(Ordering::Relaxed),
+        refused_stale.load(Ordering::Relaxed)
+    );
+    println!("{WITNESS}");
+}
