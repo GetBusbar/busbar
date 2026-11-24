@@ -16,7 +16,7 @@ S2:concept-words	crates/busbar-core-admin/src/v1/schema.rs	3
 S2:concept-words	crates/busbar-kernel-ledger/src/cost/history.rs	1
 S2:concept-words	crates/busbar-kernel/src/auth/native_data.rs	1
 S2:concept-words	crates/busbar-kernel/src/config/auth.rs	4
-S2:concept-words	crates/busbar-kernel/src/config/mod.rs	4
+S2:concept-words	crates/busbar-kernel/src/config/mod.rs	2
 S2:concept-words	crates/busbar-kernel/src/config/prepass.rs	2
 S2:concept-words	crates/busbar-kernel/src/config/readback.rs	1
 S2:concept-words	crates/busbar-kernel/src/config_validate/deal.rs	1
