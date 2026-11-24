@@ -909,3 +909,69 @@ fn core_scan_s2_leaves_a_use_path_into_a_third_party_crate() {
     let external: Vec<String> = external_crates(manifest, workspace).into_iter().collect();
     assert_eq!(external, ["serde", "tokio", "windows_sys"]);
 }
+
+/// Ruling 2A-sec 15:33 (G08, G13, G15): each exception is keyed on its scope, not on the word. The very
+/// words the exceptions pass (`pools`, `S_STAGE_MODEL`, `W_MODEL`, a `tool` use path) stay S2 findings in
+/// first-party core code outside the scope: a core crate, a live constant outside a `RETIRED_VALUES`
+/// table, a `use` rooted in `crate`/`self`/`super`.
+#[test]
+fn core_scan_s2_exceptions_stay_red_for_first_party_core() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    // G08: the migrator's 1.5.5 word, written in a core crate, is a finding.
+    let kernel = "crates/busbar-kernel/src/config/legacy.rs";
+    let found = core_file_findings(
+        kernel,
+        "pub const BLOCK: &str = \"pools\";\n",
+        &vocab,
+        &BTreeSet::new(),
+    );
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [format!("{kernel}:1")],
+        "{found:#?}"
+    );
+    // G13: the retired names as LIVE constants outside the table are findings; the table row is not.
+    let rel = "crates/busbar-plugin-abi/src/kinds/hook.rs";
+    let text = "pub const S_STAGE_MODEL: u32 = 0x115;\n\
+                pub const W_MODEL: u32 = 0x100;\n\
+                pub const RETIRED_VALUES: &[(&str, u32)] = &[(\"S_STAGE_MODEL\", 0x115)];\n";
+    let found = core_file_findings(rel, text, &vocab, &BTreeSet::new());
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [format!("{rel}:1"), format!("{rel}:2")],
+        "{found:#?}"
+    );
+    // G15: a `use` into core's own tree (crate/self/super) with the same word is a finding.
+    let root = scan_scratch("external-use-first-party");
+    scan_put(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n",
+    );
+    scan_put(
+        &root,
+        "crates/conn/Cargo.toml",
+        "[package]\nname = \"conn\"\n\n[dependencies]\nwindows-sys = \"0.61\"\n",
+    );
+    scan_put(
+        &root,
+        "crates/conn/src/lib.rs",
+        "use windows_sys::Win32::System::Diagnostics::tool::THREADENTRY32;\n\
+         use crate::tool::Seat;\n\
+         use self::tool::Seat2;\n\
+         use super::tool::Seat3;\n",
+    );
+    let found = scan_core(&root, &vocab).expect("the tree scans");
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [
+            "crates/conn/src/lib.rs:2",
+            "crates/conn/src/lib.rs:3",
+            "crates/conn/src/lib.rs:4",
+        ],
+        "{found:#?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
