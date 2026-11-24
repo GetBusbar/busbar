@@ -167,7 +167,17 @@ async fn admit_exchange_mint<'a>(
     governance: Option<&Arc<crate::governance::GovState>>,
     claim: impl std::future::Future<Output = bool>,
 ) -> Result<(SelfMint<'a>, &'a str, Arc<crate::governance::GovState>), ExchangeError> {
-    let admitted = admit_self_mint(verdict, bindings, policy, default_ttl)?;
+    // Every refusal of a verified identity below is audited once (rate limited), then returned.
+    let audited = |error: ExchangeError| {
+        if let super::ChainVerdict::Identified {
+            module, principal, ..
+        } = verdict
+        {
+            audit_exchange_refusal(&error, module, &principal.id);
+        }
+        error
+    };
+    let admitted = admit_self_mint(verdict, bindings, policy, default_ttl).map_err(audited)?;
     let super::ChainVerdict::Identified {
         module: provider, ..
     } = verdict
@@ -181,7 +191,7 @@ async fn admit_exchange_mint<'a>(
     };
     // The identity's replay claim is won last, after every decision that could still refuse.
     if !claim.await {
-        return Err(ExchangeError::Unauthorized);
+        return Err(audited(ExchangeError::ReplayLost));
     }
     Ok((admitted, provider.as_str(), gov))
 }
@@ -299,6 +309,80 @@ fn held_refusal() -> Response {
         .into_response()
 }
 
+/// How long one (principal, reason) refusal stays one audit row.
+const REFUSAL_AUDIT_WINDOW_NS: u64 = 60_000_000_000;
+/// Most (module, principal, reason) windows held at once; past it a new key is not audited (the
+/// refusal is still answered and diagnosed), so a flood of distinct principals cannot grow memory.
+const REFUSAL_AUDIT_KEYS: usize = 4096;
+
+type RefusalWindows = std::collections::BTreeMap<(String, String, &'static str), u64>;
+
+static REFUSAL_WINDOWS: std::sync::Mutex<RefusalWindows> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The reason class and published code of an exchange refusal that is audited at the admission
+/// point (a held principal, a held key and a mint failure are recorded where they happen).
+fn refusal_class(
+    e: &ExchangeError,
+) -> Option<(&'static str, &'static crate::diagnostics::Diagnostic)> {
+    use crate::diagnostics as d;
+    Some(match e {
+        ExchangeError::SelfMintDisabled => {
+            ("self_mint_disabled", &d::TOKEN_EXCHANGE_SELF_MINT_DISABLED)
+        }
+        ExchangeError::Unbound => ("unbound", &d::TOKEN_EXCHANGE_UNBOUND),
+        ExchangeError::OverCeiling(_) => ("over_ceiling", &d::TOKEN_EXCHANGE_OVER_CEILING),
+        ExchangeError::BadSubject => ("bad_subject", &d::SELF_SUBJECT_UNSAFE),
+        ExchangeError::ReplayLost => ("replay_lost", &d::TOKEN_EXCHANGE_REPLAY_LOST),
+        _ => return None,
+    })
+}
+
+/// One `self_serve.mint` row, outcome `rejected`, on `exchange:<module>#<reason>` for a refused
+/// exchange of a verified identity: at most once per (module, principal, reason) per 60 s. Only
+/// the module, reason class and principal id are written, never the token. An unsafe subject (the
+/// `BadSubject` case) is never written: it is attributed to the host and keyed by module.
+#[cold]
+#[inline(never)]
+fn audit_exchange_refusal(error: &ExchangeError, module: &str, principal: &str) {
+    let Some((reason, diag)) = refusal_class(error) else {
+        return;
+    };
+    let principal = if matches!(error, ExchangeError::BadSubject) {
+        ""
+    } else {
+        principal
+    };
+    crate::diag_debug!(diag, module = %module, reason, "token-exchange refused");
+    let now = crate::store::monotonic_ns();
+    {
+        let mut windows = REFUSAL_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (module.to_string(), principal.to_string(), reason);
+        if windows
+            .get(&key)
+            .is_some_and(|at| now.saturating_sub(*at) < REFUSAL_AUDIT_WINDOW_NS)
+        {
+            return;
+        }
+        if windows.len() >= REFUSAL_AUDIT_KEYS && !windows.contains_key(&key) {
+            windows.retain(|_, at| now.saturating_sub(*at) < REFUSAL_AUDIT_WINDOW_NS);
+            if windows.len() >= REFUSAL_AUDIT_KEYS {
+                return;
+            }
+        }
+        windows.insert(key, now);
+    }
+    crate::audit::auditlog::emit_admin_hostless_now(
+        crate::off_path::governance::self_serve::SELF_SERVE_MINT_ACTION,
+        &format!("exchange:{module}#{reason}"),
+        crate::audit_ring::OUTCOME_REJECTED,
+        if principal.is_empty() {
+            crate::audit::auditlog::PLUGIN_REFUSAL_PRINCIPAL
+        } else {
+            principal
+        },
+    );
+}
 fn refusal(e: &ExchangeError, presented: bool) -> Response {
     let (status, msg): (StatusCode, std::borrow::Cow<'static, str>) = match e {
         // RFC 9110 section 15.5.2: a 401 carries `WWW-Authenticate`. A bound token presented as a
@@ -321,24 +405,40 @@ fn refusal(e: &ExchangeError, presented: bool) -> Response {
             StatusCode::BAD_REQUEST,
             "present an IdP identity, not a busbar key".into(),
         ),
-        ExchangeError::Unauthorized => return unverified(presented),
+        ExchangeError::Unauthorized | ExchangeError::ReplayLost => return unverified(presented),
         ExchangeError::SelfMintDisabled => (
             StatusCode::FORBIDDEN,
-            "self-serve minting is disabled by policy".into(),
+            crate::diagnostics::coded(
+                &crate::diagnostics::TOKEN_EXCHANGE_SELF_MINT_DISABLED,
+                "self-serve minting is disabled by policy",
+            )
+            .into(),
         ),
         ExchangeError::Unbound => (
             StatusCode::FORBIDDEN,
-            "no self-serve grant for this identity".into(),
+            crate::diagnostics::coded(
+                &crate::diagnostics::TOKEN_EXCHANGE_UNBOUND,
+                "no self-serve grant for this identity",
+            )
+            .into(),
         ),
         // The flat data-plane envelope, carrying the coded reason (no new top-level field).
         ExchangeError::Held(reason) => (StatusCode::FORBIDDEN, reason.message().into()),
         ExchangeError::BadSubject => (
             StatusCode::FORBIDDEN,
-            "identity is not a valid subject".into(),
+            crate::diagnostics::coded(
+                &crate::diagnostics::SELF_SUBJECT_UNSAFE,
+                "identity is not a valid subject",
+            )
+            .into(),
         ),
         ExchangeError::OverCeiling(_) => (
             StatusCode::FORBIDDEN,
-            "the key this identity would mint is over the mint ceiling (auth.policy)".into(),
+            crate::diagnostics::coded(
+                &crate::diagnostics::TOKEN_EXCHANGE_OVER_CEILING,
+                "the key this identity would mint is over the mint ceiling (auth.policy)",
+            )
+            .into(),
         ),
         ExchangeError::MintFailed(detail) => {
             diag_error!(TOKEN_EXCHANGE_MINT_FAILED, error = %detail, "token-exchange mint failed");

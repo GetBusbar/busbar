@@ -155,6 +155,9 @@ pub(crate) enum ExchangeError {
     /// block `max_ttl`/`binding_modes` and the per-role `mint_ceilings`) → 403. The detail is the
     /// policy's own message, naming the ceiling that bit.
     OverCeiling(String),
+    /// The verified identity's replay claim was already won by an earlier exchange → the one
+    /// uniform unverified 401 (a replay learns nothing); coded in diagnostics and the audit log.
+    ReplayLost,
     /// The mint itself failed (no signing key, store error) → 500. The detail is a fixed text, or
     /// the failing store's or provision's own message.
     MintFailed(std::borrow::Cow<'static, str>),

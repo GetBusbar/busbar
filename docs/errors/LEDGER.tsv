@@ -332,3 +332,7 @@ BUSBAR-4058	delegate-signer-unavailable	1.6.0
 BUSBAR-4059	delegate-revoke-store-unavailable	1.6.0
 BUSBAR-3174	config-media-route-hooked	1.6.0
 BUSBAR-9029	store-prerelease-custody	1.6.0
+BUSBAR-4060	token-exchange-self-mint-disabled	1.6.0
+BUSBAR-4061	token-exchange-unbound	1.6.0
+BUSBAR-4062	token-exchange-over-ceiling	1.6.0
+BUSBAR-4063	token-exchange-replay-lost	1.6.0
