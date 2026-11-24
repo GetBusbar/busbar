@@ -1622,7 +1622,7 @@ impl GovState {
         money: bool,
         estimates: &[(&str, Count)],
     ) -> Result<AdmitGrant, LimitBlocked> {
-        // The estimates are judged on the qualified pool's plane: a sum is its plane's.
+        // The estimates are judged on the qualified member set's plane: a sum is its plane's.
         let estimate_lane = pool;
         let (plane, pool) = split_plane_lane(pool);
 
