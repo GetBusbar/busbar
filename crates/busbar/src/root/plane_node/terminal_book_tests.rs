@@ -495,3 +495,29 @@ fn saturated_data_terminal_storage_keeps_operator_reservations() {
         .expect("the Operator reserve remains available");
     drop(operator);
 }
+
+#[test]
+fn a_live_partition_releases_its_peak_backing_after_a_burst() {
+    let node = super::super::Node::new();
+    let account = budget(128, 1);
+    let mut book = book(&account);
+    for key in 1..=32 {
+        assert!(book
+            .insert(AdmissionClass::Data, UnitKey::new(key), unit(&node))
+            .is_ok());
+    }
+    for key in 1..=28 {
+        assert!(book
+            .remove(AdmissionClass::Data, UnitKey::new(key))
+            .is_some());
+    }
+    assert_eq!(book.len(), 4);
+    assert_eq!(book.data.entries.capacity(), 8);
+    assert_eq!(
+        book.data.credit.as_ref().unwrap().len(),
+        8 * Layout::new::<Entry>().size()
+    );
+    for key in 29..=32 {
+        assert!(book.data.holds(UnitKey::new(key)));
+    }
+}

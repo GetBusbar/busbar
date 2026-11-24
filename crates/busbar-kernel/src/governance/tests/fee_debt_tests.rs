@@ -65,6 +65,27 @@ async fn applied_needs_the_associated_original_capture_to_finish() {
 }
 
 #[tokio::test]
+async fn a_flush_frozen_before_the_first_marker_cannot_supply_its_receipt() {
+    let gov = governance().await;
+    let observer = observed(&gov, &["k"]).await;
+    let earlier = FeeCapture::frozen(&gov.fee_debt, &"k".into(), 5, 0, 1, false);
+    observer.mark(0, "k", 5, 0, 2);
+    associate(&gov, &observer, &earlier);
+    earlier.finish(true, false);
+    observer.mark(0, "k", 5, 0, 3);
+    let neutral = FeeCapture::frozen(&gov.fee_debt, &"k".into(), 5, 0, 3, true);
+    associate(&gov, &observer, &neutral);
+    neutral.finish(true, false);
+    assert_eq!(
+        observer.status(),
+        FeeDebtStatus::Complete(FeeDebtReceipt {
+            applied: 0,
+            cancelled_before_send: 1
+        })
+    );
+}
+
+#[tokio::test]
 async fn neutral_capture_is_cancelled_before_send_never_applied() {
     let gov = governance().await;
     let observer = observed(&gov, &["k"]).await;
