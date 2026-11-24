@@ -724,6 +724,697 @@ async fn native_writer_retirement_resolves_exact_applied_receipt_without_reapply
     );
 }
 
+/// RESOLVE-EVIDENCE (adoption): node 7 (writer 1) owns one usage operation of three requests in
+/// bucket `retired-owner`, lifetime window. With `landed`, the operation applies once (its ledger
+/// receipt and its usage cell), then the unit's removal deletes its receipt and its recovery head
+/// together and keeps no tombstone, and a stale keep re-selects its original Intent under node 7.
+/// Without `landed`, the Intent is selected and never reaches the ledger. Either way writer 1's
+/// lease has run out, so the next node that boots retires it permanently and adopts the operation.
+async fn retired_owner_operation(backend: &Arc<Backend>, landed: bool) -> RecoveryEvent {
+    use crate::governance::{exact_debt::ExactUsageDelta, GovState};
+    use busbar_contract::records::{dedupe::Dedupe, OpId};
+    let source = sink(Arc::new(attach(backend.clone(), 1).await), 7).await;
+    let child = GovState::usage_recovery_child(
+        "retired-owner",
+        0,
+        ExactUsageDelta {
+            requests: 3,
+            billable_requests: 3,
+            ..Default::default()
+        },
+        Default::default(),
+        crate::store::now_ms(),
+    )
+    .unwrap()
+    .unwrap();
+    let initial = RecoveryEvent {
+        operation_id: child.operation_id,
+        revision: 0,
+        previous_event: None,
+        kind: child.kind,
+        body_fingerprint: child.body_fingerprint,
+        state: RecoveryState::Intent,
+        first_sent_at_ms: Some(1000),
+        payload: child.payload,
+    };
+    source.persist(&initial).await.unwrap();
+    if landed {
+        let cells = GovState::legacy_usage_values(&initial).unwrap();
+        let cells = cells
+            .iter()
+            .map(|(bucket, window, delta)| (bucket.as_str(), *window, delta.clone()))
+            .collect::<Vec<_>>();
+        source
+            .store
+            .ledger()
+            .add_usage_batch_deduped(OpId(initial.operation_id), &cells)
+            .await
+            .unwrap();
+        assert_eq!(
+            source
+                .store
+                .ledger()
+                .get_usage("retired-owner", 0)
+                .await
+                .unwrap()
+                .requests,
+            3,
+            "the operation landed once"
+        );
+        let digest = *Dedupe::usage(&cells).body();
+        assert_eq!(
+            source
+                .store
+                .ledger()
+                .recovery_receipt(OpId(initial.operation_id), digest)
+                .await
+                .unwrap()
+                .0,
+            Some(0)
+        );
+        // The removal: the receipt and the recovery head go in one step, with no tombstone.
+        let receipts = crate::persistence::partition::namespace(
+            super::super::ledger::LOGICAL_RECEIPTS,
+            &[&initial.operation_id[..8]],
+        );
+        backend
+            .state
+            .lock()
+            .unwrap()
+            .rows
+            .retain(|at, _| at.namespace != receipts.0 && *at != address(&initial.operation_id));
+        assert_eq!(
+            source
+                .store
+                .ledger()
+                .recovery_receipt(OpId(initial.operation_id), digest)
+                .await
+                .unwrap()
+                .0,
+            None,
+            "the removal leaves no receipt"
+        );
+        assert!(head(&source.store, &initial.operation_id)
+            .await
+            .unwrap()
+            .is_none());
+        drop(source);
+        // A stale keep re-selects the original Intent over the absent head.
+        let stale = restarted(backend, 1, 7).await.unwrap();
+        stale.persist(&initial).await.unwrap();
+        assert_eq!(
+            head(&stale.store, &initial.operation_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .0
+                .node,
+            7
+        );
+    }
+    native_writer_lease(backend, 1, 10_000);
+    initial
+}
+
+/// Node 8 (writer 2) boots on the same Store: its recovery replay retires writer 1 and adopts
+/// node 7's operations, then its governor drives every selected operation.
+async fn retired_owner_adopter(
+    backend: &Arc<Backend>,
+) -> (Arc<CoreStore>, crate::governance::GovState) {
+    let store = Arc::new(attach(backend.clone(), 2).await);
+    let recovery = sink(store.clone(), 8).await;
+    let gov = crate::governance::GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    gov.attach_recovery_sink(Arc::new(recovery)).await.unwrap();
+    gov.flush_budgets().await;
+    gov.flush_budgets().await;
+    (store, gov)
+}
+
+fn operator_verdict(
+    item: &crate::governance::recovery::RecoveryItem,
+    verdict: RecoveryVerdict,
+) -> RecoveryResolution {
+    RecoveryResolution {
+        operation_id: item.operation_id,
+        body_fingerprint: item.body_fingerprint,
+        expected_revision: item.revision,
+        verdict,
+        sender_quiesced: true,
+        backend_quiesced: true,
+        actor: "operator".into(),
+        reason: "the retired writer's senders and backend commands are quiesced".into(),
+    }
+}
+
+/// RESOLVE-EVIDENCE (adoption): a removed, re-selected operation whose owner's writer is
+/// permanently retired has no receipt, but the ledger cell it writes already holds its requests.
+/// The absent receipt is not evidence that it did not land, so boot adoption must not decide
+/// not_landed on its own: it holds the operation for an operator (listed, unresolved, nothing
+/// posted), and the operator's existing resolve verb then refuses not_landed over the ledger
+/// cells and settles landed without charging again.
+///
+/// At the base adoption read `known.or(from_receipt).unwrap_or(false)`: the absent receipt became
+/// an automatic VerdictNotLanded under node 8, and the governor re-posted the chunk under a fresh
+/// operation id, so the usage cell read 6 requests (charged twice) and the first assertion fails.
+#[tokio::test]
+async fn retired_owner_adoption_holds_a_removed_operation_whose_ledger_cells_hold_it() {
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    let backend = Arc::new(Backend::default());
+    let initial = retired_owner_operation(&backend, true).await;
+    let (store, gov) = retired_owner_adopter(&backend).await;
+    assert_eq!(
+        store
+            .ledger()
+            .get_usage("retired-owner", 0)
+            .await
+            .unwrap()
+            .requests,
+        3,
+        "charged exactly once: adoption re-posts nothing over cells that hold the operation"
+    );
+    let held = gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.operation_id == initial.operation_id)
+        .expect("the held operation is in the admin recovery listing");
+    assert_eq!(
+        held.owner_node,
+        Some(7),
+        "held under the retired owner: adoption decided nothing"
+    );
+    assert!(
+        matches!(
+            held.state,
+            RecoveryState::Intent | RecoveryState::LandedUnknown
+        ),
+        "held unresolved: {:?}",
+        held.state
+    );
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &Default::default());
+    let refused = gov
+        .recovery()
+        .resolve(&cost, operator_verdict(&held, RecoveryVerdict::NotLanded))
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(RecoveryError::Conflict(reason))
+                if reason == crate::governance::recovery::NOT_LANDED_LEDGER_REFUSAL
+        ),
+        "the resolve verb applies the same ledger rule: {refused:?}"
+    );
+    gov.recovery()
+        .resolve(&cost, operator_verdict(&held, RecoveryVerdict::Landed))
+        .await
+        .unwrap();
+    gov.flush_budgets().await;
+    assert_eq!(
+        store
+            .ledger()
+            .get_usage("retired-owner", 0)
+            .await
+            .unwrap()
+            .requests,
+        3,
+        "landed settles it and charges nothing more"
+    );
+    assert!(
+        gov.recovery()
+            .list(None, 100)
+            .await
+            .unwrap()
+            .iter()
+            .all(|item| item.operation_id != initial.operation_id),
+        "the operator's landed verdict settles the held operation"
+    );
+}
+
+/// No regression: a retired owner's operation that genuinely never reached the ledger (the cell
+/// it writes holds no row) is still adopted not_landed automatically and posted exactly once.
+/// Passes at the base and after the fix. (An adopted operation whose receipt is present is settled
+/// landed with nothing posted: native_writer_retirement_resolves_exact_applied_receipt_without_reapplying_chunk.)
+#[tokio::test]
+async fn retired_owner_adoption_still_posts_an_operation_that_never_reached_the_ledger_once() {
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    let backend = Arc::new(Backend::default());
+    let initial = retired_owner_operation(&backend, false).await;
+    let (store, gov) = retired_owner_adopter(&backend).await;
+    assert_eq!(
+        store
+            .ledger()
+            .get_usage("retired-owner", 0)
+            .await
+            .unwrap()
+            .requests,
+        3,
+        "posted exactly once"
+    );
+    assert!(
+        gov.recovery()
+            .list(None, 100)
+            .await
+            .unwrap()
+            .iter()
+            .all(|item| item.operation_id != initial.operation_id),
+        "adopted and settled: nothing is held"
+    );
+}
+
+/// Node 7 (writer 1) selects one never-applied usage Intent of three requests in bucket
+/// `retired-owner`, lifetime window. Its writer stays live: nothing retires it.
+async fn owner_intent(backend: &Arc<Backend>) -> RecoveryEvent {
+    use crate::governance::{exact_debt::ExactUsageDelta, GovState};
+    let owner = sink(Arc::new(attach(backend.clone(), 1).await), 7).await;
+    let child = GovState::usage_recovery_child(
+        "retired-owner",
+        0,
+        ExactUsageDelta {
+            requests: 3,
+            billable_requests: 3,
+            ..Default::default()
+        },
+        Default::default(),
+        crate::store::now_ms(),
+    )
+    .unwrap()
+    .unwrap();
+    let initial = RecoveryEvent {
+        operation_id: child.operation_id,
+        revision: 0,
+        previous_event: None,
+        kind: child.kind,
+        body_fingerprint: child.body_fingerprint,
+        state: RecoveryState::Intent,
+        first_sent_at_ms: Some(1000),
+        payload: child.payload,
+    };
+    owner.persist(&initial).await.unwrap();
+    initial
+}
+
+/// The rows one apply of `initial` writes (its receipt, its usage cell and the cell's partition
+/// index), applied once and then taken back out of the Store: a late apply a test replays at a
+/// chosen read. Returns the rows and the usage cell's address.
+async fn withheld_apply(
+    backend: &Arc<Backend>,
+    initial: &RecoveryEvent,
+) -> (Vec<(Address, Secret<Vec<u8>>)>, Address) {
+    use crate::governance::GovState;
+    let before: BTreeSet<Address> = backend.state.lock().unwrap().rows.keys().cloned().collect();
+    let store = attach(backend.clone(), 1).await;
+    let cells = GovState::legacy_usage_values(initial).unwrap();
+    let cells = cells
+        .iter()
+        .map(|(bucket, window, delta)| (bucket.as_str(), *window, delta.clone()))
+        .collect::<Vec<_>>();
+    store
+        .ledger()
+        .add_usage_batch_deduped(busbar_contract::records::OpId(initial.operation_id), &cells)
+        .await
+        .unwrap();
+    let receipts = crate::persistence::partition::namespace(
+        super::super::ledger::LOGICAL_RECEIPTS,
+        &[&initial.operation_id[..8]],
+    );
+    let mut state = backend.state.lock().unwrap();
+    let written: Vec<(Address, Secret<Vec<u8>>)> = state
+        .rows
+        .iter()
+        .filter(|(at, _)| !before.contains(*at))
+        .map(|(at, value)| (at.clone(), value.clone()))
+        .collect();
+    for (at, _) in &written {
+        state.rows.remove(at);
+    }
+    let cell = written
+        .iter()
+        .map(|(at, _)| at.clone())
+        .find(|at| at.namespace != receipts.0 && at.namespace != super::super::ledger::USAGE.0)
+        .expect("the apply wrote the usage cell");
+    (written, cell)
+}
+
+/// Replay `rows` into the Store right after the next read of `cell`: a write that lands between a
+/// reader's observation of the empty cell and its commit.
+fn land_after_read_of(backend: &Backend, cell: Address, rows: Vec<(Address, Secret<Vec<u8>>)>) {
+    let rows = Mutex::new(Some(rows));
+    *backend.after_read.lock().unwrap() = Some(Arc::new(move |backend, read| {
+        if read.addresses.contains(&cell) {
+            if let Some(rows) = rows.lock().unwrap().take() {
+                backend.state.lock().unwrap().rows.extend(rows);
+            }
+        }
+    }));
+}
+
+/// RESOLVE-EVIDENCE (ii): the operator's not_landed verdict on a foreign operation reads the
+/// receipt and the cell (both absent), then hands the operation over and re-posts it. The old owner
+/// applies it late, between that read and the handover's commit. The handover must commit under
+/// the absence it relied on (receipt and cell expected Absent in the same CAS), so the verdict
+/// fails and nothing is posted twice.
+///
+/// At the base the handover carried no ledger predicate: it committed, the re-post added the chunk
+/// again and the cell read 6 requests, so the verdict is not refused and the count assertion fails.
+#[tokio::test]
+async fn a_late_apply_between_the_not_landed_check_and_the_handover_is_not_posted_twice() {
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    let backend = Arc::new(Backend::default());
+    let store = Arc::new(attach(backend.clone(), 2).await);
+    let gov = crate::governance::GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    gov.attach_recovery_sink(Arc::new(sink(store.clone(), 8).await))
+        .await
+        .unwrap();
+    let initial = owner_intent(&backend).await;
+    let (late, cell) = withheld_apply(&backend, &initial).await;
+    let item = gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.operation_id == initial.operation_id)
+        .expect("the owner's operation is listed");
+    assert_eq!(item.owner_node, Some(7));
+    land_after_read_of(&backend, cell, late);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &Default::default());
+    let verdict = gov
+        .recovery()
+        .resolve(&cost, operator_verdict(&item, RecoveryVerdict::NotLanded))
+        .await;
+    gov.flush_budgets().await;
+    gov.flush_budgets().await;
+    assert_eq!(
+        store
+            .ledger()
+            .get_usage("retired-owner", 0)
+            .await
+            .unwrap()
+            .requests,
+        3,
+        "the late apply lands once; the handover does not post it again"
+    );
+    assert!(
+        matches!(verdict, Err(RecoveryError::Conflict(_))),
+        "the handover's CAS fails on the receipt and cell it expected absent: {verdict:?}"
+    );
+}
+
+/// RESOLVE-EVIDENCE (ii): boot adoption of a retired writer's never-applied operation reads its
+/// cell empty and decides not_landed; a row then lands in that cell before the adoption commits.
+/// The adoption must commit under the cell's absence, so it fails, nothing is posted, and boot
+/// still completes: the next replay judges the operation again.
+///
+/// At the base the adoption carried the receipt's absence but not the cell's: it committed and
+/// re-posted the chunk over the new row, so the cell read 6 requests and the count assertion fails.
+#[tokio::test]
+async fn a_cell_row_written_before_the_adoption_commits_stops_the_automatic_post() {
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    let backend = Arc::new(Backend::default());
+    let initial = retired_owner_operation(&backend, false).await;
+    let (late, cell) = withheld_apply(&backend, &initial).await;
+    let row: Vec<_> = late.into_iter().filter(|(at, _)| *at == cell).collect();
+    land_after_read_of(&backend, cell, row);
+    let (store, gov) = retired_owner_adopter(&backend).await;
+    assert_eq!(
+        store
+            .ledger()
+            .get_usage("retired-owner", 0)
+            .await
+            .unwrap()
+            .requests,
+        3,
+        "only the row that landed; the adoption posted nothing over it"
+    );
+    let item = gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.operation_id == initial.operation_id)
+        .expect("the operation is still listed, unadopted");
+    assert_eq!(item.owner_node, Some(7));
+}
+
+/// RESOLVE-EVIDENCE (iii): a held operation stays under its retired owner. It must not make boot
+/// wait or fail, and nothing of it is this node's journal custody, so it must not pin this node's
+/// journal cut: with it held, the node serves and settles new work, and its cut advances past that
+/// work.
+#[tokio::test]
+async fn a_held_operation_neither_blocks_boot_nor_pins_the_journal_cut() {
+    use crate::governance::{exact_debt::ExactUsageDelta, GovState};
+    use crate::persistence::journal::{CutProgress, CUT_BATCH, RETAIN_TAIL};
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    let backend = Arc::new(Backend::default());
+    backend.ephemeral.store(true, Ordering::SeqCst);
+    let held = retired_owner_operation(&backend, true).await;
+    let store = Arc::new(attach(backend.clone(), 2).await);
+    let recovery = Arc::new(sink(store.clone(), 8).await);
+    let journal = recovery.journal.clone();
+    let gov = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    gov.attach_recovery_sink(recovery.clone())
+        .await
+        .expect("boot completes with an operation held");
+    gov.flush_budgets().await;
+    assert!(gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .iter()
+        .any(|item| item.operation_id == held.operation_id && item.owner_node == Some(7)));
+
+    // New work on this node: one usage operation selected, applied and settled.
+    let child = GovState::usage_recovery_child(
+        "fresh-work",
+        0,
+        ExactUsageDelta {
+            requests: 2,
+            billable_requests: 2,
+            ..Default::default()
+        },
+        Default::default(),
+        crate::store::now_ms(),
+    )
+    .unwrap()
+    .unwrap();
+    let fresh = RecoveryEvent {
+        operation_id: child.operation_id,
+        revision: 0,
+        previous_event: None,
+        kind: child.kind,
+        body_fingerprint: child.body_fingerprint,
+        state: RecoveryState::Intent,
+        first_sent_at_ms: Some(1000),
+        payload: child.payload,
+    };
+    recovery.persist(&fresh).await.unwrap();
+    let cells = GovState::legacy_usage_values(&fresh).unwrap();
+    let cells = cells
+        .iter()
+        .map(|(bucket, window, delta)| (bucket.as_str(), *window, delta.clone()))
+        .collect::<Vec<_>>();
+    store
+        .ledger()
+        .add_usage_batch_deduped(busbar_contract::records::OpId(fresh.operation_id), &cells)
+        .await
+        .unwrap();
+    let applied = transition(&fresh, RecoveryState::Applied);
+    let settled = transition(&applied, RecoveryState::Settled);
+    recovery.persist(&applied).await.unwrap();
+    recovery.persist(&settled).await.unwrap();
+    recovery.release(fresh.operation_id);
+    assert_eq!(
+        store
+            .ledger()
+            .get_usage("fresh-work", 0)
+            .await
+            .unwrap()
+            .requests,
+        2,
+        "new work is served while the operation is held"
+    );
+
+    for _ in 0..(2 * RETAIN_TAIL + CUT_BATCH) {
+        let run = journal
+            .stage_run(&[Entry::new(RecordClass::Transaction, vec![2])])
+            .unwrap();
+        journal.confirm(&run).await.unwrap();
+    }
+    assert!(
+        matches!(
+            journal.cutter().unwrap().truncate_through(u64::MAX).await,
+            CutProgress::Cut { .. }
+        ),
+        "the held operation pins nothing of this node's journal"
+    );
+    assert!(gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .iter()
+        .any(|item| item.operation_id == held.operation_id));
+}
+
+/// The value of the held-operations gauge this thread's recorder last saw.
+#[derive(Default, Clone)]
+struct HeldGauge(Arc<Mutex<Option<f64>>>);
+impl metrics::GaugeFn for HeldGauge {
+    fn increment(&self, value: f64) {
+        let mut at = self.0.lock().unwrap();
+        *at = Some(at.unwrap_or(0.0) + value);
+    }
+    fn decrement(&self, value: f64) {
+        let mut at = self.0.lock().unwrap();
+        *at = Some(at.unwrap_or(0.0) - value);
+    }
+    fn set(&self, value: f64) {
+        *self.0.lock().unwrap() = Some(value);
+    }
+}
+impl metrics::Recorder for HeldGauge {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        metrics::Counter::noop()
+    }
+    fn register_gauge(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        if key.name() == "busbar_recovery_adoption_held_operations" {
+            metrics::Gauge::from_arc(Arc::new(self.clone()))
+        } else {
+            metrics::Gauge::noop()
+        }
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// RESOLVE-EVIDENCE (iii): the held operations are a gauge beside the hold counter: the number this
+/// node currently holds, one after the boot that held it, zero once the operator resolved it.
+///
+/// At the base no such gauge is set: the recorder sees none and the first assertion fails.
+#[tokio::test]
+async fn a_held_operation_is_on_the_held_gauge_until_an_operator_resolves_it() {
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    let gauge = HeldGauge::default();
+    let _recording = metrics::set_default_local_recorder(&gauge);
+    let backend = Arc::new(Backend::default());
+    let initial = retired_owner_operation(&backend, true).await;
+    let (_store, gov) = retired_owner_adopter(&backend).await;
+    assert_eq!(*gauge.0.lock().unwrap(), Some(1.0), "one operation held");
+    let held = gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.operation_id == initial.operation_id)
+        .unwrap();
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &Default::default());
+    gov.recovery()
+        .resolve(&cost, operator_verdict(&held, RecoveryVerdict::Landed))
+        .await
+        .unwrap();
+    assert_eq!(
+        *gauge.0.lock().unwrap(),
+        Some(0.0),
+        "the operator's verdict releases the hold"
+    );
+}
+
+/// RESOLVE-EVIDENCE (iv): an operator who resolves `landed` because not_landed was refused only
+/// because the cells could not prove the operation never applied (receipt absent, every cell it
+/// writes holds a row) may be leaving its chunk unbilled. The resolve's admin audit row must say
+/// so: the operation and its counts by class, as its body states them, under
+/// `possibly_unbilled`, so finance can see it.
+///
+/// At the base the resolve noted nothing on its request, so the applied row's data was `{}` and
+/// the first assertion fails.
+#[tokio::test]
+async fn a_landed_resolve_over_unprovable_cells_audits_the_possibly_unbilled_counts() {
+    use busbar_contract::json::JsonValueTrait as _;
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    let backend = Arc::new(Backend::default());
+    let initial = retired_owner_operation(&backend, true).await;
+    let (_store, gov) = retired_owner_adopter(&backend).await;
+    let held = gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.operation_id == initial.operation_id)
+        .unwrap();
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &Default::default());
+    let request = Arc::new(crate::audit::auditlog::AuditRequest::default());
+    let row = crate::audit::auditlog::scope_request(Some(request), async {
+        gov.recovery()
+            .resolve(&cost, operator_verdict(&held, RecoveryVerdict::Landed))
+            .await
+            .unwrap();
+        // The row the admin route's audit layer writes for this request.
+        let mut row = crate::audit::auditlog::AuditRowInput {
+            action: "recovery_resolve".into(),
+            outcome: busbar_contract::vocab::OUTCOME_APPLIED.into(),
+            ..Default::default()
+        };
+        crate::audit::auditlog::stamp_request_context(&mut row);
+        row
+    })
+    .await;
+    assert!(
+        row.data.as_str().contains("possibly_unbilled"),
+        "the applied resolve row carries the possibly-unbilled counts: {}",
+        row.data.as_str()
+    );
+    let data = busbar_contract::json::parse_value(row.data.as_str().as_bytes()).unwrap();
+    let unbilled = &data["possibly_unbilled"];
+    assert_eq!(
+        unbilled["operation_id"].as_str(),
+        Some(hex::encode(initial.operation_id).as_str())
+    );
+    assert_eq!(unbilled["kind"].as_str(), Some("usage"));
+    let cell = &unbilled["usage"][0];
+    assert_eq!(cell["bucket"].as_str(), Some("retired-owner"));
+    assert_eq!(cell["window"].as_u64(), Some(0));
+    assert_eq!(cell["delta"]["requests"].as_u64(), Some(3));
+    assert_eq!(cell["delta"]["billable_requests"].as_u64(), Some(3));
+}
+
 #[tokio::test]
 async fn dev_import_disposition_row_is_refused_before_native_adoption() {
     let backend = Arc::new(Backend::default());

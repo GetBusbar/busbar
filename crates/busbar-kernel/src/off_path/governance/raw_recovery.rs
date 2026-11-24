@@ -11,13 +11,64 @@
 use crate::governance::exact_debt::{ExactUsageDelta, SegmentedUsage};
 use crate::governance::recovery::{
     RecoveryChild, RecoveryError, RecoveryEvent, RecoveryKind, RecoveryOrigin, RecoveryResolution,
-    RecoveryState, RecoveryVerdict,
+    RecoveryState, RecoveryVerdict, NOT_LANDED_LEDGER_REFUSAL,
 };
 use crate::governance::{
     era_bucket, json_digest, rendered_error, GovState, MeteringDelta, RecordStoreError,
     RecordStoreResult, UsageDelta,
 };
+use busbar_contract::persistence::{ExpectedValue, Predicate};
 use serde::{Deserialize, Serialize};
+
+/// RESOLVE-EVIDENCE: what the ledger proves about one usage or metering operation
+/// ([`GovState::raw_ledger_evidence`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LedgerEvidence {
+    /// Its canonical receipt is present: it applied.
+    Applied,
+    /// Its receipt is absent and a cell it writes, in a window the prune cannot have reached,
+    /// holds no row: it never applied, so posting it now charges it exactly once.
+    NeverApplied,
+    /// Its receipt is absent and every cell it writes holds a row: the aggregate cells cannot
+    /// tell whether it landed. Only an operator may decide; posting it could charge it twice.
+    Unknown,
+}
+
+/// RESOLVE-EVIDENCE: [`LedgerEvidence`] with the observations it rests on, as Store predicates.
+pub(crate) struct LedgerJudgement {
+    pub(crate) evidence: LedgerEvidence,
+    /// The receipt as read: Absent unless the evidence is [`LedgerEvidence::Applied`].
+    pub(crate) receipt: Predicate,
+    /// Each proof cell read empty, expected Absent: what [`LedgerEvidence::NeverApplied`] rests on.
+    pub(crate) empty_cells: Vec<Predicate>,
+}
+
+impl LedgerJudgement {
+    /// The receipt and every empty proof cell: a post that relies on
+    /// [`LedgerEvidence::NeverApplied`] commits under all of them, so a write that lands in between
+    /// (a late apply by the old owner, another adopter's post) fails it instead of being posted
+    /// over.
+    pub(crate) fn absent_guards(self) -> Vec<Predicate> {
+        let mut guards = Vec::with_capacity(self.empty_cells.len() + 1);
+        guards.push(self.receipt);
+        guards.extend(self.empty_cells);
+        guards
+    }
+}
+
+/// RESOLVE-EVIDENCE: whether an empty usage cell in `window`, read at `now`, proves an operation
+/// never applied. Only the dated-usage horizon prune deletes a usage row: it keeps the lifetime
+/// window 0 and deletes a window only once it is older than `USAGE_WINDOW_HORIZON_SECS` on the
+/// pruning node's clock. A window inside the horizon less one day is accepted, so a pruner up to a
+/// day ahead of this node cannot have deleted it. Metering rows are never deleted while the
+/// metering prune stays unwired (design MONEY-REMOVAL-TOMBSTONE), so every metering cell is proof.
+pub(crate) fn usage_window_is_proof(window: u64, now: u64) -> bool {
+    window == 0
+        || window
+            >= now.saturating_sub(
+                crate::governance::USAGE_WINDOW_HORIZON_SECS - crate::governance::SECS_PER_DAY,
+            )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -833,6 +884,200 @@ impl GovState {
         }
     }
 
+    /// RESOLVE-EVIDENCE: what the ledger itself proves about whether a usage or metering
+    /// operation applied. `None` for a correction: it keeps its receipt (removal never retires
+    /// one) and is not judged here. The one rule both the admin resolve verb
+    /// ([`Self::refuse_not_landed_over_ledger`]) and boot adoption of a permanently retired
+    /// writer's operations (`adopt_native_foreign`) decide by.
+    ///
+    /// The receipt alone cannot prove an operation did not land: a unit terminal's removal
+    /// deletes the receipt and the recovery head in one CAS with no tombstone, and a stale keep
+    /// can re-select the original Intent with its receipt absent. So:
+    /// - a present receipt proves the operation applied: [`LedgerEvidence::Applied`];
+    /// - an absent receipt proves nothing: the ledger cells are the evidence. The operation
+    ///   writes every cell it names in one CAS and only the dated-usage horizon prune deletes a
+    ///   row, so one named cell with no row, in a window the prune cannot have reached (a
+    ///   lifetime usage window, a dated window inside the horizon less a day of clock slack, or
+    ///   any metering cell), proves it never applied: [`LedgerEvidence::NeverApplied`];
+    /// - otherwise (every cell holds a row) the cells cannot tell this operation's effect from
+    ///   other writers': [`LedgerEvidence::Unknown`].
+    pub(crate) async fn raw_ledger_evidence(
+        store: &crate::persistence::facade::CoreStore,
+        event: &RecoveryEvent,
+    ) -> RecordStoreResult<Option<LedgerJudgement>> {
+        use busbar_contract::records::{dedupe::Dedupe, OpId};
+        let (digest, usage, metering) = match event.kind {
+            RecoveryKind::Usage => {
+                let values = Self::legacy_usage_values(event)?;
+                let cells: Vec<(&str, u64, UsageDelta)> = values
+                    .iter()
+                    .map(|(bucket, window, delta)| (bucket.as_str(), *window, delta.clone()))
+                    .collect();
+                let digest = *Dedupe::usage(&cells).body();
+                let usage: Vec<(String, u64)> = values
+                    .into_iter()
+                    .map(|(bucket, window, _)| (bucket, window))
+                    .collect();
+                (digest, usage, Vec::new())
+            }
+            RecoveryKind::Metering => {
+                let deltas = Self::legacy_metering_values(event)?;
+                (*Dedupe::metering(&deltas).body(), Vec::new(), deltas)
+            }
+            RecoveryKind::Correction => return Ok(None),
+        };
+        let ledger = store.ledger();
+        let (receipt, receipt_guard) = ledger
+            .recovery_receipt(OpId(event.operation_id), digest)
+            .await?;
+        if receipt.is_some() {
+            return Ok(Some(LedgerJudgement {
+                evidence: LedgerEvidence::Applied,
+                receipt: receipt_guard,
+                empty_cells: Vec::new(),
+            }));
+        }
+        let usage: Vec<(&str, u64)> = usage
+            .iter()
+            .map(|(bucket, window)| (bucket.as_str(), *window))
+            .collect();
+        let present = ledger.recovery_cells_present(&usage, &metering).await?;
+        if present.len() != usage.len() + metering.len() {
+            return Err(invalid("ledger cell observation is incomplete"));
+        }
+        let now = crate::store::now();
+        let unprunable = usage
+            .iter()
+            .map(|(_, window)| usage_window_is_proof(*window, now))
+            .chain(metering.iter().map(|_| true));
+        let empty_cells: Vec<Predicate> = unprunable
+            .zip(present)
+            .filter(|(unprunable, (_, present))| *unprunable && !present)
+            .map(|(_, (address, _))| Predicate {
+                address,
+                expected: ExpectedValue::Absent,
+            })
+            .collect();
+        Ok(Some(LedgerJudgement {
+            evidence: if empty_cells.is_empty() {
+                LedgerEvidence::Unknown
+            } else {
+                LedgerEvidence::NeverApplied
+            },
+            receipt: receipt_guard,
+            empty_cells,
+        }))
+    }
+
+    /// RESOLVE-EVIDENCE: a not-landed verdict re-posts the operation's chunk under a fresh
+    /// operation id, so it is admitted only when the ledger itself proves the original never
+    /// applied ([`Self::raw_ledger_evidence`] reads [`LedgerEvidence::NeverApplied`]); a present
+    /// receipt or cells that all hold rows refuse it: the strictest rule the aggregate cells
+    /// support. Admitted, it answers the predicates the verdict relied on (the receipt and the
+    /// empty proof cells, each expected Absent): the handover that re-posts must commit under them,
+    /// never read-then-write. A correction is not judged here and answers none.
+    pub(crate) async fn refuse_not_landed_over_ledger(
+        &self,
+        event: &RecoveryEvent,
+    ) -> Result<Vec<Predicate>, RecoveryError> {
+        let unavailable =
+            |error: RecordStoreError| rendered_error(RecoveryError::Unavailable, error);
+        let store = self.core_store().map_err(unavailable)?;
+        match Self::raw_ledger_evidence(store, event)
+            .await
+            .map_err(unavailable)?
+        {
+            None => Ok(Vec::new()),
+            Some(judged) if judged.evidence == LedgerEvidence::NeverApplied => {
+                Ok(judged.absent_guards())
+            }
+            Some(_) => Err(RecoveryError::Conflict(NOT_LANDED_LEDGER_REFUSAL.into())),
+        }
+    }
+
+    /// RESOLVE-EVIDENCE (audit): the admin audit data of a `landed` verdict that may leave the
+    /// operation's chunk unbilled. That is a usage or metering operation still undecided (Intent
+    /// or LandedUnknown) for which not_landed is unavailable only because the cells cannot prove it
+    /// never applied: receipt absent and every cell it writes holds a row
+    /// ([`LedgerEvidence::Unknown`]). The data names the operation and its counts by class exactly
+    /// as its body states them (usage: bucket, window and delta per cell; metering: each delta),
+    /// under `possibly_unbilled`. Core prices nothing here. `None` for every other verdict.
+    pub(crate) async fn possibly_unbilled_audit(
+        &self,
+        event: &RecoveryEvent,
+        resolution: &RecoveryResolution,
+    ) -> Result<Option<crate::audit_ring::AuditData>, RecoveryError> {
+        #[derive(Serialize)]
+        struct Audit<'a> {
+            possibly_unbilled: Unbilled<'a>,
+        }
+        #[derive(Serialize)]
+        struct Unbilled<'a> {
+            operation_id: String,
+            kind: &'static str,
+            usage: Vec<UnbilledUsage<'a>>,
+            metering: &'a [MeteringDelta],
+        }
+        #[derive(Serialize)]
+        struct UnbilledUsage<'a> {
+            bucket: &'a str,
+            window: u64,
+            delta: &'a UsageDelta,
+        }
+        if resolution.verdict != RecoveryVerdict::Landed
+            || event.kind == RecoveryKind::Correction
+            || !matches!(
+                event.state,
+                RecoveryState::Intent | RecoveryState::LandedUnknown
+            )
+        {
+            return Ok(None);
+        }
+        let unavailable =
+            |error: RecordStoreError| rendered_error(RecoveryError::Unavailable, error);
+        let store = self.core_store().map_err(unavailable)?;
+        let judged = Self::raw_ledger_evidence(store, event)
+            .await
+            .map_err(unavailable)?;
+        if !judged.is_some_and(|judged| judged.evidence == LedgerEvidence::Unknown) {
+            return Ok(None);
+        }
+        let (usage, metering) = match event.kind {
+            RecoveryKind::Usage => (
+                Self::legacy_usage_values(event).map_err(unavailable)?,
+                Vec::new(),
+            ),
+            _ => (
+                Vec::new(),
+                Self::legacy_metering_values(event).map_err(unavailable)?,
+            ),
+        };
+        let audit = Audit {
+            possibly_unbilled: Unbilled {
+                operation_id: hex::encode(event.operation_id),
+                kind: if event.kind == RecoveryKind::Usage {
+                    "usage"
+                } else {
+                    "metering"
+                },
+                usage: usage
+                    .iter()
+                    .map(|(bucket, window, delta)| UnbilledUsage {
+                        bucket,
+                        window: *window,
+                        delta,
+                    })
+                    .collect(),
+                metering: &metering,
+            },
+        };
+        let text = String::from_utf8(encode(&audit).map_err(unavailable)?)
+            .map_err(|_| RecoveryError::Invalid("possibly-unbilled audit is not text".into()))?;
+        crate::audit_ring::AuditData::from_json(&text)
+            .map(Some)
+            .map_err(|_| RecoveryError::Invalid("possibly-unbilled audit is not an object".into()))
+    }
+
     pub(crate) async fn resolve_raw_recovery(
         &self,
         resolution: &RecoveryResolution,
@@ -899,6 +1144,9 @@ impl GovState {
             return Err(RecoveryError::Conflict(
                 "raw recovery operation is not awaiting this verdict".into(),
             ));
+        }
+        if !verdict.landed {
+            self.refuse_not_landed_over_ledger(&event).await?;
         }
         let state = if verdict.landed {
             RecoveryState::VerdictLanded

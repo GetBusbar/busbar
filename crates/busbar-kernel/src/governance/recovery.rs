@@ -78,6 +78,15 @@ pub enum RecoveryVerdict {
     NotLanded,
 }
 
+/// RESOLVE-EVIDENCE: the one refusal a not-landed verdict meets when the ledger cannot prove the
+/// operation never applied. It rides [`RecoveryError::Conflict`] unchanged, so a caller can name it.
+pub const NOT_LANDED_LEDGER_REFUSAL: &str = "not_landed refused: the ledger cells this operation \
+     writes already hold rows, or its ledger receipt shows it applied, so it may have landed. A \
+     removal deletes the receipt and leaves no tombstone: after a removal the ledger cells, never \
+     the receipt, are the evidence, and an absent receipt does not mean not landed. A not_landed \
+     verdict is accepted only when a ledger cell the operation writes holds no row; resolve landed \
+     when the cells hold its effect";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryResolution {
     pub operation_id: [u8; 16],
@@ -292,6 +301,9 @@ struct RecoveryAdoption {
     inspection: RecoveryInspection,
     resolution: RecoveryResolution,
     transitions: Vec<RecoveryEvent>,
+    /// RESOLVE-EVIDENCE: the receipt and empty ledger cells a not_landed verdict relied on, each
+    /// expected Absent in the handover's selection CAS; empty for any other verdict.
+    guards: std::sync::Arc<[busbar_contract::persistence::Predicate]>,
     imported: bool,
 }
 
@@ -576,6 +588,14 @@ impl RecoveryItem {
     }
 }
 
+/// RESOLVE-EVIDENCE (audit): hand a verdict's possibly-unbilled counts to the admin request in
+/// flight; its applied audit row (`recovery_resolve`) carries them. Outside a request, nothing.
+fn note_possibly_unbilled(data: Option<crate::audit_ring::AuditData>) {
+    if let Some(data) = data {
+        crate::audit::auditlog::note_request_data(data);
+    }
+}
+
 /// A borrowed administrative view; every mutation is driven by the owning GovState.
 pub struct RecoveryAdmin<'a> {
     pub(crate) governance: &'a super::GovState,
@@ -641,7 +661,12 @@ impl RecoveryAdmin<'_> {
                     })?;
                 return self.resume_adopted(cost, resolution.operation_id).await;
             }
-            return self.adopt_foreign(cost, resolution, cached.clone()).await;
+            let unbilled = governance
+                .possibly_unbilled_audit(&cached.inspection.event, &resolution)
+                .await?;
+            let item = self.adopt_foreign(cost, resolution, cached.clone()).await?;
+            note_possibly_unbilled(unbilled);
+            return Ok(item);
         }
         if cached.as_ref().is_some_and(|cached| !cached.imported) {
             return Err(RecoveryError::Conflict(
@@ -667,6 +692,23 @@ impl RecoveryAdmin<'_> {
                 item.can_resolve = false;
                 return Ok(item);
             }
+            // A cross-node adoption meets the same ledger evidence as a local verdict: a
+            // foreign quarantine's receipt is just as gone after a removal. Admitted, the handover
+            // commits under the absences the verdict relied on, never read-then-write.
+            // RESOLVE-EVIDENCE (audit): a landed verdict over cells that cannot prove the operation
+            // never applied may leave it unbilled; its audit row says so.
+            let unbilled = governance
+                .possibly_unbilled_audit(event, &resolution)
+                .await?;
+            let guards = if resolution.verdict == RecoveryVerdict::NotLanded
+                && matches!(
+                    event.state,
+                    RecoveryState::Intent | RecoveryState::LandedUnknown
+                ) {
+                governance.refuse_not_landed_over_ledger(event).await?
+            } else {
+                Vec::new()
+            };
             let transitions = match event.kind {
                 RecoveryKind::Correction => {
                     super::GovState::stage_foreign_correction_verdict(event, &resolution)?
@@ -684,6 +726,7 @@ impl RecoveryAdmin<'_> {
                 inspection,
                 resolution: resolution.clone(),
                 transitions,
+                guards: guards.into(),
                 imported: false,
             };
             governance
@@ -694,7 +737,9 @@ impl RecoveryAdmin<'_> {
                 .entry(resolution.operation_id)
                 .or_default()
                 .adoption = Some(adoption.clone());
-            return self.adopt_foreign(cost, resolution, adoption).await;
+            let item = self.adopt_foreign(cost, resolution, adoption).await?;
+            note_possibly_unbilled(unbilled);
+            return Ok(item);
         }
         let selected = governance
             .recovery_event(resolution.operation_id)
@@ -711,6 +756,9 @@ impl RecoveryAdmin<'_> {
                 "recovery operation revision differs".into(),
             ));
         }
+        let unbilled = governance
+            .possibly_unbilled_audit(&selected, &resolution)
+            .await?;
         match selected.kind {
             RecoveryKind::Correction => {
                 governance
@@ -721,6 +769,7 @@ impl RecoveryAdmin<'_> {
                 governance.resolve_raw_recovery(&resolution).await?
             }
         }
+        note_possibly_unbilled(unbilled);
         let event = governance
             .recovery_event(resolution.operation_id)
             .ok_or_else(|| RecoveryError::Unavailable("recovery selection disappeared".into()))?;
@@ -766,7 +815,7 @@ impl RecoveryAdmin<'_> {
                 RecoveryError::Unavailable("recovery Store is not attached".into())
             })?;
         let selection = match sink
-            .adopt_verdict_selection(&resolution, &adoption.transitions)
+            .adopt_verdict_selection_guarded(&resolution, &adoption.transitions, &adoption.guards)
             .await
         {
             Ok(selection) => selection,
