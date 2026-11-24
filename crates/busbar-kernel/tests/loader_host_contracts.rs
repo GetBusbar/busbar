@@ -299,45 +299,119 @@ async fn trust_host() -> Host {
     .expect("actual host admits explicit digest-bound item approval");
     h
 }
+
+// The item digests the trust tests sight and judge, in the only form a plane's TRUST_SERVES
+// carries (IF §12.14, a 32-byte digest, kept as `sha256:<hex>`): `ONE` is the configured approval,
+// `TWO` another digest of the same item.
+const ONE: &str = "sha256:0101010101010101010101010101010101010101010101010101010101010101";
+const TWO: &str = "sha256:0202020202020202020202020202020202020202020202020202020202020202";
+
+/// [`trust_host`]'s instance as production runs it: trust custody (the decision record bound to a
+/// Store, without which no plane is handed a trust book) and the host workers an item's drift
+/// demotion is kept on. The configured approval of `read` is `ONE`.
+async fn plane_trust_host() -> Host {
+    let record = Arc::new(busbar_kernel::trust::DemotionRecord::default());
+    record
+        .set_store(real_store::core().await)
+        .expect("a fresh record attaches");
+    let h = Host::new()
+        .with_workers(Arc::new(OffloadWorkers::new(
+            tokio::runtime::Handle::current(),
+            1024,
+        )))
+        .with_demotions(record, "");
+    h.admit(
+        &"plane".into(),
+        InstanceFacts {
+            trust: vec![(
+                "fs".into(),
+                busbar_kernel::trust::section::TrustEntry {
+                    pin: None,
+                    policy: busbar_kernel::trust::reverify::Policy {
+                        ttl_ms: 0,
+                        recovery_backoff_ms: 0,
+                    },
+                    approved: std::collections::BTreeMap::from([("read".into(), ONE.into())]),
+                },
+            )],
+            ..InstanceFacts::default()
+        },
+    )
+    .await
+    .expect("actual host admits explicit digest-bound item approval");
+    h
+}
+
+/// A native plane's caller as the port adapter builds it (IF §12.14): `name` is the configured
+/// instance name every trust row keys off.
+fn plane(name: &str) -> busbar_plugin_abi::host_side::caller::Caller<'_> {
+    busbar_plugin_abi::host_side::caller::Caller {
+        plugin: "plane",
+        kind: busbar_plugin_abi::types::KindCode::Plane,
+        name,
+        instance: 1,
+        slot: 0,
+        chain: 1,
+        deadline: std::time::Instant::now() + Duration::from_secs(30),
+        stack: busbar_plugin_abi::host_side::caller::CallStack::default(),
+        out_of_process: false,
+        mono_ns: 0,
+        limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+    }
+}
+
+/// TRUST_SERVES by instance `name` through the trust book the kernel hands a native plane
+/// ([`Host::plane_trust_book`], the book the TRUST_SERVES intent runs on): `DISTRUST_NONE` or the
+/// `DISTRUST_*` that refuses. `item` is (name, its offered `sha256:` digest, `None` = the last sighting).
+fn serves(h: &Host, name: &str, party: &str, item: Option<(&str, Option<&str>)>) -> u32 {
+    let digest =
+        |text: &str| busbar_kernel::trust::plane_book::digest_of(text).expect("a sha256: digest");
+    h.plane_trust_book()
+        .expect("bound trust custody hands the plane a book")
+        .serves(
+            &plane(name),
+            party,
+            item.map(|(item, offered)| (item, offered.map(digest))),
+        )
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configured_item_approval_is_bound_to_its_actual_digest() {
-    use busbar_contract::services::codes::service::{
-        DISTRUST_CHANGED, DISTRUST_NONE, DISTRUST_UNKNOWN_ITEM,
-    };
-    let h = trust_host().await;
+    use busbar_plugin_abi::plane::{DISTRUST_CHANGED, DISTRUST_NONE, DISTRUST_UNKNOWN_ITEM};
+    let h = plane_trust_host().await;
     let c = caller("plane");
     assert_eq!(
-        h.trust_serves(&c, "fs", Some("read"), Some("one")).value,
+        serves(&h, "plane", "fs", Some(("read", Some(ONE)))),
         DISTRUST_NONE
     );
     assert_eq!(
-        h.trust_serves(&c, "fs", Some("read"), Some("two")).value,
+        serves(&h, "plane", "fs", Some(("read", Some(TWO)))),
         DISTRUST_CHANGED
     );
     assert_eq!(
-        h.trust_serves(&c, "fs", Some("unknown"), None).value,
+        serves(&h, "plane", "fs", Some(("unknown", None))),
         DISTRUST_UNKNOWN_ITEM
     );
     assert_eq!(
-        sight_item(&h, &c, "fs", "read", "one").outcome,
+        sight_item(&h, &c, "fs", "read", ONE).outcome,
         Outcome::Ready
     );
     assert_eq!(
-        h.trust_serves(&c, "fs", Some("read"), Some("one")).value,
+        serves(&h, "plane", "fs", Some(("read", Some(ONE)))),
         DISTRUST_NONE
     );
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn item_sightings_refuse_wrong_owners_and_invalid_evidence_without_changing_approval() {
-    use busbar_contract::services::codes::service::DISTRUST_NONE;
-    let h = trust_host().await;
+    use busbar_plugin_abi::plane::DISTRUST_NONE;
+    let h = plane_trust_host().await;
     let c = caller("plane");
     assert_eq!(
-        sight_item(&h, &c, "fs", "read", "one").outcome,
+        sight_item(&h, &c, "fs", "read", ONE).outcome,
         Outcome::Ready
     );
     assert_eq!(
-        h.trust_serves(&c, "fs", Some("read"), None).value,
+        serves(&h, "plane", "fs", Some(("read", None))),
         DISTRUST_NONE
     );
     for who in [caller("never-admitted"), caller("another-instance")] {
@@ -351,11 +425,11 @@ async fn item_sightings_refuse_wrong_owners_and_invalid_evidence_without_changin
         );
     }
     assert_eq!(
-        sight_item(&h, &c, "unknown", "read", "one").outcome,
+        sight_item(&h, &c, "unknown", "read", ONE).outcome,
         Outcome::Refused
     );
     assert_eq!(
-        h.trust_serves(&c, "fs", Some("read"), None).value,
+        serves(&h, "plane", "fs", Some(("read", None))),
         DISTRUST_NONE
     );
     assert_eq!(
@@ -366,13 +440,13 @@ async fn item_sightings_refuse_wrong_owners_and_invalid_evidence_without_changin
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trust_serves_item_less_answers_the_counterpartys_own_verdict() {
-    use busbar_contract::services::codes::service::{
-        DISTRUST_NONE, DISTRUST_NOT_APPROVED, DISTRUST_UNKNOWN, DISTRUST_UNKNOWN_ITEM,
-    };
     use busbar_kernel::trust::{
         book::Ruling,
         reverify::Policy,
         section::{DeclaredPin, TrustEntry},
+    };
+    use busbar_plugin_abi::plane::{
+        DISTRUST_NONE, DISTRUST_NOT_APPROVED, DISTRUST_UNKNOWN, DISTRUST_UNKNOWN_ITEM,
     };
     let entry = || TrustEntry {
         pin: Some(DeclaredPin {
@@ -423,8 +497,8 @@ async fn trust_serves_item_less_answers_the_counterpartys_own_verdict() {
     .await
     .result
     .expect("actual authority revokes declared item");
-    let c = caller("plane");
-    let verdict = |cp: &str, item: Option<&str>| h.trust_serves(&c, cp, item, None).value;
+    let verdict =
+        |cp: &str, item: Option<&str>| serves(&h, "plane", cp, item.map(|item| (item, None)));
     assert_eq!(verdict("agent", None), DISTRUST_NONE);
     assert_eq!(verdict("agent", Some("tool")), DISTRUST_NOT_APPROVED);
     assert_eq!(verdict("agent", Some("other")), DISTRUST_UNKNOWN_ITEM);
@@ -434,10 +508,10 @@ async fn trust_serves_item_less_answers_the_counterpartys_own_verdict() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sightings_never_rewrite_the_actual_configured_item_approval() {
-    use busbar_contract::services::codes::service::{DISTRUST_NONE, DISTRUST_NOT_APPROVED};
-    let h = trust_host().await;
+    use busbar_plugin_abi::plane::{DISTRUST_NONE, DISTRUST_NOT_APPROVED};
+    let h = plane_trust_host().await;
     let c = caller("plane");
-    for evidence in ["one", "one", "two"] {
+    for evidence in [ONE, ONE, TWO] {
         assert_eq!(
             sight_item(&h, &c, "fs", "read", evidence).outcome,
             Outcome::Ready
@@ -453,19 +527,18 @@ async fn sightings_never_rewrite_the_actual_configured_item_approval() {
             .expect("actual observed item row");
         assert_eq!(
             read.approved.as_deref(),
-            Some("one"),
+            Some(ONE),
             "a sighting carries no authority to rewrite configured approval"
         );
         assert_eq!(read.seen.as_deref(), Some(evidence));
         assert_eq!(
-            h.trust_serves(&c, "fs", Some("draft"), Some(evidence))
-                .value,
+            serves(&h, "plane", "fs", Some(("draft", Some(evidence)))),
             DISTRUST_NOT_APPROVED,
             "observing a new item never grants it"
         );
     }
     assert_ne!(
-        h.trust_serves(&c, "fs", Some("read"), Some("two")).value,
+        serves(&h, "plane", "fs", Some(("read", Some(TWO)))),
         DISTRUST_NONE,
         "changed evidence does not become its own approval"
     );
