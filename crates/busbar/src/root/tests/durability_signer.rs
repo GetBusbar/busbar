@@ -277,6 +277,38 @@ async fn live_signs_run_on_the_notary_signer_thread() {
     );
 }
 
+#[tokio::test]
+async fn a_panicked_live_signer_reports_gone_on_the_next_submission() {
+    let rig = rig(true);
+    // Recording::sign acquires this mutex. Poisoning it makes the delegated signer
+    // unwind on its own thread during the next real submission.
+    let threads = rig.threads.clone();
+    assert!(std::panic::catch_unwind(|| {
+        let _held = threads.lock().unwrap();
+        panic!("fixture signer failure");
+    })
+    .is_err());
+    assert!(rig
+        .signers
+        .live
+        .submit(live_page(1))
+        .unwrap()
+        .await
+        .is_err());
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while !rig.signers.threads.live_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!rig.signers.live.busy());
+    assert_eq!(
+        rig.signers.live.submit(live_page(2)).err(),
+        Some(SignFailure::Gone)
+    );
+}
+
 /// One live sign at a time: a second submit while the first is on the thread is refused at once,
 /// and nothing is queued.
 #[tokio::test]
