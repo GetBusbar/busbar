@@ -249,6 +249,7 @@ impl KernelServices {
             instance,
             &mut scan.pending,
             RECOVERY_BATCH,
+            |_| {},
             |reference| {
                 active
                     .lock()
