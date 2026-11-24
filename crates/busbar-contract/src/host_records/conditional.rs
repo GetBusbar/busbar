@@ -147,9 +147,7 @@ impl Request {
                 return Err("duplicate record transaction predicate address");
             }
             if let Expected::Bytes(bytes) = &predicate.expected {
-                if bytes.len() > MAX_RECORD_BYTES {
-                    return Err("record transaction predicate exceeds record byte bound");
-                }
+                validate_record_byte_bound(bytes, PREDICATE_BYTE_BOUND)?;
             }
         }
         let mut points = std::collections::BTreeSet::new();
@@ -176,9 +174,10 @@ impl Request {
                 }
             }
             if let Mutation::Put { value, .. } = mutation {
-                if value.is_empty() || value.len() > MAX_RECORD_BYTES {
-                    return Err("record transaction put requires nonempty bounded bytes");
+                if value.is_empty() {
+                    return Err(PUT_VALUE_BYTES);
                 }
+                validate_record_byte_bound(value, PUT_VALUE_BYTES)?;
             }
         }
         let mut previous: Option<(&str, usize, &[u8])> = None;
@@ -269,6 +268,7 @@ impl Request {
     }
 
     /// Decode one complete request, refusing unknown versions and trailing or truncated bytes.
+    /// An oversized record value is refused as soon as its complete field is read.
     pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
         let mut reader = Reader::new(bytes)?;
         let version = u32::from_le_bytes(reader.take(4)?.try_into().map_err(|_| WIRE)?);
@@ -291,7 +291,11 @@ impl Request {
             // Built after the last fallible read and pushed at once: no early return leaves it.
             let expected = match reader.byte()? {
                 0 => Expected::Absent,
-                1 => Expected::Bytes(held_copy(reader.bytes()?).into_vec()),
+                1 => {
+                    let bytes = reader.bytes()?;
+                    validate_record_byte_bound(bytes, PREDICATE_BYTE_BOUND)?;
+                    Expected::Bytes(held_copy(bytes).into_vec())
+                }
                 _ => return Err(WIRE),
             };
             request.predicates.reserve(1);
@@ -309,7 +313,9 @@ impl Request {
             crate::abi::sdk::secret_bytes::watch(schema.as_bytes());
             let key = held_copy(reader.bytes()?);
             let value = if tag == 0 {
-                held_copy(reader.bytes()?)
+                let bytes = reader.bytes()?;
+                validate_record_byte_bound(bytes, PUT_VALUE_BYTES)?;
+                held_copy(bytes)
             } else {
                 SecureVec::new()
             };
@@ -434,6 +440,15 @@ pub fn read_result(
 }
 
 const WIRE: &str = "invalid record transaction wire bytes";
+const PREDICATE_BYTE_BOUND: &str = "record transaction predicate exceeds record byte bound";
+const PUT_VALUE_BYTES: &str = "record transaction put requires nonempty bounded bytes";
+
+fn validate_record_byte_bound(bytes: &[u8], error: &'static str) -> Result<(), &'static str> {
+    if bytes.len() > MAX_RECORD_BYTES {
+        return Err(error);
+    }
+    Ok(())
+}
 
 fn strict_entry<'a>(bytes: &'a [u8], wanted: &str) -> Result<Option<&'a [u8]>, &'static str> {
     let mut reader = Reader::new(bytes)?;
