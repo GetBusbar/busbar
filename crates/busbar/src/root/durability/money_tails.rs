@@ -4,17 +4,21 @@
 //! THE NODE'S MONEY TAILS (M10 cold path, THE SWITCH). Every finished unit's money is a
 //! [`MoneyTail`] the kernel seam builds from exactly what the in-memory appliers applied
 //! (`governance::batch::seam`; net at end: one tail per finished unit). The seam hands each one
-//! here ([`TailBook::hand`], installed once at boot as the seam's sink), TAGGED with a fresh
-//! [`TailId`], into a PER-CORE outbox (one shard per request thread: no process-wide lock per
-//! tail). Each tick money's own per-node writer (MW [`MoneyWriter::tick`]) commits every tail
-//! taken since the last tick. Owner rule AUDIT-FINAL: money is decoupled from audit: its
-//! candidate has its own watermark row, it never waits on the audit flush, and it works with no
-//! journal at all.
+//! here ([`TailBook::hand`], installed once at boot as the seam's sink), TAGGED with a [`TailId`]
+//! numbered by its outbox, into the handing DATA WORKER'S OWN outbox (designer 1A point 7: the
+//! worker owns it, the flusher swaps it out once per tick; no process-wide lock and no shared
+//! counter per tail). Each tick money's own per-node writer (MW [`MoneyWriter::tick`]) commits
+//! every tail taken since the last tick; the workers' outboxes are concatenated in no particular
+//! order, which the fold does not see (order-free). Owner rule AUDIT-FINAL: money is decoupled
+//! from audit: its candidate has its own watermark row, it never waits on the audit flush, and it
+//! works with no journal at all.
 //!
-//! ONE LATCH, MW's [`MoneyLatch`]: the money gate asks it (`admit`, atomics only) on every
-//! billable open; the writer releases committed tails and clears it on an applied batch; this
-//! book's tick timer and its watch over a pending tick call `observe`, which stalls it past
-//! `stall_limit(interval)` (max(2 s, 3 x interval)) and codes BUSBAR-2060 once per stall.
+//! ONE LATCH, MW's [`MoneyLatch`]: the money gate computes it on every billable open from its
+//! atomics (`observe` then `admit`: the oldest unsaved tail against the last committed batch, so a
+//! hung or dead flusher trips it with nobody running) and stalls it past `stall_limit(interval)`
+//! (max(2 s, 3 x interval)), coding BUSBAR-2060 once per stall; the writer releases committed
+//! tails and clears it on an applied batch; this book's tick timer and its watch over a pending
+//! tick observe it too. The outbox bound is a flag the flusher sets from its own count.
 //!
 //! NO PER-UNIT COMMIT SIGNAL: a native entry does not wait on its tail's batch (nothing took
 //! that signal, so it was removed rather than kept growing); a unit end's tail carries its unit
@@ -148,22 +152,27 @@ impl TailBook {
         self.bound.get().map(|bound| &bound.latch)
     }
 
-    /// This thread's outbox for this book (registered at its first tail).
-    fn my_outbox(&self) -> Arc<Outbox> {
+    /// Run `put` on this thread's outbox for this book (registered at its first tail, the only
+    /// time a worker takes the book's registry lock). No reference count moves per tail: the
+    /// outbox is borrowed from the thread's own list.
+    fn with_my_outbox<R>(&self, put: impl FnOnce(&Outbox) -> R) -> R {
         let me = self.id;
         OUTBOX.with(|mine| {
             let mut mine = mine.borrow_mut();
-            if let Some((_, outbox)) = mine.iter().find(|(book, _)| *book == me) {
-                return Arc::clone(outbox);
-            }
-            let mut all = self.outboxes.lock().unwrap_or_else(PoisonError::into_inner);
-            let outbox = Arc::new(Outbox {
-                slot: u64::try_from(all.len()).unwrap_or(u64::MAX),
-                held: Mutex::new(Held::default()),
-            });
-            all.push(Arc::clone(&outbox));
-            mine.push((me, Arc::clone(&outbox)));
-            outbox
+            let at = match mine.iter().position(|(book, _)| *book == me) {
+                Some(at) => at,
+                None => {
+                    let mut all = self.outboxes.lock().unwrap_or_else(PoisonError::into_inner);
+                    let outbox = Arc::new(Outbox {
+                        slot: u64::try_from(all.len()).unwrap_or(u64::MAX),
+                        held: Mutex::new(Held::default()),
+                    });
+                    all.push(Arc::clone(&outbox));
+                    mine.push((me, outbox));
+                    mine.len() - 1
+                }
+            };
+            put(&mine[at].1)
         })
     }
 
@@ -177,13 +186,15 @@ impl TailBook {
                     TailEvent::UnitEnd { unit } => Some(unit),
                     _ => None,
                 };
-                let outbox = self.my_outbox();
-                {
+                // The tail is in the outbox BEFORE the unsaved stamp is set: the flusher moves the
+                // stamp to the writer before it takes the outbox, so a stamp may outlive its tail
+                // by one tick (conservative) but no unsaved tail is ever unstamped.
+                self.with_my_outbox(|outbox| {
                     let mut held = outbox.held.lock().unwrap_or_else(PoisonError::into_inner);
                     held.next = held.next.wrapping_add(1);
                     let id = (outbox.slot << LOCAL_BITS) | (held.next & ((1 << LOCAL_BITS) - 1));
                     held.tails.push((TailId(id), unit, tail));
-                }
+                });
                 if let Some(bound) = self.bound.get() {
                     bound.latch.unsaved(tokio::time::Instant::now());
                 }
