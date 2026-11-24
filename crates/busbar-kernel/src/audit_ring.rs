@@ -166,12 +166,26 @@ pub struct AuditPosition {
     pub fork_hash: Option<String>,
     /// Fleet expiry acknowledged by a scoped restart cursor. Row positions omit it.
     pub fleet_resume: Option<Box<AuditPosition>>,
+    /// What an ascending page's cursor knows of the rows behind it, so a row arriving there later
+    /// is served, never skipped (see `audit::cursor`). Row positions, restart positions and keys
+    /// from before v4 carry none and keep plain keyset behaviour.
+    pub evidence: Option<Box<crate::audit::cursor::CursorEvidence>>,
 }
 
 impl AuditPosition {
-    /// The cursor key: `<at_ms>.<chain>.<seq>`, the numbers zero-padded to 20 digits.
+    /// The cursor key: `<at_ms>.<chain>.<seq>`, the numbers zero-padded to 20 digits; `v2:` with a
+    /// fork hash, `v3:` with a fleet restart, and `v4:` (`audit::cursor`) wrapping one of those
+    /// with the evidence of an ascending page's cursor.
     #[must_use]
     pub fn key(&self) -> String {
+        let key = self.plain_key();
+        match &self.evidence {
+            Some(evidence) => format!("v4:{}", crate::audit::cursor::encode(&key, evidence)),
+            None => key,
+        }
+    }
+
+    fn plain_key(&self) -> String {
         let key = self.row_key();
         match &self.fleet_resume {
             Some(fleet) => format!("v3:{}:{}", hex::encode(key), hex::encode(fleet.row_key())),
@@ -190,6 +204,16 @@ impl AuditPosition {
     /// The position a [`Self::key`] names; `None` for anything else.
     #[must_use]
     pub fn parse(key: &str) -> Option<Self> {
+        if let Some(wrapped) = key.strip_prefix("v4:") {
+            let (base, evidence) = crate::audit::cursor::decode(wrapped)?;
+            let mut position = Self::parse_plain(&base)?;
+            position.evidence = Some(Box::new(evidence));
+            return Some(position);
+        }
+        Self::parse_plain(key)
+    }
+
+    fn parse_plain(key: &str) -> Option<Self> {
         if let Some(compound) = key.strip_prefix("v3:") {
             let (scoped, fleet) = compound.split_once(':')?;
             let scoped = String::from_utf8(hex::decode(scoped).ok()?).ok()?;
@@ -221,6 +245,7 @@ impl AuditPosition {
             seq: seq.parse().ok()?,
             fork_hash,
             fleet_resume: None,
+            evidence: None,
         })
     }
 
@@ -232,6 +257,7 @@ impl AuditPosition {
             seq: self.seq.saturating_sub(1),
             fork_hash: None,
             fleet_resume: None,
+            evidence: None,
             ..self.clone()
         }
     }
@@ -457,6 +483,17 @@ pub struct AuditPage {
     pub semantics: String,
     /// Always false: this live filtered inventory does not prove complete audit coverage.
     pub complete: bool,
+    /// The page serves rows that arrived behind the cursor after it was handed out (a fork of a
+    /// `seq` already read, a node's row stamped below the cursor, a chain new to the reader): they
+    /// are the first `late_rows` items, before any row past the cursor, in chain then `(seq, hash)`
+    /// order, so out of time order. The chain they belong to is re-read: rows the reader already
+    /// holds may repeat, byte-identical; none is skipped.
+    pub late: bool,
+    /// How many of `items`, from the first, are such late rows, as a decimal string.
+    pub late_rows: String,
+    /// A re-read chain holds more forks than a reader is re-read past one by one (32): it is
+    /// served complete, its line too, in `(seq, hash)` order, so the reader can rebuild it whole.
+    pub overflow: bool,
     /// More matching rows existed in this observation.
     pub truncated: bool,
 }

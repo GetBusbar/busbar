@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::audit::cursor;
 use crate::audit::journal::NeutralBody;
 use crate::audit::stream_registry::{self, Decode, StreamRecord};
 use crate::audit::{verify_chain, ChainBreak, Framing};
@@ -688,6 +689,7 @@ impl Placed<'_> {
             seq: self.entry.seq,
             fork_hash: self.tied.then(|| self.entry.hash.clone()),
             fleet_resume: None,
+            evidence: None,
         }
     }
 
@@ -862,6 +864,7 @@ impl Ring {
                     None
                 },
                 fleet_resume: None,
+                evidence: None,
             }
         });
         restart.fleet_resume = fleet.cloned().map(Box::new);
@@ -951,8 +954,13 @@ fn query_admits(query: &AuditQuery<'_>, entry: &AuditEntry) -> bool {
 /// Ascending, a page is `complete` when it reached the tail of one chain: the fleet view of
 /// several chains is time-ordered, and a node can commit a row behind a cursor already past it, so
 /// only a one-chain read proves it is caught up.
+///
+/// Such a row is not lost: an ascending page's cursor carries the evidence of what it was handed
+/// (`audit::cursor`), and a read from it serves every row that arrived behind it first, flagged
+/// `late`, before the rows past it.
 fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ring::AuditPage {
     use std::cmp::Ordering;
+    let chain_view = query.chain.is_some();
     if let Some(chain) = query.chain {
         view.retain(|placed| placed.entry.chain == chain);
         view.sort_by(|a, b| (a.entry.seq, &a.entry.hash).cmp(&(b.entry.seq, &b.entry.hash)));
@@ -965,7 +973,7 @@ fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ri
     }
     // Find ambiguous positions before filtering so each event can resume independently.
     for i in 1..view.len() {
-        let tied = if query.chain.is_some() {
+        let tied = if chain_view {
             view[i - 1].entry.seq == view[i].entry.seq
         } else {
             view[i - 1].key() == view[i].key()
@@ -976,37 +984,100 @@ fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ri
         }
     }
     let past = |placed: &Placed<'_>| -> Ordering {
-        match (&query.after, query.chain) {
-            (None, _) => Ordering::Greater,
-            (Some(after), Some(_)) => placed
-                .entry
-                .seq
-                .cmp(&after.seq)
-                .then_with(|| placed.cmp_fork(after)),
-            (Some(after), None) => placed.cmp_position(after),
+        match &query.after {
+            None => Ordering::Greater,
+            Some(after) => past_of(placed, after, chain_view),
         }
     };
+    let behind_cursor = |placed: &Placed<'_>| past(placed) != Ordering::Greater;
     let wanted = if query.descending {
         Ordering::Less
     } else {
         Ordering::Greater
     };
     let limit = query.limit.clamp(1, MAX_AUDIT_ENTRIES);
-    let mut order = view.iter();
-    let mut chosen = Vec::with_capacity((limit + 1).min(view.len()));
-    while chosen.len() <= limit {
-        let next = if query.descending {
-            order.next_back()
-        } else {
-            order.next()
-        };
-        let Some(placed) = next else { break };
-        if (query.after.is_none() || past(placed) == wanted) && query_admits(query, placed.entry) {
-            chosen.push(*placed);
+    // What the cursor was handed of the rows behind it: rows that arrived there since are re-read.
+    let prior = match (&query.after, query.descending) {
+        (Some(after), false) => after.evidence.as_deref(),
+        _ => None,
+    };
+    let mut passes = prior.map_or_else(Vec::new, |evidence| {
+        late_passes(&view, evidence, behind_cursor)
+    });
+    let mut chosen: Vec<Placed<'_>> = Vec::with_capacity(limit.min(view.len()));
+    let mut has_more = false;
+    'late: for pass in &mut passes {
+        while let Some(&i) = pass.rows.get(pass.walked) {
+            let placed = view[i];
+            if query_admits(query, placed.entry) {
+                if chosen.len() == limit {
+                    has_more = true;
+                    break 'late;
+                }
+                chosen.push(placed);
+            }
+            pass.walk(placed.entry);
         }
     }
-    let has_more = chosen.len() > limit;
-    chosen.truncate(limit);
+    let late_rows = chosen.len();
+    if !has_more {
+        let mut order = view.iter();
+        loop {
+            let next = if query.descending {
+                order.next_back()
+            } else {
+                order.next()
+            };
+            let Some(placed) = next else { break };
+            if (query.after.is_none() || past(placed) == wanted)
+                && query_admits(query, placed.entry)
+            {
+                if chosen.len() == limit {
+                    has_more = true;
+                    break;
+                }
+                chosen.push(*placed);
+            }
+        }
+    }
+    // An ascending cursor carries the evidence of what this page handed over, at its position: the
+    // last row past the old cursor it served, or the old cursor when it served late rows only.
+    let cursor_at = |at: AuditPosition| -> AuditPosition {
+        let evidence = evidence_at(
+            &view,
+            |placed| past_of(placed, &at, chain_view) != Ordering::Greater,
+            behind_cursor,
+            prior,
+            &passes,
+        );
+        AuditPosition {
+            fleet_resume: None,
+            evidence: Some(Box::new(evidence)),
+            ..at
+        }
+    };
+    let mut positions: Vec<AuditPosition> = chosen.iter().map(Placed::position).collect();
+    let mut last_position = positions.last().cloned();
+    let mut scanned_to = view.last().map(Placed::position);
+    if !query.descending {
+        if !chosen.is_empty() {
+            let at = match (chosen.len() > late_rows, &query.after) {
+                (true, _) => chosen.last().map(Placed::position),
+                (false, Some(after)) => Some(after.clone()),
+                (false, None) => None,
+            };
+            last_position = at.map(cursor_at);
+            if let (Some(slot), Some(at)) = (positions.last_mut(), &last_position) {
+                // A live stream's last event of a page names this full cursor.
+                slot.clone_from(at);
+            }
+        } else if !has_more {
+            scanned_to = scanned_to.map(cursor_at);
+        }
+    }
+    let overflow = passes
+        .iter()
+        .any(|pass| pass.state.overflow && pass.walked > 0);
     let (lowest, highest) = if query.descending {
         (chosen.last(), chosen.first())
     } else {
@@ -1018,16 +1089,229 @@ fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ri
         returned_to: highest.map(|p| p.entry.seq.to_string()),
         retained_from: view.first().map(|p| p.entry.seq.to_string()),
         retained_to: view.last().map(|p| p.entry.seq.to_string()),
-        last_position: chosen.last().map(Placed::position),
-        positions: chosen.iter().map(Placed::position).collect(),
-        scanned_to: view.last().map(Placed::position),
+        last_position,
+        positions,
+        scanned_to,
         retention_limit: MAX_AUDIT_ENTRIES.to_string(),
         semantics: "keyset".into(),
-        complete: !query.descending && !has_more && (query.chain.is_some() || chains.len() <= 1),
+        complete: !query.descending && !has_more && (chain_view || chains.len() <= 1),
+        late: late_rows > 0,
+        late_rows: late_rows.to_string(),
+        overflow: late_rows > 0 && overflow,
         chains,
         truncated: has_more,
         items: chosen.iter().map(|placed| placed.entry.clone()).collect(),
     }
+}
+
+/// How `placed` compares with the cursor `after`: by `(seq, fork)` in one chain's view, by fleet
+/// position otherwise.
+fn past_of(placed: &Placed<'_>, after: &AuditPosition, chain_view: bool) -> std::cmp::Ordering {
+    if chain_view {
+        placed
+            .entry
+            .seq
+            .cmp(&after.seq)
+            .then_with(|| placed.cmp_fork(after))
+    } else {
+        placed.cmp_position(after)
+    }
+}
+
+/// The rows of `view` that `behind` admits, per chain (ascending), each in `(seq, hash)` order, as
+/// indices into `view`.
+fn behind_by_chain<'a>(
+    view: &[Placed<'a>],
+    behind: impl Fn(&Placed<'a>) -> bool,
+) -> std::collections::BTreeMap<&'a str, Vec<usize>> {
+    let mut chains: std::collections::BTreeMap<&'a str, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (i, placed) in view.iter().enumerate() {
+        if behind(placed) {
+            chains
+                .entry(placed.entry.chain.as_str())
+                .or_default()
+                .push(i);
+        }
+    }
+    for rows in chains.values_mut() {
+        rows.sort_by(|&a, &b| {
+            let (a, b) = (view[a].entry, view[b].entry);
+            (a.seq, &a.hash).cmp(&(b.seq, &b.hash))
+        });
+    }
+    chains
+}
+
+/// The hashes of a chain's line: the row `rows` holds tagged `head`, and every row reached from it
+/// by `prev_hash` among `rows`. Empty without a head.
+fn line_of<'a>(
+    view: &[Placed<'a>],
+    rows: &[usize],
+    head: Option<cursor::Digest16>,
+) -> std::collections::HashSet<&'a str> {
+    let mut line = std::collections::HashSet::new();
+    let Some(head) = head else { return line };
+    let by_hash: std::collections::HashMap<&str, &'a AuditEntry> = rows
+        .iter()
+        .map(|&i| (view[i].entry.hash.as_str(), view[i].entry))
+        .collect();
+    let mut at = rows
+        .iter()
+        .map(|&i| view[i].entry)
+        .find(|entry| cursor::row_tag(&entry.hash) == head);
+    while let Some(entry) = at {
+        if !line.insert(entry.hash.as_str()) {
+            break;
+        }
+        at = by_hash.get(entry.prev_hash.as_str()).copied();
+    }
+    line
+}
+
+/// One chain's re-read on this page (see `audit::cursor`).
+struct LatePass<'a> {
+    chain: &'a str,
+    /// The rows it walks on this page, in `(seq, hash)` order, as indices into the view.
+    rows: Vec<usize>,
+    walked: usize,
+    /// The chain's line as the cursor named it.
+    line: std::collections::HashSet<&'a str>,
+    state: cursor::ForkPass,
+    /// The chain's off-line rows behind the cursor on this read: how many, and their digest.
+    off: (u64, cursor::Digest16),
+}
+
+impl<'a> LatePass<'a> {
+    fn walk(&mut self, entry: &'a AuditEntry) {
+        self.walked += 1;
+        self.state.marker = Some((entry.seq, entry.hash.clone()));
+        if !self.line.contains(entry.hash.as_str()) {
+            self.state.forks += 1;
+            cursor::fold(&mut self.state.digest, entry);
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.walked == self.rows.len()
+    }
+}
+
+/// Every chain behind the cursor whose rows changed since `evidence` was minted (or whose re-read
+/// is in progress), with the rows its re-read still walks: the chain's off-line rows, or every row
+/// when it overflowed.
+fn late_passes<'a>(
+    view: &[Placed<'a>],
+    evidence: &cursor::CursorEvidence,
+    behind: impl Fn(&Placed<'a>) -> bool,
+) -> Vec<LatePass<'a>> {
+    let mut passes = Vec::new();
+    for (chain, rows) in behind_by_chain(view, behind) {
+        let held = evidence.chain(chain);
+        let line = line_of(view, &rows, held.and_then(|held| held.head));
+        let off = cursor::set_digest(
+            rows.iter()
+                .map(|&i| view[i].entry)
+                .filter(|entry| !line.contains(entry.hash.as_str())),
+        );
+        let handed = held.map_or((0, [0; 16]), |held| (held.forks, held.digest));
+        let state = match held.and_then(|held| held.pass.clone()) {
+            Some(pass) => pass,
+            None if handed != off => {
+                // An integrity event: rows arrived behind a cursor (a fork, or a row stamped late).
+                tracing::warn!(
+                    chain,
+                    off_line_rows = off.0,
+                    "audit rows arrived behind a reader's cursor: the chain is re-read"
+                );
+                cursor::ForkPass {
+                    overflow: off.0 > cursor::FORK_BOUND,
+                    ..cursor::ForkPass::default()
+                }
+            }
+            None => continue,
+        };
+        let rows = rows
+            .into_iter()
+            .filter(|&i| {
+                let entry = view[i].entry;
+                (state.overflow || !line.contains(entry.hash.as_str()))
+                    && state.marker.as_ref().is_none_or(|(seq, hash)| {
+                        (entry.seq, entry.hash.as_str()) > (*seq, hash.as_str())
+                    })
+            })
+            .collect();
+        passes.push(LatePass {
+            chain,
+            rows,
+            walked: 0,
+            line,
+            state,
+            off,
+        });
+    }
+    passes
+}
+
+/// The evidence of a cursor at the position `behind` names, after a page from the cursor at
+/// `behind_old` (evidence `prior`, re-reads `passes`): per chain with rows behind it, its head (the
+/// newest row this page passed, else the one the old cursor named) and the digest of its off-line
+/// rows. A re-read not finished is carried as it stands. A re-read that served exactly the chain's
+/// off-line rows hands them over; one that did not (a row arrived below its marker) hands over only
+/// what it served, so the next read re-reads the chain again: a repeat, never a skip. Without
+/// `prior` (the first page, or a cursor from before v4) every row behind is handed over.
+fn evidence_at<'a>(
+    view: &[Placed<'a>],
+    behind: impl Fn(&Placed<'a>) -> bool,
+    behind_old: impl Fn(&Placed<'a>) -> bool,
+    prior: Option<&cursor::CursorEvidence>,
+    passes: &[LatePass<'a>],
+) -> cursor::CursorEvidence {
+    let mut chains = Vec::new();
+    for (chain, rows) in behind_by_chain(view, behind) {
+        let held = prior.and_then(|evidence| evidence.chain(chain));
+        let pass = passes.iter().find(|pass| pass.chain == chain);
+        if let Some(pass) = pass.filter(|pass| !pass.done()) {
+            chains.push(cursor::ChainEvidence {
+                chain: chain.to_owned(),
+                head: held.and_then(|held| held.head),
+                forks: held.map_or(0, |held| held.forks),
+                digest: held.map_or([0; 16], |held| held.digest),
+                pass: Some(pass.state.clone()),
+            });
+            continue;
+        }
+        let newly: Vec<usize> = rows
+            .iter()
+            .copied()
+            .filter(|&i| prior.is_none() || !behind_old(&view[i]))
+            .collect();
+        let head = newly
+            .last()
+            .map(|&i| cursor::row_tag(&view[i].entry.hash))
+            .or_else(|| held.and_then(|held| held.head));
+        let line = line_of(view, &rows, head);
+        let off_line = |&i: &usize| !line.contains(view[i].entry.hash.as_str());
+        let (forks, digest) = match pass {
+            Some(pass) if (pass.state.forks, pass.state.digest) != pass.off => {
+                let (mut forks, mut digest) = (pass.state.forks, pass.state.digest);
+                for &i in newly.iter().filter(|i| off_line(i)) {
+                    forks += 1;
+                    cursor::fold(&mut digest, view[i].entry);
+                }
+                (forks, digest)
+            }
+            _ => cursor::set_digest(rows.iter().filter(|i| off_line(i)).map(|&i| view[i].entry)),
+        };
+        chains.push(cursor::ChainEvidence {
+            chain: chain.to_owned(),
+            head,
+            forks,
+            digest,
+            pass: None,
+        });
+    }
+    cursor::CursorEvidence { chains }
 }
 
 /// Whether age retention purged rows a reader at `after` had not yet read: a chain's oldest
@@ -1250,6 +1534,9 @@ impl PlaneAuditLog {
             semantics: "live_offset".into(),
             // An offset/filter observation cannot establish complete audit coverage.
             complete: false,
+            late: false,
+            late_rows: "0".into(),
+            overflow: false,
             truncated: has_more,
             items,
         }
