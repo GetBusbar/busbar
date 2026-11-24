@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-const WORKERS: usize = 3;
 const ADMIN_TOKEN: &str = "root-dispatcher-boot-admin-token";
 
 fn fixture_dir() -> PathBuf {
@@ -122,12 +121,14 @@ fn boot(tag: &str, env: &[(&str, &str)], workers: Option<usize>) -> (usize, Stri
     });
     // A data worker names itself from inside its own thread once it starts, so the listener's line
     // can print while a sibling worker is still unnamed (a loaded runner counted 3 of 4). Give the
-    // count time to settle on the full size; a different size still fails the caller's assert.
+    // count time to settle on the size the boot should start; a different size still fails the
+    // caller's assert.
+    let settle_on = workers.unwrap_or_else(full_size);
     let mut threads = data_worker_threads(child.id());
     if ready {
         wait_for(Duration::from_secs(10), || {
             threads = data_worker_threads(child.id());
-            threads == full_size()
+            threads == settle_on
         });
     }
     let _ = child.kill();
@@ -151,21 +152,28 @@ fn notice_lines<'a>(out: &'a str, name: &str) -> Vec<&'a str> {
     out.lines().filter(|l| l.starts_with(&notice)).collect()
 }
 
-/// One data worker per core this process may use (the owner rule of 2026-11-18:
-/// no launch variable and no `advanced.worker_threads` sizes the engine).
+/// One data worker per core this process may use: the count when `advanced.worker_threads` is
+/// unset (docs/configuration.md `advanced.worker_threads`; no launch variable sizes the engine).
 fn full_size() -> usize {
     std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(busbar_kernel::config::sections::MAX_WORKER_THREADS)
 }
 
+/// The `advanced.worker_threads` the configured boots state: never the full size, nor the `2` the
+/// launch-variable tests set, so a boot that ignores the key (or obeys a variable) is told apart.
+/// A stated count runs as stated (PM-DECIDES-1124 item 13, pm/triage/DT-1-WORKER-THREADS.md).
+fn configured_workers() -> usize {
+    if full_size() == 3 { 5 } else { 3 }
+}
+
 #[test]
 fn the_binary_boots_with_the_root_dispatcher_installed() {
-    let (threads, out) = boot("plain", &[], Some(WORKERS));
+    let (threads, out) = boot("plain", &[], Some(configured_workers()));
     assert_eq!(
         threads,
-        full_size(),
-        "the booted binary runs the root's dispatcher at full size: advanced.worker_threads is ignored"
+        configured_workers(),
+        "the booted binary runs the root's dispatcher at the stated advanced.worker_threads"
     );
     assert!(
         !out.contains("worker-thread"),
@@ -198,12 +206,12 @@ fn retired_worker_environment_refuses_even_with_configured_workers() {
         let (threads, out) = boot(
             "worker-env",
             &[("BUSBAR_WORKER_THREADS", value)],
-            Some(WORKERS),
+            Some(configured_workers()),
         );
         assert_eq!(
             threads,
-            full_size(),
-            "BUSBAR_WORKER_THREADS={value} and advanced.worker_threads are both ignored"
+            configured_workers(),
+            "BUSBAR_WORKER_THREADS={value} is ignored: advanced.worker_threads decides"
         );
         assert_eq!(
             notice_lines(&out, "BUSBAR_WORKER_THREADS").len(),
@@ -223,7 +231,7 @@ fn every_retired_launch_variable_refuses_boot_and_never_echoes_values() {
         ("BUSBAR_UPSTREAM_HTTP1_ONLY", "1"),
         ("BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE", "0"),
     ];
-    let (_, out) = boot("all-retired", &env, Some(WORKERS));
+    let (_, out) = boot("all-retired", &env, Some(configured_workers()));
     let mut last = None;
     for (name, _) in env {
         let lines = notice_lines(&out, name);
