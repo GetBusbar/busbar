@@ -141,3 +141,28 @@ fn an_unscoped_cap_on_a_unit_beside_a_plane_that_ledgers_none_of_it_validates() 
     ));
     assert_eq!(errors, Vec::<String>::new());
 }
+
+/// THE ADMIN PATH judges the same rule: an operator group change and a mint's auto-provisioned
+/// group are built from the running generation's groups and its planes' catalogs (no configuration
+/// document is validated), through `judge_groups`. A scoped limit and budget naming a unit the
+/// scope's plane does not ledger are each refused there with the refusal validation makes, so a
+/// cap added through the admin API can no more count nothing than one written in the file.
+/// Before this entry existed the admin path ran only the group grammar and admitted both.
+#[test]
+fn a_group_change_outside_the_document_is_judged_by_the_same_rule() {
+    let cfg = config(&scoped_on(GADGET_POOL));
+    let mut errors = Vec::new();
+    super::scoped_units::judge_groups(&cfg.groups, &cfg.grammar, &mut errors);
+    let want = coded::config_group_invalid(format!(
+        "groups.team.limits: `widget_points` is not a unit plane `{GADGET_PLANE}` ledgers, so \
+         this limit on `{GADGET_POOL}` could never count; the units of that plane are: \
+         gadget_points"
+    ))
+    .to_string();
+    assert_eq!(errors, vec![want.clone(), want]);
+
+    let cfg = config(&scoped_on(WIDGET_POOL));
+    let mut errors = Vec::new();
+    super::scoped_units::judge_groups(&cfg.groups, &cfg.grammar, &mut errors);
+    assert_eq!(errors, Vec::<String>::new());
+}
