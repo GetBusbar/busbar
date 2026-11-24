@@ -175,6 +175,38 @@ pub fn default_max_cooldown() -> u64 {
     DEFAULT_BREAKER_MAX_COOLDOWN_SECS
 }
 
+/// A plugin instance's cell configuration from its `breaker:` block, which is this same
+/// [`BreakerCfg`]: the same keys, defaults and refusals
+/// (`config_validate::check_plugin_instance_breaker`). With no block the instance takes its kind's
+/// defaults ([`busbar_kernel_breaker::cfg::plugin_cell_cfg`]). A written block is read as a member
+/// set's is, so a cooldown it omits takes this block's default; a block with no `trip:` keeps the
+/// plugin trip. Either way the cell honours a stated wait and benches nothing below its trip count.
+#[must_use]
+pub fn plugin_breaker_cfg(
+    kind: busbar_contract::plugin::Kind,
+    block: Option<&BreakerCfg>,
+) -> busbar_kernel_breaker::cfg::BreakerCfg {
+    use busbar_kernel_breaker::cfg as b;
+    let mut cfg = b::plugin_cell_cfg(kind);
+    if let Some(block) = block {
+        cfg.base_cooldown_secs = block.base_cooldown_secs;
+        cfg.max_cooldown_secs = block.max_cooldown_secs;
+        if let Some(trip) = &block.trip {
+            cfg.trip = b::TripConfig {
+                mode: match trip.mode {
+                    BreakerTripMode::ErrorRate => b::TripMode::ErrorRate,
+                    BreakerTripMode::Consecutive => b::TripMode::Consecutive,
+                },
+                window_s: trip.window_secs,
+                threshold: trip.threshold,
+                min_requests: trip.min_requests,
+                consecutive_n: trip.consecutive_n,
+            };
+        }
+    }
+    cfg
+}
+
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct FailoverCfg {

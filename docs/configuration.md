@@ -1464,6 +1464,15 @@ A `context_length` classification is suppressed on any 5xx response, it cannot m
 
 **Omitting the `breaker` block** uses all defaults above. The defaults match ADR-0002.
 
+**A plugin instance takes the same block.** Each plugin instance (auth, store, secret, hook, export, plane, transport) has one breaker cell of its own, and its `breaker:` block has the keys, types and validation of the table above, refused under the same code (BUSBAR-3110) with the same message naming `<kind> plugin '<instance>'`. Two things differ, because a plugin's healthy call is not counted (its hot path records nothing): `trip.mode` must be `consecutive` (`error_rate` is refused, and so is a `trip:` that names no mode, since that means `error_rate`), and a fault below `consecutive_n` benches nothing. A block with no `trip:` keeps the plugin trip; a cooldown key the block omits takes the default in the table above. With no block an instance takes its kind's defaults:
+
+| Kind | `base_cooldown_secs` | `max_cooldown_secs` | `trip` |
+|---|---|---|---|
+| auth, store | `2` (nothing is admitted or billed while one is open, so it retries sooner) | `120` | `consecutive`, `consecutive_n: 3` |
+| secret, hook, export, plane, transport | `15` | `120` | `consecutive`, `consecutive_n: 3` |
+
+These are starting values, to be tuned from the counters. What the breaker does for a plugin instance is described in [Circuit breaker → Plugin instances](circuit-breaker.md#plugin-instances).
+
 ---
 
 #### `failover`
