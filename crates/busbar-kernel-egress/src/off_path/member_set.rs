@@ -83,6 +83,7 @@ impl MemberSet {
         Self {
             name: shared(name.into()),
             members,
+            once: false,
             failover: Failover::default(),
             on_exhausted: OnExhausted::default(),
             floor: WeightedFloor::default(),

@@ -950,7 +950,9 @@ impl NodeEndPost {
             .get_mut(&record.unit)
             .map(|open| {
                 open.sealing.ran.dialled.clone_from(&record.lane);
-                open.sealing.ran.dial(record.lane.clone());
+                open.sealing
+                    .ran
+                    .dial(record.lane.clone(), Some((record.leg, record.attempt)));
             })
             .is_some()
     }
@@ -958,7 +960,7 @@ impl NodeEndPost {
     /// A journaled dial that never produced an answer: its attempt is taken back off the record.
     pub(crate) fn dial_abandoned(&self, record: &busbar_kernel_egress::ports::Dispatched) {
         if let Some(open) = self.lock(record.unit).get_mut(&record.unit) {
-            open.sealing.ran.cancel_latest();
+            open.sealing.ran.cancel((record.leg, record.attempt));
         }
     }
 }
@@ -1265,15 +1267,17 @@ impl Measured {
 /// One dial of an egress walk, as the journal port saw it: the member's shared lane key, no copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Walked {
+    dial: Option<(u8, u32)>,
     lane: Option<Text>,
     cancelled: bool,
 }
 
 impl Ran {
     /// A dial is about to be made: the first [`ATTEMPT_SLOTS`] are kept, the rest only counted.
-    fn dial(&mut self, lane: Option<Text>) {
+    fn dial(&mut self, lane: Option<Text>, dial: Option<(u8, u32)>) {
         if let Some(slot) = self.walked.get_mut(self.walked_total as usize) {
             *slot = Some(Walked {
+                dial,
                 lane,
                 cancelled: false,
             });
@@ -1286,14 +1290,18 @@ impl Ran {
     /// never counted twice.
     fn walked_unseen(&mut self, dials: u32) {
         while self.walked_total < dials {
-            self.dial(None);
+            self.dial(None, None);
         }
     }
 
-    /// The latest dial never produced an answer.
-    fn cancel_latest(&mut self) {
-        let latest = (self.walked_total as usize).checked_sub(1);
-        if let Some(Some(walked)) = latest.and_then(|i| self.walked.get_mut(i)) {
+    /// Cancellation may reach the journal after a later dispatch.
+    fn cancel(&mut self, dial: (u8, u32)) {
+        if let Some(walked) = self
+            .walked
+            .iter_mut()
+            .flatten()
+            .find(|walked| walked.dial == Some(dial))
+        {
             walked.cancelled = true;
         }
     }
@@ -1654,8 +1662,8 @@ fn attempts_recorded_on_failover() {
     let b = LaneId::new("group\u{1f}b");
 
     let mut ran = Ran::default();
-    ran.dial(Some(Text::fixed(a.as_str())));
-    ran.dial(Some(Text::fixed(b.as_str())));
+    ran.dial(Some(Text::fixed(a.as_str())), Some((0, 1)));
+    ran.dial(Some(Text::fixed(b.as_str())), Some((0, 2)));
     let (attempts, total) = ran.attempts(Outcome::Completed);
     assert_eq!(total, 2);
     let kinds: Vec<_> = attempts
@@ -1679,16 +1687,17 @@ fn attempts_recorded_on_failover() {
         Some((AttemptOutcome::Failed, ReasonCode::PlanePanic.as_str()))
     );
 
-    ran.cancel_latest();
+    ran.cancel((0, 1));
     let (attempts, _) = ran.attempts(Outcome::Completed);
     assert_eq!(
-        attempts[1].as_ref().map(|t| t.outcome),
+        attempts[0].as_ref().map(|t| t.outcome),
         Some(AttemptOutcome::Cancelled)
     );
 
+    assert_eq!(attempts[1].as_ref().unwrap().outcome, AttemptOutcome::Ok);
     let mut many = Ran::default();
     for _ in 0..6 {
-        many.dial(Some(Text::fixed(a.as_str())));
+        many.dial(Some(Text::fixed(a.as_str())), None);
     }
     let (attempts, total) = many.attempts(Outcome::Completed);
     assert_eq!(total, 6, "dials beyond the slots are counted");

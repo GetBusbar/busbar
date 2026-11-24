@@ -500,6 +500,8 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
     let mut set = SeatMemberSet::of("mcp", &upstreams()).unwrap();
     extend_catalog("mcp", &mut set, &catalog).unwrap();
     let fast_pool = &set.member_sets[fast.as_str()];
+    assert!(!fast_pool.once);
+    assert!(set.member_sets["mcp"].once);
     assert_eq!(fast_pool.members[0].weight, 7);
     assert_eq!(fast_pool.members[0].attempt_timeout_ms, Some(321));
     assert_eq!(fast_pool.failover().timeout_secs, 17);
@@ -1715,6 +1717,7 @@ fn a_one_member_set_reads_and_an_empty_one_is_refused_under_the_member_set_numbe
     assert_eq!(one["mcp"]["search"].group.members, ["alpha"]);
     let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &one["mcp"]).expect("the one-member set walks");
+    assert!(seat.member_sets["search"].once);
     assert_eq!(seat.member_sets["search"].members.len(), 1);
 
     let none = read_pools("mcp", "pools:\n  search:\n    members: []\n")

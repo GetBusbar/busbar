@@ -99,6 +99,8 @@ pub struct MemberSet {
     pub name: busbar_contract::kept::Text,
     /// The members, in the operator's configured order, blocklisted ones included.
     pub members: Vec<Member>,
+    /// The set routes registration calls that may move only before dispatch.
+    pub once: bool,
     /// What bounds the walk. Private: its blocklist decides `admissible`, so it is set through
     /// [`MemberSet::set_failover`] alone.
     pub(crate) failover: Failover,

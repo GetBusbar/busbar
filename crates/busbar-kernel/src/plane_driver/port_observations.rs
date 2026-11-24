@@ -250,6 +250,7 @@ fn pending(error: &ObservationRuntimeError) -> bool {
     matches!(
         error,
         ObservationRuntimeError::Store(StoreError::Pending { .. })
+            | ObservationRuntimeError::RecoveringScope
     )
 }
 

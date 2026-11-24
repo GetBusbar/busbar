@@ -1252,13 +1252,14 @@ impl Connector {
         waker: &Waker,
         interest: DeadlineInterest,
         buf: &mut [u8],
+        fields: Option<&mut busbar_contract::secure::SecureVec>,
     ) -> Result<Piece, ConnError> {
         let (_, held) = self.slab.get(caller, conn)?;
         held.watch_deadlines(interest, waker);
 
         held.within_due()?;
         let native = held.native.as_ref().ok_or(ConnError::Closed)?;
-        let read = self.read_native(native, waker, buf);
+        let read = self.read_native(native, waker, buf, fields);
         if read.is_ok() {
             held.answered();
         }
@@ -1698,9 +1699,21 @@ impl Conns for Connector {
                 Waker::noop(),
                 bytes,
                 (text, end),
+                true,
             );
         }
         self.write_native(native, bytes)
+    }
+
+    fn write_empty_message(
+        &self,
+        caller: InstanceId,
+        conn: ConnId,
+        text: bool,
+    ) -> Result<usize, ConnError> {
+        let (_, held) = self.slab.get(caller, conn)?;
+        let native = held.native.as_ref().ok_or(ConnError::Closed)?;
+        self.write_native_message(native, Waker::noop(), &[], (text, true), false)
     }
 
     fn read(
@@ -1716,6 +1729,7 @@ impl Conns for Connector {
             &self.waker(caller, ticket),
             DeadlineInterest::Ticket(ticket),
             buf,
+            None,
         )
     }
 
@@ -1813,7 +1827,28 @@ impl PollConns for Connector {
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<Result<Piece, ConnError>> {
-        match self.read_waking(caller, conn, cx.waker(), DeadlineInterest::Task, buf) {
+        match self.read_waking(caller, conn, cx.waker(), DeadlineInterest::Task, buf, None) {
+            Err(ConnError::Pending) => Poll::Pending,
+            done => Poll::Ready(done),
+        }
+    }
+
+    fn poll_read_fields(
+        &self,
+        caller: InstanceId,
+        conn: ConnId,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+        fields: &mut busbar_contract::secure::SecureVec,
+    ) -> Poll<Result<Piece, ConnError>> {
+        match self.read_waking(
+            caller,
+            conn,
+            cx.waker(),
+            DeadlineInterest::Task,
+            buf,
+            Some(fields),
+        ) {
             Err(ConnError::Pending) => Poll::Pending,
             done => Poll::Ready(done),
         }

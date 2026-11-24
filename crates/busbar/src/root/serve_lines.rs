@@ -24,7 +24,7 @@ pub(crate) const PORT_LINE_CARRIER: &str = "stdio";
 pub(crate) struct LineCaller<R> {
     lines: AsyncMutex<tokio::io::BufReader<R>>,
     max_line: usize,
-    out: mpsc::Sender<Vec<u8>>,
+    out: mpsc::Sender<bytes::Bytes>,
     failure: Arc<IoFailure>,
     /// Cancelled once core stops reading (EOF, a read or write failure, shutdown): a line already
     /// answered whose session is still held (a subscription's watcher) then has nothing left that
@@ -78,11 +78,11 @@ impl IoFailure {
 impl<R> LineCaller<R> {
     /// A plane's answer `line`, judged [`one_line`], moved to the writer as one output line; waits
     /// while the writer's queue is full. `false` = refused (not one line) or the writer is gone.
-    async fn write(&self, mut line: Vec<u8>) -> bool {
+    async fn write(&self, line: impl Into<bytes::Bytes>) -> bool {
+        let line = line.into();
         if !one_line(&line) {
             return false;
         }
-        terminate(&mut line);
         self.out.send(line).await.is_ok()
     }
 
@@ -91,7 +91,7 @@ impl<R> LineCaller<R> {
         if !one_line(bytes) {
             return false;
         }
-        match self.out.try_send(output_line(bytes)) {
+        match self.out.try_send(output_line(bytes).into()) {
             Ok(()) => true,
             Err(error) => {
                 let kind = match error {
@@ -122,13 +122,6 @@ fn one_line(bytes: &[u8]) -> bool {
         "an output line holding a line break was refused"
     );
     false
-}
-
-/// Ends a line already judged [`one_line`] with its one `\n`.
-fn terminate(line: &mut Vec<u8>) {
-    if !line.ends_with(b"\n") {
-        line.push(b'\n');
-    }
 }
 
 impl<R: AsyncRead + Unpin + Send> LineCaller<R> {
@@ -200,7 +193,7 @@ where
             let sink = Arc::clone(&caller);
             // The carrier session shares the line caller's one principal name.
             let carrier = open_driver.open_carrier(
-                &line_caller.principal,
+                &line_caller.caller().principal,
                 Arc::new(move |bytes: &[u8]| sink.emit(bytes)),
             );
             let _ = opened_here.set(carrier);
@@ -214,66 +207,66 @@ where
                 async move {
                     // Every line is one request of its caller: it counts against the caller's group
                     // limits as a data request does, and a blocked line is refused, served nothing.
-                    let _grant = match admit_line_limits(&app, &line_caller, seat.lane.as_str()) {
-                        Ok(grant) => {
-                            // DIAGNOSTIC (stdio serve line budget): every admitted line, by its number.
-                            tracing::warn!(
-                                request_id,
-                                lane = seat.lane.as_str(),
-                                governed = grant.is_some(),
-                                line = %String::from_utf8_lossy(line.as_ref()),
-                                "DIAG stdio line admitted"
-                            );
-                            grant
-                        }
-                        Err(refusal) => {
-                            // DIAGNOSTIC (stdio serve line budget): the refused line, by its number.
-                            tracing::warn!(
-                                request_id,
-                                lane = seat.lane.as_str(),
-                                line = %String::from_utf8_lossy(line.as_ref()),
-                                "DIAG stdio line refused by its group limit"
-                            );
-                            match Box::pin(seat.refuse_line(
-                                carrier,
-                                request_id,
-                                line.into_session_input(),
-                                &line_caller,
-                                refusal,
-                            ))
-                            .await
-                            {
-                                Ok(body) if !body.is_empty() => {
-                                    let _ = caller.write(body).await;
-                                }
-                                Ok(_) => {}
-                                Err(refused) => {
-                                    tracing::warn!(
-                                        ?refused,
-                                        "a refused line got no answer from its plane"
-                                    )
-                                }
+                    let identity = line_caller.caller();
+                    let _grant =
+                        match admit_line_limits(&app, identity, seat.lane.as_str()) {
+                            Ok(grant) => {
+                                // DIAGNOSTIC (stdio serve line budget): every admitted line, by its number.
+                                tracing::warn!(
+                                    request_id,
+                                    lane = seat.lane.as_str(),
+                                    governed = grant.is_some(),
+                                    line = %String::from_utf8_lossy(line.as_ref()),
+                                    "DIAG stdio line admitted"
+                                );
+                                grant
                             }
-                            return;
-                        }
-                    };
+                            Err(refusal) => {
+                                // DIAGNOSTIC (stdio serve line budget): the refused line, by its number.
+                                tracing::warn!(
+                                    request_id,
+                                    lane = seat.lane.as_str(),
+                                    line = %String::from_utf8_lossy(line.as_ref()),
+                                    "DIAG stdio line refused by its group limit"
+                                );
+                                match Box::pin(seat.refuse_owned_line(
+                                    carrier, request_id, line, identity, refusal,
+                                ))
+                                .await
+                                {
+                                    Ok(body) if !body.is_empty() => {
+                                        let _ = caller.write(body).await;
+                                    }
+                                    Ok(_) => {}
+                                    Err(refused) => {
+                                        tracing::warn!(
+                                            ?refused,
+                                            "a refused line got no answer from its plane"
+                                        )
+                                    }
+                                }
+                                return;
+                            }
+                        };
                     // The answer line goes out at its END; a held session (a subscription's watcher) goes on here
                     // until it ends, or until the input is over once its line is answered.
                     let answered_at = tokio::sync::Notify::new();
                     let answered_at = &answered_at;
                     let writer = &caller;
-                    let answered = move |body: Vec<u8>| async move {
-                        let _ = writer.write(body).await;
+                    let answered = move |body: bytes::Bytes| async move {
+                        if !body.is_empty() {
+                            let _ = writer.write(body).await;
+                        }
                         answered_at.notify_one();
                     };
                     let held_past_input = async {
                         answered_at.notified().await;
                         caller.input_over.cancelled().await;
                     };
-                    let session = seat.answer_line(
+                    let session = seat.answer_admitted_line(
                         carrier,
                         request_id,
-                        line.into_session_input(),
+                        line,
                         &line_caller,
                         answered,
                     );
@@ -345,7 +338,7 @@ where
     Unit: std::future::Future<Output = ()> + Send + 'static,
     Close: FnOnce(),
 {
-    let (out, mut lines_out) = mpsc::channel::<Vec<u8>>(LINE_OUTPUT_QUEUE_CAPACITY);
+    let (out, mut lines_out) = mpsc::channel::<bytes::Bytes>(LINE_OUTPUT_QUEUE_CAPACITY);
     let failure = Arc::new(IoFailure::default());
     let write_failure = Arc::clone(&failure);
     let mut output = std::pin::pin!(async move {
@@ -354,6 +347,9 @@ where
         while let Some(line) = lines_out.recv().await {
             if let Err(error) = async {
                 writer.write_all(&line).await?;
+                if !line.ends_with(b"\n") {
+                    writer.write_all(b"\n").await?;
+                }
                 writer.flush().await
             }
             .await

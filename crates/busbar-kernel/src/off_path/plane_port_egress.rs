@@ -113,7 +113,8 @@ impl SeatMemberSet {
         }
         // The member set is keyed by its own name: one shared text for both.
         let mut sets = foldhash::HashMap::default();
-        let set = busbar_kernel_egress::MemberSet::new(instance, walked);
+        let mut set = busbar_kernel_egress::MemberSet::new(instance, walked);
+        set.once = true;
         sets.insert(set.name.clone(), set);
         Ok(Self {
             member_set: instance.to_owned(),

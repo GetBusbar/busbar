@@ -190,10 +190,9 @@ impl GovState {
         if !store.has_accounting().await.map_err(|e| store_error(&e))? {
             return Ok(BudgetTotal::default());
         }
-        let total = store
-            .budget(&crate::plane_driver::observation_budget_id(bucket, window))
-            .await
-            .map_err(|e| store_error(&e))?;
+        let id = crate::plane_driver::observation_budget_id(bucket, window);
+        let _claim = self.observation_claims.claim_async(id.clone()).await;
+        let total = store.budget(&id).await.map_err(|e| store_error(&e))?;
         self.cache_observation_total(bucket, window, total.clone());
         Ok(total)
     }

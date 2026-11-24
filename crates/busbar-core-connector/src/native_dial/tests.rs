@@ -208,7 +208,7 @@ fn a_redirect_is_the_far_ends_failure_never_the_callers() {
 fn taken(one: &mut Stream, room: usize) -> Vec<(Vec<u8>, bool, Option<bool>)> {
     let mut buf = vec![0_u8; room];
     let mut pieces = Vec::new();
-    while let Some(piece) = take_from(one, &mut buf, false) {
+    while let Some(piece) = take_from(one, &mut buf, false, None) {
         let piece = piece.expect("a piece");
         assert_eq!(piece.kind, PieceKind::Body);
         pieces.push((buf[..piece.len].to_vec(), piece.end, one.last_text));
@@ -281,6 +281,36 @@ fn a_piece_that_states_no_kind_outside_a_message_is_not_read_as_text() {
 }
 
 #[test]
+fn an_atomic_field_block_moves_to_the_host_with_body_reads_still_chunked() {
+    let mut stream = Stream::new(1);
+    let expected = b"x-label: sample\r\n".repeat(1100);
+    for headers in [true, false] {
+        let block = SecureVec::from(expected.clone());
+        let address = block.as_slice().as_ptr();
+        stream.inbox.push_back(if headers {
+            Inbound::Head {
+                status: Some(200),
+                declared_len: None,
+                block,
+            }
+        } else {
+            Inbound::Trailers(block)
+        });
+        let mut body = [0; 16 * 1024];
+        let mut fields = SecureVec::new();
+        let piece = take_from(&mut stream, &mut body, false, Some(&mut fields))
+            .unwrap()
+            .unwrap();
+        assert_eq!(piece.kind, PieceKind::Fields);
+        assert_eq!(piece.len, expected.len());
+        assert_eq!(fields.as_slice(), expected.as_slice());
+        assert_eq!(fields.as_slice().as_ptr(), address);
+    }
+    stream.push_body(false, 0, b"sample");
+    assert_eq!(taken(&mut stream, 3).len(), 2);
+}
+
+#[test]
 fn a_byte_stream_states_no_kind_whatever_its_flags_say() {
     let mut one = Stream::new(1);
     one.push_body(false, 0, b"body");
@@ -301,11 +331,11 @@ fn the_code_a_stream_was_reset_with_is_kept_for_its_reader() {
         one.push_body(true, wire::MSG_TEXT | wire::MSG_FIN, b"last");
         one.inbox.push_back(Inbound::Reset(code));
         let mut buf = [0_u8; 16];
-        assert!(take_from(&mut one, &mut buf, false)
+        assert!(take_from(&mut one, &mut buf, false, None)
             .expect("the message")
             .is_ok());
         assert_eq!(one.close_code, None, "no code before the reset is read");
-        assert!(take_from(&mut one, &mut buf, false)
+        assert!(take_from(&mut one, &mut buf, false, None)
             .expect("the reset")
             .is_err());
         assert_eq!(one.close_code, Some(code));
@@ -314,7 +344,7 @@ fn the_code_a_stream_was_reset_with_is_kept_for_its_reader() {
     // An orderly end states no code.
     let mut one = Stream::new(1);
     one.inbox.push_back(Inbound::End);
-    let piece = take_from(&mut one, &mut [0_u8; 4], false)
+    let piece = take_from(&mut one, &mut [0_u8; 4], false, None)
         .expect("the end")
         .expect("a piece");
     assert_eq!(piece.kind, PieceKind::Completion);
@@ -337,7 +367,7 @@ mod native_exchange {
         one.push_body(true, wire::MSG_BINARY | wire::MSG_FIN, b"x");
         let mut buf = [0_u8; 64];
         let mut seen = Vec::new();
-        while let Some(piece) = take_from(&mut one, &mut buf, false) {
+        while let Some(piece) = take_from(&mut one, &mut buf, false, None) {
             let piece = piece.expect("a piece");
             seen.push((
                 piece.kind,
@@ -357,7 +387,7 @@ mod native_exchange {
         );
         assert!(!one.over, "no message, empty or not, ends the exchange");
         one.inbox.push_back(Inbound::End);
-        let end = take_from(&mut one, &mut buf, false)
+        let end = take_from(&mut one, &mut buf, false, None)
             .expect("the end")
             .expect("a piece");
         assert_eq!(
@@ -367,7 +397,7 @@ mod native_exchange {
         );
         assert!(one.over);
         assert!(
-            take_from(&mut one, &mut buf, false).is_none(),
+            take_from(&mut one, &mut buf, false, None).is_none(),
             "nothing after it"
         );
     }
