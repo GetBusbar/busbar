@@ -53,3 +53,15 @@ fn the_os_draw_is_a_unit() {
         assert!((0.0..1.0).contains(&u), "{u}");
     }
 }
+
+#[test]
+fn wide_ratio_backoff_keeps_doubling_until_its_cap() {
+    let backoff = Backoff::new(Duration::from_nanos(1), Duration::from_secs(10));
+    assert_eq!(backoff.ceiling(33), Duration::from_nanos(1_u64 << 32));
+    assert_eq!(backoff.ceiling(35), backoff.cap);
+    assert_eq!(backoff.ceiling(u32::MAX), backoff.cap);
+    assert_eq!(
+        Backoff::new(Duration::ZERO, Duration::MAX).ceiling(u32::MAX),
+        FLOOR
+    );
+}

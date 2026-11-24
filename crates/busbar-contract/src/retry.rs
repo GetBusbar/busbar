@@ -37,12 +37,15 @@ impl Backoff {
     /// Failure `failures`' (1-based) ceiling: `min(base · 2^(failures-1), cap)`.
     #[must_use]
     pub fn ceiling(&self, failures: u32) -> Duration {
-        let doublings = failures.saturating_sub(1).min(31);
-        self.base
-            .checked_mul(1_u32 << doublings)
-            .unwrap_or(self.cap)
-            .min(self.cap)
-            .max(self.floor)
+        let mut ceiling = self.base;
+        let mut remaining = failures.saturating_sub(1);
+        // Duration's multiplier is a u32. Large ratios can require more than 31 doublings.
+        while remaining > 0 && !ceiling.is_zero() && ceiling < self.cap {
+            let step = remaining.min(31);
+            ceiling = ceiling.saturating_mul(1_u32 << step);
+            remaining -= step;
+        }
+        ceiling.min(self.cap).max(self.floor)
     }
 
     /// Failure `failures`' wait under FULL JITTER: uniform in `[0, ceiling]`, at least `floor`.
