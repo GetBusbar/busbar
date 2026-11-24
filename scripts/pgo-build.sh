@@ -57,8 +57,8 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
 # ── THE RELEASE KEY, BEFORE ANY PHASE COMPILES ANYTHING ─────────────────────────────────────────
-# This script is a producer of SHIPPED BYTES on two paths: scripts/release-build.sh drives it for
-# every PGO target, and the removed docker.yml drives it DIRECTLY for both image legs, with
+# This script builds the benchmark image only (pgo-image-arm64); the shipped bytes are built by the
+# shared release tooling (busbar-release build, the one release recipe; scripts/release-build.sh is gone). Historically the removed docker.yml drove it DIRECTLY for both image legs, with
 # BUSBAR_RELEASE_PUBKEY on the step's own env: block. Both optimized builds bake the key in through
 # plugin-sign's `option_env!`, a compile-time read that is silently `None` when the variable is
 # absent - which is how images shipped that could not verify any first-party plugin (2026-08-02).
@@ -103,7 +103,7 @@ TARGET_SEG="${TARGET:+$TARGET/}"
 # Linux (ld64/link.exe have no such flag, and BOLT does not apply), hence the gate on the
 # EFFECTIVE triple — the explicit --target when given, the host otherwise, so a host build on a
 # Linux box gets the same link a --target build does. Applied to the OPTIMIZED build only: the
-# instrumented binary trains and is never shipped. release-build.sh's non-PGO arm mirrors this
+# instrumented binary trains and is never shipped. the release tooling's untrained arm mirrors this
 # (same case, same flag) so the two arms stay byte-identical minus the profile.
 EFFECTIVE_TRIPLE="${TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
 # THREE binutils interactions make --emit-relocs more than one flag (the first CI arm64 build
@@ -154,7 +154,7 @@ fi
 # binary needs no Visual C++ Redistributable. Carried here because this script sets RUSTFLAGS, and an
 # explicit RUSTFLAGS makes cargo ignore .cargo/config.toml's target.<triple>.rustflags, which holds
 # the same flag for every other build. Joins both phases, like LSE_FLAG. Windows declares pgo:false
-# today, so this is parity with release-build.sh's non-PGO arm rather than a live branch.
+# today, so this is parity with the release tooling's untrained arm rather than a live branch.
 case "$EFFECTIVE_TRIPLE" in
   *-windows-msvc) CRT_FLAG="-Ctarget-feature=+crt-static" ;;
   *)              CRT_FLAG="" ;;
@@ -167,7 +167,7 @@ esac
 # first-party plugin cdylib built the way release builds are: 52 such absolute paths. Both prefixes
 # map to fixed names. It joins BOTH PGO phases identically: LLVM names a local-linkage function in a
 # profile by its source path, so a profile trained under one mapping misses those functions under
-# another. release-build.sh's non-PGO arm carries the same two flags. Paths with whitespace cannot
+# another. the release tooling's untrained arm carries the same two flags. Paths with whitespace cannot
 # ride RUSTFLAGS (cargo splits it on whitespace), so they are refused rather than half-applied.
 REMAP_HOME="${CARGO_HOME:-$HOME/.cargo}"
 case "$(pwd)$REMAP_HOME" in *[[:space:]]*) echo "the checkout or CARGO_HOME path contains whitespace; --remap-path-prefix cannot be passed through RUSTFLAGS" >&2; exit 1 ;; esac
@@ -213,7 +213,7 @@ rm -f "$MARKER" 2>/dev/null || true
 
 # ── A COMMITTED PROFILE, OR TRAIN ONE (owner decision D4, 2026-10-26) ──────────────────────────
 # A release builds from the profile COMMITTED for its target (release/pgo/<target>.profdata,
-# passed by scripts/release-build.sh as PGO_PROFILE). The optimized build is then a function of
+# passed as PGO_PROFILE). The optimized build is then a function of
 # the tree alone, and a second builder can reproduce it byte for byte. Training stays nondeterministic
 # (concurrency, timing), so it is done once, on purpose: PGO_TRAIN_ONLY=<path> runs phases 1-2 and
 # the merge, writes the merged profile to <path> and stops. The release tooling's `pgo-train`

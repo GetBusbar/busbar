@@ -845,13 +845,29 @@ fn the_record_format_chain_converts_in_pages_and_flips_atomically() {
     );
 }
 
-/// (h) With the production table (empty): a manifest (1, tail 2) and a format-2 manifest are both
-/// NEWER before any write; a current manifest is admitted with zero extra reads.
+/// The production chain advances 1 -> 2 without reading or rewriting any payload row.
 #[test]
-fn the_production_chain_refuses_newer_and_reads_nothing_when_current() {
-    assert!(RECORD_STEPS.is_empty());
-    assert_eq!(RECORD_FORMAT, 1);
-    for (format, tail) in [(1, 2), (2, 0)] {
+fn the_production_chain_preserves_payloads_and_refuses_future_formats() {
+    assert_eq!(RECORD_FORMAT, 2);
+    assert!(!has_step(0) && has_step(1) && !has_step(2));
+    let mem = evolve_store(3, 1, 2);
+    mem.put(
+        MANIFEST_NS,
+        CURSOR_KEY.to_vec(),
+        initial_cursor(RECORD_STEPS, 1).unwrap(),
+    );
+    assert_eq!(evolve_once(&mem, RECORD_STEPS, RECORD_FORMAT), Ok(Some(0)));
+    assert_eq!(manifest_of(&mem), manifest_bytes(2, 0));
+    assert_eq!(mem.scans.get(), 0);
+    for i in 0..3 {
+        assert_eq!(
+            mem.rows
+                .borrow()
+                .get(&(DATA_NS.0, format!("r{i:05}").into_bytes())),
+            Some(&b"v".to_vec())
+        );
+    }
+    for (format, tail) in [(2, 3), (3, 0)] {
         let mem = evolve_store(3, format, tail);
         assert_eq!(
             evolve_once(&mem, RECORD_STEPS, RECORD_FORMAT)
@@ -861,10 +877,9 @@ fn the_production_chain_refuses_newer_and_reads_nothing_when_current() {
         );
         assert_eq!(mem.commits.get(), 0);
     }
-    let mem = evolve_store(3, 1, 0);
+    let mem = evolve_store(3, 2, 0);
     assert_eq!(evolve_once(&mem, RECORD_STEPS, RECORD_FORMAT), Ok(None));
     assert_eq!((mem.scans.get(), mem.commits.get()), (0, 0));
-    assert!(!has_step(0) && !has_step(1));
 }
 
 fn attempt(nonce: u8, expires_at: u64) -> attempts::Attempt {

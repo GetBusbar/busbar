@@ -9,6 +9,51 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// What a test prints, on stdout, when it ends early in [`needs_dropped_in_plugins`].
+const DROPPED_IN_PLUGINS_SKIP: &str = "skipped: this platform does not load dropped-in plugins \
+     (busbar_plugin_loader::admit::LOADS_DROPPED_IN_PLUGINS is false)";
+
+/// The first step of a test that needs the dropped-in plugin library `needs` names (a `scripts/test-libs.sh`
+/// variable or a built example). Where the platform loads dropped-in plugins
+/// ([`crate::admit::LOADS_DROPPED_IN_PLUGINS`]) it does nothing, so an unset variable still fails the test naming
+/// it. Elsewhere the test ends here and passes: it prints one line naming the capability and `needs`, and its
+/// process exits 0. That is only sound when the process runs this one test, as cargo-nextest and a parent test
+/// that re-runs itself in a child start it (`--exact`); a process running several tests cannot end one of them
+/// early, so there the test fails with the same line.
+///
+/// # Panics
+/// Off a platform that loads dropped-in plugins, when this process was not started for one exact test.
+pub fn needs_dropped_in_plugins(needs: &str) {
+    if crate::admit::LOADS_DROPPED_IN_PLUGINS {
+        return;
+    }
+    let line = format!("{DROPPED_IN_PLUGINS_SKIP}: this test needs {needs}");
+    assert!(
+        std::env::args_os().any(|arg| arg.as_os_str() == "--exact"),
+        "{line}; run it alone (cargo nextest, or `-- --exact <test>`) to skip it"
+    );
+    // Straight to the stream, past libtest's capture, so a parent reading this child's stdout sees it.
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+    drop(out);
+    std::process::exit(0);
+}
+
+/// Whether a child test process whose stdout is `output` ended early in [`needs_dropped_in_plugins`]: a parent
+/// that re-runs a test in a child then passes without the child's witness, printing why. Never where the
+/// platform loads dropped-in plugins.
+#[must_use]
+pub fn dropped_in_plugins_skipped(output: &str) -> bool {
+    let skipped =
+        !crate::admit::LOADS_DROPPED_IN_PLUGINS && output.contains(DROPPED_IN_PLUGINS_SKIP);
+    if skipped {
+        println!("{DROPPED_IN_PLUGINS_SKIP}: the child test ended early");
+    }
+    skipped
+}
+
 /// The bytes of the cdylib example `lib_name` (a MIN-3 image for [`admit_bytes`]), found where
 /// a test looks: the variable named for it, `BUSBAR_PLUGIN_CDYLIB`, or the build profile directory.
 ///

@@ -1494,7 +1494,7 @@ fn c_session_order_timer_and_client_pieces_are_delivered_in_turn() {
     // The wake time passes while the plane is still answering the caller's message: the timer piece is
     // handed only once that answer is done, never beside it.
     let dwell = Duration::from_millis(200);
-    let wake = crate::store::monotonic_ns() + 50_000_000;
+    let wake = busbar_plugin_abi::host_side::host_vt::vt::mono() + 50_000_000;
     let mut session = Session::new(
         vec![says(TEXT, b"c")],
         vec![
@@ -1651,7 +1651,7 @@ fn the_messages_of_the_committing_answer_follow_the_101_in_the_order_written() {
 #[test]
 fn one_wake_time_serves_two_deadlines_rearmed_on_each_timer_piece() {
     let start = Instant::now();
-    let now = crate::store::monotonic_ns();
+    let now = busbar_plugin_abi::host_side::host_vt::vt::mono();
     let ms = |n: u64| now + n * 1_000_000;
     let (replaced, near, next) = (250, 50, 600);
     let ran = Session::new(

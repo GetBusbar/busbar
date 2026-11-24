@@ -984,7 +984,12 @@ impl StoreUnitCheckpoints {
                     .map_err(error)?;
                 return Ok(None);
             }
-            if head.revision >= snapshot.revision || selected.terminal.is_some() {
+            if head.revision >= snapshot.revision
+                || selected.terminal.is_some()
+                || selected.budget_by_arrival_day != snapshot.budget_by_arrival_day
+                || (selected.budget_by_arrival_day
+                    && (selected.arrived != snapshot.arrived || selected.era() != snapshot.era()))
+            {
                 return Err(refusal(
                     "running money checkpoint would overwrite selected custody",
                 ));

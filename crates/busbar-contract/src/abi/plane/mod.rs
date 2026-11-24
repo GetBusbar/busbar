@@ -329,7 +329,8 @@ pub const CLAIM_PATTERN: u32 = 1 << 2;
 pub const CLAIM_CATALOG: u32 = 1 << 3;
 /// [`Claim::flags`]: callers sign a request to this route's path (its inbound auth point).
 pub const CLAIM_SIGNED_INGRESS: u32 = 1 << 4;
-/// [`Claim::flags`]: the target is a RAW AFFIX, spelled `<prefix>*<suffix>`. It matches a request
+/// A raw-affix claim, spelled `<prefix>*<suffix>`. The undecoded request path must start with
+/// the prefix and end with the suffix. The two affixes may share bytes.
 pub const CLAIM_RAW_AFFIX: u32 = 1 << 5;
 /// [`Claim::flags`]: the target is an ENTRY FACT, the request shape whose arrival opens the entry
 pub const CLAIM_ENTRY: u32 = 1 << 6;
@@ -1453,10 +1454,10 @@ impl OutField {
 /// One record write, a destination fact the kernel applies on the record seam; its key and value
 /// bytes are in the call's `arena`.
 ///
-/// The kernel batches record writes to the store, and a write is DURABLE before the op that carried
-/// it completes: the instance reads its own write at once, and a write the store refuses fails the
-/// op. What must be decided once and for all (a replay refusal, an idempotency key, an approval
-/// redemption) is a `records.claim`, a one-time put the store answers itself.
+/// The kernel batches writes to the configured Store. The instance can read an acknowledged write
+/// immediately. A Store refusal fails the operation. Persistence across a process restart depends
+/// on the configured Store's durability. Use `records.claim` when the Store must decide a one-time
+/// put, such as a replay refusal, an idempotency key or an approval redemption.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct RecordWrite {

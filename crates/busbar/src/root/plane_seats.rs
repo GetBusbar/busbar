@@ -68,6 +68,7 @@ use busbar_kernel::plugin_records::RecordsDenied;
 use busbar_kernel::probe::{run_probers, ProbeCfg, ProbeMember, ProbeSchedule};
 use busbar_kernel::teller::Kernel;
 use busbar_kernel::upstreams::{ConfiguredUpstreams, UpstreamDef, Upstreams};
+use busbar_kernel_breaker::budget::LifetimeBudget;
 use busbar_kernel_egress::ports::{Dispatched, DurabilityUnavailable, Journal};
 use busbar_plugin_abi::host_side::caller::{transport_verdict, Accept, BoxFut, Verdict};
 use busbar_plugin_abi::need::need_flag::{TLS_NONE, TLS_REQUIRED};
@@ -154,6 +155,7 @@ pub(crate) struct CatalogSeat {
     pub(crate) plan: Arc<CatalogPlan>,
     pub(crate) sealed: super::min3_provider_catalog::SealedCatalog,
     pub(crate) groups: BTreeMap<String, CatalogMemberSet>,
+    pub(crate) budgets: RouteBudgets,
 }
 
 /// What every seat of one boot composes over.
@@ -1477,38 +1479,38 @@ fn breaker_policy(
 /// budget is lane-global, docs/circuit-breaker.md), as its concurrency slots are. A member with no
 /// cap (`-1`, the default) declares none. A capped route with no sealed destination refuses: a cap
 /// that reaches no destination would serve it uncapped.
-fn lifetime_budgets(
-    catalog: Option<&CatalogSeat>,
-    retained: &super::adapters::RetainedBreaker,
-) -> Result<
-    Vec<(
-        busbar_kernel_breaker::DestinationId,
-        Arc<busbar_kernel_breaker::budget::LifetimeBudget>,
-    )>,
-    String,
-> {
-    let Some(catalog) = catalog else {
-        return Ok(Vec::new());
-    };
-    let mut by_member = BTreeMap::<&str, Arc<busbar_kernel_breaker::budget::LifetimeBudget>>::new();
-    let mut budgets = Vec::new();
-    for (pair, target) in catalog.plan.targets() {
+pub(crate) fn lifetime_budgets(
+    plan: &CatalogPlan,
+    sealed: &super::min3_provider_catalog::SealedCatalog,
+    prior: Option<&MemberBudgets>,
+) -> Result<(MemberBudgets, RouteBudgets), String> {
+    let mut by_member = MemberBudgets::new();
+    let mut routes = RouteBudgets::default();
+    for (pair, target) in plan.targets() {
         if target.max_requests < 0 {
             continue;
         }
-        let association = catalog
-            .sealed
+        let destination = sealed
             .associations
             .get(pair)
-            .ok_or("a member's max_requests has no sealed destination to cap")?;
-        let budget = by_member.entry(target.member.as_str()).or_insert_with(|| {
-            retained.carried_budget(target.member.as_str(), target.max_requests)
+            .ok_or("a member's max_requests has no sealed destination to cap")?
+            .destination;
+        let member = target.member.as_str();
+        let (_, budget) = by_member.entry(member.to_owned()).or_insert_with(|| {
+            let budget = prior
+                .and_then(|prior| prior.get(member))
+                .map(|(_, budget)| Arc::clone(budget))
+                .unwrap_or_else(|| Arc::new(LifetimeBudget::limited(target.max_requests)));
+            (target.max_requests, budget)
         });
-        budgets.push((association.destination, Arc::clone(budget)));
+        routes.insert(destination, Arc::clone(budget));
     }
-    retained.keep_budgets_of(&by_member.keys().copied().collect());
-    Ok(budgets)
+    Ok((by_member, routes))
 }
+
+/// One ledger per capped catalog member. A lower cap is applied only at publication.
+pub(crate) type MemberBudgets = BTreeMap<String, (i64, Arc<LifetimeBudget>)>;
+type RouteBudgets = foldhash::HashMap<busbar_kernel_breaker::DestinationId, Arc<LifetimeBudget>>;
 
 /// Each destination the seat walks, with the route its learned breaker health is kept under across
 /// applies: a catalog member's route by its walk group and qualified member (its catalog association), a
@@ -1641,6 +1643,9 @@ fn egress_of(
             breaker_routes(seat, catalog),
             policy,
             (hard_down_cooldown_secs, max_honored_retry_after_secs),
+            catalog
+                .map(|catalog| catalog.budgets.clone())
+                .unwrap_or_default(),
         )
         .map_err(|why| format!("plane `{instance}`: {why}"))?;
     // `/stats` reads each lane through the instance's retained breaker by this generation's names.
@@ -1650,11 +1655,6 @@ fn egress_of(
             .iter()
             .map(|(destination, name)| (*destination, name.as_str())),
     );
-    for (destination, budget) in lifetime_budgets(catalog, retained)? {
-        breaker
-            .share_budget(destination, budget)
-            .map_err(|why| format!("plane `{instance}`: {why}"))?;
-    }
     Ok(busbar_kernel::plane_driver::Egress {
         caller: owner,
         conns: Arc::clone(&table.conns),

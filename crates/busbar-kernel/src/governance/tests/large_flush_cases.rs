@@ -366,7 +366,7 @@ async fn raw_entry_identity_survives_unknown_budget_flush_and_later_same_timesta
             .await
             .unwrap();
         for (era, expected) in [(old, CONCURRENT_INPUT), (new, NEXT_INPUT)] {
-            let name = super::super::era_lane(era, MODEL);
+            let name = cohort_model(BudgetEra::at(era, now), MODEL);
             let segment = dated.models.iter().find(|row| row.model == name).unwrap();
             assert_eq!(
                 Count::from_stored(
@@ -391,8 +391,95 @@ async fn raw_entry_identity_survives_unknown_budget_flush_and_later_same_timesta
             .1
             .iter()
             .flat_map(|(_, _, delta)| &delta.models)
-            .all(|row| row.model != super::super::era_lane(new, MODEL)));
+            .all(|row| row.model != cohort_model(BudgetEra::at(new, now), MODEL)));
     }
+}
+
+#[tokio::test]
+async fn source_days_and_historical_remainders_survive_native_flush_and_hydration() {
+    let (store, gov, key, now) = setup("vk_source_day_flush").await;
+    let opening = RawRateEra::entry(0, EntryId([9; 12]));
+    let legacy = RawRateEra::legacy(0);
+    let cohorts = [
+        (BudgetEra::from(legacy), 2),
+        (BudgetEra::from(opening), 3),
+        (BudgetEra::at(legacy, 0), 5),
+        (BudgetEra::at(opening, 0), 7),
+        (BudgetEra::at(opening, SECS_PER_DAY), 11),
+    ];
+    {
+        let mut cells = gov.budget.write(&key.id);
+        let cell = cells
+            .entry(key.id.as_str().into())
+            .or_insert_with(|| BudgetCell::fresh(0));
+        for (cohort, count) in cohorts {
+            cell.accrue_cohort(
+                MODEL,
+                cohort,
+                &BTreeMap::from([("input".into(), whole_count(count))]),
+            )
+            .unwrap();
+            cell.fee_eras.charge(cohort);
+            cell.requests += 1;
+            cell.billable_requests += 1;
+        }
+        cell.dirty = true;
+        cell.last_touch = now;
+    }
+    assert_eq!(gov.flush_budgets().await, 1);
+    let plain = store.ledger().get_usage(&key.id, 0).await.unwrap();
+    assert_eq!((plain.requests, plain.billable_requests), (5, 5));
+    assert_eq!(plain.models.len(), 1);
+    assert_eq!(input(store.core().as_ref(), &key.id, 0).await, 28);
+    let dated = store
+        .ledger()
+        .get_usage(&era_bucket(&key.id), 0)
+        .await
+        .unwrap();
+    assert_eq!(dated.models.len(), 8);
+    for (cohort, count) in &cohorts[1..] {
+        for (name, unit, expected) in [
+            (cohort_model(*cohort, MODEL), "input", *count),
+            (cohort_tag(*cohort), ERA_FEE_UNIT, 1),
+        ] {
+            let row = dated.models.iter().find(|row| row.model == name).unwrap();
+            assert_eq!(
+                Count::from_stored(row.usage_units[unit], row.scale).unwrap(),
+                whole_count(expected)
+            );
+        }
+    }
+    let check_baselines = |gov: &GovState| {
+        let cells = gov.budget.read(&key.id);
+        let cell = &cells[key.id.as_str()];
+        assert_eq!(cell.models.len(), cohorts.len());
+        assert!(ExactUsageDelta::of(cell, false).is_zero());
+        assert!(ExactUsageDelta::of(cell, true).is_zero());
+        let fees: BTreeMap<_, _> = cell.fee_eras.split(cell.billable_requests).collect();
+        for (cohort, count) in cohorts {
+            let model = cell
+                .models
+                .iter()
+                .find(|row| row.cohort() == cohort)
+                .unwrap();
+            assert_eq!(model.cur["input"], whole_count(count));
+            assert_eq!(model.cur, model.flushed);
+            assert_eq!(model.cur, model.flushed_era);
+            assert_eq!(fees[&cohort], 1);
+        }
+    };
+    check_baselines(&gov);
+    drop(gov);
+    let restarted = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    restarted
+        .hydrate_budgets_async(&model(&[]), now)
+        .await
+        .unwrap();
+    check_baselines(&restarted);
+    assert_eq!(restarted.flush_budgets().await, 0);
+    assert_eq!(store.batches.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE EXTENSIONS BLOB'S BYTES (THE DESIGN, the shared mechanism: "every operation carries the
+//! Statement extension entries contain a little-endian `u16` key length, the UTF-8 key,
+//! a little-endian `u32` value length, and the value bytes.
 
-/// The entries `entries` encode to, in order. An entry whose key or value is past its length
+/// Encode entries in order, skipping entries whose key or value length exceeds its wire width.
 #[must_use]
 pub fn encode(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -126,7 +127,8 @@ pub fn span_records(extensions: &[u8]) -> Result<bool, String> {
     })
 }
 
-/// The length of the bytes [`encode`] writes for `entries`: what [`concat`] is sized by.
+/// The array size for [`concat`]. For encodable entries, it equals the byte count from [`encode`].
+/// The const encoder rejects oversized entries. The dynamic encoder skips them.
 #[must_use]
 pub const fn entries_len(entries: &[(&str, &[u8])]) -> usize {
     let mut n = 0;
