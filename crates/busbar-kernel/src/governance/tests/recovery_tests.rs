@@ -63,12 +63,7 @@ impl RecoverySink for Journal {
                 .collect();
         }
         if self.rival_before_keep.swap(false, Ordering::SeqCst) {
-            let mut selected = self.selected.lock().unwrap();
-            for event in events.iter().filter(|event| event.revision == 0) {
-                let mut rival = event.clone();
-                rival.body_fingerprint[0] ^= 0xff;
-                selected.push(rival);
-            }
+            self.select_rivals(events);
         }
         if self.foreign_before_keep.swap(false, Ordering::SeqCst) {
             if let Some(first) = events.first() {
@@ -87,6 +82,12 @@ impl RecoverySink for Journal {
         out
     }
     async fn persist(&self, event: &RecoveryEvent) -> Result<(), RecoveryError> {
+        // A keep batch of one never reaches `persist_batch`: `RecoveryBook::keep_batch` routes it
+        // to `keep`, which calls this. So the R0 rival hook fires here too, before the first
+        // Intent (revision 0) is kept, and only once: inside `persist_batch` it is consumed first.
+        if event.revision == 0 && self.rival_before_keep.swap(false, Ordering::SeqCst) {
+            self.select_rivals(std::slice::from_ref(event));
+        }
         self.persists.fetch_add(1, Ordering::Relaxed);
         self.persisted_ops
             .lock()
@@ -281,6 +282,17 @@ impl RecoverySink for Journal {
     }
 }
 impl Journal {
+    /// R0: a second writer selects a rival Intent (same operation, another body) for every
+    /// revision-0 event of `events`: the head moved between the batch snapshot and the keep.
+    fn select_rivals(&self, events: &[RecoveryEvent]) {
+        let mut selected = self.selected.lock().unwrap();
+        for event in events.iter().filter(|event| event.revision == 0) {
+            let mut rival = event.clone();
+            rival.body_fingerprint[0] ^= 0xff;
+            selected.push(rival);
+        }
+    }
+
     fn make_foreign(&self, operation_id: [u8; 16], owner_node: u64) {
         let mut selected = self.selected.lock().unwrap();
         let chain = selected
