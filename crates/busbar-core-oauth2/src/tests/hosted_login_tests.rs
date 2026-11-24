@@ -1815,6 +1815,9 @@ async fn a_callback_whose_plugin_never_ran_warns_busbar_4068() {
 
 // ---- FINISH-g4 round 4 (6): every failure exit clears the login cookie ----------------------
 
+/// A login guard sink that keeps nothing (so this walk never touches [`GATE_SINK`]).
+fn drop_gate_rows(_: &str, _: &str, _: &'static str, _: &str) {}
+
 /// The `Set-Cookie` values of `resp`.
 fn set_cookies(resp: &Response) -> Vec<String> {
     resp.headers()
@@ -1864,7 +1867,7 @@ async fn every_failure_exit_clears_the_login_cookie() {
     // The sender's per-source budget spent: the 429 before the claim.
     let policy = busbar_kernel::auth::login_limits::LoginLimitsPolicy::default();
     let budget = policy.source.submissions_per_minute as usize;
-    let guard = busbar_kernel::auth::login_limits::LoginGuard::with_sink(capture_gate_sink);
+    let guard = busbar_kernel::auth::login_limits::LoginGuard::with_sink(drop_gate_rows);
     guard.configure(policy);
     let mut door = FakeDoor::answering(identify());
     door.claim = StateClaim::Replayed;
