@@ -60,6 +60,7 @@ fn event(operation: u8, action: &str) -> PendingAudit {
         operation: [operation; 16],
         prepared: None,
         confirmation: None,
+        class: AuditClass::Background,
     }
 }
 
@@ -115,7 +116,7 @@ async fn native_full_queue_refuses_the_new_event_and_preserves_the_accepted_orig
 async fn native_unknown_original_is_not_published_until_its_exact_applied_replay() {
     let (backend, _, native, log) = fixture().await;
     let queue = PendingAuditQueue::new(4);
-    queue.enqueue(event(1, "safe|action"));
+    queue.push_test(event(1, "safe|action"));
     backend.lose_reply.store(true, Ordering::SeqCst);
     assert!(drain_native(&queue, &log, native.clone()).await.is_err());
     assert_eq!(queue.len(), 1);
@@ -143,8 +144,8 @@ async fn native_unknown_original_is_not_published_until_its_exact_applied_replay
 async fn native_cancelled_drain_keeps_original_envelope_operation_and_queue_position() {
     let (backend, _, native, log) = fixture().await;
     let queue = PendingAuditQueue::new(2);
-    queue.enqueue(event(2, "cancelled"));
-    queue.enqueue(event(3, "second"));
+    queue.push_test(event(2, "cancelled"));
+    queue.push_test(event(3, "second"));
     backend.hang.store(true, Ordering::SeqCst);
     assert!(tokio::time::timeout(
         std::time::Duration::from_millis(10),
@@ -206,7 +207,7 @@ async fn native_restore_retains_tampered_legacy_preimage_and_continues_its_actua
     assert_eq!(log.list_filtered(0, 10, None, None)[0].hash, record.hash);
     native.storage.ready.store(true, Ordering::Release);
     let queue = PendingAuditQueue::new(2);
-    queue.enqueue(event(4, "next"));
+    queue.push_test(event(4, "next"));
     drain_native(&queue, &log, native).await.unwrap();
     let served = log.list_filtered(0, 10, None, None);
     assert_eq!(served[0].prev_hash, record.hash);
@@ -256,7 +257,7 @@ async fn a_node_opens_its_own_chain_beside_the_single_chain_it_upgraded_from() {
     let (upgraded, log, restored) = node(&backend, "node_00000000000000aa").await;
     assert_eq!(restored.records, 1, "the single chain is read in place");
     let queue = PendingAuditQueue::new(2);
-    queue.enqueue(event(21, "after.upgrade"));
+    queue.push_test(event(21, "after.upgrade"));
     drain_native(&queue, &log, upgraded).await.unwrap();
     let served = log.list_filtered(0, 10, None, None);
     let new = served

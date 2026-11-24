@@ -282,6 +282,10 @@ pub const FILE_LOGS_DROPPED_TOTAL: &str = "busbar_file_logs_dropped_total";
 
 /// Terminal audit originals refused before native confirmation (no labels).
 pub const AUDIT_STAGE_FAILURES_TOTAL: &str = "busbar_audit_stage_failures_total";
+
+/// Rows the admin audit queue refused, by class (`operator`: a mutation refused before it acted;
+/// `unit`, `engine`, `background`: a row its owner now holds). Never a loss (PERF-1-AUDIT C.4).
+pub const AUDIT_QUEUE_REFUSALS_TOTAL: &str = "busbar_audit_queue_refusals_total";
 pub const EXPORT_DROPPED_TOTAL: &str = "busbar_export_dropped_total";
 pub const EXPORT_CAPTURE_REFUSALS_TOTAL: &str = "busbar_export_capture_refusals_total";
 pub const EXPORT_INTEGRITY_FAILURES_TOTAL: &str = "busbar_export_audit_integrity_failures_total";

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::audit::journal::NeutralBody;
@@ -389,6 +389,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "admin.restart",
     "admin.retired_header",
     "amend_rate_history",
+    "audit.backpressure",
     "auth.admin_chain_put",
     "auth.cache_flush",
     "auth.login_account_locked",
@@ -1125,6 +1126,126 @@ impl PlaneAuditLog {
 /// Shared bound for native audit originals and logical export first-loss reservations.
 pub const MAX_PENDING_AUDIT: usize = 256;
 
+/// Of that bound, the room kept for operator rows (PERF-1-AUDIT C.2): no other class ever uses
+/// it, so data-path load cannot starve an operator's evidence.
+pub const OPERATOR_AUDIT_ROOM: usize = MAX_PENDING_AUDIT / 4;
+
+/// What an operator refused for want of an audit place is told to wait, in seconds
+/// (`Retry-After` of the 503 `audit_unavailable` answer).
+pub const AUDIT_RETRY_AFTER_S: u64 = 1;
+
+/// The most queued originals one drain pass appends in one journal group (PERF-1-AUDIT C.3).
+const DRAIN_GROUP: usize = 64;
+
+/// How often, and how long apart, a request retries handing the rows it holds to the queue
+/// before the queue's own hold takes them and the request reports its publication unconfirmed.
+const HELD_TRANSFER_TRIES: u32 = 100;
+const HELD_TRANSFER_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// WHO OWNS A ROW the bounded queue cannot take, and so what becomes of it (PERF-1-AUDIT C.2).
+/// No class drops: an operator row is written on a place reserved before its mutation (no
+/// place: the mutation is refused before it happens); every other row is HELD by its owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditClass {
+    /// A row of an admin request (under [`confirmed_request`]): written on a reserved place.
+    Operator,
+    /// A row about a data-path unit ([`crate::plane_driver::CoreAudit`]): held, in order, and
+    /// while held rows exceed their byte bound new units are refused at admission.
+    Unit,
+    /// An engine event: on refusal it stays due in its coalescer (`data.coalesced` counts).
+    Engine,
+    /// Any other host row (a plugin refusal, a key or session row): held, in order.
+    Background,
+}
+
+impl AuditClass {
+    /// The `class` label of `busbar_audit_queue_refusals_total`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::Unit => "unit",
+            Self::Engine => "engine",
+            Self::Background => "background",
+        }
+    }
+}
+
+/// No operator audit place is free: the request is refused before anything is performed. The
+/// door answers 503 `audit_unavailable` with `Retry-After: retry_after_s`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditUnavailable {
+    pub retry_after_s: u64,
+}
+
+impl std::fmt::Display for AuditUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the admin audit has no room for this request's evidence; nothing was performed \
+             (retry after {}s)",
+            self.retry_after_s
+        )
+    }
+}
+
+/// What the queue did with an original it was offered. There is no third answer: it never
+/// drops one.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offered {
+    /// In the bounded queue, in line for the drain.
+    Queued,
+    /// Held by the queue owner outside the bound, in order; the drain moves it in as room frees.
+    Held,
+}
+
+/// ONE RESERVED OPERATOR PLACE in the bounded queue, taken before a mutation (PERF-1-AUDIT C.2).
+/// Writing the row consumes it ([`Self::fill`] cannot fail: the room was reserved); a place
+/// dropped unused returns to the operator room.
+#[must_use]
+pub struct AuditPlace {
+    queue: &'static PendingAuditQueue,
+    spent: bool,
+}
+
+impl AuditPlace {
+    /// Reserve one place in the operator room of the process's admin audit queue.
+    ///
+    /// # Errors
+    /// [`AuditUnavailable`] when the operator room is spent: perform nothing.
+    pub fn reserve() -> Result<Self, AuditUnavailable> {
+        PENDING_AUDIT.reserve()
+    }
+
+    /// Write `p` on this place.
+    fn fill(mut self, mut p: PendingAudit) {
+        p.class = AuditClass::Operator;
+        self.spent = true;
+        let mut q = self.queue.lock_rows();
+        q.operator_reserved = q.operator_reserved.saturating_sub(1);
+        q.operator_queued += 1;
+        q.queued.push_back(p);
+    }
+}
+
+impl Drop for AuditPlace {
+    fn drop(&mut self) {
+        if !self.spent {
+            let mut q = self.queue.lock_rows();
+            q.operator_reserved = q.operator_reserved.saturating_sub(1);
+        }
+    }
+}
+
+/// Count one refusal of `class` (`busbar_audit_queue_refusals_total{class}`) and raise the
+/// coalesced `audit.backpressure` engine event. Never called with the queue's lock held.
+fn note_refusal(class: AuditClass) {
+    metrics::counter!(crate::snapshot::AUDIT_QUEUE_REFUSALS_TOTAL, "class" => class.label())
+        .increment(1);
+    crate::audit::events::engine_event(crate::audit::events::audit_backpressure(class.label()));
+}
+
 /// Confirmation observers for one administrative execution, independent of queue custody.
 #[derive(Default)]
 pub struct AuditRequest {
@@ -1138,6 +1259,88 @@ pub struct AuditRequest {
     request_id: Option<String>,
     /// The caller's correlation in scope when the request began, carried the same way.
     correlation: Option<crate::admin::gate::Correlation>,
+    /// Operator places reserved for this request's rows before its first effect (C.2).
+    places: Mutex<Vec<AuditPlace>>,
+    /// Rows the request wrote with no place left: HELD by the request, in order, and handed to
+    /// the queue before it answers ([`confirmed_request`]); on drop, to the queue's own hold.
+    held: Mutex<Vec<PendingAudit>>,
+}
+
+impl AuditRequest {
+    /// Take custody of one of this request's rows: on a place (its own, else a fresh one), or
+    /// held behind the rows it already holds.
+    fn accept(&self, p: PendingAudit) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_empty() {
+            let own = self.places.lock().unwrap_or_else(|e| e.into_inner()).pop();
+            let place = match own {
+                Some(place) => Some(place),
+                None => AuditPlace::reserve().ok(),
+            };
+            if let Some(place) = place {
+                drop(held);
+                place.fill(p);
+                return;
+            }
+        }
+        held.push(p);
+    }
+
+    /// The first row this request holds, if any.
+    fn take_held(&self) -> Option<PendingAudit> {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        (!held.is_empty()).then(|| held.remove(0))
+    }
+
+    fn return_held(&self, p: PendingAudit) {
+        self.held
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(0, p);
+    }
+
+    /// Hand every held row to the queue's own hold, in order (they keep their observers).
+    fn surrender_held(&self) {
+        let held = std::mem::take(&mut *self.held.lock().unwrap_or_else(|e| e.into_inner()));
+        for mut p in held {
+            p.class = AuditClass::Background;
+            match PENDING_AUDIT.offer(p) {
+                Offered::Queued | Offered::Held => {}
+            }
+        }
+    }
+}
+
+impl Drop for AuditRequest {
+    /// A task that outlived its request may have written a row after it answered: that row
+    /// is never lost with the request; the queue's own hold takes it.
+    fn drop(&mut self) {
+        self.surrender_held();
+    }
+}
+
+/// Hand the rows `request` holds to the queue on places, draining between attempts; after
+/// [`HELD_TRANSFER_TRIES`] the queue's own hold takes the rest and the request fails.
+async fn transfer_held(request: &AuditRequest) {
+    let mut tries = 0;
+    while let Some(p) = request.take_held() {
+        match AuditPlace::reserve() {
+            Ok(place) => place.fill(p),
+            Err(_) => {
+                request.return_held(p);
+                if tries >= HELD_TRANSFER_TRIES {
+                    request.surrender_held();
+                    request.failed.store(true, Ordering::Release);
+                    return;
+                }
+                tries += 1;
+                if let Err(error) = flush_pending().await {
+                    tracing::debug!(%error, "admin audit drain did not free room yet");
+                }
+                tokio::time::sleep(HELD_TRANSFER_PAUSE).await;
+            }
+        }
+    }
 }
 
 tokio::task_local! {
@@ -1316,9 +1519,43 @@ pub fn emit_row_now(row: AuditRowInput) {
 pub fn emit_row_at(mut row: AuditRowInput, at_ms: u64) {
     stamp_request_context(&mut row);
     let suffix = row4_suffix(at_ms, &row);
+    submit_row(ADMIN_LOG, suffix, EventOrigin::Mutation, class_in_scope());
+}
+
+/// The class of a row written here: an operator row inside an admin request, else a host row.
+fn class_in_scope() -> AuditClass {
+    if current_request().is_some() {
+        AuditClass::Operator
+    } else {
+        AuditClass::Background
+    }
+}
+
+/// Hand one row to its owner (PERF-1-AUDIT C.1): an operator row to its request (a place, or
+/// the request's hold); any other to the queue, which queues or holds it. Nothing here drops.
+fn submit_row(scope: &str, suffix: Vec<u8>, origin: EventOrigin, class: AuditClass) {
     drain_pending_audit();
-    enqueue_pending_audit(ADMIN_LOG, suffix, EventOrigin::Mutation);
+    let pending = pending_audit_of(scope, suffix, origin, class);
+    match (class, current_request()) {
+        (AuditClass::Operator, Some(request)) => request.accept(pending),
+        _ => match PENDING_AUDIT.offer(pending) {
+            Offered::Queued | Offered::Held => {}
+        },
+    }
     drain_pending_audit();
+}
+
+/// An engine event's row: queued, or refused back to the caller (its coalescer keeps it due).
+/// `true` when the queue took it.
+#[must_use]
+pub(crate) fn try_emit_engine_row(mut row: AuditRowInput) -> bool {
+    stamp_request_context(&mut row);
+    let suffix = row4_suffix(busbar_kernel::store::now_ms(), &row);
+    drain_pending_audit();
+    let pending = pending_audit_of(ADMIN_LOG, suffix, EventOrigin::Mutation, AuditClass::Engine);
+    let queued = PENDING_AUDIT.try_enqueue_original(pending).is_ok();
+    drain_pending_audit();
+    queued
 }
 
 fn note_request_row() {
@@ -1356,15 +1593,36 @@ fn request_confirmation() -> Option<Arc<AtomicBool>> {
 
 /// Run one request and confirm its exact emitted events before publishing the result.
 /// Cancellation drops only observers: queued originals retain their native replay custody.
+///
+/// THE ADMIN GATE'S AUDIT PLACE (PERF-1-AUDIT C.2): one operator place is reserved BEFORE
+/// `future` runs; a handler writing more rows takes more as it writes them, and a row that finds
+/// none is held by the request and handed over before it answers.
+///
+/// # Errors
+/// [`AuditUnavailable`] when no operator place is free: `future` never ran, nothing was
+/// performed; the door answers 503 `audit_unavailable` with `Retry-After`.
 pub async fn confirmed_request<F: std::future::Future>(
     future: F,
-) -> (F::Output, RecordStoreResult<()>) {
+) -> Result<(F::Output, RecordStoreResult<()>), AuditUnavailable> {
+    let place = AuditPlace::reserve()?;
     let request = Arc::new(AuditRequest {
+        confirmations: Mutex::default(),
+        context: Mutex::default(),
+        failed: AtomicBool::new(false),
+        recorded: AtomicBool::new(false),
         request_id: crate::admin::gate::request_id_in_scope(),
         correlation: crate::admin::gate::correlation_in_scope(),
-        ..AuditRequest::default()
+        places: Mutex::new(vec![place]),
+        held: Mutex::default(),
     });
     let result = scope_request(Some(request.clone()), future).await;
+    transfer_held(&request).await;
+    // A place the request did not use returns to the operator room.
+    request
+        .places
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
     let confirmations = request
         .confirmations
         .lock()
@@ -1391,7 +1649,7 @@ pub async fn confirmed_request<F: std::future::Future>(
             "request audit publication remains unconfirmed".into(),
         )))
     };
-    (result, publication)
+    Ok((result, publication))
 }
 
 /// One admin-audit mutation waiting for its durable write. `scope` plus the
@@ -1425,24 +1683,43 @@ struct PendingAudit {
     scope: String,
     suffix: Vec<u8>,
     origin: EventOrigin,
-    /// Logical identity is installed before any native planning or send.
+    /// Logical identity is installed before any native planning or send. All zero when entropy
+    /// failed at creation: the drain mints it before it plans (never a loss, C.4).
     operation: [u8; 16],
     /// Exact source envelope survives unknown outcomes and cancelled drains.
     prepared: Option<PreparedAudit>,
     /// Observers never own, cancel or replace this queued original.
     confirmation: Option<Arc<AtomicBool>>,
+    /// Whose room the original takes in the bounded queue.
+    class: AuditClass,
 }
 
+/// THE ADMIN AUDIT QUEUE: `cap` originals in line for the native drain, of which
+/// `operator_room` are kept for operator rows on reserved places. There is no dropping entry
+/// (PERF-1-AUDIT C.1): [`Self::try_enqueue_original`] returns the exact original on refusal,
+/// [`Self::offer`] queues or HOLDS it, [`AuditPlace::fill`] writes on reserved room.
 struct PendingAuditQueue {
     rows: Mutex<PendingAuditRows>,
-
-    dropped: AtomicU64,
+    /// `held_bytes`, readable without the lock (the admission check reads it per unit).
+    held_bytes: std::sync::atomic::AtomicUsize,
     cap: usize,
+    operator_room: usize,
 }
 
 struct PendingAuditRows {
     queued: VecDeque<PendingAudit>,
     draining: bool,
+    /// Operator originals in `queued`.
+    operator_queued: usize,
+    /// Operator places reserved and not yet written or returned.
+    operator_reserved: usize,
+    /// Originals the bound refused, held in order outside it; the drain moves them in.
+    held: VecDeque<PendingAudit>,
+    /// Suffix bytes of `held` (the unit-row backpressure bound reads it).
+    held_bytes: usize,
+    /// The journal group in flight (C.3): its logical operation and how many front originals
+    /// it covers. Pinned before the store is asked; replayed until a definite answer.
+    group: Option<([u8; 16], usize)>,
 }
 
 struct PendingAuditDrain<'a> {
@@ -1453,11 +1730,7 @@ struct PendingAuditDrain<'a> {
 impl Drop for PendingAuditDrain<'_> {
     fn drop(&mut self) {
         if self.active {
-            self.queue
-                .rows
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .draining = false;
+            self.queue.lock_rows().draining = false;
         }
     }
 }
@@ -1468,56 +1741,121 @@ impl PendingAuditQueue {
             rows: Mutex::new(PendingAuditRows {
                 queued: VecDeque::new(),
                 draining: false,
+                operator_queued: 0,
+                operator_reserved: 0,
+                held: VecDeque::new(),
+                held_bytes: 0,
+                group: None,
             }),
-            dropped: AtomicU64::new(0),
+            held_bytes: std::sync::atomic::AtomicUsize::new(0),
             cap,
+            operator_room: cap / 4,
         }
     }
 
-    fn enqueue(&self, p: PendingAudit) {
-        if self.try_enqueue(p).is_err() {
-            self.record_gap();
+    fn lock_rows(&self) -> std::sync::MutexGuard<'_, PendingAuditRows> {
+        self.rows.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether one more original of `class` fits its room.
+    fn fits(&self, q: &PendingAuditRows, class: AuditClass) -> bool {
+        if class == AuditClass::Operator {
+            q.operator_queued + q.operator_reserved < self.operator_room
+        } else {
+            q.queued.len().saturating_sub(q.operator_queued)
+                < self.cap.saturating_sub(self.operator_room)
         }
     }
 
-    fn try_enqueue(&self, p: PendingAudit) -> RecordStoreResult<()> {
-        self.try_enqueue_background(p)
-            .inspect_err(|_| request_failed())
+    fn admit(q: &mut PendingAuditRows, p: PendingAudit) {
+        if p.class == AuditClass::Operator {
+            q.operator_queued += 1;
+        }
+        q.queued.push_back(p);
+    }
+
+    /// Move held originals into the bound while they fit, oldest first.
+    fn refill(&self, q: &mut PendingAuditRows) {
+        while q.held.front().is_some_and(|p| self.fits(q, p.class)) {
+            let Some(p) = q.held.pop_front() else { break };
+            q.held_bytes = q.held_bytes.saturating_sub(p.suffix.len());
+            Self::admit(q, p);
+        }
+        self.held_bytes.store(q.held_bytes, Ordering::Relaxed);
+    }
+
+    /// The confirmed front original leaves; held ones move into the room it freed.
+    fn pop_confirmed(&self, q: &mut PendingAuditRows) {
+        if let Some(p) = q.queued.pop_front() {
+            if p.class == AuditClass::Operator {
+                q.operator_queued = q.operator_queued.saturating_sub(1);
+            }
+        }
+        self.refill(q);
+    }
+
+    /// Reserve one operator place (PERF-1-AUDIT C.2).
+    fn reserve(&'static self) -> Result<AuditPlace, AuditUnavailable> {
+        {
+            let mut q = self.lock_rows();
+            if q.operator_queued + q.operator_reserved < self.operator_room {
+                q.operator_reserved += 1;
+                return Ok(AuditPlace {
+                    queue: self,
+                    spent: false,
+                });
+            }
+        }
+        note_refusal(AuditClass::Operator);
+        Err(AuditUnavailable {
+            retry_after_s: AUDIT_RETRY_AFTER_S,
+        })
     }
 
     /// Transfer a background original without borrowing an unrelated request's audit context.
-    fn try_enqueue_background(&self, p: PendingAudit) -> RecordStoreResult<()> {
-        self.try_enqueue_original(p).map_err(|refused| refused.1)
+    /// A refused original is returned to the caller, which keeps it (or fails its request).
+    fn try_enqueue(&self, p: PendingAudit) -> RecordStoreResult<()> {
+        self.try_enqueue_original(p).map_err(|refused| {
+            request_failed();
+            refused.1
+        })
     }
 
-    /// A known no-effect refusal returns the exact original; it has not entered the queue
-    /// or crossed storage. Its original owner may retry this transfer without reminting it.
+    /// THE ONE TRANSFER THAT CAN REFUSE. A known no-effect refusal returns the exact original;
+    /// it has not entered the queue or crossed storage. Its owner holds it, or retries this
+    /// transfer without reminting it. A held original of a class never lets a later one pass.
     fn try_enqueue_original(
         &self,
         p: PendingAudit,
     ) -> Result<(), Box<(PendingAudit, RecordStoreError)>> {
-        let mut q = self.rows.lock().unwrap_or_else(|e| e.into_inner());
-        if q.queued.len() >= self.cap {
-            return Err(Box::new((
-                p,
-                RecordStoreError("the admin audit recovery queue is full".into()),
-            )));
-        }
-        q.queued.push_back(p);
-        Ok(())
+        let refused = {
+            let mut q = self.lock_rows();
+            if self.fits(&q, p.class) && (p.class == AuditClass::Operator || q.held.is_empty()) {
+                Self::admit(&mut q, p);
+                return Ok(());
+            }
+            p
+        };
+        note_refusal(refused.class);
+        Err(Box::new((
+            refused,
+            RecordStoreError("the admin audit recovery queue is full".into()),
+        )))
     }
 
-    fn record_gap(&self) {
-        request_failed();
-        let dropped_total = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
-        crate::diagnostics::diag_error!(
-            crate::diagnostics::PLANE_AUDITLOG_WRITE_FAILED,
-            gap_detected = true,
-            dropped_total,
-            "the admin audit recovery queue is full (bound {MAX_PENDING_AUDIT}); the new \
-                 event cannot be queued and its evidence is PERMANENTLY LOST — a DETECTED GAP in the audit trail, not a delayed recovery. \
-                 {dropped_total} record(s) lost to this gap since boot."
-        );
+    /// Queue `p`, or HOLD it in order outside the bound. Never drops.
+    fn offer(&self, p: PendingAudit) -> Offered {
+        match self.try_enqueue_original(p) {
+            Ok(()) => Offered::Queued,
+            Err(refused) => {
+                let (p, _) = *refused;
+                let mut q = self.lock_rows();
+                q.held_bytes = q.held_bytes.saturating_add(p.suffix.len());
+                q.held.push_back(p);
+                self.held_bytes.store(q.held_bytes, Ordering::Relaxed);
+                Offered::Held
+            }
+        }
     }
 
     #[cfg(test)]
@@ -1527,7 +1865,7 @@ impl PendingAuditQueue {
         mut on_recovered: impl FnMut(&PendingAudit, u64, String, String),
     ) {
         {
-            let mut q = self.rows.lock().unwrap_or_else(|e| e.into_inner());
+            let mut q = self.lock_rows();
             if q.draining {
                 return;
             }
@@ -1539,8 +1877,9 @@ impl PendingAuditQueue {
         };
         loop {
             let p = {
-                let mut q = self.rows.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(p) = q.queued.pop_front() else {
+                let mut q = self.lock_rows();
+                self.refill(&mut q);
+                let Some(p) = q.queued.front().cloned() else {
                     q.draining = false;
                     owner.active = false;
                     return;
@@ -1548,39 +1887,50 @@ impl PendingAuditQueue {
                 p
             };
             match mint(&p.scope, &p.suffix) {
-                Ok((seq, prev_hash, hash)) => on_recovered(&p, seq, prev_hash, hash),
+                Ok((seq, prev_hash, hash)) => {
+                    on_recovered(&p, seq, prev_hash, hash);
+                    let mut q = self.lock_rows();
+                    self.pop_confirmed(&mut q);
+                }
                 Err(()) => {
-                    let mut q = self.rows.lock().unwrap_or_else(|e| e.into_inner());
-
-                    let evicted = q.queued.len() >= self.cap;
-                    if !evicted {
-                        q.queued.push_front(p);
-                    }
+                    // The failed original stays at the front: nothing is evicted.
+                    let mut q = self.lock_rows();
                     q.draining = false;
                     owner.active = false;
-                    drop(q);
-                    if evicted {
-                        self.record_gap();
-                    }
                     return;
                 }
             }
         }
     }
 
+    /// Test-only: offer `p` (queued or held; never dropped).
     #[cfg(test)]
-    fn len(&self) -> usize {
-        self.rows
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .queued
-            .len()
+    fn push_test(&self, p: PendingAudit) {
+        match self.offer(p) {
+            Offered::Queued | Offered::Held => {}
+        }
     }
 
     #[cfg(test)]
-    fn dropped(&self) -> u64 {
-        self.dropped.load(Ordering::Relaxed)
+    fn len(&self) -> usize {
+        self.lock_rows().queued.len()
     }
+
+    #[cfg(test)]
+    fn held_len(&self) -> usize {
+        self.lock_rows().held.len()
+    }
+}
+
+/// Bytes of held unit and host rows past which new data-path units are refused at admission
+/// (`GatewayFull`), so held evidence is bounded by backpressure, never by loss.
+pub const HELD_AUDIT_BYTES_BOUND: usize = 8 * 1024 * 1024;
+
+/// Whether the admin audit holds more than [`HELD_AUDIT_BYTES_BOUND`] outside its bound: the
+/// data path then refuses new units before they act (PERF-1-AUDIT C.2, I4).
+#[must_use]
+pub fn audit_backpressured() -> bool {
+    PENDING_AUDIT.held_bytes.load(Ordering::Relaxed) > HELD_AUDIT_BYTES_BOUND
 }
 
 static PENDING_AUDIT: PendingAuditQueue = PendingAuditQueue::new(MAX_PENDING_AUDIT);
@@ -1631,43 +1981,60 @@ fn enqueue_export_failure(
         RecordStoreError::from(format!("export audit operation entropy: {error}"))
     })?;
     let confirmed = Arc::new(AtomicBool::new(false));
-    queue.try_enqueue_background(PendingAudit {
-        scope: ADMIN_LOG.into(),
-        suffix,
-        origin: EventOrigin::ExportFailure,
-        operation,
-        prepared: None,
-        confirmation: Some(confirmed.clone()),
-    })?;
+    // Refused: the exporter keeps its facts and offers them again (its own HOLD).
+    queue
+        .try_enqueue_original(PendingAudit {
+            scope: ADMIN_LOG.into(),
+            suffix,
+            origin: EventOrigin::ExportFailure,
+            operation,
+            prepared: None,
+            confirmation: Some(confirmed.clone()),
+            class: AuditClass::Background,
+        })
+        .map_err(|refused| refused.1)?;
     Ok(ExportAuditReceipt(confirmed))
 }
 
-fn pending_audit(
+/// One original of `class`. Only an operator row joins its request's observers. An entropy
+/// failure is no loss: the original carries the all-zero identity and the drain mints it.
+fn pending_audit_of(
     scope: &str,
     suffix: Vec<u8>,
     origin: EventOrigin,
-) -> RecordStoreResult<PendingAudit> {
-    note_request_row();
+    class: AuditClass,
+) -> PendingAudit {
+    let observed = class == AuditClass::Operator;
+    if observed {
+        note_request_row();
+    }
     let mut operation = [0; 16];
-    busbar_contract::crypto::fill(&mut operation).map_err(|error| {
-        request_failed();
-        RecordStoreError::from(format!("admin audit operation entropy: {error}"))
-    })?;
-    Ok(PendingAudit {
+    if busbar_contract::crypto::fill(&mut operation).is_err() {
+        operation = [0; 16];
+    }
+    PendingAudit {
         scope: scope.to_string(),
         suffix,
         origin,
         operation,
         prepared: None,
-        confirmation: request_confirmation(),
-    })
+        confirmation: if observed {
+            request_confirmation()
+        } else {
+            None
+        },
+        class,
+    }
 }
 
-fn enqueue_pending_audit(scope: &str, suffix: Vec<u8>, origin: EventOrigin) {
-    match pending_audit(scope, suffix, origin) {
-        Ok(pending) => PENDING_AUDIT.enqueue(pending),
-        Err(_) => PENDING_AUDIT.record_gap(),
-    }
+/// [`pending_audit_of`] for the class of the scope it is written in.
+#[cfg(test)]
+fn pending_audit(
+    scope: &str,
+    suffix: Vec<u8>,
+    origin: EventOrigin,
+) -> RecordStoreResult<PendingAudit> {
+    Ok(pending_audit_of(scope, suffix, origin, class_in_scope()))
 }
 
 #[cfg(test)]
@@ -1716,7 +2083,7 @@ fn drain_pending_audit() {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if queue.draining || queue.queued.is_empty() {
+        if queue.draining || (queue.queued.is_empty() && queue.held.is_empty()) {
             return;
         }
         queue.draining = true;
@@ -1730,21 +2097,32 @@ fn drain_pending_audit() {
         return;
     };
     runtime.spawn(async move {
-        let _owner = PendingAuditDrain {
+        let owner = PendingAuditDrain {
             queue: &PENDING_AUDIT,
             active: true,
         };
-        match tokio::time::timeout(
+        let drained = match tokio::time::timeout(
             std::time::Duration::from_secs(2),
             drain_native(&PENDING_AUDIT, &AUDIT_LOG, native),
         )
         .await
         {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::warn!("{error}"),
-            Err(_) => tracing::warn!(
-                "native audit drain timed out; original operation and envelope remain queued"
-            ),
+            Ok(Ok(())) => true,
+            Ok(Err(error)) => {
+                tracing::warn!("{error}");
+                false
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "native audit drain timed out; original operation and envelope remain queued"
+                );
+                false
+            }
+        };
+        drop(owner);
+        if drained {
+            // Room freed: the engine events their coalescer holds are due again (C.2).
+            crate::audit::events::retry_held_events();
         }
     });
 }
@@ -1763,7 +2141,7 @@ pub fn has_unsettled_audit() -> bool {
         .rows
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    !queue.queued.is_empty()
+    !queue.queued.is_empty() || !queue.held.is_empty()
 }
 
 fn deliver_audit_event(exports: &crate::export::plugin::Exports, entry: &AuditEntry) {
@@ -1852,11 +2230,21 @@ fn emit_admin_hostless_from(
     origin: EventOrigin,
 ) {
     let (suffix, _) = admin_suffix(ts, action, resource, outcome, principal);
+    submit_row(ADMIN_LOG, suffix, origin, class_in_scope());
+}
 
-    drain_pending_audit();
-
-    enqueue_pending_audit(ADMIN_LOG, suffix, origin);
-    drain_pending_audit();
+/// One audit row about a data-path unit (`CoreAudit`): the unit class, queued or HELD in order
+/// (PERF-1-AUDIT C.2). While held rows pass [`HELD_AUDIT_BYTES_BOUND`] the data path refuses new
+/// units at admission ([`audit_backpressured`]), so this row is never lost and never waits.
+pub fn emit_unit_row_now(action: &str, resource: &str, outcome: &str, principal: &str) {
+    let (suffix, _) = admin_suffix(
+        busbar_kernel::store::now(),
+        action,
+        resource,
+        outcome,
+        principal,
+    );
+    submit_row(ADMIN_LOG, suffix, EventOrigin::Mutation, AuditClass::Unit);
 }
 
 pub fn emit_admin_hostless_now(action: &str, resource: &str, outcome: &str, principal: &str) {
@@ -1865,8 +2253,8 @@ pub fn emit_admin_hostless_now(action: &str, resource: &str, outcome: &str, prin
 }
 
 /// `emit_admin_hostless_now` that reports the queue's answer (SHUTDOWN-HANG §5): a full queue or
-/// an entropy failure is returned to the caller, which keeps and names the refused record,
-/// instead of becoming an anonymous gap. Sync; takes only the queue's own lock.
+/// is returned to the caller, which keeps and names the refused record (its own HOLD), instead
+/// of becoming an anonymous gap. Sync; takes only the queue's own lock.
 pub(crate) fn try_emit_admin_hostless_now(
     action: &str,
     resource: &str,
@@ -1881,7 +2269,12 @@ pub(crate) fn try_emit_admin_hostless_now(
         principal,
     );
     drain_pending_audit();
-    let pending = pending_audit(ADMIN_LOG, suffix, EventOrigin::Mutation)?;
+    let pending = pending_audit_of(
+        ADMIN_LOG,
+        suffix,
+        EventOrigin::Mutation,
+        AuditClass::Background,
+    );
     PENDING_AUDIT.try_enqueue(pending)?;
     drain_pending_audit();
     Ok(())
@@ -2432,7 +2825,7 @@ fn prepare_native(
     native: Arc<NativeAudit>,
 ) -> RecordStoreResult<PreparedAudit> {
     let chain = native.storage.chain_of(&pending.scope).to_owned();
-    let (previous, prev_hash) = native
+    let head = native
         .storage
         .heads
         .lock()
@@ -2440,6 +2833,17 @@ fn prepare_native(
         .get(&chain)
         .cloned()
         .unwrap_or_default();
+    prepare_native_on(pending, native, head)
+}
+
+/// [`prepare_native`] chained on `head`: the stored head, or the provisional head a journal
+/// group's previous member leaves (PERF-1-AUDIT C.3). Frames are byte-identical either way.
+fn prepare_native_on(
+    pending: &PendingAudit,
+    native: Arc<NativeAudit>,
+    (previous, prev_hash): (u64, String),
+) -> RecordStoreResult<PreparedAudit> {
+    let chain = native.storage.chain_of(&pending.scope).to_owned();
     let seq = previous
         .checked_add(1)
         .ok_or_else(|| RecordStoreError("audit sequence overflow".into()))?;
@@ -2477,6 +2881,197 @@ fn prepare_native(
         entry,
     })
 }
+
+/// Deliver a confirmed original to the Events exporters, when it is redispatched at all.
+fn redispatch_confirmed(native: &NativeAudit, prepared: &PreparedAudit, origin: EventOrigin) {
+    if !origin.redispatch() {
+        return;
+    }
+    // A drain may have captured its bootstrap wrapper before S9. Resolve only an
+    // observer published over the exact same durable attachment; never retarget it.
+    let exports = native.exports.clone().or_else(|| {
+        native_owners()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .values()
+            .find(|owner| Arc::ptr_eq(&owner.storage, &native.storage))
+            .and_then(|owner| owner.exports.clone())
+    });
+    if let Some(exports) = exports {
+        deliver_audit_event(&exports, &prepared.entry);
+    }
+}
+
+/// What one journal-group attempt did (PERF-1-AUDIT C.3).
+enum GroupPass {
+    /// No group at the front (fewer than two fresh originals of one chain): one-by-one.
+    None,
+    /// Every member is confirmed, published and released.
+    Applied,
+    /// The group definitely had no effect (Conflict or Fork): its `n` members take the
+    /// one-by-one rebase path.
+    FellBack(usize),
+}
+
+/// Append up to [`DRAIN_GROUP`] fresh front originals of one chain as ONE candidate, framed
+/// against the provisional head. The group is pinned in the queue (its operation and size)
+/// before the store is asked, so an unknown outcome or a cancelled drain replays the exact
+/// group under the same operation; only a definite no-effect answer unpins it.
+async fn drain_group(
+    queue: &PendingAuditQueue,
+    log: &PlaneAuditLog,
+    native: &Arc<NativeAudit>,
+) -> RecordStoreResult<GroupPass> {
+    let changed = || RecordStoreError("audit queue original changed".into());
+    let (pinned, mut members) = {
+        let q = queue.lock_rows();
+        match q.group {
+            Some((operation, n)) => (
+                Some(operation),
+                q.queued.iter().take(n).cloned().collect::<Vec<_>>(),
+            ),
+            None => {
+                let Some(first) = q.queued.front() else {
+                    return Ok(GroupPass::None);
+                };
+                let chain = native.storage.chain_of(&first.scope);
+                let members: Vec<PendingAudit> = q
+                    .queued
+                    .iter()
+                    .take(DRAIN_GROUP)
+                    .take_while(|p| {
+                        p.prepared.is_none() && native.storage.chain_of(&p.scope) == chain
+                    })
+                    .cloned()
+                    .collect();
+                if members.len() < 2 {
+                    return Ok(GroupPass::None);
+                }
+                (None, members)
+            }
+        }
+    };
+    let operation = match pinned {
+        Some(operation) => operation,
+        None => {
+            let chain = native.storage.chain_of(&members[0].scope).to_owned();
+            let mut head = native
+                .storage
+                .heads
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get(&chain)
+                .cloned()
+                .unwrap_or_default();
+            for member in &mut members {
+                let prepared = prepare_native_on(member, native.clone(), head)?;
+                head = (prepared.entry.seq, prepared.entry.hash.clone());
+                member.prepared = Some(prepared);
+            }
+            let mut operation = [0; 16];
+            busbar_contract::crypto::fill(&mut operation)
+                .map_err(|_| RecordStoreError("audit operation entropy unavailable".into()))?;
+            let mut q = queue.lock_rows();
+            let rows = &mut *q;
+            if rows.group.is_some() || rows.queued.len() < members.len() {
+                return Err(changed());
+            }
+            for (member, held) in members.iter().zip(rows.queued.iter_mut()) {
+                if held.operation != member.operation || held.suffix != member.suffix {
+                    return Err(changed());
+                }
+                held.prepared.clone_from(&member.prepared);
+            }
+            rows.group = Some((operation, members.len()));
+            operation
+        }
+    };
+    let mut views = Vec::with_capacity(members.len());
+    for member in &members {
+        let prepared = member.prepared.as_ref().ok_or_else(changed)?;
+        if !Arc::ptr_eq(&prepared.native, &native.storage) {
+            return Err(RecordStoreError(
+                "audit attempt belongs to another native attachment".into(),
+            ));
+        }
+        views.push(prepared.envelope.view());
+    }
+    let outcome = native
+        .storage
+        .history
+        .append_group_with_id(operation, &views)
+        .await;
+    drop(views);
+    match outcome {
+        Ok(HistoryOutcome::Applied) => {}
+        Ok(HistoryOutcome::Conflict | HistoryOutcome::OpIdConflict)
+        | Err(
+            crate::host_records_async::HistoryError::Fork
+            | crate::host_records_async::HistoryError::Conflict
+            | crate::host_records_async::HistoryError::Invalid,
+        ) => {
+            // This group definitely had no effect. Refresh the canonical head; its members
+            // take today's one-by-one rebase path, suffixes preserved.
+            restore_native(log, native).await?;
+            let mut q = queue.lock_rows();
+            q.group = None;
+            let n = members.len();
+            for held in q.queued.iter_mut().take(n) {
+                held.prepared = None;
+            }
+            return Ok(GroupPass::FellBack(n));
+        }
+        Ok(outcome) => {
+            return Err(RecordStoreError::from(format!(
+                "audit group remains pending or refused (replayed next pass): {outcome:?}"
+            )));
+        }
+        Err(error) => return Err(native_error(error)),
+    }
+    if let Some(last) = members.last().and_then(|member| member.prepared.as_ref()) {
+        native
+            .storage
+            .heads
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(
+                last.entry.chain.clone(),
+                (last.entry.seq, last.entry.hash.clone()),
+            );
+    }
+    for member in &members {
+        let prepared = member.prepared.as_ref().ok_or_else(changed)?;
+        log.push_entry(
+            prepared.entry.clone(),
+            &prepared.entry.chain,
+            member.suffix.clone(),
+            false,
+        );
+        redispatch_confirmed(native, prepared, member.origin);
+    }
+    {
+        let mut q = queue.lock_rows();
+        q.group = None;
+        for member in &members {
+            if q.queued.front().is_none_or(|first| {
+                first.operation != member.operation || first.suffix != member.suffix
+            }) {
+                return Err(RecordStoreError(
+                    "confirmed audit original lost queue ownership".into(),
+                ));
+            }
+            queue.pop_confirmed(&mut q);
+        }
+    }
+    for member in &members {
+        if let Some(confirmation) = &member.confirmation {
+            confirmation.store(true, Ordering::Release);
+        }
+    }
+    log.appended.notify_waiters();
+    Ok(GroupPass::Applied)
+}
+
 async fn drain_native(
     queue: &PendingAuditQueue,
     log: &PlaneAuditLog,
@@ -2488,20 +3083,47 @@ async fn drain_native(
             "canonical audit restore has not completed".into(),
         ));
     }
+    // Originals still to take the one-by-one path after a group's definite no-effect answer.
+    let mut singles = 0usize;
     loop {
-        let Some(mut pending) = queue
-            .rows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .queued
-            .front()
-            .cloned()
-        else {
+        let front = {
+            let mut q = queue.lock_rows();
+            queue.refill(&mut q);
+            q.queued.front().cloned()
+        };
+        let Some(mut pending) = front else {
             return Ok(());
         };
+        if singles == 0 {
+            match drain_group(queue, log, &native).await? {
+                GroupPass::Applied => continue,
+                GroupPass::FellBack(n) => {
+                    singles = n;
+                    continue;
+                }
+                GroupPass::None => {}
+            }
+        }
+        singles = singles.saturating_sub(1);
+        if pending.operation == [0; 16] {
+            // Entropy failed when the original was written: mint its identity before planning.
+            let mut operation = [0; 16];
+            busbar_contract::crypto::fill(&mut operation)
+                .map_err(|_| RecordStoreError("audit operation entropy unavailable".into()))?;
+            let mut held = queue.lock_rows();
+            let first = held
+                .queued
+                .front_mut()
+                .ok_or_else(|| RecordStoreError("audit queue ownership changed".into()))?;
+            if first.operation != [0; 16] || first.suffix != pending.suffix {
+                return Err(RecordStoreError("audit queue original changed".into()));
+            }
+            first.operation = operation;
+            pending.operation = operation;
+        }
         if pending.prepared.is_none() {
             pending.prepared = Some(prepare_native(&pending, native.clone())?);
-            let mut held = queue.rows.lock().unwrap_or_else(|error| error.into_inner());
+            let mut held = queue.lock_rows();
             let first = held
                 .queued
                 .front_mut()
@@ -2531,7 +3153,7 @@ async fn drain_native(
                 let mut operation = [0; 16];
                 busbar_contract::crypto::fill(&mut operation)
                     .map_err(|_| RecordStoreError("audit operation entropy unavailable".into()))?;
-                let mut held = queue.rows.lock().unwrap_or_else(|error| error.into_inner());
+                let mut held = queue.lock_rows();
                 let first = held
                     .queued
                     .front_mut()
@@ -2568,23 +3190,9 @@ async fn drain_native(
             pending.suffix.clone(),
             false,
         );
-        if pending.origin.redispatch() {
-            // A drain may have captured its bootstrap wrapper before S9. Resolve only an
-            // observer published over the exact same durable attachment; never retarget it.
-            let exports = native.exports.clone().or_else(|| {
-                native_owners()
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .values()
-                    .find(|owner| Arc::ptr_eq(&owner.storage, &native.storage))
-                    .and_then(|owner| owner.exports.clone())
-            });
-            if let Some(exports) = exports {
-                deliver_audit_event(&exports, &prepared.entry);
-            }
-        }
+        redispatch_confirmed(&native, prepared, pending.origin);
         {
-            let mut held = queue.rows.lock().unwrap_or_else(|error| error.into_inner());
+            let mut held = queue.lock_rows();
             if held
                 .queued
                 .front()
@@ -2594,7 +3202,7 @@ async fn drain_native(
                     "confirmed audit original lost queue ownership".into(),
                 ));
             }
-            held.queued.pop_front();
+            queue.pop_confirmed(&mut held);
         }
         if let Some(confirmation) = &pending.confirmation {
             confirmation.store(true, Ordering::Release);

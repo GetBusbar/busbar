@@ -464,6 +464,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         None,
         "Terminal audit originals refused before native confirmation",
     ),
+    row(
+        AUDIT_QUEUE_REFUSALS_TOTAL,
+        Counter,
+        &["class"],
+        None,
+        "Admin audit rows the bounded queue refused, by class: an operator mutation refused before it acted, or a unit, engine or background row its owner holds; never a loss",
+    ),
     // Export.
     row(
         EXPORT_DROPPED_TOTAL,

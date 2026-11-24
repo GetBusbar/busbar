@@ -181,7 +181,7 @@ async fn confirm_request_audit(
             .and_then(|row| row.audit_action)
             .map(|action| (action, rel.to_string(), generation::principal_of(&req)))
     };
-    let (response, publication) = busbar_kernel::audit::auditlog::confirmed_request(async move {
+    let confirmed = busbar_kernel::audit::auditlog::confirmed_request(async move {
         let response = next.run(req).await;
         if let Some((action, resource, principal)) = unaudited {
             if !busbar_kernel::audit::auditlog::request_recorded_row()
@@ -198,11 +198,33 @@ async fn confirm_request_audit(
         response
     })
     .await;
+    // NO AUDIT PLACE, NOTHING PERFORMED (PERF-1-AUDIT C.2): the handler never ran.
+    let (response, publication) = match confirmed {
+        Ok(confirmed) => confirmed,
+        Err(refused) => return audit_unavailable(refused),
+    };
     if publication.is_err() {
         return err_json(&AdminError::Unavailable(
             "the administrative result's audit publication is unconfirmed; do not re-submit".into(),
         ));
     }
+    response
+}
+
+/// 503 `audit_unavailable` + `Retry-After` (PERF-1-AUDIT C.2): no operator audit place was free,
+/// so the request was refused before it performed anything. Safe to re-submit.
+fn audit_unavailable(refused: busbar_kernel::audit::auditlog::AuditUnavailable) -> Response {
+    let mut response = busbar_kernel::admin::gate::admin_error_envelope_with(
+        503,
+        "audit_unavailable",
+        None,
+        &refused.to_string(),
+        &busbar_contract::json::json!({}),
+    );
+    response.headers_mut().insert(
+        axum::http::header::RETRY_AFTER,
+        axum::http::HeaderValue::from(refused.retry_after_s),
+    );
     response
 }
 

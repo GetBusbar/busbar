@@ -148,6 +148,15 @@ impl AsyncHistory {
     ) -> Result<HistoryOutcome, HistoryError> {
         self.owner()?.append_with_id(operation, record).await
     }
+    /// Append a group of one partition as one candidate under one logical operation (all or
+    /// none): the native admin audit drain's journal group (PERF-1-AUDIT C.3).
+    pub async fn append_group_with_id(
+        &self,
+        operation: [u8; 16],
+        records: &[PlaneRecordRef<'_>],
+    ) -> Result<HistoryOutcome, HistoryError> {
+        self.owner()?.append_group_with_id(operation, records).await
+    }
     pub async fn upsert_with_id(
         &self,
         operation: [u8; 16],
