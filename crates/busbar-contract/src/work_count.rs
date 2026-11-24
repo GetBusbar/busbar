@@ -13,6 +13,14 @@
 //! with `test-support`, which only `[dev-dependencies]` enable and no shipping build does. [`Work`]
 //! and [`tally`] stay in every build so the host's boundaries can name the work they do; without
 //! the feature [`tally`] is an empty inline function.
+//!
+//! [`Counted`], the visit-counting ordered map or set, is defined here too: it moved out of the old
+//! plugin interface folder `abi/`, whose `abi::sdk::expiry` path only re-exports it until `abi/` is
+//! deleted.
+
+mod counted;
+
+pub use counted::Counted;
 
 #[cfg(feature = "test-support")]
 use std::sync::atomic::{AtomicU64, Ordering};
