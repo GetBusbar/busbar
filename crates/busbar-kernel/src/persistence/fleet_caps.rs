@@ -750,7 +750,28 @@ impl FleetCapStore {
 /// rolls, so the boot refusal of pre-release stores (BUSBAR-9029) counts these.
 /// One coherent scan of the fleet cap namespace (pages checked against one generation); a record
 /// that is neither pre-release nor current counts nothing here (claims refuse it as corrupt).
+/// A scan the namespace changed under (`Failure::StaleScan`) starts over, at most
+/// [`PRE_RELEASE_SCAN_ATTEMPTS`] times; then it is an error, never "none found", so boot refuses
+/// rather than passes a store it could not read whole.
 pub async fn pre_release_fleet_records(store: &CoreStore) -> Result<usize, Error> {
+    let mut attempt = 1;
+    loop {
+        match pre_release_scan(store).await {
+            Err(Error::Backend(busbar_contract::persistence::Failure::StaleScan))
+                if attempt < PRE_RELEASE_SCAN_ATTEMPTS =>
+            {
+                attempt += 1;
+            }
+            answer => return answer,
+        }
+    }
+}
+
+/// How many times [`pre_release_fleet_records`] starts a scan the namespace changed under.
+const PRE_RELEASE_SCAN_ATTEMPTS: usize = 4;
+
+/// One coherent scan for [`pre_release_fleet_records`].
+async fn pre_release_scan(store: &CoreStore) -> Result<usize, Error> {
     let limits = store.limits();
     let (mut after, mut generation, mut found) = (None::<Vec<u8>>, None::<u64>, 0_usize);
     loop {

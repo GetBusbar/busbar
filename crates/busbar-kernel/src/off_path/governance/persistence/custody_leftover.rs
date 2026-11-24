@@ -20,14 +20,19 @@
 //!   its operation has no ledger receipt in `busbar.logical1`: the receipt is written in the same
 //!   candidate as the ledger change (applied or refused), so a head beside its receipt is decided
 //!   and inert. A malformed head key counts as pending (fail closed).
+//! - `busbar.fleetcap1` (`persistence/fleet_caps.rs`): one record per capped bucket and window. A
+//!   record a pre-release build wrote (version 2, or the single-figure format) keeps a count no unit
+//!   name is attached to, so it refuses its bucket until its window rolls, and a lifetime window
+//!   never rolls: ANY such record refuses. Current (version 3) records pass.
 //!
 //! Kept, never read here: `busbar.logical1` (ledger receipts, which corrections dedupe on), the
 //! ledger cells (`busbar.usage.v1`, `busbar.meter.v1`), the journal originals (`busbar.journal4`,
 //! signed evidence), the adoption descriptors (`busbar.recimp1`, `busbar.recctx1`: an adopted
-//! operation's custody is its head), fleet-cap grants and caller intents.
+//! operation's custody is its head), current fleet-cap grants and caller intents.
 //!
 //! Bounded: one page per unit-checkpoint partition and, per recovery partition, pages only until
-//! the first page holding a pending head. Not called yet: the SWITCH commit calls
+//! the first page holding a pending head; the fleet cap namespace is read whole (one record per
+//! capped bucket and window). Not called yet: the SWITCH commit calls
 //! [`leftover_custody`] at boot, before the cold path writes, and refuses with
 //! [`CustodyLeftover::refusal`]. Today's pipeline still writes these rows.
 
@@ -49,6 +54,8 @@ const UNIT_CHECKPOINTS: NamespaceId = NamespaceId(*b"busbar.unitcp.v1");
 const RECOVERY_HEADS: NamespaceId = NamespaceId(*b"busbar.recover1\0");
 const UNIT_CHECKPOINTS_NAME: &str = "busbar.unitcp.v1";
 const RECOVERY_HEADS_NAME: &str = "busbar.recover1";
+/// `persistence/fleet_caps.rs` `NS`.
+const FLEET_CAPS_NAME: &str = "busbar.fleetcap1";
 /// Recovery partitions read at once, as the recovery owner's own head scan does.
 const PARALLEL_PARTITIONS: usize = 4;
 
@@ -100,7 +107,30 @@ pub async fn leftover_custody(
     if let Some(found) = unit_checkpoints(store).await? {
         return Ok(Some(found));
     }
+    if let Some(found) = fleet_cap_records(store).await? {
+        return Ok(Some(found));
+    }
     recovery_heads(store).await
+}
+
+/// The fleet cap records a pre-release build wrote (`busbar.fleetcap1`): their count figure has no
+/// unit name attached, so each refuses its bucket until its window rolls, and a lifetime window
+/// never rolls. A scan the namespace keeps changing under is an error after its bounded retries,
+/// never "none found".
+async fn fleet_cap_records(store: &CoreStore) -> Result<Option<CustodyLeftover>, StoreError> {
+    use crate::persistence::fleet_caps::{pre_release_fleet_records, Error};
+    let fleet = pre_release_fleet_records(store)
+        .await
+        .map_err(|error| match error {
+            Error::Backend(f) => failure(f),
+            other => StoreError::Rejected(format!("fleet cap scan: {other}")),
+        })?;
+    Ok((fleet > 0).then(|| CustodyLeftover {
+        namespace: FLEET_CAPS_NAME,
+        count: u64::try_from(fleet).unwrap_or(u64::MAX),
+        more: false,
+        first_key: Vec::new(),
+    }))
 }
 
 /// Every registered node's unit checkpoint partition, one page each.

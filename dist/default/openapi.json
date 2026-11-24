@@ -11421,6 +11421,13 @@
         },
         "noun": "exporter"
       },
+      "fleet_cap.bucket_refused": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "fleet_cap"
+      },
       "group.create": {
         "data_schema": {
           "additionalProperties": true,
