@@ -169,6 +169,8 @@ struct Plane {
     fact_keys: Vec<(u32, u32, Box<str>)>,
     /// Every route declares one media session per request (one RV_ACCEPT, no remote leg); else none (closed).
     media: bool,
+    /// With `media`: the accepts every route declares, when more than one.
+    media_accepts: u32,
 }
 
 fn nope() -> PortError {
@@ -208,7 +210,7 @@ impl Calls for Plane {
             return crate::plane_driver::port_session::MediaRule::Closed;
         }
         crate::plane_driver::port_session::MediaRule::Declared(busbar_ports::plane::RouteMedia {
-            accepts: 1,
+            accepts: self.media_accepts.max(1),
             flags: 0,
         })
     }

@@ -17,10 +17,12 @@ use crate::host_services::{
     InvocationContext, KernelServices, Nest, NestDone, NestRoute, ServingGeneration,
 };
 use crate::plane_driver::port_admission::Pending;
+use crate::plane_driver::port_session::Violation;
 use crate::plane_driver::request_admission::{RequestAllocation, RequestRoutes, RequestWalk};
+use crate::plane_grants::grant::ALL_ITEMS;
 use crate::refusal::RefusalMap as _;
 use busbar_plugin_abi::fail::refused::{R_BAD_CREDENTIAL, R_RATE_LIMITED};
-use busbar_plugin_abi::plane::RV_ACCEPT;
+use busbar_plugin_abi::plane::{RV_ACCEPT, W_NEEDS, W_STREAM};
 
 struct NoChildren;
 impl NestRoute for NoChildren {
@@ -75,6 +77,20 @@ struct Admitted {
 /// One session whose request answer is `request`, over a pending admission for a key granted every model of the
 /// seat's pool, under an issued credential for `issued` (or none).
 fn admit(request: Vec<It>, issued: Option<&'static str>) -> Admitted {
+    admit_on(
+        Plane {
+            request,
+            media: true,
+            ..Plane::default()
+        },
+        issued,
+        ALL_ITEMS,
+    )
+}
+
+/// [`admit`] of `plane` (its request answer and the answers to core's pieces before admission), for a key granted
+/// `granted` of the seat's pool (`ALL_ITEMS`: every model).
+fn admit_on(plane: Plane, issued: Option<&'static str>, granted: &str) -> Admitted {
     let core = Arc::new(KernelServices::new());
     let caller = busbar_contract::services::Caller::for_test(
         Arc::from("seat"),
@@ -89,8 +105,7 @@ fn admit(request: Vec<It>, issued: Option<&'static str>) -> Admitted {
                 id: "caller".into(),
                 enabled: true,
                 allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::of(
-                    "pool",
-                    crate::plane_grants::grant::ALL_ITEMS,
+                    "pool", granted,
                 )]),
                 ..Default::default()
             })),
@@ -168,11 +183,6 @@ fn admit(request: Vec<It>, issued: Option<&'static str>) -> Admitted {
         ));
         Err(CoreRefusals::new().for_core(0, R_RATE_LIMITED))
     });
-    let plane = Plane {
-        request,
-        media: true,
-        ..Plane::default()
-    };
     let store = Store;
     let resolver = Resolver::new(&store, None);
     let refusals = CoreRefusals::new();
@@ -272,4 +282,160 @@ fn an_accept_naming_a_member_the_credential_was_not_issued_for_is_refused() {
     let issued = admit(accept_naming("m"), Some("m"));
     let forwarded = admit(vec![It::Forward, It::Want(W_MEMBER, "m")], None);
     assert_eq!(issued.asked, forwarded.asked, "{:?}", issued.ran);
+}
+
+/// The plane broke the accept's one statement of its walk (INTERFACE-MOVE row 25): a plane fault (charged to its
+/// image), the session cut before its walk resolves, nothing asked of the money and nothing dialled.
+fn faulted(admitted: &Admitted) -> bool {
+    matches!(
+        admitted.ran,
+        Err(SessionError::Violation(Violation::AcceptWalk))
+    ) && admitted.asked.is_empty()
+        && admitted.dials == 0
+}
+
+/// One session whose route declares two accepts, its request answer `request` and its answers to core's pieces
+/// before admission `pieces`, for a key granted every model.
+fn admit_two_accepts(request: Vec<It>, pieces: Vec<Vec<It>>) -> Admitted {
+    admit_on(
+        Plane {
+            request,
+            pieces: Mutex::new(VecDeque::from(pieces)),
+            media: true,
+            media_accepts: 2,
+            ..Plane::default()
+        },
+        None,
+        ALL_ITEMS,
+    )
+}
+
+/// M1: the walk is stated once. A W_MEMBER stated twice beside the accept, naming another member or the same one
+/// again, is resolved to neither (never the last one stated): the plane's fault.
+#[test]
+fn a_repeated_w_member_beside_the_accept_is_a_plane_fault() {
+    for second in ["n", "m"] {
+        let twice = admit(
+            vec![
+                It::Rendezvous(RV_ACCEPT),
+                It::Want(W_MEMBER, "m"),
+                It::Want(W_MEMBER, second),
+            ],
+            None,
+        );
+        assert!(
+            faulted(&twice),
+            "{second}: {:?} asked {:?}",
+            twice.ran,
+            twice.asked
+        );
+    }
+}
+
+/// M1: the wants belong to the one accept of their answer; beside two accepts they state no one walk.
+#[test]
+fn wants_beside_two_accepts_are_a_plane_fault() {
+    let two = admit_two_accepts(
+        vec![
+            It::Rendezvous(RV_ACCEPT),
+            It::Rendezvous(RV_ACCEPT),
+            It::Want(W_MEMBER, "m"),
+        ],
+        Vec::new(),
+    );
+    assert!(faulted(&two), "{:?} asked {:?}", two.ran, two.asked);
+}
+
+/// M1: only the session's first accept states the walk. The wants of a later accept, after one that named no member
+/// or one that named another, are a second statement: the plane's fault, never the first or the last one winning.
+#[test]
+fn the_wants_of_a_later_accept_are_a_plane_fault() {
+    for first in [
+        vec![It::Rendezvous(RV_ACCEPT), It::Lookup(b"k")],
+        vec![
+            It::Rendezvous(RV_ACCEPT),
+            It::Want(W_MEMBER, "n"),
+            It::Lookup(b"k"),
+        ],
+    ] {
+        let later = admit_two_accepts(
+            first,
+            vec![vec![It::Rendezvous(RV_ACCEPT), It::Want(W_MEMBER, "m")]],
+        );
+        assert!(faulted(&later), "{:?} asked {:?}", later.ran, later.asked);
+    }
+}
+
+/// M2: beside the accept stand only the wants core reads, each in its shape, with at most 16 needs: an unknown W_*
+/// key, a want in the wrong shape (W_STREAM is a number) or a 17th need is the plane's fault (an image does not
+/// state words core does not read). Sixteen needs are read: the bound is a walk.
+#[test]
+fn an_unknown_misshapen_or_unbounded_want_beside_the_accept_is_a_plane_fault() {
+    let accepting = |wants: Vec<It>| {
+        let mut request = vec![It::Rendezvous(RV_ACCEPT), It::Want(W_MEMBER, "m")];
+        request.extend(wants);
+        admit(request, None)
+    };
+    for (what, wants) in [
+        ("unknown", vec![It::Want(0x01F0, "x")]),
+        ("misshapen", vec![It::Want(W_STREAM, "1")]),
+        ("unbounded", vec![It::Want(W_NEEDS, "context_max=1"); 17]),
+    ] {
+        let refused = accepting(wants);
+        assert!(
+            faulted(&refused),
+            "{what}: {:?} asked {:?}",
+            refused.ran,
+            refused.asked
+        );
+    }
+    let bounded = accepting(vec![It::Want(W_NEEDS, "context_max=1"); 16]);
+    assert_eq!(bounded.asked.len(), 1, "{:?}", bounded.ran);
+}
+
+/// M3: the accept's member is judged against the key's grant at the one admission, as a FORWARD naming it is: a key
+/// granted `m` alone is refused the walk of `n` with the FORWARD's own refusal, before any money and before any dial,
+/// and is admitted on `m`.
+#[test]
+fn an_accept_naming_a_member_the_key_is_not_granted_is_refused_at_its_walk() {
+    let narrow = |request: Vec<It>| {
+        admit_on(
+            Plane {
+                request,
+                media: true,
+                ..Plane::default()
+            },
+            None,
+            "m",
+        )
+    };
+    let granted = narrow(accept_naming("m"));
+    assert_eq!(granted.asked.len(), 1, "{:?}", granted.ran);
+    assert_eq!(
+        granted.asked,
+        narrow(vec![It::Forward, It::Want(W_MEMBER, "m")]).asked
+    );
+    let refused = narrow(accept_naming("n"));
+    let forwarded = narrow(vec![It::Forward, It::Want(W_MEMBER, "n")]);
+    for (what, outcome) in [("accept", &refused), ("forward", &forwarded)] {
+        assert!(
+            outcome.asked.is_empty(),
+            "{what}: no money is asked: {:?}",
+            outcome.asked
+        );
+        assert_eq!(outcome.dials, 0, "{what}");
+    }
+    match (&refused.ran, &forwarded.ran) {
+        (
+            Err(SessionError::AdmissionRefused(accept)),
+            Err(SessionError::AdmissionRefused(forward)),
+        ) => {
+            assert_eq!(
+                (accept.status, accept.code),
+                (forward.status, forward.code),
+                "the FORWARD's own refusal"
+            );
+        }
+        other => panic!("both are refused at the walk: {other:?}"),
+    }
 }
