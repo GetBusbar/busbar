@@ -517,6 +517,7 @@ const EMITTERS: &[Emitter] = &[
     every("record_by(", Take::Arg(0)),
     every("emit_admin_hostless_now(", Take::Arg(0)),
     every("emit_unit_row_now(", Take::Arg(0)),
+    every("UnitAuditRow::new(", Take::Arg(0)),
     every("try_emit_admin_hostless_now(", Take::Arg(0)),
     every("emit_admin_hostless(", Take::Arg(1)),
     every("emit_admin_hostless_from(", Take::Arg(1)),
@@ -633,11 +634,6 @@ const DYNAMIC: &[Dynamic] = &[
         feeds: &[
             within(
                 "busbar-kernel/src/plane_driver/port_money.rs",
-                "self.audit.record(",
-                Take::Arg(0),
-            ),
-            within(
-                "busbar-kernel/src/plane_driver/port_money.rs",
                 "sink.record(",
                 Take::Arg(0),
             ),
@@ -653,13 +649,9 @@ const DYNAMIC: &[Dynamic] = &[
     Dynamic {
         file: "busbar-kernel/src/plane_driver/money.rs",
         expr: "action",
-        feeds: &[within(
-            "busbar-kernel/src/plane_driver/money.rs",
-            "post.audit(",
-            Take::Arg(0),
-        )],
+        feeds: &[],
         listed: &[],
-        why: "EndPost::audit, a unit's audit row through the root's post",
+        why: "EndPost::audit, a unit's audit row through the root's post (its unit rows go through UnitAuditRow::new)",
     },
     Dynamic {
         file: "busbar-kernel/src/plane_driver/port_money.rs",
