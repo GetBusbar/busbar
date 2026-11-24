@@ -85,7 +85,7 @@ interim:
   crates/busbar/src/tests/generated_escapes.rs: { tokens: 1, by: "W3-D-BINARY (linked tables, generated code)" }
   crates/plugin-loader/src/durable_documents.rs: { tokens: 25, by: "PLATFORMS P6 (OQ-5, OQ-6)" }
   crates/plugin-loader/src/ffi_thread.rs: { tokens: 5, by: "W1-L1 / W1-L2" }
-  crates/plugin-loader/src/migration_secrets.rs: { tokens: 21, by: "PLATFORMS P6 (OQ-5, OQ-6)" }
+  crates/plugin-loader/src/migration_secrets.rs: { tokens: 2, by: "PLATFORMS P6 (OQ-5, OQ-6)" }
   crates/plugin-loader/src/stage.rs: { tokens: 8, by: "W1-L1 / W1-L2" }
   crates/plugin-loader/src/tests/stage_tests.rs: { tokens: 0, by: "W2 / W3 (old dispatch and doors)" }
   dist/default/tests/product/money_one_function_equivalence.rs: { tokens: 1, by: "W3-D-BINARY" }
