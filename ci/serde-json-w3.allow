@@ -50,7 +50,6 @@ crates/busbar-contract/src/tests/secret_ref_tests.rs                            
 crates/busbar-contract/src/tests/settings_public_tests.rs                                  # D
 crates/busbar-core-admin/Cargo.toml                                                        # D
 crates/busbar-core-admin/src/admin_state.rs                                                # D
-crates/busbar-core-admin/src/test_support.rs                                               # D
 crates/busbar-core-admin/src/tests/admin_pure_contracts.rs                                 # D
 crates/busbar-core-admin/src/tests/idempotency_tests.rs                                    # D
 crates/busbar-core-admin/src/tests/versions_tests.rs                                       # D
