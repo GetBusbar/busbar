@@ -13,7 +13,7 @@ use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::RecordBytes;
 use busbar_contract::records::Retention;
 use busbar_contract::services::{
-    merge_list, Caller, CredentialRead, Later, NestAsk, Ran, Reading, RecordsList, Stored,
+    merge_list, Caller, Later, NestAsk, Ran, Reading, RecordsList, Stored,
 };
 
 #[path = "host_observations.rs"]
@@ -1001,8 +1001,6 @@ pub struct KernelServices {
 
     sessions: crate::channels::line_carriers::LineCarriers,
 
-    credentials: Option<Arc<dyn CredentialRead>>,
-
     tickets: Option<Arc<dyn TicketPress>>,
     /// the member-set health reader, bound late to the serving handle ([`Self::plane_sets`]).
     member_sets: Arc<crate::plane_driver::LiveMemberSets>,
@@ -1019,7 +1017,6 @@ pub struct CoreServicesInputs {
     pub tickets: Option<Arc<dyn TicketPress>>,
     pub standing: Standing,
     pub judge: Arc<dyn DestJudge>,
-    pub credentials: Arc<dyn CredentialRead>,
 }
 
 pub use crate::channels::line_carriers::CarrierSink;
@@ -1225,7 +1222,6 @@ impl KernelServices {
             )),
             sessions: crate::channels::line_carriers::LineCarriers::new(),
             outbound: crate::host_outbound::Custody::default(),
-            credentials: Some(inputs.credentials),
             tickets: inputs.tickets,
             member_sets: Arc::default(),
         }
@@ -1267,7 +1263,6 @@ impl KernelServices {
             )),
             sessions: crate::channels::line_carriers::LineCarriers::new(),
             outbound: crate::host_outbound::Custody::default(),
-            credentials: None,
             tickets: None,
             member_sets: Arc::default(),
         }
@@ -1480,12 +1475,6 @@ impl KernelServices {
     #[must_use]
     pub fn installed_dest_judge(&self) -> Option<Arc<dyn DestJudge>> {
         self.judge.clone()
-    }
-
-    #[must_use]
-    pub fn with_credentials(mut self, credentials: Arc<dyn CredentialRead>) -> Self {
-        self.credentials = Some(credentials);
-        self
     }
 
     #[must_use]
@@ -2726,10 +2715,6 @@ fn valid_trust_evidence(evidence: &str) -> bool {
     !evidence.trim().is_empty() && !evidence.contains('\0')
 }
 
-pub const NO_CREDENTIAL_SOURCE: &str = "no credential source";
-
-pub const NOT_READABLE: &str = "the credential read is not installed yet";
-
 pub(crate) const NO_RANDOMNESS: &str = "the OS randomness source failed";
 
 pub(crate) fn failed(why: &'static str) -> Stored {
@@ -3329,37 +3314,6 @@ impl KernelServices {
             answer,
             at_ms,
         )
-    }
-
-    /// `records.secret`: the secret of the host-held credential `id` of `kind`.
-    pub fn records_secret(&self, kind: &str, id: &str, _later: Later) -> Ran {
-        let Some(credentials) = self.credentials.as_ref() else {
-            return Ran::Now(Stored::refused(NO_CREDENTIAL_SOURCE));
-        };
-        if !credentials.installed() {
-            return Ran::Now(Stored::refused(NOT_READABLE));
-        }
-        let (secret, live) = credentials.read(kind, id);
-        // A credential read answers in its own wiping buffer; the credential store keeps its copy.
-        let bytes = busbar_contract::secure::SecureVec::from(
-            secret.expose(&crate::seal::lend()).as_bytes(),
-        );
-        let span = ItemSpan {
-            key: absent_span(),
-            value: Span {
-                offset: 0,
-                len: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
-            },
-        };
-        Ran::Now(Stored {
-            bytes: bytes.into_vec(),
-            spans: vec![span],
-            ..Stored::ready(if live {
-                svc::SECRET_LIVE
-            } else {
-                svc::SECRET_NOT_LIVE
-            })
-        })
     }
 
     /// `session.emit`: write `bytes`, unsolicited, on the open carrier session `session`.
