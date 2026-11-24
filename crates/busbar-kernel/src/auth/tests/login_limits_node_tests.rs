@@ -464,3 +464,58 @@ fn the_audit_gates_sit_under_one_lock() {
         "one lock holds every audit gate of the node: {named:?}"
     );
 }
+
+// ---- FINISH-g4-plugin-login point 7: the source table is bounded hard --------------------------
+
+/// The source table never holds more than `MAX_TRACKED` buckets, even when every new source is an
+/// IPv6 address that would add three (its /64, /48 and /32).
+#[test]
+fn the_source_table_never_exceeds_its_bound() {
+    let policy = LoginLimitsPolicy::default();
+    let mut t = SourceTable::default();
+    for i in 0..(MAX_TRACKED as u32 + 10) {
+        // Every source in its own /32, so each brings three new buckets.
+        let v6 = std::net::Ipv6Addr::from((u128::from(0x2001_0000u32 + i) << 96) | 1);
+        let _ = t.reserve(IpAddr::V6(v6), &policy, false, T0);
+        assert!(
+            t.tracked() <= MAX_TRACKED,
+            "source {i}: {} buckets tracked",
+            t.tracked()
+        );
+    }
+}
+
+/// Eviction never yields an unlimited source: a source that spent its begin budget stays spent
+/// while the table fills with live sources, and once the table is full a NEW source is judged in
+/// the one shared bucket (so a flood of fresh addresses shares one budget) instead of evicting a
+/// live one.
+#[test]
+fn a_full_source_table_never_evicts_a_live_source_and_judges_newcomers_together() {
+    let policy = LoginLimitsPolicy::default();
+    let budget = policy.source.submissions_per_minute;
+    let mut t = SourceTable::default();
+    let spent = ip("198.51.100.77");
+    for _ in 0..budget {
+        assert!(
+            !t.begin(Some(spent), &policy, false, T0),
+            "inside the budget"
+        );
+    }
+    assert!(t.begin(Some(spent), &policy, false, T0), "spent");
+    let fresh = |i: u32| Some(IpAddr::V4(std::net::Ipv4Addr::from(0x0b00_0000 + i)));
+    for i in 0..(MAX_TRACKED as u32) {
+        t.begin(fresh(i), &policy, false, T0 + 1);
+    }
+    assert!(t.tracked() <= MAX_TRACKED);
+    assert!(
+        t.begin(Some(spent), &policy, false, T0 + 2),
+        "the spent source was not evicted into a fresh budget"
+    );
+    let newcomers = (0..(budget * 4))
+        .filter(|&i| !t.begin(fresh(MAX_TRACKED as u32 + i), &policy, false, T0 + 2))
+        .count();
+    assert!(
+        newcomers <= budget as usize,
+        "{newcomers} newcomers admitted past a full table: they share one budget"
+    );
+}

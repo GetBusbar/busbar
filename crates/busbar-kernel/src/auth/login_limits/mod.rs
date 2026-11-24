@@ -329,7 +329,7 @@ impl LoginGuard {
             return None;
         }
         let tightened = self.tightened(&policy, now);
-        if !lock(&self.sources).begin(ip, &policy, tightened, now) {
+        if !lock(&self.sources).begin(Some(ip), &policy, tightened, now) {
             return None;
         }
         let label = source::SourceBucket::base(ip).label();
