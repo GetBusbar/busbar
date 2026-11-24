@@ -150,7 +150,8 @@ pub(crate) async fn exchange(
 
     let provisioner = Arc::new(HandleProvisioner::new(handle.clone(), principal.id.clone()));
     // The provider's name is read off the verdict for the length of this exchange: no copy.
-    let keys = DeterministicEd25519Keys::new(gov, provider, team, granted_scopes, provisioner);
+    let keys = DeterministicEd25519Keys::new(gov, provider, team, granted_scopes, provisioner)
+        .adopting_unnamed();
     match issue_key(&keys, principal, ttl, false).await {
         Ok(issued) => {
             // Audited as a hosted sign-in's key is, through the same admin-log append; the row

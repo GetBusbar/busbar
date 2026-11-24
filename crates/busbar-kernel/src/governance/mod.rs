@@ -1220,6 +1220,20 @@ pub enum SelfMintOp {
     Refresh,
 }
 
+/// What a self mint does with its subject's UNNAMED binding: one that names no identity provider
+/// (a 1.5.5 self-serve key the migrator converted: 1.5.5 found a key by its subject alone, so the
+/// row cannot say which provider it was minted through). The headless token exchange, the path
+/// 1.5.5 minted through, adopts it and names itself on the row. A hosted sign-in never does: a
+/// subject text another provider can also produce is not proof the key is this provider's, so the
+/// unnamed row holds the mint as another provider's ([`SelfMintRefusal::OtherProvider`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnnamedBinding {
+    /// The token exchange: adopt the unnamed binding (1.5.5 continuity).
+    Adopt,
+    /// A hosted sign-in: the unnamed binding is another provider's.
+    Refuse,
+}
+
 /// Why the self-serve mint refused to issue: an admin's, another provider's or the subject's own
 /// hold, never a store failure. The token exchange answers each one 403 with BUSBAR-4043 and the
 /// reason ([`SelfMintRefusal::message`]); the hosted login shows it on its own page. Only an admin
@@ -1357,17 +1371,18 @@ pub async fn mint_self_offloaded(
     op: SelfMintOp,
     user_sub: &str,
     provider: &str,
+    unnamed: UnnamedBinding,
     allowed_scopes: Option<Vec<busbar_contract::records::ScopeRef>>,
     exp: u64,
     now: u64,
 ) -> Result<(VirtualKey, String), SelfMintError> {
     match op {
         SelfMintOp::Issue => {
-            gov.issue_self_scoped(user_sub, provider, allowed_scopes, exp, now)
+            gov.issue_self_scoped(user_sub, provider, unnamed, allowed_scopes, exp, now)
                 .await
         }
         SelfMintOp::Refresh => {
-            gov.refresh_self_scoped(user_sub, provider, allowed_scopes, exp, now)
+            gov.refresh_self_scoped(user_sub, provider, unnamed, allowed_scopes, exp, now)
                 .await
         }
     }
