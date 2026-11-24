@@ -583,8 +583,9 @@ fn a_black_holed_stream_send_on_the_degraded_walk_times_out_at_the_ceiling() {
 
     let outcome = route_over(&node, &real_egress(&node, &real), "p");
 
-    // Headers that never come are bounded by the walk's budget, the stream ceiling only once the
-    // answer has started (far_end.rs, "Deadlines").
+    // The stream ceiling bounds the whole streamed send, the wait for its headers included, and
+    // nothing waits past the walk's budget (far_end.rs, "Deadlines"): this ceiling is past the
+    // budget, so the budget is what ends it. A shorter ceiling ends it first (deadline_tests).
     let walk_budget_ms = node.timeout_secs * 1000;
     assert!(walk_budget_ms < STREAM_CEILING_SECS * 1000);
     assert_eq!(
