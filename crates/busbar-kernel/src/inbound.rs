@@ -43,6 +43,24 @@ const _: () = assert!(FIELD_DESCRIPTOR >= LINE_LENGTHS);
 /// A head's field lines, in order, copied once into ONE allocation (HEADER-COPY): per line its
 /// name length and value length, then its name (text) and its value. A value may be a credential:
 /// the whole buffer is wiped when it drops.
+///
+/// Custody (designer conditions, 2026-11-24):
+/// - The capacity is fixed at construction ([`Fields::with_room`] takes exactly the room, or
+///   nothing); [`Fields::push`] refuses a line that does not fit and asserts that it never
+///   reallocated, so no unwiped earlier copy of a value is ever left behind by growth.
+/// - The wipe covers the whole capacity on every exit (normal drop, a refusal part-way through a
+///   decode, a dropped future, an unwind): drop hands the allocation to `SecureVec`, which zeroes
+///   the spare room on adoption (never written: a line is only ever appended inside the room) and
+///   wipes every written byte on its own drop.
+/// - Every reader borrows ([`Fields::iter`] lends `(&str, &[u8])`); a reader that needs an owned
+///   value copies it into wiping storage (`build_header_map`: `SecureVec`); a copy of the whole
+///   is another `Fields`.
+/// - The lengths are written by core only ([`Fields::push`], from the lengths of the slices it is
+///   given); a length is never read from bytes a peer wrote.
+/// - The buffer lives exactly as long as its [`Head`], as the per-line values did: the native
+///   path's longest holder is the request's `RequestBinding` (`inbound::native`), the unit path's
+///   the request admission's shared `Arc<Head>` (`AdmittedRequest::original`); both end with the
+///   request.
 #[derive(Default, Clone, PartialEq, Eq)]
 pub struct Fields {
     bytes: Vec<u8>,
@@ -74,13 +92,20 @@ impl Fields {
         let needed = LINE_LENGTHS
             .checked_add(name.len())?
             .checked_add(value.len())?;
-        if self.bytes.capacity() - self.bytes.len() < needed {
+        let room = self.bytes.capacity();
+        if room - self.bytes.len() < needed {
             return None;
         }
         self.bytes.extend_from_slice(&lengths.0.to_le_bytes());
         self.bytes.extend_from_slice(&lengths.1.to_le_bytes());
         self.bytes.extend_from_slice(name.as_bytes());
         self.bytes.extend_from_slice(value);
+        // The room is fixed at construction: a growth would leave an unwiped copy behind.
+        assert_eq!(
+            self.bytes.capacity(),
+            room,
+            "a field line reallocated its buffer"
+        );
         self.count += 1;
         Some(())
     }
@@ -711,3 +736,7 @@ fn build_header_map(head: &Head) -> axum::http::HeaderMap {
 #[cfg(test)]
 #[path = "tests/inbound_owner_policies.rs"]
 mod owner_policies;
+
+#[cfg(test)]
+#[path = "tests/inbound_fields_custody.rs"]
+mod fields_custody;
