@@ -2353,3 +2353,7 @@ mod output_gate_tests;
 #[cfg(test)]
 #[path = "tests/rate_card_sums.rs"]
 mod rate_card_sums;
+
+#[cfg(test)]
+#[path = "tests/scoped_units.rs"]
+mod scoped_units_tests;

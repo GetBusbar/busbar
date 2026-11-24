@@ -90,6 +90,14 @@ fn token_support_requires_declared_physical_classes_with_attempt_accounting() {
                 b"custom.physical",
             )
             .unwrap();
+        // The class is added by a declared sum: the loader's pin guard refuses a token-unit class
+        // no sum adds, and this test is about attempt accounting, not that guard.
+        frame
+            .put(
+                p::tag::D_UNIT_SUM,
+                &busbar_plugin_abi::unit_sum::body("physical", &["custom.physical"]).unwrap(),
+            )
+            .unwrap();
         if attempt {
             frame
                 .put(p::tag::D_ATTEMPT_CLASS, b"custom.physical")
