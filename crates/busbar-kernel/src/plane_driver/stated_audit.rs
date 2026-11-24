@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! THE PLANE-STATED AUDIT LIMITER (FINISH-g5-agui, designer 2 binding point 1).
+//!
+//! A plane states its refusals as AUDIT_REJECTED rows, and some of them are stated before any credential is
+//! judged (a browser line's unlisted Origin, a body that does not parse): anyone who can reach the listener
+//! would write one audit row per request. Every plane instance's stated rejected rows therefore pass the
+//! kernel's AUDIT GATE (`auth::login_limits::node::AuditGate`, the login limiter's own, with its
+//! per-minute budget and its hard bound on tracked latches): the first row of an identical (action, resource,
+//! principal) in its window is written, outcome rejected, within the instance's budget of rows per minute;
+//! every other is suppressed and counted, and the count is written as one [`ACTION_STATED_SUPPRESSED`] row
+//! (`<instance> <count>`, under [`LIMITER_PRINCIPAL`]) once its minute has passed, ahead of the instance's
+//! next stated rejected row. Nothing goes silent: the rows written and the counts add up to the rows stated.
+//!
+//! Kind-level: [`Stated`] wraps the books of every session the driver drives (`drive_session`), whatever the
+//! plane, and only the rows the plane stated in its answers reach it ([`Books::stated`]). Applied and degraded
+//! rows, and every row core states itself, are written as before.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use busbar_plugin_abi::plane::AUDIT_REJECTED;
+
+use super::port_money::AuditRow;
+use super::port_serve::Books;
+use super::usage::{Ending, SessionUsage, UsageInvalid};
+use super::{AuditSink, Checkpoint};
+use crate::auth::login_limits::node::AuditGate;
+
+/// The window an identical stated rejected row is written once in: the audit gate's minute.
+pub const STATED_WINDOW_SECS: u64 = 60;
+
+/// The action of the row that counts the stated rejected rows the limiter suppressed.
+pub const ACTION_STATED_SUPPRESSED: &str = "plane_audit_suppressed";
+
+/// The principal of the count row: the limiter, never a request's.
+pub const LIMITER_PRINCIPAL: &str = "plane-audit-limiter";
+
+/// One plane instance's stated-audit limiter: held by its driver for every request it serves.
+pub struct StatedAudits {
+    /// The instance's configured name: what the count row names.
+    instance: Arc<str>,
+    gate: Mutex<AuditGate>,
+    /// The node's clock in whole seconds.
+    clock: fn() -> u64,
+}
+
+impl std::fmt::Debug for StatedAudits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StatedAudits")
+            .field("instance", &self.instance)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The node's monotonic clock in whole seconds.
+fn monotonic_secs() -> u64 {
+    crate::store::monotonic_ns() / 1_000_000_000
+}
+
+impl StatedAudits {
+    /// The limiter of instance `instance`, on the node's monotonic clock.
+    #[must_use]
+    pub fn new(instance: Arc<str>) -> Self {
+        Self::with_clock(instance, monotonic_secs)
+    }
+
+    /// The limiter of instance `instance` on `clock` (whole seconds; tests step it).
+    #[must_use]
+    pub fn with_clock(instance: Arc<str>, clock: fn() -> u64) -> Self {
+        Self {
+            instance,
+            gate: Mutex::new(AuditGate::default()),
+            clock,
+        }
+    }
+
+    /// One row the plane stated, under `principal` (`None` = anonymous): written to `books` unless it is a
+    /// rejected row the gate suppresses; a count the gate hands back is written to `sink` first.
+    fn stated(
+        &self,
+        books: &dyn Books,
+        sink: &dyn AuditSink,
+        row: &AuditRow,
+        principal: Option<&str>,
+    ) {
+        if row.verdict != AUDIT_REJECTED {
+            books.stated(row);
+            return;
+        }
+        let subject = crate::cold::plane_driver::stated_audit_subject(
+            &row.resource,
+            principal.unwrap_or(crate::auth::native_chain::ANONYMOUS),
+        );
+        let now = (self.clock)();
+        let decision = self
+            .gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .admit(&row.action, &subject, STATED_WINDOW_SECS, now);
+        if let Some(count) = decision.summary {
+            crate::cold::plane_driver::stated_audit_suppressed(sink, &self.instance, count);
+        }
+        if decision.record {
+            books.stated(row);
+        }
+    }
+}
+
+/// The books a driven session runs on: `books`, with every row the plane states passed through its instance's
+/// `limiter` (count rows to `sink`, the instance's audit chain). `principal` is the session's verified
+/// principal (`None` = anonymous): rows of distinct principals are distinct.
+pub struct Stated<'a> {
+    pub books: &'a dyn Books,
+    pub limiter: &'a StatedAudits,
+    pub sink: &'a dyn AuditSink,
+    pub principal: Option<&'a str>,
+}
+
+impl Books for Stated<'_> {
+    fn ended(&self, ending: Ending, usage: &SessionUsage) {
+        self.books.ended(ending, usage);
+    }
+
+    fn audit(&self, row: &AuditRow) {
+        self.books.audit(row);
+    }
+
+    fn stated(&self, row: &AuditRow) {
+        self.limiter
+            .stated(self.books, self.sink, row, self.principal);
+    }
+
+    fn end_user(&self, user: &str) {
+        self.books.end_user(user);
+    }
+
+    fn running(&self, usage: &SessionUsage) -> Option<Checkpoint> {
+        self.books.running(usage)
+    }
+
+    fn closed(&self, ending: Ending, usage: &SessionUsage, taken: Option<Checkpoint>) {
+        self.books.closed(ending, usage, taken);
+    }
+
+    fn refused(&self, why: UsageInvalid, usage: &SessionUsage) {
+        self.books.refused(why, usage);
+    }
+
+    fn undeclared(&self, usage: &SessionUsage) {
+        self.books.undeclared(usage);
+    }
+
+    fn dialled(&self) {
+        self.books.dialled();
+    }
+
+    fn live(&self) {
+        self.books.live();
+    }
+}

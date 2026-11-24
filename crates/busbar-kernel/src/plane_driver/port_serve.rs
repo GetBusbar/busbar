@@ -53,8 +53,16 @@ use crate::teller::UnitCtx;
 pub trait Books: Sync {
     /// The session's end: `End` after `end` ran, `Failed` when the plane or the session broke.
     fn ended(&self, ending: Ending, usage: &SessionUsage);
-    /// One AUDIT row the plane stated.
+    /// One AUDIT row for the session: one the plane stated, once its instance's limiter admitted it
+    /// ([`Self::stated`]), or one core states about the session.
     fn audit(&self, row: &AuditRow);
+
+    /// One AUDIT row the plane stated in an answer (the session loop's `absorb`). The books every driven session is wrapped in
+    /// ([`super::stated_audit::Stated`]) pass it through the instance's stated-audit limiter first. Default:
+    /// [`Self::audit`].
+    fn stated(&self, row: &AuditRow) {
+        self.audit(row);
+    }
 
     /// The end user the plane projected on its request answer (PJ_END_USER), once. Default: kept nowhere.
     fn end_user(&self, _user: &str) {}
@@ -442,7 +450,7 @@ pub(super) fn absorb(
             ran.output.said_unread();
         }
         for row in &answer.audits {
-            books.audit(row);
+            books.stated(row);
         }
         if forward.is_none() {
             *forward = answer.forward;
