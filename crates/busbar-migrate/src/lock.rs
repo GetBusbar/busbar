@@ -6,8 +6,13 @@
 //! macOS, released by the kernel when the holder dies), retried every 250 ms for at most 120 s.
 //! Two busbars upgrading one directory serialise here; the second re-reads the stamp and finds the
 //! peer's work. Holding it, a dead holder's leftover temporaries are removed.
+//!
+//! Windows: `File::try_lock` is `LockFileEx` over the whole file, also released when the holder
+//! dies. That lock is mandatory: no other handle, of this process either, reads a locked file, so
+//! 5W reads config.yaml through the held handle ([`Held::read_config`]).
 
 use std::fs::{self, File, OpenOptions, TryLockError};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -25,7 +30,7 @@ const LEFTOVERS: [&str; 2] = [".busbar-new.", ".1.5.5.busbar-new."];
 
 /// The held lock; dropping it releases the lock.
 pub(crate) struct Held {
-    _file: File,
+    file: File,
 }
 
 impl Held {
@@ -35,19 +40,18 @@ impl Held {
 
     pub(crate) fn take_within(config: &Path, bound: Duration) -> Result<Self, Refusal> {
         let path = sibling(config, ".busbar-lock");
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|error| {
-                Refusal::Config(format!(
-                    "cannot open the upgrade lock {}: {error}; nothing was written",
-                    path.display()
-                ))
-            })?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        // 0600 on Unix. Windows has no mode bits: the lock file (empty, never read) takes the
+        // inheritable ACEs of config.yaml's directory.
+        #[cfg(unix)]
+        options.mode(0o600);
+        let file = options.open(&path).map_err(|error| {
+            Refusal::Config(format!(
+                "cannot open the upgrade lock {}: {error}; nothing was written",
+                path.display()
+            ))
+        })?;
         let started = Instant::now();
         loop {
             match file.try_lock() {
@@ -72,7 +76,7 @@ impl Held {
             }
         }
         sweep(config);
-        Ok(Self { _file: file })
+        Ok(Self { file })
     }
 
     /// 5W's lock: config.yaml itself, never a new file beside it. A stamped boot (or a reload)
@@ -126,10 +130,10 @@ impl Held {
                     )));
                 }
             }
-            let held = file.metadata().map(|m| (m.dev(), m.ino()));
-            let named = fs::metadata(config).map(|m| (m.dev(), m.ino()));
+            let held = file.metadata().map(|m| identity(&m));
+            let named = fs::metadata(config).map(|m| identity(&m));
             match (held, named) {
-                (Ok(held), Ok(named)) if held == named => return Ok(Self { _file: file }),
+                (Ok(held), Ok(named)) if held == named => return Ok(Self { file }),
                 (Ok(_), Ok(_)) if started.elapsed() < bound => {}
                 (Ok(_), Ok(_)) => {
                     return Err(Refusal::Config(format!(
@@ -147,6 +151,32 @@ impl Held {
             }
         }
     }
+
+    /// config.yaml's bytes, read through the handle [`Held::take_config`] locked (at offset 0:
+    /// locking reads nothing). On Unix the lock is advisory and the path names this file (checked
+    /// when it was taken); on Windows the lock is mandatory and a second handle could not read it.
+    pub(crate) fn read_config(&self, config: &Path) -> Result<String, Refusal> {
+        crate::files::read_bounded_from(&self.file, config)
+    }
+}
+
+/// What tells the file a path names now from the one a handle holds: device and inode.
+#[cfg(unix)]
+fn identity(meta: &fs::Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
+/// Windows has no inode through std (`file_index` is unstable): creation time, last write time
+/// and length. A file renamed over config.yaml was written after the one it replaces, so its last
+/// write time differs even when NTFS tunnelling hands it the old creation time.
+#[cfg(windows)]
+fn identity(meta: &fs::Metadata) -> (u64, u64, u64) {
+    use std::os::windows::fs::MetadataExt;
+    (
+        meta.creation_time(),
+        meta.last_write_time(),
+        meta.file_size(),
+    )
 }
 
 /// Remove a dead holder's temporaries beside config.yaml.
