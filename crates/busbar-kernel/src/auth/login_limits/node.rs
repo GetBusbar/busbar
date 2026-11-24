@@ -22,6 +22,8 @@ pub(crate) const MAX_TRACKED: usize = 65_536;
 pub(crate) struct SourceTicket {
     ip: IpAddr,
     id: u64,
+    /// Reserved in the shared bucket (the table was full of live sources).
+    shared: bool,
 }
 
 /// Why the source table refused.
@@ -39,8 +41,6 @@ pub(crate) struct Bucket {
     pub(crate) failures: VecDeque<(u64, u64)>,
     /// Time of each submission in the last minute (base buckets only).
     pub(crate) submissions: VecDeque<u64>,
-    /// When the bucket was last touched.
-    pub(crate) touched: u64,
 }
 
 impl Bucket {
@@ -66,17 +66,25 @@ impl Bucket {
     }
 }
 
-/// The per-source failure and submission table.
+/// The per-source failure and submission table. HARD-BOUNDED: it never holds more than
+/// [`MAX_TRACKED`] buckets, and it never evicts a live one (that would hand its source a fresh
+/// budget). A source busbar cannot tell, and a new source while the table is full of live
+/// sources, is judged in the one [`SourceBucket::Shared`] bucket: limited together, never not at
+/// all.
 #[derive(Debug, Default)]
 pub(crate) struct SourceTable {
     pub(crate) buckets: HashMap<SourceBucket, Bucket>,
     next_id: u64,
+    /// The second of the last full-table sweep: at most one sweep a second, so a full table
+    /// costs no more than a lookup per request.
+    swept_at: Option<u64>,
 }
 
 impl SourceTable {
     /// Judge one submission from `ip` and, when admitted, reserve one failure unit in every bucket
-    /// of its hierarchy. `tightened`: the global alarm is tripped (a quarter of the failures, a
-    /// third of the submissions).
+    /// of its hierarchy (or, the table full of live sources and `ip` not in it, in the shared
+    /// bucket). `tightened`: the global alarm is tripped (a quarter of the failures, a third of
+    /// the submissions).
     pub(crate) fn reserve(
         &mut self,
         ip: IpAddr,
@@ -95,11 +103,10 @@ impl SourceTable {
         };
         let ceilings = [p.failures.max, p.aggregate_48, p.aggregate_32];
         let submissions = cut(p.submissions_per_minute, 3);
-        self.make_room(now, window);
-        for (i, b) in SourceBucket::hierarchy(ip).enumerate() {
+        let shared = !self.room_for(SourceBucket::hierarchy(ip), now, window);
+        for (i, b) in judged_buckets(ip, shared).enumerate() {
             let bucket = self.buckets.entry(b).or_default();
             bucket.prune(now, window);
-            bucket.touched = now;
             if i == 0 {
                 if bucket.submissions.len() >= submissions as usize {
                     return Err(SourceRefusal::Submissions(b));
@@ -112,18 +119,20 @@ impl SourceTable {
         }
         self.next_id = self.next_id.wrapping_add(1);
         let id = self.next_id;
-        for b in SourceBucket::hierarchy(ip) {
+        for b in judged_buckets(ip, shared) {
             if let Some(bucket) = self.buckets.get_mut(&b) {
                 bucket.failures.push_back((now, id));
             }
         }
-        Ok(SourceTicket { ip, id })
+        Ok(SourceTicket { ip, id, shared })
     }
 
     /// Judge one redirect sign-in BEGIN from `ip` against the source's submission rate, the one
     /// per-source budget begins share with credential submissions; when admitted it is counted.
-    /// `true` when the budget is spent (the begin is refused and not counted). `tightened` cuts the
-    /// budget to a third, as for submissions. A begin reserves no failure.
+    /// `None` (a source busbar cannot tell) and a new source while the table is full of live
+    /// sources are judged in the shared bucket. `true` when the budget is spent (the begin is
+    /// refused and not counted). `tightened` cuts the budget to a third, as for submissions. A
+    /// begin reserves no failure.
     pub(crate) fn begin(
         &mut self,
         ip: Option<IpAddr>,
@@ -137,14 +146,13 @@ impl SourceTable {
         } else {
             p.submissions_per_minute
         };
-        let Some(ip) = ip else {
-            return false;
-        };
         let window = p.failures.window_secs;
-        self.make_room(now, window);
-        let bucket = self.buckets.entry(SourceBucket::base(ip)).or_default();
+        let key = match ip.map(SourceBucket::base) {
+            Some(own) if self.room_for(std::iter::once(own), now, window) => own,
+            _ => SourceBucket::Shared,
+        };
+        let bucket = self.buckets.entry(key).or_default();
         bucket.prune(now, window);
-        bucket.touched = now;
         if bucket.submissions.len() >= submissions as usize {
             return true;
         }
@@ -154,27 +162,53 @@ impl SourceTable {
 
     /// Return a reservation: the attempt was not a failure.
     pub(crate) fn refund(&mut self, ticket: &SourceTicket) {
-        for b in SourceBucket::hierarchy(ticket.ip) {
+        for b in judged_buckets(ticket.ip, ticket.shared) {
             if let Some(bucket) = self.buckets.get_mut(&b) {
                 bucket.failures.retain(|(_, id)| *id != ticket.id);
             }
         }
     }
 
-    /// Bound the table: drop idle buckets, then (still full) the least recently touched bucket
-    /// that is not at a ceiling. A throttled bucket is never evicted while another can go. The
-    /// sweep runs only when the table is full (`cold::auth::login`).
-    fn make_room(&mut self, now: u64, window: u64) {
-        if self.buckets.len() < MAX_TRACKED {
-            return;
+    /// Whether every bucket of `wanted` is in the table or fits in it (keeping one place for the
+    /// shared bucket). A full table first drops its idle buckets (at most one sweep a second,
+    /// `cold::auth::login`); a live bucket is never dropped.
+    fn room_for(
+        &mut self,
+        wanted: impl Iterator<Item = SourceBucket> + Clone,
+        now: u64,
+        window: u64,
+    ) -> bool {
+        let fits = |table: &Self| {
+            let missing = wanted
+                .clone()
+                .filter(|b| !table.buckets.contains_key(b))
+                .count();
+            let shared = usize::from(!table.buckets.contains_key(&SourceBucket::Shared));
+            missing == 0 || table.buckets.len() + missing + shared <= MAX_TRACKED
+        };
+        if fits(self) {
+            return true;
         }
-        self.evict(now, window);
+        if self.swept_at != Some(now) {
+            self.swept_at = Some(now);
+            self.evict(now, window);
+        }
+        fits(self)
     }
 
     #[cfg(test)]
     pub(crate) fn tracked(&self) -> usize {
         self.buckets.len()
     }
+}
+
+/// The buckets a judgement of `ip` is kept in: its own hierarchy, or the shared bucket.
+fn judged_buckets(ip: IpAddr, shared: bool) -> impl Iterator<Item = SourceBucket> {
+    let own = (!shared).then(|| SourceBucket::hierarchy(ip));
+    shared
+        .then_some(SourceBucket::Shared)
+        .into_iter()
+        .chain(own.into_iter().flatten())
 }
 
 /// THE GLOBAL ALARM: failures per minute on this node, as one `(second, failures)` entry per
@@ -236,6 +270,44 @@ impl GlobalAlarm {
             return (false, Some(AlarmChange::Cleared));
         }
         (self.tripped, None)
+    }
+}
+
+/// THE NODE-WIDE BEGIN CEILING: redirect sign-in begins admitted in the last minute, whatever
+/// their sources, as one `(second, begins)` entry per second with a begin (at most 60 live) and
+/// their running total.
+#[derive(Debug, Default)]
+pub(crate) struct BeginCeiling {
+    seconds: VecDeque<(u64, u32)>,
+    total: u32,
+}
+
+impl BeginCeiling {
+    /// Begins admitted in the last minute.
+    fn rate(&mut self, now: u64) -> u32 {
+        while let Some(&(t, n)) = self.seconds.front() {
+            if now.saturating_sub(t) < 60 {
+                break;
+            }
+            self.total = self.total.saturating_sub(n);
+            self.seconds.pop_front();
+        }
+        self.total
+    }
+
+    /// Whether `ceiling` begins were already admitted in the last minute (the next is refused).
+    pub(crate) fn full(&mut self, ceiling: u32, now: u64) -> bool {
+        self.rate(now) >= ceiling
+    }
+
+    /// Count one admitted begin.
+    pub(crate) fn count(&mut self, now: u64) {
+        self.rate(now);
+        match self.seconds.back_mut() {
+            Some(last) if last.0 >= now => last.1 = last.1.saturating_add(1),
+            _ => self.seconds.push_back((now, 1)),
+        }
+        self.total = self.total.saturating_add(1);
     }
 }
 

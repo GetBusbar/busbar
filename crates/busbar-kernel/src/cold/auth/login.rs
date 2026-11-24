@@ -6,9 +6,7 @@
 //! tables, which run only when a table is full (the audit gate's also by the guard's sweep, once a
 //! minute, and at shutdown).
 
-use crate::auth::login_limits::node::{
-    AdminTable, AuditGate, Latch, SourceTable, Sustained, MAX_TRACKED,
-};
+use crate::auth::login_limits::node::{AdminTable, AuditGate, Latch, SourceTable, Sustained};
 use crate::auth::login_limits::source::SourceBucket;
 
 /// The hosted login's redirect URI, spelled only when a credential form is fetched on a cache miss.
@@ -31,6 +29,7 @@ pub(crate) fn source_label(bucket: &SourceBucket) -> String {
     match bucket {
         SourceBucket::V4(v4) => v4.to_string(),
         SourceBucket::V6(len, net) => format!("{net}/{len}"),
+        SourceBucket::Shared => String::from("unattributed"),
     }
 }
 
@@ -75,25 +74,14 @@ pub(crate) fn throttled_metric(method: &str, limiter: &'static str) {
 }
 
 impl SourceTable {
-    /// The full table's sweep: drop idle buckets, then (still full) the least recently touched
-    /// bucket that is not at a ceiling.
+    /// The full table's sweep: drop the idle buckets (nothing is counted in them any more). A
+    /// live bucket is never dropped: that would hand its source a fresh budget.
     #[cold]
     pub(crate) fn evict(&mut self, now: u64, window: u64) {
         self.buckets.retain(|_, b| {
             b.prune(now, window);
             !b.idle()
         });
-        if self.buckets.len() < MAX_TRACKED {
-            return;
-        }
-        let victim = self
-            .buckets
-            .iter()
-            .min_by_key(|(_, b)| (b.failures.len(), b.touched))
-            .map(|(k, _)| *k);
-        if let Some(k) = victim {
-            self.buckets.remove(&k);
-        }
     }
 }
 

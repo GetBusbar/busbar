@@ -77,7 +77,8 @@ fn any_covers(nets: &[IpNet], ip: IpAddr) -> bool {
 pub enum ClientSource {
     /// This address (canonical: an IPv4-mapped IPv6 address is its IPv4 address).
     Known(IpAddr),
-    /// busbar cannot tell; per-source limits do not apply.
+    /// busbar cannot tell: a credential submission skips the per-source limits (the account and
+    /// global limits still apply); a sign-in begin is judged in the one shared bucket.
     Unknown(UnknownSource),
 }
 
@@ -195,6 +196,10 @@ pub enum SourceBucket {
     V4(Ipv4Addr),
     /// An IPv6 network: its prefix length and network address.
     V6(u8, Ipv6Addr),
+    /// THE SHARED BUCKET: every source busbar cannot tell (a sign-in begin from
+    /// [`ClientSource::Unknown`]) and every new source while the table is full of live sources,
+    /// judged together under one budget, never under none. Named `unattributed`.
+    Shared,
 }
 
 impl SourceBucket {
@@ -215,7 +220,7 @@ impl SourceBucket {
     }
 
     /// The base bucket and, for IPv6, its /48 and /32 aggregates.
-    pub fn hierarchy(ip: IpAddr) -> impl Iterator<Item = Self> {
+    pub fn hierarchy(ip: IpAddr) -> impl Iterator<Item = Self> + Clone {
         let aggregates = match canonical(ip) {
             IpAddr::V4(_) => None,
             IpAddr::V6(v6) => Some([Self::v6(v6, 48), Self::v6(v6, 32)]),
