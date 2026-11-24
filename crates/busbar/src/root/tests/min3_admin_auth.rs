@@ -786,7 +786,6 @@ async fn swapped_chain_over(
             BTreeMap::from([(
                 "reader".into(),
                 busbar_kernel::config::RoleBindingCfg {
-                    allowed_pools: None,
                     group: None,
                     admin_scope: Some("full".into()),
                     verbs: None,
@@ -1190,7 +1189,6 @@ async fn a_responder_bound_in_role_bindings_is_refused() {
             BTreeMap::from([(
                 "browser".into(),
                 busbar_kernel::config::RoleBindingCfg {
-                    allowed_pools: None,
                     group: None,
                     admin_scope: Some("read-only".into()),
                     verbs: None,

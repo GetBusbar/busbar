@@ -47,7 +47,6 @@ async fn test_admin_v1_list_keys_filters() {
         .mint_signed_async(
             NewKeySpec {
                 name: "filter-probe".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()
@@ -139,7 +138,6 @@ async fn test_admin_v1_list_keys_group_filter() {
         gov.mint_signed_async(
             NewKeySpec {
                 name: name.to_string(),
-                allowed_pools: None,
                 group: group.map(String::from),
                 labels: Default::default(),
                 ..Default::default()

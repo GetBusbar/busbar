@@ -477,7 +477,10 @@ async fn rig(id: &str, cap: u64) -> Rig {
         name: id.into(),
         enabled: true,
         group: Some("g".into()),
-        allowed_scopes: Some(vec![ScopeRef::set(crate::plane_grants::grant::ALL_ITEMS)]),
+        allowed_scopes: Some(vec![ScopeRef::of(
+            "pool",
+            crate::plane_grants::grant::ALL_ITEMS,
+        )]),
         revision: 1,
         ..Default::default()
     });

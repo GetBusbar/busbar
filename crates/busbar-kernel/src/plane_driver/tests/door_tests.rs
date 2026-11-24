@@ -671,7 +671,7 @@ fn a_doors_listed_names_are_scope_filtered_as_its_admission_judges() {
     assert!(listed_for_plane(&colliding, Some(&granted), other_decl.key)
         .next()
         .is_none());
-    let pools_only = key(vec![ScopeRef::set("zeta")]);
+    let pools_only = key(vec![ScopeRef::of("pool", "zeta")]);
     assert!(listed(&slots, Some(&pools_only)).is_empty());
     let empty: std::collections::BTreeMap<
         &'static str,

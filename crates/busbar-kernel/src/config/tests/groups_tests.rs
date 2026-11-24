@@ -134,8 +134,8 @@ fn limit_pool_and_downgrade_to_wire_shape_is_byte_identical_to_pre_generalizatio
              downgrade_to: value }",
     )
     .expect("pool + downgrade_to parse");
-    assert_eq!(l.scope, Some(ScopeRef::set("frontier")));
-    assert_eq!(l.downgrade_to, Some(ScopeRef::set("value")));
+    assert_eq!(l.scope, Some(ScopeRef::of("pool", "frontier")));
+    assert_eq!(l.downgrade_to, Some(ScopeRef::of("pool", "value")));
 
     let out = busbar_contract::yaml::to_string(&l).expect("serializes");
     assert!(

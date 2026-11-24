@@ -218,14 +218,18 @@ fn a_seat_without_a_standing_re_check_has_no_entitle() {
 const PROVIDER: &str = "oidc";
 const PERSON: &str = "alice";
 
+/// A role binding granting `sets` of the member sets under the plane whose root term is `pools` (kind
+/// `pool`, declared here as that plane's describe would), beside the `plane` grants as written.
 fn role_binding(
     sets: Option<&[&str]>,
     plane: &[(&str, &[&str])],
 ) -> busbar_kernel::config::RoleBindingCfg {
+    busbar_kernel::test_hooks::member_sets::declare_grant("pools", &["pool"]);
+    let sets = sets.map(|names| ("allowed_pools", names));
     busbar_kernel::config::RoleBindingCfg {
-        allowed_pools: sets.map(|names| names.iter().map(|n| (*n).to_owned()).collect()),
-        plane_grants: plane
+        plane_grants: sets
             .iter()
+            .chain(plane.iter())
             .map(|(field, names)| {
                 (
                     (*field).to_owned(),

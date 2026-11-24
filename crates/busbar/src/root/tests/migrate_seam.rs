@@ -1018,8 +1018,6 @@ mod records_step {
 
     /// The pool grant the native key record `id` holds after the records step.
     fn native_pool_grant(store: &Store, id: &str) -> Option<Vec<String>> {
-        use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
-
         let key = busbar_contract::records::VirtualKey {
             id: id.to_owned(),
             ..Default::default()
@@ -1034,10 +1032,15 @@ mod records_step {
             .find(|(key, _)| *key == address.key)
             .unwrap_or_else(|| panic!("the key {id} is a native record"));
         let record = busbar_contract::json::parse_value(&bytes).unwrap();
-        record["record"]["allowed_pools"].as_array().map(|names| {
-            names
-                .iter()
-                .map(|name| name.as_str().unwrap().to_owned())
+        // The stored row read back as the store reads it (every kind under `allowed_{kind}s`, a
+        // scoped key marked so), then its grant of the 1.5.5 member set kind.
+        let stored: busbar_contract::records::VirtualKey =
+            busbar_contract::json::from_value(&record["record"]).unwrap();
+        stored.allowed_scopes.map(|scopes| {
+            scopes
+                .into_iter()
+                .filter(|scope| scope.kind == "pool")
+                .map(|scope| scope.value)
                 .collect()
         })
     }
