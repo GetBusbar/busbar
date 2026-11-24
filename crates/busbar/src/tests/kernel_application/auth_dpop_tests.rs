@@ -116,6 +116,7 @@ async fn deployment(
         .expect("the OAuth config serializes");
         // Core protects only the settled `routes.<id>.audience` (CC-53), on the MCP routes.
         document["tools"] = busbar_contract::json::json!({
+            "format": 2,
             "canonical_uri": origin,
             "routes": {
                 "2": { "audience": origin },

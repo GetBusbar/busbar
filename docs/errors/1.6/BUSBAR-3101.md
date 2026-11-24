@@ -14,11 +14,11 @@ BUSBAR-3101: a <noun> may not be named `<name>` (reserved in `<section>:`). See 
 
 ## What it means
 
-Inside a section that registers named entries (`<kind>s:` — the root term each plane declares), a few keys belong to Busbar: the section-level `hooks`, `upstream_credentials` and `usage_observations`, and the core-owned settings: the member-set key each plane declares, `breaker`, `on_exhausted`, `affinity`, `gates`, `tier`, `repeatable`, `work`, `timeout`, `rate_card` and `fees`. A registration that takes one of those names cannot be told apart from the setting, so the configuration is refused at `--validate` and at startup.
+Inside a section that registers named entries (`<kind>s:` — the root term each plane declares), a few keys belong to Busbar: the section-level `hooks`, `upstream_credentials` and `usage_observations`, and the core-owned settings: the member-set key each plane declares, `routes`, `insecure_transport`, `breaker`, `on_exhausted`, `affinity`, `gates`, `tier`, `repeatable`, `work`, `timeout`, `rate_card` and `fees`. A registration that takes one of those names cannot be told apart from the setting, so the configuration is refused at `--validate` and at startup.
 
 ## How to fix it
 
-Rename the registration; any name not on the list works. Then run `busbar --validate`. The reserved names and what each is for are tabled in docs/configuration.md (Reserved names).
+Choose a registration name distinct from the section and plane settings. Then run `busbar --validate`. The reserved names and what each is for are tabled in docs/configuration.md (Reserved names).
 
 ## Example
 

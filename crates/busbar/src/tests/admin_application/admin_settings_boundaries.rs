@@ -274,12 +274,14 @@ async fn test_admin_v1_config_settings_boot_scoped_observability_flagged_reload_
 
     // `advanced.response_headers.route_policy` is the opt-in `x-busbar-route-policy` /
     // `x-busbar-route-target` toggle 1.6.0 keeps (UD-34, docs/configuration.md "Response headers
-    // moved"): it is a known key, applied at boot like `server_timing`, so it is accepted and
-    // flagged reload-to-apply.
+    // moved"): it is a known key, applied at boot like `server_timing`, so it is accepted and a
+    // change to it from the booted value is flagged reload-to-apply. Only an effective change
+    // from the booted value is flagged (dfd43a5d1a): the opt-in is turned ON, off being the
+    // booted default.
     let put = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
         .header("content-type", "application/json")
         .body(
-            json::json!({ "advanced": { "response_headers": { "route_policy": false } } })
+            json::json!({ "advanced": { "response_headers": { "route_policy": true } } })
                 .to_string(),
         )
         .send()

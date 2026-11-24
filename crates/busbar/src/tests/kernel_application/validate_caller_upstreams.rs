@@ -92,7 +92,7 @@ async fn the_offline_check_receives_only_its_own_resolved_caller_registrations()
     cfg.identity_providers.insert(
         "per-user".into(),
         serde_json::from_value(serde_json::json!({
-            "module": "oauth", "settings": {"style": "oauth-connection"}
+            "module": "oauth", "settings": {"style": "caller-connection"}
         }))
         .unwrap(),
     );
