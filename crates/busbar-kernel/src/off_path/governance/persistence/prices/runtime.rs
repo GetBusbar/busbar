@@ -847,6 +847,11 @@ impl PriceTableStore {
         origin: &str,
         recovery: bool,
     ) -> Result<PreparedRateCard, String> {
+        // The rate card as it enters the history: every sum it prices with the members it is priced by
+        // now, so the entry keeps that price whatever a later plane image declares. Compared as
+        // recorded, a configuration a changed sum re-prices is a new dated entry from now on.
+        let recorded = rate_card.with_sums_recorded();
+        let rate_card = &recorded;
         if !self.is_loaded() {
             return Err("the rate-card history is not loaded".into());
         }
@@ -1006,6 +1011,10 @@ impl PriceTableStore {
                 "the rate-card history is not loaded".into(),
             ));
         }
+        // An amendment edits a stored rate card, which keeps the sum members it recorded; a rate card that
+        // records none (it prices no sum, or was built outside the history) records the members
+        // the installed sums give it now, as a configured rate card does (`prepare_with`).
+        let rate_card = rate_card.with_sums_recorded();
         let (from, until) = window;
         let author = EntryAuthor::Amend {
             reason: hex::encode(reason_hash),

@@ -1,5 +1,4 @@
 Core	Pass	config.overlay removed; current management uses config.locked and the configured Store
-Core	Pass	rate_card.claude.cache_write_utok: 0 removed (1.5.5 spelling of 'no separate write tariff'); cache writes price at input_utok
 Core	Pass	security.blocked_metadata_hosts: removed entry 'db.1' (its last label reads as a number but it is no IPv4 address a URL client reads); it never matched any destination on 1.5.5, and 1.6.0 refuses a list entry that names no usable host, so removing it changes nothing that was blocked or allowed
 Core	Pass	rate_card.claude.units: added web_search at 0 (1.6.0 requires every billable unit to be priced; 1.5.5 billed these units at nothing, which 0 keeps)
 Core	Pass	auth.role_bindings.sso."*": added a binding granting every item (no group, no budget). 1.5.5 admitted every principal it identifies with no grant; 1.6.0 refuses such a principal (401) unless a binding grants it, and a binding that names no grant reaches nothing, so this binding keeps 1.5.5's access
