@@ -289,3 +289,196 @@ fn secure_string_clone_first_unwind_leaves_no_secret_on_the_stack() {
         },
     );
 }
+
+// ---- busbar-plugin-abi host crypto outputs ----
+
+use busbar_ffi::host::Arena;
+use busbar_plugin_abi::host::{
+    crypto_status, CryptoReq, CryptoRet, Ctx, Hash, Host, HostExt, HostFns, SecretBytes,
+};
+use std::cell::RefCell;
+
+/// `len` bytes in custody, zero but for the canary at `at`, written byte by byte (never `memcpy`).
+fn canary_at(proof: &WipeProof, len: usize, at: usize) -> SecureVec {
+    let mut bytes = SecureVec::zeroed(len);
+    proof.write_canary(&mut bytes[at..at + CANARY_LEN]);
+    bytes
+}
+
+std::thread_local! {
+    /// The test host's answer to every crypto and random call, in custody.
+    static OUTPUT: RefCell<SecureVec> = RefCell::new(SecureVec::new());
+    /// The arena the test host lends its answer from, as host_vt does.
+    static ARENA: RefCell<Arena> = RefCell::new(Arena::new(4 * PAYLOAD_LEN));
+}
+
+/// Lend this thread's answer from the arena. The arena's own `memcpy` (host side, not under test) leaves
+/// the answer in vector registers, so the same number of zero bytes is then copied through `memcpy`
+/// too: the same copy routine, the same registers, now zero. Only the plugin side's copy can then leave
+/// the canary.
+fn lend(ctx: Ctx<'_>) -> CryptoRet<'_> {
+    let (lent, len) = OUTPUT.with(|out| {
+        let out = out.borrow();
+        let lent = ARENA.with(|arena| arena.borrow_mut().lend(ctx, out.as_slice()));
+        (lent, out.len())
+    });
+    let zeros = [0u8; 2 * PAYLOAD_LEN];
+    let mut sink = [0u8; 2 * PAYLOAD_LEN];
+    let n = std::hint::black_box(len).min(sink.len());
+    sink[..n].copy_from_slice(&std::hint::black_box(&zeros)[..n]);
+    std::hint::black_box(&sink);
+    match lent {
+        Some(out) => CryptoRet {
+            status: crypto_status::OK,
+            _r: 0,
+            out,
+        },
+        None => CryptoRet::empty(ctx, crypto_status::LIMIT),
+    }
+}
+
+extern "C" fn crypto<'e>(ctx: Ctx<'e>, _: &CryptoReq<'_>) -> CryptoRet<'e> {
+    lend(ctx)
+}
+
+extern "C" fn random<'e>(ctx: Ctx<'e>, _: usize) -> CryptoRet<'e> {
+    lend(ctx)
+}
+
+static HOST: Host = Host::new(
+    0,
+    HostFns {
+        now: None,
+        mono: None,
+        random: Some(random),
+        crypto: Some(crypto),
+        log: None,
+        log_level: None,
+        grow: None,
+        deployment: None,
+        service: None,
+    },
+);
+
+/// Run `body` against [`HOST`] answering `answer`; then wipe the answer and every byte the arena lent.
+fn host_answers(answer: SecureVec, body: impl FnOnce()) {
+    OUTPUT.with(|out| *out.borrow_mut() = answer);
+    body();
+    OUTPUT.with(|out| out.borrow_mut().clear());
+    ARENA.with(|arena| {
+        let mut arena = arena.borrow_mut();
+        let lent = arena.drain();
+        lent.fill(0);
+        std::hint::black_box(&*lent);
+    });
+}
+
+/// `aes_ctr_into` (and every `*_into`) appends the host's output to the caller's buffer.
+#[test]
+#[cfg_attr(
+    not(target_arch = "aarch64"),
+    ignore = "the residue is shown on aarch64"
+)]
+fn host_append_first_unwind_leaves_no_secret_on_the_stack() {
+    first_unwind(
+        "residue::host_append_first_unwind_leaves_no_secret_on_the_stack",
+        "host crypto append before the process's first unwind",
+        WipeProof::new,
+        |proof| {
+            host_answers(payload(proof), || {
+                let mut out = Vec::new();
+                interrupted(|| {
+                    HOST.aes_ctr_into(&[7; 32], &[0; 16], &[0; PAYLOAD_LEN], &mut out)
+                        .expect("aes-ctr");
+                });
+                drop(SecureVec::from(out));
+            });
+        },
+    );
+}
+
+/// `digest` (and `hmac`, `hmac_parts`) copies the host's output into a `Digest`.
+#[test]
+#[cfg_attr(
+    not(target_arch = "aarch64"),
+    ignore = "the residue is shown on aarch64"
+)]
+fn host_digest_first_unwind_leaves_no_secret_on_the_stack() {
+    first_unwind(
+        "residue::host_digest_first_unwind_leaves_no_secret_on_the_stack",
+        "host digest copy before the process's first unwind",
+        WipeProof::new,
+        |proof| {
+            host_answers(canary_at(proof, 64, OFFSET), || {
+                let mut digest = None;
+                interrupted(|| digest = Some(HOST.digest(Hash::Sha512, b"m").expect("digest")));
+                drop(digest);
+            });
+        },
+    );
+}
+
+/// `Digest::clone` copies the digest.
+#[test]
+#[cfg_attr(
+    not(target_arch = "aarch64"),
+    ignore = "the residue is shown on aarch64"
+)]
+fn host_digest_clone_first_unwind_leaves_no_secret_on_the_stack() {
+    first_unwind(
+        "residue::host_digest_clone_first_unwind_leaves_no_secret_on_the_stack",
+        "Digest::clone before the process's first unwind",
+        WipeProof::new,
+        |proof| {
+            host_answers(canary_at(proof, 64, OFFSET), || {
+                let digest = HOST.digest(Hash::Sha512, b"m").expect("digest");
+                let mut copy = None;
+                interrupted(|| copy = Some(digest.clone()));
+                drop(copy);
+                drop(digest);
+            });
+        },
+    );
+}
+
+/// `random_into` (and `random`, `random_vec`) copies the host's random bytes into the caller's buffer.
+#[test]
+#[cfg_attr(
+    not(target_arch = "aarch64"),
+    ignore = "the residue is shown on aarch64"
+)]
+fn host_random_first_unwind_leaves_no_secret_on_the_stack() {
+    first_unwind(
+        "residue::host_random_first_unwind_leaves_no_secret_on_the_stack",
+        "host random copy before the process's first unwind",
+        WipeProof::new,
+        |proof| {
+            host_answers(payload(proof), || {
+                let mut buf = SecureVec::zeroed(PAYLOAD_LEN);
+                interrupted(|| HOST.random_into(&mut buf).expect("random"));
+                drop(buf);
+            });
+        },
+    );
+}
+
+/// `SecretBytes::copy_from_slice` copies borrowed secret bytes into its custody.
+#[test]
+#[cfg_attr(
+    not(target_arch = "aarch64"),
+    ignore = "the residue is shown on aarch64"
+)]
+fn secret_bytes_copy_first_unwind_leaves_no_secret_on_the_stack() {
+    first_unwind(
+        "residue::secret_bytes_copy_first_unwind_leaves_no_secret_on_the_stack",
+        "SecretBytes::copy_from_slice before the process's first unwind",
+        WipeProof::new,
+        |proof| {
+            let value = payload(proof);
+            let mut held = None;
+            interrupted(|| held = Some(SecretBytes::copy_from_slice(&value)));
+            drop(held);
+            drop(value);
+        },
+    );
+}
