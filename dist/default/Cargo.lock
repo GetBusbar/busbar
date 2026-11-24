@@ -904,6 +904,7 @@ dependencies = [
  "hex",
  "libc",
  "libloading",
+ "rustix",
  "serde",
  "serde_json",
  "tar",
