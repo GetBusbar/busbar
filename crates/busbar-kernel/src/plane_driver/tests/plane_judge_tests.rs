@@ -187,3 +187,95 @@ async fn a_plane_instance_past_its_lookup_rate_is_refused_and_counted() {
     );
     assert_eq!(judge.rate_refused(), 1);
 }
+
+/// The counters recorded, by metric name (these families carry no labels).
+#[derive(Default)]
+struct Counted(std::sync::Mutex<std::collections::BTreeMap<String, Arc<AtomicU64>>>);
+
+impl Counted {
+    fn get(&self, name: &str) -> u64 {
+        self.0
+            .lock()
+            .unwrap()
+            .get(name)
+            .map_or(0, |n| n.load(Ordering::Relaxed))
+    }
+}
+
+impl metrics::Recorder for Counted {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let cell = Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(key.name().to_owned())
+                .or_default(),
+        );
+        metrics::Counter::from_arc(cell)
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// OPERATOR-VISIBLE: each JUDGE lookup refused for being past a plane instance's allowance counts once
+/// in `busbar_plane_judge_rate_limited_total` (no labels); a lookup inside the allowance, a judgement
+/// the name alone decides and a judgement with no instance count nothing.
+#[tokio::test]
+async fn a_judge_lookup_refused_past_the_rate_counts_once_in_the_rate_limited_counter() {
+    const FAMILY: &str = "busbar_plane_judge_rate_limited_total";
+    assert_eq!(crate::snapshot::PLANE_JUDGE_RATE_LIMITED_TOTAL, FAMILY);
+    let counted = Counted::default();
+    let _recording = metrics::set_default_local_recorder(&counted);
+    let judge = PlaneJudge::new(Arc::new(Guarded::default()));
+    for _ in 0..128 {
+        judge
+            .judge_as(7, "example.com", 0, JUDGE_RESOLVE, soon())
+            .await;
+    }
+    assert_eq!(counted.get(FAMILY), 0, "inside the burst, nothing counts");
+    assert_eq!(
+        judge
+            .judge_as(7, "example.com", 0, JUDGE_RESOLVE, soon())
+            .await,
+        DEST_UNRESOLVABLE
+    );
+    assert_eq!(counted.get(FAMILY), 1, "one refusal counts once");
+    assert_eq!(judge.rate_refused(), 1);
+    judge.judge_as(7, "example.com", 0, 0, soon()).await;
+    judge.judge("example.com", 0, JUDGE_RESOLVE, soon()).await;
+    assert_eq!(counted.get(FAMILY), 1, "no lookup was refused");
+    judge
+        .judge_as(7, "example.com", 0, JUDGE_RESOLVE, soon())
+        .await;
+    assert_eq!(counted.get(FAMILY), 2, "the next refusal is the second");
+    assert_eq!(judge.rate_refused(), 2);
+}
