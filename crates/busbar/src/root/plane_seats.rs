@@ -1738,12 +1738,15 @@ fn egress_of(
                 .unwrap_or_default(),
         )
         .map_err(|why| format!("plane `{instance}`: {why}"))?;
-    // `/stats` reads each lane through the instance's retained breaker by this generation's names.
-    retained.name_lanes(
+    // `/stats` reads each lane through the instance's retained breaker by this generation's names,
+    // and the admin rows its capped members' free slots by the catalog's slots the walk takes.
+    let no_slots = BTreeMap::new();
+    retained.name_lanes_with_slots(
         &breaker,
         names
             .iter()
             .map(|(destination, name)| (*destination, name.as_str())),
+        catalog.map_or(&no_slots, |catalog| &catalog.sealed.capacity),
     );
     Ok(busbar_kernel::plane_driver::Egress {
         caller: owner,

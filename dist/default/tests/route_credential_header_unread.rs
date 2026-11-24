@@ -491,25 +491,17 @@ mod bedrock_bound {
             .token;
         let key = bearer(&key);
 
+        let unsigned: &[(&str, &str)] = &[];
+        let bearer_header: &[(&str, &str)] = &[("Authorization", key.as_str())];
         let mut reached = 0;
         for path in [CONVERSE, CONVERSE_STREAM] {
-            for (what, reply) in [
-                (
-                    "a SigV4-signed request",
-                    post(&node, path, Some(&signer), BODY, BODY, &[]),
-                ),
-                (
-                    "a Bearer key",
-                    post(
-                        &node,
-                        path,
-                        None,
-                        BODY,
-                        BODY,
-                        &[("Authorization", key.as_str())],
-                    ),
-                ),
+            // Each admitted request is sent in its own step, so the upstream count checked after it
+            // covers exactly the requests sent so far.
+            for (what, signed_by, extra) in [
+                ("a SigV4-signed request", Some(&signer), unsigned),
+                ("a Bearer key", None, bearer_header),
             ] {
+                let reply = post(&node, path, signed_by, BODY, BODY, extra);
                 reached += 1;
                 assert!(
                     reply.admitted() && upstream.posts("") == reached,

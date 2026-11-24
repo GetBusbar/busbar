@@ -105,6 +105,67 @@ fn walk_key(instance: &str, kind: &str, name: &str) -> String {
     format!("{}:{instance}:{kind}:{}:{name}", instance.len(), name.len())
 }
 
+/// The configured name a [`walk_key`] frames: what a reader that knows a set by its configured name
+/// looks it up by. A key not exactly of that shape (a set held under its own name) is returned
+/// unchanged.
+pub(crate) fn walk_key_name(key: &str) -> &str {
+    framed_name(key).unwrap_or(key)
+}
+
+fn framed_name(key: &str) -> Option<&str> {
+    let (len, rest) = key.split_once(':')?;
+    let rest = rest.get(frame_len(len)?..)?.strip_prefix(':')?;
+    let (_kind, rest) = rest.split_once(':')?;
+    let (len, name) = rest.split_once(':')?;
+    (name.len() == frame_len(len)?).then_some(name)
+}
+
+/// A length as [`walk_key`] writes it: decimal digits, no sign, no leading zero.
+fn frame_len(digits: &str) -> Option<usize> {
+    let canonical = !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'));
+    if !canonical {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+#[cfg(test)]
+mod walk_key_name_tests {
+    use super::{walk_key, walk_key_name};
+
+    #[test]
+    fn a_framed_key_gives_its_name() {
+        assert_eq!(walk_key_name(&walk_key("abc", "set", "served")), "served");
+        assert_eq!(walk_key_name("3:abc:set:6:served"), "served");
+    }
+
+    #[test]
+    fn a_plain_name_is_unchanged() {
+        assert_eq!(walk_key_name("served"), "served");
+        assert_eq!(walk_key_name(""), "");
+    }
+
+    #[test]
+    fn a_name_containing_the_separator_round_trips() {
+        assert_eq!(walk_key_name(&walk_key("a:b", "set", "x:y:z")), "x:y:z");
+    }
+
+    #[test]
+    fn a_wrong_stated_length_is_unchanged() {
+        for key in [
+            "3:abc:set:5:served",
+            "3:abc:set:7:served",
+            "4:abc:set:6:served",
+            "3:abc:set:06:served",
+            "3:abc:set:+6:served",
+        ] {
+            assert_eq!(walk_key_name(key), key);
+        }
+    }
+}
+
 fn source(deploy: &DeployCfg, provider: &str, key: &str) -> &'static str {
     if deploy.providers[provider].authored.keys.contains(key) {
         "config.yaml"
@@ -631,7 +692,13 @@ pub(crate) fn resolve_advised(
         }
         if owners.is_empty() {
             // Inert: no admitted plane speaks it, and no member reaches it (a reference is refused above).
-            if !referenced && !protocol.is_empty() {
+            // A plane with no provider schema (a registration plane) declaring the word owns it.
+            let declared = deploy.grammar.prepared().is_some_and(|read| {
+                read.declared_protocols()
+                    .iter()
+                    .any(|word| word == protocol)
+            });
+            if !referenced && !protocol.is_empty() && !declared {
                 let line = format!(
                     "providers.{name} speaks protocol `{protocol}`, which no admitted plane declares; it is \
                      inert until a plane speaking it is installed"

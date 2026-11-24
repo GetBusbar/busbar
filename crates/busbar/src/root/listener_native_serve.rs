@@ -651,6 +651,7 @@ fn supervise(
             {
                 // A head came through the lanes, and they stay made while it is in flight.
                 let Some(registrations) = lanes.registrations().cloned() else {
+                    tracing::warn!(listener = %native.slot, "DIAG-B8 Invalid: a ready head found no lane registrations");
                     failure.get_or_insert(InputError::Invalid);
                     input_open = false;
                     stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
@@ -805,6 +806,7 @@ fn supervise(
                             if let Some(entry) = waiting.iter_mut().find(|entry| entry.stream == stream) {
                                 entry.ready = Some(ready);
                             } else {
+                                tracing::warn!(listener = %native.slot, stream, "DIAG-B8 Invalid: an accepted input's stream has no waiting entry");
                                 failure.get_or_insert(InputError::Invalid);
                                 input_open = false;
                                 stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
@@ -919,6 +921,7 @@ fn supervise(
                         super::handover::forget(&slot.owner);
                     }
                     if outcome.as_ref().is_some_and(|outcome| !matches!(outcome, session::Outcome::Closed | session::Outcome::PeerClosed | session::Outcome::CoreClosed(_))) {
+                        tracing::warn!(listener = %native.slot, session = ended, "DIAG-B8 Invalid: the transport session ended other than closed");
                         failure.get_or_insert(InputError::Invalid);
                     }
                     if let Some(outcome) = outcome {
@@ -943,6 +946,7 @@ fn supervise(
                                     responses.spawn(deliver((prepared, feeds)));
                                 }
                                 None => {
+                                    tracing::warn!(listener = %native.slot, "DIAG-B8 Invalid: a prepared request found no lane feeds");
                                     ingress.connection.cancel(&owner);
                                     failure.get_or_insert(InputError::Invalid);
                                     input_open = false;

@@ -528,3 +528,296 @@ async fn test_admin_v1_pool_detail_reports_the_per_pool_breaker_cell() {
     served.handle.abort();
     println!("{WITNESS}");
 }
+
+/// What [`scripted_upstream`] answers the next request with.
+const SCRIPT_FAIL: u8 = 0;
+const SCRIPT_ANSWER: u8 = 1;
+const SCRIPT_HOLD: u8 = 2;
+
+/// A loopback upstream that answers each request as `script` reads when it arrives: a server
+/// error (500, a transient) on [`SCRIPT_FAIL`], the fixture's chat answer on [`SCRIPT_ANSWER`],
+/// and on [`SCRIPT_HOLD`] the chat answer held back until `release` is set (`arrived` is set once
+/// a held request is in).
+fn scripted_upstream(
+    script: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    arrived: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    release: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> String {
+    use std::sync::atomic::Ordering::SeqCst;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the loopback upstream");
+    let url = format!(
+        "http://127.0.0.1:{}",
+        listener.local_addr().expect("its address").port()
+    );
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            let script = std::sync::Arc::clone(&script);
+            let arrived = std::sync::Arc::clone(&arrived);
+            let release = std::sync::Arc::clone(&release);
+            std::thread::spawn(move || {
+                if crate::test_common::upstream::read_request(&mut conn).is_none() {
+                    return;
+                }
+                match script.load(SeqCst) {
+                    SCRIPT_FAIL => crate::test_common::upstream::respond(
+                        &mut conn,
+                        500,
+                        &r#"{"error":{"message":"The server had an error","type":"server_error","code":null}}"#,
+                    ),
+                    script => {
+                        if script == SCRIPT_HOLD {
+                            arrived.store(true, SeqCst);
+                            while !release.load(SeqCst) {
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                        }
+                        crate::test_common::upstream::respond(
+                            &mut conn,
+                            200,
+                            &crate::native_listener_fixture::CHAT_ANSWER,
+                        );
+                    }
+                }
+            });
+        }
+    });
+    url
+}
+
+/// One served chat call on `set`: its status and body.
+async fn served_chat(addr: std::net::SocketAddr, bearer: String, set: &str) -> (u16, String) {
+    let chat = reqwest::Client::new()
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .bearer_auth(bearer)
+        .json(&busbar_contract::json::json!({
+            "model": set,
+            "messages": [{"role": "user", "content": "ping"}],
+        }))
+        .send()
+        .await
+        .expect("the native listener answers the chat call");
+    let status = chat.status().as_u16();
+    (status, chat.text().await.expect("the chat answer reads"))
+}
+
+/// Wait until the admin row of `set`'s member reads usable (its cooldown ran out).
+async fn until_usable(client: &reqwest::Client, admin: std::net::SocketAddr, set: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let row = admin_pool_row(client, admin, set).await;
+        if row["usable"] == true {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the member's one-second cooldown runs out: {row}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// The admin member-set row counts what the served path recorded (STATS-HEALTHSTATE): after
+/// failed attempts that trip the member's breaker and one answered attempt, its errors, its one
+/// success, its trip and the trip's time; while an attempt is held at the upstream, the slot it
+/// takes is in flight and no longer free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn admin_pool_detail_counts_served_attempts() {
+    use busbar_contract::json;
+    use std::sync::atomic::Ordering::SeqCst;
+    const CHILD: &str = "BUSBAR_STATS_LANES_SERVED_ATTEMPTS_4B81D07E2C95";
+    const WITNESS: &str = "actual root case admin_pool_detail_counts_served_attempts completed";
+    // The member's configured consecutive trip threshold: this many failures in a row trip it.
+    const FAILURES: u64 = 2;
+    const SLOTS: u64 = 4;
+    if std::env::var_os(CHILD).is_none() {
+        crate::distribution::rig::run_isolated(
+            CHILD,
+            WITNESS,
+            crate::distribution::rig::Isolation {
+                thread: "the test runner names its exact test thread",
+                spawn: "start the isolated actual-root case",
+                timeout: Duration::from_secs(90),
+                failed: "the actual-root child failed",
+                timed_out: "the actual-root child timed out",
+            },
+        );
+        return;
+    }
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .try_init();
+    busbar_kernel::snapshot::init_for_test(Duration::from_secs(3600));
+    let (module, directory, settings) = crate::distribution::rig::actual_store(
+        "admin_pool_detail_counts_served_attempts-actual-store",
+    );
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": crate::distribution::rig::native_admin::operator_auth(operator, &signing_key),
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator,
+        "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let upstream_key = directory.join("provider-key");
+    std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
+    let protocol = crate::dist_root_install::llm_dialects()
+        .into_iter()
+        .find(|protocol| *protocol == "openai")
+        .expect("the distribution declares its actual linked OpenAI provider dialect");
+    let script = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(SCRIPT_FAIL));
+    let arrived = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let url = scripted_upstream(
+        std::sync::Arc::clone(&script),
+        std::sync::Arc::clone(&arrived),
+        std::sync::Arc::clone(&release),
+    );
+    let definitions = std::collections::HashMap::from([(
+        "test-provider".to_string(),
+        json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
+            "protocol": protocol, "base_url": url,
+        }))
+        .expect("the actual provider definition parses"),
+    )]);
+    document["providers"] =
+        json::json!({ "test-provider": { "api_key": { "file": upstream_key } } });
+    // Input, output and cache writes at 1 micro-unit (1 000 nano-units), cache reads at 0.
+    let rate = busbar_kernel::config::RateEntryCfg::of([
+        (busbar_contract::test_units::UNIT_INPUT, 1_000),
+        (busbar_contract::test_units::UNIT_OUTPUT, 1_000),
+        (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+        (busbar_contract::test_units::UNIT_CACHE_WRITE, 1_000),
+    ]);
+    document["pools"] = json::json!({
+        "models": { "m0": { "provider": "test-provider", "max_concurrent": SLOTS } },
+        // One-second cooldowns, and a trip on the FAILURES-th failure in a row.
+        SERVING_POOL: {
+            "members": [{ "model": "m0" }],
+            "breaker": {
+                "base_cooldown_secs": 1,
+                "max_cooldown_secs": 1,
+                "trip": { "mode": "consecutive", "consecutive_n": FAILURES },
+            },
+        },
+        "rate_card": json::to_value(&std::collections::BTreeMap::from([("m0", rate)]))
+            .expect("serialize the card"),
+        // The plaintext loopback upstream is accepted, or the walk refuses the dial before a
+        // byte is sent and the upstream's answer never reaches the breaker.
+        "insecure_transport": { "accept": "plaintext", "reason": "loopback scripted upstream" },
+    });
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions),
+    )
+    .await;
+    let served = prepared.serve(app).await;
+    let client = reqwest::Client::new();
+
+    let created = client
+        .post(format!("http://{}/api/v1/admin/keys", served.addr))
+        .bearer_auth("admintok")
+        .json(&json::json!({
+            "name": "served-counts",
+            "allowed_pools": [SERVING_POOL],
+        }))
+        .send()
+        .await
+        .expect("the admin surface answers the mint");
+    assert_eq!(created.status().as_u16(), 201, "the admin mint answers 201");
+    let created = json::parse_value(&created.bytes().await.expect("the mint body reads"))
+        .expect("the mint answer is a JSON document");
+    let bearer = created["token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the mint returns its token once: {created}"))
+        .to_owned();
+
+    // Each failure waits out the cooldown the one before it set, so each reaches the upstream.
+    for _ in 0..FAILURES {
+        until_usable(&client, served.addr, SERVING_POOL).await;
+        failed_chat(served.data_addr, &bearer, SERVING_POOL).await;
+        retired(served.node()).await;
+    }
+    script.store(SCRIPT_ANSWER, SeqCst);
+    until_usable(&client, served.addr, SERVING_POOL).await;
+    let (status, body) = served_chat(served.data_addr, bearer.clone(), SERVING_POOL).await;
+    assert_eq!(status, 200, "the recovered member answers: {body}");
+    retired(served.node()).await;
+
+    let row = admin_pool_row(&client, served.addr, SERVING_POOL).await;
+    assert!(
+        row["err"].as_u64().is_some_and(|err| err >= FAILURES),
+        "the row counts every failed served attempt ({FAILURES}): {row}"
+    );
+    assert_eq!(
+        row["ok"].as_u64(),
+        Some(1),
+        "the row counts the one answered served attempt: {row}"
+    );
+    assert!(
+        row["trip_count"].as_u64().is_some_and(|trips| trips >= 1),
+        "the row counts the breaker's trip: {row}"
+    );
+    assert!(
+        row["last_trip_at"].as_u64().is_some_and(|at| at > 0),
+        "the row states when the breaker last tripped: {row}"
+    );
+
+    // An attempt held at the upstream holds one of the member's slots.
+    script.store(SCRIPT_HOLD, SeqCst);
+    let held = tokio::spawn(Box::pin(served_chat(
+        served.data_addr,
+        bearer.clone(),
+        SERVING_POOL,
+    )));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !arrived.load(SeqCst) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the held attempt reaches the upstream"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let row = admin_pool_row(&client, served.addr, SERVING_POOL).await;
+    assert!(
+        row["inflight"]
+            .as_i64()
+            .is_some_and(|inflight| inflight > 0),
+        "the held attempt is in flight: {row}"
+    );
+    assert_eq!(
+        row["available_concurrency"].as_u64(),
+        Some(SLOTS - 1),
+        "the held attempt's slot is not free: {row}"
+    );
+    release.store(true, SeqCst);
+    let (status, body) = held.await.expect("the held chat call joins");
+    assert_eq!(status, 200, "the released attempt answers: {body}");
+    retired(served.node()).await;
+    let row = admin_pool_row(&client, served.addr, SERVING_POOL).await;
+    assert_eq!(
+        row["inflight"].as_i64(),
+        Some(0),
+        "the released attempt is no longer in flight: {row}"
+    );
+    assert_eq!(
+        row["available_concurrency"].as_u64(),
+        Some(SLOTS),
+        "the released attempt's slot is free again: {row}"
+    );
+
+    served.handle.abort();
+    println!("{WITNESS}");
+}

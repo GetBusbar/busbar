@@ -890,6 +890,29 @@ fn diag_after_head(fed: &Fed, exit: &'static str) {
     }
 }
 
+/// DIAGNOSTIC (DIAG-DRAIN, e2e_session_drain): where an answer in flight at the drain edge stops:
+/// its upstream head arriving, the `P_HEAD` step to the plane sent and returned, and an upgraded
+/// session's relay ending (no END). Logged only once the process is draining
+/// ([`crate::refresh::stopping`]); no control flow depends on it.
+fn diag_drain<K: Calls + ?Sized>(
+    task: &Task<'_, K>,
+    at: &'static str,
+    status: u16,
+    detail: &dyn std::fmt::Debug,
+) {
+    if crate::refresh::stopping() {
+        let invocation = task.invocation();
+        tracing::warn!(
+            at,
+            unit = invocation.map_or(0, crate::host_services::InvocationContext::unit),
+            lane = %invocation.map_or("", |context| context.instance_lane().as_str()),
+            status,
+            detail = ?detail,
+            "DIAG-DRAIN an upstream answer at the drain edge"
+        );
+    }
+}
+
 /// Stops at the first failing verdict. A reply cut after the client's response began is `P_ERROR` (one REFUSAL
 /// to render in-stream); cut before, the member fails over.
 async fn feed<K: Calls + ?Sized, R: UpChunks>(
@@ -909,11 +932,14 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
     resolver: Option<&Resolver<'_>>,
     effects: &dyn Effects,
 ) -> Result<Fed, SessionError> {
+    let status = reply.status;
+    diag_drain(task, "upstream head arrived", status, &fed.on);
     let head = head_piece(reply.status, &reply.headers)?;
     // An upgrade request's session (its client side takes messages): a 101 for the caller in the answer to
     // the far end's handshake answer commits the session to the relay.
     let caller = effects.client().and_then(|sink| sink.messages());
-    if !step(
+    diag_drain(task, "P_HEAD step sent", status, &fed.on);
+    let stepped = step(
         task,
         &mut fed,
         P_HEAD,
@@ -922,8 +948,9 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
         effects,
         || reply.rest.response_released(),
     )
-    .await?
-    {
+    .await;
+    diag_drain(task, "P_HEAD step returned", status, &stepped);
+    if !stepped? {
         // A failing verdict (the far end refused the handshake: the walk moves on), or the caller went
         // away as its 101 was handed over. Nothing was relayed; the far end is closed by its drop.
         return Ok(fed);
@@ -933,6 +960,12 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
         let asked = std::mem::take(&mut fed.asked);
         let relayed =
             super::port_duplex::relay(task, &mut reply.rest, caller, asked, effects).await?;
+        diag_drain(
+            task,
+            "upgrade relay ended (no END)",
+            status,
+            &format_args!("gone={}", relayed.gone),
+        );
         fed.began = true;
         fed.gone = relayed.gone;
         return Ok(fed);

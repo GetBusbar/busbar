@@ -45,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead as _, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1860,6 +1860,38 @@ impl Matrix {
         }
     }
 
+    /// DIAG-XD-MCP (temporary): the first failed tools/call cell per far-end kind prints what the caller
+    /// heard and the node's last 120 log lines. Prints only; decides nothing.
+    fn diag_call(&self, row: &Row, member: &Member, heard: Option<&Heard>, why: &str) {
+        static SEEN: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+        if row.op != "tools/call" && row.op != "tools/call-stream" {
+            return;
+        }
+        let kind = match member.form {
+            Form::Legacy(_) => 0,
+            Form::Stdio => 1,
+            _ => return,
+        };
+        if SEEN[kind].swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let name = ["sse", "stdio"][kind];
+        eprintln!("DIAG-XD-MCP {name} {} {}: {why}", row.label(), row.op);
+        if let Some(heard) = heard {
+            let body = String::from_utf8_lossy(&heard.body);
+            let head: String = body.chars().take(2048).collect();
+            eprintln!(
+                "DIAG-XD-MCP {name} status={} headers={:?} body={head}",
+                heard.status, heard.headers
+            );
+        }
+        let log = self.node.log();
+        let lines: Vec<&str> = log.lines().collect();
+        for line in &lines[lines.len().saturating_sub(120)..] {
+            eprintln!("DIAG-XD-MCP {name} node: {line}");
+        }
+    }
+
     /// A served row: the operation, as the caller's revision asks it, of the member's registration.
     fn served(&self, row: &Row, member: &Member) -> Vec<String> {
         let mut faults = Vec::new();
@@ -1911,6 +1943,7 @@ impl Matrix {
         let heard = match caller.send(method, params, name.as_deref()) {
             Ok(heard) => heard,
             Err(why) => {
+                self.diag_call(row, member, None, &why.to_string());
                 self.caller_sent_valid(&caller, &mut faults);
                 faults.push(format!("check 3: the caller read no answer: {why}"));
                 return faults;
@@ -1920,6 +1953,7 @@ impl Matrix {
         let received: Vec<Seen> = member.seen().into_iter().skip(before).collect();
         self.member_received_valid(member, &received, &key.token, &mut faults);
         let Some(answer) = heard.answer(id).cloned() else {
+            self.diag_call(row, member, Some(&heard), "no answer");
             faults.push(format!("check 3: no answer to {method}: {}", heard.line()));
             return faults;
         };

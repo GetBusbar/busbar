@@ -290,7 +290,8 @@ impl AdminService {
 
     /// `name`'s members as the breaker serving records into holds each one's cell of `name`
     /// (`served`, read at `now`; D228 LANE-HEALTH-FROM-SERVING); a lane no seat walks keeps the
-    /// lane store's reading. Traffic counts, trips and concurrency are the lane store's.
+    /// lane store's reading. Traffic counts and trips are the served breaker's and free slots the
+    /// served path's (`app.breaker_readout`) where a seat walks the lane; latency is the lane store's.
     fn routing_detail(
         &self,
         name: &str,
@@ -315,6 +316,33 @@ impl AdminService {
                         snap.dead,
                     ),
                 };
+                // The served path counts and trips into the walk's breaker and takes the sealed
+                // catalog's slots, not the lane store's: read through the handle the root
+                // registered with the seats (D5008), by the lane's member, as `/stats` does.
+                let reading = lane.as_ref().and_then(|l| {
+                    self.app
+                        .breaker_readout
+                        .as_ref()
+                        .and_then(|readout| readout.lane(l.member))
+                });
+                let (ok, err, trip_count, last_trip_at) = match reading {
+                    Some(reading) => (reading.ok, reading.err, reading.trips, reading.last_trip_at),
+                    None => (
+                        snap.ok,
+                        snap.err,
+                        snap.trips,
+                        (snap.last_trip_at > 0).then_some(snap.last_trip_at),
+                    ),
+                };
+                let (available_concurrency, inflight) = match reading
+                    .and_then(|reading| reading.free_slots)
+                {
+                    Some(free) => (
+                        free,
+                        i64::try_from(snap.max_concurrent.saturating_sub(free)).unwrap_or(i64::MAX),
+                    ),
+                    None => (self.app.store.available_permits(idx), snap.inflight),
+                };
                 MemberStatusView {
                     member: lane
                         .as_ref()
@@ -328,14 +356,15 @@ impl AdminService {
 
                     usable,
                     cooldown_remaining_seconds,
-                    available_concurrency: self.app.store.available_permits(idx),
-                    inflight: snap.inflight,
+                    available_concurrency,
+                    inflight,
+                    // No served hook records latency yet: the lane store's reading stands.
                     latency_ms: self.app.store.lane_latency_ms(idx),
-                    ok: snap.ok,
-                    err: snap.err,
+                    ok,
+                    err,
                     dead,
-                    trip_count: snap.trips,
-                    last_trip_at: (snap.last_trip_at > 0).then_some(snap.last_trip_at),
+                    trip_count,
+                    last_trip_at,
                 }
             })
             .collect();
