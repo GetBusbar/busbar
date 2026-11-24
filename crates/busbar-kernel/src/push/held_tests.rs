@@ -985,6 +985,78 @@ async fn a_held_row_rewritten_in_the_store_does_not_open_and_nothing_is_dialled(
     }
 }
 
+/// Designer 2A L2 (ruled): a stored row that does not open (its MAC fails: rewritten in the store; or its version
+/// is not this build's) is counted and audited, then DELETED from the store (conditionally, on the exact bytes
+/// read), so rows that never open are not kept and re-verified by every refresh. A later refresh finds nothing.
+#[tokio::test]
+async fn a_held_row_that_does_not_open_is_audited_then_deleted() {
+    for (name, old_version) in [
+        ("held-unopened-mac", false),
+        ("held-unopened-version", true),
+    ] {
+        let store = crate::real_store::core().await;
+        let revoked = Arc::new(AtomicBool::new(false));
+        let rows = Rows::default();
+        let setter = queue_on(Arc::clone(&store), &revoked, &Rows::default()).await;
+        let other = queue_on(store, &revoked, &rows).await;
+        let who = caller("p", name, 1);
+        setter
+            .set_target(
+                &who,
+                Some(&alice()),
+                600,
+                &set(HOOK, "task-u"),
+                DEST_ALLOWED,
+            )
+            .await
+            .unwrap();
+        let records = ScopedStore::host_private(
+            Arc::clone(setter.store()),
+            &crate::plugin_records::store::label(&who),
+            [held::TARGETS.to_string()],
+        )
+        .unwrap();
+        let page = records.page(held::TARGETS, &[], None).await.unwrap();
+        assert_eq!(page.rows.len(), 1);
+        let (key, raw) = &page.rows[0];
+        let raw = {
+            let seal = crate::seal::lend();
+            raw.expose(&seal).to_vec()
+        };
+        let unopened = if old_version {
+            let mut out = raw.clone();
+            out[0] = 1;
+            out
+        } else {
+            rewritten(&raw, b"hook.example", b"evil.example")
+        };
+        records
+            .put(held::TARGETS, key, busbar_contract::Secret::new(unopened))
+            .await
+            .unwrap();
+        assert_eq!(
+            other.refresh_targets(&who).await.unwrap(),
+            0,
+            "{name}: the row is not loaded"
+        );
+        assert_eq!(
+            rows.actions()
+                .iter()
+                .filter(|action| *action == "plane_push_target_unopened")
+                .count(),
+            1,
+            "{name}: counted and audited once: {:?}",
+            rows.actions()
+        );
+        let left = records.page(held::TARGETS, &[], None).await.unwrap();
+        assert!(
+            left.rows.is_empty(),
+            "{name}: a row that does not open is deleted, not kept"
+        );
+        assert_eq!(other.refresh_targets(&who).await.unwrap(), 0);
+    }
+}
+
 /// Designer 2A B2: durable, then forgotten. A store that refuses the batched write while the worker drains the
 /// held pushes loses none of them (every one is still held in memory, the later batches too), and the next
 /// round writes and delivers every one, once.

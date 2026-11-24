@@ -11680,12 +11680,54 @@
         },
         "noun": "plane_push_failed"
       },
+      "plane_push_held_refused": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_held_refused"
+      },
       "plane_push_refused": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"
         },
         "noun": "plane_push_refused"
+      },
+      "plane_push_target_deleted": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_target_deleted"
+      },
+      "plane_push_target_removed": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_target_removed"
+      },
+      "plane_push_target_replaced": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_target_replaced"
+      },
+      "plane_push_target_set": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_target_set"
+      },
+      "plane_push_target_unopened": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_target_unopened"
       },
       "plane_record_write": {
         "data_schema": {
