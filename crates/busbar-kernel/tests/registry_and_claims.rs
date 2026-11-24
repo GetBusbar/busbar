@@ -252,7 +252,7 @@ fn a_deployment_is_bootstrapped_exactly_once() {
 }
 
 fn door_claim(target: &'static str, flags: u32) -> Claim {
-    let selector = busbar_contract::plane::codes::check::claim_selector(target, flags, |v| {
+    let selector = busbar_contract::plane::codes::claim_selector(target, flags, |v| {
         Box::leak(v.into_boxed_slice())
     })
     .expect("a well-formed door claim");
