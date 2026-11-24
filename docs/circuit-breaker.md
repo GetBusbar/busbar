@@ -352,7 +352,7 @@ A plugin instance is guarded by the same breaker, not a second one: one cell per
 
 The ladder counts failed probes, not the faults that caused the trip. A trip arms `base_cooldown_secs`; each probe that fails in a row doubles it, clamped to `max_cooldown_secs`; a recovery resets it, so the next trip arms the base again. An auth or store instance (base 2 s) that trips retries after about 2 s, then 4, 8, 16 and so on to the 120 s ceiling. The cell is built with this rule (it escalates on reopen); an upstream member's cell keeps the `base_cooldown_secs × 2^streak` ladder above.
 
-Two more things differ from an upstream cell. A plugin's healthy call records nothing, so its trip is always `consecutive` (never `error_rate`). And an instance has no sibling to shed a caller to, so a fault below the trip count benches nothing. The hard-down class is not used: integrity evidence stops an instance outright until an operator reopens it, which is not the breaker.
+Two more things differ from an upstream cell. A plugin's healthy call records nothing, so its trip is always `consecutive` (never `error_rate`). And an instance has no sibling to shed a caller to, so a fault below the trip count benches nothing. The hard-down class is not used: integrity evidence stops an instance outright, which is not the breaker: the instance stays stopped until a restart, or a reload that opens it again from a verified image. The operator's reopen verb (`POST /api/v1/admin/plugins/{kind}/{name}/reopen`) applies to an open instance only: it skips the rest of the cooldown. It never clears a stop.
 
 The defaults per kind and the one block that changes them, `plugins.breakers.<instance>`, are in **[Configuration → `plugins.breakers`](/docs/configuration/#pluginsbreakers)**.
 

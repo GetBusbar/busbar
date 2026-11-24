@@ -81,7 +81,8 @@ impl LoadedImage {
 /// Acquire load, the whole cost of a healthy call. PLUGIN-FAULT-POLICY v3: `st` mirrors the instance's one breaker
 /// cell (the loader's, never touched by a call): LIVE (closed), OPEN (calls refused while it cools down), PROBE
 /// (the cooldown passed: the next call that wins the compare-and-swap PROBE -> OPEN is the recovery probe) and
-/// STOPPED (integrity evidence: refused until the operator reopens it, or a restart). Every move but the probe
+/// STOPPED (integrity evidence: refused until a new lease of a verified image, a restart or a reload; the operator's
+/// reopen applies to OPEN only). Every move but the probe
 /// claim is made by the loader on the cold side (watchdog, fault path, a returning probe). `ceilings_us` is the
 /// §10.6 row, written by `alloc` (Relaxed, before any lease exists) and read by `watch::scan`. The registry owns
 /// the table of cells and hands each instance an `Arc` of its own; this crate owns the cell type because
@@ -100,8 +101,8 @@ impl SlotCell {
     pub const CLOSING: u64 = 2;
     /// st: the cooldown has passed; one call may enter, as the recovery probe ([`SlotCell::claim_probe`]).
     pub const PROBE: u64 = 3;
-    /// st: integrity evidence (an answer outside its buffer, a forged token): refused until reopened. Never
-    /// left by itself.
+    /// st: integrity evidence (an answer outside its buffer, a forged token): refused until a new lease of a
+    /// verified image. Never left by itself, nor by the operator's reopen.
     pub const STOPPED: u64 = 4;
     /// st: serving, with a fault streak below the trip count (PLUGIN-FAULT-POLICY v3: the count is consecutive). A
     /// call enters through the gate's cold side, and the first that returns an answer clears the streak (back to
