@@ -2152,6 +2152,12 @@ enum Write {
     Commit(u32),
     /// One RENDEZVOUS per flag word, in order, each with an opaque description.
     Rendezvous(&'static [u32]),
+    /// DATA-PUSH-HELD-TARGET: a PUSH that states its own address (H_METHOD, PUSH_URL, a credential header).
+    Push,
+    /// A held PUSH: PUSH_REF naming a held target's reference and its task, and a body; no address, no header.
+    PushHeld,
+    /// A PUSH_TARGET set: the address and credential a verified caller registers.
+    PushTarget,
 }
 
 /// The fixture plane, answering its request with one record write, on a route whose media rule is the third.
@@ -2212,6 +2218,44 @@ impl crate::plane_driver::port_session::Calls for WritingCalls {
                         description: "v=0\r\n",
                     });
                 }
+            }
+            Write::Push => {
+                use busbar_plugin_abi::plane::tag as plane;
+                ops.put_text(tag::H_METHOD, "POST").unwrap();
+                ops.put_text(plane::PUSH_URL, "https://hook.example/cb")
+                    .unwrap();
+                ops.put_pair(tag::PAIR, "authorization", b"Bearer caller-secret")
+                    .unwrap();
+                ops.put(plane::BODY, b"{}").unwrap();
+                sink(PlaneOut::Push {
+                    ttl_s: 0,
+                    recs: Records::new(ops.as_bytes()),
+                });
+            }
+            Write::PushHeld => {
+                use busbar_plugin_abi::plane::tag as plane;
+                ops.put_text(plane::PUSH_REF, "0123456789abcdef0123456789abcdef.task-1")
+                    .unwrap();
+                ops.put(plane::BODY, b"{}").unwrap();
+                sink(PlaneOut::PushHeld {
+                    ttl_s: 0,
+                    recs: Records::new(ops.as_bytes()),
+                });
+            }
+            Write::PushTarget => {
+                use busbar_plugin_abi::plane::tag as plane;
+                ops.put_text(tag::H_METHOD, "POST").unwrap();
+                ops.put_text(plane::PUSH_URL, "https://hook.example/cb")
+                    .unwrap();
+                ops.put_text(plane::PUSH_REF, "task-1").unwrap();
+                ops.put_pair(tag::PAIR, "authorization", b"Bearer caller-secret")
+                    .unwrap();
+                sink(PlaneOut::PushTarget {
+                    check: 1,
+                    flags: 0,
+                    ttl_s: 3600,
+                    recs: Records::new(ops.as_bytes()),
+                });
             }
         }
         sink(PlaneOut::Respond { status: 200 });
@@ -2338,6 +2382,27 @@ async fn native_data_record_writes_must_be_caller_scoped() {
         (Write::Store(LK_CALLER), VERIFIED, DataOutcome::Taken),
         (Write::Delete(LK_CALLER), VERIFIED, DataOutcome::Taken),
         (Write::Commit(REC_CALLER), VERIFIED, DataOutcome::Taken),
+    ] {
+        written_on_a_data_unit(write, anonymous, outcome).await;
+    }
+}
+
+/// DATA-PUSH-HELD-TARGET (design points 2, 8, 10): a DATA unit never states a push with its own address (a
+/// URL, a method, a credential header): refused for the verified and the anonymous caller alike, as a push
+/// stays a verified-caller unit's only. Its one push is the held PUSH (PUSH_REF and BODY), which names a
+/// target a verified caller set (its reference and task) and nothing else: taken for the anonymous callback and the verified caller. A
+/// PUSH_TARGET (the SET) is taken on a DATA unit and judged by core when it is resolved: the anonymous caller's
+/// is answered with core's refusal there, never held.
+#[tokio::test]
+async fn native_data_push_names_a_held_target_only() {
+    const VERIFIED: bool = false;
+    const ANONYMOUS: bool = true;
+    for (write, anonymous, outcome) in [
+        (Write::Push, VERIFIED, DataOutcome::NotDriven),
+        (Write::Push, ANONYMOUS, DataOutcome::NotDriven),
+        (Write::PushHeld, ANONYMOUS, DataOutcome::Taken),
+        (Write::PushHeld, VERIFIED, DataOutcome::Taken),
+        (Write::PushTarget, VERIFIED, DataOutcome::Taken),
     ] {
         written_on_a_data_unit(write, anonymous, outcome).await;
     }

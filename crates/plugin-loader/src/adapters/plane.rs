@@ -3324,6 +3324,97 @@ mod tests {
         assert!(push(0, 1, true).is_err(), "a reference after the headers");
     }
 
+    /// DATA-PUSH-HELD-TARGET: a held PUSH (its tail opens with PUSH_REF) names a held target's reference and its
+    /// task in that PUSH_REF, then a body, and nothing else: an address, a method or a header is not expressible
+    /// in it (malformed). It decodes as the held push, never as an addressed one. A PUSH_TARGET set states the
+    /// address, the task and the headers to present; a delete states the task alone; any other flag is
+    /// malformed. At most one held PUSH per answer, and none on a tick.
+    #[test]
+    fn a_held_push_names_a_reference_and_a_task_only_and_a_target_its_address() {
+        let held_tail = |extra: Option<u16>| {
+            let mut tail = Reply::new();
+            tail.put_text(t::PUSH_REF, "0123456789abcdef0123456789abcdef.task-1")
+                .unwrap();
+            match extra {
+                Some(t::PUSH_URL) => tail
+                    .put_text(t::PUSH_URL, "https://callback.example/")
+                    .unwrap(),
+                Some(g::H_METHOD) => tail.put_text(g::H_METHOD, "POST").unwrap(),
+                Some(g::PAIR) => tail
+                    .put_pair(g::PAIR, "authorization", b"Bearer x")
+                    .unwrap(),
+                _ => {}
+            }
+            tail.put(t::BODY, b"{}").unwrap();
+            let mut out = Reply::new();
+            out.put_pod_tail(t::PUSH, &p::PushRec { ttl_s: 0 }, tail.as_bytes())
+                .unwrap();
+            out
+        };
+        let held = |extra: Option<u16>| {
+            let out = held_tail(extra);
+            let rec = Records::new(out.as_bytes()).next().unwrap().unwrap();
+            item(&rec).map(|out| matches!(out, PlaneOut::PushHeld { .. }))
+        };
+        assert_eq!(
+            held(None),
+            Ok(true),
+            "reference and task, body: the held push"
+        );
+        for extra in [t::PUSH_URL, g::H_METHOD, g::PAIR] {
+            assert!(
+                held(Some(extra)).is_err(),
+                "{extra:#x} is not expressible in a held push"
+            );
+        }
+        let target = |flags: u32, set: bool| {
+            let mut tail = Reply::new();
+            if set {
+                tail.put_text(g::H_METHOD, "POST").unwrap();
+                tail.put_text(t::PUSH_URL, "https://callback.example/")
+                    .unwrap();
+            }
+            tail.put_text(t::PUSH_REF, "task-1").unwrap();
+            if set {
+                tail.put_pair(g::PAIR, "authorization", b"Bearer x")
+                    .unwrap();
+            }
+            let mut out = Reply::new();
+            out.put_pod_tail(
+                t::PUSH_TARGET,
+                &p::PushTargetRec {
+                    check: 1,
+                    flags,
+                    ttl_s: 3600,
+                },
+                tail.as_bytes(),
+            )
+            .unwrap();
+            let rec = Records::new(out.as_bytes()).next().unwrap().unwrap();
+            item(&rec).map(|_| ())
+        };
+        assert!(target(0, true).is_ok(), "a set");
+        assert!(target(p::PT_DELETE, false).is_ok(), "a delete");
+        assert!(target(0, false).is_err(), "a set without an address");
+        assert!(
+            target(p::PT_DELETE, true).is_err(),
+            "a delete with an address"
+        );
+        assert!(target(4, true).is_err(), "an unknown flag");
+        let one = held_tail(None);
+        let mut two = Reply::new();
+        for rec in Records::new(one.as_bytes()).chain(Records::new(one.as_bytes())) {
+            let rec = rec.unwrap();
+            two.put(rec.tag, rec.body).unwrap();
+        }
+        assert_eq!(
+            run(Call::Request, &two),
+            Err(bad(t::PUSH)),
+            "at most one held push"
+        );
+        assert_eq!(run(Call::Tick, &one), Err(bad(t::PUSH)), "never on a tick");
+    }
+
     /// A1 open request body (design 4.3): the open-body tag (0x0178) is an empty record of the `upstream`
     /// answer only, at most once; in any other call, twice, or with a payload it is FAULT.
     #[test]
