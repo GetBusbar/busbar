@@ -67,8 +67,9 @@
     "http_json-v03": {
       "before": [{"case": "working", "capture": {"task": "/body/id"}}],
       "error": {
-        "kind": "/error/details/0/reason",
-        "words": "/error/message"
+        "document": "none",
+        "words": "/error/message",
+        "content_type": "application/json"
       },
       "stream": {
         "path": "/a2a/agents/{upstream}/v1/tasks/{task}:subscribe",
@@ -88,8 +89,8 @@
     "http_json-v10": {
       "before": [{"case": "working", "capture": {"task": "/body/task/id"}}],
       "error": {
-        "kind": "/error/details/0/reason",
-        "words": "/error/message"
+        "document": "AIP-193",
+        "google_rpc": {"404 TASK_NOT_FOUND": {"status": "NOT_FOUND", "reason": "TASK_NOT_FOUND", "domain": "a2a-protocol.org"}}
       },
       "stream": {
         "path": "/a2a/agents/{upstream}/tasks/{task}:subscribe",

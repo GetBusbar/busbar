@@ -3727,6 +3727,28 @@ mod tests {
         assert!(cells("a\tb\n").is_err());
     }
 
+    /// An `unheld` row (RULING XD-A2A-GRPC-REST (ii)) states the refusal its verb is answered, in the
+    /// refused grammar: it is read as that refusal (its upstream is never reached), never as served,
+    /// and an `unheld` row without a refusal is refused like a refused one.
+    #[test]
+    fn cells_reader_reads_an_unheld_row_as_its_verbs_refusal() {
+        let head = "caller\tupstream\top\tmode\tcase\texpect\trefusal\taudit\n";
+        let read = cells(&format!(
+            "{head}a\tb\tget\twhole\tc1\tunheld\t404 TASK_NOT_FOUND task not found: {{task}}\t-\n"
+        ))
+        .expect("an unheld row");
+        assert_eq!(
+            read[0].expect,
+            Expect::Refused(Refusal {
+                status: 404,
+                kind: "TASK_NOT_FOUND".into(),
+                words: "task not found: {task}".into(),
+                audit: None,
+            })
+        );
+        assert!(cells(&format!("{head}a\tb\tget\twhole\tc1\tunheld\t-\t-\n")).is_err());
+    }
+
     #[test]
     fn shapes_reader_refuses_a_path_out_of_vendor_spec_and_an_unknown_kind() {
         let head = "dialect\top\tkind\tdocument\tsha256\treader\tpointer\n";
