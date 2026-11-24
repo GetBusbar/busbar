@@ -900,12 +900,16 @@ impl super::GovState {
         let sink = self.recovery_book.sink.get().ok_or_else(|| {
             super::RecordStoreError("unit terminal receipt has no recovery Store".into())
         })?;
+        #[cfg(any(test, feature = "test-support"))]
+        let diag_replay = crate::test_hooks::diag_settle::Span::start("T.replay");
         let selected = sink
             .replay_selections()
             .await
             .map_err(crate::governance::store_error)?
             .into_iter()
             .find(|selection| selection.initial.operation_id == initial.operation_id);
+        #[cfg(any(test, feature = "test-support"))]
+        diag_replay.phase(1, usize::from(selected.is_none()));
         let Some(selection) = selected else {
             return Ok(());
         };
