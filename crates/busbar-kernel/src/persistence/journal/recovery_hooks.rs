@@ -968,3 +968,8 @@ pub(super) fn seal_record(node: u64, previous: Head, entry: Entry) -> Result<Rec
     let bytes = record.try_encode().map_err(|_| Error::Overflow)?;
     Ok(Record::new(node, record.node_seq, bytes))
 }
+
+// The kernel test binary's allocation counter is jemalloc's, absent on msvc.
+#[cfg(all(test, not(target_env = "msvc")))]
+#[path = "recovery_hooks_tests.rs"]
+mod tests;
