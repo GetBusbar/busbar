@@ -1809,3 +1809,165 @@ async fn a_callback_whose_plugin_never_ran_warns_busbar_4068() {
     assert_eq!(warns.codes(), vec!["BUSBAR-4068".to_owned()]);
     assert_eq!(warns.methods(), vec!["idp".to_owned()]);
 }
+
+// ---- FINISH-g4 round 4 (6): every failure exit clears the login cookie ----------------------
+
+/// The `Set-Cookie` values of `resp`.
+fn set_cookies(resp: &Response) -> Vec<String> {
+    resp.headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Every way a redirect callback or a credential form submission fails leaves the browser with no
+/// login cookie: each answer carries exactly the clearing `Set-Cookie`. The walk covers the exits
+/// that once kept it (no cookie, an undecodable or tampered one, the sender's spent budget, a form
+/// body that could not be read) and every later refusal.
+#[tokio::test]
+async fn every_failure_exit_clears_the_login_cookie() {
+    let cleared = |resp: &Response, what: &str| {
+        assert_eq!(
+            set_cookies(resp),
+            [clear_cookie()],
+            "{what}: the failure answer clears the login cookie"
+        );
+    };
+    let identify = || LoginJudged::Plugin(LoginOutcome::Identify(Principal::from_id("alice")));
+    let good = || Some(door_cookie().encode(&seal()));
+
+    // The cookie itself: absent, undecodable, or not MACed by this deployment.
+    let honest = door_cookie().encode(&seal());
+    let (payload, _) = honest.split_once('.').unwrap();
+    let forged = format!("{payload}.not-the-tag");
+    for (what, raw) in [
+        ("no cookie", None),
+        (
+            "an undecodable cookie",
+            Some("not-a-login-cookie".to_owned()),
+        ),
+        ("a forged cookie", Some(forged)),
+    ] {
+        let door = FakeDoor::answering(identify());
+        let resp = run_callback(&door, raw, "code=c&state=st")
+            .await
+            .err()
+            .expect("refused");
+        assert_eq!(resp.status().as_u16(), 400, "{what}");
+        cleared(&resp, what);
+    }
+
+    // The sender's per-source budget spent: the 429 before the claim.
+    let policy = busbar_kernel::auth::login_limits::LoginLimitsPolicy::default();
+    let budget = policy.source.submissions_per_minute as usize;
+    let guard = busbar_kernel::auth::login_limits::LoginGuard::with_sink(capture_gate_sink);
+    guard.configure(policy);
+    let mut door = FakeDoor::answering(identify());
+    door.claim = StateClaim::Replayed;
+    door.gated = Some(Gated {
+        guard,
+        source: ClientSource::Known("203.0.113.71".parse().unwrap()),
+        now: std::sync::atomic::AtomicU64::new(NOW - NOW % 60),
+    });
+    for _ in 0..budget {
+        let _ = run_callback(&door, good(), "code=c&state=st").await;
+    }
+    let resp = run_callback(&door, good(), "code=c&state=st")
+        .await
+        .err()
+        .expect("throttled");
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    cleared(&resp, "a throttled callback");
+
+    // Every refusal from the state check on.
+    let mut empty = door_cookie();
+    empty.plugin_state = String::new();
+    let refusals: Vec<(&str, FakeDoor, Option<String>, &str)> = vec![
+        (
+            "a foreign state",
+            FakeDoor::answering(identify()),
+            good(),
+            "code=c&state=other",
+        ),
+        (
+            "an unbound method",
+            FakeDoor {
+                bound: false,
+                ..FakeDoor::answering(identify())
+            },
+            good(),
+            "code=c&state=st",
+        ),
+        (
+            "a replayed cookie",
+            FakeDoor {
+                claim: StateClaim::Replayed,
+                ..FakeDoor::answering(identify())
+            },
+            good(),
+            "code=c&state=st",
+        ),
+        (
+            "an unclaimable cookie",
+            FakeDoor {
+                claim: StateClaim::Unavailable,
+                ..FakeDoor::answering(identify())
+            },
+            good(),
+            "code=c&state=st",
+        ),
+        (
+            "no sealed plugin state",
+            FakeDoor::answering(identify()),
+            Some(empty.encode(&seal())),
+            "code=c&state=st",
+        ),
+        (
+            "a plugin that never ran",
+            FakeDoor::answering(LoginJudged::NotRun),
+            good(),
+            "code=c&state=st",
+        ),
+        (
+            "a plugin that faulted",
+            FakeDoor::answering(LoginJudged::Faulted),
+            good(),
+            "code=c&state=st",
+        ),
+        (
+            "a declined sign-in",
+            FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Reject)),
+            good(),
+            "code=c&state=st",
+        ),
+        (
+            "a failed security check",
+            FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::SecurityCheckFailed)),
+            good(),
+            "code=c&state=st",
+        ),
+        (
+            "a provider outage",
+            FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Outage {
+                retry_after_secs: Some(9),
+            })),
+            good(),
+            "code=c&state=st",
+        ),
+    ];
+    for (what, door, raw, query) in refusals {
+        let resp = run_callback(&door, raw, query)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{what}: refused"));
+        cleared(&resp, what);
+    }
+
+    // The credential form whose body could not be read, or is over the cap.
+    for status in [StatusCode::BAD_REQUEST, StatusCode::PAYLOAD_TOO_LARGE] {
+        let resp = form_body_refused(status);
+        assert_eq!(resp.status(), status);
+        cleared(&resp, "an unreadable credential form body");
+    }
+}

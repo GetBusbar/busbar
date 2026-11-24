@@ -1375,11 +1375,17 @@ fn seam_credential_form(handle: Arc<AppHandle>, req: Request<Body>) -> Answer<Fo
 
         let bytes = match credential_form_body(req.into_body()).await {
             Ok(bytes) => bytes,
-            Err(status) => return Ok(status.into_response()),
+            Err(status) => return Ok(form_body_refused(status)),
         };
         let form = parse_query(&String::from_utf8_lossy(&bytes));
         Ok(credential_submit(&app, &handle, cookie, form, source).await)
     })
+}
+
+/// The answer to a credential form whose body could not be read (`status`: 400, or 413 over the
+/// cap).
+fn form_body_refused(status: StatusCode) -> Response {
+    status.into_response()
 }
 
 async fn credential_form_body(body: Body) -> Result<bytes::Bytes, StatusCode> {
