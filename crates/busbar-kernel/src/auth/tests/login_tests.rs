@@ -256,6 +256,13 @@ impl AuthPort for RecordingPort {
 
 /// A test app whose one hosted-login method `corp-sso` is bound to `port`.
 fn bound_app(port: Arc<RecordingPort>) -> App {
+    let app = unbound_app();
+    bind_to(&app, port);
+    app
+}
+
+/// A test app whose one hosted-login method `corp-sso` is configured but not bound yet.
+fn unbound_app() -> App {
     let mut app = (*crate::inbound::native::tests::app()).clone();
     app.public_url = Some("https://busbar.example".into());
     let mut methods = LoginMethods::empty();
@@ -268,6 +275,12 @@ fn bound_app(port: Arc<RecordingPort>) -> App {
         },
     );
     app.login_methods = Arc::new(methods);
+    app
+}
+
+/// Bind `app`'s method `corp-sso` to `port`, as the composition root binds a generation's opened
+/// instance (credential login offered, as the held LDAP pin bump offers it).
+fn bind_to(app: &App, port: Arc<RecordingPort>) {
     let opened = OpenedAuth {
         who: crate::plane_driver::port_intents::Namespace {
             plugin: "fake".into(),
@@ -280,9 +293,8 @@ fn bound_app(port: Arc<RecordingPort>) -> App {
         out_of_process: false,
         limits: Default::default(),
     };
-    bind_native_logins_offering_credential(&app, std::iter::once((METHOD, &opened)))
+    bind_native_logins_offering_credential(app, std::iter::once((METHOD, &opened)))
         .expect("the fake port binds");
-    app
 }
 
 async fn begin(app: &App) -> Result<RedirectStart, LoginOutcome> {
@@ -1121,4 +1133,112 @@ fn one_loopback_rule_is_the_public_url_checks() {
             "{url}: the public_url check takes the one rule"
         );
     }
+}
+
+// ---- R5 (features doctor): `/auth/token` is assembled from the bound methods at router build ----
+
+/// The header a router test tags its requests with: the kernel's tests share one installed seam
+/// (a process-wide `OnceLock`), so each test reads only the entries its own requests made.
+const ROUTE_TEST_TAG: &str = "x-login-route-test";
+
+/// Which fake seam handler each tagged request entered: `(handler, tag)`.
+static SEAM_SEEN: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
+
+fn route_tag(req: &axum::http::Request<axum::body::Body>) -> String {
+    req.headers()
+        .get(ROUTE_TEST_TAG)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn fake_browser(
+    _: Arc<AppHandle>,
+    req: axum::http::Request<axum::body::Body>,
+) -> seam::Answer<axum::response::Response> {
+    SEAM_SEEN.lock().unwrap().push(("browser", route_tag(&req)));
+    Box::pin(async { axum::response::Response::new(axum::body::Body::from("hosted flow")) })
+}
+
+fn fake_credential_form(
+    _: Arc<AppHandle>,
+    req: axum::http::Request<axum::body::Body>,
+) -> seam::Answer<seam::FormAnswer> {
+    SEAM_SEEN
+        .lock()
+        .unwrap()
+        .push(("credential_form", route_tag(&req)));
+    Box::pin(async move { Err(Box::new(req)) })
+}
+
+/// Install the recording seam (the kernel's tests install no other hosted-login flow).
+fn install_fake_seam() {
+    seam::install(seam::LoginSeam {
+        browser: fake_browser,
+        credential_form: fake_credential_form,
+    });
+}
+
+/// The fake seam handlers the requests tagged `tag` entered, in order.
+fn seam_entries(tag: &str) -> Vec<&'static str> {
+    SEAM_SEEN
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, seen)| seen == tag)
+        .map(|(handler, _)| *handler)
+        .collect()
+}
+
+/// One `method` request to `/auth/token` through `router`, tagged `tag`: its status.
+async fn through(router: &axum::Router, method: &str, tag: &str) -> u16 {
+    use tower::ServiceExt as _;
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(crate::auth::exchange::AUTH_TOKEN_PATH)
+        .header(ROUTE_TEST_TAG, tag)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("cookie", "__Host-busbar_login=not-a-real-cookie")
+        .body(axum::body::Body::from("username=alice&password=hunter2"))
+        .unwrap();
+    router
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("the router answers")
+        .status()
+        .as_u16()
+}
+
+/// R5-FINDINGS 1 (features doctor): which handler `POST /auth/token` mounts is decided once, when
+/// the generation's router is assembled after its bind, never per request. A router assembled
+/// with no bound credential login mounts the headless exchange alone: no POST enters the
+/// credential-form seam, not even once a credential login is bound to that same generation after
+/// its router was built (a per-request check would see it bound and enter the seam). A router
+/// assembled with a bound credential login mounts the seam in front of the exchange.
+#[tokio::test]
+async fn post_auth_token_enters_the_credential_form_seam_only_as_assembled() {
+    install_fake_seam();
+    let app = Arc::new(unbound_app());
+    let assembled_without = crate::router::build_router(Arc::clone(&app));
+    bind_to(&app, RecordingPort::new(FB_LOGIN_CREDENTIAL));
+    assert!(
+        credential_form_served(&app),
+        "the generation now has a bound credential login"
+    );
+    let _ = through(&assembled_without, "POST", "post-assembled-without").await;
+    assert!(
+        seam_entries("post-assembled-without").is_empty(),
+        "a router assembled with no bound credential login never enters the credential-form \
+         seam: {:?}",
+        seam_entries("post-assembled-without")
+    );
+
+    let assembled_with = crate::router::build_router(Arc::clone(&app));
+    let _ = through(&assembled_with, "POST", "post-assembled-with").await;
+    assert_eq!(
+        seam_entries("post-assembled-with"),
+        ["credential_form"],
+        "a router assembled with a bound credential login enters the seam first"
+    );
 }
