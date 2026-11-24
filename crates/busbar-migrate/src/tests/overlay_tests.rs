@@ -5,6 +5,7 @@
 //! 1b's selection and recovery, 1c's root, named-map and group fold, and the 5c guard.
 
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -325,8 +326,8 @@ fn the_overlays_root_store_replaces_the_base_store() {
 /// (g2) an overlay 1.5.5 could not write was never read by 1.5.5: the base store is kept, the
 /// hook and group are absent, one report line (also a WARN) names the file, and the file is
 /// untouched with no `<o>.1.5.5`. Shapes: a directory at the path (as root too), a file under a
-/// parent that is a file, and mode 0444 when this process is not root. `--ignore-overlay` then
-/// has nothing pending. The same pair writable folds postgres, as (g).
+/// parent that is a file, and (Unix) mode 0444 when this process is not root. `--ignore-overlay`
+/// then has nothing pending. The same pair writable folds postgres, as (g).
 #[test]
 fn an_unwritable_overlay_is_not_folded_and_left_untouched() {
     let check = |scratch: &Scratch, path: &Path, o: &Path| {
@@ -377,22 +378,26 @@ fn an_unwritable_overlay_is_not_folded_and_left_untouched() {
     let path = scratch.deployment(&format!(
         "{BASE}config:\n  overlay:\n    file: blocker/overlay.json\n"
     ));
-    let o = scratch.dir().join("blocker/overlay.json");
+    // Joined by component: the selected path is absolute()d, which on Windows writes `\`.
+    let o = scratch.dir().join("blocker").join("overlay.json");
     check(&scratch, &path, &o);
 
-    // Mode 0444 (only a non-root process is stopped by mode bits).
-    let scratch = Scratch::new();
-    if scratch.as_root() {
-        eprintln!("(g2) mode-0444 leg skipped: the test runs as root");
-    } else {
-        let path = scratch.deployment(BASE);
-        let o = scratch.file(DEFAULT_OVERLAY_FILENAME, OVERLAY_POSTGRES);
-        std::fs::set_permissions(&o, std::fs::Permissions::from_mode(0o444)).unwrap();
-        let mtime = std::fs::metadata(&o).unwrap().modified().unwrap();
-        check(&scratch, &path, &o);
-        assert_eq!(std::fs::read_to_string(&o).unwrap(), OVERLAY_POSTGRES);
-        assert_eq!(std::fs::metadata(&o).unwrap().modified().unwrap(), mtime);
-        std::fs::set_permissions(&o, std::fs::Permissions::from_mode(0o644)).unwrap();
+    // Mode 0444 (only a non-root process is stopped by mode bits; Unix only, as Windows has none).
+    #[cfg(unix)]
+    {
+        let scratch = Scratch::new();
+        if scratch.as_root() {
+            eprintln!("(g2) mode-0444 leg skipped: the test runs as root");
+        } else {
+            let path = scratch.deployment(BASE);
+            let o = scratch.file(DEFAULT_OVERLAY_FILENAME, OVERLAY_POSTGRES);
+            std::fs::set_permissions(&o, std::fs::Permissions::from_mode(0o444)).unwrap();
+            let mtime = std::fs::metadata(&o).unwrap().modified().unwrap();
+            check(&scratch, &path, &o);
+            assert_eq!(std::fs::read_to_string(&o).unwrap(), OVERLAY_POSTGRES);
+            assert_eq!(std::fs::metadata(&o).unwrap().modified().unwrap(), mtime);
+            std::fs::set_permissions(&o, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
     }
 
     // The same pair, writable: postgres is folded.
@@ -795,4 +800,27 @@ fn route_policy_in_the_overlay_is_carried_as_written() {
             plan.report()
         );
     }
+}
+
+/// 5c's identity on Windows, `FileId` (length, last write time): an untouched overlay is the
+/// same, 5c's move (a rename) changes nothing, and a rewrite in place of the same length (the
+/// file 1b read, written again by a 1.5.5) is another `FileId`. The pause puts the rewrite past
+/// a clock tick (NTFS times move at the system clock's resolution, up to about 16 ms).
+#[cfg(windows)]
+#[test]
+fn on_windows_the_file_id_changes_when_the_overlay_is_rewritten() {
+    use super::FileId;
+    let scratch = Scratch::new();
+    let o = scratch.file(DEFAULT_OVERLAY_FILENAME, OVERLAY_G);
+    let id = |path: &Path| FileId::of(&std::fs::metadata(path).unwrap());
+    let read = id(&o);
+    assert_eq!(id(&o), read, "an untouched overlay");
+    std::fs::rename(&o, folding(&o)).unwrap();
+    assert_eq!(id(&folding(&o)), read, "5c's move is a rename");
+    std::fs::rename(folding(&o), &o).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let rewritten = OVERLAY_G.replace("\"G\"", "\"K\"");
+    assert_eq!(rewritten.len(), OVERLAY_G.len());
+    std::fs::write(&o, &rewritten).unwrap();
+    assert_ne!(id(&o), read, "a rewrite of the same length");
 }
