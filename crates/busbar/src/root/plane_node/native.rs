@@ -931,6 +931,11 @@ impl Node {
             let Some(native) = native_mut(&mut guard, class, key, call) else {
                 return false;
             };
+            #[cfg(test)]
+            if native.original_receipt.is_none() {
+                self.fees_resolved_unreceipted
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             (native.ordinary.clone(), native.billing.clone())
         };
         money_owner.1.resolve_fee_transfers(&money_owner.0).await;
