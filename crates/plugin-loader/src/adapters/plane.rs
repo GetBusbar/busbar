@@ -388,6 +388,7 @@ pub fn decode_describe(
                 let e = u.expected_units;
                 if u._r != 0
                     || !(p::UNIT_COUNT..=p::UNIT_CHARACTERS).contains(&u.unit)
+                    || p::RETIRED_VALUES.contains(&("UNIT_TOKENS", u.unit))
                     || !(e.is_nan() || (e.is_finite() && e >= 0.0))
                     || usage_classes.iter().any(|x| *x.class == *class)
                 {
@@ -3512,7 +3513,7 @@ mod tests {
         );
         r.put_text(t::D_PROVIDER_PROTOCOL, "word-a").unwrap();
         let class = p::UsageClassRec {
-            unit: p::UNIT_TOKENS,
+            unit: p::UNIT_COUNT,
             _r: 0,
             expected_units: f64::NAN,
         };
@@ -3531,6 +3532,34 @@ mod tests {
         assert_eq!(d.usage_classes[0].expected_units, None);
         assert_eq!(d.tick_s, Some(30));
         assert_eq!(d.admin_openapi, None);
+    }
+
+    /// GENERIC-UNITS: unit 2 was `UNIT_TOKENS`, retired and never reused. A class stating it (or a unit past
+    /// the last) refuses the describe; the same class stated as `UNIT_COUNT` loads.
+    #[test]
+    fn a_usage_class_stating_the_retired_token_unit_refuses_the_describe() {
+        let state = |unit: u32| {
+            let mut r = Reply::new();
+            route(&mut r, 1, POST, 0, p::CALLER_HOLDER, "/v1/chat");
+            let class = p::UsageClassRec {
+                unit,
+                _r: 0,
+                expected_units: f64::NAN,
+            };
+            r.put_pod_tail(t::D_USAGE_CLASS, &class, b"tokens.in")
+                .unwrap();
+            describe(&r, p::ALL, 0)
+        };
+        let retired = p::RETIRED_VALUES
+            .iter()
+            .find(|(name, _)| *name == "UNIT_TOKENS")
+            .map(|(_, number)| *number)
+            .expect("UNIT_TOKENS is on the plane retired list");
+        assert_eq!(
+            state(retired).unwrap_err(),
+            DescribeInvalid("describe.usage_class")
+        );
+        assert!(state(p::UNIT_COUNT).is_ok());
     }
 
     /// Plane 2.0: the plane-only path items (0x4000-0x4002) load; the two core-written positions are

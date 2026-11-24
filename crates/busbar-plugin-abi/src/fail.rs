@@ -394,7 +394,9 @@ pub mod fact {
     pub const PJ_TOOL_COUNT: u32 = 0x13; // declared tools (0 = none)
     pub const PJ_SYSTEM_CHARS: u32 = 0x14;
     pub const PJ_STREAM: u32 = 0x15; // 1 = client asked for a stream
-    pub const PJ_MAX_TOKENS: u32 = 0x16; // client output cap, saturated
+    /// Projection keys this contract once named and never will again: 0x16 was the client output cap, which a
+    /// plane now states under its own name (`PROJECT_FIELD`). Never reused; core copies none of them.
+    pub const RETIRED_VALUES: &[(&str, u32)] = &[("PJ_MAX_TOKENS", 0x16)];
     pub const PJ_END_USER: u32 = 0x17; // text: end user as the dialect spells it
     pub const PJ_TEXT_COMPLETE: u32 = 0x18; // 1 = every prompt item was plain text (CONVERSATION is lossless)
 }

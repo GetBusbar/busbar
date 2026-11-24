@@ -1297,3 +1297,17 @@ fn each_units_least_remaining_budget_is_lent_by_name_and_no_plane_can_state_it()
         .iter()
         .all(|(name, _)| view::lends_field(name, false, false)));
 }
+
+/// 0x16 was the client output cap (`PJ_MAX_TOKENS`): retired. A plane answering it states a fact core
+/// copies nowhere; the plane states the cap under its own `PROJECT_FIELD` name.
+#[test]
+fn a_retired_projection_key_is_not_absorbed() {
+    use busbar_plugin_abi::fail::fact::*;
+    let (_, retired) = RETIRED_VALUES[0];
+    let mut projected = projection();
+    let mut answer = Answer::default();
+    answer.facts = vec![(retired, FactVal::U(64)), (PJ_TOTAL_CHARS, FactVal::U(3))];
+    projected.absorb(&answer);
+    assert!(projected.facts.contains(&(PJ_TOTAL_CHARS, FactVal::U(3))));
+    assert!(!projected.facts.iter().any(|(key, _)| *key == retired));
+}

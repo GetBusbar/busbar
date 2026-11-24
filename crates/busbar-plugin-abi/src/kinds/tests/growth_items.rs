@@ -604,3 +604,40 @@ fn output_gate_items() {
         .contains(&hook::STAGE_OUTPUT)
     );
 }
+
+/// GENERIC-UNITS: the request cap is named by the plane (`PROJECT_FIELD`), never by the contract. 0x103 (the
+/// want), 0x16 (the projection key) and bit 0 of the hook request flags are reserved, never reused.
+#[test]
+fn the_request_cap_numbers_are_retired_and_never_reused() {
+    assert!(plane::RETIRED_VALUES.contains(&("W_MAX_TOKENS", 0x103)));
+    assert!(crate::fail::fact::RETIRED_VALUES.contains(&("PJ_MAX_TOKENS", 0x16)));
+    for live in [
+        plane::W_MODEL,
+        plane::W_STREAM,
+        plane::W_CAPABILITY,
+        plane::W_UPSTREAM,
+        plane::W_AFFINITY,
+        plane::W_MEMBER,
+        plane::W_NEEDS,
+        plane::W_STICKY,
+        plane::W_SIGHT,
+    ] {
+        assert!(plane::RETIRED_VALUES.iter().all(|(_, v)| *v != live));
+    }
+}
+
+/// GENERIC-UNITS: unit 2 was `UNIT_TOKENS`, retired and never reused. Every counted class is `UNIT_COUNT`
+/// (or a physical unit); a total of classes is a `D_UNIT_SUM` the plane names.
+#[test]
+fn the_token_unit_is_retired_and_never_reused() {
+    assert!(plane::RETIRED_VALUES.contains(&("UNIT_TOKENS", 2)));
+    for live in [
+        plane::UNIT_COUNT,
+        plane::UNIT_BYTES,
+        plane::UNIT_MILLISECONDS,
+        plane::UNIT_CHARACTERS,
+    ] {
+        assert_ne!(live, 2);
+    }
+    assert!(plane::tag::LIST.contains(&plane::tag::D_UNIT_SUM));
+}

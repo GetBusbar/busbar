@@ -57,7 +57,7 @@ pub struct HookStageProjection<'a> {
 }
 
 /// The request projection sent to a hook. THE CONTRACT: a **default bucket** of shape/metadata
-/// signals is ALWAYS present (pool, protocol, counts, sizes, stream, max_tokens; plus every
+/// signals is ALWAYS present (pool, protocol, counts, sizes, stream; plus every
 /// candidate's metadata + live signals in `HookCandidate`) — nothing sensitive. On top of that, at
 /// most **two access-gated SECURITY fields** ride the projection, each opted in per hook by an
 /// explicit grant:
@@ -83,9 +83,6 @@ pub struct HookReqProjection<'a> {
     pub message_count: usize,
     pub has_tools: bool,
     pub total_chars: usize,
-    /// Omitted when the request declares none (ONE idiom for optional signals: absent = unset).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_tokens: Option<u32>,
     pub stream: bool,
     /// SECURITY (`prompt: ro|rw` grant): the flattened system prompt text. Absent when the grant is
     /// `no` — AND when granted but the request carries no (or an empty) system prompt, so a hook must
@@ -200,7 +197,6 @@ pub fn build<'a>(
             message_count: req.message_count,
             has_tools: req.has_tools,
             total_chars: req.total_chars,
-            max_tokens: req.max_tokens,
             stream: req.stream,
 
             system: req.prompt.as_ref().and_then(|p| p.system.as_deref()),
