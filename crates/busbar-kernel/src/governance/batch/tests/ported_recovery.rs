@@ -28,6 +28,7 @@
 use std::collections::BTreeMap;
 
 use super::ported_support::*;
+use crate::governance::batch::final_flush::commit::MoneyCommitError;
 use crate::governance::batch::{decode_range, fold, CellKey, MoneyTail, OutboxItem, Segment};
 use crate::off_path::governance::persistence::node_cells::{usage_ledger, Counter, UsageCell};
 
@@ -87,7 +88,7 @@ async fn known_days_and_the_undated_remainder_stay_disjoint_in_the_stored_rows()
         tail_of(&[(cell(BUCKET, Segment::Fee { era: None }), 3)]),
         tail_of(&[(cell(BUCKET, Segment::Fee { era: era_b() }), 1)]),
     ];
-    let mut node = Node::fresh(&store, 11);
+    let mut node = Node::fresh(&store, 11).await;
     assert_eq!(node.flush(&tails).await.unwrap(), Flushed::Applied);
     let held = stored(&store, BUCKET).await;
     let day_a = era_a().unwrap();
@@ -117,7 +118,7 @@ async fn counts_beyond_i64_stay_exact_and_full_range_eras_stay_paired() {
 
     // The full-range total is written and read back exactly, both eras in one candidate.
     let store = crate::real_store::core().await;
-    let mut node = Node::fresh(&store, 12);
+    let mut node = Node::fresh(&store, 12).await;
     assert_eq!(node.flush(&[charged]).await.unwrap(), Flushed::Applied);
     let held = stored(&store, BUCKET).await;
     let totals: Vec<i128> = held.values().copied().collect();
@@ -169,24 +170,34 @@ fn units(n: usize) -> Vec<MoneyTail> {
         .collect()
 }
 
+/// THE REAL WRITER (MW): the batch applies and its reply is lost; the writer adopts nothing and
+/// keeps the tails; the next tick re-drives the IDENTICAL retained attempt (same id, same bytes)
+/// and the Store's answer to it adds nothing.
 #[tokio::test]
 async fn an_unknown_outcome_re_drives_the_same_rows_and_never_duplicates_the_committed_effect() {
-    let store = crate::real_store::core().await;
-    let mut node = Node::fresh(&store, 13);
+    let (store, faults) = fault_store().await;
+    let mut node = Node::fresh(&store, 13).await;
+    let taken = node.stored_head().await.expect("the take");
     let first = units(3);
-    node.lose_next_ack = true;
-    assert_eq!(node.flush(&first).await.unwrap(), Flushed::AckLost);
+    faults.script([Reply::Lost]);
+    assert_eq!(node.flush(&first).await.unwrap(), Flushed::Uncertain);
     assert_eq!(stored(&store, BUCKET).await, expected(&first), "committed");
-    assert_eq!(node.carried(), 3, "the writer does not know: it carries");
+    assert_eq!(node.carried(), 3, "the writer does not know: it holds them");
+    assert_eq!(node.chunks(), 0, "nothing adopted in doubt");
 
-    // The re-drive conflicts on the head; the head read equals its target: applied, once.
-    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::AppliedByHeadRead);
+    // The re-drive is the retained attempt; its answer applies nothing more.
+    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(node.chunks(), 1);
     assert_eq!(node.carried(), 0);
+    let sends = faults.sends();
+    assert_eq!(sends.len(), 2, "the first send and its re-drive");
+    assert_eq!(sends[0], sends[1], "the identical attempt");
     assert_eq!(
         stored(&store, BUCKET).await,
         expected(&first),
         "the unknown outcome added nothing"
     );
+    assert_eq!(node.stored_head().await.map(|w| w.seq), Some(taken.seq + 1));
 
     // Fresh arrivals after it land once, on top.
     let fresh = units(2);
@@ -212,50 +223,64 @@ fn yesterday(n: usize) -> Vec<MoneyTail> {
 }
 
 /// ordinary_flush_unknown:73 and metering_flush_custody:443/:472 (eight unknown outcomes, a
-/// day-old body): a batch carrying yesterday's money whose first send applied with its answer
-/// lost, then seven sends answered unknown, is resent as the IDENTICAL attempt each time and
-/// applies once; the units that arrived meanwhile follow, once. The store's clock is the wall
-/// clock here, so the attempt's own age is not backdated: what is a day old is the money (its
-/// window); the age of the retained attempt is re-pointed at the switch (the real money commit).
+/// day-old body), against THE REAL WRITER: a batch carrying yesterday's money whose first send
+/// applied with its answer lost, then seven sends answered unknown (nothing applied), is resent
+/// by the writer as the IDENTICAL attempt each tick and applies once; the units that arrived
+/// meanwhile wait behind it and follow in the same tick it decides, once. The store's clock is
+/// the wall clock here, so the attempt's own age is not backdated: what is a day old is the money
+/// (its window); the writer never reads an attempt's age (no age rule exists on the cold path).
 #[tokio::test]
 async fn a_day_old_batch_after_eight_unknown_outcomes_resends_the_identical_attempt_and_applies_once(
 ) {
     let (store, faults) = fault_store().await;
-    let mut node = Node::fresh(&store, 14);
+    let mut node = Node::fresh(&store, 14).await;
     faults.script([Reply::Lost]);
     faults.script(std::iter::repeat(Reply::Unknown).take(7));
-    assert_eq!(node.flush(&yesterday(2)).await.unwrap(), Flushed::Unknown);
+    assert_eq!(node.flush(&yesterday(2)).await.unwrap(), Flushed::Uncertain);
     for _ in 0..7 {
         assert_eq!(
             node.flush(&units(1)).await.unwrap(),
-            Flushed::Unknown,
+            Flushed::Uncertain,
             "an unknown outcome is resent, never replanned"
         );
+        assert_eq!(node.chunks(), 0, "nothing adopted in doubt");
     }
-    let decided = node.flush(&[]).await.unwrap();
-    assert!(
-        matches!(decided, Flushed::Applied | Flushed::AppliedByHeadRead),
-        "the ninth send replays the applied attempt: {decided:?}"
+    assert_eq!(
+        node.carried(),
+        9,
+        "yesterday's two and today's seven are held"
     );
-    let sends = faults.sends.lock().unwrap().clone();
-    assert_eq!(sends.len(), 9, "the first send and eight resends");
+    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(
+        node.chunks(),
+        2,
+        "the replayed attempt, then the batch of what waited"
+    );
+    let sends = faults.sends();
+    assert_eq!(
+        sends.len(),
+        10,
+        "the first send, eight resends, the next batch"
+    );
     assert!(
-        sends.iter().all(|send| *send == sends[0]),
+        sends[..9].iter().all(|send| *send == sends[0]),
         "every resend is the identical attempt: {sends:?}"
     );
+    assert_ne!(sends[9], sends[0], "what waited rides a new attempt");
     assert_eq!(
         stored_at(&store, BUCKET, WINDOW - 86_400).await,
         expected(&yesterday(2)),
         "yesterday's units, once"
     );
-    assert_eq!(node.carried(), 7, "today's arrivals waited");
-    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(node.carried(), 0);
     assert_eq!(stored(&store, BUCKET).await, expected(&units(7)));
+    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
     assert_eq!(
         stored_at(&store, BUCKET, WINDOW - 86_400).await,
         expected(&yesterday(2)),
         "nothing more on yesterday"
     );
+    assert_eq!(stored(&store, BUCKET).await, expected(&units(7)));
 }
 
 fn requests(cells: &BTreeMap<UsageCell, i128>) -> i128 {
@@ -277,59 +302,93 @@ async fn a_refund_arriving_while_its_charge_is_unknown_nets_once_whether_the_cha
 {
     for first in [Reply::Lost, Reply::Unknown] {
         let (store, faults) = fault_store().await;
-        let mut node = Node::fresh(&store, 31);
+        let mut node = Node::fresh(&store, 31).await;
         faults.script([first]);
         assert_eq!(
             node.flush(&[requests_tail(7)]).await.unwrap(),
-            Flushed::Unknown
+            Flushed::Uncertain
         );
-        let resent = node.flush(&[requests_tail(-3)]).await.unwrap();
-        assert!(
-            matches!(resent, Flushed::Applied | Flushed::AppliedByHeadRead),
-            "{first:?}: the identical charge decides first: {resent:?}"
-        );
+        let landed = if first == Reply::Lost { 7 } else { 0 };
+        assert_eq!(requests(&stored(&store, BUCKET).await), landed);
+        // The refund arrives while the charge is in doubt: it waits behind the charge's
+        // identical re-drive, which decides first; then the refund commits in its own batch.
+        let decided = node.flush(&[requests_tail(-3)]).await.unwrap();
+        assert_eq!(decided, Flushed::Applied, "{first:?}");
         assert_eq!(
-            requests(&stored(&store, BUCKET).await),
-            7,
-            "{first:?}: the charge, once; the refund waited behind it"
+            node.chunks(),
+            2,
+            "{first:?}: the charge's re-drive, then the refund"
         );
-        assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+        let sends = faults.sends();
+        assert_eq!(sends.len(), 3, "{first:?}: {sends:?}");
+        assert_eq!(
+            sends[0], sends[1],
+            "{first:?}: the charge is re-driven identical"
+        );
+        let committed = &node.last.as_ref().unwrap().committed;
+        assert_eq!(committed.len(), 2, "{first:?}: both tails committed");
+        assert!(
+            committed[0] < committed[1],
+            "{first:?}: the charge commits before the refund"
+        );
         assert_eq!(
             requests(&stored(&store, BUCKET).await),
             4,
             "{first:?}: charged once, refunded once"
         );
+        assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+        assert_eq!(requests(&stored(&store, BUCKET).await), 4, "{first:?}");
     }
 }
 
-/// recovery_tests:678: two charges of unknown outcome and one refund of both end at zero, and no
-/// read ever sees the bucket below zero.
+/// recovery_tests:678: two charges, each sent in its own batch and each answered with its reply
+/// lost, and one refund of both, end at zero, each once; no read ever sees the bucket below zero.
+/// THE REAL WRITER: the first charge's re-drive decides, the second charge goes out alone and is
+/// lost too, the refund arrives while it is in doubt and waits behind its re-drive.
 #[tokio::test]
 async fn two_unknown_charges_then_one_refund_end_at_zero() {
     let (store, faults) = fault_store().await;
-    let mut node = Node::fresh(&store, 32);
-    faults.script([Reply::Lost, Reply::Unknown]);
+    let mut node = Node::fresh(&store, 32).await;
+    faults.script([Reply::Lost, Reply::Pass, Reply::Lost]);
     assert_eq!(
         node.flush(&[requests_tail(7)]).await.unwrap(),
-        Flushed::Unknown
+        Flushed::Uncertain,
+        "the first charge: applied, reply lost"
     );
+    assert_eq!(requests(&stored(&store, BUCKET).await), 7);
     assert_eq!(
         node.flush(&[requests_tail(11)]).await.unwrap(),
-        Flushed::Unknown
+        Flushed::Uncertain,
+        "the first charge's re-drive decides; the second charge goes alone, reply lost"
     );
-    let resent = node.flush(&[requests_tail(-18)]).await.unwrap();
-    assert!(matches!(
-        resent,
-        Flushed::Applied | Flushed::AppliedByHeadRead
-    ));
-    assert_eq!(requests(&stored(&store, BUCKET).await), 7);
-    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(node.chunks(), 1);
+    assert_eq!(
+        requests(&stored(&store, BUCKET).await),
+        18,
+        "each charge once"
+    );
+    assert_eq!(
+        node.flush(&[requests_tail(-18)]).await.unwrap(),
+        Flushed::Applied
+    );
+    assert_eq!(
+        node.chunks(),
+        2,
+        "the second charge's re-drive, then the refund"
+    );
+    let sends = faults.sends();
+    assert_eq!(sends.len(), 5, "{sends:?}");
+    assert_eq!(sends[0], sends[1], "the first charge re-driven identical");
+    assert_eq!(sends[2], sends[3], "the second charge re-driven identical");
+    assert_ne!(sends[0], sends[2]);
     assert_eq!(
         requests(&stored(&store, BUCKET).await),
         0,
         "7 + 11 - 18, each once"
     );
     assert_eq!(node.carried(), 0);
+    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(requests(&stored(&store, BUCKET).await), 0);
 }
 
 /// root unit_checkpoint_tests:1322, restated under AUDIT-FINAL (CORRECT-NOW-MONEY 4.1-4.2): with
@@ -349,7 +408,7 @@ async fn with_audit_off_each_unit_s_money_rides_alone_and_is_charged_once() {
     let pulled = decode_range(&items, 0..0).expect("no line: the range covers every item");
     assert_eq!(pulled, money, "every unit, once, in order");
     let store = crate::real_store::core().await;
-    let mut node = Node::fresh(&store, 33);
+    let mut node = Node::fresh(&store, 33).await;
     assert_eq!(node.flush(&pulled).await.unwrap(), Flushed::Applied);
     assert_eq!(stored(&store, BUCKET).await, expected(&money));
 }
@@ -382,29 +441,46 @@ fn an_unsigned_line_carries_its_unit_s_money_exactly_as_a_signed_one() {
 /// root unit_checkpoint_tests:1391: units piled up before a restart are charged once after it:
 /// what was committed (including a batch whose answer was lost) exactly once, what never left
 /// the process not at all (the published contract), and no later process adds anything.
+/// THE REAL WRITER across a real restart (a new `CoreStore` over the same backend, a fresh node
+/// id): the dead node's id can never be reopened, and no later process resends anything.
 #[tokio::test]
 async fn units_piled_up_before_a_restart_are_charged_once_after_it() {
-    let store = crate::real_store::core().await;
+    let (store, faults) = fault_store().await;
     let pile = units(300);
-    let mut first = Node::fresh(&store, 34);
-    assert_eq!(first.flush(&pile[..100]).await.unwrap(), Flushed::Applied);
-    first.lose_next_ack = true;
-    assert_eq!(
-        first.flush(&pile[100..200]).await.unwrap(),
-        Flushed::AckLost
-    );
-    drop(first); // dies before the re-drive; pile[200..] never left the process
+    {
+        let mut first = Node::fresh(&store, 34).await;
+        assert_eq!(first.flush(&pile[..100]).await.unwrap(), Flushed::Applied);
+        faults.script([Reply::Lost]);
+        assert_eq!(
+            first.flush(&pile[100..200]).await.unwrap(),
+            Flushed::Uncertain
+        );
+        // Killed before the re-drive: the writer and its retained attempt die with the process;
+        // pile[200..] never left the process.
+    }
+    drop(store);
     let committed = expected(&pile[..200]);
     for node in [35, 36] {
-        let mut restarted = Node::fresh(&store, node);
+        let restarted = restart(&faults).await;
+        assert!(
+            matches!(
+                Node::open(&restarted, 34).await,
+                Err(MoneyCommitError::NotFresh)
+            ),
+            "a restart never reuses the dead node's id"
+        );
+        let mut fresh = Node::fresh(&restarted, node).await;
+        let from = faults.sends().len();
         for _ in 0..3 {
-            assert_eq!(restarted.flush(&[]).await.unwrap(), Flushed::Applied);
+            assert_eq!(fresh.flush(&[]).await.unwrap(), Flushed::Applied);
+            assert_eq!(fresh.chunks(), 0);
             assert_eq!(
-                stored(&store, BUCKET).await,
+                stored(&restarted, BUCKET).await,
                 committed,
                 "node {node}: the committed pile, once"
             );
         }
+        assert_eq!(faults.sends().len(), from, "node {node} resends nothing");
     }
 }
 
@@ -416,14 +492,14 @@ async fn a_negative_delta_on_a_node_that_holds_less_nets_the_fleet_total_once() 
         (cell(BUCKET, Segment::Requests), 1),
         (cell(BUCKET, widgets(era_a())), micros("100")),
     ]);
-    let mut first = Node::fresh(&store, 15);
+    let mut first = Node::fresh(&store, 15).await;
     assert_eq!(first.flush(&[charged]).await.unwrap(), Flushed::Applied);
     drop(first);
 
     // A fresh node (the restart, or another node) takes back 40 of the 100 widgets it never
     // charged itself: its own row goes below zero, the fleet total does not.
     let taken_back = tail_of(&[(cell(BUCKET, widgets(era_a())), -micros("40"))]);
-    let mut second = Node::fresh(&store, 16);
+    let mut second = Node::fresh(&store, 16).await;
     assert_eq!(
         second
             .flush(&[taken_back])

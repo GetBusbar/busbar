@@ -68,7 +68,7 @@ async fn a_neutral_capture_writes_nothing() {
     assert!(batch.is_empty(), "nothing to write: {batch:?}");
 
     let store = crate::real_store::core().await;
-    let mut node = Node::fresh(&store, 21);
+    let mut node = Node::fresh(&store, 21).await;
     assert_eq!(
         node.flush(&[charged, given_back]).await.unwrap(),
         Flushed::Applied
@@ -193,39 +193,54 @@ fn rows_of(rows: &BTreeMap<MeterCell, i128>, key_id: &str) -> BTreeMap<Counter, 
     out
 }
 
+/// `n` units' metering rows as the money writer stores them: a metered request is counted on
+/// its requests row and its billable-requests row (MW `meter_rows`), its widgets on their own.
 fn units_of(n: i128) -> BTreeMap<Counter, i128> {
     BTreeMap::from([
         (Counter::Requests, n),
+        (Counter::BillableRequests, n),
         (Counter::Unit("widgets".into()), n * micros("1.5")),
     ])
 }
 
 #[tokio::test]
 async fn a_lost_ack_then_an_unknown_outcome_applies_metering_once() {
-    let store = crate::real_store::core().await;
-    let mut node = Node::fresh(&store, 22);
-    node.lose_next_ack = true;
+    let (store, faults) = fault_store().await;
+    let mut node = Node::fresh(&store, 22).await;
+    // The batch applies, its reply is lost; its re-drive is answered unknown; then the store.
+    faults.script([Reply::Lost, Reply::Unknown]);
     assert_eq!(
         node.flush(&[metered(KEY, 5), metered(KEY, 5)])
             .await
             .unwrap(),
-        Flushed::AckLost
+        Flushed::Uncertain
     );
     assert_eq!(rows_of(&stored_meters(&store).await, KEY), units_of(2));
-    // The unknown batch is re-driven first and alone (its exact rows); a fresh arrival waits.
-    let flushed = node.flush(&[metered(KEY, 5)]).await.unwrap();
-    assert_eq!(flushed, Flushed::AppliedByHeadRead);
+    // The batch in doubt is re-driven first and alone (the identical attempt); a fresh arrival
+    // waits behind it.
+    assert_eq!(
+        node.flush(&[metered(KEY, 5)]).await.unwrap(),
+        Flushed::Uncertain
+    );
     assert_eq!(
         rows_of(&stored_meters(&store).await, KEY),
         units_of(2),
-        "the unknown outcome applied once"
+        "an unknown outcome adds nothing"
     );
     assert_eq!(
         node.carried(),
-        1,
-        "the fresh arrival waits for the next pass"
+        3,
+        "the batch in doubt and the fresh arrival"
     );
     assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(
+        node.chunks(),
+        2,
+        "the identical re-drive, then the fresh arrival's batch"
+    );
+    let sends = faults.sends();
+    assert_eq!(sends.len(), 4, "{sends:?}");
+    assert!(sends[..3].iter().all(|send| *send == sends[0]), "{sends:?}");
     assert_eq!(rows_of(&stored_meters(&store).await, KEY), units_of(3));
     assert_eq!(
         node.flush(&[metered(KEY, 5)]).await.unwrap(),
@@ -263,35 +278,34 @@ fn metered_on(key_id: &str, day: u64, version: &str) -> MoneyTail {
 }
 
 /// The source sends one body eight times without an answer, first sent a day and a second ago.
-/// Here: yesterday's metering day, a first send applied with its answer lost, seven unknown
-/// answers, then the replay; every send the identical attempt. The attempt's own age is the wall
-/// clock's (the memory store's clock is not settable): re-pointed at the switch.
+/// Here, THE REAL WRITER: yesterday's metering day, a first send applied with its answer lost,
+/// seven unknown answers (nothing applied), then the store's answer to the identical attempt;
+/// every resend the identical attempt; the arrivals that waited follow in the tick it decides.
+/// The attempt's own age is the wall clock's (the memory store's clock is not settable); the
+/// writer reads no attempt age (the cold path has no age rule).
 #[tokio::test]
 async fn a_day_old_metering_batch_after_eight_unknown_outcomes_applies_once_with_its_version() {
     let (store, faults) = fault_store().await;
-    let mut node = Node::fresh(&store, 23);
+    let mut node = Node::fresh(&store, 23).await;
     let day = metering_bucket(NOW - 86_400);
     let version = version_of(5);
     faults.script([Reply::Lost]);
     faults.script(std::iter::repeat(Reply::Unknown).take(7));
     assert_eq!(
         node.flush(&[metered_on(KEY, day, &version)]).await.unwrap(),
-        Flushed::Unknown
+        Flushed::Uncertain
     );
     for _ in 0..7 {
         assert_eq!(
             node.flush(&[metered(KEY, 5)]).await.unwrap(),
-            Flushed::Unknown
+            Flushed::Uncertain
         );
     }
-    let decided = node.flush(&[]).await.unwrap();
-    assert!(matches!(
-        decided,
-        Flushed::Applied | Flushed::AppliedByHeadRead
-    ));
-    let sends = faults.sends.lock().unwrap().clone();
-    assert_eq!(sends.len(), 9);
-    assert!(sends.iter().all(|send| *send == sends[0]), "{sends:?}");
+    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(node.chunks(), 2, "the replayed attempt, then what waited");
+    let sends = faults.sends();
+    assert_eq!(sends.len(), 10, "{sends:?}");
+    assert!(sends[..9].iter().all(|send| *send == sends[0]), "{sends:?}");
     let yesterday = stored_meters_on(&store, day).await;
     assert_eq!(rows_of(&yesterday, KEY), units_of(1), "applied once");
     assert_eq!(
@@ -299,18 +313,23 @@ async fn a_day_old_metering_batch_after_eight_unknown_outcomes_applies_once_with
         BTreeSet::from([version]),
         "the pricing version is stored with the row"
     );
-    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
     assert_eq!(
         rows_of(&stored_meters(&store).await, KEY),
         units_of(7),
         "the arrivals that waited, once"
+    );
+    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(rows_of(&stored_meters(&store).await, KEY), units_of(7));
+    assert_eq!(
+        rows_of(&stored_meters_on(&store, day).await, KEY),
+        units_of(1)
     );
 }
 
 #[tokio::test]
 async fn independent_rows_each_apply_and_an_empty_flush_writes_nothing() {
     let store = crate::real_store::core().await;
-    let mut node = Node::fresh(&store, 24);
+    let mut node = Node::fresh(&store, 24).await;
     assert_eq!(
         node.flush(&[metered("vk_widgets", 5), metered("vk_gadgets", 5)])
             .await
@@ -341,7 +360,7 @@ async fn two_entries_of_one_timestamp_stay_apart_by_their_pricing_version() {
     assert_eq!(batch.meters().count(), 2, "two metering identities");
 
     let store = crate::real_store::core().await;
-    let mut node = Node::fresh(&store, 25);
+    let mut node = Node::fresh(&store, 25).await;
     assert_eq!(node.flush(&tails).await.unwrap(), Flushed::Applied);
     let rows = stored_meters(&store).await;
     assert_eq!(
@@ -387,7 +406,7 @@ async fn the_pricing_version_the_seam_takes_from_the_rate_era_reaches_the_stored
         BTreeSet::from([EntryId([3; 12]).metering_version()]),
         "the tail's metering row is keyed by the entry's pricing version"
     );
-    let mut node = Node::fresh(&r.store, 28);
+    let mut node = Node::fresh(&r.store, 28).await;
     assert_eq!(node.flush(&[tail]).await.unwrap(), Flushed::Applied);
     let rows = metering_totals(&r.store, metering_bucket(NOW))
         .await
@@ -410,7 +429,7 @@ async fn a_metered_request_is_visible_to_admin_usage_within_three_ticks_while_un
     const SETTLE_TICKS: u64 = 3;
     let r = rig().await;
     let capture = seam::capture();
-    let mut node = Node::fresh(&r.store, 29);
+    let mut node = Node::fresh(&r.store, 29).await;
     let day = metering_bucket(NOW);
     for tick in 1..=SETTLE_TICKS {
         // A unit served this tick, metered at its end.
@@ -461,7 +480,7 @@ async fn a_deleted_key_id_is_never_reissued_and_its_committed_money_stays() {
         ..Default::default()
     };
     store.identity().put_key(&key).await.expect("the key");
-    let mut node = Node::fresh(&store, 30);
+    let mut node = Node::fresh(&store, 30).await;
     let owed = tail_of(&[
         (cell(KEY, Segment::Requests), 1),
         (cell(KEY, unit(LANE, "widgets", None)), micros("2")),
@@ -484,7 +503,7 @@ async fn a_deleted_key_id_is_never_reissued_and_its_committed_money_stays() {
 async fn a_fee_given_back_on_a_node_that_did_not_charge_it_nets_the_fleet_to_zero() {
     let store = crate::real_store::core().await;
     let fee: CellKey = cell(BUCKET, Segment::Fee { era: era_a() });
-    let mut charging = Node::fresh(&store, 26);
+    let mut charging = Node::fresh(&store, 26).await;
     assert_eq!(
         charging
             .flush(&[tail_of(&[(fee.clone(), 1)])])
@@ -492,7 +511,7 @@ async fn a_fee_given_back_on_a_node_that_did_not_charge_it_nets_the_fleet_to_zer
             .unwrap(),
         Flushed::Applied
     );
-    let mut giving_back = Node::fresh(&store, 27);
+    let mut giving_back = Node::fresh(&store, 27).await;
     assert_eq!(
         giving_back
             .flush(&[tail_of(&[(fee.clone(), -1)])])
