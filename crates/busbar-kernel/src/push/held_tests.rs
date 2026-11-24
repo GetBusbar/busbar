@@ -863,7 +863,12 @@ async fn a_refresh_removes_the_targets_of_a_subject_that_no_longer_stands_and_ke
         .iter()
         .filter(|action| *action == "plane_push_target_removed")
         .count();
-    assert_eq!(removed, 1, "one DELETE row per target: {:?}", rows.actions());
+    assert_eq!(
+        removed,
+        1,
+        "one DELETE row per target: {:?}",
+        rows.actions()
+    );
     // The durable row is gone too: a later refresh does not bring it back.
     assert_eq!(q.refresh_targets(&who).await.unwrap(), 0);
 
