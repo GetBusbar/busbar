@@ -166,12 +166,12 @@ pub mod need_flag {
     pub const TLS_MUTUAL: u32 = 2;
     pub const TLS_MASK: u32 = 0xF;
     /// OPEN only: connect in plaintext, and the plugin will STARTTLS in band with exactly the SNI, ALPN,
-    /// `trust` and `secret` given on this OPEN. Part of the pool key, so OPEN(TLS_INBAND) may come back REUSED
+    /// `trust` and `secret` given on this OPEN. Part of the idle-connection key, so OPEN(TLS_INBAND) may come back REUSED
     /// with TLS_DONE (an already-upgraded conn: skip the in-band negotiation). A STARTTLS whose parameters differ
     /// from the OPEN's gets INVALID. Combine with TLS_MUTUAL semantics by setting `secret`.
     pub const TLS_INBAND: u32 = 3;
     // 0x10 is retired (round 1's UDP flag). Datagram I/O is core-owned, delivered to transports (§8.7).
-    /// CLOSE: protocol state is clean; the host may pool the connection.
+    /// CLOSE: protocol state is clean; the host may keep the connection idle for reuse.
     pub const REUSABLE: u32 = 0x100;
     // 0x200 is retired (round 29, AGREED 133): round 24's TLS_UNVERIFIED is deleted. Every TLS conn core dials is
     // verified; a Need with bit 0x200 is INVALID like any unknown bit (§10.3 decode table). Unverified store dials
@@ -230,7 +230,7 @@ pub mod open_flag {
 }
 }
 
-// W0-ABI: `PoolKey` (§6.1) is C1's (busbar-core-connector, §13), not an abi item; it is not written here.
+// W0-ABI: the idle-connection key (§6.1) is C1's (busbar-core-connector, §13), not an abi item; it is not written here.
 
 // ---- §6.2 Chain-scoped argument handles ----
 

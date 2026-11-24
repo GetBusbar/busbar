@@ -28,7 +28,7 @@ pub(super) fn terminal() -> UnitCheckpoint {
         unread: None,
         partitions: Some(raw::PartitionedUsageV1 {
             version: 1,
-            request_pool: "seat\u{1f}p".into(),
+            request_set: "seat\u{1f}p".into(),
             routing_generation: 8,
             attempt_limit: 2,
             declared_classes: classes.clone(),
@@ -53,9 +53,9 @@ pub(super) fn terminal() -> UnitCheckpoint {
             attempts: vec![raw::AttemptPartition {
                 preparation: 1,
                 dispatch: None,
-                kind: raw::TargetKind::Model,
+                kind: raw::TargetKind::Lane,
                 instance: "seat".into(),
-                selected_pool: "seat\u{1f}q".into(),
+                selected_set: "seat\u{1f}q".into(),
                 resource: Some("resource".into()),
                 usage: raw::UsagePartition {
                     lane: "seat\u{1f}model".into(),

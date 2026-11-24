@@ -15,6 +15,8 @@ impl RouteCounters {
     /// each call of `calls` and their fallbacks, by [`Call::decider`].
     pub fn bind<'c>(member_set: &str, calls: impl IntoIterator<Item = &'c Arc<Call>>) -> Self {
         let member_set: Arc<str> = Arc::from(member_set);
+        // The member set's label key is the word the plane states for it (D287, `D_METRIC_LABEL`).
+        let words = crate::telemetry::MetricWords::of_fallback();
         let mut deciders = BTreeMap::new();
         let mut pending: Vec<&Arc<Call>> = calls.into_iter().collect();
         while let Some(call) = pending.pop() {
@@ -24,8 +26,10 @@ impl RouteCounters {
                 .or_insert_with_key(|policy: &Arc<str>| Decider {
                     selections: metrics::counter!(
                         ROUTE_POLICY_SELECTIONS_TOTAL,
-                        "policy" => Arc::clone(policy),
-                        "pool" => Arc::clone(&member_set),
+                        crate::telemetry::stated_labels([
+                            (Some("policy"), &**policy),
+                            (words.member_set, &*member_set),
+                        ])
                     ),
                     rejections: Box::new(std::array::from_fn(|_| OnceLock::new())),
                 });

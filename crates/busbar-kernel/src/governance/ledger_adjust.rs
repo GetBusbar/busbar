@@ -16,21 +16,21 @@ pub(crate) use crate::off_path::governance::ledger::adjustment_slot;
 // Read only off the request path (operator adjustments, the admin usage view).
 pub use crate::off_path::governance::ledger::metering_lane;
 
-/// Whether a metering row of `model` served by `provider` is on `lane`, as [`metering_lane`]
-/// names a row's lane. Compared where the parts lie: a named plane's lane (`plane SEP model`) is
+/// Whether a metering row of `member` served by `provider` is on `lane`, as [`metering_lane`]
+/// names a row's lane. Compared where the parts lie: a named plane's lane (`plane SEP member`) is
 /// not built for each row a correction checks.
-pub(crate) fn on_lane(model: &str, provider: &str, lane: &str) -> bool {
-    if model.contains(PLANE_LANE_SEP) {
-        return model == lane;
+pub(crate) fn on_lane(member: &str, provider: &str, lane: &str) -> bool {
+    if member.contains(PLANE_LANE_SEP) {
+        return member == lane;
     }
     match crate::plane_driver::registry::plane_decl_for(provider) {
         Some(decl) => {
             let plane: &str = decl.key;
             lane.strip_prefix(plane)
                 .and_then(|rest| rest.strip_prefix(PLANE_LANE_SEP))
-                == Some(model)
+                == Some(member)
         }
-        _ => model == lane,
+        _ => member == lane,
     }
 }
 
@@ -78,9 +78,9 @@ pub struct Adjustment<'a, T = i64> {
     pub key_id: &'a str,
     /// The member set the unit was dispatched through (Q64/Q67): a group bucket takes the correction only
     /// if its member set participates, as the accrual did.
-    pub pool: &'a str,
-    /// The lane (model) the counts were earned on.
-    pub model: &'a str,
+    pub set: &'a str,
+    /// The lane (member) the counts were earned on.
+    pub lane: &'a str,
     /// THE ENTRY: the `effective_from` of the rate card entry the counts were priced with. It must be the
     /// entry they were dated with at [`Self::rate_card_epoch_ms`] (the latest era the epoch day's
     /// metering of the key and lane carries at or before it); any other is refused.
@@ -213,14 +213,14 @@ impl std::error::Error for AdjustRefused {}
 // provider usage and session fees are separate facts, even when their class names overlap.
 fn billable_request_count(cell: &BudgetCell) -> Result<u64, busbar_contract::count::CountError> {
     use busbar_kernel_ledger::cost::{split_plane_lane, PER_REQUEST};
-    cell.models
+    cell.lanes
         .iter()
-        .filter(|model| {
-            let (plane, lane) = split_plane_lane(&model.model);
+        .filter(|lane_cell| {
+            let (plane, lane) = split_plane_lane(&lane_cell.lane);
             !plane.is_empty() && lane.is_empty()
         })
-        .try_fold(cell.billable_requests, |total, model| {
-            let requests = model.cur.get(PER_REQUEST).copied().unwrap_or_default();
+        .try_fold(cell.billable_requests, |total, lane_cell| {
+            let requests = lane_cell.cur.get(PER_REQUEST).copied().unwrap_or_default();
             total
                 .checked_add(requests.whole_u64()?)
                 .ok_or(busbar_contract::count::CountError::OutOfRange)
@@ -356,7 +356,7 @@ pub(crate) fn correction_segments<'a>(
     at_ms: u64,
     day: u64,
 ) -> (Option<&'a LaneCell>, Option<&'a LaneCell>) {
-    let lane_models = models.iter().filter(|m| &*m.model == lane);
+    let lane_models = models.iter().filter(|m| &*m.lane == lane);
     let dated = lane_models
         .clone()
         .find(|m| m.era == raw && m.day == Some(day));

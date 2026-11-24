@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use busbar_contract::count::Count;
 use busbar_contract::kept::Text;
-use busbar_contract::records::{ModelTokensDelta, ScopeRef};
+use busbar_contract::records::{LaneTokensDelta, ScopeRef};
 use busbar_kernel_ledger::cost::RawRateEra;
 
 use crate::governance::{
@@ -30,11 +30,11 @@ pub(crate) fn mod_dated_delta(delta: &UsageDelta, cohort: impl Into<BudgetEra>) 
     if cohort == BudgetEra::from(0) {
         return UsageDelta::default();
     }
-    let mut models: Vec<_> = delta
-        .models
+    let mut lanes: Vec<_> = delta
+        .lanes
         .iter()
-        .map(|model| ModelTokensDelta {
-            model: crate::governance::cohort_model(cohort, &model.model),
+        .map(|model| LaneTokensDelta {
+            lane: crate::governance::cohort_lane(cohort, &model.lane),
             scale: model.scale,
             usage_units: model.usage_units.clone(),
         })
@@ -45,14 +45,14 @@ pub(crate) fn mod_dated_delta(delta: &UsageDelta, cohort: impl Into<BudgetEra>) 
             crate::governance::era_text(crate::governance::ERA_FEE_UNIT),
             i128::from(delta.billable_requests),
         );
-        models.push(ModelTokensDelta {
-            model: crate::governance::cohort_tag(cohort),
+        lanes.push(LaneTokensDelta {
+            lane: crate::governance::cohort_tag(cohort),
             scale: 0,
             usage_units,
         });
     }
     UsageDelta {
-        models,
+        lanes,
         ..UsageDelta::default()
     }
 }
@@ -120,28 +120,23 @@ pub(crate) fn mod_unit_series(
     series
 }
 
-/// `mod`: a key's grant list, built once per key mint or binding load (control plane).
+/// `mod`: a key's grant list, built once per key mint or binding load (control plane): every
+/// stated grant list in order, `None` only when no list is stated (an empty list is stated).
 pub(crate) fn mod_grant_scopes(
-    member_sets: Option<Vec<String>>,
-    plane: Option<Vec<ScopeRef>>,
+    grants: impl IntoIterator<Item = Option<Vec<ScopeRef>>>,
 ) -> Option<Vec<ScopeRef>> {
-    if member_sets.is_none() && plane.is_none() {
-        return None;
+    let mut stated: Option<Vec<ScopeRef>> = None;
+    for list in grants.into_iter().flatten() {
+        stated.get_or_insert_with(Vec::new).extend(list);
     }
-    let mut list: Vec<ScopeRef> = member_sets
-        .into_iter()
-        .flatten()
-        .map(ScopeRef::pool)
-        .collect();
-    list.extend(plane.into_iter().flatten());
-    Some(list)
+    stated
 }
 
-/// `mod`: a self-serve key's member set grant, built once per self-serve mint or refresh (control
-/// plane: its only callers are in `crate::off_path::governance::self_serve`).
+/// `mod`: a member set grant as scopes of core's member set kind, built once per mint, self-serve
+/// refresh or binding load (control plane; read through [`crate::governance::member_set_grant`]).
 pub(crate) fn member_set_scopes(allowed_sets: Option<Vec<String>>) -> Option<Vec<ScopeRef>> {
     let list = allowed_sets?;
-    Some(list.into_iter().map(ScopeRef::pool).collect())
+    Some(list.into_iter().map(ScopeRef::set).collect())
 }
 
 /// `mod`: `n` symbols drawn uniformly-by-byte from `alphabet`, once per credential mint.
@@ -168,12 +163,12 @@ pub(crate) fn mod_issue_credential(
     Ok((id, mod_draw(&shape.secret_alphabet, shape.secret_len)?))
 }
 
-/// `mod`: a cell's dead model rows (no count, no baseline) dropped, in the periodic shard sweep.
+/// `mod`: a cell's dead lane rows (no count, no baseline) dropped, in the periodic shard sweep.
 pub(crate) fn mod_prune_dead_lanes(cell: &mut BudgetCell) {
     if cell.correction.is_some() {
         return;
     }
-    cell.models.retain(|m| {
+    cell.lanes.retain(|m| {
         crate::governance::has_units(&m.cur)
             || crate::governance::has_units(&m.flushed)
             || crate::governance::has_units(&m.flushed_era)
@@ -221,7 +216,10 @@ pub(crate) fn state_signed_binding(
         generation_hash,
         name: spec.name,
 
-        allowed_scopes: crate::governance::grant_scopes(spec.allowed_pools, spec.plane_scopes),
+        allowed_scopes: crate::governance::grant_scopes([
+            crate::governance::member_set_grant(spec.allowed_pools),
+            spec.plane_scopes,
+        ]),
         enabled: true,
         created_at: now,
         group: spec.group,
@@ -312,7 +310,7 @@ pub(crate) fn state_hydration_buckets(
 }
 
 /// `state`: the budget shard sweep (the usage writer's tick, `GovState::sweep_budgets`): drops
-/// aged clean cells, then prunes dead model rows from the cells it keeps. The age is the longest
+/// aged clean cells, then prunes dead lane rows from the cells it keeps. The age is the longest
 /// window a bucket has, a calendar month of at most 31 days.
 pub(crate) fn state_sweep_budget_shard(
     map: &mut foldhash::HashMap<Text, BudgetCell>,
@@ -455,11 +453,11 @@ pub(crate) fn state_durable_cell(
     cell.billable_requests = row.billable_requests;
     cell.flushed_requests = row.requests;
     cell.flushed_billable_requests = row.billable_requests;
-    cell.models = state_durable_segments(bucket_id, row.models)?;
+    cell.lanes = state_durable_segments(bucket_id, row.lanes)?;
     // Only aggregate rows hold a remainder. A dated legacy-zero row is a separate cohort.
-    let aggregate_rows = cell.models.len();
+    let aggregate_rows = cell.lanes.len();
     let (mut fees, mut undated_fees) = (Vec::new(), row.billable_requests);
-    for e in eras.models {
+    for e in eras.lanes {
         for raw in e.usage_units.values() {
             let count = Count::from_stored(*raw, e.scale)
                 .map_err(|e| rendered_error(RecordStoreError::from, e))?;
@@ -467,9 +465,9 @@ pub(crate) fn state_durable_cell(
                 return Err(RecordStoreError("negative durable era usage total".into()));
             }
         }
-        let (era, model) = match e.model.split_once(ERA_LANE_SEP) {
-            Some((era, model)) => (era, Some(model)),
-            None => (e.model.as_str(), None),
+        let (era, lane) = match e.lane.split_once(ERA_LANE_SEP) {
+            Some((era, lane)) => (era, Some(lane)),
+            None => (e.lane.as_str(), None),
         };
         let Some(cohort) = parse_cohort_tag(era)? else {
             continue;
@@ -477,7 +475,7 @@ pub(crate) fn state_durable_cell(
         if cohort == BudgetEra::from(0) {
             continue;
         }
-        let Some(model) = model else {
+        let Some(lane) = lane else {
             let count = Count::from_stored(
                 e.usage_units.get(ERA_FEE_UNIT).copied().unwrap_or(0),
                 e.scale,
@@ -493,9 +491,9 @@ pub(crate) fn state_durable_cell(
             fees.push((cohort, n));
             continue;
         };
-        let rest = cell.models[..aggregate_rows]
+        let rest = cell.lanes[..aggregate_rows]
             .iter_mut()
-            .find(|m| *m.model == *model);
+            .find(|m| *m.lane == *lane);
         let Some(rest) = rest else {
             continue;
         };
@@ -519,8 +517,8 @@ pub(crate) fn state_durable_cell(
             }
             cur.insert(unit, n);
         }
-        let model = rest.model.clone();
-        cell.models.extend(LaneCell::in_cohort(
+        let model = rest.lane.clone();
+        cell.lanes.extend(LaneCell::in_cohort(
             model,
             cohort,
             cur,
@@ -530,8 +528,8 @@ pub(crate) fn state_durable_cell(
     }
     // A fully dated lane has no undated segment to price. Keep explicitly stored class keys,
     // including zero-valued ones, so they still require a rate.
-    cell.models.retain(|m| !m.cur.is_empty());
-    for m in &mut cell.models {
+    cell.lanes.retain(|m| !m.cur.is_empty());
+    for m in &mut cell.lanes {
         m.flushed = m.cur.clone();
         m.flushed_era = m.cur.clone();
     }
@@ -540,11 +538,11 @@ pub(crate) fn state_durable_cell(
     Ok(cell)
 }
 
-/// `state`: a durable row's model segments, each validated and rebuilt (see
+/// `state`: a durable row's lane segments, each validated and rebuilt (see
 /// [`state_durable_cell`]).
 fn state_durable_segments(
     bucket_id: &str,
-    rows: Vec<busbar_contract::records::ModelTokens>,
+    rows: Vec<busbar_contract::records::LaneTokens>,
 ) -> RecordStoreResult<Vec<LaneCell>> {
     use crate::governance::rendered_error;
     let mut dropped = 0usize;
@@ -564,7 +562,7 @@ fn state_durable_segments(
                 })
                 .collect::<RecordStoreResult<_>>()?;
             Ok(LaneCell::new(
-                m.model.into(),
+                m.lane.into(),
                 RawRateEra::legacy(0),
                 cur,
                 BTreeMap::new(),
@@ -857,14 +855,17 @@ pub(crate) fn tickets_any_unsettled<K, T>(
 }
 
 /// The scope kinds a plane grant field grants: `allowed_<root term>` of a loaded plane grants every
-/// kind that plane declares ([`crate::plane_grants::grant::grant_kinds`]). `allowed_pools` is the
-/// named member set grant, never a plane grant here; any other spelling grants nothing (`None`). Off the
+/// kind that plane declares ([`crate::plane_grants::grant::grant_kinds`]). The carried member set
+/// grant ([`crate::plane_grants::grant::carried_grant_field`]) and the kinds it grants are never a
+/// plane grant here; any other spelling grants nothing (`None`). Off the
 /// request path: read by configuration parse and validation (`crate::config::auth`,
 /// `crate::config_validate`) and the admin key mint.
 pub fn plane_grant_kinds(field: &str) -> Option<Vec<String>> {
-    let kinds: Vec<String> = crate::plane_grants::grant::grant_kinds(field)?
+    use crate::plane_grants::grant::{carried_grant_field, grant_kinds};
+    let carried = grant_kinds(&carried_grant_field()).unwrap_or_default();
+    let kinds: Vec<String> = grant_kinds(field)?
         .iter()
-        .filter(|kind| **kind != "pool")
+        .filter(|kind| !carried.contains(kind))
         .map(|kind| (*kind).to_string())
         .collect();
     (!kinds.is_empty()).then_some(kinds)

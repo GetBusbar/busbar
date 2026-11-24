@@ -207,8 +207,8 @@ fn the_operator_refusals_name_the_root_words() {
     let misplaced = busbar_kernel_identity::operator::misplaced_token(op, "keys");
     assert_eq!(
         misplaced,
-        word_1_5_5("misplaced_token"),
-        "1.5.5's line, byte for byte"
+        word_1_5_5("misplaced_token").replace("BUSBAR_ADMIN_TOKEN", "BUSBAR_OPERATOR_TOKEN"),
+        "1.5.5's line, byte for byte except the example env name (1.6.0 renames it to the operator kind)"
     );
     assert!(
         misplaced.starts_with("auth chain entry 'keys' sets `token:`"),
@@ -220,7 +220,7 @@ fn the_operator_refusals_name_the_root_words() {
     );
     assert!(
         misplaced.contains(&format!(
-            "- {op}: {{ token: {{ env: BUSBAR_ADMIN_TOKEN }} }}"
+            "- {op}: {{ token: {{ env: BUSBAR_OPERATOR_TOKEN }} }}"
         )),
         "{misplaced}"
     );
@@ -329,7 +329,7 @@ fn a_member_that_cannot_be_reached_refuses_the_load_naming_it() {
                 busbar_kernel::plane_driver::provider_catalog::ProviderPlane {
                     instance: "widget".into(),
                     image: "busbar-plane-widget".into(),
-                    dialects: ["dialect-a".to_owned()].into(),
+                    protocols: ["dialect-a".to_owned()].into(),
                     schema: r#"{"type":"object","additionalProperties":false}"#.into(),
                     member_paths: vec!["/models/*".into()],
                     group_paths: vec!["/*".into()],
@@ -362,7 +362,7 @@ fn a_member_that_cannot_be_reached_refuses_the_load_naming_it() {
         vec![ProtocolAuth {
             word: "dialect-a".into(),
             style: "bearer".into(),
-            settings: busbar_contract::config::dialect_styles::Settings::Stated(
+            settings: busbar_contract::config::outbound_styles::Settings::Stated(
                 r#"{"own":{},"passthrough":{},"families":[],"protocol":"dialect-a"}"#.into(),
             ),
         }],

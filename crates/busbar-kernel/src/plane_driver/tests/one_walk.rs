@@ -149,7 +149,7 @@ fn group_members(groups: &BTreeMap<String, DeclaredGroup>) -> Vec<(&str, Vec<&st
 fn groups_are_read_where_the_plane_declares_them() {
     let root_shaped = block(
         "models:\n  m1: {provider: a}\n  m2: {provider: b}\n\
-         q:\n  members: [m1, {name: m2, tier: 1}]\n  on_exhausted: {fallback_pool: r}\n\
+         q:\n  members: [m1, {name: m2, tier: 1}]\n  on_exhausted: {fallback_set: r}\n\
          r:\n  members: [m2]\n  member_granted: true\n\
          hooks: [h]\n\
          rate_card: {m1: {units: {input: 1}}}\n\

@@ -207,8 +207,8 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -1)]);
     let ambiguous = busbar_kernel::governance::Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: RAW_MODEL,
+        set: "",
+        lane: RAW_MODEL,
         entry_era: shared_start,
         entry_id: None,
         rate_card_epoch_ms: later * 1_000,
@@ -401,7 +401,7 @@ async fn day_amendment_reprices_only_the_matching_part_of_month_and_lifetime_bud
 
 #[tokio::test]
 async fn malformed_versioned_budget_provenance_refuses_instead_of_repricing_as_legacy() {
-    use busbar_contract::records::{ModelTokens, UsageLedger};
+    use busbar_contract::records::{LaneTokens, UsageLedger};
     let (_holder, _serial) = holder_opening(raw_card(1.0, 0)).await;
     let store = real_store::core().await;
     let key = team_key(store.as_ref(), "vk_bad_raw_provenance").await;
@@ -411,9 +411,9 @@ async fn malformed_versioned_budget_provenance_refuses_instead_of_repricing_as_l
             &key.id,
             0,
             &UsageLedger {
-                models: vec![ModelTokens {
+                lanes: vec![LaneTokens {
                     scale: 0,
-                    model: RAW_MODEL.into(),
+                    lane: RAW_MODEL.into(),
                     usage_units: input(RAW_COUNT)
                         .into_iter()
                         .map(|(class, count)| (class, i128::from(count)))
@@ -432,9 +432,9 @@ async fn malformed_versioned_budget_provenance_refuses_instead_of_repricing_as_l
             &dated_bucket,
             0,
             &UsageLedger {
-                models: vec![ModelTokens {
+                lanes: vec![LaneTokens {
                     scale: 0,
-                    model: "busbar.raw-era.v1:0:invalid\u{1f}m".into(),
+                    lane: "busbar.raw-era.v1:0:invalid\u{1f}m".into(),
                     usage_units: input(RAW_COUNT)
                         .into_iter()
                         .map(|(class, count)| (class, i128::from(count)))
@@ -596,7 +596,7 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
         metric: LimitMetric::Budget,
         amount: 1_000,
         per: Some(LimitWindow::Day),
-        scope: pool.map(ScopeRef::pool),
+        scope: pool.map(ScopeRef::set),
         on_exhaust: None,
         downgrade_to: None,
         on_exhaustion: None,
@@ -673,8 +673,8 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
         &current,
         &busbar_kernel::governance::Adjustment {
             key_id: &key.id,
-            pool: POOL,
-            model: RAW_MODEL,
+            set: POOL,
+            lane: RAW_MODEL,
             entry_era: era.effective_from,
             entry_id: None,
             rate_card_epoch_ms: now * 1_000,

@@ -3,7 +3,7 @@
 
 //! THE CROSS-FORMAT TABLE READERS (DESIGN-REFINE §24.3, item XD-1): the pinned-document readers and
 //! the readers of a plane's translation table. OUR OWN TEST, never called conformance: a third-party
-//! suite judges one side of one dialect; this table holds both sides of every translated pair.
+//! suite judges one side of one protocol; this table holds both sides of every translated pair.
 //!
 //! A plane keeps, beside the vendor documents it already pins (`<plane>-plugin/tests/vendor_spec/`),
 //! the directory `vendor_spec/xdialect/` holding four things. The engine's runner
@@ -15,20 +15,21 @@
 //! Tab-separated; blank lines and lines starting with `#` are skipped; the first other line is the
 //! header, exactly `caller upstream op mode case expect refusal audit`:
 //!
-//! - `caller`, `upstream`: dialect names, as the plane declares them;
+//! - `caller`, `upstream`: protocol names, as the plane declares them;
 //! - `op`: the operation (a generation op, an encoding op, ...); it is the case's `op`;
 //! - `mode`: `whole` or `stream`;
 //! - `case`: the case file's id (`cases/<case>.json`);
 //! - `expect`: `served` or `refused`;
-//! - `refusal`: for a refused row `<status> <the caller dialect's error kind> <the documented words>`
+//! - `refusal`: for a refused row `<status> <the caller protocol's error kind> <the documented words>`
 //!   (space-separated: the status, one word, then the words to the end of the column); `-` for a
 //!   served row;
 //! - `audit`: the audit action a refused row writes, where the plane documents one; else `-`.
 //!
 //! ## `shapes.tsv`: where each message is defined
 //!
-//! Header exactly `dialect op kind document sha256 reader pointer`. `kind` is `request` (what a
-//! caller sends; for a session, a client event), `answer` (a whole answer), `event` (one stream or
+//! Header exactly `dialect op kind document sha256 reader pointer` (the first column
+//! names the protocol). `kind` is `request` (what a caller sends;
+//! for a session, a client event), `answer` (a whole answer), `event` (one stream or
 //! session event the server sends) or `error` (an error answer). `document` is a path relative to
 //! `vendor_spec/` (no `..`, never absolute), `sha256` its digest in lower-case hex: every document is
 //! verified before any shape is read from it. `reader` is one of:
@@ -43,14 +44,14 @@
 //!   section that documents the message (`Start message`), then any number of `; <path>=<heading>`
 //!   (the members under `<path>` are those of another section) or `; <path>=*` (the document leaves
 //!   the members under `<path>` to the sender). A member is a name in backticks opening a table row
-//!   (`` | `start.streamSid` | ``) or a list item (`` * `model` ``); a dotted name is a path.
+//!   (`` | `start.streamSid` | ``) or a list item (`` * `input` ``); a dotted name is a path.
 //!   A link `; <member>=<root heading>` from a top-level member the root section does not document
 //!   names the member that WRAPS the message (a union whose wrapper the document names nowhere: Live's
 //!   client message is `{"setup": {...}}`, its members the `BidiGenerateContentSetup` section's): the
 //!   message is then that one member and nothing else, and paths under it start with its name.
 //! - `discovery`: Google's discovery schemas, entered at `#/schemas/<Name>`. A pointer
 //!   `<member>=#/schemas/<Name>` wraps the message in an AIP-193 HTTP error envelope.
-//! - `smithy`: botocore rest-json models, entered at `#/shapes/<Name>`. Only body members
+//! - `smithy`: botocore rest-json service descriptions, entered at `#/shapes/<Name>`. Only body members
 //!   enter a structure; unions hold exactly one member and exceptions admit error discriminators.
 //! - `proto`: a proto3 document; the pointer is a message's qualified name (or its name in the
 //!   document's package). Checks ProtoJSON field names, scalar ranges, enums, repeated fields,
@@ -60,23 +61,23 @@
 //!   `;jsonrpc=result` to check it inside a successful response/event's `result`. The envelope
 //!   is checked too; an error response never satisfies a successful result shape.
 //!
-//! Several rows for one `(dialect, op, kind)` mean any of them (an event is valid when it is an
-//! instance of one of them).
+//! Several rows for one `(protocol, op, kind)` (the first three columns) mean any of them (an event
+//! is valid when it is an instance of one of them).
 //!
-//! ## `cases/<id>.json`: one semantic request, spelled once per dialect
+//! ## `cases/<id>.json`: one semantic request, spelled once per protocol
 //!
 //! ```json
 //! { "id": "<id>", "op": "<op>",
-//!   "caller":   { "<dialect>": { "transport": "http|signed|ws|rpc", "whole": {...}, "stream": {...} } },
-//!   "upstream": { "<dialect>": { "transport": "http|ws",             "whole": {...}, "stream": {...} } },
-//!   "facts":   [ { "id": "prompt", "on": "request|answer", "at": { "<dialect>": "<pointer>" },
-//!                  "value": { "<dialect>": <value> } } ],
-//!   "set":     { "<upstream dialect>": [ { "at": "<pointer>", "value": <value>, "why": "<words>" } ] },
-//!   "dropped": [ { "fact": "<id>", "caller": "<dialect>", "upstream": "<dialect>",
+//!   "caller":   { "<protocol>": { "transport": "http|signed|ws|rpc", "whole": {...}, "stream": {...} } },
+//!   "upstream": { "<protocol>": { "transport": "http|ws",             "whole": {...}, "stream": {...} } },
+//!   "facts":   [ { "id": "prompt", "on": "request|answer", "at": { "<protocol>": "<pointer>" },
+//!                  "value": { "<protocol>": <value> } } ],
+//!   "set":     { "<upstream protocol>": [ { "at": "<pointer>", "value": <value>, "why": "<words>" } ] },
+//!   "dropped": [ { "fact": "<id>", "caller": "<protocol>", "upstream": "<protocol>",
 //!                  "doc": "<path in the plane repository>", "says": "<words of one line of it>",
 //!                  "audit": "<the audit action the unit's record carries>" } ],
 //!   "units":   { "<class>": <count> },
-//!   "units_by_upstream": { "<upstream dialect>": { "<class counted in upstream wire bytes>": <count> } } }
+//!   "units_by_upstream": { "<upstream protocol>": { "<class counted in upstream wire bytes>": <count> } } }
 //! ```
 //!
 //! The caller and upstream spellings are read by the runner (their members are documented there).
@@ -84,11 +85,11 @@
 //! {<query parameters>}, "body": <JSON body>}` (a session's `"frames": [...]` in place of `body`),
 //! an answer `{"body": <JSON body>}` (a session's `{"frames": [...]}`). The pointer `@route` says the
 //! fact is carried by the route itself (`:streamGenerateContent` is the stream fact on one vendor). A
-//! fact with no `value` for a dialect has the same value on both sides.
+//! fact with no `value` for a protocol has the same value on both sides.
 //!
 //! ## `deploy.yaml`
 //!
-//! The plane's config fragment with one member per upstream dialect (read by the runner).
+//! The plane's config fragment with one member per upstream protocol (read by the runner).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -100,7 +101,7 @@ use busbar_contract::json::{
 };
 
 #[path = "spec_models.rs"]
-mod models;
+mod idl;
 
 /// Why a document, a table or a case was refused. It names the file and what is wrong with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,7 +252,7 @@ fn fragment(pointer: &str) -> Result<String, SpecError> {
 }
 
 /// A pointer fragment as a URI reference's fragment (RFC 6901 §6): every byte outside RFC 3986's
-/// `pchar` and `/` percent-encoded (`{model}` in an OpenAPI path is `%7Bmodel%7D`).
+/// `pchar` and `/` percent-encoded (`{name}` in an OpenAPI path is `%7Bname%7D`).
 fn uri_fragment(at: &str) -> String {
     let mut out = String::with_capacity(at.len());
     for byte in at.bytes() {
@@ -2175,7 +2176,7 @@ fn read_shape(reader: &str, name: &str, bytes: &[u8], pointer: &str) -> Result<S
     match reader {
         "schema" => schema(name, bytes, pointer).map(Shape::Schema),
         "members" => members(name, bytes, pointer).map(Shape::Members),
-        "discovery" | "smithy" => models::read(reader, name, bytes, pointer).map(Shape::Schema),
+        "discovery" | "smithy" => idl::read(reader, name, bytes, pointer).map(Shape::Schema),
         "proto" => proto(name, bytes, pointer).map(Shape::Proto),
         other => Err(SpecError::new(format!(
             "{name}: no reader `{other}` in this harness (it reads `schema`, `members`, `discovery`, `smithy` and `proto`)"
@@ -2183,7 +2184,7 @@ fn read_shape(reader: &str, name: &str, bytes: &[u8], pointer: &str) -> Result<S
     }
 }
 
-/// Which message of a dialect a shape row defines.
+/// Which message of a protocol a shape row defines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MessageKind {
     /// What a caller sends (a session's client event).
@@ -2405,9 +2406,9 @@ impl Shapes {
 
     /// Whether a shape is defined for this message.
     #[must_use]
-    pub fn has(&self, dialect: &str, op: &str, kind: MessageKind) -> bool {
+    pub fn has(&self, protocol: &str, op: &str, kind: MessageKind) -> bool {
         self.by
-            .contains_key(&(dialect.to_owned(), op.to_owned(), kind))
+            .contains_key(&(protocol.to_owned(), op.to_owned(), kind))
     }
 
     /// `Ok(where)` when `instance` is an instance of one of the shapes defined for this message;
@@ -2417,14 +2418,14 @@ impl Shapes {
     /// No shape for the message, or every shape's refusal.
     pub fn check(
         &self,
-        dialect: &str,
+        protocol: &str,
         op: &str,
         kind: MessageKind,
         instance: &Value,
     ) -> Result<String, String> {
-        let Some(shapes) = self.by.get(&(dialect.to_owned(), op.to_owned(), kind)) else {
+        let Some(shapes) = self.by.get(&(protocol.to_owned(), op.to_owned(), kind)) else {
             return Err(format!(
-                "shapes.tsv defines no {} shape for {dialect} {op}",
+                "shapes.tsv defines no {} shape for {protocol} {op}",
                 kind.word()
             ));
         };
@@ -2441,11 +2442,11 @@ impl Shapes {
     /// The pinned plain protobuf message for a wire operation.
     fn wire_shape(
         &self,
-        dialect: &str,
+        protocol: &str,
         op: &str,
         kind: MessageKind,
     ) -> Result<&ProtoShape, String> {
-        let key = (dialect.to_owned(), op.to_owned(), kind);
+        let key = (protocol.to_owned(), op.to_owned(), kind);
         let mut candidates =
             self.by
                 .get(&key)
@@ -2457,13 +2458,13 @@ impl Shapes {
                 });
         let shape = candidates.next().ok_or_else(|| {
             format!(
-                "shapes.tsv defines no plain protobuf {} shape for {dialect} {op}",
+                "shapes.tsv defines no plain protobuf {} shape for {protocol} {op}",
                 kind.word()
             )
         })?;
         if candidates.next().is_some() {
             return Err(format!(
-                "ambiguous protobuf {} shape for {dialect} {op}",
+                "ambiguous protobuf {} shape for {protocol} {op}",
                 kind.word()
             ));
         }
@@ -2476,12 +2477,12 @@ impl Shapes {
     /// Missing or ambiguous wire shape, or invalid ProtoJSON.
     pub fn encode_proto(
         &self,
-        dialect: &str,
+        protocol: &str,
         op: &str,
         kind: MessageKind,
         message: &Value,
     ) -> Result<Vec<u8>, String> {
-        self.wire_shape(dialect, op, kind)?.encode(message)
+        self.wire_shape(protocol, op, kind)?.encode(message)
     }
 
     /// Decode protobuf bytes using the message's pinned document, checking its shape.
@@ -2490,12 +2491,12 @@ impl Shapes {
     /// Missing or ambiguous wire shape, malformed wire data, or an invalid message.
     pub fn decode_proto(
         &self,
-        dialect: &str,
+        protocol: &str,
         op: &str,
         kind: MessageKind,
         bytes: &[u8],
     ) -> Result<Value, String> {
-        self.wire_shape(dialect, op, kind)?.decode(bytes)
+        self.wire_shape(protocol, op, kind)?.decode(bytes)
     }
 
     /// How many documents were verified.
@@ -2531,7 +2532,7 @@ impl Mode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
     pub status: u16,
-    /// The caller dialect's error kind (`invalid_request_error`, `INVALID_ARGUMENT`, ...).
+    /// The caller protocol's error kind (`invalid_request_error`, `INVALID_ARGUMENT`, ...).
     pub kind: String,
     /// The documented words of the error.
     pub words: String,
@@ -2635,8 +2636,8 @@ pub fn cells(text: &str) -> Result<Vec<Cell>, SpecError> {
         };
         let cell = Cell {
             line,
-            caller: name_column(FILE, line, "dialect", c[0])?,
-            upstream: name_column(FILE, line, "dialect", c[1])?,
+            caller: name_column(FILE, line, "protocol", c[0])?,
+            upstream: name_column(FILE, line, "protocol", c[1])?,
             op: name_column(FILE, line, "operation", c[2])?,
             mode,
             case: name_column(FILE, line, "case", c[4])?,
@@ -2675,7 +2676,7 @@ pub enum Side {
 /// The pointer that says a fact is carried by the route itself.
 pub const AT_ROUTE: &str = "@route";
 
-/// One fact of a case: where it sits in each dialect's envelope, and its value where spellings
+/// One fact of a case: where it sits in each protocol's envelope, and its value where spellings
 /// differ.
 #[derive(Debug, Clone)]
 pub struct Fact {
@@ -2685,7 +2686,7 @@ pub struct Fact {
     pub value: BTreeMap<String, Value>,
 }
 
-/// An upstream member the operator's configuration explains (the mapped model, a documented
+/// An upstream member the operator's configuration explains (the mapped member, a documented
 /// default, a locked session key).
 #[derive(Debug, Clone)]
 pub struct SetEntry {
@@ -2710,9 +2711,9 @@ pub struct Dropped {
 pub struct Case {
     pub id: String,
     pub op: String,
-    /// Caller dialect -> its spelling (read by the runner).
+    /// Caller protocol -> its spelling (read by the runner).
     pub caller: BTreeMap<String, Value>,
-    /// Upstream dialect -> its scripted side (read by the runner).
+    /// Upstream protocol -> its scripted side (read by the runner).
     pub upstream: BTreeMap<String, Value>,
     pub facts: Vec<Fact>,
     pub set: BTreeMap<String, Vec<SetEntry>>,
@@ -2749,7 +2750,7 @@ fn string_member(name: &str, value: &Value, member: &str) -> Result<String, Spec
         .ok_or_else(|| SpecError::new(format!("{name}: `{member}` is a non-empty string")))
 }
 
-fn dialect_map(
+fn protocol_map(
     name: &str,
     value: &Value,
     member: &str,
@@ -2757,10 +2758,10 @@ fn dialect_map(
     let object = value[member]
         .as_object()
         .filter(|o| !o.is_empty())
-        .ok_or_else(|| SpecError::new(format!("{name}: `{member}` names at least one dialect")))?;
+        .ok_or_else(|| SpecError::new(format!("{name}: `{member}` names at least one protocol")))?;
     Ok(object
         .iter()
-        .map(|(dialect, spelling)| (dialect.to_owned(), spelling.clone()))
+        .map(|(protocol, spelling)| (protocol.to_owned(), spelling.clone()))
         .collect())
 }
 
@@ -2776,8 +2777,8 @@ pub fn case(name: &str, bytes: &[u8]) -> Result<Case, SpecError> {
         return Err(SpecError::new(format!("{name}: its id is `{id}`")));
     }
     let op = string_member(name, &doc, "op")?;
-    let caller = dialect_map(name, &doc, "caller")?;
-    let upstream = dialect_map(name, &doc, "upstream")?;
+    let caller = protocol_map(name, &doc, "caller")?;
+    let upstream = protocol_map(name, &doc, "upstream")?;
     let mut facts: Vec<Fact> = Vec::new();
     for fact in doc["facts"]
         .as_array()
@@ -2795,40 +2796,40 @@ pub fn case(name: &str, bytes: &[u8]) -> Result<Case, SpecError> {
             }
         };
         let mut at = BTreeMap::new();
-        for (dialect, pointer) in fact["at"]
+        for (protocol, pointer) in fact["at"]
             .as_object()
             .filter(|o| !o.is_empty())
             .ok_or_else(|| {
-                SpecError::new(format!("{name}: fact `{fact_id}` sits `at` some dialect"))
+                SpecError::new(format!("{name}: fact `{fact_id}` sits `at` some protocol"))
             })?
             .iter()
         {
             let pointer = pointer.as_str().filter(|p| pointer_ok(p)).ok_or_else(|| {
                 SpecError::new(format!(
-                    "{name}: fact `{fact_id}` at {dialect} is a JSON Pointer or `{AT_ROUTE}`"
+                    "{name}: fact `{fact_id}` at {protocol} is a JSON Pointer or `{AT_ROUTE}`"
                 ))
             })?;
-            at.insert(dialect.to_owned(), pointer.to_owned());
+            at.insert(protocol.to_owned(), pointer.to_owned());
         }
         let mut value = BTreeMap::new();
         if let Some(values) = fact["value"].as_object() {
-            for (dialect, v) in values.iter() {
-                if !at.contains_key(dialect) {
+            for (protocol, v) in values.iter() {
+                if !at.contains_key(protocol) {
                     return Err(SpecError::new(format!(
-                        "{name}: fact `{fact_id}` has a value for {dialect}, where it sits nowhere"
+                        "{name}: fact `{fact_id}` has a value for {protocol}, where it sits nowhere"
                     )));
                 }
-                value.insert(dialect.to_owned(), v.clone());
+                value.insert(protocol.to_owned(), v.clone());
             }
         } else if !fact["value"].is_null() {
             return Err(SpecError::new(format!(
-                "{name}: fact `{fact_id}`'s `value` is an object of dialects"
+                "{name}: fact `{fact_id}`'s `value` is an object of protocols"
             )));
         }
-        for (dialect, pointer) in &at {
-            if pointer == AT_ROUTE && !value.contains_key(dialect) {
+        for (protocol, pointer) in &at {
+            if pointer == AT_ROUTE && !value.contains_key(protocol) {
                 return Err(SpecError::new(format!(
-                    "{name}: fact `{fact_id}` is carried by {dialect}'s route: state its value there"
+                    "{name}: fact `{fact_id}` is carried by {protocol}'s route: state its value there"
                 )));
             }
         }
@@ -2844,17 +2845,17 @@ pub fn case(name: &str, bytes: &[u8]) -> Result<Case, SpecError> {
     }
     let mut set = BTreeMap::new();
     if let Some(object) = doc["set"].as_object() {
-        for (dialect, entries) in object.iter() {
+        for (protocol, entries) in object.iter() {
             let mut list = Vec::new();
             for entry in entries
                 .as_array()
-                .ok_or_else(|| SpecError::new(format!("{name}: `set.{dialect}` is a list")))?
+                .ok_or_else(|| SpecError::new(format!("{name}: `set.{protocol}` is a list")))?
                 .iter()
             {
                 let at = string_member(name, entry, "at")?;
                 if !at.starts_with('/') {
                     return Err(SpecError::new(format!(
-                        "{name}: `set.{dialect}` entry `{at}` is not a JSON Pointer"
+                        "{name}: `set.{protocol}` entry `{at}` is not a JSON Pointer"
                     )));
                 }
                 list.push(SetEntry {
@@ -2863,7 +2864,7 @@ pub fn case(name: &str, bytes: &[u8]) -> Result<Case, SpecError> {
                     why: string_member(name, entry, "why")?,
                 });
             }
-            set.insert(dialect.to_owned(), list);
+            set.insert(protocol.to_owned(), list);
         }
     }
     let mut dropped: Vec<Dropped> = Vec::new();
@@ -2898,14 +2899,14 @@ pub fn case(name: &str, bytes: &[u8]) -> Result<Case, SpecError> {
     let units = units_of(name, "units", &doc["units"])?;
     let mut units_by_upstream = BTreeMap::new();
     if let Some(object) = doc["units_by_upstream"].as_object() {
-        for (dialect, classes) in object.iter() {
+        for (protocol, classes) in object.iter() {
             let classes = units_of(name, "units_by_upstream", classes)?;
             if let Some(both) = classes.keys().find(|c| units.contains_key(*c)) {
                 return Err(SpecError::new(format!(
                     "{name}: `{both}` is counted for every pair and per upstream"
                 )));
             }
-            units_by_upstream.insert(dialect.to_owned(), classes);
+            units_by_upstream.insert(protocol.to_owned(), classes);
         }
     }
     Ok(Case {
@@ -3020,7 +3021,7 @@ impl Table {
     ///
     /// # Errors
     /// A file that is missing or refused by its reader; a cell whose case is missing, of another
-    /// operation, or without a spelling for the cell's dialects or mode; a dropped entry whose
+    /// operation, or without a spelling for the cell's protocols or mode; a dropped entry whose
     /// documentation line is not in the plane's documentation.
     pub fn load(dir: &Path) -> Result<Table, SpecError> {
         let cells = cells(&read_text(&dir.join("cells.tsv"))?)?;
@@ -3047,7 +3048,7 @@ impl Table {
             if case.op != cell.op {
                 problems.push(format!("{at}: case `{}` is a {} case", case.id, case.op));
             }
-            for (side, dialect, spellings) in [
+            for (side, protocol, spellings) in [
                 ("caller", &cell.caller, &case.caller),
                 ("upstream", &cell.upstream, &case.upstream),
             ] {
@@ -3055,16 +3056,16 @@ impl Table {
                 // so its case need not spell that upstream at all (as it need not spell its mode).
                 let refused_upstream =
                     side == "upstream" && matches!(cell.expect, Expect::Refused(_));
-                match spellings.get(dialect) {
+                match spellings.get(protocol) {
                     None if refused_upstream => {}
                     None => problems.push(format!(
-                        "{at}: case `{}` has no {side} spelling for {dialect}",
+                        "{at}: case `{}` has no {side} spelling for {protocol}",
                         case.id
                     )),
                     Some(spelling) if spelling[cell.mode.word()].is_null() => {
                         if !refused_upstream {
                             problems.push(format!(
-                                "{at}: case `{}` spells no {} {side} side for {dialect}",
+                                "{at}: case `{}` spells no {} {side} side for {protocol}",
                                 case.id,
                                 cell.mode.word()
                             ));
@@ -3301,11 +3302,11 @@ mod tests {
         let document = br##"{"shapes":{
             "Text":{"type":"string","min":1,"enum":["hello","world"]},
             "Choice":{"type":"structure","union":true,"members":{"a":{"shape":"Text"},"b":{"shape":"Text"}}},
-            "Request":{"type":"structure","required":["model","choice"],"members":{
-                "model":{"shape":"Text","location":"uri"},"choice":{"shape":"Choice"}}},
+            "Request":{"type":"structure","required":["target","choice"],"members":{
+                "target":{"shape":"Text","location":"uri"},"choice":{"shape":"Choice"}}},
             "Failure":{"type":"structure","exception":true,"members":{"message":{"shape":"Text"}}}
         }}"##;
-        let request = read_shape("smithy", "model.json", document, "#/shapes/Request")
+        let request = read_shape("smithy", "service.json", document, "#/shapes/Request")
             .expect("smithy reader");
         assert!(request.check(&json!({"choice":{"a":"hello"}})).is_ok());
         assert!(request
@@ -3314,9 +3315,9 @@ mod tests {
         assert!(request.check(&json!({"choice":{}})).is_err());
         assert!(request.check(&json!({"choice":{"a":""}})).is_err());
         assert!(request
-            .check(&json!({"choice":{"a":"hello"},"model":"hello"}))
+            .check(&json!({"choice":{"a":"hello"},"target":"hello"}))
             .is_err());
-        let error = read_shape("smithy", "model.json", document, "#/shapes/Failure")
+        let error = read_shape("smithy", "service.json", document, "#/shapes/Failure")
             .expect("exception shape");
         assert!(error
             .check(&json!({"message":"hello","__type":"Failure","code":"Failure"}))
@@ -3621,8 +3622,8 @@ mod tests {
     fn cells_reader_refuses_wildcards_twins_and_malformed_refusals() {
         let head = "caller\tupstream\top\tmode\tcase\texpect\trefusal\taudit\n";
         let good = format!(
-            "{head}a\tb\tchat\twhole\tc1\tserved\t-\t-\n\
-             a\tc\tchat\twhole\tc1\trefused\t404 not_found This model does not support that operation.\t-\n"
+            "{head}a\tb\tgenerate\twhole\tc1\tserved\t-\t-\n\
+             a\tc\tgenerate\twhole\tc1\trefused\t404 not_found This member does not support that operation.\t-\n"
         );
         let read = cells(&good).expect("the table");
         assert_eq!(read.len(), 2);
@@ -3631,45 +3632,48 @@ mod tests {
             Expect::Refused(Refusal {
                 status: 404,
                 kind: "not_found".into(),
-                words: "This model does not support that operation.".into(),
+                words: "This member does not support that operation.".into(),
                 audit: None,
             })
         );
-        assert!(cells(&format!("{head}*\tb\tchat\twhole\tc1\tserved\t-\t-\n")).is_err());
+        assert!(cells(&format!("{head}*\tb\tgenerate\twhole\tc1\tserved\t-\t-\n")).is_err());
         assert!(cells(&format!(
-            "{head}a\tb\tchat\twhole\tc1\tserved\t-\t-\na\tb\tchat\twhole\tc1\tserved\t-\t-\n"
+            "{head}a\tb\tgenerate\twhole\tc1\tserved\t-\t-\na\tb\tgenerate\twhole\tc1\tserved\t-\t-\n"
         ))
         .is_err());
         assert!(cells(&format!(
-            "{head}a\tb\tchat\twhole\tc1\trefused\t200 x y\t-\n"
+            "{head}a\tb\tgenerate\twhole\tc1\trefused\t200 x y\t-\n"
         ))
         .is_err());
-        assert!(cells(&format!("{head}a\tb\tchat\tlive\tc1\tserved\t-\t-\n")).is_err());
+        assert!(cells(&format!("{head}a\tb\tgenerate\tlive\tc1\tserved\t-\t-\n")).is_err());
         assert!(cells("a\tb\n").is_err());
     }
 
     #[test]
     fn shapes_reader_refuses_a_path_out_of_vendor_spec_and_an_unknown_kind() {
-        let head = "dialect\top\tkind\tdocument\tsha256\treader\tpointer\n";
+        let head = "protocol\top\tkind\tdocument\tsha256\treader\tpointer\n";
         let digest = "0".repeat(64);
         assert!(shape_rows(&format!(
-            "{head}a\tchat\trequest\td.json\t{digest}\tschema\t-\n"
+            "{head}a\tgenerate\trequest\td.json\t{digest}\tschema\t-\n"
         ))
         .is_ok());
         assert!(shape_rows(&format!(
-            "{head}a\tchat\trequest\t../d.json\t{digest}\tschema\t-\n"
+            "{head}a\tgenerate\trequest\t../d.json\t{digest}\tschema\t-\n"
         ))
         .is_err());
         assert!(shape_rows(&format!(
-            "{head}a\tchat\tframe\td.json\t{digest}\tschema\t-\n"
+            "{head}a\tgenerate\tframe\td.json\t{digest}\tschema\t-\n"
         ))
         .is_err());
-        assert!(shape_rows(&format!("{head}a\tchat\trequest\td.json\tbad\tschema\t-\n")).is_err());
+        assert!(shape_rows(&format!(
+            "{head}a\tgenerate\trequest\td.json\tbad\tschema\t-\n"
+        ))
+        .is_err());
     }
 
     #[test]
     fn case_reader_refuses_an_incomplete_case() {
-        let good = r#"{"id":"c1","op":"chat","caller":{"a":{}},"upstream":{"b":{}},
+        let good = r#"{"id":"c1","op":"generate","caller":{"a":{}},"upstream":{"b":{}},
             "facts":[{"id":"prompt","on":"request","at":{"a":"/body/q","b":"/body/p"}}],
             "dropped":[],"units":{"input":7},"units_by_upstream":{"b":{"request_bytes":10}}}"#;
         let read = case("c1.json", good.as_bytes()).expect("the case");
@@ -3680,12 +3684,12 @@ mod tests {
             "the id is the file's"
         );
         let no_facts =
-            r#"{"id":"c1","op":"chat","caller":{"a":{}},"upstream":{"b":{}},"units":{}}"#;
+            r#"{"id":"c1","op":"generate","caller":{"a":{}},"upstream":{"b":{}},"units":{}}"#;
         assert!(case("c1.json", no_facts.as_bytes()).is_err());
-        let route_without_value = r#"{"id":"c1","op":"chat","caller":{"a":{}},"upstream":{"b":{}},
+        let route_without_value = r#"{"id":"c1","op":"generate","caller":{"a":{}},"upstream":{"b":{}},
             "facts":[{"id":"s","on":"request","at":{"b":"@route"}}],"units":{}}"#;
         assert!(case("c1.json", route_without_value.as_bytes()).is_err());
-        let dropped_unknown = r#"{"id":"c1","op":"chat","caller":{"a":{}},"upstream":{"b":{}},
+        let dropped_unknown = r#"{"id":"c1","op":"generate","caller":{"a":{}},"upstream":{"b":{}},
             "facts":[],"dropped":[{"fact":"x","caller":"a","upstream":"b","doc":"d","says":"s","audit":"a.b"}],
             "units":{}}"#;
         assert!(case("c1.json", dropped_unknown.as_bytes()).is_err());

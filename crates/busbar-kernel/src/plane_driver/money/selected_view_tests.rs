@@ -8,9 +8,9 @@ fn checkpoint() -> UnitCheckpoint {
     let attempt = |preparation, subject: &str, amount: u64| AttemptPartition {
         preparation,
         dispatch: Some(preparation),
-        kind: TargetKind::Model,
+        kind: TargetKind::Lane,
         instance: "plane".into(),
-        selected_pool: "plane\u{1f}route".into(),
+        selected_set: "plane\u{1f}route".into(),
         resource: Some(subject.into()),
         usage: UsagePartition {
             lane: format!("plane\u{1f}{subject}").as_str().into(),
@@ -49,7 +49,7 @@ fn checkpoint() -> UnitCheckpoint {
         unread: None,
         partitions: Some(PartitionedUsageV1 {
             version: 1,
-            request_pool: "plane\u{1f}original".into(),
+            request_set: "plane\u{1f}original".into(),
             routing_generation: 0,
             attempt_limit: 2,
             declared_classes: ["input".into()].into(),

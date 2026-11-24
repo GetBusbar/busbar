@@ -388,7 +388,7 @@ async fn serve(fapi2: bool) -> Subject {
         "listen": listen,
         "admin_listen": admin_listen,
         "public_url": origin,
-        "oauth_as": json::to_value(&cfg.authoring(&busbar_kernel::seal::acquire()))
+        "issuer": json::to_value(&cfg.authoring(&busbar_kernel::seal::acquire()))
             .expect("the OAuth config serializes"),
         // The protected resource the issuer issues for (its audience): the MCP plane instance
         // (its section is `tools:`) at the issuer's origin. With no protected resource the
@@ -428,7 +428,7 @@ async fn serve(fapi2: bool) -> Subject {
             "chain": ["keys", "oauth-resource"],
             "admin_auth": [operator],
             "signing_key": { "file": signing_key },
-            "role_bindings": { "oauth_as": { "read": { "allowed_tools": ["*"] } }, "oauth-resource": { "read": {} } },
+            "role_bindings": { "issuer": { "read": { "allowed_tools": ["*"] } }, "oauth-resource": { "read": {} } },
         },
         "identity-providers": {
             "oauth-resource": {

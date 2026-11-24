@@ -35,7 +35,7 @@ fn entry() -> TrustEntry {
 /// (TRUST-ADMIN-PRODUCER-DESIGN r3 §6, condition A-C1).
 async fn kernel_with(trust: Vec<(String, TrustEntry)>) -> KernelServices {
     let k = KernelServices::new()
-        .with_pool(Arc::new(OffloadWorkers::new(
+        .with_workers(Arc::new(OffloadWorkers::new(
             tokio::runtime::Handle::current(),
             8,
         )))

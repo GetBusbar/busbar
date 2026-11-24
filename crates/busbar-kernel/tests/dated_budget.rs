@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::records::{ModelTokens, VirtualKey};
+use busbar_contract::records::{LaneTokens, VirtualKey};
 use busbar_kernel::cost::CostBasis;
 use busbar_kernel::governance::{budget_window, GovState, LimitBlocked, WINDOW_TOTAL};
 use busbar_kernel::persistence;
@@ -214,13 +214,13 @@ async fn a_card_edit_mid_window_prices_every_budget_read_and_the_gate_at_the_car
         .get_usage(&team.bucket_id, window)
         .await
         .unwrap();
-    assert_eq!(row.models.len(), 1, "{row:?}");
+    assert_eq!(row.lanes.len(), 1, "{row:?}");
     assert_eq!(
-        row.models[0].scale,
+        row.lanes[0].scale,
         busbar_contract::count::SCALE_MICRO_UNITS
     );
     assert_eq!(
-        row.models[0].usage_units.get("input"),
+        row.lanes[0].usage_units.get("input"),
         Some(&busbar_contract::Count::from(1_200_000u64).micros())
     );
 }
@@ -298,9 +298,9 @@ fn row(tokens: u64) -> busbar_contract::records::UsageLedger {
     busbar_contract::records::UsageLedger {
         requests: 1,
         billable_requests: 1,
-        models: vec![ModelTokens {
+        lanes: vec![LaneTokens {
             scale: 0,
-            model: "m".to_string(),
+            lane: "m".to_string(),
             usage_units: BTreeMap::from([("input".to_string(), i128::from(tokens))]),
         }],
     }
@@ -341,7 +341,7 @@ async fn a_lane_added_mid_window_keeps_its_budget_after_restart() {
     drop(gov);
 
     let mut explicit_zero = row(300_000);
-    explicit_zero.models[0]
+    explicit_zero.lanes[0]
         .usage_units
         .insert("output".into(), 0);
     for (aggregate, remainder) in [
@@ -619,7 +619,7 @@ async fn metered(store: &persistence::facade::CoreStore, key_id: &str, at: u64, 
             scale: 0,
             key_id: key_id.to_string(),
             bucket: busbar_kernel::governance::metering_bucket(at),
-            model: "m".to_string(),
+            lane: "m".to_string(),
             provider: String::new(),
             requests: 1,
             billable_requests: 1,
@@ -684,8 +684,8 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
     let delta = BTreeMap::from([("input".to_string(), -100_000i64)]);
     let correction = Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: "m",
+        set: "",
+        lane: "m",
         entry_era: 0,
         entry_id: None,
         rate_card_epoch_ms: yesterday * 1_000,
@@ -792,8 +792,8 @@ async fn a_correction_whose_window_no_longer_holds_its_segment_is_refused_and_mo
     let delta = BTreeMap::from([("input".to_string(), -500i64)]);
     let correction = Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: "m",
+        set: "",
+        lane: "m",
         entry_era: 0,
         entry_id: None,
         rate_card_epoch_ms: yesterday * 1_000,
@@ -828,7 +828,7 @@ async fn a_correction_whose_window_no_longer_holds_its_segment_is_refused_and_mo
         .await
         .unwrap();
     assert!(
-        gone.models.is_empty(),
+        gone.lanes.is_empty(),
         "yesterday's window gained nothing: {gone:?}"
     );
     for day in [yesterday, today] {

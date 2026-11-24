@@ -55,7 +55,7 @@ pub(super) fn schema() -> Value {
         "SecretRef resolution and ES256 signing-key decoding",
         "canonical configuration validation/current semantic security policy"
     ]);
-    schema["x-busbar-edit"] = json!({"operation":"PUT /api/v1/admin/config/settings document_patch","root":"/oauth_as","source_fence":"configuration.source_revision and config ETag","private_values":"signing_key is explicit keep/set/remove/reset; sanitized configured readback is never a full replacement","activation":"follow actual mutation restart/activation receipt; configured presence alone is not live AS proof"});
+    schema["x-busbar-edit"] = json!({"operation":"PUT /api/v1/admin/config/settings document_patch","root":"/issuer","source_fence":"configuration.source_revision and config ETag","private_values":"signing_key is explicit keep/set/remove/reset; sanitized configured readback is never a full replacement","activation":"follow actual mutation restart/activation receipt; configured presence alone is not live AS proof"});
     schema["description"]=json!("Optional settings of core's issuer of OAuth grants; every key has a safe default and an absent block is every default. The issuer's identity is public_url. Omitted signing_key: one key is generated for the deployment and kept in the core store sealed under core's at-rest key; with no at-rest key none is generated and nothing is issued. This is independent of identity-provider module settings and is not an admin credential issuer promise.");
     schema
 }

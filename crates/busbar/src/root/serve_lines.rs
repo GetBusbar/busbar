@@ -213,7 +213,7 @@ where
                     // limits as a data request does, and a blocked line is refused, served nothing.
                     let _grant = match admit_line_limits(&app, &line_caller, seat.lane.as_str()) {
                         Ok(grant) => {
-                            // DIAGNOSTIC (mcp_stdio_serve budget): every admitted line, by its number.
+                            // DIAGNOSTIC (stdio serve line budget): every admitted line, by its number.
                             tracing::warn!(
                                 request_id,
                                 lane = seat.lane.as_str(),
@@ -224,7 +224,7 @@ where
                             grant
                         }
                         Err(refusal) => {
-                            // DIAGNOSTIC (mcp_stdio_serve budget): the refused line, by its number.
+                            // DIAGNOSTIC (stdio serve line budget): the refused line, by its number.
                             tracing::warn!(
                                 request_id,
                                 lane = seat.lane.as_str(),
@@ -591,7 +591,7 @@ fn admit_line_limits(
     };
     let now = busbar_kernel::store::now();
     let admitted = gov.try_admit(&current.cost, key, lane, now);
-    // DIAGNOSTIC (mcp_stdio_serve budget): the key, its group and the admission outcome.
+    // DIAGNOSTIC (stdio serve line budget): the key, its group and the admission outcome.
     tracing::warn!(
         key = %key.id,
         group = ?key.group,

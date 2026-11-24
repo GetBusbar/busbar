@@ -559,7 +559,7 @@ fn pool_scoped(id: &str, pools: &[&str]) -> Arc<VirtualKey> {
         allowed_scopes: Some(
             pools
                 .iter()
-                .map(|pool| busbar_contract::records::ScopeRef::pool(*pool))
+                .map(|pool| busbar_contract::records::ScopeRef::set(*pool))
                 .collect(),
         ),
         ..Default::default()
@@ -654,7 +654,7 @@ fn selected_rig_kind(
         .with_registrations(Arc::clone(&upstreams))
         .unwrap();
     let fact = |value: &str, descriptor: u32| ResourceFact {
-        scope: ScopeRef::pool(value),
+        scope: ScopeRef::set(value),
         forwards: vec![ForwardFact {
             descriptor,
             member_set: "seat".into(),

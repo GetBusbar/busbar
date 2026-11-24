@@ -205,7 +205,7 @@ async fn a_borrowed_unit_seals_its_verified_destination() {
         rig.post.dispatched(&Dispatched {
             leg: 0,
             attempt: 1,
-            pool: Text::EMPTY,
+            member_set: Text::EMPTY,
             destination: busbar_contract::DestinationId::new(0),
             lane: Some(Text::fixed(DESTINATION)),
             unit: dialled,
@@ -510,7 +510,7 @@ async fn a_served_unit_seals_the_dials_its_walk_reported() {
         rig.post.dispatched(&Dispatched {
             leg: 0,
             attempt: 1,
-            pool: Text::EMPTY,
+            member_set: Text::EMPTY,
             destination: busbar_contract::DestinationId::new(0),
             lane: Some(Text::fixed(DESTINATION)),
             unit: seen,
@@ -590,7 +590,7 @@ async fn an_admitted_unit_that_dialled_nothing_names_its_instance_and_target() {
         rig.post.dispatched(&Dispatched {
             leg: 0,
             attempt: 1,
-            pool: Text::EMPTY,
+            member_set: Text::EMPTY,
             destination: busbar_contract::DestinationId::new(0),
             lane: Some(Text::fixed("mcp\u{1f}probe-b")),
             unit: dialled,

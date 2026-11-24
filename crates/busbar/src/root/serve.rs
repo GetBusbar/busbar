@@ -38,7 +38,7 @@ pub(crate) fn compose_next(
     Services::serving(Arc::new(
         kernel(dest, app, core)
             .sharing_trust_book(trust)
-            .sharing_plane_member_sets(trust),
+            .sharing_plane_sets(trust),
     ))
 }
 
@@ -56,7 +56,7 @@ fn kernel(
     });
     KernelServices::from_inputs(busbar_kernel::host_services::CoreServicesInputs {
         persistence: core,
-        pool: Arc::new(OffloadWorkers::new(
+        workers: Arc::new(OffloadWorkers::new(
             tokio::runtime::Handle::current(),
             QUEUE_CAP,
         )),

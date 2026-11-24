@@ -310,7 +310,7 @@ unsafe fn export_tail(o: &mut Out, t: &export::Tail) -> Result<(), RenderError> 
 unsafe fn plane_tail(o: &mut Out, t: &plane::PlaneTail) -> Result<(), RenderError> {
     let has_class_parents = t.head.size as usize
         >= core::mem::offset_of!(plane::PlaneTail, class_parents_len) + size_of::<usize>();
-    let has_streaming_content_types = t.head.size as usize
+    let has_stream_content_types = t.head.size as usize
         >= core::mem::offset_of!(plane::PlaneTail, streaming_content_types_len)
             + size_of::<usize>();
     let plane::PlaneTail {
@@ -384,12 +384,12 @@ unsafe fn plane_tail(o: &mut Out, t: &plane::PlaneTail) -> Result<(), RenderErro
         o.len(l.len(), "plane.dialect_auth")?;
         for d in l {
             let plane::DialectAuth {
-                dialect,
+                dialect: protocol,
                 flags,
                 style,
                 params,
             } = *d;
-            o.u32(dialect);
+            o.u32(protocol);
             o.u32(flags);
             text(o, style, "plane.dialect_auth.style")?;
             blob(o, params, "plane.dialect_auth.params")?;
@@ -480,12 +480,12 @@ unsafe fn plane_tail(o: &mut Out, t: &plane::PlaneTail) -> Result<(), RenderErro
         o.len(l.len(), "plane.refusal_statuses")?;
         for r in l {
             let plane::RefusalStatus {
-                dialect,
+                dialect: protocol,
                 reason,
                 status,
                 _reserved: _,
             } = *r;
-            o.u32(dialect);
+            o.u32(protocol);
             o.u32(reason);
             o.u32(status);
         }
@@ -523,7 +523,7 @@ unsafe fn plane_tail(o: &mut Out, t: &plane::PlaneTail) -> Result<(), RenderErro
             o.u32(kind);
             o.u32(rule);
         }
-        if has_streaming_content_types {
+        if has_stream_content_types {
             texts(
                 o,
                 streaming_content_types,

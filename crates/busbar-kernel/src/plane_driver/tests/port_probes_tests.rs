@@ -161,7 +161,7 @@ impl ProbeFar for Members {
         (member < 2).then(|| Candidate {
             member_set: "pool".into(),
             qualified_member: "fixture-member".into(),
-            identity: crate::plane_driver::port_upstream::TargetIdentity::RegistrationDialect(
+            identity: crate::plane_driver::port_upstream::TargetIdentity::RegistrationProtocol(
                 "ag-ui".into(),
             ),
             resource: None,

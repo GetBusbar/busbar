@@ -12,7 +12,7 @@ use super::boundary::{
     core_file_findings, declares_fs_need, listed_in, lock_findings, normalize, scan_core,
     scan_plugin_repo, words_of, Vocab,
 };
-use super::fleet::vocabulary_findings;
+use super::fleet::{parse_registry, vocabulary_findings};
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core-scan")
@@ -118,6 +118,8 @@ fn core_scan_vocabulary_comes_from_the_registry_and_leaves_core_words_alone() {
         vocab.planes.keys().map(String::as_str).collect::<Vec<_>>(),
         ["a2a", "llm", "mcp"]
     );
+    // The fixture registry names no `core_kind_words:`: S2 leaves no claimed word to a core kind.
+    assert!(vocab.kind_claimed.is_empty(), "{:?}", vocab.kind_claimed);
 }
 
 #[test]
@@ -176,6 +178,8 @@ fn core_scan_the_real_registry_declares_a_clean_vocabulary() {
     assert!(!vocab.concept.contains_key("streams"));
     assert!(vocab.branch.contains("streams"));
     assert!(vocab.kind_claimed.contains_key("streams"));
+    // The kind words are registry data (`core_kind_words:`), not a list in the checker's source (S3).
+    assert_eq!(parse_registry(&yaml).core_kind_words, ["stream", "streams"]);
 }
 
 #[test]

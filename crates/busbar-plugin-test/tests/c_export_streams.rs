@@ -23,11 +23,11 @@ fn the_const_block_matches_export_stream() {
         (STREAM_LOGS, ExportStream::Logs),
         (STREAM_TRACES, ExportStream::Traces),
         (STREAM_COSTS, ExportStream::Costs),
-        (STREAM_DECISIONS, ExportStream::Decisions),
+        (STREAM_DECISIONS, ExportStream::Rulings),
         (STREAM_EVENTS, ExportStream::Events),
         (STREAM_IDENTITY, ExportStream::Identity),
-        (STREAM_PROMPTS, ExportStream::Prompts),
-        (STREAM_COMPLETIONS, ExportStream::Completions),
+        (STREAM_PROMPTS, ExportStream::ReservedRequest),
+        (STREAM_COMPLETIONS, ExportStream::ReservedResponse),
         (STREAM_CONTENT, ExportStream::Content),
     ];
     for (id, stream) in pairs {

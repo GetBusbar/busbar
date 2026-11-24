@@ -23,7 +23,7 @@ pub(super) struct Input<'a> {
     pub projection: &'a Projection,
     pub selected: &'a Arc<Selected>,
     pub scope: &'a Arc<RoutedScope>,
-    pub dialect: &'a Arc<str>,
+    pub protocol: &'a Arc<str>,
     pub principal: Option<&'a Subject>,
     pub request_id: u64,
     /// The authority of a notification fired earlier ([`crate::host_services::HookGrant`]); `None`
@@ -189,7 +189,7 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
             (input.selected.reads)(
                 &[&call.name],
                 input.principal.map(Subject::as_str),
-                input.dialect,
+                input.protocol,
                 crate::audit::amend::HookAccess { content, identity },
             ),
         )
@@ -230,7 +230,7 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
     };
     let selected = Arc::clone(input.selected);
     let scope = Arc::clone(input.scope);
-    let dialect = Arc::clone(input.dialect);
+    let protocol = Arc::clone(input.protocol);
     let principal = input.principal.cloned();
     let request_id = input.request_id;
     let candidates = input.candidates.clone();
@@ -247,7 +247,7 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
                 projection: &projection,
                 selected: &selected,
                 scope: &scope,
-                dialect: &dialect,
+                protocol: &protocol,
                 principal: principal.as_ref(),
                 request_id,
                 // The worker hands nothing over: it is the handed-over work.
@@ -271,7 +271,7 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
         // What the worker shared is let go before its answer is handed back, so a caller
         // still waiting for the answer is again the only holder of what it lent.
         drop((
-            projection, selected, scope, dialect, principal, candidates, quantities, stage,
+            projection, selected, scope, protocol, principal, candidates, quantities, stage,
             context, call,
         ));
         let _ = sent.send(result);
@@ -306,12 +306,12 @@ async fn invoke(
         &input.projection.fields,
         identity,
         content,
-        input.dialect,
+        input.protocol,
     );
     signals.push((abi::S_POOL, FactRef::Text(&input.scope.member_set)));
     // The member group the request walks, as the generic view names it.
     signals.push((abi::S_GROUP, FactRef::Text(&input.scope.member_set)));
-    signals.push((abi::S_INGRESS_PROTOCOL, FactRef::Text(input.dialect)));
+    signals.push((abi::S_INGRESS_PROTOCOL, FactRef::Text(input.protocol)));
     if let Some(strategy) = &call.strategy {
         signals.push((abi::S_ROUTING_POLICY, FactRef::Text(strategy)));
     }

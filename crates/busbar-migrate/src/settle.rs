@@ -722,6 +722,8 @@ pub fn apply_settled(
     let mut report = Vec::new();
     let mut secrets = Vec::new();
     let mut renamed: Vec<crate::renamed_groups::Renamed> = Vec::new();
+    // The section each rename was made in, in step with `renamed`.
+    let mut renamed_in: Vec<String> = Vec::new();
     if settled.is_empty() {
         return Ok(Applied {
             text: text.to_owned(),
@@ -775,7 +777,12 @@ pub fn apply_settled(
         // the answers do not change is written back as it was read.
         let emptied = inserted && block.is_empty();
         if let Some(handed) = handed {
-            renamed.extend(crate::renamed_groups::renamed(&handed, block));
+            let found = crate::renamed_groups::renamed(&handed, block);
+            // The section the groups were renamed in: the plane's block, whose root term names its
+            // grant field.
+            let section = answer.path.first().cloned().unwrap_or_default();
+            renamed_in.extend(found.iter().map(|_| section.clone()));
+            renamed.extend(found);
         }
         if let Some(before) = before {
             // On a stamped document an approval stands only beside the conversion it came from:
@@ -821,8 +828,37 @@ pub fn apply_settled(
         .filter(|(old, _)| renamed.iter().filter(|(other, _)| other == old).count() > 1)
         .map(|(old, _)| old.clone())
         .collect();
-    renamed.retain(|(old, _)| !twice.contains(old));
-    crate::renamed_groups::rewrite_bindings(root, &renamed, &mut report);
+    let mut kept: Vec<crate::renamed_groups::Renamed> = Vec::new();
+    let mut kept_in: Vec<String> = Vec::new();
+    for (rename, section) in renamed.into_iter().zip(renamed_in) {
+        if !twice.contains(&rename.0) {
+            kept.push(rename);
+            kept_in.push(section);
+        }
+    }
+    renamed = kept;
+    // Each plane's bindings follow its own renames, under its grant field (`allowed_<root term>`,
+    // the generic grant rule); core spells no grant.
+    let mut sections: Vec<&str> = Vec::new();
+    for section in &kept_in {
+        if !section.is_empty() && !sections.contains(&section.as_str()) {
+            sections.push(section);
+        }
+    }
+    for section in sections {
+        let of: Vec<crate::renamed_groups::Renamed> = renamed
+            .iter()
+            .zip(&kept_in)
+            .filter(|(_, within)| within.as_str() == section)
+            .map(|(rename, _)| rename.clone())
+            .collect();
+        crate::renamed_groups::rewrite_bindings(
+            root,
+            &format!("allowed_{section}"),
+            &of,
+            &mut report,
+        );
+    }
     let patched = rewrite(text, template.tree(), &after, "config.yaml")?;
     if patched != text {
         template.parity(&patched, &after, env, "config.yaml")?;

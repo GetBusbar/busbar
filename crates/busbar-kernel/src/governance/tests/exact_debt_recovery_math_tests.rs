@@ -4,16 +4,16 @@
 use super::*;
 use busbar_contract::json;
 
-fn unit(model: &str, input: i128) -> ExactUsageDelta {
+fn unit(lane: &str, input: i128) -> ExactUsageDelta {
     let mut delta = ExactUsageDelta::default();
-    delta.unit(model, "input", input);
+    delta.unit(lane, "input", input);
     delta
 }
-fn input(delta: &ExactUsageDelta, model: &str) -> i128 {
+fn input(delta: &ExactUsageDelta, lane: &str) -> i128 {
     delta
-        .models
+        .lanes
         .iter()
-        .find(|row| row.model == model)
+        .find(|row| row.lane == lane)
         .and_then(|row| row.usage_units.get("input"))
         .copied()
         .unwrap_or(0)
@@ -45,7 +45,7 @@ fn recovery_capacity_keeps_known_days_and_the_undated_remainder_disjoint() {
     let first = BudgetEra::at(raw, 0);
     let second = BudgetEra::at(raw, SECS_PER_DAY);
     let dated = |cohort, count| {
-        let mut delta = unit(&cohort_model(cohort, "model"), count);
+        let mut delta = unit(&cohort_lane(cohort, "model"), count);
         delta.unit(
             &cohort_tag(cohort),
             ERA_FEE_UNIT,
@@ -70,15 +70,15 @@ fn recovery_capacity_keeps_known_days_and_the_undated_remainder_disjoint() {
     assert_eq!(
         input(
             &ExactUsageDelta::from_signed(&sent_dated),
-            &cohort_model(first, "model")
+            &cohort_lane(first, "model")
         ),
         -i128::MAX
     );
     assert_eq!(
         sent_dated
-            .models
+            .lanes
             .iter()
-            .find(|row| row.model == cohort_tag(first))
+            .find(|row| row.lane == cohort_tag(first))
             .unwrap()
             .usage_units[ERA_FEE_UNIT],
         -1_000_000
@@ -88,7 +88,7 @@ fn recovery_capacity_keeps_known_days_and_the_undated_remainder_disjoint() {
 
 #[test]
 fn a_counted_unnamed_lane_keeps_its_source_day_in_custody() {
-    let name = cohort_model(BudgetEra::at(RawRateEra::legacy(0), 0), "");
+    let name = cohort_lane(BudgetEra::at(RawRateEra::legacy(0), 0), "");
     let plain = unit("", 1);
     let dated = unit(&name, 1);
     let (sent_plain, sent_dated) = SegmentedUsage::of(&plain, &dated).unwrap().chunk();
@@ -132,7 +132,7 @@ fn signed_wire_preserves_full_range_and_acknowledges_minimum() {
     for count in [i128::MIN, i128::MAX] {
         let mut debt = unit("model", count);
         let signed = debt.clone().signed().expect("full signed Count fits wire");
-        assert_eq!(signed.models[0].usage_units["input"], count);
+        assert_eq!(signed.lanes[0].usage_units["input"], count);
         debt.subtract(&signed);
         assert!(debt.is_zero());
     }
@@ -145,8 +145,8 @@ fn full_range_era_segments_stay_paired_in_one_operation() {
         let plain = unit("model", count);
         let dated = unit(&era, count);
         let (sent_plain, sent_dated) = SegmentedUsage::of(&plain, &dated).unwrap().chunk();
-        assert_eq!(sent_plain.models[0].usage_units["input"], count);
-        assert_eq!(sent_dated.models[0].usage_units["input"], count);
+        assert_eq!(sent_plain.lanes[0].usage_units["input"], count);
+        assert_eq!(sent_dated.lanes[0].usage_units["input"], count);
     }
 }
 

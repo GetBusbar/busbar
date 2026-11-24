@@ -430,7 +430,7 @@ pub const MARK_BLOCKS: u64 = 1 << 3;
 /// Every [`Statement::marks`] bit; any other bit refuses the load.
 pub const MARKS_KNOWN: u64 = MARK_ONE_INSTANCE | MARK_EPHEMERAL | MARK_CATALOG | MARK_BLOCKS;
 
-/// [`MarkWord::class`]: a hook word (a strategy word such as a ranking order). EXCLUSIVE: two
+/// [`MarkWord::class`]: a hook word (a strategy word such as an ordering rule). EXCLUSIVE: two
 pub const MARK_WORD_HOOK: u32 = 1;
 /// [`MarkWord::class`]: the issued secret's alphabet: distinct ASCII graphic characters, each drawn
 pub const MARK_WORD_ISSUED_SECRET_ALPHABET: u32 = 7;

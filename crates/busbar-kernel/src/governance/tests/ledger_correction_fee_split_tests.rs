@@ -106,7 +106,7 @@ fn a_custody_fee_split_reads_back_in_its_stored_order() {
     );
 }
 
-/// A custody cell names each (model, era) once; the same model under another era is another row.
+/// A custody cell names each (lane, era) once; the same lane under another era is another row.
 #[test]
 fn a_custody_cell_naming_one_model_era_twice_is_refused() {
     let counted = |era: BudgetEra| {
@@ -117,10 +117,10 @@ fn a_custody_cell_naming_one_model_era_twice_is_refused() {
             BTreeMap::new(),
             BTreeMap::new(),
         )
-        .expect("a named model")
+        .expect("a named lane")
     };
     let cell = BudgetCell {
-        models: vec![counted(dated(9)), counted(entry(9, 7)), counted(dated(3))],
+        lanes: vec![counted(dated(9)), counted(entry(9, 7)), counted(dated(3))],
         ..Default::default()
     };
     let record = RawCell::capture(&cell).expect("captures");
@@ -129,20 +129,20 @@ fn a_custody_cell_naming_one_model_era_twice_is_refused() {
             .clone()
             .restore("bucket")
             .expect("three rows, each once")
-            .models
+            .lanes
             .len(),
         3
     );
     let mut repeated = record;
-    let again = repeated.models[1].clone();
-    repeated.models.push(again);
+    let again = repeated.lanes[1].clone();
+    repeated.lanes.push(again);
     let error = repeated
         .restore("bucket")
         .err()
         .expect("the repeated row is refused");
     assert_eq!(
         error.0.to_string(),
-        "usage correction unresolved: duplicate raw model era in custody"
+        "usage correction unresolved: duplicate raw lane era in custody"
     );
 }
 
@@ -178,7 +178,7 @@ fn correction_custody_transfers_model_and_fee_debt_only_within_the_same_day() {
                 "input".to_owned(),
                 Count::from_integer(i128::from(count)).unwrap(),
             )]);
-            cell.models.push(
+            cell.lanes.push(
                 LaneCell::in_cohort("m".into(), cohort, units, BTreeMap::new(), BTreeMap::new())
                     .unwrap(),
             );
@@ -195,14 +195,14 @@ fn correction_custody_transfers_model_and_fee_debt_only_within_the_same_day() {
     assert_eq!(plain.billable_requests, 3);
     let value = |name: String, class: &str| {
         dated
-            .models
+            .lanes
             .iter()
-            .find(|m| m.model == name)
+            .find(|m| m.lane == name)
             .unwrap()
             .usage_units[class]
     };
     for (cohort, n) in [(a, 2), (b, 1)] {
-        assert_eq!(value(cohort_model(cohort, "m"), "input"), n * 1_000_000);
+        assert_eq!(value(cohort_lane(cohort, "m"), "input"), n * 1_000_000);
         assert_eq!(value(cohort_tag(cohort), ERA_FEE_UNIT), n * 1_000_000);
     }
     for branch in [before, accepted] {
@@ -213,7 +213,7 @@ fn correction_custody_transfers_model_and_fee_debt_only_within_the_same_day() {
         assert_eq!(restored.flushed_fee_eras.dated(), &[(a, 2), (b, 1)]);
         for (cohort, count) in [(a, 2), (b, 1)] {
             let m = restored
-                .models
+                .lanes
                 .iter()
                 .find(|m| m.cohort() == cohort)
                 .unwrap();

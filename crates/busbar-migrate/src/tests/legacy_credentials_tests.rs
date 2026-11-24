@@ -11,6 +11,19 @@ fn yaml(text: &str) -> Value {
     busbar_contract::yaml::from_str(text).unwrap()
 }
 
+/// What the stand-in plane declaring the 1.5.5 names states: its routed entries sit under the 1.5.5
+/// root `models` (test data, as the boot hands it in from that plane's `D_ADOPTS_ROOT`).
+fn moves() -> crate::Moves {
+    crate::Moves {
+        reach: Some(crate::LegacyReach {
+            term: "pools".to_owned(),
+            kind: "pool".to_owned(),
+            routed: vec![vec!["models".to_owned()]],
+        }),
+        ..crate::Moves::default()
+    }
+}
+
 fn run(document: &str, catalog: &str) -> (Value, Vec<String>, Vec<Mark>) {
     let resolved = yaml(document);
     let mut after = resolved.clone();
@@ -20,6 +33,7 @@ fn run(document: &str, catalog: &str) -> (Value, Vec<String>, Vec<Mark>) {
         after.as_mapping_mut().unwrap(),
         &resolved,
         &yaml(catalog),
+        &moves(),
         &mut report,
         &mut marks,
     )
@@ -151,6 +165,7 @@ fn a_taken_instance_name_is_refused() {
         after.as_mapping_mut().unwrap(),
         &resolved,
         &yaml(CATALOG),
+        &moves(),
         &mut Vec::new(),
         &mut Vec::new(),
     )

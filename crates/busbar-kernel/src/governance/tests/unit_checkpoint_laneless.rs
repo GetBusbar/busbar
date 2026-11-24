@@ -9,13 +9,13 @@
 use super::*;
 use crate::governance::recovery::{tests::Journal, RecoveryKind};
 use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitTarget};
-use busbar_contract::records::{ModelTokens, UsageLedger};
+use busbar_contract::records::{LaneTokens, UsageLedger};
 
 const MODEL: &str = "m";
 
 /// Unnamed-lane model rows in a cell, including its unresolved correction branch.
 fn laneless_rows(cell: &BudgetCell) -> usize {
-    let own = cell.models.iter().filter(|m| m.model.is_empty()).count();
+    let own = cell.lanes.iter().filter(|m| m.lane.is_empty()).count();
     own + cell
         .correction
         .as_ref()
@@ -220,8 +220,8 @@ async fn a_correction_cut_and_its_custody_restore_leave_no_unnamed_lane_row() {
     let delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), -60)]);
     let adjustment = crate::governance::Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: MODEL,
+        set: "",
+        lane: MODEL,
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms: now * 1_000,
@@ -260,9 +260,9 @@ async fn a_store_poisoned_by_an_unnamed_lane_row_heals_on_load() {
                 &UsageLedger {
                     requests: 1,
                     billable_requests: 0,
-                    models: vec![ModelTokens {
+                    lanes: vec![LaneTokens {
                         scale: 0,
-                        model: String::new(),
+                        lane: String::new(),
                         usage_units: BTreeMap::new(),
                     }],
                 },

@@ -229,7 +229,7 @@ fn resolution_retains_the_catalog_from_this_reads_descriptors() {
         .with_provider_planes(vec![ProviderPlane {
             instance: "chat".into(),
             image: "admitted-plane".into(),
-            dialects: ["wire".into()].into(),
+            protocols: ["wire".into()].into(),
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".into()],
             group_paths: vec!["/*".into()],

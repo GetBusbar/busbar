@@ -112,7 +112,8 @@ fn signature_preimage_has_literal_v2_framing() {
 #[test]
 fn shared_linked_reader_and_head_preserve_certificate_positions() {
     use busbar_kernel_audit::linked_record::{
-        chain_record_from_journal_body, verify_linked_chain, verify_linked_window, AuditChainRecord,
+        chain_record_from_journal_body, verify_chained_rows, verify_chained_window,
+        AuditChainRecord,
     };
     let (record, _) = fixture();
     let body = notary_key_body(&record).unwrap();
@@ -126,17 +127,17 @@ fn shared_linked_reader_and_head_preserve_certificate_positions() {
     assert_eq!(parsed.node(), record.node);
     assert_eq!(parsed.chain_seq(), record.seq);
     assert_eq!(parsed.fingerprint().unwrap(), record.fingerprint);
-    verify_linked_chain(std::slice::from_ref(&parsed)).unwrap();
+    verify_chained_rows(std::slice::from_ref(&parsed)).unwrap();
     let mut later = record.clone();
     later.seq = 2;
     later.prev_link = record.fingerprint;
     later.fingerprint = later.recompute_fingerprint();
     // Chain integrity is intentionally separate from Bootstrap certificate authentication.
     let later = AuditChainRecord::NotaryKey(Box::new(later));
-    verify_linked_chain(&[parsed.clone(), later.clone()]).unwrap();
-    assert!(verify_linked_chain(std::slice::from_ref(&later)).is_err());
-    verify_linked_window(std::slice::from_ref(&later)).unwrap();
-    assert!(verify_linked_window(&[later, parsed]).is_err());
+    verify_chained_rows(&[parsed.clone(), later.clone()]).unwrap();
+    assert!(verify_chained_rows(std::slice::from_ref(&later)).is_err());
+    verify_chained_window(std::slice::from_ref(&later)).unwrap();
+    assert!(verify_chained_window(&[later, parsed]).is_err());
     let head = busbar_kernel_audit::journal::head_from_journal_body(&body)
         .unwrap()
         .unwrap();

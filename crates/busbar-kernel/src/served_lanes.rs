@@ -123,11 +123,11 @@ impl<'s> ServedLanes<'s> {
                 if cells {
                     served
                         .cells
-                        .entry((lane.pool, lane.model, lane.provider))
+                        .entry((lane.set, lane.lane, lane.provider))
                         .or_default()
                         .fold(lane.ready, reported.pool, &lane);
                 }
-                let held = served.lanes.entry((lane.model, lane.provider)).or_default();
+                let held = served.lanes.entry((lane.lane, lane.provider)).or_default();
                 held.breaker
                     .fold(lane.suppressed_since.is_none(), reported.destination, &lane);
                 if held.reason.is_none() {

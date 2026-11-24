@@ -6,6 +6,8 @@ edition = "2021"
 # `rust-version` rationale: see busbar-kernel/Cargo.toml — one pinned number, set to what CI verifies.
 rust-version = "1.97"
 description = "Busbar composition root: one governed path (authenticate, verify, approve, admit, route, audit) for every plane plugin, in one self-contained Rust binary."
+# The help footer's Source line reads this (`env!("CARGO_PKG_REPOSITORY")`), never a literal in core.
+repository = "https://github.com/GetBusbar/busbar"
 license = "Apache-2.0"
 autotests = false
 autobenches = false

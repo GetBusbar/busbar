@@ -86,49 +86,23 @@ const ROOT_WHOLE: [&str; 8] = [
     "store",
 ];
 /// `root` sections 1.5.5 patched field by field (`config/patch.rs` `section_patch!`), with the
-/// fields each patch knew (`deny_unknown_fields`).
-const ROOT_PATCHED: [(&str, &[&str]); 5] = [
-    (
-        "security",
-        &[
-            "blocked_metadata_hosts",
-            "allow_metadata_hosts",
-            "allow_all_metadata",
-        ],
-    ),
-    (
-        "limits",
-        &[
-            "upstream_request_timeout_secs",
-            "request_body_max_bytes",
-            "pool_max_idle_per_host",
-            "pool_idle_timeout_secs",
-            "max_inbound_concurrent",
-            "max_keys_per_principal",
-            "max_auto_provisioned_groups",
-            "hard_down_cooldown_secs",
-            "upstream_error_body_max_bytes",
-            "tls_handshake_timeout_secs",
-            "request_body_read_timeout_secs",
-            "max_honored_retry_after_secs",
-            "default_max_tokens",
-            "reasoning_effort_budgets",
-        ],
-    ),
-    (
-        "advanced",
-        &[
-            "rate_sweep_interval",
-            "usage_flush_interval_ms",
-            "response_headers",
-        ],
-    ),
-    (
-        "health",
-        &["default_probe_interval_secs", "default_probe_timeout_secs"],
-    ),
-    ("routing", &["default_policy_timeout_ms"]),
-];
+/// fields each patch knew (`deny_unknown_fields`): frozen 1.5.5 format data, one
+/// `<section>.<field>` per line.
+const ROOT_PATCHED: &str = include_str!("overlay_root_patched.txt");
+
+/// The fields 1.5.5 patched in `root.<section>`, or `None` when it patched no such section.
+fn root_patched(section: &str) -> Option<Vec<&'static str>> {
+    let fields: Vec<&'static str> = ROOT_PATCHED
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| line.split_once('.'))
+        .filter(|(name, _)| *name == section)
+        .map(|(_, field)| field)
+        .collect();
+    (!fields.is_empty()).then_some(fields)
+}
+
 /// The `named_maps` sections 1.5.5 read (`NamedMapSection::ALL`); any other key it never read.
 const NAMED_SECTIONS: [&str; 2] = ["identity-providers", "export"];
 
@@ -732,7 +706,7 @@ fn fold_root(
             ));
             continue;
         }
-        let Some((_, fields)) = ROOT_PATCHED.iter().find(|(name, _)| *name == key) else {
+        let Some(fields) = root_patched(key) else {
             return Err(unparseable(
                 o,
                 &format!("`root.{key}` is not a section 1.5.5 knew"),

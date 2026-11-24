@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-pub mod card;
 pub mod measurement_rates;
+pub mod rate_card;
 pub use measurement_rates::PluginRateCards;
 pub mod overlay;
 mod overlay_native;
@@ -397,11 +397,11 @@ pub struct RootCfg {
     /// as `(section, value)`: its plane's `build` reads it through the same `BuildCtx::endpoint_slot`.
     pub endpoint_resources:
         std::collections::HashMap<&'static str, std::sync::Arc<dyn std::any::Any + Send + Sync>>,
-    /// The `oauth_as:` block, OPAQUE to the kernel, or `None` when this deployment is not an
+    /// The `issuer:` block, OPAQUE to the kernel, or `None` when this deployment is not an
     /// authorization server. It was handed to its owner (`issuer::seam::IssuerSeam::check`) and
     /// accepted by `resolve`, so a value here is a block the owner has already validated, with the
     /// secret references the owner listed in it.
-    pub oauth_as: Option<CheckedIssuance>,
+    pub issuer: Option<CheckedIssuance>,
     /// EVERY REGISTERED PLANE'S DECLARED SECTION this document writes, by config section, carried
     /// through `resolve` VERBATIM.
     ///
@@ -431,7 +431,7 @@ pub struct RootCfg {
     pub providers: ResolvedProviders,
     /// The RUNTIME hook registry, LOWERED by `resolve` from the top-level `hooks:` NAMED-DEFINITION
     /// map (1.5.3: [`DeployCfg::hooks`] — a hook is DEFINED once and REFERENCED by bare name from
-    /// `pools.hooks:` / `pools.<p>.hooks:`). Admin-registered hooks land here too.
+    /// a plane section's `hooks:` and a registration's own `hooks:`). Admin-registered hooks land here too.
     pub hooks: HashMap<String, HookCfg>,
     /// The ADMIN auth chain module names (from `auth.admin_auth:`, in order) gating
     /// `/api/v1/admin/*`. Default: the operator credential (`default_admin_auth_names`). `[]` = OPEN
@@ -735,7 +735,7 @@ pub use busbar_kernel::config::hooks::{
     DEFAULT_POLICY_TIMEOUT_MS, FROZEN_HOOK_NAME_WORD_SPACE, ON_ERROR_FIRST, ON_ERROR_NOTHING,
     ON_ERROR_REJECT, ON_ERROR_WEIGHTED, RESERVED_HOOK_NAMES,
 };
-pub use busbar_kernel::config::pools::{
+pub use busbar_kernel::config::sets::{
     default_consecutive_n, default_cooldown, default_failover_timeout, default_max_cooldown,
     default_max_hops, default_min_requests, default_threshold, default_trip_mode, default_weight,
     default_window_secs, is_strategy_name, parse_strategy, AffinityCfg, AffinityMode, BreakerCfg,
@@ -746,7 +746,7 @@ pub use busbar_kernel::config::pools::{
     STRATEGY_USAGE,
 };
 
-pub use busbar_kernel::config::pools::{
+pub use busbar_kernel::config::sets::{
     DEFAULT_FAILOVER_CAP, DEFAULT_FAILOVER_DEADLINE_SECS, MAX_FAILOVER_DEADLINE_SECS,
 };
 
@@ -808,7 +808,7 @@ pub type PlaneInsecureTransport = std::collections::BTreeMap<String, busbar_cont
 pub type PlaneRoutes = std::collections::BTreeMap<String, busbar_contract::yaml::Value>;
 
 /// Each plane section's top-level core words as written, by instance name: its `hooks`,
-/// `upstream_credentials`, `usage_observations`, `pools` and `work`
+/// `upstream_credentials`, `usage_observations`, member sets and `work`
 /// ([`prepass::PLANE_SECTION_CORE_WORDS`]), each a mapping of the words the section wrote. Lifted off
 /// the section by the pre-pass so the plane never sees them (ARCH-PLAN D1); core reads them through
 /// [`DeployCfg::core_sections`].
@@ -897,7 +897,7 @@ pub struct DeployCfg {
     pub config: ConfigMgmtCfg,
     /// Optional pointer to the providers CATALOG file (`providers_file:`, 1.5.3). Relative paths
     /// resolve against the config.yaml directory. Absent ⇒ `providers.yaml` next to the resolved
-    /// config.yaml. The `--providers <path>` CLI flag overrides this (1.6.0). The two-file model is
+    /// config.yaml. The `--providers <path>` CLI flag overrides this (1.6.0). The two-file layout is
     /// preserved: this names the vetted, shippable catalog that config.yaml's `providers:` map
     /// references.
     #[serde(default)]
@@ -909,11 +909,11 @@ pub struct DeployCfg {
     /// keeps the filter in force (`info` at boot); it never refuses the configuration.
     #[serde(default)]
     pub log: Option<String>,
-    /// `oauth_as:` — busbar AS an OAuth 2.1 authorization server, for the deployment that has no
+    /// `issuer:` — busbar AS an authorization server (the core issuer), for the deployment that has no
     /// identity provider (or has one that will not do dynamic registration). ABSENT BY DEFAULT, and
     /// absent means nothing is built: see `crate::issuer`.
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
-    pub oauth_as: Option<busbar_contract::yaml::Value>,
+    pub issuer: Option<busbar_contract::yaml::Value>,
     /// TLS/mTLS for the management-surface listener (only meaningful with `admin_listen`). Its own
     /// cert + optional `client_ca_file`, so the management surface can require client certificates
     /// without forcing them on data-plane clients. A network-exposed `admin_listen` REQUIRES
@@ -1031,7 +1031,7 @@ pub struct DeployCfg {
     /// sink, no tracer).
     ///
     /// 1.5.3 also DELETED the `observability:` block outright: its last remaining field
-    /// (`otlp_url`) is now an `export:` instance of the trace exporter (`settings.url`). A config still carrying
+    /// (the trace collector URL) is now an `export:` instance of the trace exporter (`settings.url`). A config still carrying
     /// `observability:` LOUD-FAILS by name.
     #[serde(default)]
     pub export: ExportDefs,
@@ -1302,7 +1302,7 @@ pub use busbar_kernel::config::sections::{RecordsCfg, RecordsUser, RECORDS_LABEL
 
 /// The top-level `plugins:` block — the ONLY configuration surface of the dynamic plugin subsystem.
 /// A plugin is a plugin: store, auth, and hook plugins share this one block (one directory, one
-/// trust model, one master switch); the manifest `kind` inside each signed tarball selects which
+/// trust policy, one master switch); the manifest `kind` inside each signed tarball selects which
 /// engine subsystem consumes it.
 #[cfg_attr(
     feature = "openapi-schema",
@@ -1846,20 +1846,21 @@ pub fn resolve_export_in(
 }
 
 pub use busbar_kernel::config::limits::{
-    default_hard_down_cooldown_secs, default_key_gauge_limit, default_max_auto_provisioned_groups,
+    default_hard_down_cooldown_secs, default_idle_conn_timeout_secs, default_idle_conns_per_host,
+    default_key_gauge_limit, default_max_auto_provisioned_groups,
     default_max_honored_retry_after_secs, default_max_inbound_concurrent,
-    default_max_keys_per_principal, default_pool_idle_timeout_secs, default_pool_max_idle_per_host,
-    default_probe_interval_secs, default_probe_timeout_secs, default_request_body_max_bytes,
-    default_request_body_read_timeout_secs, default_tls_handshake_timeout_secs,
-    default_upstream_error_body_max_bytes, default_upstream_request_timeout_secs,
-    default_usage_flush_interval_ms, ExportLimits, HealthDefaultsCfg, LimitsCfg, LimitsResolved,
-    RoutingCfg, TelemetryCfg, DEFAULT_HARD_DOWN_COOLDOWN_SECS, DEFAULT_KEY_GAUGE_LIMIT,
-    DEFAULT_MAX_HONORED_RETRY_AFTER_SECS, DEFAULT_MAX_INBOUND_CONCURRENT,
-    DEFAULT_PLUGIN_FETCH_MAX_BYTES, DEFAULT_POOL_IDLE_TIMEOUT_SECS, DEFAULT_POOL_MAX_IDLE_PER_HOST,
-    DEFAULT_PROBE_INTERVAL_SECS, DEFAULT_PROBE_TIMEOUT_SECS, DEFAULT_REQUEST_BODY_MAX_BYTES,
-    DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECS, DEFAULT_TLS_HANDSHAKE_TIMEOUT_SECS,
-    DEFAULT_UPSTREAM_ERROR_BODY_MAX_BYTES, DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECS,
-    DEFAULT_USAGE_FLUSH_INTERVAL_MS, REQUEST_BODY_MAX_BYTES_CEIL, REQUEST_BODY_MAX_BYTES_FLOOR,
+    default_max_keys_per_principal, default_probe_interval_secs, default_probe_timeout_secs,
+    default_request_body_max_bytes, default_request_body_read_timeout_secs,
+    default_tls_handshake_timeout_secs, default_upstream_error_body_max_bytes,
+    default_upstream_request_timeout_secs, default_usage_flush_interval_ms, ExportLimits,
+    HealthDefaultsCfg, LimitsCfg, LimitsResolved, RoutingCfg, TelemetryCfg,
+    DEFAULT_HARD_DOWN_COOLDOWN_SECS, DEFAULT_IDLE_CONNS_PER_HOST, DEFAULT_IDLE_CONN_TIMEOUT_SECS,
+    DEFAULT_KEY_GAUGE_LIMIT, DEFAULT_MAX_HONORED_RETRY_AFTER_SECS, DEFAULT_MAX_INBOUND_CONCURRENT,
+    DEFAULT_PLUGIN_FETCH_MAX_BYTES, DEFAULT_PROBE_INTERVAL_SECS, DEFAULT_PROBE_TIMEOUT_SECS,
+    DEFAULT_REQUEST_BODY_MAX_BYTES, DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECS,
+    DEFAULT_TLS_HANDSHAKE_TIMEOUT_SECS, DEFAULT_UPSTREAM_ERROR_BODY_MAX_BYTES,
+    DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECS, DEFAULT_USAGE_FLUSH_INTERVAL_MS,
+    REQUEST_BODY_MAX_BYTES_CEIL, REQUEST_BODY_MAX_BYTES_FLOOR,
 };
 
 fn default_plugins_dir() -> String {
@@ -2049,7 +2050,7 @@ fn resolve_advised(
         if is_reserved_hook_name(name) {
             errors.push(
                 coded::config_hook_invalid(format!(
-                "hooks.{name}: '{name}' is a reserved name (an on_error terminal, built-in ranking \
+                "hooks.{name}: '{name}' is a reserved name (an on_error terminal, built-in ordering \
                  strategy, or built-in auth module) and cannot name a hook definition"
             ))
                 .into(),
@@ -2088,14 +2089,14 @@ fn resolve_advised(
     // The section `hooks` is core's word, lifted off the plane's bag: judged from core's view.
     let core_sections = deploy.core_sections();
     for (instance, written) in &core_sections {
-        // `models` is the uniform member map (name -> entry) every plane's catalog and door read
+        // The reserved member key holds the uniform member map (name -> entry) every plane's catalog and door read
         // as a mapping: any other shape would be silently read as "no members", never refused.
         if busbar_contract::yaml::ValueExt::get(
             written,
             busbar_contract::section::RESERVED_MODELS_KEY,
         )
-        .is_some_and(|models| {
-            !models.is_null() && !busbar_contract::yaml::ValueExt::is_mapping(models)
+        .is_some_and(|members| {
+            !members.is_null() && !busbar_contract::yaml::ValueExt::is_mapping(members)
         }) {
             let section = deploy
                 .grammar
@@ -2247,13 +2248,13 @@ fn resolve_advised(
                     );
                 }
                 Some(p) => {
-                    if let Some(known) = section.known_dialects() {
-                        if !known.contains(&p.dialect()) {
+                    if let Some(known) = section.known_protocols() {
+                        if !known.contains(&p.protocol()) {
                             errors.push(coded::config_provider_reference_unknown(format!(
                                 "{path} '{provider_name}' resolves to protocol '{}', but this plane \
                                  speaks only: {}. Point it at a provider whose protocol resolves to \
                                  one of those, or remove the reference.",
-                                p.dialect(),
+                                p.protocol(),
                                 known.join(", ")
                             )).into());
                         }
@@ -2343,15 +2344,15 @@ fn resolve_advised(
         endpoint_resources.insert(section, raw);
     }
 
-    let oauth_as = deploy
-        .oauth_as
+    let issuer = deploy
+        .issuer
         .clone()
         .filter(|block| !block.is_null())
         .and_then(|block| {
             let Some(seam) = crate::issuer::seam::seam() else {
                 errors.push(
                     coded::config_section_invalid(
-                        "oauth_as: configured, but this binary links no issuer of core \
+                        "issuer: configured, but this binary links no issuer of core \
                          credentials (busbar-core-oauth2)",
                     )
                     .into(),
@@ -2385,10 +2386,10 @@ fn resolve_advised(
             }
         }
     }
-    // A provider a model reaches names a protocol some admitted plane declares (step E7). Judged
+    // A provider a member reaches names a protocol some admitted plane declares (step E7). Judged
     // here, against the planes this read admitted, because this is the one place every serving
     // configuration is resolved with them; core keeps no list of its own.
-    let supported = supported_provider_dialects(planes);
+    let supported = supported_provider_protocols(planes);
     for name in crate::plane_driver::provider_catalog::reached_providers(deploy, planes) {
         let Some(provider) = resolved_providers.get(name) else {
             continue;
@@ -2412,10 +2413,10 @@ fn resolve_advised(
             }
         }
         // An absent protocol is refused by the catalog as a missing core field.
-        if provider.dialect().is_empty() {
+        if provider.protocol().is_empty() {
             continue;
         }
-        if let Some(refusal) = provider_protocol_refusal(&supported, name, provider.dialect()) {
+        if let Some(refusal) = provider_protocol_refusal(&supported, name, provider.protocol()) {
             errors.push(coded::config_provider_protocol_unknown(refusal).into());
         }
     }
@@ -2443,7 +2444,7 @@ fn resolve_advised(
                 public_url: deploy.public_url.clone(),
                 log: deploy.log.clone(),
                 endpoint_resources,
-                oauth_as,
+                issuer,
 
                 plane_defs: deploy
                     .declared
@@ -2555,16 +2556,16 @@ fn resolve_min3(deploy: &DeployCfg, errors: &mut Vec<String>) -> min3::Min3Confi
 /// old-interface plane lists its provider wire formats on its row. Old-interface rows first, in
 /// registration order; then each admitted plane's, in the order given; each wire format once. Built
 /// once per resolve and dropped with it.
-fn supported_provider_dialects(
+fn supported_provider_protocols(
     planes: &[crate::plane_driver::provider_catalog::ProviderPlane],
 ) -> Vec<&str> {
-    let mut supported: Vec<&str> = crate::plane_driver::dispatch::provider_dialects();
-    for dialect in planes
+    let mut supported: Vec<&str> = crate::plane_driver::dispatch::provider_protocols();
+    for protocol in planes
         .iter()
-        .flat_map(|plane| plane.dialects.iter().map(String::as_str))
+        .flat_map(|plane| plane.protocols.iter().map(String::as_str))
     {
-        if !supported.contains(&dialect) {
-            supported.push(dialect);
+        if !supported.contains(&protocol) {
+            supported.push(protocol);
         }
     }
     supported
@@ -2658,9 +2659,9 @@ pub mod listener_acceptance;
 pub mod member_sets;
 pub mod min3;
 pub mod plane_sections;
-pub mod pools;
 pub mod providers;
 pub mod sections;
+pub mod sets;
 pub mod tls;
 
 /// A resolved on_error/on_empty TERMINAL. `Weighted` (default) is the non-negotiable safety
@@ -2695,7 +2696,7 @@ impl std::fmt::Debug for RootCfg {
             .field("public_url", &"<redacted>")
             .field("log", &self.log)
             .field("endpoint_resources", &self.endpoint_resources)
-            .field("oauth_as", &self.oauth_as)
+            .field("issuer", &self.issuer)
             .field("plane_defs", &self.plane_defs)
             .field("tls", &self.tls)
             .field("admin_listen", &self.admin_listen)
@@ -2741,7 +2742,7 @@ impl std::fmt::Debug for DeployCfg {
             .field("config", &self.config)
             .field("providers_file", &self.providers_file)
             .field("log", &self.log)
-            .field("oauth_as", &self.oauth_as)
+            .field("issuer", &self.issuer)
             .field("admin_tls", &self.admin_tls)
             .field(
                 "admin_listen_insecure_transport",

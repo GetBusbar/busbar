@@ -165,7 +165,7 @@ pub trait Breaker: sealed::Sealed {
 #[derive(Default)]
 struct Destination {
     budget: Option<Arc<LifetimeBudget>>,
-    /// Served successes counted for this destination where no cell records them: a pool with no
+    /// Served successes counted for this destination where no cell records them: a member set with no
     /// breaker policy ([`BreakerUnit::count_ok`]). Lifetime, never reset; the cells keep their own.
     ok: AtomicU64,
     /// Answers the client caused (a 4xx the upstream blamed on the request), counted for
@@ -189,10 +189,10 @@ impl Destination {
     }
 }
 
-/// Whether a currently unresolved, stated hard-down affects the requested pool or any cell.
+/// Whether a currently unresolved, stated hard-down affects the requested member set or any cell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReportedHardDown {
-    /// The cell serving this pool, including the seed of a pool first encountered now.
+    /// The cell serving this member set, including the seed of a member set first encountered now.
     pub pool: bool,
     /// At least one cell of the destination.
     pub destination: bool,
@@ -315,8 +315,8 @@ impl BreakerUnit {
         }
     }
 
-    /// Count one served success of `destination` on a pool no breaker policy covers: the
-    /// destination's own count, with no cell created (an unconfigured pool trips nothing).
+    /// Count one served success of `destination` on a member set no breaker policy covers: the
+    /// destination's own count, with no cell created (an unconfigured member set trips nothing).
     pub fn count_ok(&self, destination: DestinationId) {
         self.on_destination(destination, |d| d.ok.fetch_add(1, Ordering::Relaxed));
     }
@@ -361,7 +361,7 @@ impl BreakerUnit {
             .or_default())
     }
 
-    /// `(ok, err)` over `destination`'s lifetime, every pool together: served successes counted on
+    /// `(ok, err)` over `destination`'s lifetime, every member set together: served successes counted on
     /// its cells and by [`Self::count_ok`], errors counted on its cells. `None` for a destination
     /// the unit never recorded.
     pub fn lifetime(&self, destination: DestinationId) -> Option<(u64, u64)> {
@@ -378,7 +378,7 @@ impl BreakerUnit {
         ))
     }
 
-    /// `destination`'s breaker state, every pool together: open while any cell is (until the
+    /// `destination`'s breaker state, every member set together: open while any cell is (until the
     /// latest of their deadlines), half-open while any cell probes, closed otherwise. `None` for a
     /// destination the unit never recorded. Reads only.
     pub fn state(&self, destination: DestinationId) -> Option<CellState> {
@@ -512,7 +512,11 @@ impl BreakerUnit {
     }
 
     /// Current hard-down causes for health reporting, independent of the last diagnostic.
-    pub fn reported_hard_down(&self, pool: &str, destination: DestinationId) -> ReportedHardDown {
+    pub fn reported_hard_down(
+        &self,
+        member_set: &str,
+        destination: DestinationId,
+    ) -> ReportedHardDown {
         let read = self.read();
         let Some(dest) = read.get(&destination) else {
             return ReportedHardDown::default();
@@ -521,14 +525,14 @@ impl BreakerUnit {
             .default
             .as_ref()
             .is_some_and(|c| c.reported_hard_down());
-        let pool = dest
+        let member_set_down = dest
             .member_sets
-            .get(pool)
+            .get(member_set)
             .map_or(default, |c| c.reported_hard_down());
         ReportedHardDown {
-            pool,
+            pool: member_set_down,
             destination: default
-                || pool
+                || member_set_down
                 || dest.member_sets.values().any(|c| c.reported_hard_down()),
         }
     }

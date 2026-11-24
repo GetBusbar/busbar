@@ -106,7 +106,7 @@ fn metering_changes(prepared: &PreparedCandidate) -> Vec<MeteringDelta> {
                 scale: after.scale,
                 key_id: after.key_id.clone(),
                 bucket: u64::from_be_bytes((*bucket).try_into().unwrap()),
-                model: after.model.clone(),
+                lane: after.lane.clone(),
                 provider: after.provider.clone(),
                 requests: after.requests - before.as_ref().map(|r| r.requests).unwrap_or(0),
                 billable_requests: after.billable_requests

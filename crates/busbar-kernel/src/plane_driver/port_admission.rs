@@ -250,7 +250,7 @@ impl Pending {
     /// priced at nothing whatever the rate card says, so no lane is unpriced for it.
     pub(crate) fn lane_unpriced(&self, lane: &str) -> bool {
         self.admitted.get().is_none_or(|admitted| {
-            admitted.request.charges_money() && admitted.request.cost().model_unpriced(lane)
+            admitted.request.charges_money() && admitted.request.cost().lane_unpriced(lane)
         })
     }
     /// The member that served an ordinary unit: its counts are priced, ledgered and metered under

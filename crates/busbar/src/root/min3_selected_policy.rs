@@ -111,7 +111,7 @@ pub(crate) fn capture(
         for ((group, member), target) in plan.targets() {
             targets.push(CapturedTarget {
                 instance: instance.clone(),
-                kind: SelectedTargetKind::Model,
+                kind: SelectedTargetKind::Member,
                 group: group.clone(),
                 member: member.clone(),
                 resource: target.resource.clone(),
@@ -131,7 +131,7 @@ fn registration_targets(
     definitions: &ConfiguredUpstreams,
     attempt_accounting: bool,
 ) -> Result<Vec<CapturedTarget>, String> {
-    if seat.pool != instance {
+    if seat.member_set != instance {
         return Err("selected policy registration seat belongs to another instance".into());
     }
     seat.probe_members()

@@ -18,58 +18,58 @@
 //! ## WHY THE SPLIT, AND WHAT WENT WRONG WITHOUT IT
 //!
 //! `OpVerb` (then spelled `Operation`) was thirteen flat variants: seven named for one
-//! model-inference family's endpoints (`Chat`, `Embeddings`, `Moderation`, `Image`,
-//! `Transcription`, `Speech`, `Rerank`) and six named for shapes (`Invoke` … `Control`). The six
-//! were already the product of this same collapse — one variant per callable-target plane or delegation plane
-//! METHOD would have been ~20 arms at every exhaustive match — but the seven were never put through
-//! it, because when they were written there was only one protocol family and its endpoint names and
-//! its shapes were indistinguishable.
+//! protocol family's endpoints and six named for shapes (`Invoke` … `Control`). The six were
+//! already the product of this same collapse — one variant per plane METHOD would have been ~20
+//! arms at every exhaustive match — but the seven were never put through it, because when they
+//! were written there was only one protocol family and its endpoint names and its shapes were
+//! indistinguishable.
 //!
 //! They are distinguishable now, and the difference is the whole of the plugin seam. `OpVerb` is
 //! the vocabulary the plugin ABI carries across a `dlopen` boundary. A verb named for one family's
 //! endpoint, sitting in a core enum, means a plugin author adding a protocol must edit a CORE type
 //! to name their own methods — which is precisely the coupling the seam exists to remove, and it
 //! fails the deletion test on line one: "deleting a plane should be 4 files or so, and the app
-//! never knew it existed" is not true of a core enum that had to list one plane's verbs.
+//! never knew it existed" is not true of a core enum that had to list one plane's verbs. Those
+//! seven constants are gone from this file; a plane declares its own words with
+//! [`OpVerb::declared`].
 //!
 //! So the core keeps the part that is genuinely core — the SHAPE of the exchange — and the wire
 //! word rides as DATA.
 //!
 //! ## THE SHAPES ARE DERIVED FROM REQUEST/RESPONSE SHAPE, NOT FROM METHOD COUNT
 //!
-//! | shape | the exchange | a model-inference plane | a callable-target plane | a delegation plane |
-//! |---|---|---|---|---|
-//! | [`OpShape::Invoke`] | named target + args → content/artifacts or error | every one of the seven: a model + arguments answered with a result | `tools/call`, `completion/complete`, `sampling/createMessage` | `message/send`, `message/stream` |
-//! | [`OpShape::Catalogue`] | query (+cursor) → list of named things with schemas | — | `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list` | self-description document, `agent/getAuthenticatedExtendedCard` |
-//! | [`OpShape::Fetch`] | named thing → its content; nothing runs | — | `resources/read`, `prompts/get` | — |
-//! | [`OpShape::Task`] | id → state/artifacts, or a lifecycle command | — | `tasks/get`, `tasks/update`, `tasks/cancel` | `tasks/get`, `tasks/list`, `tasks/cancel`, `tasks/resubscribe` |
-//! | [`OpShape::Subscribe`] | target + intent → an acknowledgement | — | `resources/subscribe`, `resources/unsubscribe` | `tasks/pushNotificationConfig/{set,get,list,delete}` |
-//! | [`OpShape::Control`] | handshake, liveness, knobs; no subject | — | `initialize`, `ping`, `logging/setLevel` | — |
+//! | shape | the exchange |
+//! |---|---|
+//! | [`OpShape::Invoke`] | named target + args → content/artifacts or error |
+//! | [`OpShape::Catalogue`] | query (+cursor) → list of named things with schemas |
+//! | [`OpShape::Fetch`] | named thing → its content; nothing runs |
+//! | [`OpShape::Task`] | id → state/artifacts, or a lifecycle command |
+//! | [`OpShape::Subscribe`] | target + intent → an acknowledgement |
+//! | [`OpShape::Control`] | handshake, liveness, knobs; no subject |
 //!
-//! **THE SEVEN MODEL-INFERENCE VERBS ARE ALL ONE SHAPE, and that is a finding rather than a
-//! convenience.** A conversational completion, a vector encoding, a moderation, an image, a transcription, a
-//! speech synthesis and a rerank are the SAME exchange: name a model, hand it arguments, get
-//! content or an error back. Everything that differs between them — does it stream, does it report
-//! usage, is the body multipart, is the response bytes rather than JSON — is ALREADY an
-//! `OperationHandler` fact and has been since this module's first header said so ("it carries NO
-//! capability booleans"). What was left on the tag after those facts moved to the vtable was the
-//! endpoint's NAME, which is what now rides in `name`.
+//! Which of a plane's methods lands on which row is the plane's declaration, not this file's.
+//!
+//! **MANY ENDPOINTS OF ONE FAMILY MAY BE ONE SHAPE, and that is a finding rather than a
+//! convenience.** Endpoints that differ only in what they compute are the SAME exchange: name a
+//! target, hand it arguments, get content or an error back. Everything that differs between them —
+//! does it stream, does it report usage, is the body multipart, is the response bytes rather than
+//! JSON — is ALREADY an `OperationHandler` fact and has been since this module's first header said
+//! so ("it carries NO capability booleans"). What was left on the tag after those facts moved to
+//! the vtable was the endpoint's NAME, which is what now rides in `name`.
 //!
 //! **INCREMENTAL DELIVERY IS NOT AN OPERATION**, for the same reason and unchanged: `wants_stream()` is an
-//! `OperationHandler` fact, which is why a delegation plane's `message/stream` and `message/send` are
-//! one shape.
+//! `OperationHandler` fact, which is why a send and its incrementally answered twin are one shape.
 //!
-//! **Both directions ride the same shapes.** busbar-as-client calling `tools/list` upstream is a
+//! **Both directions ride the same shapes.** busbar-as-client listing an upstream's catalogue is a
 //! `Catalogue` egress; busbar-as-server answering it is a `Catalogue` ingress.
 //!
 //! ## WHAT IS LOAD-BEARING TODAY, STATED RATHER THAN CLAIMED
 //!
-//! Two of the six carry traffic: [`OpShape::Invoke`] (all seven model-inference verbs plus a callable-target
-//! plane's `tools/call`) and [`OpShape::Subscribe`] (a callable-target plane's `resources/{,un}subscribe`).
-//! Those two are the ones with an IR subclass and a constructor. The other four are declared AHEAD
-//! of the cells that will construct them, which is the same deliberate posture the previous header
-//! took and for the same reason: their arrival is what makes every exhaustive match a compile error
-//! until it has an answer.
+//! Two of the six carry traffic: [`OpShape::Invoke`] and [`OpShape::Subscribe`]. Those two are the
+//! ones with an IR subclass and a constructor. The other four are declared AHEAD of the cells that
+//! will construct them, which is the same deliberate posture the previous header took and for the
+//! same reason: their arrival is what makes every exhaustive match a compile error until it has an
+//! answer.
 //!
 //! ## Operation names
 //!
@@ -113,11 +113,11 @@ pub enum OpShape {
     /// header. That is a property of the SUBSTRATE, not of this axis.
     Task,
     /// Registration and deregistration of a callback or a stream. The subject is the SUBSCRIPTION,
-    /// not the events: delivering them is the transport's business, and a shape that tried to model
-    /// the delivery would be modelling a channel rather than a request.
+    /// not the events: delivering them is the transport's business, and a shape that tried to
+    /// describe the delivery would be describing a channel rather than a request.
     Subscribe,
     /// Handshake, liveness and knobs — the exchanges that are ABOUT the connection rather than about
-    /// a payload. Small in, small out, no model, no billing subject.
+    /// a payload. Small in, small out, no invoked target, no billing subject.
     Control,
 }
 
@@ -177,14 +177,6 @@ pub enum OpVerb {
 }
 
 impl OpVerb {
-    pub const CHAT: OpVerb = OpVerb::named_invoke("chat");
-    pub const EMBEDDINGS: OpVerb = OpVerb::named_invoke("embeddings");
-    pub const MODERATION: OpVerb = OpVerb::named_invoke("moderation");
-    pub const IMAGE: OpVerb = OpVerb::named_invoke("image");
-    pub const TRANSCRIPTION: OpVerb = OpVerb::named_invoke("transcription");
-    pub const SPEECH: OpVerb = OpVerb::named_invoke("speech");
-    pub const RERANK: OpVerb = OpVerb::named_invoke("rerank");
-
     pub const INVOKE: OpVerb = OpVerb::of(OpShape::Invoke);
     pub const CATALOGUE: OpVerb = OpVerb::of(OpShape::Catalogue);
     pub const FETCH: OpVerb = OpVerb::of(OpShape::Fetch);
@@ -202,12 +194,11 @@ impl OpVerb {
         OpVerb::CONTROL,
     ];
 
-    /// Build an `Invoke` constant with a protocol-specific name.
-    const fn named_invoke(name: &'static str) -> OpVerb {
-        OpVerb::Verb {
-            op: OpShape::Invoke,
-            name,
-        }
+    /// A PLANE-DECLARED verb: one of the core's shapes plus the plane's own wire word. `const` and
+    /// `'static` so it is meant to seed a `const` in the declaring plane's module, never a word read off
+    /// a request.
+    pub const fn declared(op: OpShape, name: &'static str) -> OpVerb {
+        OpVerb::Verb { op, name }
     }
 
     /// Build the generic verb for a shape using the shape's own name.

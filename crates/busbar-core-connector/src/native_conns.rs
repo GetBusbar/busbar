@@ -17,7 +17,7 @@
 //! MEMORY: nothing is made for an entry before its open; the entry keeps the request's head (wiped when sent) and
 //! the body the opener lent (a shared reference, never a copy); it keeps no read buffer: every piece goes straight
 //! from the connection into the caller's buffer. Reuse of an idle connection is HTTP keep-alive, bounded by the
-//! deployment's `limits.pool_max_idle_per_host` (connections kept per key) and `limits.pool_idle_timeout_secs`
+//! deployment's idle-connections-per-host limit (connections kept per key) and its idle timeout
 //! (how long one is kept), the same posture the framed reuse set holds ([`crate::reuse::ReusePosture`]). An idle
 //! connection holds its socket, its TLS state and its framer's session: no stream, nothing queued.
 //!
@@ -979,8 +979,8 @@ impl CoreIdle {
 /// no socket is polled from another core. The cores' sets are made at the first connection kept (one slot per
 /// worker shard, `reuse set::shard_count`: the machine's parallelism, at most 16), not at start.
 ///
-/// Bound, per core: `limits.pool_max_idle_per_host` connections per key (the deployment's posture, the figure the
-/// framed reuse set holds), each for at most `limits.pool_idle_timeout_secs`; an empty key is removed with its list, so
+/// Bound, per core: the deployment's idle-connections-per-host limit of connections per key (its posture, the figure the
+/// framed reuse set holds), each for at most its idle timeout; an empty key is removed with its list, so
 /// nothing is held for a destination with no idle connection.
 pub(crate) struct Idle {
     pub(crate) cores: std::sync::OnceLock<Box<[CoreIdle]>>,
@@ -1224,8 +1224,9 @@ impl super::Connector {
         Ok((anchors, authority, anchored_as))
     }
 
-    /// The head defaults of a native need at `target` (empty = the need's own): the carrier's own client lines,
-    /// and the host states the body's length (the framer is handed it as `H_BODY_LEN`).
+    /// The head defaults of a native need at `target` (empty = the need's own): the carrier's own client lines
+    /// and the lines its transport declares it writes itself (`D_OWNED_HEAD`); the host states the body's length
+    /// (the framer is handed it as `H_BODY_LEN`).
     pub(crate) fn native_head(
         &self,
         native: &NativeNeed,
@@ -1236,14 +1237,16 @@ impl super::Connector {
             (named, _) => named,
         };
         let located = super::native_dial::locate(target).map_err(|_| ConnError::Refused)?;
-        let lines = self
-            .native
-            .get()
-            .and_then(|natives| natives.client_lines(located.carrier))
+        let natives = self.native.get().ok_or(ConnError::Refused)?;
+        let lines = natives
+            .client_lines(located.carrier)
             .ok_or(ConnError::Refused)?;
+        // The lines the carrying transport declared it writes itself (`D_OWNED_HEAD`), shared.
+        let carrier = natives.carrier(located.carrier).ok_or(ConnError::Refused)?;
         Ok(busbar_contract::conn::HeadDefaults {
             lines: Arc::clone(lines),
             states_length: true,
+            owned: Arc::clone(&carrier.owned_head),
         })
     }
 

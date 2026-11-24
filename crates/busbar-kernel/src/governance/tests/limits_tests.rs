@@ -747,7 +747,7 @@ fn pooled(metric: LimitMetric, amount: u64, per: LimitWindow, pool: &str) -> Lim
         metric,
         amount,
         per: Some(per),
-        scope: Some(ScopeRef::pool(pool)),
+        scope: Some(ScopeRef::set(pool)),
         on_exhaust: None,
         downgrade_to: None,
         on_exhaustion: None,
@@ -903,7 +903,7 @@ async fn budget_block_carries_downgrade_target() {
     let g = gov().await;
     let mut teach = pooled(LimitMetric::Budget, 25, LimitWindow::Day, "frontier");
     teach.on_exhaust = Some(crate::config::groups::OnExhaust::Downgrade);
-    teach.downgrade_to = Some(ScopeRef::pool("value"));
+    teach.downgrade_to = Some(ScopeRef::set("value"));
     let cm = model_with_card(&[("team", group_cfg(None, true, vec![teach]))], 10, &[]);
     let k = key("vk_dg", Some("team"));
     let now = 1_700_000_000;
@@ -924,7 +924,7 @@ async fn budget_block_carries_downgrade_target() {
     let g2 = gov().await;
     let mut tight = pooled(LimitMetric::Budget, 25, LimitWindow::Day, "frontier");
     tight.on_exhaust = Some(crate::config::groups::OnExhaust::Downgrade);
-    tight.downgrade_to = Some(ScopeRef::pool("value"));
+    tight.downgrade_to = Some(ScopeRef::set("value"));
     let loose = pooled(LimitMetric::Budget, 100, LimitWindow::Day, "frontier");
     let cm2 = model_with_card(
         &[("team", group_cfg(None, true, vec![loose, tight]))],
@@ -1020,7 +1020,7 @@ async fn an_open_class_the_present_card_does_not_price_refuses_and_absent_reads_
         busbar_kernel_ledger::cost::LedgerEntry::new("rerank", 0).with_whole("search_units", 1);
     let priced = busbar_kernel_ledger::cost::price_ledger(
         &[entry],
-        &busbar_kernel_ledger::cost::History::opening(cm.card().clone(), 0),
+        &busbar_kernel_ledger::cost::History::opening(cm.rate_card().clone(), 0),
     );
     assert!(
         matches!(
@@ -1091,7 +1091,7 @@ static TOKEN_FAMILY_PLANE: crate::plane_driver::registry::PlaneDecl =
             want_keys: &[],
         },
         wire_format_names: |_| &[],
-        provider_dialects: |_| &[],
+        provider_protocols: |_| &[],
         claims: |_| Vec::new(),
         admission: |_| None,
         build: |_, _| None,
@@ -1207,7 +1207,7 @@ async fn metered(g: &GovState, key_id: &str, model: &str, n: u64, now: u64) {
             scale: 0,
             key_id: key_id.to_string(),
             bucket: crate::governance::metering_bucket(now),
-            model: model.to_string(),
+            lane: model.to_string(),
             provider: String::new(),
             requests: 1,
             billable_requests: 1,
@@ -1265,8 +1265,8 @@ async fn an_adjust_moves_the_key_group_and_metrics_reads_of_the_budget_book() {
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -200_000i64)]);
     let adjustment = super::Adjustment {
         key_id: &k.id,
-        pool: "",
-        model: "m",
+        set: "",
+        lane: "m",
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms: now * 1_000,
@@ -1312,8 +1312,8 @@ async fn an_adjust_larger_than_its_segment_is_refused_and_moves_nothing() {
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -1_001i64)]);
     let adjustment = super::Adjustment {
         key_id: &k.id,
-        pool: "",
-        model: "m",
+        set: "",
+        lane: "m",
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms: now * 1_000,
@@ -1343,7 +1343,7 @@ async fn an_adjust_larger_than_its_segment_is_refused_and_moves_nothing() {
     );
 
     let other_lane = super::Adjustment {
-        model: "never-served",
+        lane: "never-served",
         delta: &BTreeMap::from([(UNIT_INPUT.to_string(), -1i64)]),
         ..adjustment
     };
@@ -1401,8 +1401,8 @@ async fn admit_after_adjust(id: &'static str, recorded: u64, corrected: u64) -> 
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), signed(corrected) - signed(recorded))]);
     let adjustment = super::Adjustment {
         key_id: &k.id,
-        pool: "",
-        model: "m",
+        set: "",
+        lane: "m",
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms: now * 1_000,
@@ -1474,8 +1474,8 @@ async fn q64_adjust(g: &GovState, cm: &CostBasis, id: &str, now: u64, pool: Opti
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -200_000i64)]);
     let adjustment = super::Adjustment {
         key_id: id,
-        pool: pool.unwrap_or(""),
-        model: "m",
+        set: pool.unwrap_or(""),
+        lane: "m",
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms: now * 1_000,
@@ -1596,7 +1596,7 @@ async fn minute_row(store: &CoreStore, bucket: &str, at: u64) -> (u64, u64, u64,
         .get_usage(bucket, crate::governance::budget_window("minute", at))
         .await
         .expect("the store reads");
-    let m = row.models.iter().find(|m| m.model == "m");
+    let m = row.lanes.iter().find(|m| m.lane == "m");
     let unit = |u: &str| {
         m.map(|m| {
             Count::from_stored(m.usage_units.get(u).copied().unwrap_or(0), m.scale)
@@ -2061,7 +2061,7 @@ async fn plane_fee_overflow_refuses_before_charging_any_bucket() {
     let map = g.budget.read(bucket);
     assert_eq!(map[bucket].requests, 0);
     assert_eq!(
-        map[bucket].models[0].cur["per_request"],
+        map[bucket].lanes[0].cur["per_request"],
         busbar_contract::count::MAX
     );
 }
@@ -2144,7 +2144,7 @@ async fn all_class_total_overflow_leaves_every_chain_bucket_and_meter_unchanged(
         &BTreeMap::from([("widgets".into(), busbar_contract::count::MAX)]),
     )
     .unwrap();
-    let before = full.models[0].cur.clone();
+    let before = full.lanes[0].cur.clone();
     g.budget.write(bucket).insert(bucket.into(), full);
     let result = g.record_counts_served_in_era(
         &cm,
@@ -2159,9 +2159,9 @@ async fn all_class_total_overflow_leaves_every_chain_bucket_and_meter_unchanged(
     assert_eq!(result, Err(CountError::Overflow));
     assert!(!g.budget.read(&k.id).contains_key(k.id.as_str()));
     let cells = g.budget.read(bucket);
-    assert_eq!(cells[bucket].models.len(), 1);
+    assert_eq!(cells[bucket].lanes.len(), 1);
     assert_eq!(
-        cells[bucket].models[0].cur, before,
+        cells[bucket].lanes[0].cur, before,
         "a refused report changes no count"
     );
     drop(cells);
@@ -2228,7 +2228,7 @@ static CLASS_PARENT_PLANE: crate::plane_driver::registry::PlaneDecl =
             want_keys: &[],
         },
         wire_format_names: |_| &[],
-        provider_dialects: |_| &[],
+        provider_protocols: |_| &[],
         claims: |_| Vec::new(),
         admission: |_| None,
         build: |_, _| None,
@@ -2285,7 +2285,7 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
     assert_eq!(cell.total_tier("input"), whole_count(7));
     assert_eq!(cell.total_tier("batch"), whole_count(7));
     assert_eq!(cell.total_tokens(), whole_count(7));
-    assert_eq!(cell.models[0].cur, counts);
+    assert_eq!(cell.lanes[0].cur, counts);
     let mut meter = MeterCounts::request();
     meter
         .try_merge_units(counts.iter().map(|(class, n)| (class, *n)))
@@ -2309,7 +2309,7 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
     .unwrap();
     assert_eq!(cell.total_tier("input"), whole_count(9));
     assert_eq!(cell.total_tokens(), whole_count(9));
-    assert_eq!(cell.models.len(), 2);
+    assert_eq!(cell.lanes.len(), 2);
     let overflow = BTreeMap::from([
         ("part_a".into(), Count::from_micros(i128::MAX)),
         ("part_b".into(), Count::ONE),

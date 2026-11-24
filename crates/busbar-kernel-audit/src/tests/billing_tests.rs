@@ -45,7 +45,7 @@ fn facts(attempts: u32) -> BillingFacts {
                     preparation,
                     dispatch: Some(preparation),
                 },
-                kind: TargetKind::Model,
+                kind: TargetKind::Lane,
                 instance: "p".into(),
                 lane: "p\u{1f}model".into(),
                 provider: Some("configured".into()),
@@ -373,7 +373,7 @@ fn a_v9_line_with_billing_seals_the_delegate_tail_after_the_minted_via_tail() {
             labels: vec![("label".into(), "value".into())],
         };
         line.unit.minted_via = Some(MintedVia {
-            issuer: "oauth_as".into(),
+            issuer: "issuer".into(),
             client: "client-1".into(),
         });
         line.unit.delegate = delegate;

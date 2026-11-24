@@ -32,7 +32,7 @@ fn sample_key() -> VirtualKey {
         id: "vk_1".to_string(),
         generation_hash: "deadbeefdeadbeef".to_string(),
         name: "test".to_string(),
-        allowed_scopes: Some(vec![ScopeRef::pool("p")]),
+        allowed_scopes: Some(vec![ScopeRef::set("p")]),
         enabled: true,
         created_at: 42,
         group: Some("growth".to_string()),
@@ -70,7 +70,7 @@ fn scope_allowed_pool_kind_c6_semantics() {
     let mut k = sample_key();
     k.allowed_scopes = None;
     assert!(k.scope_allowed("pool", "anything"), "omitted = all scopes");
-    k.allowed_scopes = Some(vec![ScopeRef::pool("fast")]);
+    k.allowed_scopes = Some(vec![ScopeRef::set("fast")]);
     assert!(k.scope_allowed("pool", "fast"));
     assert!(!k.scope_allowed("pool", "cold"));
     k.allowed_scopes = Some(Vec::new());
@@ -85,7 +85,7 @@ fn scope_allowed_pool_kind_c6_semantics() {
 fn scope_allowed_cross_kind_is_fail_closed() {
     let mut k = sample_key();
 
-    k.allowed_scopes = Some(vec![ScopeRef::pool("fast")]);
+    k.allowed_scopes = Some(vec![ScopeRef::set("fast")]);
     assert!(k.scope_allowed("pool", "fast"));
     for future_kind in ["grid_server", "agent", "some_kind_not_invented_yet"] {
         assert!(
@@ -115,7 +115,7 @@ fn scope_allowed_cross_kind_is_fail_closed() {
 #[test]
 fn scope_allowed_is_kind_specific() {
     let mut k = sample_key();
-    k.allowed_scopes = Some(vec![ScopeRef::pool("fast")]);
+    k.allowed_scopes = Some(vec![ScopeRef::set("fast")]);
     assert!(k.scope_allowed("pool", "fast"));
     assert!(
         !k.scope_allowed("grid_server", "fast"),
@@ -127,7 +127,7 @@ fn scope_allowed_is_kind_specific() {
 #[test]
 fn allowed_pools_wire_shape_is_byte_identical_to_pre_generalization() {
     let mut k = sample_key();
-    k.allowed_scopes = Some(vec![ScopeRef::pool("fast"), ScopeRef::pool("slow")]);
+    k.allowed_scopes = Some(vec![ScopeRef::set("fast"), ScopeRef::set("slow")]);
     let json = crate::json::to_string(&k).unwrap();
     assert!(
         json.contains(r#""allowed_pools":["fast","slow"]"#),
@@ -143,7 +143,7 @@ fn allowed_pools_wire_shape_is_byte_identical_to_pre_generalization() {
     let back: VirtualKey = crate::json::parse_str(legacy_wire).unwrap();
     assert_eq!(
         back.allowed_scopes,
-        Some(vec![ScopeRef::pool("fast"), ScopeRef::pool("slow")])
+        Some(vec![ScopeRef::set("fast"), ScopeRef::set("slow")])
     );
 
     let round: VirtualKey = crate::json::parse_str(&json).unwrap();
@@ -207,7 +207,7 @@ fn attribution_fields_round_trip_and_are_backward_compatible() {
 fn scope_kinds_survive_store_round_trip() {
     let mut k = sample_key();
     k.allowed_scopes = Some(vec![
-        ScopeRef::pool("fast"),
+        ScopeRef::set("fast"),
         ScopeRef {
             kind: "grid_server".into(),
             value: "filesystem".into(),
@@ -366,22 +366,22 @@ fn credential_meta_is_live_checks_revocation_and_expiry() {
     );
 }
 
-/// The ledger's additive delta application: model rows materialize on first sight, tiers
+/// The ledger's additive delta application: lane rows materialize on first sight, tiers
 #[test]
 fn usage_ledger_applies_deltas_and_floors_at_zero() {
     let mut l = UsageLedger::default();
     l.checked_apply_delta(&UsageDelta {
         requests: 2,
         billable_requests: 2,
-        models: vec![ModelTokensDelta {
+        lanes: vec![LaneTokensDelta {
             scale: 0,
-            model: "gpt-5".to_string(),
+            lane: "gpt-5".to_string(),
             usage_units: units(100, 50, 10, 5),
         }],
     })
     .unwrap();
     assert_eq!(l.requests, 2);
-    let m = &l.models[0];
+    let m = &l.lanes[0];
     assert_eq!(
         (
             m.tier(UNIT_INPUT),
@@ -396,28 +396,28 @@ fn usage_ledger_applies_deltas_and_floors_at_zero() {
     l.checked_apply_delta(&UsageDelta {
         requests: 1,
         billable_requests: 1,
-        models: vec![ModelTokensDelta {
+        lanes: vec![LaneTokensDelta {
             scale: 0,
-            model: "haiku".to_string(),
+            lane: "haiku".to_string(),
             usage_units: units(7, 3, 0, 0),
         }],
     })
     .unwrap();
-    assert_eq!(l.models.len(), 2);
+    assert_eq!(l.lanes.len(), 2);
     assert_eq!(l.total_input(), 107_000_000);
 
     l.checked_apply_delta(&UsageDelta {
         requests: -10,
         billable_requests: -10,
-        models: vec![ModelTokensDelta {
+        lanes: vec![LaneTokensDelta {
             scale: 0,
-            model: "haiku".to_string(),
+            lane: "haiku".to_string(),
             usage_units: units(-1000, -1, 0, 0),
         }],
     })
     .unwrap();
     assert_eq!(l.requests, 0);
-    let h = l.models.iter().find(|m| m.model == "haiku").unwrap();
+    let h = l.lanes.iter().find(|m| m.lane == "haiku").unwrap();
     assert_eq!((h.tier(UNIT_INPUT), h.tier(UNIT_OUTPUT)), (0, 2_000_000));
 }
 
@@ -446,19 +446,19 @@ fn credential_secret_plaintext_extracts_v1_plain_only() {
 
 #[test]
 fn model_tokens_is_zero_requires_every_unit_zero() {
-    assert!(ModelTokens::default().is_zero());
+    assert!(LaneTokens::default().is_zero());
     for u in RESERVED_UNITS {
-        let m = ModelTokens {
+        let m = LaneTokens {
             scale: 0,
-            model: "m".into(),
+            lane: "m".into(),
             usage_units: std::collections::BTreeMap::from([(u.to_string(), 1i128)]),
         };
         assert!(!m.is_zero(), "a nonzero {u} tier is not zero");
     }
 
-    let m = ModelTokens {
+    let m = LaneTokens {
         scale: 0,
-        model: "m".into(),
+        lane: "m".into(),
         usage_units: std::collections::BTreeMap::from([("audio".to_string(), 1i128)]),
     };
     assert!(!m.is_zero());
@@ -466,16 +466,16 @@ fn model_tokens_is_zero_requires_every_unit_zero() {
 
 #[test]
 fn model_tokens_delta_is_zero_requires_every_unit_zero() {
-    assert!(ModelTokensDelta::default().is_zero());
-    let d = ModelTokensDelta {
+    assert!(LaneTokensDelta::default().is_zero());
+    let d = LaneTokensDelta {
         scale: 0,
-        model: "m".into(),
+        lane: "m".into(),
         usage_units: units(1, 0, 0, 0),
     };
     assert!(!d.is_zero());
-    let d = ModelTokensDelta {
+    let d = LaneTokensDelta {
         scale: 0,
-        model: "m".into(),
+        lane: "m".into(),
         usage_units: units(0, -1, 0, 0),
     };
     assert!(!d.is_zero());
@@ -495,9 +495,9 @@ fn usage_delta_is_zero_requires_requests_billable_and_every_model_zero() {
     }
     .is_zero());
     assert!(!UsageDelta {
-        models: vec![ModelTokensDelta {
+        lanes: vec![LaneTokensDelta {
             scale: 0,
-            model: "m".to_string(),
+            lane: "m".to_string(),
             usage_units: units(1, 0, 0, 0),
         }],
         ..Default::default()
@@ -537,23 +537,23 @@ fn plane_record_envelope_round_trips_through_the_store_seam_encoding() {
     }
 }
 
-/// An all-empty `ModelTokens` serializes to just `{"model":…}` (skip-if-empty), and an old row with
+/// An all-empty `LaneTokens` serializes to just `{"lane":…}` (skip-if-empty), and an old row with
 #[test]
 fn model_tokens_usage_units_is_the_sole_representation() {
-    let reserved = ModelTokens {
+    let reserved = LaneTokens {
         scale: 0,
-        model: "gpt-x".into(),
+        lane: "gpt-x".into(),
         usage_units: units(10, 20, 0, 0),
     };
     let json = crate::json::to_string(&reserved).unwrap();
     assert!(json.contains("usage_units") && json.contains("\"input\":10"));
 
-    let rt: ModelTokens = crate::json::parse_str(&json).unwrap();
+    let rt: LaneTokens = crate::json::parse_str(&json).unwrap();
     assert_eq!(rt, reserved);
 
-    let empty = ModelTokens {
+    let empty = LaneTokens {
         scale: 0,
-        model: "z".into(),
+        lane: "z".into(),
         usage_units: std::collections::BTreeMap::new(),
     };
     let ej = crate::json::to_string(&empty).unwrap();
@@ -561,8 +561,7 @@ fn model_tokens_usage_units_is_the_sole_representation() {
 
     let mut mixed = reserved.clone();
     mixed.usage_units.insert("classifications".into(), 3);
-    let rt2: ModelTokens =
-        crate::json::parse_str(&crate::json::to_string(&mixed).unwrap()).unwrap();
+    let rt2: LaneTokens = crate::json::parse_str(&crate::json::to_string(&mixed).unwrap()).unwrap();
     assert_eq!(rt2, mixed);
 }
 
@@ -570,33 +569,33 @@ fn model_tokens_usage_units_is_the_sole_representation() {
 #[test]
 fn checked_model_delta_folds_usage_units_flooring_at_zero() {
     let mut ledger = UsageLedger::default();
-    let mut d1 = ModelTokensDelta {
+    let mut d1 = LaneTokensDelta {
         scale: 0,
-        model: "m".into(),
+        lane: "m".into(),
         usage_units: units(0, 0, 0, 0),
     };
     d1.usage_units.insert("search".into(), 5);
     ledger
         .checked_apply_delta(&UsageDelta {
-            models: vec![d1],
+            lanes: vec![d1],
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(ledger.models[0].usage_units.get("search"), Some(&5_000_000));
+    assert_eq!(ledger.lanes[0].usage_units.get("search"), Some(&5_000_000));
 
-    let mut d2 = ModelTokensDelta {
+    let mut d2 = LaneTokensDelta {
         scale: 0,
-        model: "m".into(),
+        lane: "m".into(),
         usage_units: std::collections::BTreeMap::new(),
     };
     d2.usage_units.insert("search".into(), -9);
     ledger
         .checked_apply_delta(&UsageDelta {
-            models: vec![d2],
+            lanes: vec![d2],
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(ledger.models[0].usage_units.get("search"), Some(&0));
+    assert_eq!(ledger.lanes[0].usage_units.get("search"), Some(&0));
 }
 
 #[test]
@@ -638,7 +637,7 @@ fn every_field_key() -> VirtualKey {
         generation_hash: "generation".to_string(),
         name: "all".to_string(),
         allowed_scopes: Some(vec![
-            ScopeRef::pool("p"),
+            ScopeRef::set("p"),
             ScopeRef {
                 kind: "agent".to_string(),
                 value: "worker".to_string(),
@@ -696,16 +695,16 @@ fn two_lane_ledger() -> UsageLedger {
     let lane = |name: &str, base: i128| {
         let mut usage_units = units(base, base * 2, base * 3, base * 4);
         usage_units.insert("widgets".to_string(), base * 5);
-        ModelTokens {
+        LaneTokens {
             scale: 0,
-            model: name.to_string(),
+            lane: name.to_string(),
             usage_units,
         }
     };
     UsageLedger {
         requests: 3,
         billable_requests: 3,
-        models: vec![lane("alpha", 1), lane("beta", 10)],
+        lanes: vec![lane("alpha", 1), lane("beta", 10)],
     }
 }
 
@@ -756,15 +755,15 @@ fn total_where_counts_only_what_the_predicate_names() {
 /// `total_where` saturates like the other totals instead of overflowing.
 #[test]
 fn total_where_saturates() {
-    let lane = |name: &str| ModelTokens {
+    let lane = |name: &str| LaneTokens {
         scale: 0,
-        model: name.to_string(),
+        lane: name.to_string(),
         usage_units: std::collections::BTreeMap::from([("widgets".to_string(), i128::MAX)]),
     };
     let l = UsageLedger {
         requests: 0,
         billable_requests: 0,
-        models: vec![lane("alpha"), lane("beta")],
+        lanes: vec![lane("alpha"), lane("beta")],
     };
     assert_eq!(l.total_where(|_, class| class == "widgets"), i128::MAX);
 }

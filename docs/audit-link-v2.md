@@ -106,7 +106,7 @@ verifier refuses a count that differs from the array's length. The field table, 
 | 61 | `labels[].value` | text |
 | 62 | `billing_version` | number |
 | 63 | `billing_revision` | number |
-| 64 | `billing_request_pool` | text |
+| 64 | `billing_request_set` | text |
 | 65 | `billing_routing_generation` | number |
 | 66 | `billing_era_at` | number |
 | 67 | `billing_era_entry_present` | number |
@@ -140,8 +140,8 @@ verifier refuses a count that differs from the array's length. The field table, 
 | 95 | `billing_partitions[].lane` | text |
 | 96 | `billing_partitions[].provider_present` | number |
 | 97 | `billing_partitions[].provider` | text |
-| 98 | `billing_partitions[].selected_pool_present` | number |
-| 99 | `billing_partitions[].selected_pool` | text |
+| 98 | `billing_partitions[].selected_set_present` | number |
+| 99 | `billing_partitions[].selected_set` | text |
 | 100 | `billing_partitions[].resource_present` | number |
 | 101 | `billing_partitions[].resource` | text |
 | 102 | `billing_partitions[].transport` | text |
@@ -241,8 +241,8 @@ Scope is `session` or `attempt`; session ordinals are zero/absent. Preparation
 ordinals are strictly increasing; committed dispatch ordinals are consecutive, and only a
 committed preparation carries a dispatch ordinal or bills a class. The session partition is the
 first row, of kind `session`, and repeats the session origin's instance and lane with no
-provider, selected pool, resource or transport; an attempt has a selected pool and a transport.
-Target kinds are `session`, `model`, `registration`. Transport is absent for a
+provider, selected set, resource or transport; an attempt has a selected set and a transport.
+Target kinds are `session`, `lane`, `registration`. Transport is absent for a
 session, otherwise `prepared`, `committed`, `no_send`. Finality is `complete`,
 `partial`, `unknown`. A lane is its instance, U+001F, then a subject; the session origin's lane
 has the empty subject and the session origin has no provider. Logical request is `none`,

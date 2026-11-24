@@ -97,9 +97,9 @@ pub enum AdminError {
     /// 503, and a `Retry-After` header of `retry_after_s` (r5 envelope, `retryable: true`). First user: a plugin
     /// inspection that is busy, past its deadline, or at its cap (DES-443 r3).
     RetryLater { text: String, retry_after_s: u32 },
-    /// A usage read over a class the rate card in force does not price (#42: a card is PRESENT, so
+    /// A usage read over a class the rate card in force does not price (#42: a rate card is PRESENT, so
     /// an unpriced class refuses rather than reading 0). `code = unpriced_class`, 409: the state
-    /// of the card, not the request, is what a retry cannot fix. `class` is `None` when the card
+    /// of the rate card, not the request, is what a retry cannot fix. `class` is `None` when the rate card
     /// names no entry for the lane at all (then no class of it is priced).
     UnpricedClass { lane: String, class: Option<String> },
     /// A plugin refused in its own words: a settings push the hook refused or did not acknowledge
@@ -301,7 +301,7 @@ impl From<busbar_kernel::config::transaction::TxnError> for AdminError {
 /// `api_revision_moves_with_the_document_shape` pins it to a digest of the document's structure.
 pub const ADMIN_API_REVISION: u32 = 22;
 
-/// `GET /api/v1/admin/info`: this node's identity (ADMIN-API-1.6-ONE-MODEL §10.1), the admin API
+/// `GET /api/v1/admin/info`: this node's identity (ADMIN-API-1.6 §10.1), the admin API
 /// revision it serves and the compiled-in build proof. Every admin credential reads it, so it names
 /// no topology and no process-local counter: node lease rows are the `core/process` view `nodes`,
 /// counts come from `/kinds`, and the `/kinds` ETag is the discovery revision.
@@ -453,7 +453,7 @@ pub struct BuildInfo {
     pub weighted_floor: bool,
 }
 
-/// `InfoView.crypto` (ADMIN-API-1.6-ONE-MODEL §10.1, E-17): the one validated-mode answer, the same
+/// `InfoView.crypto` (ADMIN-API-1.6 §10.1, E-17): the one validated-mode answer, the same
 /// values `core/process` `state.crypto` serves.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
@@ -503,26 +503,27 @@ pub struct InfoWarning {
     pub since_ms: u64,
 }
 
-/// The LIVE per-pool detail (the `core/routing` view `pools`), the reliability/capacity dashboard
+/// The LIVE per-member-set detail (the `core/routing` member-set view), the reliability/capacity dashboard
 /// data: each member's breaker state, concurrency headroom, in-flight
 /// count, latency EWMA, and success/error tallies, read from the SAME store signals the routing seam
 /// ranks on. No request content, no credentials.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct PoolDetailView {
+pub struct MemberSetDetailView {
     pub name: String,
-    pub members: Vec<PoolMemberStatusView>,
+    pub members: Vec<MemberStatusView>,
 }
 
-/// One member's live status within a pool. The breaker signal is the release-exposed
+/// One member's live status within a member set. The breaker signal is the release-exposed
 /// `usable`/`cooldown_remaining_seconds` pair (a lane in breaker cooldown reports `usable: false` with the
 /// seconds remaining), the same summary `/stats` surfaces.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct PoolMemberStatusView {
-    pub model: String,
-    /// The provider the member's model lane routes through, read from the same running lane as
-    /// `model`. Empty only when the lane is absent from the running tables (as `model` is then).
+pub struct MemberStatusView {
+    pub member: String,
+    /// The provider the member's lane routes through, read from the same running lane as the
+    /// member name. Empty only when the lane is absent from the running tables (as the member name
+    /// is then).
     pub provider: String,
     pub weight: u32,
     /// Whether the lane can currently take dispatch (breaker closed / recovered). `false` while a
@@ -530,7 +531,7 @@ pub struct PoolMemberStatusView {
     pub usable: bool,
     /// Seconds until a tripped breaker's cooldown elapses; `0` when not cooling down.
     pub cooldown_remaining_seconds: u64,
-    /// Free concurrency slots on this lane right now (lane-global; permits are shared across pools).
+    /// Free concurrency slots on this lane right now (lane-global; permits are shared across member sets).
     pub available_concurrency: usize,
     /// In-flight requests on this lane right now.
     pub inflight: i64,
@@ -546,19 +547,19 @@ pub struct PoolMemberStatusView {
     /// count instead of trying to catch the live edge. Carried across config apply and
     /// restart with the rest of the learned health.
     pub trip_count: u64,
-    /// Epoch seconds of the most recent trip; `None` = never tripped. The `core/routing` view
-    /// `pools` serves it multiplied by 1000, as epoch milliseconds.
+    /// Epoch seconds of the most recent trip; `None` = never tripped. The `core/routing`
+    /// member-set view serves it multiplied by 1000, as epoch milliseconds.
     pub last_trip_at: Option<u64>,
 }
 
-/// A provider in the topology read (`GET /api/v1/admin/providers`): the provider name + how many model
+/// A provider in the topology read (`GET /api/v1/admin/providers`): the provider name + how many member
 /// lanes route through it.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct ProviderView {
     #[serde(rename = "provider")]
     pub upstream: String,
-    pub model_count: usize,
+    pub member_count: usize,
 }
 
 /// One entry of the effective connection library (the `library` member of `GET /api/v1/admin/config`,
@@ -570,7 +571,7 @@ pub struct ProviderView {
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct LibraryEntryView {
     pub name: String,
-    /// The dialect word the entry speaks.
+    /// The protocol-family word the entry speaks.
     pub protocol: String,
     /// Stated in the operator's document (`true`), or shipped in the catalog only (`false`).
     pub deployed: bool,
@@ -624,10 +625,11 @@ pub struct InsecureTransportView {
 /// [`HookView::settings_keys`]). `global` reports whether the hook fires on EVERY request. There is
 /// no `global_hooks:` config key to write: 1.5.3 deleted it, and a hook is now DEFINED once in the
 /// top-level `hooks:` named map (its `module:` naming the `kind: hook` plugin that backs it) and
-/// ATTACHED by bare name, at the reserved all-pools key `pools.hooks:`, which is what makes it
-/// global, or at one pool's own `hooks:` list. On THIS API the same hook is written with
-/// `global: true`; the wire and the config file are deliberately different surfaces. Live connection
-/// status (`health`) is a separate endpoint. Additive-only.
+/// ATTACHED by bare name, at the reserved all-member-sets key `<root term>.hooks:` of a plane's
+/// declared root section, which is what makes it global, or at one member set's own `hooks:` list.
+/// On THIS API the same hook is written with `global: true`; the wire and the config file are
+/// deliberately different surfaces. Live connection status (`health`) is a separate endpoint.
+/// Additive-only.
 ///
 /// `groups:` and `phase:` are the config-file SELECTION axes (which callers, which pipeline stages),
 /// and this view used to omit both. That was not a decision to keep them file-only: both are
@@ -674,7 +676,7 @@ pub struct HookView {
     pub settings_keys: Vec<String>,
     /// Whether this hook fires on every request (globally wired).
     pub global: bool,
-    /// Whether this hook replaces the default ordering hook for pools with no named base.
+    /// Whether this hook replaces the default ordering hook for member sets with no named base.
     pub default: bool,
     /// The canonical configured stage list. Empty selects the fixed core stages.
     pub phase: Vec<&'static str>,
@@ -696,14 +698,15 @@ pub struct HookView {
     pub health: Option<HookHealthView>,
 }
 
-/// One place a hook is attached (ADMIN-API-1.6 §8). `target` is `pools` (every pool),
-/// `pools.<pool>`, `<section>` (a plane section's own list) or `<section>.<instance>` (one plane
-/// instance's list); the same string is the `{target}` of `PUT|DELETE /hooks/{name}/attachments/{target}`.
+/// One place a hook is attached (ADMIN-API-1.6 §8). `target` is `<root term>` (every member
+/// set of a plane), `<root term>.<set>`, `<section>` (a plane section's own list) or
+/// `<section>.<instance>` (one plane instance's list); the same string is the `{target}` of
+/// `PUT|DELETE /hooks/{name}/attachments/{target}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct HookAttachment {
     pub target: String,
-    /// The plane instance, for `<section>.<instance>`; null for `pools` and `pools.<pool>`.
+    /// The plane instance, for `<section>.<instance>`; null for `<root term>` and `<root term>.<set>`.
     pub instance: Option<String>,
     /// Zero-based place in the target's list; the list is the firing order.
     pub position: u32,
@@ -762,11 +765,11 @@ pub struct GroupView {
     pub usage: Option<GroupUsageView>,
 }
 
-/// One limit inside a `GroupView`: an explicit `{ metric, amount, per, pool }` projection of a
+/// One limit inside a `GroupView`: an explicit metric, amount, window and scope projection of a
 /// config `LimitCfg`. The config file's compact `{ budget: 3000, per: month }` form is
 /// deserialize-only sugar; the read API projects it explicitly so a consumer never has to know
 /// the metric is the map key. `per` is `None` only for `concurrent` (an instantaneous gauge, no
-/// window); `pool` is present only on a pool-scoped limit.
+/// window); the scope is present only on a member-set-scoped limit.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct LimitView {
@@ -791,10 +794,10 @@ pub struct LimitView {
     /// The accounting window: `minute` | `hour` | `day` | `month` | `total`. Absent for `concurrent`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub per: Option<&'static str>,
-    /// The pool scope: present when the limit carries `pool: <name>` (it accounts and enforces
-    /// only that pool's traffic, per `(group, pool)`); absent for a group-wide limit.
-    #[serde(rename = "pool", skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
+    /// The member-set scope: present when the limit is scoped to one member set (it accounts and
+    /// enforces only that set's traffic, per `(group, set)`); absent for a group-wide limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_set: Option<String>,
     /// The budget-exhaustion behavior: `block` or `downgrade`. Absent = block (the default).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_exhaust: Option<&'static str>,
@@ -818,7 +821,7 @@ impl LimitView {
             of: l.of,
             amount: l.amount,
             per: l.per.map(|w| w.as_str()),
-            scope: l.scope.as_ref().map(|s| s.value.clone()),
+            member_set: l.scope.as_ref().map(|s| s.value.clone()),
             on_exhaust: l.on_exhaust.map(|e| match e {
                 busbar_kernel::config::groups::OnExhaust::Block => "block",
                 busbar_kernel::config::groups::OnExhaust::Downgrade => "downgrade",
@@ -846,10 +849,10 @@ impl GroupView {
 }
 
 /// `GET /groups/{name}/usage`: one group's DERIVED current-window usage, one row per
-/// enforcement bucket (each `(window, pool?)` its limits materialise), against that bucket's
+/// enforcement bucket (each `(window, set?)` its limits materialise), against that bucket's
 /// caps. The dashboard read: spend/tokens/requests per tier vs the budgets, straight off the
-/// ledger x the CURRENT rate card (reprice-on-read, nothing stored). The customer's self-service
-/// tool consumes this per group (`user:<sub>` leaf = one person's view) and re-scopes it.
+/// ledger x the CURRENT rate card (reprice-on-read, nothing stored). A self-service client
+/// consumes this per group (`user:<sub>` leaf = one person's view) and re-scopes it.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct GroupUsageView {
@@ -864,15 +867,15 @@ pub struct GroupUsageView {
     pub as_of: u64,
 }
 
-/// One `(window, pool?)` enforcement bucket's usage vs caps inside a [`GroupUsageView`].
+/// One `(window, set?)` enforcement bucket's usage vs caps inside a [`GroupUsageView`].
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct GroupBucketUsageView {
     /// The accounting window: `minute` | `hour` | `day` | `month` | `total`.
     pub window: &'static str,
-    /// The pool scope for a pool-qualified bucket; absent for a group-wide bucket.
-    #[serde(rename = "pool", skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
+    /// The member-set scope for a set-qualified bucket; absent for a group-wide bucket.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_set: Option<String>,
     /// Requests admitted this window (the requests-limit truth: failures are not refunded).
     pub requests: u64,
     /// Total tokens ledgered this window (all tiers).
@@ -925,7 +928,7 @@ pub struct HookHealthView {
     pub transport: HookTransportView,
     /// `Some(true)` = resolves to a loaded `kind: hook` plugin; `Some(false)` = it does not
     /// (wrong kind, or not installed/loaded), always `Some`, never `None`, as of 1.5.0's
-    /// in-process plugin model.
+    /// in-process plugin loading.
     pub reachable: Option<bool>,
     /// A short human note on the resolution (why `false`, or the resolved plugin's kind). Never a
     /// secret.
@@ -1108,7 +1111,7 @@ pub struct PluginInstallView {
 
 /// The result of removing a dynamic-library plugin (`DELETE /api/v1/admin/plugins/{file}`) — the
 /// library and its manifest sidecar are deleted from the plugins directory. `204 No Content` is the
-/// wire response; this view backs the OpenAPI schema for tooling that models a body.
+/// wire response; this view backs the OpenAPI schema for tooling that describes a body.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct PluginRemoveView {
@@ -1195,7 +1198,7 @@ impl<T> Page<T> {
 /// Composed from the same REDACTED reads as the individual endpoints (auth chain names, provider
 /// library, hook definitions, global-hook wiring, each plane's own section), so it carries NO
 /// secret: no client tokens, no provider keys, no hook payloads. Core speaks the seven kinds only:
-/// what a plane configures (a plane's own pools and models, say) rides opaque under `planes`.
+/// what a plane configures (a plane's own member sets and members, say) rides opaque under `planes`.
 /// Additive-only; the source-layer annotation (base vs overlay) lands with the config overlay
 /// substrate.
 #[derive(Debug, Clone, Serialize)]
@@ -1231,8 +1234,8 @@ pub struct EffectiveConfigView {
     /// shipped-only catalog entries. Empty when the generation captured no configured view.
     pub library: Vec<LibraryEntryView>,
     pub hooks: Vec<HookView>,
-    /// Names fired on EVERY request: the hooks attached at the reserved all-pools key `pools.hooks:`
-    /// in `config.yaml` (the 1.5.3 replacement for the DELETED `global_hooks:` key; that key no
+    /// Names fired on EVERY request: the hooks attached at the reserved all-member-sets key
+    /// `<root term>.hooks:` in `config.yaml` (the 1.5.3 replacement for the DELETED `global_hooks:` key; that key no
     /// longer parses), plus any hook this API declares with `global: true`. The response FIELD name
     /// stays `global_hooks`; only the config-file spelling changed.
     pub global_hooks: Vec<String>,
@@ -1323,7 +1326,7 @@ pub struct UsageWindow {
 ///
 /// NEW IN 1.6.0 (1.5.5's usage rows carried the token split alone, and 1.5.5 served no plane that
 /// declares a class of its own): carried on every row that ledgers one. `cost` is in the same MICRO-units
-/// as [`UsageBreakdown::spend_micros`], priced by the same card in force at the row's instant, and is
+/// as [`UsageBreakdown::spend_micros`], priced by the same rate card in force at the row's instant, and is
 /// part of that row's `spend_micros`, never added to it a second time.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
@@ -1334,7 +1337,7 @@ pub struct ClassUsage {
         schemars(with = "f64", extend("x-busbar-count-scale" = 6))
     )]
     pub count: busbar_contract::count::Count,
-    /// What the card in force priced that count at, in micro-units (1e-6 of the cost unit), as a
+    /// What the rate card in force priced that count at, in micro-units (1e-6 of the cost unit), as a
     /// JSON integer truncated toward zero from this class's own exact sum.
     pub cost: i64,
 }
@@ -1363,7 +1366,7 @@ pub struct UsageBreakdown {
     pub requests: u64,
     /// Busbar's derived cost estimate in MICRO-units of the ABSTRACT cost unit (1e-6 unit -
     /// integer math, sub-cent precise, no float drift), recomputed at read time from the counts x
-    /// the dated rate-card history (each row priced at the card in force at its own instant, plus
+    /// the dated rate-card history (each row priced at the rate card in force at its own instant, plus
     /// the flat per-request fee). A JSON integer, truncated toward zero from the exact sum of the
     /// rows this object covers (so the figures of `total`, `by_member[]` and `by_key[]` are each
     /// truncated apart). Busbar attaches no currency - the rate card's numbers are whatever unit

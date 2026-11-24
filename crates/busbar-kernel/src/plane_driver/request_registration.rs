@@ -34,7 +34,7 @@ impl RequestRoutes {
                 && self
                     .registration
                     .as_ref()
-                    .is_some_and(|default| default.pool == name)
+                    .is_some_and(|default| default.member_set == name)
             {
                 // The URL-only default walk cannot be the same actual target as this command.
                 return Err(AdmissionError::Route);

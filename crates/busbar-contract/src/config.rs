@@ -5,9 +5,9 @@
 //! read by the kernel's one member reader (`busbar_kernel::config::member_sets`).
 
 /// `upstream_credentials:` — the reserved key every member-set section carries. It lived in
-/// `busbar-api`, which meant the one pure plane that reused it (the jev decisions
-/// plane) had to name `busbar-api` in its manifest — the only pure plane that did — and
-/// that edge dragged `sha2 -> cpufeatures -> libc` into a plane's dependency closure, which the
+/// `busbar-api`, which meant the one pure plane that reused it had to name `busbar-api` in
+/// its manifest — the only pure plane that did — and that edge dragged `sha2 -> cpufeatures -> libc`
+/// into a plane's dependency closure, which the
 /// transitive source denylist bans outright. The type itself needs none of that: two unit variants
 /// and two serde derives. It moved here verbatim — same name, same variants, same order, same serde
 /// attributes, so no config key and no wire byte changed — and `busbar-api` re-exports it at its
@@ -32,7 +32,7 @@ pub enum UpstreamCreds {
     Connection,
 }
 
-pub mod dialect_styles;
+pub mod outbound_styles;
 
 /// Why [`outbound_owner`] found no single owner for an outbound style word (IF §12.10 item 3, §12.18).
 #[derive(Clone, Debug, PartialEq, Eq)]

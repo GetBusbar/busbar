@@ -262,14 +262,14 @@ fn judge_with_plugins(
     for provider_name in cfg.providers.keys() {
         if reserved_legacy_admin_name(provider_name) {
             errors.push(coded::config_name_reserved_route(format!(
-                "provider name '{}' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a provider reachable via the adhoc /admin/<model> route is unreachable to clients; rename it",
-                provider_name
+                "provider name '{}' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a provider reachable via the adhoc /admin/<{}> route is unreachable to clients; rename it",
+                provider_name, fallback_words().member
             )).into());
         }
         if reserved_admin_name(provider_name) {
             errors.push(coded::config_name_reserved_route(format!(
-                "provider name '{}' is reserved: '{}' is the native-API root (the auth middleware routes /{} and /{}/* to the operator admin surface), so a provider reachable via the adhoc /{}/<model> route is unreachable to clients; rename it",
-                provider_name, admin_root_segment(), admin_root_segment(), admin_root_segment(), admin_root_segment()
+                "provider name '{}' is reserved: '{}' is the native-API root (the auth middleware routes /{} and /{}/* to the operator admin surface), so a provider reachable via the adhoc /{}/<{}> route is unreachable to clients; rename it",
+                provider_name, admin_root_segment(), admin_root_segment(), admin_root_segment(), admin_root_segment(), fallback_words().member
             )).into());
         }
     }
@@ -319,17 +319,21 @@ fn judge_with_plugins(
         }
 
         if hook.default && hook.kind == crate::config::HookKind::Tap {
-            errors.push(coded::config_hook_invalid(format!(
-                "hook '{hook_name}' is a tap with `default: true`, but a tap cannot be a pool's base \
-                 ordering (it never replies). Only a gate can be the default."
-            )).into());
+            errors.push(
+                coded::config_hook_invalid(format!(
+                "hook '{hook_name}' is a tap with `default: true`, but a tap cannot be a {}'s base \
+                 ordering (it never replies). Only a gate can be the default.",
+                fallback_words().set
+            ))
+                .into(),
+            );
         }
     }
 
     for hook_name in cfg.hooks.keys() {
         if crate::config::is_reserved_hook_name(hook_name) {
             errors.push(coded::config_hook_invalid(format!(
-                "hook '{hook_name}' uses a reserved name (a built-in ranking strategy, auth module, \
+                "hook '{hook_name}' uses a reserved name (a built-in ordering strategy, auth module, \
                  or on_error terminal); rename the hook — a hook can never shadow a reserved word"
             )).into());
         }
@@ -366,9 +370,9 @@ fn judge_with_plugins(
             if crate::config::is_strategy_name(current) {
                 if !crate::preflight::builtin_ordering_known(current) {
                     errors.push(coded::config_hook_invalid(format!(
-                        "hook '{hook_name}' on_error names the built-in ranking strategy \
-                         '{current}' but this binary was built WITHOUT the `hooks-ranking` \
-                         feature. Rebuild with default features or use nothing|weighted|reject|first."
+                        "hook '{hook_name}' on_error names the built-in ordering strategy \
+                         '{current}' but this binary was built WITHOUT the built-in ordering hooks. \
+                         Rebuild with the default composition or use nothing|weighted|reject|first."
                     )).into());
                 }
                 break;
@@ -466,10 +470,12 @@ fn judge_with_plugins(
                     );
                 }
             }
+            // The one grant 1.5.5 had, under the field its grammar writes it.
+            let carried = crate::plane_grants::grant::carried_grant_field();
             let lists = ceiling
                 .allowed_pools
                 .as_deref()
-                .map(|list| ("allowed_pools", list))
+                .map(|list| (carried.as_str(), list))
                 .into_iter()
                 .chain(
                     ceiling
@@ -565,7 +571,7 @@ fn judge_with_plugins(
             }
             for (role, binding) in roles {
                 // INB-009: a caller with no credential reaches only what its binding names. A
-                // binding that names no scope grants every pool and plane, and an admin grant
+                // binding that names no scope grants every member set and plane, and an admin grant
                 // would open the admin surface: both are refused for `anonymous`.
                 if module == crate::auth::native_chain::ANONYMOUS {
                     if binding.scope_grant().is_none() {
@@ -650,10 +656,11 @@ fn judge_with_plugins(
                         );
                     }
                 }
+                let carried = crate::plane_grants::grant::carried_grant_field();
                 let lists = binding
                     .allowed_pools
                     .as_deref()
-                    .map(|list| ("allowed_pools", list))
+                    .map(|list| (carried.as_str(), list))
                     .into_iter()
                     .chain(
                         binding
@@ -807,7 +814,7 @@ fn judge_with_plugins(
     // configuration resolved hold each plane's own.
     member_sets::judge(cfg, plugins_enabled, &mut errors, advisories);
 
-    judge_cost_model(cfg, &mut errors, advisories);
+    judge_pricing(cfg, &mut errors, advisories);
 
     if errors.is_empty() {
         Ok(())
@@ -879,21 +886,21 @@ pub fn validate_hook_timeout(name: &str, timeout_ms: u64) -> Result<(), String> 
 }
 
 /// A member set's breaker rule (cooldowns and trip thresholds), each refusal under BUSBAR-3110
-/// naming the set `pool_name` in its plane's word `set`.
+/// naming the set `set_name` in its plane's word `set`.
 pub fn check_member_set_breaker(
     set: &str,
-    pool_name: &str,
+    set_name: &str,
     breaker: &crate::config::BreakerCfg,
     errors: &mut Vec<String>,
 ) {
     if breaker.base_cooldown_secs == 0 {
         errors.push(coded::member_set_breaker_invalid(format!(
-            "{set} '{pool_name}' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
+            "{set} '{set_name}' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
         )).into());
     }
     if breaker.max_cooldown_secs == 0 {
         errors.push(coded::member_set_breaker_invalid(format!(
-            "{set} '{pool_name}' breaker max_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
+            "{set} '{set_name}' breaker max_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
         )).into());
     }
 
@@ -901,7 +908,7 @@ pub fn check_member_set_breaker(
         errors.push(
             coded::member_set_breaker_invalid(format!(
                 "{set} '{}' breaker max_cooldown_secs ({}) must be >= base_cooldown_secs ({})",
-                pool_name, breaker.max_cooldown_secs, breaker.base_cooldown_secs
+                set_name, breaker.max_cooldown_secs, breaker.base_cooldown_secs
             ))
             .into(),
         );
@@ -910,7 +917,7 @@ pub fn check_member_set_breaker(
         if trip.min_requests == 0 {
             errors.push(
                 coded::member_set_breaker_invalid(format!(
-                    "{set} '{pool_name}' breaker trip.min_requests must be >= 1 (got 0)"
+                    "{set} '{set_name}' breaker trip.min_requests must be >= 1 (got 0)"
                 ))
                 .into(),
             );
@@ -919,7 +926,7 @@ pub fn check_member_set_breaker(
         if trip.window_secs == 0 {
             errors.push(
                 coded::member_set_breaker_invalid(format!(
-                    "{set} '{pool_name}' breaker trip.window_secs must be >= 1 (got 0)"
+                    "{set} '{set_name}' breaker trip.window_secs must be >= 1 (got 0)"
                 ))
                 .into(),
             );
@@ -929,14 +936,14 @@ pub fn check_member_set_breaker(
                 if !(trip.threshold > 0.0 && trip.threshold <= 1.0) {
                     errors.push(coded::member_set_breaker_invalid(format!(
                         "{set} '{}' breaker trip.threshold must be in (0.0, 1.0] for error_rate mode (got {})",
-                        pool_name, trip.threshold
+                        set_name, trip.threshold
                     )).into());
                 }
             }
             crate::config::BreakerTripMode::Consecutive => {
                 if trip.consecutive_n == 0 {
                     errors.push(coded::member_set_breaker_invalid(format!(
-                        "{set} '{pool_name}' breaker trip.consecutive_n must be >= 1 for consecutive mode (got 0)"
+                        "{set} '{set_name}' breaker trip.consecutive_n must be >= 1 for consecutive mode (got 0)"
                     )).into());
                 }
             }
@@ -1037,7 +1044,7 @@ fn validate_limits_with(
 fn validate_limit_ceilings(limits: &crate::config::LimitsResolved, errors: &mut Vec<String>) {
     let crate::config::LimitsResolved {
         upstream_request_timeout_secs,
-        pool_idle_timeout_secs,
+        idle_conn_timeout_secs,
         hard_down_cooldown_secs,
         tls_handshake_timeout_secs,
         request_body_read_timeout_secs,
@@ -1051,7 +1058,7 @@ fn validate_limit_ceilings(limits: &crate::config::LimitsResolved, errors: &mut 
         request_body_max_bytes: _,
         max_inbound_concurrent: _,
 
-        pool_max_idle_per_host: _,
+        idle_conns_per_host: _,
         max_keys_per_principal: _,
         max_auto_provisioned_groups: _,
         upstream_error_body_max_bytes: _,
@@ -1066,7 +1073,7 @@ fn validate_limit_ceilings(limits: &crate::config::LimitsResolved, errors: &mut 
             "limits.upstream_request_timeout_secs",
             *upstream_request_timeout_secs,
         ),
-        ("limits.pool_idle_timeout_secs", *pool_idle_timeout_secs),
+        ("limits.idle_conn_timeout_secs", *idle_conn_timeout_secs),
         ("limits.hard_down_cooldown_secs", *hard_down_cooldown_secs),
         (
             "limits.tls_handshake_timeout_secs",
@@ -1136,7 +1143,12 @@ fn unnamed_lanes_refusal(
     d: &crate::plane_driver::registry::PlaneDeclaration,
     missing: &[&str],
 ) -> String {
-    let has = if missing.len() == 1 { " has" } else { "s have" };
+    let words = d.words;
+    let (noun, has) = if missing.len() == 1 {
+        (words.member, "has")
+    } else {
+        (words.members, "have")
+    };
     // Every class the plane declares is in the paste-ready stub, under `units` (the 1.6.0 rate sheet:
     // the token classes too, ROOT-TERM-CUT).
     let zero = priced_classes(d)
@@ -1152,7 +1164,7 @@ fn unnamed_lanes_refusal(
             .map(|m| format!("    {:width$} {{ units: {{ {zero} }} }}\n", format!("{m}:")))
             .collect();
         return format!(
-            "{section}.rate_card is present but {} configured model{has} no rate entry (rate_card is \
+            "{section}.rate_card is present but {} configured {noun} {has} no rate entry (rate_card is \
              AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
              Paste these under {section}.rate_card and fill in your rates (micro-units per token):\n\n{stub}",
             missing.len()
@@ -1163,11 +1175,12 @@ fn unnamed_lanes_refusal(
         .map(|l| format!("    {l}: {{ units: {{ {zero} }} }}\n"))
         .collect();
     format!(
-        "{section}.rate_card is present but {n} {noun}{has} no rate entry (a present card is \
+        "{section}.rate_card is present but {n} {subject}{plural} no rate entry (a present card is \
          AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
          Paste these under {section}.rate_card and fill in your rates:\n\n{stub}",
         n = missing.len(),
-        noun = d.subject_noun
+        subject = d.subject_noun,
+        plural = if missing.len() == 1 { " has" } else { "s have" }
     )
 }
 
@@ -1208,7 +1221,7 @@ fn raise_unpriced(
                 section = section,
                 lane = gap.lane.as_str(),
                 classes = %gap.classes,
-                card_present = gap.rate_card_present,
+                rate_card_present = gap.rate_card_present,
                 "{}",
                 gap.message
             )
@@ -1435,10 +1448,10 @@ pub fn storeless_refusals(cfg: &RootCfg) -> Vec<String> {
             ));
         }
     }
-    if cfg.oauth_as.is_some() {
+    if cfg.issuer.is_some() {
         refusals.push(format!(
-            "oauth_as: the core OAuth issuer keeps its clients, grants and tokens in the store; \
-             {REMEDY}, or remove oauth_as"
+            "issuer: the core OAuth issuer keeps its clients, grants and tokens in the store; \
+             {REMEDY}, or remove issuer"
         ));
     }
     refusals
@@ -1467,11 +1480,11 @@ fn validate_plane_fees(
 #[cfg(test)]
 fn validate_cost_model(cfg: &RootCfg, errors: &mut Vec<String>) {
     let mut advisories = Advisories::default();
-    judge_cost_model(cfg, errors, &mut advisories);
+    judge_pricing(cfg, errors, &mut advisories);
     advisories.log();
 }
 
-fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advisories) {
+fn judge_pricing(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advisories) {
     if let Some(rate_card) = &cfg.rate_card {
         for (key, r) in rate_card {
             let (plane, lane) = split_plane_lane(key);
@@ -1498,7 +1511,7 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
                     );
                 } else if busbar_kernel_ledger::cost::representable_nano_rate(v).is_none() {
                     errors.push(coded::config_rate_card_invalid(format!(
-                        "{path}.{tier} = {v} micro-units per token is a rate the card \
+                        "{path}.{tier} = {v} micro-units per token is a rate the rate card \
                          cannot hold (a non-zero rate is a whole number of nano-units, at most three \
                          decimal places, up to about 1.8e16; it is never rounded), so the class \
                          would bill as unpriced; configure 0 to make it free, or an exact rate"
@@ -1524,13 +1537,17 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
                 && r.units.values().all(|rate| rate.nanos_per_unit() == 0)
             {
                 let key = lane.to_string();
+                // The member word of the plane the entry prices, in that plane's own words.
+                let member = plane_decl_for(plane)
+                    .map_or_else(fallback_words, |d| d.words)
+                    .member;
                 advisories.raise(move || {
                     diag_warn!(
                         CONFIG_RATE_CARD_ALL_ZERO,
-                        model = %key,
-                        "rate_card entry for model '{key}' prices every tier at zero: its token \
+                        lane = %key,
+                        "rate_card entry for {member} '{key}' prices every tier at zero: its token \
                          usage meters as FREE and is uncapped by any budget: limit. If \
-                         intentional, ignore; otherwise fill in the model's rate_card rates."
+                         intentional, ignore; otherwise fill in the {member}'s rate_card rates."
                     )
                 });
             }
@@ -1564,7 +1581,7 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
         // The admitted native plane images: what each DECLARED at describe, judged fail closed.
         declared_units::judge_declared_units(cfg, rate_card, &lanes, errors);
     }
-    // After completeness, as 1.5.5 ordered it: the stub for unnamed models prints first.
+    // After completeness, as 1.5.5 ordered it: the stub for unnamed members prints first.
     if let Some(rate_card) = cfg.rate_card.as_ref() {
         member_sets::rate_card_lanes_name_members(cfg, rate_card, errors);
     }
@@ -1754,7 +1771,7 @@ fn judge_operator(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advi
     let no_operator = operator_provider().is_empty();
     // The upgrade boot of an unstamped config.yaml reads the planned document, whose operator
     // definition still carries the 1.5.5 `token:` reference: step 5 resolves it once the secret
-    // instances open and writes its digest in its place (ADMIN-TOKEN-MIGRATE), refusing one that
+    // instances open and writes its digest in its place (the operator-secret migration design), refusing one that
     // does not resolve, so here it is that migration's source, not a 1.5 credential to refuse.
     let upgrading = busbar_contract::upgrade::unstamped();
     for (name, def) in &cfg.identity_providers {
@@ -1802,7 +1819,7 @@ fn judge_operator(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advi
         refuse(errors, operator::no_default_admin_chain());
     }
 
-    // ADMIN-API-1.6-ONE-MODEL §8.1.1: an explicit `auth.admin_auth: []` (an absent key takes the
+    // The 1.6 admin API design §8.1.1: an explicit `auth.admin_auth: []` (an absent key takes the
     // closed default chain) is the 1.5.5 open admin posture, which 1.6.0 removes. Refused on every
     // read, boot and `--validate` alike, with the remedy; never migrated.
     if cfg
@@ -1853,6 +1870,15 @@ fn declared_setting_refusal(
         .filter(|sugar| sugar.answers(&source.module))
         .find_map(|sugar| sugar.reference_refusal(source))
         .map(|reason| format!("{what}: {reason}"))
+}
+
+/// The words an operator reads for the fallback plane's member sets and members (the plane that
+/// carries 1.5.5's grammar), or core's own when no fallback plane is admitted.
+fn fallback_words() -> busbar_contract::member_set::MemberSetWords {
+    crate::plane_driver::dispatch::fallback_decl()
+        .map_or(busbar_contract::member_set::MemberSetWords::CORE, |decl| {
+            decl.declaration.words
+        })
 }
 
 fn admin_root_segment() -> &'static str {
@@ -1998,7 +2024,7 @@ fn validate_providers_with(
     };
 
     for (provider_name, provider_cfg) in &cfg.providers {
-        // Dialect availability and plane-owned options were validated against the exact
+        // Protocol family availability and plane-owned options were validated against the exact
         // admitted image in config::resolve_with_provider_planes, before RootCfg existed.
 
         if let Some(health) = &provider_cfg.health {
@@ -2264,7 +2290,7 @@ fn plane_grant_declared(field: &str) -> bool {
     })
 }
 
-/// GRANT-SCOPE (ARCH-DECISIONS 7, deny by default): an `allowed_<kind>s` list is absent or `[]` (none of the
+/// GRANT-SCOPE (architecture rulings 7, deny by default): an `allowed_<kind>s` list is absent or `[]` (none of the
 /// kind), `["*"]` (all of it: `governance::mint_policy::GRANT_ALL` as the SOLE member) or names. A `*`
 /// beside names, or inside a name, is neither: refused, so no list widens by a stray wildcard.
 fn grant_list_refusal(at: &str, list: &[String]) -> Option<String> {

@@ -145,9 +145,9 @@ impl SharedListings {
 }
 
 /// Whether `route`'s record walks the kind core's own table is judged under
-/// (`endpoints::CORE_TABLE_KIND`): the declarer of a shared listing that core's own table lists for.
+/// (`endpoints::core_table_kind()`): the declarer of a shared listing that core's own table lists for.
 fn walks_core_table(route: &Mounted) -> bool {
-    route.record.scope.walk.as_deref() == Some(busbar_kernel::endpoints::CORE_TABLE_KIND)
+    route.record.scope.walk.as_deref() == Some(busbar_kernel::endpoints::core_table_kind())
 }
 
 /// The same native route table admitted by the driver seals physical listener claims. The
@@ -280,7 +280,6 @@ fn plane_lines<'s>(
                             rung: route.route,
                         },
                         claimant: Claimant::Plane(seat.instance.clone()),
-                        dialect: 0,
                         auth: if auth_of(route.effective) == RouteAuth::Key || signed {
                             super::serve::chain_auth(chain)
                         } else {
@@ -736,7 +735,7 @@ pub(crate) fn retry_header(response: &mut PlaneResponse, retry_after: Option<u64
     }
 }
 
-/// Allocate only the unit identity. The retained task's checked pool receipt owns the later
+/// Allocate only the unit identity. The retained task's checked member-set receipt owns the later
 /// monetary admission; allocation itself charges nothing and acquires no governor hold.
 fn allocate_unit(
     seat: &PortSeat,

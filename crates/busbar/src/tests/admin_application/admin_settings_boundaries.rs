@@ -65,7 +65,7 @@ async fn test_admin_v1_config_settings_boot_scoped_limits_flagged_reload_to_appl
         .header("content-type", "application/json")
         .body(
             json::json!({
-                "limits": { "pool_max_idle_per_host": 16 }
+                "limits": { "idle_conns_per_host": 16 }
             })
             .to_string(),
         )
@@ -81,7 +81,7 @@ async fn test_admin_v1_config_settings_boot_scoped_limits_flagged_reload_to_appl
         .map(|v| v.as_str().unwrap())
         .collect();
     assert!(
-        flagged.contains(&"limits.pool_max_idle_per_host"),
+        flagged.contains(&"limits.idle_conns_per_host"),
         "a boot-scoped UpstreamClients field must be flagged reload-to-apply, not silently \
          'applied live': {flagged:?}"
     );

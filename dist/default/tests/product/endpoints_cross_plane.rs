@@ -40,7 +40,7 @@ fn vkey(allowed_pools: &[&str]) -> Arc<VirtualKey> {
         generation_hash: "deadbeef".to_string(),
         name: "test".to_string(),
         allowed_scopes: (!allowed_pools.is_empty())
-            .then(|| allowed_pools.iter().map(|s| ScopeRef::pool(*s)).collect()),
+            .then(|| allowed_pools.iter().map(|s| ScopeRef::set(*s)).collect()),
         enabled: true,
         created_at: 1_700_000_000,
         group: None,
@@ -663,14 +663,14 @@ async fn with_listing_door(
         secret_refs: Vec::new(),
         admin_routes: Vec::new(),
         admin_openapi: None,
-        streaming_content_types: Vec::new(),
+        stream_content_types: Vec::new(),
         label: "Listing",
         subject_noun: "entry",
         admin_noun: "entry",
         audit_kind: "listing_entry",
         signing: None,
-        dialects: Vec::new(),
-        dialect_flags: Vec::new(),
+        protocols: Vec::new(),
+        protocol_flags: Vec::new(),
         scope_kinds: vec![LISTING_KIND],
         billable_classes: Vec::new(),
         class_parents: Vec::new(),
@@ -685,7 +685,7 @@ async fn with_listing_door(
             move |_: &[u8],
                   _: &[u8],
                   _: Option<&str>,
-                  _: &[busbar_contract::plane_calls::DialectFacts]| {
+                  _: &[busbar_contract::plane_calls::ProtocolFacts]| {
                 Ok(DoorFacing {
                     listed: names.iter().map(|n| (*n).to_string()).collect(),
                     ..DoorFacing::default()
@@ -789,14 +789,14 @@ fn opening_door() -> &'static busbar_kernel::plane_driver::registry::PlaneDecl {
         secret_refs: Vec::new(),
         admin_routes: Vec::new(),
         admin_openapi: None,
-        streaming_content_types: Vec::new(),
+        stream_content_types: Vec::new(),
         label: "Door",
         subject_noun: "door member",
         admin_noun: "member",
         audit_kind: "door_member",
         signing: None,
-        dialects: Vec::new(),
-        dialect_flags: Vec::new(),
+        protocols: Vec::new(),
+        protocol_flags: Vec::new(),
         scope_kinds: Vec::new(),
         billable_classes: Vec::new(),
         class_parents: Vec::new(),
@@ -811,7 +811,7 @@ fn opening_door() -> &'static busbar_kernel::plane_driver::registry::PlaneDecl {
             |_: &[u8],
              _: &[u8],
              _: Option<&str>,
-             _: &[busbar_contract::plane_calls::DialectFacts]| {
+             _: &[busbar_contract::plane_calls::ProtocolFacts]| {
                 Ok(busbar_contract::plane_calls::DoorFacing::default())
             },
         ),

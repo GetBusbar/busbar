@@ -5,7 +5,7 @@ use super::harness::{ok_frames, Health, Script};
 use super::{member, Node};
 use busbar_contract::conn::ConnError;
 use busbar_contract::DestinationId;
-use busbar_kernel_egress::pool::OnExhausted;
+use busbar_kernel_egress::member_set::OnExhausted;
 use busbar_kernel_egress::select::ProbeGuard;
 
 #[test]
@@ -223,7 +223,7 @@ fn a_spill_that_sheds_internally_gives_a_won_probe_back() {
     node.pool("primary", vec![member(DestinationId::new(0), "a")]);
     node.pool("overflow", vec![member(DestinationId::new(3), "ghost")]);
     node.tune("primary", |p| {
-        p.on_exhausted = OnExhausted::FallbackPool("overflow".to_string());
+        p.on_exhausted = OnExhausted::FallbackMemberSet("overflow".to_string());
     });
 
     node.breaker.set(

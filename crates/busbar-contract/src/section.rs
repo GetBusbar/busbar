@@ -15,12 +15,13 @@ pub const PLANE_RESERVED_WORDS: &[&str] = &[
     USAGE_OBSERVATIONS_KEY,
     PLANE_ROUTES_KEY,
     PLANE_INSECURE_TRANSPORT_KEY,
+    // held [logic] until every plane declares D_GROUP_PATH
     RESERVED_POOLS_KEY,
     "breaker",
     "on_exhausted",
     "affinity",
     "gates",
-    POOL_MEMBER_TIER_KEY,
+    crate::member_set::MEMBER_TIER_KEY,
     "repeatable",
     RESERVED_WORK_KEY,
     ENTRY_TIMEOUT_KEY,
@@ -78,12 +79,10 @@ pub fn usage_observation_policies(
 pub const UPSTREAM_CREDENTIALS_KEY: &str = "upstream_credentials";
 
 /// THE RESERVED `pools` SUB-KEY of a plane's section (#47, POOLS-VERBS): its named pools, each a list
+// held [logic] until every plane declares D_GROUP_PATH
 pub const RESERVED_POOLS_KEY: &str = "pools";
 
-/// A pool whose members are each admitted on their OWN grant by the plane (a pool of named
-pub const POOL_MEMBER_GRANTED_KEY: &str = "member_granted";
-
-/// THE RESERVED `work` SUB-KEY of a plane's section (POOLS-VERBS, lifted as `pools` is): the bounds
+/// THE RESERVED `work` SUB-KEY of a plane's section (the member-set verbs design, lifted as a member set is): the bounds
 pub const RESERVED_WORK_KEY: &str = "work";
 
 /// The most live work handles one instance holds, inside [`RESERVED_WORK_KEY`].
@@ -109,28 +108,32 @@ pub fn entry_timeout_ms(written: &str) -> Result<u64, String> {
     Ok(secs.saturating_mul(1000))
 }
 
+/// The key of a plane's member-set or member path: the parent of a declared `/<key>/*` pointer
+/// (`D_UPSTREAM_PATH`, `D_GROUP_PATH`). The block words are the plane's, never core's: `None` for a
+/// pointer that is not one key deep.
+#[must_use]
+pub fn declared_path_key(pointer: &str) -> Option<&str> {
+    pointer
+        .strip_suffix("/*")?
+        .strip_prefix('/')
+        .filter(|key| !key.is_empty() && !key.contains('/') && *key != "*")
+}
+
 /// THE RESERVED `models` MAP of a model-serving plane's section (the uniform model-serving map,
+// held [logic] until every plane declares D_UPSTREAM_PATH
 pub const RESERVED_MODELS_KEY: &str = "models";
-
-/// THE PROVIDER an entry of a [`RESERVED_MODELS_KEY`] map names (#49's uniform schema
-pub const MODEL_PROVIDER_KEY: &str = "provider";
-
-/// THE `protocol` KEY of a provider table, in the order read (#51: the
-pub const MODEL_PROTOCOL_KEYS: &[&str] = &["protocol", "dialect"];
-
-/// A pool's member list, inside its [`RESERVED_POOLS_KEY`] entry.
-pub const POOL_MEMBERS_KEY: &str = "members";
-
-/// A member written as an object inside a pool's [`POOL_MEMBERS_KEY`] list: the entry it names.
-pub const POOL_MEMBER_NAME_KEY: &str = "name";
 
 /// The member-name key of a plane section's member list: `kernel_sections` writes each pool member as
 /// `{model: <entry>, reasoning?, context_max?}`, so a mapped member with no
-/// [`POOL_MEMBER_NAME_KEY`] names its entry here.
+/// [`crate::member_set::MEMBER_NAME_KEY`] names its entry here.
+// held [logic]: the boot hands it to the upgrade as the 1.5.5 member key of the plane declaring the
+// 1.5.5 names until that plane declares its `noun.member` (D_METRIC_LABEL)
 pub const POOL_MEMBER_MODEL_KEY: &str = "model";
 
-/// A member's TIER inside a pool's [`POOL_MEMBERS_KEY`] list (`{name, tier}`), the core-owned
-pub const POOL_MEMBER_TIER_KEY: &str = "tier";
+/// A member written as an object inside a member set's list: the entry it names (the value of
+/// [`crate::member_set::MEMBER_NAME_KEY`], which core reads).
+// held [abi][wave2]: pinned busbar-plane-llm imports this; delete when the llm pin moves
+pub const POOL_MEMBER_NAME_KEY: &str = crate::member_set::MEMBER_NAME_KEY;
 
 /// THE MEMBER-TARGET PATH of a need's `target_from` (a door plane's member
 pub const MEMBER_TARGET_PREFIX: &str = "settings.*.";

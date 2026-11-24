@@ -267,7 +267,7 @@ impl Durability {
             }
         }
         if !sealed.is_empty() {
-            self.record = AuditChain::resume_linked(&sealed)?.sealing_as(self.record.node());
+            self.record = AuditChain::resume_chained(&sealed)?.sealing_as(self.record.node());
         }
         self.record = std::mem::take(&mut self.record).with_heads(heads);
         if let Some(last) = sealed.last() {

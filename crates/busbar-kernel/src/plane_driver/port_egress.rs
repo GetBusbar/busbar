@@ -162,9 +162,9 @@ pub enum LaneHealth {
 #[derive(Clone, PartialEq, Eq)]
 pub struct LaneBreaker<'s> {
     /// The member set whose walk reaches the member: the breaker cell the reading is of.
-    pub pool: &'s str,
+    pub set: &'s str,
     /// The lane's configured member: the member's operator name.
-    pub model: &'s str,
+    pub lane: &'s str,
     /// The configured provider the member is served by.
     pub provider: &'s str,
     /// The provider's base URL, as the member's route dials it.
@@ -186,8 +186,8 @@ pub struct LaneBreaker<'s> {
 impl std::fmt::Debug for LaneBreaker<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LaneBreaker")
-            .field("pool", &self.pool)
-            .field("model", &self.model)
+            .field("set", &self.set)
+            .field("lane", &self.lane)
             .field("provider", &self.provider)
             .field("base_url", &"<redacted>")
             .field("suppressed_since", &self.suppressed_since)
@@ -220,7 +220,7 @@ pub trait PortUpstream: Send + Sync {
     /// generation's traffic and probes record into (the source of [`Self::usable`]). Reads only;
     /// admits nothing. Default: no member.
     fn lane_breakers<'s>(&'s self, _now: u64, _visit: &mut dyn FnMut(LaneBreaker<'s>)) {}
-    /// Visit the same members with the current reported cause for the pool and the destination.
+    /// Visit the same members with the current reported cause for the member set and the destination.
     fn lane_breakers_with_causes<'s>(
         &'s self,
         now: u64,
@@ -986,8 +986,8 @@ fn request_of(
     attempt: u32,
     exchange: UpExchange,
 ) -> Option<OutboundRequest> {
-    let websocket = exchange.carrier == core_carrier::WEBSOCKET;
-    if !websocket && !matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) {
+    let framed = exchange.carrier == core_carrier::WEBSOCKET;
+    if !framed && !matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) {
         return None;
     }
     let UpExchange {
@@ -1000,12 +1000,12 @@ fn request_of(
         open: open_body,
         ..
     } = exchange;
-    if websocket && !body.is_empty() {
+    if framed && !body.is_empty() {
         return None;
     }
     let verb = match method {
         Some(method) => method.into_boxed_bytes().into_vec(),
-        None if websocket => b"GET".to_vec(),
+        None if framed => b"GET".to_vec(),
         None => return None,
     };
     Some(OutboundRequest {
@@ -1016,7 +1016,7 @@ fn request_of(
         target: path?.into_boxed_bytes().into_vec(),
         fields,
         body,
-        need: if websocket { RIDE_MESSAGES } else { 0 },
+        need: if framed { RIDE_MESSAGES } else { 0 },
         text: false,
         scope: scope.map(|scope| scope.into_boxed_bytes().into_vec()),
         no_member_auth: outbound == OUTBOUND_NONE,
@@ -1026,7 +1026,7 @@ fn request_of(
 
 /// Whether `exchange` is one a sighting fetch (W_SIGHT) may send: one plain HTTP request and reply
 /// (the plane's own listing request for the member, as in a TGT_SIGHT probe: a self-description document's GET, a
-/// capability server's `tools/list`), never a framed handshake or a message on an open exchange. An
+/// capability server's own listing call), never a framed handshake or a message on an open exchange. An
 /// operator egress has no caller, so no caller's bytes can be in it; it never opens a stream to an
 /// unapproved member.
 fn sighting_fetch(exchange: &UpExchange) -> bool {
@@ -1495,7 +1495,7 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         }
         let far = s.far.get().ok_or(SendFailed)?;
         // Every exchange of a sighting fetch is one plain request and reply (W_SIGHT): a further one the
-        // plane opens to the same member (the next page of its listing, the session handshake a tool server
+        // plane opens to the same member (the next page of its listing, the session handshake a capability server
         // needs before it lists) is sent as the first was; a stream, another carrier or a message never is.
         if s.sight.get() && !sighting_fetch(&exchange) {
             tracing::warn!(
@@ -1611,8 +1611,8 @@ impl ProbeTarget {
 /// check is never silently dropped.
 pub struct SeatMemberSet {
     /// The member set the instance's sessions walk.
-    pub pool: String,
-    pub pools: foldhash::HashMap<Text, busbar_kernel_egress::Pool>,
+    pub member_set: String,
+    pub member_sets: foldhash::HashMap<Text, busbar_kernel_egress::MemberSet>,
     pub routes: foldhash::HashMap<DestinationId, super::far_end::MemberRoute>,
     pub members: Vec<SeatMember>,
 }
@@ -1623,7 +1623,7 @@ pub use crate::off_path::plane_port_egress::upstream_targets;
 pub struct PortEgress {
     pub(crate) egress: Arc<Egress>,
     kernel: Arc<Kernel>,
-    pub(crate) pool: String,
+    pub(crate) member_set: String,
     pub(crate) accept: Accept,
     targets: Targets,
     verify: SeatVerify,
@@ -1645,7 +1645,7 @@ impl PortEgress {
         Self {
             egress,
             kernel,
-            pool: member_set,
+            member_set,
             accept,
             targets,
             verify,
@@ -1675,7 +1675,7 @@ impl PortEgress {
     ) -> super::far_end::EgressFarEnd<'_> {
         let set = receipt
             .and_then(RequestMemberSetReceipt::walk_key)
-            .unwrap_or(&self.pool);
+            .unwrap_or(&self.member_set);
         // The unit routes under the member sets' own shared name for its set.
         let mut route = route_of(
             self.egress.member_set_name(set),
@@ -1778,8 +1778,8 @@ impl PortUpstream for PortEgress {
                 });
                 visit(
                     LaneBreaker {
-                        pool: set.as_str(),
-                        model: std::str::from_utf8(operator_name(member.name.as_str().as_bytes()))
+                        set: set.as_str(),
+                        lane: std::str::from_utf8(operator_name(member.name.as_str().as_bytes()))
                             .expect("a qualified UTF-8 member has a UTF-8 operator name"),
                         provider: route.provider.as_str(),
                         base_url: &route.base_url,
@@ -1829,7 +1829,7 @@ impl PortUpstream for PortEgress {
             && self
                 .egress
                 .member_sets
-                .get(self.pool.as_str())
+                .get(self.member_set.as_str())
                 .is_some_and(|set| {
                     set.members
                         .iter()
@@ -1885,7 +1885,7 @@ impl PortUpstream for PortEgress {
                 self.operator_far_end(named, wants)
             };
             // The operator egress is the one walk where W_SIGHT is a sighting fetch of the named
-            // member (A2A-CONNECT-SIGHT); a FORWARD without it is verified as every walk is.
+            // member (the operator-sighting connect design); a FORWARD without it is verified as every walk is.
             let walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
                 .deadline(facts.deadline)
                 .operator_sighting();

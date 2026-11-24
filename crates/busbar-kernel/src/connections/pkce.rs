@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Core's login-state minting: random single-use values (state key, nonce), and the S256 challenge of a verifier
-//! for core's own hosted login (core is the OAuth client there). The caller-connection BEGIN
+//! for core's own hosted login (core is the authorization-code client there). The caller-connection BEGIN
 //! ([`super::StoreConnections`]) mints only its state key and nonce: an auth plugin mints its own PKCE. Both
 //! run on the crypto facade (`busbar_crypto::fill` and `sha256`).
 

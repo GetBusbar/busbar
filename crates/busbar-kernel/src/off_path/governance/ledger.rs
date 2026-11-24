@@ -69,8 +69,8 @@ impl crate::governance::GovState {
             cost,
             &crate::governance::Adjustment {
                 key_id: adj.key_id,
-                pool: adj.pool,
-                model: adj.model,
+                set: adj.set,
+                lane: adj.lane,
                 entry_era: adj.entry_era,
                 entry_id: adj.entry_id,
                 rate_card_epoch_ms: adj.rate_card_epoch_ms,
@@ -123,7 +123,7 @@ pub(crate) fn ledger_adjust_net_adjustments(
 ) -> RecordStoreResult<Vec<UsageAdjustment<Count>>> {
     let mut net: BTreeMap<String, BTreeMap<String, i128>> = BTreeMap::new();
     for (row, sign) in [(up, 1i128), (down, -1i128)] {
-        for lane in row.models {
+        for lane in row.lanes {
             for (class, count) in lane.usage_units {
                 let count = Count::from_stored(count, lane.scale)
                     .map_err(crate::governance::store_error)?;
@@ -131,7 +131,7 @@ pub(crate) fn ledger_adjust_net_adjustments(
                     return Err(RecordStoreError("negative adjustment magnitude".into()));
                 }
                 let slot = net
-                    .entry(lane.model.clone())
+                    .entry(lane.lane.clone())
                     .or_default()
                     .entry(class)
                     .or_default();
@@ -328,8 +328,8 @@ impl RawEra {
 /// One lane of a custody cell.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RawModel {
-    pub(crate) model: String,
+pub(crate) struct RawLane {
+    pub(crate) lane: String,
     pub(crate) era: RawEra,
     pub(crate) current: BTreeMap<String, Count>,
     pub(crate) flushed: BTreeMap<String, Count>,
@@ -344,13 +344,13 @@ pub(crate) struct RawDebt {
     scale: u32,
     requests: String,
     billable_requests: String,
-    models: BTreeMap<String, BTreeMap<String, String>>,
+    lanes: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl RawDebt {
     /// A debt's custody record from its signed totals and per-lane unit counts (exact micros),
     /// or `None` when a lane repeats.
-    pub(crate) fn of_models<'a>(
+    pub(crate) fn of_lanes<'a>(
         requests: i128,
         billable_requests: i128,
         lanes: impl Iterator<Item = (&'a str, &'a BTreeMap<String, i128>)>,
@@ -369,7 +369,7 @@ impl RawDebt {
             scale: COUNT_SCALE,
             requests: requests.to_string(),
             billable_requests: billable_requests.to_string(),
-            models: rows,
+            lanes: rows,
         })
     }
 
@@ -389,7 +389,7 @@ impl RawDebt {
         let billable_requests = signed(&self.billable_requests)?;
         let scale = self.scale;
         let lanes = self
-            .models
+            .lanes
             .into_iter()
             .map(|(name, units)| {
                 let usage_units = units
@@ -420,7 +420,7 @@ pub(crate) struct RawCell {
     pub(crate) billable_requests: u64,
     pub(crate) flushed_requests: u64,
     pub(crate) flushed_billable_requests: u64,
-    pub(crate) models: Vec<RawModel>,
+    pub(crate) lanes: Vec<RawLane>,
     pub(crate) fee_eras: Vec<(RawEra, u64)>,
     pub(crate) flushed_fee_eras: Vec<(RawEra, u64)>,
     pub(crate) rolled: Vec<(u64, RawDebt)>,

@@ -6,7 +6,7 @@
 //! A door-era auth row stated the operator credential in its Statement (`operator_principal`); a MIN-3 auth image
 //! states it in its describe answer (`auth::FB_OPERATOR`). The start stage's image prepare publishes one claim per
 //! admitted auth image that sets the bit, and every judgement of the operator (process start, `--validate`, the
-//! restart check) reads them beside the door rows' claims. Without this a linked operator auth image, once it
+//! restart check) reads them beside the door rows' claims. Without this an operator auth image, once it
 //! moved to MIN-3 (bd0105a0e9), was no operator, so an `admin_auth` chain naming it had none (D-OPERATOR).
 //!
 //! The MIN-3 auth describe carries no principal item, so a native operator claim carries core's operator principal,

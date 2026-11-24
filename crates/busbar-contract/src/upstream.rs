@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! What an upstream's answer MEANS, in one table: the status class a dialect reads off the
+//! What an upstream's answer MEANS, in one table: the status class a plane reads off the
 
 macro_rules! dispositions {
     ($($(#[$doc:meta])* $name:ident => $label:literal,)*) => {
@@ -44,9 +44,9 @@ dispositions! {
 
 macro_rules! status_classes {
     ($($(#[$doc:meta])* $name:ident => $token:literal, $disposition:ident,)*) => {
-        /// A dialect-normalised reading of what an upstream answered.
+        /// A plane-normalised reading of what an upstream answered.
         ///
-        /// Nine classes, and no vendor's vocabulary among them: a dialect reduces its own error
+        /// Nine classes, and no vendor's vocabulary among them: a plane reduces its own error
         /// shape to one of these, and renders one of these back in its own words.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum StatusClass {

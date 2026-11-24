@@ -1167,7 +1167,7 @@ impl NativeConnection {
     }
 
     /// The session carries several lanes at once and takes another now: a second exchange may open
-    /// while one is open. The session's own statement (`SESSION`, `STREAM_BUSY`, `NO_NEW_STREAMS`),
+    /// while one is open. The session's own statement (`SESSION`, `STREAM_BUSY`, its refusal of new lanes),
     /// never the protocol's name.
     #[must_use]
     pub fn multiplexes(&self) -> bool {

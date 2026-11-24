@@ -9,7 +9,7 @@
 //! plane key: no `models`, `pools`, `rate_card` or `per_request_fee` section of its own, and no
 //! plane-only limit. `providers_file` stays core's: it names the connection library's document (D2),
 //! which the upgrade writes. `limits.request_body_max_bytes` stays core's inbound body cap (security).
-//! The `oauth_as` root is OAUTH-CORE's (`no_core_oauth_root.rs`).
+//! The `issuer` root is OAUTH-CORE's (`no_core_oauth_root.rs`).
 
 use super::*;
 use crate::config::grammar::{Item, ItemKind, Standing};
@@ -262,7 +262,7 @@ fn provider_plane(
     crate::plane_driver::provider_catalog::ProviderPlane {
         instance: instance.to_owned(),
         image: format!("stub-{instance}"),
-        dialects: ["wire-a".to_owned()].into(),
+        protocols: ["wire-a".to_owned()].into(),
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
         member_paths: member_paths.iter().map(|p| (*p).to_owned()).collect(),
         group_paths: group_paths.iter().map(|p| (*p).to_owned()).collect(),
@@ -307,7 +307,10 @@ fn a_planes_own_members_feed_its_catalog_alone() {
         .select("m1")
         .expect("the plane's own member routes on it");
     let target = plan.target(direct, "dec\u{1f}m1").expect("its target");
-    assert_eq!((&*target.wire_name, &*target.dialect), ("wire-1", "wire-a"));
+    assert_eq!(
+        (&*target.wire_name, &*target.protocol),
+        ("wire-1", "wire-a")
+    );
     assert_eq!(target.max_requests, 3, "core's member key is the member's");
     let both = plan
         .select("both")

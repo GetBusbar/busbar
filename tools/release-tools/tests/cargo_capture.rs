@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use busbar_release_tools::cargo_capture::capture;
+use busbar_release_kit::cargo_capture::capture;
 
 fn fixture(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("busbar-capture-{name}-{}", std::process::id()));

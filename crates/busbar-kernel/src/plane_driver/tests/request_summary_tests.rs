@@ -99,6 +99,8 @@ fn summaries(events: &Events) -> Vec<(tracing::Level, Fields)> {
 
 #[test]
 fn request_summary_a_served_unit_states_every_core_fact_once() {
+    // The plane the unit names states the word core's member-set field takes.
+    crate::test_hooks::bind_metric_words_plane_as("models");
     let events = Events::default();
     tracing::subscriber::with_default(tracing_subscriber::registry().with(events.clone()), || {
         let unit = UnitSummary::start(&Arc::from("models")).expect("enabled at DEBUG");
@@ -176,6 +178,7 @@ fn request_summary_a_served_unit_states_every_core_fact_once() {
 
 #[test]
 fn request_summary_a_refused_unit_states_its_step_and_reason() {
+    crate::test_hooks::bind_metric_words_plane_as("models");
     let events = Events::default();
     tracing::subscriber::with_default(tracing_subscriber::registry().with(events.clone()), || {
         let unit = UnitSummary::start(&Arc::from("models")).expect("enabled at DEBUG");

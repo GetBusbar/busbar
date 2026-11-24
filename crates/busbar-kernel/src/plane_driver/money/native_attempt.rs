@@ -200,17 +200,17 @@ impl NativeRequestMoney {
         parts.attempts.push(AttemptPartition {
             preparation: selected.preparation(),
             dispatch: None,
-            kind: match selected.target().identity {
-                TargetIdentity::Registration | TargetIdentity::RegistrationDialect(_) => {
-                    TargetKind::Registration
-                }
-                TargetIdentity::Catalog { .. } => TargetKind::Model,
+            // A catalogued upstream is a member; every other target is a declared registration.
+            kind: if matches!(selected.target().identity, TargetIdentity::Catalog { .. }) {
+                TargetKind::Lane
+            } else {
+                TargetKind::Registration
             },
             // The instance's name is the caller's own and the request's member set is the
             // checkpoint's own: both shared. The walk's names are learned with this attempt: one
             // shared text each, made here, shared by every later copy of the checkpoint.
             instance: self.request.context().instance_name(),
-            selected_pool: partition_set(&self.request, &parts.request_pool, selected.member_set()),
+            selected_set: partition_set(&self.request, &parts.request_set, selected.member_set()),
             resource: selected.resource().map(shared_name),
             usage: UsagePartition {
                 lane: shared_name(selected.qualified_member()),

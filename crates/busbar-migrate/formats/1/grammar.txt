@@ -15,7 +15,7 @@ config: struct, closed
 config.locked: bool
 providers_file: string
 log: string
-oauth_as: any
+issuer: any
 admin_tls: struct, closed
 admin_tls.cert: any
 admin_tls.key: any

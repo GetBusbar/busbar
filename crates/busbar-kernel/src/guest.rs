@@ -153,8 +153,6 @@ pub struct Line {
     pub route: Route,
     /// Who it is for.
     pub claimant: Claimant,
-    /// The claimant's wire format: an opaque id to the kernel.
-    pub dialect: u32,
     /// The auth its guests pass.
     pub auth: LineAuth,
     /// The transport the connection is handed to after the head, for an upgrade line.

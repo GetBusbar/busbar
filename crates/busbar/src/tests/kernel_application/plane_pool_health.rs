@@ -24,17 +24,17 @@ async fn pool_health_reads_the_serving_generations_live_lanes() {
     };
     let handle = Arc::new(AppHandle::new(Arc::clone(&app)));
     let serving = KernelServices::default();
-    let reader = serving.plane_pools();
+    let reader = serving.plane_sets();
 
     assert_eq!(
-        reader.pool_health(pool),
+        reader.set_health(pool),
         Err(R_UNSUPPORTED),
         "before the root binds the serving handle no generation answers"
     );
     reader.bind(&handle);
 
     assert_eq!(
-        reader.pool_health(pool),
+        reader.set_health(pool),
         Ok(PoolHealth {
             usable: true,
             inflight: 0,
@@ -43,7 +43,7 @@ async fn pool_health_reads_the_serving_generations_live_lanes() {
         "a fresh pool: its member can take a call, nothing running, no trip"
     );
     assert_eq!(
-        reader.pool_health("pool-health-absent"),
+        reader.set_health("pool-health-absent"),
         Err(R_NOT_FOUND),
         "a pool the serving generation does not configure"
     );
@@ -53,7 +53,7 @@ async fn pool_health_reads_the_serving_generations_live_lanes() {
         .try_acquire(lane)
         .expect("a fresh lane has a free permit");
     assert_eq!(
-        reader.pool_health(pool).map(|health| health.inflight),
+        reader.set_health(pool).map(|health| health.inflight),
         Ok(1),
         "the call running on the member is counted live"
     );
@@ -65,7 +65,7 @@ async fn pool_health_reads_the_serving_generations_live_lanes() {
         "the member's breaker was closed: this is its first trip"
     );
     assert_eq!(
-        reader.pool_health(pool),
+        reader.set_health(pool),
         Ok(PoolHealth {
             usable: false,
             inflight: 0,
@@ -75,17 +75,17 @@ async fn pool_health_reads_the_serving_generations_live_lanes() {
     );
 
     // A reload's kernel shares the one reader, and every read follows the generation the handle serves now.
-    let reload = KernelServices::default().sharing_plane_member_sets(&serving);
+    let reload = KernelServices::default().sharing_plane_sets(&serving);
     let next_pool = "pool-health-next";
     handle.swap(deployment(next_pool).await).await;
-    for reader in [serving.plane_pools(), reload.plane_pools()] {
+    for reader in [serving.plane_sets(), reload.plane_sets()] {
         assert_eq!(
-            reader.pool_health(pool),
+            reader.set_health(pool),
             Err(R_NOT_FOUND),
             "the retired generation's pool is no longer answered"
         );
         assert_eq!(
-            reader.pool_health(next_pool),
+            reader.set_health(next_pool),
             Ok(PoolHealth {
                 usable: true,
                 inflight: 0,

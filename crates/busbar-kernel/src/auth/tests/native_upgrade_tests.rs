@@ -265,7 +265,6 @@ fn fixture_with(bound: bool, signature: bool, deploy: impl FnOnce(&mut App)) -> 
             rung: 6,
         },
         claimant: Claimant::Plane("plane/test".into()),
-        dialect: 0,
         auth: LineAuth::Chain(
             vec![provider.into()],
             busbar_contract::route::AuthPoints::EMPTY,

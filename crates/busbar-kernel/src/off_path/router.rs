@@ -250,7 +250,7 @@ pub(crate) fn admin_routes(
             RouteAuth::None,
             endpoints::readyz_route,
         );
-    // The authorization server's operator approval pages (#140, OAUTH-APPROVAL-LISTENER r2): admin pages,
+    // The authorization server's operator approval pages (#140, the core-issuer approval-listener design r2): admin pages,
     // mounted on every admin listener whether or not the issuer is on (each answers 404 while it is off).
     let admin = crate::issuer::seam::mount_operator(admin);
     let (admin, routes) = crate::admin::seam::mount_admin(admin).into_parts();
@@ -290,7 +290,7 @@ pub(crate) async fn admin_response(
     // keeps that id: one request, one id on every row and envelope it causes.
     let request_id = crate::admin::gate::request_id_in_scope()
         .unwrap_or_else(|| crate::admin::gate::request_id_of(handle.load().next_request_id()));
-    // ADMIN-API-1.6-ONE-MODEL section 7: the caller's own id and trace ride beside the minted id.
+    // the admin API 1.6 one-surface design, section 7: the caller's own id and trace ride beside the minted id.
     // The admin span is the child of the caller's span; with no randomness it has no id to name,
     // and the answer then carries no traceparent.
     let correlation = crate::admin::gate::Correlation::of(req.headers());

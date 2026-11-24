@@ -119,7 +119,7 @@ struct FrameSpec {
     data: String,
 }
 
-/// How a stream's frames are put on the wire.
+/// How the frames of a streamed answer are put on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 enum Framing {
     /// `data: <data>\n\n`.
@@ -361,25 +361,25 @@ fn es_event(event_type: &str, payload: &[u8]) -> Bytes {
     Bytes::from(frame)
 }
 
-/// The streamed answer of `s`: its head frames, one frame per content delta (`chunks` deltas whose
-/// texts concatenate to `text`), its tail frames.
-fn stream(s: &StreamSpec, text: &str, chunks: usize) -> Vec<Bytes> {
+/// The streamed answer of `spec`: its head frames, one frame per content delta (`chunks` deltas
+/// whose texts concatenate to `text`), its tail frames.
+fn streamed_frames(spec: &StreamSpec, text: &str, chunks: usize) -> Vec<Bytes> {
     let pieces = split(text, chunks.max(1));
     let n = pieces.len();
     let text = quoted(text);
     let deltas = pieces.iter().enumerate().map(|(i, p)| {
-        let f = match (&s.first, &s.last) {
+        let f = match (&spec.first, &spec.last) {
             (_, Some(l)) if i + 1 == n => l,
             (Some(f), _) if i == 0 => f,
-            _ => &s.piece,
+            _ => &spec.piece,
         };
         (f, Some(quoted(p)))
     });
-    s.head
+    spec.head
         .iter()
         .map(|f| (f, None))
         .chain(deltas)
-        .chain(s.tail.iter().map(|f| (f, None)))
+        .chain(spec.tail.iter().map(|f| (f, None)))
         .enumerate()
         .map(|(seq, (f, piece))| {
             let seq = seq.to_string();
@@ -388,7 +388,7 @@ fn stream(s: &StreamSpec, text: &str, chunks: usize) -> Vec<Bytes> {
                 vals.push(("PIECE", p.as_str()));
             }
             let data = fill(&f.data, &vals);
-            s.framing
+            spec.framing
                 .frame(f.event.as_deref().unwrap_or(""), data.as_bytes())
         })
         .collect()
@@ -441,7 +441,7 @@ impl Shaped {
             by.push(ShapeBodies {
                 whole: Bytes::from(whole),
                 function_call: Bytes::from(s.function_call.clone()),
-                stream: stream(&s.stream, &text, chunks),
+                stream: streamed_frames(&s.stream, &text, chunks),
                 stream_ctype: s.stream.framing.content_type(),
             });
         }

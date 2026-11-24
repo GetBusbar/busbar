@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The output state of one session's streams: the part of the output model every hyper image shares, so an
+//! The output state of one session's streams: the part of the output design every hyper image shares, so an
 //! image is the calls below and nothing else. It is the [`Shape`] `MemIo::flush` asks, it decides every end
 //! mark (rules L2 to L6), and it queues the end marks the image must state itself.
 //!

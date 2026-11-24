@@ -129,13 +129,14 @@ pub(super) fn schema_document() -> Value {
     definitions.insert("IdentityProvider".into(), identity);
     let modes =
         nullable(json!({"type":"array","items":{"enum":["time-bound","user-bound","both"]}}));
-    definitions.insert(
-        "MintCeiling".into(),
-        object(json!({
-            "max_ttl":nullable(json!({"type":"string"})),
-            "allowed_pools":nullable(strings()), "binding_modes":modes
-        })),
-    );
+    // The one grant every build carries (the 1.5.5 grant list, three-state: null = every member
+    // set): its field name is the kernel's, never spelled here.
+    let carried = busbar_kernel::plane_grants::grant::carried_grant_field();
+    let mut ceiling = object(json!({
+        "max_ttl":nullable(json!({"type":"string"})), "binding_modes":modes
+    }));
+    ceiling["properties"][carried.as_str()] = nullable(strings());
+    definitions.insert("MintCeiling".into(), ceiling);
     definitions.insert(
         "AuthPolicy".into(),
         object(json!({
@@ -148,19 +149,33 @@ pub(super) fn schema_document() -> Value {
         .map(|row| row.name)
         .collect();
     let mut binding = object(json!({
-        "allowed_pools":nullable(strings()),"group":nullable(json!({"type":"string"})),
+        "group":nullable(json!({"type":"string"})),
         "admin_scope":scope,"verbs":{"anyOf":[{"const":"*"},{"type":"array","items":{"enum":verb_names}},{"type":"null"}],
             "x-busbar-runtime-validation":"Names must be declared by this build's admin verb table."}
     }));
     // A plane grant is `allowed_<root term>`: the owner accepts any nonempty root term after
-    // allowed_, except the one named grant (owned above), and never appends an s; whether a loaded plane declares
+    // allowed_, except the carried grant (owned above), and never appends an s; whether a loaded plane declares
     // the term is runtime validation's. Dot matches line terminators too: the owning parser uses a
     // string prefix, not ASCII IDs.
-    binding["patternProperties"] = json!({"^allowed_(?!pools$)[\\s\\S]+$":strings()});
+    let carried_term: String = carried
+        .strip_prefix("allowed_")
+        .unwrap_or(carried.as_str())
+        .chars()
+        .flat_map(|c| {
+            (!c.is_ascii_alphanumeric() && c != '_')
+                .then_some('\\')
+                .into_iter()
+                .chain([c])
+        })
+        .collect();
+    let plane_grant = format!("^allowed_(?!{carried_term}$)[\\s\\S]+$");
+    binding["properties"][carried.as_str()] = nullable(strings());
+    binding["patternProperties"] = json!({});
+    binding["patternProperties"][plane_grant] = strings();
     binding["x-busbar-runtime-validation"] = json!([
         "plane grant root terms must be declared by an installed plane",
         "verb names must exist in the closed admin table",
-        "group and pool references"
+        "group and member-set references"
     ]);
     definitions.insert("RoleBinding".into(), binding);
     let mut admin_names = strings();
@@ -180,7 +195,7 @@ pub(super) fn schema_document() -> Value {
     ]);
     definitions.insert("Auth".into(), auth);
     definitions.insert("Export".into(), export_schema());
-    let document = json!({
+    let mut document = json!({
         "$schema":"https://json-schema.org/draft/2020-12/schema",
         "x-busbar-settings-profile":"integer-token-v1",
         "$defs":definitions,
@@ -191,7 +206,6 @@ pub(super) fn schema_document() -> Value {
             "export":dictionary(reference("Export")),
             "providers":dictionary(reference("ProviderDeployment")),
             "plugins":reference("Plugins"),
-            "oauth_as":nullable(reference("OAuthAS")),
             "groups":dictionary(reference("Group")),
             "hooks":dictionary(reference("HookDefinition")),
             "store":nullable(reference("Store")),
@@ -201,6 +215,9 @@ pub(super) fn schema_document() -> Value {
         "x-busbar-partial":true,
         "description":"User-input forms for host-owned fields and installed planes that explicitly declare raw user-configuration schemas. Not a complete boot schema: undeclared top-level blocks remain with their owning parser. The provider catalog is a separate document using ProviderCatalogEntry."
     });
+    // The core issuer's section is the kernel config's `issuer` block (`DeployCfg::issuer`); its
+    // grammar is the installed issuer owner's input schema.
+    document["properties"]["issuer"] = nullable(reference(host::ISSUER_INPUT_DEF));
     document
 }
 
@@ -276,13 +293,12 @@ pub(super) fn extension() -> Value {
             .iter()
             .flat_map(|declaration| declaration.scope_kinds.iter().copied())
             .collect();
-    json!({"version":1,"context":"user_configuration","reference_base":"schema","schema":schema_document(),
+    let mut extension = json!({"version":1,"context":"user_configuration","reference_base":"schema","schema":schema_document(),
         "declared_plane_scope_kinds":scope_kinds,
         "admin_verbs":crate::verb::admin_grant_rows().map(|row|json!({"name":row.name,"scope":row.scope.as_str(),"bound":row.bound})).collect::<Vec<_>>(),
         "ownership":{
             "plugins":"host PluginsCfg loader, trust/fetch policy; runtime-only first_party_floors excluded",
-            "oauth_as":"installed authorization-server owner input_schema; absence is explicitly unsupported",
-            "groups":"host GroupCfg, compact LimitCfg and ChildDefault; runtime validation owns tree and pool references",
+            "groups":"host GroupCfg, compact LimitCfg and ChildDefault; runtime validation owns tree and member-set references",
             "hooks":"deploy HookDefCfg; admin POST/PUT use distinct HookCfg schema",
             "auth":"host AuthDeployCfg and policy prepass",
             "identity-providers":"host IdentityProviderCfg wrapper; module owns settings",
@@ -293,7 +309,11 @@ pub(super) fn extension() -> Value {
             "provider_catalog":"separate document: map of ProviderCatalogEntry",
             "other_plane_sections":"declaring plane owns its user-input grammar; lifecycle settings_schema is not a substitute"
         },
-        "validation":"This generated form contract does not certify boot. Resolve plugin and plane capabilities, references, secret material, duration/URL semantics and cross-field policy using the normal configuration validation path. Plugin lifecycle schemas describe the resolved settings crossing, not raw user SecretRef input."})
+        "validation":"This generated form contract does not certify boot. Resolve plugin and plane capabilities, references, secret material, duration/URL semantics and cross-field policy using the normal configuration validation path. Plugin lifecycle schemas describe the resolved settings crossing, not raw user SecretRef input."});
+    extension["ownership"]["issuer"] = json!(
+        "installed authorization-server owner input_schema; absence is explicitly unsupported"
+    );
+    extension
 }
 
 #[cfg(test)]

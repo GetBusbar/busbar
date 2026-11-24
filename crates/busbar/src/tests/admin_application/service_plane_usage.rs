@@ -510,7 +510,7 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
             scale: 0,
             key_id: KEY.to_string(),
             bucket,
-            model: TOOL_SUBJECT.to_string(),
+            lane: TOOL_SUBJECT.to_string(),
             provider: fee_plane.to_string(),
             requests: CALLS,
             billable_requests: CALLS,
@@ -573,7 +573,7 @@ async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
 
 async fn seed_price(
     core: &busbar_kernel::persistence::facade::CoreStore,
-    card: busbar_kernel::config::card::RateCardFields,
+    card: busbar_kernel::config::rate_card::RateCardFields,
     at: u64,
 ) -> busbar_kernel::cost::EntryKey {
     use busbar_kernel::governance::persistence::prices::{
@@ -605,7 +605,7 @@ async fn seed_price(
                 base: snapshot.head,
                 writer,
                 set_fields: Vec::new(),
-                card,
+                rate_card: card,
                 correction: None,
             },
             true,
@@ -635,7 +635,7 @@ fn carded_cost(
     per_session: i64,
 ) -> (
     busbar_kernel::cost::CostBasis,
-    busbar_kernel::config::card::RateCardFields,
+    busbar_kernel::config::rate_card::RateCardFields,
 ) {
     let fee_plane = planes().fee;
 
@@ -680,7 +680,8 @@ fn carded_cost(
         &std::collections::BTreeMap::new(),
     )
     .with_plane_fees(&fees);
-    let fields = busbar_kernel::config::card::RateCardFields::from_composed(Some(&card), 5, fees);
+    let fields =
+        busbar_kernel::config::rate_card::RateCardFields::from_composed(Some(&card), 5, fees);
     (cost, fields)
 }
 
@@ -1118,7 +1119,7 @@ mod dated_pricing {
     fn the_dated_read_prices_a_planes_row_at_its_own_fee() {
         use busbar_core_admin::v1::contract::UsageBreakdown;
         let cost = cost();
-        let history = busbar_kernel::cost::History::opening(cost.card().clone(), 0);
+        let history = busbar_kernel::cost::History::opening(cost.rate_card().clone(), 0);
         let view = history.current();
         let (_, card) = view.rate_card_at(0).expect("the opening card");
         let price = |lane: &str, requests: u64| {
@@ -1160,7 +1161,7 @@ mod dated_pricing {
         use busbar_core_admin::v1::contract::UsageBreakdown;
         use busbar_kernel::cost::PER_SESSION;
         let cost = carded_cost(70_000, 3, 40);
-        let history = busbar_kernel::cost::History::opening(cost.card().clone(), 0);
+        let history = busbar_kernel::cost::History::opening(cost.rate_card().clone(), 0);
         let view = history.current();
         let (_, card) = view.rate_card_at(0).expect("the opening card");
         let classes = |pairs: &[(&str, u64)]| -> std::collections::BTreeMap<String, u64> {

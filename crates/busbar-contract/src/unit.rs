@@ -8,7 +8,7 @@ use crate::ids::OpClassId;
 
 /// The closed reason codes a refusal may carry.
 ///
-/// These are opaque to a client: the wire rendering is the dialect's, and the code is what the
+/// These are opaque to a client: the wire rendering is the protocol family's, and the code is what the
 /// journal and the exceptions report read. Adding one is a kernel change, because every code has
 /// to have a settlement row.
 ///
@@ -72,7 +72,7 @@ pub enum RefusalReason {
     ChallengeExhausted,
     /// The principal may not reach the member set it named at all. Answered before pricing, and distinct
     /// from a plain scope denial, so the two do not become one refusal in the record.
-    PoolNotPermitted,
+    MemberSetNotPermitted,
     /// The name the caller supplied has no configured rate: nothing is wrong with the caller's
     /// budget, the name simply cannot be billed.
     NoRate,

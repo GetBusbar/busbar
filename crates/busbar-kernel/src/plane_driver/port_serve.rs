@@ -251,8 +251,8 @@ pub struct Drive<'a, M: Members = NoWalk, S: UpSend = NoWalk> {
     /// The member walk and the far end; both or neither. A FORWARD with neither is `NotDriven`.
     pub members: Option<&'a mut M>,
     pub send: Option<&'a mut S>,
-    /// The wire format the plane's `upstream` is asked in.
-    pub dialect: &'a str,
+    /// The protocol word (wire format) the plane's `upstream` is asked in.
+    pub protocol: &'a str,
     pub refusals: &'a dyn RefusalMap,
     pub effects: &'a dyn Effects,
     pub books: &'a dyn Books,
@@ -290,7 +290,7 @@ pub struct SessionRun<'a> {
     pub req: &'a PlaneIn<'a>,
     pub body: &'a [u8],
     pub resolver: &'a Resolver<'a>,
-    pub dialect: &'a str,
+    pub protocol: &'a str,
     pub refusals: &'a dyn RefusalMap,
     pub effects: &'a dyn Effects,
     pub books: &'a dyn Books,
@@ -339,7 +339,7 @@ impl<'a> SessionRun<'a> {
                 resolver: self.resolver,
                 members,
                 send,
-                dialect: self.dialect,
+                protocol: self.protocol,
                 refusals: self.refusals,
                 effects: self.effects,
                 books: self.books,
@@ -636,7 +636,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 resolver: drive.resolver,
                 members: drive.members.take(),
                 send: drive.send.take(),
-                dialect: drive.dialect,
+                protocol: drive.protocol,
                 refusals: drive.refusals,
                 effects: &observed,
                 books: drive.books,
@@ -730,7 +730,7 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             resolver: drive.resolver,
             members: drive.members.take(),
             send: drive.send.take(),
-            dialect: drive.dialect,
+            protocol: drive.protocol,
             refusals: drive.refusals,
             effects: &observed,
             books: drive.books,
@@ -807,7 +807,7 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
     wire_name: &str,
     members: &mut M,
     send: &mut S,
-    (carrier, dialect, resolver, effects): (
+    (carrier, protocol, resolver, effects): (
         Option<&CarrierSession>,
         &str,
         &Resolver<'_>,
@@ -820,7 +820,7 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
             let walked = run_attempts(
                 task,
                 wants,
-                dialect,
+                protocol,
                 wire_name,
                 &mut mapped,
                 send,
@@ -832,7 +832,7 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
         }
         None => {
             let walked = run_attempts(
-                task, wants, dialect, wire_name, members, send, resolver, effects,
+                task, wants, protocol, wire_name, members, send, resolver, effects,
             )
             .await?;
             Ok((walked, WalkEnd::of(&*members)))
@@ -875,7 +875,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         // Every walk (and command) of a request an issued credential admitted names its member.
         issued_walk(drive.effects, req.route, &wants)?;
         if task.is_command() {
-            let answer = task.command(&wants, drive.dialect, drive.effects)?;
+            let answer = task.command(&wants, drive.protocol, drive.effects)?;
             let mut answers = task.lend_answers();
             task.resolve(answer, &mut answers, drive.resolver, drive.effects)
                 .await?;
@@ -889,7 +889,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 return Err(SessionError::NotDriven);
             };
             let wire_name = wants.member.clone().unwrap_or_default();
-            let seams = (drive.carrier, drive.dialect, drive.resolver, drive.effects);
+            let seams = (drive.carrier, drive.protocol, drive.resolver, drive.effects);
             let walked = walk(task, &wants, &wire_name, &mut *members, &mut *send, seams).await;
             drive.members = Some(members);
             drive.send = Some(send);
@@ -919,7 +919,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     ran.attempts = attempts;
                 }
                 // The unit's output gates refused what the member answered: the refusal, rendered by the
-                // plane in the caller's dialect, is the unit's answer, and the member served (its cost stands).
+                // plane in the caller's protocol, is the unit's answer, and the member served (its cost stands).
                 Attempted::Blocked {
                     refusal,
                     member,
@@ -991,7 +991,7 @@ async fn passed(effects: &dyn Effects, ran: &mut Ran) {
 /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4, fail closed): hands on the client items the session's
 /// own answers added to `ran` (a local answer, a command's, a carrier's, the END answer's) once the unit's
 /// output gates allowed what the plane stated of them ([`screen_out`]). Refused before anything went out: the
-/// refusal, rendered by the plane in the caller's dialect, is the unit's answer, as for a refused upstream
+/// refusal, rendered by the plane in the caller's protocol, is the unit's answer, as for a refused upstream
 /// answer. Refused after: the items are dropped and the response ends with what was released. Once refused,
 /// nothing the plane answers later reaches the client. A unit without an output gate screens nothing.
 /// `task` is borrowed `&mut` across the gate call: its channels are `Send`, not `Sync`, so a shared borrow
@@ -1152,7 +1152,7 @@ async fn drive_answers<K: Calls + ?Sized, M: Members, S: UpSend>(
         resolver: drive.resolver,
         members: drive.members.take(),
         send: drive.send.take(),
-        dialect: drive.dialect,
+        protocol: drive.protocol,
         refusals: drive.refusals,
         effects: &metered,
         books: drive.books,

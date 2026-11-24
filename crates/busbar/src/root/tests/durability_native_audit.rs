@@ -182,7 +182,7 @@ fn terminal_source(user: String) -> TerminalSource {
                 preparation: 1,
                 dispatch: Some(1),
             },
-            kind: signed::TargetKind::Model,
+            kind: signed::TargetKind::Lane,
             instance: "p".into(),
             lane: "p\u{1f}model".into(),
             provider: Some("configured".into()),

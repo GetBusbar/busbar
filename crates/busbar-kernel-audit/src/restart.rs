@@ -44,7 +44,7 @@ pub enum TailItem {
     },
     /// A Bootstrap-certified notary key occupying a link position in the audit chain.
     Certificate {
-        /// The decoded linked certificate, never a legacy signature anchor.
+        /// The decoded chained certificate, never a legacy signature anchor.
         record: crate::notary_key::NotaryKeyRecord,
         /// Its WAL position.
         node_seq: u64,

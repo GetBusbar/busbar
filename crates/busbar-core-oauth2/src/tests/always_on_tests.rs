@@ -149,10 +149,10 @@ async fn no_public_url_serves_nothing() {
         )
     };
     let Err(refused) = crate::testkit::built(build).await else {
-        panic!("an oauth_as.issuer with no public_url refuses the block");
+        panic!("an issuer.issuer with no public_url refuses the block");
     };
     assert!(
-        refused.contains("oauth_as.issuer") && refused.contains("public_url"),
+        refused.contains("issuer.issuer") && refused.contains("public_url"),
         "{refused}"
     );
 }
@@ -228,10 +228,10 @@ async fn no_block_serves_metadata_under_public_url() {
     ))
     .await
     else {
-        panic!("an oauth_as.issuer other than public_url refuses the block");
+        panic!("an issuer.issuer other than public_url refuses the block");
     };
     assert!(
-        refused.contains("oauth_as.issuer") && refused.contains("old-as.example.com"),
+        refused.contains("issuer.issuer") && refused.contains("old-as.example.com"),
         "{refused}"
     );
 }
@@ -242,7 +242,7 @@ fn block_of(block: busbar_contract::json::Value) -> busbar_contract::yaml::Value
     busbar_contract::yaml::from_slice(&bytes).expect("JSON is YAML")
 }
 
-/// A written `oauth_as:` block that cannot be built refuses the generation, so boot and apply are
+/// A written `issuer:` block that cannot be built refuses the generation, so boot and apply are
 /// refused, naming the key: never a dormant issuer and a warning. Checked before any precondition,
 /// so a deployment that does not issue yet still learns its block is wrong.
 #[tokio::test]
@@ -276,7 +276,7 @@ async fn a_written_block_that_cannot_be_built_refuses_naming_the_key() {
             memory_store().await,
         ))
         .await,
-        "oauth_as.signing_key",
+        "issuer.signing_key",
         "an unresolved signing_key reference",
     );
     refused_naming(
@@ -286,7 +286,7 @@ async fn a_written_block_that_cannot_be_built_refuses_naming_the_key() {
             memory_store().await,
         ))
         .await,
-        "oauth_as.signing_key",
+        "issuer.signing_key",
         "a signing_key that is not base64",
     );
     refused_naming(
@@ -296,7 +296,7 @@ async fn a_written_block_that_cannot_be_built_refuses_naming_the_key() {
             memory_store().await,
         ))
         .await,
-        "oauth_as.signing_key",
+        "issuer.signing_key",
         "a signing_key that is not a P-256 key",
     );
     // A precondition unmet (no route admits what it issues) does not hide a bad key.
@@ -307,7 +307,7 @@ async fn a_written_block_that_cannot_be_built_refuses_naming_the_key() {
             memory_store().await,
         ))
         .await,
-        "oauth_as.signing_key",
+        "issuer.signing_key",
         "a bad signing_key with no protected resource",
     );
     // A block that is not the owner's settings.
@@ -317,7 +317,7 @@ async fn a_written_block_that_cannot_be_built_refuses_naming_the_key() {
             ..awake(None, vec![RESOURCE.to_string()], None, memory_store().await)
         })
         .await,
-        "oauth_as",
+        "issuer",
         "a block that is not a mapping",
     );
     // A written block with no signing_key and no at-rest key in core custody to seal one.
@@ -332,7 +332,7 @@ async fn a_written_block_that_cannot_be_built_refuses_naming_the_key() {
             None,
         )
         .await,
-        "oauth_as.signing_key",
+        "issuer.signing_key",
         "a written block nothing can sign for",
     );
 

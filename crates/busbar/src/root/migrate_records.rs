@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use busbar_contract::persistence::cells::{self, Cell, IMPORT_NS};
 use busbar_contract::persistence::{Address, NamespaceId};
-use busbar_contract::records::{AuditRecord, MeteringRow, ModelTokens, UsageLedger};
+use busbar_contract::records::{AuditRecord, LaneTokens, MeteringRow, UsageLedger};
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::persistence::facade::CoreStore;
 use busbar_kernel::persistence::format_migration::MigrationOwner;
@@ -413,22 +413,22 @@ fn rows_of(
 /// # Errors
 /// As [`column_counts`].
 fn ledger_of(cell: &records::UsageCell, legacy: &[(&str, &str)]) -> Result<UsageLedger, StoreFail> {
-    let mut models = Vec::with_capacity(cell.lanes.len());
+    let mut lanes = Vec::with_capacity(cell.lanes.len());
     for ((member, units), classes) in cell
         .lanes
         .iter()
         .zip(cell.classes.iter().map(Some).chain(std::iter::repeat(None)))
     {
-        models.push(ModelTokens {
+        lanes.push(LaneTokens {
             scale: busbar_contract::COUNT_SCALE,
-            model: member.clone(),
+            lane: member.clone(),
             usage_units: with_classes(column_counts(units, legacy)?, classes.map(Vec::as_slice)),
         });
     }
     Ok(UsageLedger {
         requests: cell.head.requests,
         billable_requests: cell.head.billable_requests,
-        models,
+        lanes,
     })
 }
 
@@ -444,7 +444,7 @@ fn metering_of(row: &records::Metering, legacy: &[(&str, &str)]) -> Result<Meter
         pricing: None,
         scale: busbar_contract::COUNT_SCALE,
         key_id: row.key_id.clone(),
-        model: row.lane.clone(),
+        lane: row.lane.clone(),
         provider: row.provider.clone(),
         requests: row.units.requests,
         billable_requests: row.units.billable_requests,
@@ -686,6 +686,8 @@ fn run_blocking_renamed(
             epoch,
         )
     };
+    // A 1.5.5 key's grant is carried under the scope kind the admitted plane that owned the 1.5.5
+    // names declares (`legacy_map` above); with none, a 1.5.5 key row refuses CONFIG.
     let inputs = records::Inputs {
         seal: keys.at_rest.is_some().then_some(&seal as records::Seal<'_>),
         self_id: keys
@@ -693,6 +695,7 @@ fn run_blocking_renamed(
             .is_some()
             .then_some(&self_id as records::SelfId<'_>),
         stamped,
+        grant_kind: legacy_map.as_ref().map(|map| map.kind.as_str()),
     };
     // With no admitted plane's map, a legacy usage row refuses CONFIG.
     let report = records::run_renamed(store, &inputs, legacy.as_ref(), renamed)

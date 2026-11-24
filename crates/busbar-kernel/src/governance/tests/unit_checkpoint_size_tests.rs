@@ -63,7 +63,7 @@ fn awkward_snapshot(mut snapshot: UnitCheckpoint) -> UnitCheckpoint {
     snapshot.unread = Some(busbar_contract::kept::Text::fixed(AWKWARD));
     snapshot.audit = Some((0..=255u8).collect::<Vec<_>>().into());
     let parts = snapshot.partitions.as_mut().unwrap();
-    parts.request_pool = awkward();
+    parts.request_set = awkward();
     parts.session_origin.instance = awkward();
     parts.disposition = Disposition::Cancel { reason: awkward() };
     for attempt in &mut parts.attempts {

@@ -189,7 +189,7 @@ async fn constructed_services_sign_and_write_trust_changes_down() {
     let original = Services::serving(Arc::new(
         KernelServices::new()
             .with_demotions(Arc::clone(&original_custody), "")
-            .with_pool(blocking_pool()),
+            .with_workers(blocking_pool()),
     ));
     let k = original.kernel().expect("kept");
     k.admit(&"owner".into(), owner_facts())
@@ -207,7 +207,7 @@ async fn constructed_services_sign_and_write_trust_changes_down() {
         KernelServices::new()
             .with_signer(Arc::new(Signs))
             .with_demotions(Arc::clone(&complete_custody), "")
-            .with_pool(blocking_pool()),
+            .with_workers(blocking_pool()),
     ));
     let c = complete.kernel().expect("complete kernel");
     c.admit(&"owner".into(), owner_facts())

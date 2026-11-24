@@ -194,7 +194,7 @@ impl Fixture {
                 scale: 0,
                 key_id: key.id.clone(),
                 bucket: busbar_kernel::governance::metering_bucket(now),
-                model: "lane".into(),
+                lane: "lane".into(),
                 provider: String::new(),
                 requests: 1,
                 billable_requests: 1,
@@ -224,8 +224,8 @@ impl Fixture {
                         &cost,
                         &Adjustment {
                             key_id: &correction.key,
-                            pool: &correction.member_group,
-                            model: &correction.lane,
+                            set: &correction.member_group,
+                            lane: &correction.lane,
                             entry_era: era,
                             entry_id: None,
                             rate_card_epoch_ms: correction.rate_card_epoch_ms,
@@ -269,7 +269,7 @@ impl Fixture {
             body: json::to_vec(&json::json!({
                 "key": "exact-staging-key", "lane": "lane",
                 "entry": busbar_kernel::cost::EntryKey::new(self.era, [7; 8], 1).hex(),
-                "card_epoch_ms": self.now * 1000, "pool": "pool",
+                "rate_card_epoch_ms": self.now * 1000, "pool": "pool",
                 "delta": {"search_units": delta}, "reason": "exact range regression"
             }))
             .unwrap(),
@@ -297,11 +297,7 @@ impl Fixture {
             .get_usage("exact-staging-key", 0)
             .await
             .unwrap();
-        let lane = stored
-            .models
-            .iter()
-            .find(|row| row.model == "lane")
-            .unwrap();
+        let lane = stored.lanes.iter().find(|row| row.lane == "lane").unwrap();
         assert_eq!(lane.scale, 6);
         Count::from_stored(lane.usage_units["search_units"], lane.scale).unwrap()
     }

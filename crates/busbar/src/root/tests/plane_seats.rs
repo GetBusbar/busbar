@@ -374,7 +374,7 @@ async fn catalog_with_cap(
             image: "linked".to_owned(),
             standing: Standing::Counts,
         }]);
-    const FAST: &str = "      members: [{model: m, weight: 7}]\n      breaker: {base_cooldown_secs: 37}\n      failover: {timeout_secs: 17, max_hops: 2, exclusions: [m]}\n      on_exhausted: {fallback_pool: slow}\n";
+    const FAST: &str = "      members: [{model: m, weight: 7}]\n      breaker: {base_cooldown_secs: 37}\n      failover: {timeout_secs: 17, max_hops: 2, exclusions: [m]}\n      on_exhausted: {fallback_set: slow}\n";
     // The collision: a group of the plane's own named after the plane, the very `fast` group again.
     let collided = if collision {
         format!("    mcp:\n{FAST}")
@@ -396,7 +396,7 @@ async fn catalog_with_cap(
         &[ProviderPlane {
             instance: "mcp".into(),
             image: "admitted-kind-fixture".into(),
-            dialects: ["wire".to_owned()].into(),
+            protocols: ["wire".to_owned()].into(),
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".to_owned()],
             group_paths: Vec::new(),
@@ -497,9 +497,9 @@ async fn catalog_with_cap(
 #[tokio::test]
 async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() {
     let (catalog, fast, slow) = catalog().await;
-    let mut pool = SeatMemberSet::of("mcp", &upstreams()).unwrap();
-    extend_catalog("mcp", &mut pool, &catalog).unwrap();
-    let fast_pool = &pool.pools[fast.as_str()];
+    let mut set = SeatMemberSet::of("mcp", &upstreams()).unwrap();
+    extend_catalog("mcp", &mut set, &catalog).unwrap();
+    let fast_pool = &set.member_sets[fast.as_str()];
     assert_eq!(fast_pool.members[0].weight, 7);
     assert_eq!(fast_pool.members[0].attempt_timeout_ms, Some(321));
     assert_eq!(fast_pool.failover().timeout_secs, 17);
@@ -507,10 +507,10 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
     assert_eq!(fast_pool.failover().exclusions, ["mcp\u{1f}m"]);
     assert_eq!(
         fast_pool.on_exhausted,
-        busbar_kernel_egress::OnExhausted::FallbackPool(slow.clone())
+        busbar_kernel_egress::OnExhausted::FallbackMemberSet(slow.clone())
     );
     assert_eq!(
-        pool.pools[slow.as_str()].on_exhausted,
+        set.member_sets[slow.as_str()].on_exhausted,
         busbar_kernel_egress::OnExhausted::Queue { max_ms: 100 }
     );
     let table = Arc::new(Table::default());
@@ -518,7 +518,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
         "mcp",
         seat_owner(7),
         &over(&table),
-        &pool,
+        &set,
         Some(&catalog),
         &BTreeMap::new(),
         &RetainedBreaker::new(),
@@ -533,7 +533,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
         .unwrap();
     assert!(egress
         .capacity
-        .try_acquire(pool.pools[slow.as_str()].members[0].destination)
+        .try_acquire(set.member_sets[slow.as_str()].members[0].destination)
         .is_none());
     assert!(catalog
         .sealed
@@ -543,21 +543,21 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
     drop(held);
     assert!(egress
         .capacity
-        .try_acquire(pool.pools[slow.as_str()].members[0].destination)
+        .try_acquire(set.member_sets[slow.as_str()].members[0].destination)
         .is_some());
-    let probes = probe_targets(&pool);
+    let probes = probe_targets(&set);
     for (pair, association) in &catalog.sealed.associations {
         assert!(probes.iter().any(|probe| probe.member_set == pair.0
             && probe.qualified_member == pair.1
             && probe.destination == association.destination));
         let target = (catalog.sealed.targets)(&pair.0, &pair.1).unwrap();
         assert!(
-            matches!(target.identity, busbar_kernel::plane_driver::port_upstream::TargetIdentity::Catalog { wire_format: dialect, wire_name: model } if &*dialect == "wire" && &*model == "wire-model")
+            matches!(target.identity, busbar_kernel::plane_driver::port_upstream::TargetIdentity::Catalog { wire_format, wire_name } if &*wire_format == "wire" && &*wire_name == "wire-model")
         );
     }
     // Every network member here is http(s): its own need and its WebSocket spelling's.
-    assert_eq!(table.declared.lock().unwrap().len(), 2 * pool.members.len());
-    assert_eq!(table.anchored.lock().unwrap().len(), 2 * pool.members.len());
+    assert_eq!(table.declared.lock().unwrap().len(), 2 * set.members.len());
+    assert_eq!(table.anchored.lock().unwrap().len(), 2 * set.members.len());
 }
 
 #[tokio::test]
@@ -712,9 +712,9 @@ fn verified_tls_is_the_default_and_each_acceptance_admits_only_what_it_names() {
 
 #[test]
 fn an_acceptance_is_audited_and_none_is_silent() {
-    let pool = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
-    assert!(!audit_acceptance("mcp", Accept::default(), &pool));
-    assert!(audit_acceptance("mcp", Accept(Accept::PLAINTEXT), &pool));
+    let set = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
+    assert!(!audit_acceptance("mcp", Accept::default(), &set));
+    assert!(audit_acceptance("mcp", Accept(Accept::PLAINTEXT), &set));
 }
 
 #[tokio::test]
@@ -783,9 +783,9 @@ fn each_registration_carries_only_its_own_private_reach_into_the_seat() {
         &busbar_kernel::plugin_config::upstream_anchor,
     )
     .unwrap();
-    let pool = SeatMemberSet::of("p", &split.definitions).unwrap();
-    for member in &pool.members {
-        let route = &pool.routes[&member.destination];
+    let set = SeatMemberSet::of("p", &split.definitions).unwrap();
+    for member in &set.members {
+        let route = &set.routes[&member.destination];
         assert_eq!(
             route.anchors.private_reach,
             member.upstream.as_ref() == "allowed"
@@ -805,13 +805,13 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
         &busbar_kernel::plugin_config::upstream_anchor,
     )
     .unwrap();
-    let pool = SeatMemberSet::of("p", &split.definitions).unwrap();
+    let set = SeatMemberSet::of("p", &split.definitions).unwrap();
     let table = Arc::new(Table::default());
     egress_of(
         "p",
         seat_owner(7),
         &over(&table),
-        &pool,
+        &set,
         None,
         &BTreeMap::new(),
         &RetainedBreaker::new(),
@@ -823,8 +823,8 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
     let declared = table.declared.lock().unwrap().clone();
     let anchored = table.anchored.lock().unwrap().clone();
     let reached = table.reached.lock().unwrap().clone();
-    for member in &pool.members {
-        let route = &pool.routes[&member.destination];
+    for member in &set.members {
+        let route = &set.routes[&member.destination];
         assert_eq!(
             route.rides.len(),
             1,
@@ -861,7 +861,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
     }
     assert_eq!(
         declared.len(),
-        2 * pool.members.len(),
+        2 * set.members.len(),
         "each member's own need and its ride, nothing else"
     );
     assert_eq!(
@@ -883,7 +883,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
 #[test]
 fn the_configured_error_body_cap_reaches_both_egress_constructors() {
     use busbar_kernel::config::limits::{BuildScope, LimitsResolved};
-    let pool = SeatMemberSet::of("mcp", &upstreams()).unwrap();
+    let set = SeatMemberSet::of("mcp", &upstreams()).unwrap();
     let compose = |cap: usize| {
         let _scope = BuildScope::enter(&LimitsResolved {
             upstream_error_body_max_bytes: cap,
@@ -894,7 +894,7 @@ fn the_configured_error_body_cap_reaches_both_egress_constructors() {
             "mcp",
             seat_owner(7),
             &over(&table),
-            &pool,
+            &set,
             None,
             &BTreeMap::new(),
             &RetainedBreaker::new(),
@@ -940,9 +940,9 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
         .expect("the configured model is a direct route")
         .to_owned();
     assert_ne!(direct, fast, "the direct route is no named pool");
-    let mut pool = SeatMemberSet::of("mcp", &upstreams()).unwrap();
-    extend_catalog("mcp", &mut pool, &catalog).unwrap();
-    let policy = breaker_policy(&pool, Some(&catalog), &BTreeMap::new(), 0);
+    let mut set = SeatMemberSet::of("mcp", &upstreams()).unwrap();
+    extend_catalog("mcp", &mut set, &catalog).unwrap();
+    let policy = breaker_policy(&set, Some(&catalog), &BTreeMap::new(), 0);
     assert_eq!(
         policy.for_group(&direct),
         Some(&busbar_kernel::store::set_breaker_cfg(None)),
@@ -958,7 +958,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
         "mcp",
         seat_owner(7),
         &over(&table),
-        &pool,
+        &set,
         Some(&catalog),
         &BTreeMap::new(),
         &RetainedBreaker::new(),
@@ -967,8 +967,8 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
         0,
     )
     .unwrap();
-    let lane = pool.pools[direct.as_str()].members[0].destination;
-    let pooled = pool.pools[fast.as_str()].members[0].destination;
+    let lane = set.member_sets[direct.as_str()].members[0].destination;
+    let pooled = set.member_sets[fast.as_str()].members[0].destination;
     let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
     let breaker = (egress.breaker)();
     let now = || {
@@ -990,7 +990,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
     };
     assert_eq!(
         name.as_str(),
-        pool.pools[direct.as_str()].members[0].name.as_str()
+        set.member_sets[direct.as_str()].members[0].name.as_str()
     );
     let request = OutboundRequest {
         text: false,
@@ -1031,14 +1031,14 @@ async fn after_one_failed_dial(facts: u64) -> (u64, bool) {
         .select("m")
         .expect("the configured model is a direct route")
         .to_owned();
-    let mut pool = SeatMemberSet::of("mcp", &upstreams()).unwrap();
-    extend_catalog("mcp", &mut pool, &catalog).unwrap();
+    let mut set = SeatMemberSet::of("mcp", &upstreams()).unwrap();
+    extend_catalog("mcp", &mut set, &catalog).unwrap();
     let table = Arc::new(Table::default());
     let egress = egress_of(
         "mcp",
         seat_owner(7),
         &over(&table),
-        &pool,
+        &set,
         Some(&catalog),
         &BTreeMap::new(),
         &RetainedBreaker::new(),
@@ -1047,7 +1047,7 @@ async fn after_one_failed_dial(facts: u64) -> (u64, bool) {
         facts,
     )
     .unwrap();
-    let lane = pool.pools[direct.as_str()].members[0].destination;
+    let lane = set.member_sets[direct.as_str()].members[0].destination;
     let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
     let breaker = (egress.breaker)();
     let now = || {
@@ -1122,20 +1122,20 @@ fn a_planes_trip_only_fact_reaches_every_cell_of_its_seat() {
         busbar_plugin_abi::plane::FB_TRIP_ONLY,
     );
     let unstated = breaker_policy(&seat, None, &read["mcp"], 0);
-    for pool in ["", "tuned", "plain"] {
-        let cell = stated.for_group(pool).expect("the cell is configured");
-        let default = unstated.for_group(pool).expect("the cell is configured");
+    for set in ["", "tuned", "plain"] {
+        let cell = stated.for_group(set).expect("the cell is configured");
+        let default = unstated.for_group(set).expect("the cell is configured");
         assert!(
             !cell.bench_below_trip_threshold,
-            "cell `{pool}`: the plane's fact holds"
+            "cell `{set}`: the plane's fact holds"
         );
         assert!(
             default.bench_below_trip_threshold,
-            "cell `{pool}`: unstated, the default posture"
+            "cell `{set}`: unstated, the default posture"
         );
         let mut rest = cell.clone();
         rest.bench_below_trip_threshold = true;
-        assert_eq!(&rest, default, "cell `{pool}`: nothing else moves");
+        assert_eq!(&rest, default, "cell `{set}`: nothing else moves");
     }
 }
 
@@ -1301,7 +1301,7 @@ impl CommandAdmission {
                 principal: Some(Arc::new(busbar_contract::records::VirtualKey {
                     id: "command-fixture".into(),
                     enabled: true,
-                    allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(
+                    allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::set(
                         definition.name.as_ref(),
                     )]),
                     ..Default::default()
@@ -1669,11 +1669,11 @@ fn other_plane() -> Arc<ConfiguredUpstreams> {
 
 /// Composes the `mcp` seat (registrations `alpha`, `beta` and the command `files`) beside the `a2a`
 /// plane, with `pools` as the `mcp:` section's pools; the connection table it declared on comes back.
-fn compose_with_pools(pools: &str) -> (Result<SeatWiring, String>, Arc<Table>) {
+fn compose_with_pools(sets: &str) -> (Result<SeatWiring, String>, Arc<Table>) {
     let table = Arc::new(Table::default());
     let mut shared = shared(Some(over(&table)));
     shared.upstreams.insert("a2a".into(), other_plane());
-    shared.section_groups = read_pools("mcp", pools).expect("the pools block reads");
+    shared.section_groups = read_pools("mcp", sets).expect("the pools block reads");
     let composed = compose(
         &shared,
         "mcp",
@@ -1696,7 +1696,7 @@ fn a_one_member_set_reads_and_an_empty_one_is_refused_under_the_member_set_numbe
     assert_eq!(one["mcp"]["search"].group.members, ["alpha"]);
     let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &one["mcp"]).expect("the one-member set walks");
-    assert_eq!(seat.pools["search"].members.len(), 1);
+    assert_eq!(seat.member_sets["search"].members.len(), 1);
 
     let none = read_pools("mcp", "pools:\n  search:\n    members: []\n")
         .expect_err("an empty set refuses the boot");
@@ -1714,7 +1714,7 @@ fn a_one_member_set_reads_and_an_empty_one_is_refused_under_the_member_set_numbe
 #[test]
 fn a_malformed_pools_block_under_any_plane_section_is_refused() {
     for instance in ["mcp", "a2a"] {
-        for (pools, said) in [
+        for (sets, said) in [
             (
                 "[a, b]",
                 format!("{instance}: /pools: must be a map of named member groups"),
@@ -1744,11 +1744,11 @@ fn a_malformed_pools_block_under_any_plane_section_is_refused() {
                 format!("{instance}: /pools/p: `member_granted` must be true or false"),
             ),
         ] {
-            let refused = read_pools(instance, &format!("pools: {pools}\n"))
+            let refused = read_pools(instance, &format!("pools: {sets}\n"))
                 .expect_err("a malformed pools block refuses the boot");
             assert!(
                 refused.starts_with("BUSBAR-3127: ") && refused.contains(&said),
-                "`{instance}.pools: {pools}` is refused naming where it was written ({said}): {refused}"
+                "`{instance}.pools: {sets}` is refused naming where it was written ({said}): {refused}"
             );
         }
     }
@@ -1756,7 +1756,7 @@ fn a_malformed_pools_block_under_any_plane_section_is_refused() {
 
 #[test]
 fn a_planes_pool_breaker_block_is_held_to_the_same_rule_and_carried() {
-    let pools = |base: u64| {
+    let sets = |base: u64| {
         read_pools(
             "mcp",
             &format!(
@@ -1765,7 +1765,7 @@ fn a_planes_pool_breaker_block_is_held_to_the_same_rule_and_carried() {
             ),
         )
     };
-    let refused = pools(0).expect_err("a zero cooldown refuses the boot");
+    let refused = sets(0).expect_err("a zero cooldown refuses the boot");
     let set = busbar_kernel::plane_driver::registry::words_of("mcp").set;
     assert!(
         refused.starts_with("BUSBAR-3110: ")
@@ -1788,7 +1788,7 @@ fn a_planes_pool_breaker_block_is_held_to_the_same_rule_and_carried() {
         "{unknown}"
     );
 
-    let carried = pools(30).expect("a sound block reads");
+    let carried = sets(30).expect("a sound block reads");
     let block = carried["mcp"]["search"]
         .breaker
         .clone()
@@ -1872,7 +1872,7 @@ async fn a_tool_pool_member_that_names_no_server_is_refused() {
 #[test]
 fn a_plane_pool_honours_every_member_set_policy_word() {
     for instance in ["mcp", "a2a"] {
-        let pool = |extra: &str| {
+        let set = |extra: &str| {
             read_pools(
                 instance,
                 &format!(
@@ -1880,8 +1880,8 @@ fn a_plane_pool_honours_every_member_set_policy_word() {
                 ),
             )
         };
-        let honoured = pool(
-            "    on_exhausted: { fallback_pool: q }\n    member_granted: true\n    breaker: {}\n",
+        let honoured = set(
+            "    on_exhausted: { fallback_set: q }\n    member_granted: true\n    breaker: {}\n",
         )
         .unwrap_or_else(|e| panic!("the fallback, grant and breaker read for `{instance}`: {e}"));
         let p = &honoured[instance]["p"];
@@ -1900,11 +1900,11 @@ fn a_plane_pool_honours_every_member_set_policy_word() {
             "    on_exhausted: least_bad\n",
             "    on_exhausted: { queue: { max_ms: 5 } }\n",
         ] {
-            pool(extra).unwrap_or_else(|e| {
+            set(extra).unwrap_or_else(|e| {
                 panic!("a `{instance}` member set honours `{}`: {e}", extra.trim())
             });
         }
-        let refused = pool("    hooks: [audit]\n").expect_err("a section set's hooks refuse");
+        let refused = set("    hooks: [audit]\n").expect_err("a section set's hooks refuse");
         assert!(
             refused.starts_with("BUSBAR-3127: ")
                 && refused.contains(&format!(
@@ -1912,7 +1912,7 @@ fn a_plane_pool_honours_every_member_set_policy_word() {
                 )),
             "{refused}"
         );
-        let refused = pool("    unknown_knob: 1\n").expect_err("an unknown word refuses");
+        let refused = set("    unknown_knob: 1\n").expect_err("an unknown word refuses");
         assert!(
             refused.starts_with("BUSBAR-3127: ")
                 && refused.contains(&format!(
@@ -1938,7 +1938,7 @@ fn a_plane_pools_policy_reaches_its_walk() {
     .expect("the sets read");
     let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &read["mcp"]).expect("the sets walk");
-    let search = &seat.pools["search"];
+    let search = &seat.member_sets["search"];
     let walked: Vec<(String, u32, u32)> = search
         .members
         .iter()
@@ -1958,7 +1958,7 @@ fn a_plane_pools_policy_reaches_its_walk() {
         search.on_exhausted,
         busbar_kernel_egress::OnExhausted::Queue { max_ms: 50 }
     );
-    let spare = &seat.pools["spare"];
+    let spare = &seat.member_sets["spare"];
     assert_eq!(
         spare.members[0].weight, 2,
         "the set's `weights:` reach its member"
@@ -1991,11 +1991,11 @@ fn handed_to_plane(alias: &'static str, section: &str) -> busbar_contract::json:
 
 /// Each walked member of section pool `pool` on the `mcp` seat (registrations `alpha`, `beta`, the
 /// command `files`), in walk order: its lane name and its tier.
-fn walked_tiers(section: &str, pool: &str) -> Vec<(String, u32)> {
+fn walked_tiers(section: &str, set: &str) -> Vec<(String, u32)> {
     let read = read_pools("mcp", section).expect("the pools read");
     let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &read["mcp"]).expect("the pools walk");
-    seat.pools[pool]
+    seat.member_sets[set]
         .members
         .iter()
         .map(|member| (member.name.as_str().to_owned(), member.tier))
@@ -2017,7 +2017,7 @@ fn canonical_cross_plane_config_preserves_each_resolved_pool() {
                 "tools",
                 section(
                     "pools:\n  search:\n    members: [search-us, search-eu]\n    on_exhausted: { \
-                 fallback_pool: backup }\n    member_granted: true\n  backup:\n    members: \
+                 fallback_set: backup }\n    member_granted: true\n  backup:\n    members: \
                  [search-eu, search-us]\n",
                 ),
             ),
@@ -2255,7 +2255,7 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
             busbar_kernel::plane_driver::provider_catalog::ProviderPlane {
                 instance: "llm".into(),
                 image: "busbar-plane-llm".into(),
-                dialects: ["dialect-a".to_owned()].into(),
+                protocols: ["dialect-a".to_owned()].into(),
                 schema: r#"{"type":"object","additionalProperties":false}"#.into(),
                 member_paths: vec!["/models/*".into()],
                 group_paths: vec!["/*".into()],
@@ -2278,7 +2278,7 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
     let groups: Vec<&str> = plan
         .member_sets()
         .values()
-        .filter_map(|pool| match &pool.kind {
+        .filter_map(|set| match &set.kind {
             RouteKind::NamedMemberSet(name) => Some(name.as_str()),
             RouteKind::DirectMember(_) => None,
         })
@@ -2308,7 +2308,7 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
 fn a_plane_declaring_its_group_path_has_its_groups_read_there() {
     let block: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(
         "models:\n  m1: { provider: p }\n  m2: { provider: p }\nlimits:\n  default_max_tokens: 8\n\
-         hooks: [h]\nsmart:\n  members: [{name: m2, tier: 1}, m1]\n  on_exhausted: { fallback_pool: \
+         hooks: [h]\nsmart:\n  members: [{name: m2, tier: 1}, m1]\n  on_exhausted: { fallback_set: \
          plain }\nplain:\n  members: [m1, m2]\n",
     )
     .expect("the block parses");
@@ -2402,7 +2402,7 @@ mod breaker_across_applies {
     /// One generation of the `mcp` seat's egress, as an apply composes it over the instance's
     /// `retained` breaker (the root's, `SeatShared::breakers`).
     fn generation(
-        pool: &SeatMemberSet,
+        set: &SeatMemberSet,
         catalog: Option<&CatalogSeat>,
         retained: &RetainedBreaker,
     ) -> busbar_kernel::plane_driver::Egress {
@@ -2411,7 +2411,7 @@ mod breaker_across_applies {
             "mcp",
             seat_owner(7),
             &over(&table),
-            pool,
+            set,
             catalog,
             &BTreeMap::new(),
             retained,
@@ -2424,15 +2424,15 @@ mod breaker_across_applies {
 
     /// The `mcp` registrations of `table`, with the catalog's model routes when one is given.
     fn seat(table: &Arc<ConfiguredUpstreams>, catalog: Option<&CatalogSeat>) -> SeatMemberSet {
-        let mut pool = SeatMemberSet::of("mcp", table).expect("the seat's pool");
+        let mut set = SeatMemberSet::of("mcp", table).expect("the seat's pool");
         if let Some(catalog) = catalog {
-            extend_catalog("mcp", &mut pool, catalog).expect("the catalog joins the seat");
+            extend_catalog("mcp", &mut set, catalog).expect("the catalog joins the seat");
         }
-        pool
+        set
     }
 
-    fn destination_of(pool: &SeatMemberSet, upstream: &str) -> DestinationId {
-        pool.members
+    fn destination_of(set: &SeatMemberSet, upstream: &str) -> DestinationId {
+        set.members
             .iter()
             .find(|member| &*member.upstream == upstream)
             .expect("the registration is a member")
@@ -2461,8 +2461,8 @@ mod breaker_across_applies {
         let retained = RetainedBreaker::new();
         let (capped, fast, slow) = catalog_with_cap(false, false, 1).await;
         let pool = seat(&upstreams(), Some(&capped));
-        let fast_dest = pool.pools[fast.as_str()].members[0].destination;
-        let slow_dest = pool.pools[slow.as_str()].members[0].destination;
+        let fast_dest = pool.member_sets[fast.as_str()].members[0].destination;
+        let slow_dest = pool.member_sets[slow.as_str()].members[0].destination;
         let capped_walk = (generation(&pool, Some(&capped), &retained).breaker)();
         assert!(capped_walk.spend_budget(fast_dest));
         assert!(
@@ -2591,17 +2591,17 @@ mod breaker_across_applies {
             seat(&upstreams(), Some(&before)),
             seat(&upstreams(), Some(&after)),
         );
-        let (model, moved) = (
-            first.pools[fast.as_str()].members[0].destination,
-            second.pools[fast.as_str()].members[0].destination,
+        let (member_route, moved) = (
+            first.member_sets[fast.as_str()].members[0].destination,
+            second.member_sets[fast.as_str()].members[0].destination,
         );
         assert_ne!(
-            model, moved,
+            member_route, moved,
             "the reorder moves the model route's destination"
         );
         let retained = RetainedBreaker::new();
         let one = generation(&first, Some(&before), &retained);
-        let _ = (one.breaker)().observe(&fast, model, Outcome::HardDown, at, &token);
+        let _ = (one.breaker)().observe(&fast, member_route, Outcome::HardDown, at, &token);
         let two = generation(&second, Some(&after), &retained);
         let live = (two.breaker)();
         assert!(
@@ -2656,22 +2656,22 @@ mod breaker_across_applies {
             seat(&upstreams(), Some(&before)),
             seat(&upstreams(), Some(&after)),
         );
-        let (model, moved) = (
-            first.pools[fast.as_str()].members[0].destination,
-            second.pools[fast.as_str()].members[0].destination,
+        let (member_route, moved) = (
+            first.member_sets[fast.as_str()].members[0].destination,
+            second.member_sets[fast.as_str()].members[0].destination,
         );
         assert_ne!(
-            model, moved,
+            member_route, moved,
             "the reorder moves the model route's destination"
         );
         let retained = RetainedBreaker::new();
         let one = generation(&first, Some(&before), &retained);
         let recorded = (one.breaker)();
-        assert_eq!(recorded.hard_down_reason(model), None);
+        assert_eq!(recorded.hard_down_reason(member_route), None);
         assert!(
             recorded.observe_stated(
                 &fast,
-                model,
+                member_route,
                 Outcome::HardDown,
                 Some("credential rejected"),
                 at,
@@ -2680,7 +2680,7 @@ mod breaker_across_applies {
             "the stated hard-down trips the model route"
         );
         assert_eq!(
-            recorded.hard_down_reason(model).as_deref(),
+            recorded.hard_down_reason(member_route).as_deref(),
             Some("credential rejected"),
             "the generation that recorded the hard-down reads its stated reason"
         );
@@ -2757,12 +2757,12 @@ mod breaker_across_applies {
         let second = seat(&upstreams(), Some(&after));
         let two = generation(&second, Some(&after), &retained);
         let (lane, moved) = (
-            first.pools[direct.as_str()].members[0].destination,
-            second.pools[direct.as_str()].members[0].destination,
+            first.member_sets[direct.as_str()].members[0].destination,
+            second.member_sets[direct.as_str()].members[0].destination,
         );
         assert_eq!(
             name.as_str(),
-            first.pools[direct.as_str()].members[0].name.as_str()
+            first.member_sets[direct.as_str()].members[0].name.as_str()
         );
         assert_ne!(
             lane, moved,
@@ -2790,10 +2790,10 @@ mod breaker_across_applies {
     async fn live_egress_borrows_its_owner_and_never_reverts_after_that_owner_retires() {
         let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
         let at = now();
-        let pool = seat(&upstreams(), None);
-        let alpha = destination_of(&pool, "alpha");
+        let set = seat(&upstreams(), None);
+        let alpha = destination_of(&set, "alpha");
         let retained = RetainedBreaker::new();
-        let one = generation(&pool, None, &retained);
+        let one = generation(&set, None, &retained);
         let recorded = (one.breaker)();
         let _ = recorded.observe("mcp", alpha, Outcome::HardDown, at, &token);
         let retired = Arc::downgrade(&recorded);
@@ -2802,7 +2802,7 @@ mod breaker_across_applies {
             retired.upgrade().is_none(),
             "the generation that recorded the trip has retired"
         );
-        let two = generation(&pool, None, &retained);
+        let two = generation(&set, None, &retained);
         let live = (two.breaker)();
         assert!(
             live.cooldown_remaining("mcp", alpha, at, &token) > 0 && live.suppressing(alpha, at),
@@ -2878,7 +2878,7 @@ async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled
         Some("env"),
         "the implicit instance holds the form's reference, resolved by custody when it opens"
     );
-    let pool = SeatMemberSet::of("mcp", &split.definitions).expect("the seat's pool");
+    let set = SeatMemberSet::of("mcp", &split.definitions).expect("the seat's pool");
     let sections = BTreeMap::from([(
         "both".to_owned(),
         ConfiguredSectionGroup {
@@ -2889,7 +2889,7 @@ async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled
             ..ConfiguredSectionGroup::default()
         },
     )]);
-    let rows = registration_rows("mcp", &split, &pool, Some(&sections));
+    let rows = registration_rows("mcp", &split, &set, Some(&sections));
     let selected: Vec<(String, String, String)> = rows
         .iter()
         .map(|row| {
@@ -2916,9 +2916,9 @@ async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled
         ],
         "each shared binding on every pool that walks it; no row for a per-caller or unbound registration"
     );
-    for member in &pool.members {
+    for member in &set.members {
         assert_eq!(
-            pool.routes[&member.destination].connection_required,
+            set.routes[&member.destination].connection_required,
             &*member.upstream == "mine",
             "{}: only the per-caller registration requires the caller's own connection",
             member.upstream
@@ -3165,8 +3165,8 @@ mod held_http_credential {
     }
 
     /// `named`'s binding as the boot seals it: the auth instance, asked through its handle.
-    fn bound(pool: &SeatMemberSet, port: Arc<Minting>) -> BTreeMap<Box<str>, HeldAuth> {
-        let named = pool
+    fn bound(set: &SeatMemberSet, port: Arc<Minting>) -> BTreeMap<Box<str>, HeldAuth> {
+        let named = set
             .members
             .iter()
             .find(|member| &*member.upstream == "named")
@@ -3207,7 +3207,7 @@ mod held_http_credential {
     }
 
     fn held(
-        pool: &SeatMemberSet,
+        set: &SeatMemberSet,
         table: &Arc<HeldTable>,
         bound: BTreeMap<Box<str>, HeldAuth>,
     ) -> UpstreamHttp {
@@ -3218,7 +3218,7 @@ mod held_http_credential {
                 &Arc::new(Table::default()),
                 Arc::clone(table) as Arc<dyn PollConns>,
             ),
-            needs: pool
+            needs: set
                 .members
                 .iter()
                 .map(|member| (member.upstream.clone(), member.need))
@@ -3261,12 +3261,12 @@ mod held_http_credential {
     async fn a_held_http_request_presents_the_registrations_bound_credential_and_is_never_sent_bare(
     ) {
         let split = split();
-        let pool = SeatMemberSet::of("mcp", &split.definitions).expect("the seat's pool");
+        let set = SeatMemberSet::of("mcp", &split.definitions).expect("the seat's pool");
         let def = |name: &str| split.definitions.get(name).expect("a registration");
 
         let port = Arc::new(Minting::default());
         let table = Arc::new(HeldTable::default());
-        let seat = held(&pool, &table, bound(&pool, Arc::clone(&port)));
+        let seat = held(&set, &table, bound(&set, Arc::clone(&port)));
         assert!(
             seat.open(&def("named"), request()).await.is_err(),
             "the table refuses every open"
@@ -3311,7 +3311,7 @@ mod held_http_credential {
         );
 
         // A shared binding that was not opened for this seat: never dialled.
-        let unbound = held(&pool, &table, BTreeMap::new());
+        let unbound = held(&set, &table, BTreeMap::new());
         assert!(unbound.open(&def("named"), request()).await.is_err());
         assert!(
             table.opened.lock().unwrap().is_empty(),
@@ -3323,7 +3323,7 @@ mod held_http_credential {
             refuses: true,
             ..Minting::default()
         });
-        let failing = held(&pool, &table, bound(&pool, Arc::clone(&refusing)));
+        let failing = held(&set, &table, bound(&set, Arc::clone(&refusing)));
         assert!(failing.open(&def("named"), request()).await.is_err());
         assert_eq!(refusing.calls.load(Ordering::SeqCst), 1);
         assert!(

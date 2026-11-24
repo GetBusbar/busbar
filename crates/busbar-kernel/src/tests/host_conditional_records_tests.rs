@@ -602,7 +602,7 @@ fn logical() -> ConditionalCandidate {
 fn services(rows: Arc<AtomicRows>, opted_in: bool) -> crate::host_services::KernelServices {
     let services = crate::host_services::KernelServices::new()
         .with_records(rows)
-        .with_pool(Arc::new(Inline));
+        .with_workers(Arc::new(Inline));
     services
         .admit_ready(
             INSTANCE,
@@ -887,7 +887,7 @@ fn missing_store_capability_refuses_before_transaction_dispatch() {
     let rows = Arc::new(AtomicRows::default());
     let host = crate::host_services::KernelServices::new()
         .with_records(Arc::new(UnsupportedRows(Arc::clone(&rows))))
-        .with_pool(Arc::new(Inline));
+        .with_workers(Arc::new(Inline));
     host.admit_ready(
         INSTANCE,
         crate::host_services::InstanceFacts {
@@ -1035,7 +1035,7 @@ fn selected_schema_alias_cannot_admit_a_plain_writer_into_chain_storage() {
     let rows = Arc::new(AtomicRows::default());
     let host = crate::host_services::KernelServices::new()
         .with_records(rows.clone())
-        .with_pool(Arc::new(Inline));
+        .with_workers(Arc::new(Inline));
     assert!(host
         .admit_ready(
             INSTANCE,

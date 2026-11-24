@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE STATEMENT'S CANONICAL RENDERING: the one byte form of a [`Statement`], signed into a dropped
-//! plugin's manifest by the pack tool and compared, byte for byte, against the door's own Statement
+//! plugin's manifest by the packer and compared, byte for byte, against the door's own Statement
 //! when the plugin is admitted (a compiled-in row is compared the same way). Every reader that must
 //! not open the plugin (`--validate`, `--list-plugins`, the Discover stage) reads the signed
 //! manifest's rendering. There is one source (the door), one signed copy (the manifest) and one

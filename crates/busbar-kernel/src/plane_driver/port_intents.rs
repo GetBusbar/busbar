@@ -194,10 +194,10 @@ pub enum Intent {
         flags: u32,
         argument: Span,
     },
-    /// POOL_HEALTH: the live health of `pool`, a member set of the instance's own block, for its admin views.
+    /// The set-health intent: the live health of `set`, a member set of the instance's own block, for its admin views.
     PoolHealth {
         check: u32,
-        pool: Span,
+        set: Span,
     },
     /// I_ISSUE_FOR_RESOURCE: issue a credential for the verified caller, good only for `resource`
     /// (`<kind>:<value>`); `flags` = ISSUE_ONCE?, `record` = IR_RECORD. Answered by I_ISSUED (P_ISSUED).
@@ -422,7 +422,7 @@ pub struct WorkIntent<'a> {
     pub identity: &'a [u8],
 }
 
-/// What POOL_HEALTH reads of one member set from core's lane state, at one clock reading.
+/// What the set-health intent reads of one member set from core's lane state, at one clock reading.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PoolHealth {
     /// Any member of the set can take a call now.
@@ -542,10 +542,10 @@ pub trait IntentHost: Send + Sync {
     fn judge<'a>(&'a self, _dest: &'a str, _class: u32, _flags: u32) -> BoxFut<'a, u32> {
         Box::pin(std::future::ready(DEST_INTERNAL))
     }
-    /// POOL_HEALTH: the live health of `pool` for the plane's admin view on `route`, or the generic REFUSED code
-    /// (`R_NOT_FOUND`: no such member set of this instance; `R_DENIED`: `route` is not an operator's admin route). The
-    /// default is the fail-closed `R_UNSUPPORTED`: no member reported usable, no count.
-    fn pool_health(&self, _route: u32, _set: &str) -> Result<PoolHealth, u32> {
+    /// The set-health intent: the live health of `set` for the plane's admin view on `route`, or the generic REFUSED
+    /// code (`R_NOT_FOUND`: no such member set of this instance; `R_DENIED`: `route` is not an operator's admin route).
+    /// The default is the fail-closed `R_UNSUPPORTED`: no member reported usable, no count.
+    fn set_health(&self, _route: u32, _set: &str) -> Result<PoolHealth, u32> {
         Err(R_UNSUPPORTED)
     }
     /// Seal a ticket for the verified `m.subject` (I_ISSUE_FOR_RESOURCE): the client-facing ticket text and
@@ -1331,14 +1331,14 @@ impl<'h> Resolver<'h> {
         reply
     }
 
-    /// The POOL_HEALTH_ANS of every POOL_HEALTH of the answer, in intent order; `None` when it has none.
+    /// The set-health answer of every set-health intent of the answer, in intent order; `None` when it has none.
     fn set_health_answers(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
         let mut reply: Option<Reply> = None;
         for intent in intents {
-            let Intent::PoolHealth { check, pool } = intent else {
+            let Intent::PoolHealth { check, set } = intent else {
                 continue;
             };
-            let answer = match self.host.pool_health(self.route, lent.text(*pool)) {
+            let answer = match self.host.set_health(self.route, lent.text(*set)) {
                 Ok(h) => PoolAnswer {
                     check: *check,
                     status: 0,
@@ -1353,7 +1353,7 @@ impl<'h> Resolver<'h> {
                 },
             };
             let put = encode_pool_answers(reply.get_or_insert_with(Reply::new), &[answer]);
-            debug_assert!(put.is_ok(), "POOL_HEALTH_ANS records fit a Reply");
+            debug_assert!(put.is_ok(), "set-health answer records fit a Reply");
         }
         reply
     }
@@ -2173,7 +2173,7 @@ pub struct KernelIntents<R: PluginRecords> {
     who: Namespace,
     /// D_RETAIN_MAX: how many LK_RETAIN records this instance keeps; 0 = the plane states none.
     retain_max: u64,
-    /// The instance's ROUTE_ADMIN route ids: POOL_HEALTH is answered only on one of them.
+    /// The instance's ROUTE_ADMIN route ids: the set-health intent is answered only on one of them.
     admin_routes: Box<[u32]>,
 }
 
@@ -2360,8 +2360,8 @@ impl<R: PluginRecords> KernelIntents<R> {
         self
     }
 
-    /// The instance's ROUTE_ADMIN route ids (the operator's admin routes): POOL_HEALTH stated on any other route
-    /// is `R_DENIED`. None (the default): every POOL_HEALTH is denied.
+    /// The instance's ROUTE_ADMIN route ids (the operator's admin routes): a set-health intent on any other route
+    /// is `R_DENIED`. None (the default): every set-health intent is denied.
     #[must_use]
     pub fn with_admin_routes(mut self, routes: Box<[u32]>) -> Self {
         self.admin_routes = routes;
@@ -2622,15 +2622,15 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         book.verify(&self.who.caller(), party, payload, signatures, named)
     }
 
-    fn pool_health(&self, route: u32, set: &str) -> Result<PoolHealth, u32> {
+    fn set_health(&self, route: u32, set: &str) -> Result<PoolHealth, u32> {
         if !self.admin_routes.contains(&route) {
             return Err(R_DENIED);
         }
         self.services
-            .pools
+            .sets
             .as_ref()
             .ok_or(R_UNSUPPORTED)?
-            .pool_health(set)
+            .set_health(set)
     }
 
     fn rendezvous_accept<'a>(

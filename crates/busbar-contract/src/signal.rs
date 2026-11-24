@@ -18,19 +18,18 @@ use std::borrow::Cow;
 /// type (a new variant can never be a downstream compile break).
 ///
 /// Each variant is a pure enumeration KEY, not a payload: its wire name comes from [`Signal::name`]
-/// (a fixed string table, never a `Display`/`Debug` derive, so the wire name is stable independent
-/// of Rust enum internals/renames) and its VALUE is produced by a phase-specific compute function
+/// (a fixed data table, `signal_names.txt`, never a `Display`/`Debug` derive, so the wire name is
+/// stable independent of Rust enum internals/renames) and its VALUE is produced by a phase-specific compute function
 /// that lives in busbar core (`busbar::proxy::signals`) — never here, since a compute fn reads
 /// engine-internal state (`&dyn Store`, the pristine ingress body) this crate does not have.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Signal {
-    /// The model the caller asked for. Catalog form of the RESERVED `RoutingRequest::requested_model`
+    /// The member the caller asked for. Catalog form of the RESERVED `RoutingRequest` requested-member
     /// core field — still projected as a core field today (this design does not migrate any
     /// existing core field, see the module doc); listed here so a future outcome/log consumer can
     /// declare it without a struct change.
-    RequestedModel,
+    RequestedMember,
     /// Total prompt chars (system + every turn). Catalog form of `RoutingRequest::total_chars` —
     /// still a CORE field today; listed for completeness (a consumer that gets the request
     /// projection some OTHER way, e.g. the request-log preset, can still ask for it by name).
@@ -38,11 +37,11 @@ pub enum Signal {
     /// Conversation-turn count. Catalog form of `RoutingRequest::message_count` (still CORE today).
     RequestMessageCount,
     /// Function-definition count. Catalog form of the RESERVED `RoutingRequest` function-count core field.
-    RequestToolCount,
+    RequestDefinitionCount,
     /// System-prompt-only chars. Catalog form of the RESERVED `RoutingRequest::system_chars` field.
     RequestSystemChars,
 
-    /// The circuit breaker's current FSM state for this candidate lane in this pool
+    /// The circuit breaker's current FSM state for this candidate lane in this member set
     /// (`closed`/`open`/`half_open`) — a PURE projection of an already-maintained atomic (no new
     /// tracking; see `busbar::store::LaneRuntime::breaker_state_snapshot_in`). O(1), always
     /// computable when declared.
@@ -80,13 +79,24 @@ pub enum Signal {
     RequestTextComplete,
 }
 
+/// The frozen wire/config names, one row per [`Signal::ALL`] entry in the same order. Data, not
+/// code: the rows are the v1.5.5 hook signal names (`busbar-plugin-abi` fixture `abi-1.5.5.tsv`,
+/// `signal` rows) plus later appends, and stay byte-identical.
+static NAMES: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+    include_str!("signal_names.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect()
+});
+
 impl Signal {
     /// Every catalog entry, in wire-id order. New entries append; existing positions are stable.
     pub const ALL: &'static [Signal] = &[
-        Signal::RequestedModel,
+        Signal::RequestedMember,
         Signal::RequestTotalChars,
         Signal::RequestMessageCount,
-        Signal::RequestToolCount,
+        Signal::RequestDefinitionCount,
         Signal::RequestSystemChars,
         Signal::CandidateBreakerState,
         Signal::CandidateErrorRate,
@@ -97,22 +107,22 @@ impl Signal {
         Signal::RequestTextComplete,
     ];
 
-    /// The stable wire/config key for this signal — snake_case, matching the `#[serde(rename_all =
+    /// The stable wire/config key for this signal: snake_case, the row of the frozen name table
+    /// (`NAMES`, data in `signal_names.txt`) at this signal's [`Signal::bit`]. The table, not the
+    /// Rust variant name, is the wire spelling, so a variant rename never moves the wire.
     pub fn name(self) -> &'static str {
-        match self {
-            Signal::RequestedModel => "requested_model",
-            Signal::RequestTotalChars => "request_total_chars",
-            Signal::RequestMessageCount => "request_message_count",
-            Signal::RequestToolCount => "request_tool_count",
-            Signal::RequestSystemChars => "request_system_chars",
-            Signal::CandidateBreakerState => "candidate_breaker_state",
-            Signal::CandidateErrorRate => "candidate_error_rate",
-            Signal::CandidateLatencyP95Ms => "candidate_latency_p95_ms",
-            Signal::RoutingPolicy => "routing_policy",
-            Signal::ResponseTokensOut => "response_tokens_out",
-            Signal::CandidateRouteCost => "candidate_route_cost",
-            Signal::RequestTextComplete => "request_text_complete",
-        }
+        NAMES
+            .get(self.bit() as usize)
+            .copied()
+            .expect("signal_names.txt must name every Signal::ALL entry")
+    }
+
+    /// The signal whose wire/config key is `name` ([`Signal::name`]), or `None` for no signal.
+    pub fn from_name(name: &str) -> Option<Signal> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|signal| signal.name() == name)
     }
 
     /// A dense, stable bit position for this signal — the `RequestedSignals` bitmask's index.
@@ -132,6 +142,45 @@ impl Signal {
     /// decision UD-07).
     pub fn retired(self) -> bool {
         matches!(self, Signal::ResponseTokensOut)
+    }
+}
+
+impl Serialize for Signal {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for Signal {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ByName;
+        impl serde::de::Visitor<'_> for ByName {
+            type Value = Signal;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("variant identifier")
+            }
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Signal, E> {
+                Signal::from_name(name).ok_or_else(|| E::unknown_variant(name, NAMES.as_slice()))
+            }
+            fn visit_u64<E: serde::de::Error>(self, index: u64) -> Result<Signal, E> {
+                usize::try_from(index)
+                    .ok()
+                    .and_then(|i| Signal::ALL.get(i).copied())
+                    .ok_or_else(|| {
+                        E::invalid_value(
+                            serde::de::Unexpected::Unsigned(index),
+                            &format!("variant index 0 <= i < {}", Signal::ALL.len()).as_str(),
+                        )
+                    })
+            }
+        }
+        deserializer.deserialize_identifier(ByName)
     }
 }
 

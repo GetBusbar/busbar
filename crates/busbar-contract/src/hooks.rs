@@ -5,7 +5,7 @@
 
 /// A read-only, cheaply-constructed projection of the request for routing choices. Built ONCE per
 /// request from the NORMALIZED IR — the same representation the request that goes upstream is built
-/// from — BEFORE the failover loop, and ONLY for non-default pools. Borrows where possible; owns
+/// from — BEFORE the failover loop, and ONLY for non-default member sets. Borrows where possible; owns
 /// only small derived scalars. A policy never touches the mutable IR or engine state.
 #[derive(Debug, Clone)]
 pub struct RoutingRequest<'a> {
@@ -15,16 +15,12 @@ pub struct RoutingRequest<'a> {
     /// decision to the request's eventual OUTCOME on the completion-tap notification, which carries
     /// the identical value for the same request.
     pub request_id: u64,
-    pub pool: &'a str,
+    /// The member set (of the serving plane's declared root term) the request addressed.
+    pub member_set: &'a str,
     pub ingress_protocol: &'a str,
-    /// The model the caller asked for (may be a pool name or a member model), if any. RESERVED for
-    /// the gate/rewrite hook projections — the shared webhook/socket wire omits it today, so it has
-    /// no reader yet.
-    pub requested_model: Option<&'a str>,
     pub message_count: usize,
-    /// Number of function definitions on the request. RESERVED for the hook seam (no reader yet).
-    pub tool_count: usize,
-    pub has_tools: bool,
+    /// Whether the request carries any function definitions.
+    pub has_functions: bool,
     /// Sum of all text-block chars across system + messages. A v1 SIZE signal (NOT a token count).
     pub total_chars: usize,
     /// System-prompt text chars only. RESERVED for the hook seam (no reader yet).
@@ -50,7 +46,7 @@ pub struct RoutingRequest<'a> {
     pub signals: crate::SignalBag,
     /// The request's session, opaque octets the plane named (the memory ABI's
     /// [`RequestView::session`](crate::abi::hook::RequestView::session)); `None` = no session.
-    /// Never on the 1.5.5 JSON wire ([`crate::hook_wire::build`] does not read it): only the memory
+    /// Never on the 1.5.5 JSON wire (no JSON request-wire builder reads it): only the memory
     /// ABI's view carries it.
     pub session: Option<&'a [u8]>,
 }
@@ -69,7 +65,7 @@ pub struct RoutingRequest<'a> {
 ///
 /// The projection is built from the normalized request, but each in-band system turn that
 /// normalization folded into the system slot is put back at its wire position, under the role it was
-/// written in. So `message_count` equals the wire array's length, and `system` is only the dialect's
+/// written in. So `message_count` equals the wire array's length, and `system` is only the protocol's
 /// own system field. A `prompt: rw` hook's reply replaces the whole turn array, so a view that moved
 /// an in-band system turn into `system` would delete the operator's system prompt upstream.
 ///
@@ -122,13 +118,14 @@ impl std::fmt::Debug for CallerIdentity {
 }
 
 /// One routable member, with the metadata + live signals a policy ranks on. Projected from the
-/// engine's lane table + the pool member config + the store. `idx` is the stable handle the
+/// engine's lane table + the member-set config + the store. `idx` is the stable handle the
 /// failover loop already speaks.
 #[derive(Debug, Clone)]
 pub struct Candidate<'a> {
     /// Index into the engine's lane table — the failover loop's lingua franca.
     pub idx: usize,
-    pub model: &'a str,
+    /// The member's name (its lane string).
+    pub member: &'a str,
     /// Upstream provider name. Projected to the hook wire so a hook can implement a
     /// provider-preference strategy.
     pub provider: &'a str,
@@ -166,19 +163,19 @@ pub struct Candidate<'a> {
 }
 
 /// One bucket of the request's BUDGET-CHAIN state, exposed read-only into the pre-forward routing
-/// seam so a policy can be budget-aware (e.g. downshift to a cheaper model/tier as a bucket nears
+/// seam so a policy can be budget-aware (e.g. downshift to a cheaper member/tier as a bucket nears
 /// its cap). Busbar builds only this READ surface - routing POLICY lives in the hook, never in
 /// core. All figures are ABSTRACT cost units in MICRO-units (1e-6), derived at the moment of the
 /// projection from the token ledger x the operator's current rate card (never stored, no currency).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BudgetBucketState {
-    /// The bucket id: the key's own id (innermost bucket) or `group:<name>@<window>[#<pool>]`
+    /// The bucket id: the key's own id (innermost bucket) or `group:<name>@<window>[#<member set>]`
     /// for an ancestor group's budget-window bucket.
     pub bucket_id: String,
     /// The budget-group name for a group bucket; `None` for the key's own bucket.
     pub budget_group: Option<String>,
-    /// The bucket's pool scope: `Some(pool)` for a pool-qualified limit's bucket (it accounts
-    /// only that pool's traffic); `None` for a group-wide bucket. Additive - absent on the wire
+    /// The bucket's member-set scope: `Some(name)` for a set-qualified limit's bucket (it accounts
+    /// only that set's traffic); `None` for a group-wide bucket. Additive - absent on the wire
     /// from older busbars reads as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
@@ -208,7 +205,7 @@ pub struct BudgetBucketState {
 /// Read-only context a policy may consult beyond the request + candidates themselves.
 #[derive(Debug, Clone)]
 pub struct RoutingContext<'a> {
-    pub pool: &'a str,
+    pub member_set: &'a str,
     /// Per-KEY governance budget remaining for this request, when known/plumbed. `None` when
     /// governance is disabled or per-key budget is not visible at the seam (v1 default).
     pub budget_remaining: Option<i64>,
@@ -231,10 +228,10 @@ pub enum RoutingDecision {
     /// an ordering hook or weighted policy still selects within each group. Existing session affinity
     /// keeps precedence, so this does not migrate a pinned session.
     Prioritize(Vec<usize>),
-    /// "No preference" — fall back to the pool's default (weighted/SWRR). Identical to the policy not
+    /// "No preference" — fall back to the member set's default (weighted/SWRR). Identical to the policy not
     /// being configured. A timeout / error / malformed response is coerced to this (per `on_error`).
     Abstain,
-    /// REJECT the request: no upstream is dispatched and the caller receives a dialect-native error.
+    /// REJECT the request: no upstream is dispatched and the caller receives a protocol-native error.
     /// The verb that makes content-seeing hooks (`prompt: ro`/`rw`) useful — a PII screen or
     /// guardrail can stop a request before it leaves the network. The engine's transports produce
     /// this only via their fail-closed normalizer (status clamped to 4xx, message sanitized), and
@@ -270,12 +267,12 @@ impl RoutingDecision {
 }
 
 /// Replacement request messages and injected function definitions from a hook's `rewrite` reply.
-/// The target protocol renders these dialect-agnostic JSON arrays.
+/// The target protocol renders these protocol-agnostic JSON arrays.
 ///
 /// The legacy [`parse_rewrite`](crate::hook_wire::reply::parse_rewrite) returns `None`
 /// when the reply's array fields fail its shape checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RewriteReply {
     pub messages: Vec<serde_json::Value>,
-    pub tools: Vec<serde_json::Value>,
+    pub functions: Vec<serde_json::Value>,
 }

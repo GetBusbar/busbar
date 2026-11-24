@@ -501,7 +501,7 @@ fn an_adopted_root_card_is_still_priced_by_the_legacy_map() {
                 ("cache_write_utok".to_owned(), "cache_write".to_owned()),
             ],
         }),
-        ..Moves::default()
+        ..facts().moves
     };
     let planned =
         plan(&Inputs::new(&path, &declared, &accept)).unwrap_or_else(|refusal| panic!("{refusal}"));
@@ -546,8 +546,8 @@ fn target_is_model(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
     let template = Template::read(text, work.facts.env, "config.yaml")?;
     let mut after = template.tree().clone();
     let mut renamed = Vec::new();
-    if let Some(Value::Map(pools)) = after.get_mut("pools") {
-        for (pool, entry) in pools.iter_mut() {
+    if let Some(Value::Map(sets)) = after.get_mut("pools") {
+        for (set, entry) in sets.iter_mut() {
             let Some(Value::Array(members)) = entry.get_mut("members") else {
                 continue;
             };
@@ -561,7 +561,7 @@ fn target_is_model(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
                         let path = |last: &str| {
                             vec![
                                 "pools".to_owned(),
-                                pool.as_str().unwrap_or("?").to_owned(),
+                                set.as_str().unwrap_or("?").to_owned(),
                                 "members".to_owned(),
                                 at.to_string(),
                                 last.to_owned(),

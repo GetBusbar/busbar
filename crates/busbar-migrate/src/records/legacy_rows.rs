@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use busbar_contract::persistence::cells::{self, table, Cell};
-use busbar_contract::records::{ScopeRef, VirtualKey};
+use busbar_contract::records::{scope_kinds, ScopeRef, VirtualKey};
 
 use super::units::LegacyColumns;
 use super::{scale6, Metering, Native, Refusal, SelfId, Units, UsageCell, MAX_WHOLE_UNITS};
@@ -37,12 +37,13 @@ const ROLES: [u8; 3] = [table::KEY, table::USAGE, table::METERING];
 
 /// The columns core reads itself, by role, by their reference names (a 1.5.5 name core renamed in
 /// 1.6.0 is read under its new name: [`rename_columns`]). Every other column of a
-/// usage or metering table is a plane's count, named only by the plane's `D_LEGACY_CLASS` map.
-const KEY_COLUMNS: [&str; 12] = [
+/// usage or metering table is a plane's count, named only by the plane's `D_LEGACY_CLASS` map, or
+/// that table's one lane column. A key table's scope grant column is the stored-record scope
+/// convention's (`allowed_<kind>s`, [`scope_kinds`]), its kind read from the column's name.
+const KEY_COLUMNS: [&str; 11] = [
     "id",
     "name",
     "key_group",
-    "allowed_pools",
     "labels",
     "enabled",
     "generation_hash",
@@ -53,20 +54,21 @@ const KEY_COLUMNS: [&str; 12] = [
     "revision",
 ];
 /// A usage table's own columns. `bucket_scope` is read and then ignored, as 1.5.5's read ignored it
-/// (it folded a read key's rows whatever their scope).
-const USAGE_COLUMNS: [&str; 6] = [
+/// (it folded a read key's rows whatever their scope). The lane column is not core's: it is the one
+/// column the head names that is neither core's own nor a count the plane's map names
+/// ([`Named::lane_column`]).
+const USAGE_COLUMNS: [&str; 5] = [
     "window_start",
     "bucket_id",
     "bucket_scope",
-    "lane",
     "requests",
     "billable_requests",
 ];
-const METERING_COLUMNS: [&str; 8] = [
+/// A metering table's own columns; its lane column is found as a usage table's is.
+const METERING_COLUMNS: [&str; 7] = [
     "bucket",
     "key_id",
     "provider",
-    "lane",
     "key_group_at_use",
     "pricing_version",
     "requests",
@@ -259,6 +261,36 @@ impl<'a> Named<'a> {
         Ok(self.int(name)?.max(0).unsigned_abs())
     }
 
+    /// The one column of a usage or metering row that is neither in `own` nor a count the plane's
+    /// map names: the row's lane, whatever the 1.5.5 head called it. `None` when the head names no
+    /// such column.
+    ///
+    /// # Errors
+    /// UNKNOWN for a second such column: neither core nor the plane's map names it.
+    fn lane_column(
+        &self,
+        own: &[&str],
+        legacy: &LegacyColumns<'_>,
+    ) -> Result<Option<&'a str>, Refusal> {
+        let mut rest = self.cells.iter().map(|(name, _)| *name).filter(|name| {
+            !own.contains(name) && !legacy.columns.iter().any(|(from, _)| from == name)
+        });
+        let lane = rest.next();
+        if let Some(name) = rest.next() {
+            return Err(self.unnamed(name, legacy));
+        }
+        Ok(lane)
+    }
+
+    fn unnamed(&self, name: &str, legacy: &LegacyColumns<'_>) -> Refusal {
+        Refusal::Unknown(format!(
+            "column `{name}` of legacy table `{}` is neither one core reads nor one the plane \
+             `{}` declares a usage class for (`D_LEGACY_CLASS`); its counts are never dropped or \
+             zeroed, so nothing native was written",
+            self.table, legacy.term
+        ))
+    }
+
     /// Every column outside `own`, each to its class by the plane's map, a negative count read as 0,
     /// counts in scale 6; a class no column counted is absent.
     fn classes(
@@ -272,12 +304,7 @@ impl<'a> Named<'a> {
                 continue;
             }
             let Some((_, class)) = legacy.columns.iter().find(|(from, _)| from == name) else {
-                return Err(Refusal::Unknown(format!(
-                    "column `{name}` of legacy table `{}` is neither one core reads nor one the \
-                     plane `{}` declares a usage class for (`D_LEGACY_CLASS`); its counts are \
-                     never dropped or zeroed, so nothing native was written",
-                    self.table, legacy.term
-                )));
+                return Err(self.unnamed(name, legacy));
             };
             let Cell::Int(v) = cell else {
                 return Err(self.wrong(name, "is not an integer"));
@@ -390,7 +417,9 @@ pub(super) fn read(
     };
     match head.role {
         table::KEY => {
-            if let Some((name, _)) = named.cells.iter().find(|(n, _)| !KEY_COLUMNS.contains(n)) {
+            if let Some((name, _)) = named.cells.iter().find(|(n, _)| {
+                !KEY_COLUMNS.contains(n) && scope_kinds::kind_for_wire_field(n).is_none()
+            }) {
                 return Err(Refusal::Unknown(format!(
                     "column `{name}` of legacy key table `{id}` is not one 1.6.0 reads; nothing \
                      native was written"
@@ -404,12 +433,21 @@ pub(super) fn read(
         }
         table::METERING => {
             let legacy = plane_map()?;
+            let lane = named
+                .lane_column(&METERING_COLUMNS, legacy)?
+                .ok_or_else(|| {
+                    Refusal::Unknown(format!(
+                        "legacy metering table `{id}` has no lane column, which 1.6.0 reads; \
+                         nothing native was written"
+                    ))
+                })?;
+            let own: Vec<&str> = METERING_COLUMNS.iter().copied().chain([lane]).collect();
             Ok(Read::Record {
                 native: Native::Metering(Metering {
                     bucket: day_bucket(&named)?,
                     key_id: named.text("key_id")?.to_owned(),
                     provider: named.text("provider")?.to_owned(),
-                    lane: named.text("lane")?.to_owned(),
+                    lane: named.text(lane)?.to_owned(),
                     key_group_at_use: named.text("key_group_at_use")?.to_owned(),
                     pricing_version: named.text("pricing_version")?.to_owned(),
                     units: Units {
@@ -417,7 +455,7 @@ pub(super) fn read(
                         billable_requests: named.clamped("billable_requests")?,
                         ..Units::default()
                     },
-                    classes: named.classes(&METERING_COLUMNS, legacy)?,
+                    classes: named.classes(&own, legacy)?,
                 }),
                 self_unverified: false,
             })
@@ -450,10 +488,10 @@ fn usage_part(named: &Named<'_>, legacy: &LegacyColumns<'_>) -> Result<Part, Ref
     if named.has("bucket_scope") {
         named.text("bucket_scope")?;
     }
-    let lane = if named.has("lane") {
-        Some(named.text("lane")?).filter(|lane| !lane.is_empty())
-    } else {
-        None
+    let column = named.lane_column(&USAGE_COLUMNS, legacy)?;
+    let lane = match column {
+        Some(column) => Some(named.text(column)?).filter(|lane| !lane.is_empty()),
+        None => None,
     };
     let count = |name: &str| {
         if named.has(name) {
@@ -462,7 +500,8 @@ fn usage_part(named: &Named<'_>, legacy: &LegacyColumns<'_>) -> Result<Part, Ref
             Ok(0)
         }
     };
-    let classes = named.classes(&USAGE_COLUMNS, legacy)?;
+    let own: Vec<&str> = USAGE_COLUMNS.iter().copied().chain(column).collect();
+    let classes = named.classes(&own, legacy)?;
     if lane.is_none() {
         if let Some((class, _)) = classes.first() {
             return Err(Refusal::Unknown(format!(
@@ -645,16 +684,32 @@ impl Totals {
 /// A key table row, by name. A store that keeps "no group" as the empty text (a NOT NULL column) and
 /// one that keeps it as NULL both read as no group, as 1.5.5's read returned; `enabled` is an integer
 /// 0/1 or a boolean's text; `updated_at` (no 1.6.0 field) is checked when the table has it; a
-/// negative revision reads as 0, as 1.5.5's read clamped it.
+/// negative revision reads as 0, as 1.5.5's read clamped it. The scope grant is the one
+/// `allowed_<kind>s` column the head names, its kind read from the column's name by the stored-record
+/// scope convention, never a kind of core's.
 fn named_key(
     named: &Named<'_>,
     self_id: Option<SelfId<'_>>,
 ) -> Result<(VirtualKey, bool), Refusal> {
+    let mut grants = named
+        .cells
+        .iter()
+        .filter_map(|(name, _)| scope_kinds::kind_for_wire_field(name).map(|kind| (*name, kind)));
+    let Some((column, kind)) = grants.next() else {
+        return Err(Refusal::Unknown(format!(
+            "legacy key table `{}` has no scope grant column (`allowed_<kind>s`), which 1.6.0 \
+             reads; nothing native was written",
+            named.table
+        )));
+    };
+    if let Some((other, _)) = grants.next() {
+        return Err(named.wrong(other, "is a second scope grant column; 1.5.5 kept one"));
+    }
     let granted = named
-        .opt_text("allowed_pools")?
+        .opt_text(column)?
         .map(|json| {
             busbar_contract::json::parse_str::<Vec<String>>(json)
-                .map_err(|_| named.wrong("allowed_pools", "is not a JSON array of names"))
+                .map_err(|_| named.wrong(column, "is not a JSON array of names"))
         })
         .transpose()?;
     let labels = busbar_contract::json::parse_str(named.text("labels")?)
@@ -671,7 +726,12 @@ fn named_key(
             .opt_text("key_group")?
             .filter(|group| !group.is_empty())
             .map(str::to_owned),
-        allowed_scopes: granted.map(|names| names.into_iter().map(ScopeRef::pool).collect()),
+        allowed_scopes: granted.map(|names| {
+            names
+                .into_iter()
+                .map(|name| ScopeRef::of(kind.as_str(), name))
+                .collect()
+        }),
         labels,
         enabled,
         generation_hash: named.text("generation_hash")?.to_owned(),
@@ -685,6 +745,6 @@ fn named_key(
     if named.has("updated_at") {
         named.time("updated_at")?;
     }
-    let verdict = super::self_keys::convert(&mut key, self_id);
+    let verdict = super::self_keys::convert(&mut key, kind.as_str(), self_id);
     Ok((key, verdict == super::self_keys::Verdict::Unverified))
 }

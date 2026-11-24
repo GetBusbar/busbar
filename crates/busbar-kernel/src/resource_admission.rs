@@ -262,10 +262,10 @@ impl ResourceInventory {
                     targets(&forward.member_set, &forward.member).ok_or(ResourceError::Upstream)?;
                 match &projected.identity {
                     TargetIdentity::Catalog { .. } => return Err(ResourceError::Unsupported),
-                    TargetIdentity::RegistrationDialect(word) if word != &forward.wire_format => {
+                    TargetIdentity::RegistrationProtocol(word) if word != &forward.wire_format => {
                         return Err(ResourceError::Upstream);
                     }
-                    TargetIdentity::Registration | TargetIdentity::RegistrationDialect(_) => {}
+                    TargetIdentity::Registration | TargetIdentity::RegistrationProtocol(_) => {}
                 }
                 for value in [&*forward.wire_format, &*forward.wire_name] {
                     if value.len() > MAX_VALUE || value.chars().any(char::is_control) {

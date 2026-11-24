@@ -8,7 +8,7 @@ use foldhash::{HashMap, HashMapExt};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
-/// The serving card and the UTC day in which the underlying unit arrived.
+/// The serving rate card and the UTC day in which the underlying unit arrived.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct BudgetEra {
     pub(crate) raw: RawRateEra,
@@ -106,17 +106,17 @@ pub fn generation_matches(generation_hash: &str, presented: Option<&str>) -> boo
     }
 }
 
-/// One model's in-cell token counters: the CURRENT tier tokens plus the last durably-ACKNOWLEDGED
-/// (flushed) tier tokens - the additive-flush baseline, per model. The model name is an
-/// `Arc<str>` interned ONCE per (bucket, model) on first sight (allocate-on-miss); the per-request
-/// accrual after that is a linear scan over the few models the bucket actually used plus integer
+/// One lane's in-cell unit counters: the CURRENT counts plus the last durably-ACKNOWLEDGED
+/// (flushed) counts - the additive-flush baseline, per lane. The lane name is an
+/// `Arc<str>` interned ONCE per (bucket, lane) on first sight (allocate-on-miss); the per-request
+/// accrual after that is a linear scan over the few lanes the bucket actually used plus integer
 /// adds - no hashing, no allocation.
 #[derive(Clone)]
 pub(crate) struct LaneCell {
-    pub(crate) model: std::sync::Arc<str>,
+    pub(crate) lane: std::sync::Arc<str>,
     /// The rate card start and optional exact entry identity captured for these counts (Q14, #79).
     /// Only legacy zero is undated; a known opening entry remains distinct. One cell per
-    /// (model, era), including distinct entries that share a start.
+    /// (lane, era), including distinct entries that share a start.
     pub(crate) era: RawRateEra,
     /// UTC day start in seconds, when the writer recorded it.
     pub(crate) day: Option<u64>,
@@ -129,10 +129,10 @@ pub(crate) struct LaneCell {
     pub(crate) flushed_era: std::collections::BTreeMap<String, Count>,
     /// Zero-sized and never read: only the checked constructors can build one or write a
     /// `LaneCell` literal. The leading `_` marks it a marker field, like a `PhantomData`.
-    _seal: model_cell_seal::Seal,
+    _seal: lane_cell_seal::Seal,
 }
 
-mod model_cell_seal {
+mod lane_cell_seal {
     use super::Count;
     use std::collections::BTreeMap;
 
@@ -143,17 +143,17 @@ mod model_cell_seal {
     impl super::LaneCell {
         /// Build a day-unknown row. Refuses the poison shape: an unnamed lane with no count in
         /// `cur`, `flushed` or `flushed_era` (it prices as LaneUnpriced and carries nothing).
-        /// A NAMED model with all-empty maps is allowed (dated-era split on load; correction
+        /// A NAMED lane with all-empty maps is allowed (dated-era split on load; correction
         /// baselines). An unnamed lane WITH counts is still built: it must stay visible and fail
         /// closed as LaneUnpriced, never be dropped (UPG-H2, lint `laneless-ledger-row`).
         pub(crate) fn new(
-            model: std::sync::Arc<str>,
+            lane: std::sync::Arc<str>,
             era: super::RawRateEra,
             cur: BTreeMap<String, Count>,
             flushed: BTreeMap<String, Count>,
             flushed_era: BTreeMap<String, Count>,
         ) -> Option<Self> {
-            Self::in_cohort(model, era.into(), cur, flushed, flushed_era)
+            Self::in_cohort(lane, era.into(), cur, flushed, flushed_era)
         }
 
         pub(crate) fn cohort(&self) -> super::BudgetEra {
@@ -164,7 +164,7 @@ mod model_cell_seal {
         }
 
         pub(crate) fn in_cohort(
-            model: std::sync::Arc<str>,
+            lane: std::sync::Arc<str>,
             cohort: super::BudgetEra,
             cur: BTreeMap<String, Count>,
             flushed: BTreeMap<String, Count>,
@@ -173,11 +173,11 @@ mod model_cell_seal {
             let empty = !super::has_units(&cur)
                 && !super::has_units(&flushed)
                 && !super::has_units(&flushed_era);
-            if model.is_empty() && empty {
+            if lane.is_empty() && empty {
                 return None;
             }
             Some(super::LaneCell {
-                model,
+                lane,
                 era: cohort.raw,
                 day: cohort.day,
                 cur,
@@ -224,9 +224,9 @@ pub(crate) struct BudgetCell {
     pub(crate) flushed_requests: u64,
     /// The billable-request flush watermark (twin of `flushed_requests` for the fee-base counter).
     pub(crate) flushed_billable_requests: u64,
-    /// Per-(model, era, tier) token counters + flush baselines. Small Vec (the models this bucket
+    /// Per-(lane, era, unit) counters + flush baselines. Small Vec (the lanes this bucket
     /// actually used), scanned linearly.
-    pub(crate) models: Vec<LaneCell>,
+    pub(crate) lanes: Vec<LaneCell>,
     /// The fee base split by the rate card era each billable request was admitted under, so each fee
     /// prices at the rate card in force when that request was admitted.
     pub(crate) fee_eras: RawFeeEras,
@@ -361,41 +361,41 @@ impl BudgetCell {
     }
 
     #[cfg(test)]
-    fn accrue(&mut self, model: &str, era: u64, units: &std::collections::BTreeMap<String, u64>) {
+    fn accrue(&mut self, lane: &str, era: u64, units: &std::collections::BTreeMap<String, u64>) {
         let era = RawRateEra::legacy(era);
         let counts = whole_counts(units);
         // The real accrual path: an all-zero report interns no row (UPG-H2, LINT-RULES R35).
-        self.accrue_raw(model, era, &counts)
+        self.accrue_raw(lane, era, &counts)
             .expect("test count accrual");
     }
 
     #[cfg(test)]
     fn accrue_raw(
         &mut self,
-        model: &str,
+        lane: &str,
         era: RawRateEra,
         units: &std::collections::BTreeMap<String, Count>,
     ) -> Result<(), CountError> {
-        self.accrue_cohort(model, era.into(), units)
+        self.accrue_cohort(lane, era.into(), units)
     }
 
     fn accrue_cohort(
         &mut self,
-        model: &str,
+        lane: &str,
         era: BudgetEra,
         units: &std::collections::BTreeMap<String, Count>,
     ) -> Result<(), CountError> {
-        self.check_accrual(model, units)?;
+        self.check_accrual(lane, units)?;
         if let Some(branch) = self.correction.as_deref() {
-            branch.accepted.check_accrual(model, units)?;
+            branch.accepted.check_accrual(lane, units)?;
         }
-        self.mutate(|cell| cell.add_checked_cohort(model, era, units));
+        self.mutate(|cell| cell.add_checked_cohort(lane, era, units));
         Ok(())
     }
 
     fn check_accrual(
         &self,
-        model: &str,
+        lane: &str,
         units: &std::collections::BTreeMap<String, Count>,
     ) -> Result<(), CountError> {
         for (k, v) in units {
@@ -404,9 +404,9 @@ impl BudgetCell {
             }
             if !v.is_zero() {
                 // The durable plain row sums every day and era for this lane and class.
-                self.models
+                self.lanes
                     .iter()
-                    .filter(|m| &*m.model == model)
+                    .filter(|m| &*m.lane == lane)
                     .filter_map(|m| m.cur.get(k))
                     .try_fold(*v, |total, n| total.checked_add(*n))?;
             }
@@ -416,14 +416,14 @@ impl BudgetCell {
 
     fn add_checked_cohort(
         &mut self,
-        model: &str,
+        lane: &str,
         era: BudgetEra,
         units: &std::collections::BTreeMap<String, Count>,
     ) {
         let at = self
-            .models
+            .lanes
             .iter()
-            .position(|m| &*m.model == model && m.cohort() == era);
+            .position(|m| &*m.lane == lane && m.cohort() == era);
         let checked = "sum checked before the cell changed";
         let Some(i) = at else {
             // An all-zero accrual leaves the cell alone: a row with no count carries nothing,
@@ -436,8 +436,8 @@ impl BudgetCell {
                 }
             }
             if !cur.is_empty() {
-                self.models.extend(LaneCell::in_cohort(
-                    model.into(),
+                self.lanes.extend(LaneCell::in_cohort(
+                    lane.into(),
                     era,
                     cur,
                     Default::default(),
@@ -446,7 +446,7 @@ impl BudgetCell {
             }
             return;
         };
-        let cur = &mut self.models[i].cur;
+        let cur = &mut self.lanes[i].cur;
         for (k, v) in units {
             if v.is_zero() {
                 continue;
@@ -474,15 +474,12 @@ impl BudgetCell {
             .split(self.billable_requests)
             .filter(|_| include_fee)
             .map(|(cohort, n)| (cohort.raw, cohort.day, n));
-        let rows = self
-            .models
-            .iter()
-            .map(|m| (&*m.model, m.era, m.day, &m.cur));
+        let rows = self.lanes.iter().map(|m| (&*m.lane, m.era, m.day, &m.cur));
         let start_ms = self.window_start.saturating_mul(1_000);
-        price_dated_cohorts_raw(rows, fees, start_ms, cost.card(), dated)
+        price_dated_cohorts_raw(rows, fees, start_ms, cost.rate_card(), dated)
     }
 
-    /// The periodic shard sweep's model prune, on one cell (the sweep itself is off-path).
+    /// The periodic shard sweep's lane prune, on one cell (the sweep itself is off-path).
     #[cfg(test)]
     fn prune_dead_models(&mut self) {
         crate::off_path::governance::state::mod_prune_dead_lanes(self);
@@ -492,14 +489,14 @@ impl BudgetCell {
     fn advance_model_baselines(&mut self, acked: &[LaneCell], dated: bool) {
         self.mutate(|cell| {
             for s in acked {
-                let at = (cell.models.iter())
-                    .position(|m| m.model == s.model && m.cohort() == s.cohort());
+                let at =
+                    (cell.lanes.iter()).position(|m| m.lane == s.lane && m.cohort() == s.cohort());
                 match at {
                     Some(i) => {
                         if dated {
-                            cell.models[i].flushed_era = s.cur.clone();
+                            cell.lanes[i].flushed_era = s.cur.clone();
                         } else {
-                            cell.models[i].flushed = s.cur.clone();
+                            cell.lanes[i].flushed = s.cur.clone();
                         }
                     }
                     None if has_units(&s.cur) => {
@@ -508,8 +505,8 @@ impl BudgetCell {
                         } else {
                             (s.cur.clone(), Default::default())
                         };
-                        cell.models.extend(LaneCell::in_cohort(
-                            s.model.clone(),
+                        cell.lanes.extend(LaneCell::in_cohort(
+                            s.lane.clone(),
                             s.cohort(),
                             std::collections::BTreeMap::new(),
                             flushed,
@@ -524,17 +521,17 @@ impl BudgetCell {
     }
 
     fn total_tokens(&self) -> Count {
-        token_total(self.models.iter().map(|m| &m.cur))
+        token_total(self.lanes.iter().map(|m| &m.cur))
     }
 
     /// The count of the unit named `total` held in this window: every lane row's counts of the
     /// classes that count toward it on that row's lane ([`units::counts_toward`]). The generic
     /// twin of the fixed reader above; a unit's name comes from the declarations, never from core.
     pub(crate) fn unit_total(&self, total: &str) -> Count {
-        Count::total(self.models.iter().flat_map(|m| {
+        Count::total(self.lanes.iter().flat_map(|m| {
             m.cur
                 .iter()
-                .filter(|(class, _)| units::counts_toward(total, &m.model, class))
+                .filter(|(class, _)| units::counts_toward(total, &m.lane, class))
                 .map(|(_, n)| *n)
         }))
         .expect("total raw counts exceed Count range")
@@ -543,9 +540,9 @@ impl BudgetCell {
     #[cfg(test)]
     fn total_tier(&self, unit: &str) -> Count {
         Count::total(
-            self.models
+            self.lanes
                 .iter()
-                .map(|m| class_total(&m.model, &m.cur, unit).expect("validated class total")),
+                .map(|m| class_total(&m.lane, &m.cur, unit).expect("validated class total")),
         )
         .expect("total raw counts exceed Count range")
     }
@@ -575,7 +572,7 @@ pub(crate) fn era_tag(era: RawRateEra) -> String {
     era_text(EraTag(era))
 }
 
-/// The one owned rendering of a stored ledger name (era tag, era-qualified model, dated bucket).
+/// The one owned rendering of a stored ledger name (era tag, era-qualified lane, dated bucket).
 /// Each is a key of a durable ledger row, built when that row is written, read or corrected.
 pub(crate) fn era_text(name: impl std::fmt::Display) -> String {
     crate::off_path::governance::state::mod_era_text(&name)
@@ -598,7 +595,7 @@ pub(crate) fn era_lane(era: RawRateEra, model: &str) -> String {
     era_text(format_args!("{}{ERA_LANE_SEP}{model}", EraTag(era)))
 }
 
-/// Format 2 writes one disjoint contribution per recorded day and original card.
+/// Format 2 writes one disjoint contribution per recorded day and original rate card.
 const BUDGET_DAY_PREFIX: &str = "busbar.budget-day.v1:";
 
 struct CohortTag(BudgetEra);
@@ -616,8 +613,8 @@ pub(crate) fn cohort_tag(cohort: BudgetEra) -> String {
     era_text(CohortTag(cohort))
 }
 
-pub(crate) fn cohort_model(cohort: BudgetEra, model: &str) -> String {
-    era_text(format_args!("{}{ERA_LANE_SEP}{model}", CohortTag(cohort)))
+pub(crate) fn cohort_lane(cohort: BudgetEra, lane: &str) -> String {
+    era_text(format_args!("{}{ERA_LANE_SEP}{lane}", CohortTag(cohort)))
 }
 
 pub(crate) fn parse_cohort_tag(tag: &str) -> RecordStoreResult<Option<BudgetEra>> {
@@ -795,8 +792,8 @@ pub enum LimitBlocked {
         metric: &'static str,
         window: Option<&'static str>,
         scope: Option<Text>,
-        /// For a BUDGET block whose limit declared `on_exhaust: downgrade`: the pool ingress
-        /// should re-admit + dispatch through instead of refusing. `None` = block.
+        /// For a BUDGET block whose limit declared `on_exhaust: downgrade`: the member set
+        /// the ingress should re-admit + dispatch through instead of refusing. `None` = block.
         downgrade_to: Option<Text>,
         retry_after: Option<u64>,
         /// For a `budget` block, the unit the budget counts (`{ budget: N, of: <unit> }`), as the
@@ -1204,7 +1201,7 @@ pub(crate) use state::identity_runtime::{
 };
 pub use state::identity_runtime::{IdentityClaimKey, IdentityMutationGuard};
 pub(crate) use state::key_row_expired;
-pub(crate) use state::native_runtime::{model_lanes, KeyScrape};
+pub(crate) use state::native_runtime::{lanes, KeyScrape};
 pub use state::{
     metering_lane, self_subject_id, AdjustRefused, Adjustment, KeyEdit, KeyMutationError,
     MintError, PricedBucket, UsageAdjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
@@ -1510,28 +1507,37 @@ pub(crate) fn grant_union(
     Some(union)
 }
 
+/// A key's whole grant: every stated grant list (the member set grant, [`member_set_grant`], and
+/// each plane's `allowed_<root term>` scopes), in order; `None` only when no list is stated.
 pub fn grant_scopes(
-    member_sets: Option<Vec<String>>,
-    plane: Option<Vec<busbar_contract::records::ScopeRef>>,
+    grants: impl IntoIterator<Item = Option<Vec<busbar_contract::records::ScopeRef>>>,
 ) -> Option<Vec<busbar_contract::records::ScopeRef>> {
-    crate::off_path::governance::state::mod_grant_scopes(member_sets, plane)
+    crate::off_path::governance::state::mod_grant_scopes(grants)
+}
+
+/// The member sets a key or binding states under the carried grant field, as scopes of core's
+/// member set kind ([`crate::endpoints::core_table_kind`]); `None` when it states none.
+pub fn member_set_grant(
+    member_sets: Option<Vec<String>>,
+) -> Option<Vec<busbar_contract::records::ScopeRef>> {
+    crate::off_path::governance::state::member_set_scopes(member_sets)
 }
 
 // Read only off the request path, by configuration parse and validation and the admin mint.
 pub use crate::off_path::governance::state::plane_grant_kinds;
 
 /// Whether `field` has the shape of a plane grant: `allowed_` and a nonempty root term, other than
-/// the named `allowed_pools`. What a configuration parse holds before any plane is loaded; whether a
+/// the grant field of core's own member set table (`allowed_<core_table_kind()>s`, a named field
+/// wherever it is accepted). What a configuration parse holds before any plane is loaded; whether a
 /// loaded plane's root term is named is validation's to say ([`plane_grant_kinds`]).
 pub fn is_plane_grant_field(field: &str) -> bool {
-    field != "allowed_pools"
-        && field
-            .strip_prefix("allowed_")
-            .is_some_and(|term| !term.is_empty())
+    field.strip_prefix("allowed_").is_some_and(|term| {
+        !term.is_empty() && term.strip_suffix('s') != Some(crate::endpoints::core_table_kind())
+    })
 }
 
 pub fn plane_declares_kind(kind: &str) -> bool {
-    kind != "pool"
+    kind != crate::endpoints::core_table_kind()
         && (crate::plane_driver::registry::scope_kind_index(kind).is_some()
             || crate::plane_driver::port_routes::kind_stated(kind))
 }
@@ -1593,11 +1599,12 @@ pub(crate) fn issue_credential(
     crate::off_path::governance::state::mod_issue_credential(shape)
 }
 
-/// Whether `key` reaches the pool `pool`, judged by the one Approve rule
-/// ([`crate::plane_grants::grant::Grants::permits`]): deny by default, `["*"]` alone is every
-/// pool, an admin credential holds no data-plane grant.
-pub fn set_allowed(key: &VirtualKey, pool: &str) -> bool {
-    crate::plane_grants::grant::Grants::of(key).permits("pool", pool)
+/// Whether `key` reaches the member set `member_set` of core's own table, judged by the one
+/// Approve rule ([`crate::plane_grants::grant::Grants::permits`]): deny by default, `["*"]` alone
+/// is every member set, an admin credential holds no data-plane grant.
+pub fn set_allowed(key: &VirtualKey, member_set: &str) -> bool {
+    crate::plane_grants::grant::Grants::of(key)
+        .permits(crate::endpoints::core_table_kind(), member_set)
 }
 
 pub fn budget_window(period: &str, now: u64) -> u64 {
@@ -1798,7 +1805,7 @@ pub(crate) const METERING_OVERFLOW_LABEL: &str = "__aggregated__";
 pub(crate) struct MeterKeyRef<'a> {
     pub(crate) key_id: &'a str,
     pub(crate) bucket: u64,
-    pub(crate) model: &'a str,
+    pub(crate) lane: &'a str,
     pub(crate) provider: &'a str,
     pub(crate) priced_from_ms: u64,
     pub(crate) key_group_at_use: &'a str,
@@ -1815,7 +1822,7 @@ impl MeterKeyRef<'_> {
         probe.0.push_str(self.key_id);
         probe.1 = self.bucket;
         probe.2.clear();
-        probe.2.push_str(self.model);
+        probe.2.push_str(self.lane);
         probe.3.clear();
         probe.3.push_str(self.provider);
         probe.4 = self.priced_from_ms;
@@ -2189,7 +2196,7 @@ pub(crate) fn rendered_error<E>(
     wrap(crate::cold::governance::state::mod_error_text(&error))
 }
 
-/// The ascending, de-duplicated union of two ascending streams (two maps' keys), merged lazily:
+/// The ascending, de-duplicated union of two ascending sequences (two maps' keys), merged lazily:
 /// the same sequence as collecting both into a `BTreeSet`, without building one.
 pub(crate) fn sorted_union<T: Ord, A, B>(a: A, b: B) -> impl Iterator<Item = T>
 where
@@ -2530,7 +2537,7 @@ pub mod delegate_token;
 pub mod signing;
 
 /// Parameters for minting a new virtual key (from the management API) - PURE AUTH: identity,
-/// pool grants, at most one group binding, labels. No limits: they live on the bound group.
+/// member set grants, at most one group binding, labels. No limits: they live on the bound group.
 ///
 /// `Default` (1.6.0) is a construction convenience so a call site names the fields it cares about and
 /// leaves the 1.6.0 provenance/mode additions (`minted_by`/`binding_mode`) at `None` via
@@ -2538,12 +2545,12 @@ pub mod signing;
 #[derive(Default)]
 pub struct NewKeySpec {
     pub name: String,
-    /// Pool grants with the intent carried intact: `None` = the mint body OMITTED
-    /// `allowed_pools` = ALL pools; `Some(list)` = exactly those; `Some([])` = NO pools.
+    /// Grants on core's own member set table, with the intent carried intact: `None` = the mint
+    /// body OMITTED this field = ALL member sets; `Some(list)` = exactly those; `Some([])` = NONE.
     pub allowed_pools: Option<Vec<String>>,
     /// Plane-kind grants (`allowed_<root term>` at mint, W9): `None` = the mint named no plane-kind
     /// field; `Some(list)` = it named at least one (the list possibly empty). Combined with
-    /// `allowed_pools` by [`grant_scopes`]: naming any grant field makes the key's grant exactly
+    /// the member set grant above by [`grant_scopes`]: naming any grant field makes the key's grant exactly
     /// the scopes named, across every kind.
     pub plane_scopes: Option<Vec<busbar_contract::records::ScopeRef>>,
     /// Optional `groups:` binding (validated to exist at mint).
@@ -2619,27 +2626,24 @@ impl TestWholeCount for Count {
 
 #[cfg(test)]
 trait TestLedgerCounts {
-    fn tokens_for_whole_test(&self, model: &str) -> Option<u64>;
+    fn tokens_for_whole_test(&self, lane: &str) -> Option<u64>;
     fn total_whole_tokens_for_test(&self) -> u64;
 }
 #[cfg(test)]
 impl TestLedgerCounts for busbar_contract::records::UsageLedger {
-    fn tokens_for_whole_test(&self, model: &str) -> Option<u64> {
-        self.models
-            .iter()
-            .find(|row| row.model == model)
-            .map(|row| {
-                Count::total(
-                    row.usage_units
-                        .values()
-                        .map(|n| Count::from_stored(*n, row.scale).unwrap()),
-                )
-                .unwrap()
-                .whole_for_test()
-            })
+    fn tokens_for_whole_test(&self, lane: &str) -> Option<u64> {
+        self.lanes.iter().find(|row| row.lane == lane).map(|row| {
+            Count::total(
+                row.usage_units
+                    .values()
+                    .map(|n| Count::from_stored(*n, row.scale).unwrap()),
+            )
+            .unwrap()
+            .whole_for_test()
+        })
     }
     fn total_whole_tokens_for_test(&self) -> u64 {
-        Count::total(self.models.iter().flat_map(|row| {
+        Count::total(self.lanes.iter().flat_map(|row| {
             row.usage_units
                 .iter()
                 .filter(|(name, _)| {

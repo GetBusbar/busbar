@@ -14,8 +14,8 @@ pub fn client_settings(limits: &LimitsResolved) -> TransportSettings {
         |n| std::env::var_os(n),
     );
     TransportSettings {
-        pool_max_idle_per_host: limits.pool_max_idle_per_host,
-        pool_idle_timeout_secs: limits.pool_idle_timeout_secs,
+        idle_conns_per_host: limits.idle_conns_per_host,
+        idle_conn_timeout_secs: limits.idle_conn_timeout_secs,
         upstream_http1_only,
         upstream_h2_prior_knowledge,
         request_body_max_bytes: limits.request_body_max_bytes,

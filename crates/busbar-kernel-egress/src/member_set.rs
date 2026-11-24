@@ -78,7 +78,7 @@ pub enum OnExhausted {
     #[default]
     Status503,
     /// Spill into another member set, re-applying every restriction, with a visited guard.
-    FallbackPool(String),
+    FallbackMemberSet(String),
     /// The one documented breaker bypass: send to the member with the soonest cooldown even though
     /// it is suppressed, owning no probe.
     LeastBad,
@@ -92,7 +92,7 @@ pub enum OnExhausted {
 
 /// One member set: its membership and the settings the walk over it reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pool {
+pub struct MemberSet {
     /// The member set's name. This is the breaker cell key every attempt in this walk records against,
     /// and the empty name is the default cell a direct route uses. Shared text, made once when
     /// the member set is built: an attempt that records its member set copies nothing.
@@ -100,7 +100,7 @@ pub struct Pool {
     /// The members, in the operator's configured order, blocklisted ones included.
     pub members: Vec<Member>,
     /// What bounds the walk. Private: its blocklist decides `admissible`, so it is set through
-    /// [`Pool::set_failover`] alone.
+    /// [`MemberSet::set_failover`] alone.
     pub(crate) failover: Failover,
     /// What to do when the walk finds nowhere to send.
     pub on_exhausted: OnExhausted,
@@ -123,7 +123,7 @@ impl Member {
     }
 }
 
-impl Pool {
+impl MemberSet {
     /// This member set's membership with its own blocklist applied, in the configured order.
     #[must_use]
     #[inline]

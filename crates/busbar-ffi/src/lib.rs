@@ -12,7 +12,7 @@
 //!   any other file fails the check;
 //! - every file's own token count is pinned, so `unsafe` cannot move between files to make room;
 //! - the dependencies are pinned: `zerocopy`, and `libloading` and `object` behind feature `host`
-//!   (plus `loom` only under `cfg(loom)`, for the slot model check);
+//!   (plus `loom` only under `cfg(loom)`, for the slot concurrency check);
 //! - the dependents are pinned: busbar-plugin-abi, busbar-plugin-loader (`host`), busbar-plugin-test and
 //!   plugin crates, which never enable `host`.
 //!

@@ -182,7 +182,7 @@ impl PreparationFacts {
 pub(crate) struct PreparedExchange {
     target: Candidate,
     attempt: u32,
-    dialect: Box<str>,
+    protocol: Box<str>,
     wire_name: Box<str>,
     exchange: PreparedOperands,
     declaration: Arc<FrozenUsage>,
@@ -287,7 +287,7 @@ impl PreparedExchange {
             return Err(SessionError::NotDriven);
         }
         let bound = resources
-            .forward_for_target(&self.target, &self.dialect, &self.wire_name)
+            .forward_for_target(&self.target, &self.protocol, &self.wire_name)
             .map_err(|_| SessionError::NotDriven)?;
         let PreparedOperands::Plain(exchange) = self.exchange else {
             return Err(SessionError::NotDriven);
@@ -305,7 +305,7 @@ impl PreparedExchange {
             .validate(
                 echo,
                 &self.target,
-                &self.dialect,
+                &self.protocol,
                 &self.wire_name,
                 selected.definition().ok_or(SessionError::NotDriven)?,
                 exchange,
@@ -330,7 +330,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         &mut self,
         target: &Candidate,
         attempt: u32,
-        dialect: &str,
+        protocol: &str,
         wire_name: &str,
         effects: &dyn Effects,
     ) -> Result<Option<PreparedExchange>, SessionError> {
@@ -341,7 +341,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                 return Err(SessionError::NotDriven);
             }
             let resources = data.selected().ok_or(SessionError::NotDriven)?;
-            target.with_target(attempt, dialect, wire_name, |input| {
+            target.with_target(attempt, protocol, wire_name, |input| {
                 resources
                     .forward_for_target(target, input.dialect, input.model)
                     .map_err(|_| SessionError::NotDriven)?
@@ -363,7 +363,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         self.prepare(
             target,
             attempt,
-            dialect,
+            protocol,
             wire_name,
             admission.as_bytes(),
             effects,
@@ -383,7 +383,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         &mut self,
         target: &Candidate,
         attempt: u32,
-        dialect: &str,
+        protocol: &str,
         wire_name: &str,
         admission: &[u8],
         effects: &dyn Effects,
@@ -401,7 +401,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         let buffered = Buffered::new(effects);
         let usage_before = self.usage.clone();
         let mut answer =
-            target.with_admission_target(attempt, dialect, wire_name, admission, |input| {
+            target.with_admission_target(attempt, protocol, wire_name, admission, |input| {
                 self.upstream(input, &buffered)
             })?;
         if answer
@@ -432,7 +432,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         }
         let exchange = answer.exchanges.pop().unwrap();
         let estimates = answer.preparation.take_estimates();
-        let (dialect, wire_name) = target.with_target(attempt, dialect, wire_name, |input| {
+        let (protocol, wire_name) = target.with_target(attempt, protocol, wire_name, |input| {
             (
                 Box::<str>::from(input.dialect),
                 Box::<str>::from(input.model),
@@ -441,7 +441,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         let prepared = PreparedExchange {
             target: target.clone(),
             attempt,
-            dialect,
+            protocol,
             wire_name,
             exchange: PreparedOperands::Plain(exchange),
             declaration: Arc::clone(&self.declaration),

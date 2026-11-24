@@ -111,12 +111,16 @@ ENDPOINTS (once running, listen address from config.yaml `listen`):
 
 const HELP_TAIL: &str = "    GET  /stats  /livez  /readyz  /healthz  /metrics
 
-Docs: https://getbusbar.com   ·   Source: https://github.com/GetBusbar/busbar\n";
+Docs: https://getbusbar.com   ·   Source: ";
+
+/// The source repository the help points at: the package manifest's `repository` field (data the
+/// build declares), not a literal in core.
+const HELP_SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 
 /// The command-line help. Core owns the whole CLI (owner ruling 2026-11-17; WP1-GAP r3 §1.1): no
 /// plugin states a row, so the help reads no plugin, file or configuration.
 pub(crate) fn render_help(ver: &str) -> String {
-    format!("busbar {ver}{HELP_HEAD}{HELP_ENDPOINTS_HEAD}{HELP_TAIL}")
+    format!("busbar {ver}{HELP_HEAD}{HELP_ENDPOINTS_HEAD}{HELP_TAIL}{HELP_SOURCE}\n")
 }
 
 pub(crate) enum Parsed {

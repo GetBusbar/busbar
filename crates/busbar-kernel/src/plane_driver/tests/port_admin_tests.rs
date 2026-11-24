@@ -602,7 +602,7 @@ fn an_applied_answer_whose_head_cannot_render_is_still_audited() {
         resolver: &resolver,
         members: None,
         send: None,
-        dialect: "",
+        protocol: "",
         refusals: &refusals,
         effects: &NoCarrier,
         books: &books,

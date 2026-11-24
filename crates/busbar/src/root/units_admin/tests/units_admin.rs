@@ -428,7 +428,7 @@ fn the_audit_doors_carry_no_credential_into_the_sealed_facts() {
 
 #[tokio::test]
 async fn the_formerly_irreducible_verbs_are_authorized_by_the_grant_alone() {
-    let admin = crate::root::kernel::new_kernel().admin_token();
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
 
     let under = async |path: &str, granted: VerbScope| -> Result<(), ReasonCode> {
         let binding = AdminBinding::new(Arc::new(AnsweringDispatch), operator_door());
@@ -775,7 +775,7 @@ async fn a_replayed_amendment_key_appends_nothing_and_answers_the_first_answer()
     let journal = Arc::new(a_journal_over(&book));
     let store = crate::root::real_store::admin_scoped().await;
     let replay_store: bound::ReplayStore = Arc::new(move || Some(Arc::clone(&store)));
-    let admin = crate::root::kernel::new_kernel().admin_token();
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
     let amend = |key: &str, body: Vec<u8>| {
         let mut request = a_request();
         request.edit_for_test(|draft| {
@@ -1519,7 +1519,7 @@ async fn each_recovery_verb_reaches_the_store_and_a_refusing_store_is_the_answer
         }
     }
 
-    let admin = crate::root::kernel::new_kernel().admin_token();
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
 
     for (path, body, reached) in [
         ("/api/v1/admin/chain-break", "{}", "chain_break"),
@@ -1620,7 +1620,7 @@ async fn a_recovery_verb_is_refused_when_current_authority_no_longer_admits_the_
         Box::pin(async { Err(busbar_kernel::config::transaction::TxnError::Forbidden) })
     }
 
-    let admin = crate::root::kernel::new_kernel().admin_token();
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
 
     for (path, body) in [
         ("/api/v1/admin/chain-break", "{}"),
@@ -1932,21 +1932,21 @@ async fn application_over_counts(
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let dialects: json::Value =
+    let protocols: json::Value =
         json::parse_value(include_str!("../../tests/fixtures/plane_node_dialects.json").as_bytes())
             .expect("the actual model dialects are recorded");
-    let dialect = dialects["body_model"]
+    let protocol = protocols["body_model"]
         .as_object()
         .and_then(|rows| rows.iter().next().map(|(key, _)| key))
         .expect("the distribution links a model dialect");
     let providers = busbar_kernel::config::providers::catalog_from_str(
-        &format!("wire:\n  protocol: {dialect}\n  base_url: http://127.0.0.1:9\n"),
+        &format!("wire:\n  protocol: {protocol}\n  base_url: http://127.0.0.1:9\n"),
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the actual wire provider has its catalog declaration");
     let operator = crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(&json::json!({
-        "providers": {"wire": {"protocol": dialect, "base_url": "http://127.0.0.1:9", "api_key": "none"}},
+        "providers": {"wire": {"protocol": protocol, "base_url": "http://127.0.0.1:9", "api_key": "none"}},
         // ROOT-TERM-CUT: the model and its card are the llm plane's own, in its block (term `pools`).
         "pools": {"models": {"m": {"provider": "wire"}}, "rate_card": one_lane_plane_card()},
         "auth": {"chain": [], "admin_auth": [operator]},
@@ -2063,17 +2063,17 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
         .await
         .expect("the row reads");
     assert_eq!(
-        stored.models.len(),
+        stored.lanes.len(),
         1,
         "the store holds the one model's counts"
     );
-    let model = &stored.models[0];
+    let stored_lane = &stored.lanes[0];
     assert_eq!(
-        model.model, lane,
+        stored_lane.lane, lane,
         "the row is keyed by the plane-qualified lane it was recorded on"
     );
     assert_eq!(
-        model.scale,
+        stored_lane.scale,
         busbar_contract::count::COUNT_SCALE,
         "the persisted envelope declares micro-units"
     );
@@ -2082,7 +2082,9 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
         .map(|(unit, quantity)| (unit.clone(), busbar_contract::count::Count::from(*quantity)))
         .collect();
     assert_eq!(
-        model.counts().expect("the stored scale decodes exactly"),
+        stored_lane
+            .counts()
+            .expect("the stored scale decodes exactly"),
         expected_counts,
         "the stored envelope retains the original whole-unit quantity, never spend"
     );
@@ -2327,7 +2329,6 @@ impl RealAdmin {
                 rung: 0,
             },
             claimant: Claimant::Clean("core".into()),
-            dialect: 0,
             auth: LineAuth::None,
             upgrade: None,
             offered: busbar_contract::route::AuthPoints::EMPTY,
@@ -2708,7 +2709,7 @@ async fn a_view_never_reaches_the_dispatch_and_answers_a_read_only_grant() {
     }
 
     let calls = Arc::new(AtomicUsize::new(0));
-    let admin = crate::root::kernel::new_kernel().admin_token();
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
 
     // The rate-history read answers from the stored card history, not from the ledger view this
     // test seeds; its own tests are `busbar-core-admin`'s `rate_history_tests`.
@@ -3390,7 +3391,7 @@ fn a_correction_body() -> Vec<u8> {
 #[tokio::test]
 async fn amend_rate_history_reports_a_durable_base_change_as_conflict() {
     use busbar_kernel::{
-        config::{card::RateCardFields, RateEntryCfg},
+        config::{rate_card::RateCardFields, RateEntryCfg},
         governance::persistence::prices::{EntryAuthor, Outcome},
     };
     use busbar_kernel_ledger::cost::EntryKey;
@@ -3424,7 +3425,7 @@ async fn amend_rate_history_reports_a_durable_base_change_as_conflict() {
     peer.base = Some(base);
     peer.writer = 8;
     peer.set_fields = vec!["per_request_fee".into()];
-    peer.card.per_request_fee = 8;
+    peer.rate_card.per_request_fee = 8;
     let prices = core.prices();
     let mut plan = prices.prepare(peer, false).await.unwrap();
     assert_eq!(prices.submit(&mut plan).await.unwrap(), Outcome::Applied);
@@ -4686,7 +4687,7 @@ async fn a_keyed_commit_with_a_late_store_ack_seals_one_policy() {
         draft.body = json::to_vec(&json::json!({ "version": bound::RUNNING_RELEASE })).unwrap()
     });
     let cache = Arc::new(bound::ReplayCache::new());
-    let admin = crate::root::kernel::new_kernel().admin_token();
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
     let ask = async |cache: Arc<bound::ReplayCache>,
                      request: &AdminRequest,
                      journal: Option<Arc<AmendmentJournal>>| {
@@ -4840,7 +4841,7 @@ async fn a_keyed_commit_refused_before_sealing_accepts_corrected_input() {
 
 #[tokio::test]
 async fn route_refuses_a_unit_whose_grant_was_never_recorded() {
-    let admin = crate::root::kernel::new_kernel().admin_token();
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
     let binding = AdminBinding::new(Arc::new(AnsweringDispatch), operator_door());
     let mut request = a_request();
     request.edit_for_test(|draft| draft.method = "POST".to_string());

@@ -22,13 +22,13 @@ use crate::governance::state::ledger_adjust::{
     AdjustRefused, Adjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
 };
 use crate::governance::{
-    budget_window, cohort_model, cohort_tag, era_bucket, BudgetCell, BudgetEra, CorrectionBranch,
+    budget_window, cohort_lane, cohort_tag, era_bucket, BudgetCell, BudgetEra, CorrectionBranch,
     GovState, LaneCell, MeteringRow, RecordStoreError, RecordStoreResult, ERA_FEE_UNIT,
 };
 use crate::off_path::governance::ledger as ledger_off_path;
 use busbar_contract::count::{Count, COUNT_SCALE};
 use busbar_contract::records::correction::{self, Decision, Request, UsageAddress};
-use busbar_contract::records::{ModelTokens, UsageLedger};
+use busbar_contract::records::{LaneTokens, UsageLedger};
 use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -40,8 +40,8 @@ mod recovery;
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Intent {
-    pool: String,
-    model: String,
+    set: String,
+    lane: String,
     era: u64,
     entry_id: Option<[u8; 12]>,
     epoch: u64,
@@ -52,8 +52,8 @@ struct Intent {
 impl Intent {
     fn of(adj: &Adjustment<'_, Count>, action_id: Option<&str>) -> Self {
         Self {
-            pool: adj.pool.into(),
-            model: adj.model.into(),
+            set: adj.set.into(),
+            lane: adj.lane.into(),
             era: adj.entry_era,
             entry_id: adj.entry_id.map(|id| id.0),
             epoch: adj.rate_card_epoch_ms,
@@ -820,8 +820,8 @@ impl GovState {
             let intent = &pending.intent;
             let adj = Adjustment {
                 key_id: &pending.request.key_id,
-                pool: &intent.pool,
-                model: &intent.model,
+                set: &intent.set,
+                lane: &intent.lane,
                 entry_era: intent.era,
                 entry_id: intent.entry_id.map(EntryId),
                 rate_card_epoch_ms: intent.epoch,
@@ -1574,6 +1574,7 @@ impl GovState {
                 }
             };
         }
+        let lane = adj.lane;
         loop {
             let Some(key) = prepare!(self.core_store()?.identity().get_key(adj.key_id).await)
             else {
@@ -1588,7 +1589,7 @@ impl GovState {
                 Ok(chain) => ledger_off_path::ledger_correction_targets(
                     chain
                         .iter()
-                        .filter(|bucket| bucket.applies_to_set(adj.pool))
+                        .filter(|bucket| bucket.applies_to_set(adj.set))
                         .map(|bucket| {
                             (
                                 bucket.bucket_id,
@@ -1689,8 +1690,8 @@ impl GovState {
                         *window
                     ));
                     let (dated_segment, historical) = correction_segments(
-                        &target.models,
-                        adj.model,
+                        &target.lanes,
+                        adj.lane,
                         metered_era,
                         adj.rate_card_epoch_ms,
                         day,
@@ -1703,7 +1704,7 @@ impl GovState {
                         }
                         let held = |segment: Option<&LaneCell>| {
                             segment
-                                .and_then(|model| model.cur.get(class))
+                                .and_then(|lane_cell| lane_cell.cur.get(class))
                                 .copied()
                                 .unwrap_or_default()
                         };
@@ -1719,7 +1720,7 @@ impl GovState {
                         }
                         prepare!(move_unit(
                             &mut plain_after,
-                            adj.model,
+                            adj.lane,
                             class,
                             change.micros()
                         ));
@@ -1731,7 +1732,7 @@ impl GovState {
                         if dated_change != 0 {
                             prepare!(move_unit(
                                 &mut dated_after,
-                                &cohort_model(cohort, adj.model),
+                                &cohort_lane(cohort, adj.lane),
                                 class,
                                 dated_change
                             ));
@@ -1742,7 +1743,7 @@ impl GovState {
                             if cohort != BudgetEra::from(0) {
                                 prepare!(move_unit(
                                     &mut dated_after,
-                                    &cohort_model(cohort, adj.model),
+                                    &cohort_lane(cohort, adj.lane),
                                     class,
                                     remainder
                                 ));
@@ -1777,7 +1778,7 @@ impl GovState {
                     replacements.insert(dated_address, dated_after);
                     branches.push((bucket.clone(), *window, before, accepted));
                 }
-                let slot = adjustment_slot(adj.key_id, adj.model, metered_era);
+                let slot = adjustment_slot(adj.key_id, lane, metered_era);
                 for (class, change) in nonzero(adj.delta) {
                     let bucket = if change > Count::ZERO {
                         ADJUST_UP_BUCKET
@@ -1862,7 +1863,7 @@ fn unique_metered_era(
 ) -> RecordStoreResult<RawRateEra> {
     let mut captured = None;
     for row in rows.iter().filter(|row| {
-        row.priced_from_ms == adj.entry_era && on_lane(&row.model, &row.provider, adj.model)
+        row.priced_from_ms == adj.entry_era && on_lane(&row.lane, &row.provider, adj.lane)
     }) {
         let id = match EntryId::parse_metering_version(&row.pricing_version) {
             Some(Some(id)) => Some(id),
@@ -1906,7 +1907,7 @@ fn check_metered(
     down: &UsageLedger,
     era: RawRateEra,
 ) -> Result<(), AdjustRefused> {
-    let in_lane = |row: &MeteringRow| on_lane(&row.model, &row.provider, adj.model);
+    let in_lane = |row: &MeteringRow| on_lane(&row.lane, &row.provider, adj.lane);
     if let Some(in_force) = metering
         .iter()
         .filter(|row| in_lane(row))
@@ -1930,10 +1931,10 @@ fn check_metered(
     if !metering.iter().any(&dated) {
         return Err(AdjustRefused::NotMetered { day });
     }
-    let slot = adjustment_slot(adj.key_id, adj.model, era);
+    let slot = adjustment_slot(adj.key_id, adj.lane, era);
     for (class, change) in nonzero(adj.delta) {
         let adjusted = |ledger: &UsageLedger| -> Option<Count> {
-            match ledger.models.iter().find(|row| row.model == slot) {
+            match ledger.lanes.iter().find(|row| row.lane == slot) {
                 Some(row) => {
                     Count::from_stored(row.usage_units.get(class).copied().unwrap_or(0), row.scale)
                         .ok()
@@ -2008,18 +2009,18 @@ fn capture_target(
             false,
         ))?;
         let plain_debt = ExactUsageDelta::of(&local, false);
-        for model in &plain_debt.models {
-            for (unit, change) in &model.usage_units {
-                exact(move_unit(&mut combined, &model.model, unit, *change))?;
+        for lane in &plain_debt.lanes {
+            for (unit, change) in &lane.usage_units {
+                exact(move_unit(&mut combined, &lane.lane, unit, *change))?;
             }
         }
-        for model in &local.models {
-            if model.cohort() != BudgetEra::from(0) {
+        for lane in &local.lanes {
+            if lane.cohort() != BudgetEra::from(0) {
                 exact(add_units_difference(
                     &mut combined_dated,
-                    &cohort_model(model.cohort(), &model.model),
-                    &model.cur,
-                    &model.flushed_era,
+                    &cohort_lane(lane.cohort(), &lane.lane),
+                    &lane.cur,
+                    &lane.flushed_era,
                 ))?;
             }
         }
@@ -2039,29 +2040,29 @@ fn capture_target(
         before.flushed_requests = baseline.requests;
         before.flushed_billable_requests = baseline.billable_requests;
         before.flushed_fee_eras = baseline.fee_eras;
-        for model in &mut before.models {
+        for lane in &mut before.lanes {
             let base = baseline
-                .models
+                .lanes
                 .iter()
-                .find(|base| base.model == model.model && base.cohort() == model.cohort());
+                .find(|base| base.lane == lane.lane && base.cohort() == lane.cohort());
             match base {
-                Some(base) => model.flushed.clone_from(&base.cur),
-                None => model.flushed.clear(),
+                Some(base) => lane.flushed.clone_from(&base.cur),
+                None => lane.flushed.clear(),
             }
-            model.flushed_era = model.flushed.clone();
+            lane.flushed_era = lane.flushed.clone();
         }
 
-        for base in baseline.models {
+        for base in baseline.lanes {
             if !before
-                .models
+                .lanes
                 .iter()
-                .any(|model| model.model == base.model && model.cohort() == base.cohort())
+                .any(|lane| lane.lane == base.lane && lane.cohort() == base.cohort())
             {
                 let (flushed, flushed_era) =
                     ledger_off_path::ledger_correction_baselines(&base.cur);
                 let cohort = base.cohort();
-                before.models.extend(LaneCell::in_cohort(
-                    base.model,
+                before.lanes.extend(LaneCell::in_cohort(
+                    base.lane,
                     cohort,
                     BTreeMap::new(),
                     flushed,
@@ -2148,14 +2149,14 @@ fn add_difference(
 }
 fn add_units_difference(
     row: &mut UsageLedger,
-    model: &str,
+    lane: &str,
     current: &BTreeMap<String, Count>,
     flushed: &BTreeMap<String, Count>,
 ) -> Result<(), &'static str> {
     for unit in crate::governance::sorted_union(current.keys(), flushed.keys()) {
         move_unit(
             row,
-            model,
+            lane,
             unit,
             current
                 .get(unit)
@@ -2170,7 +2171,7 @@ fn add_units_difference(
 }
 fn move_unit(
     row: &mut UsageLedger,
-    model: &str,
+    lane: &str,
     unit: &str,
     change: i128,
 ) -> Result<(), &'static str> {
@@ -2178,14 +2179,14 @@ fn move_unit(
         return Ok(());
     }
     let position = row
-        .models
+        .lanes
         .iter()
-        .position(|candidate| candidate.model == model);
-    // Normalize the entire touched model once; every unit in a row shares its scale.
+        .position(|candidate| candidate.lane == lane);
+    // Normalize the entire touched lane once; every unit in a row shares its scale.
     if let Some(position) = position {
-        let model = &mut row.models[position];
-        let scale = model.scale;
-        let normalized = model
+        let entry = &mut row.lanes[position];
+        let scale = entry.scale;
+        let normalized = entry
             .usage_units
             .iter()
             .map(|(k, n)| {
@@ -2197,11 +2198,11 @@ fn move_unit(
                 Ok((k.clone(), count.micros()))
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
-        model.usage_units = normalized;
-        model.scale = COUNT_SCALE;
+        entry.usage_units = normalized;
+        entry.scale = COUNT_SCALE;
     }
     let count = position
-        .and_then(|i| row.models[i].usage_units.get(unit))
+        .and_then(|i| row.lanes[i].usage_units.get(unit))
         .copied()
         .unwrap_or(0);
     let next = count
@@ -2212,13 +2213,13 @@ fn move_unit(
     }
     if let Some(position) = position {
         if next == 0 {
-            row.models[position].usage_units.remove(unit);
+            row.lanes[position].usage_units.remove(unit);
         } else {
-            row.models[position].usage_units.insert(unit.into(), next);
+            row.lanes[position].usage_units.insert(unit.into(), next);
         }
     } else if next != 0 {
-        row.models.push(ModelTokens {
-            model: model.into(),
+        row.lanes.push(LaneTokens {
+            lane: lane.into(),
             scale: COUNT_SCALE,
             usage_units: ledger_off_path::ledger_correction_unit_map(unit, next),
         });
@@ -2226,14 +2227,14 @@ fn move_unit(
     Ok(())
 }
 fn apply_delta(row: &mut UsageLedger, delta: &ExactUsageDelta) -> Result<(), &'static str> {
-    // An overflow in a later model must not leave earlier raw counts acknowledged.
+    // An overflow in a later lane must not leave earlier raw counts acknowledged.
     let mut candidate = row.clone();
     candidate.requests = checked_move(candidate.requests, delta.requests)?;
     candidate.billable_requests =
         checked_move(candidate.billable_requests, delta.billable_requests)?;
-    for model in &delta.models {
-        for (unit, count) in &model.usage_units {
-            move_unit(&mut candidate, &model.model, unit, *count)?;
+    for lane in &delta.lanes {
+        for (unit, count) in &lane.usage_units {
+            move_unit(&mut candidate, &lane.lane, unit, *count)?;
         }
     }
     *row = candidate;

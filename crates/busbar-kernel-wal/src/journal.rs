@@ -62,7 +62,7 @@ pub(crate) mod at {
 pub enum RecordClass {
     /// A hold, a dispatch, a settlement or an adjustment: money moved.
     Transaction = 1,
-    /// Somebody read content. The amendment stream's access entry.
+    /// Somebody read content. The amendment log's access entry.
     Access = 2,
     /// This node drew or returned its slice of a bucket window.
     Slice = 3,

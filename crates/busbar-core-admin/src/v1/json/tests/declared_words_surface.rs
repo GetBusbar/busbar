@@ -43,9 +43,9 @@ const FIELDS: &[(&str, &str)] = &[
     ("KeyView", "allowed_pools"),
     ("RotatedKeyView", "allowed_pools"),
     ("UpdateKeyReq", "allowed_pools"),
-    ("BillingPartition", "selected_pool"),
-    ("UnitBilling", "request_pool"),
-    ("LimitView", "pool"),
+    ("BillingPartition", "selected_set"),
+    ("UnitBilling", "request_set"),
+    ("LimitView", "member_set"),
 ];
 
 fn committed() -> Value {

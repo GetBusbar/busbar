@@ -72,7 +72,7 @@ use busbar_kernel_egress::{
     },
     upstream::ACCEPT_ENCODING,
     walk::budget_secs,
-    Member, Pool, Shape, Shaped, Shed, Step, Taken, Walk, WalkPorts,
+    Member, MemberSet, Shape, Shaped, Shed, Step, Taken, Walk, WalkPorts,
 };
 
 use super::hooks::{CandidateFacts, Constraint};
@@ -130,7 +130,7 @@ pub struct MemberRoute {
     pub spelled: BTreeMap<NeedId, String>,
     /// The need [`Self::ride_messages`] bound as the member's framed ride, kept as it binds it:
     /// what [`Self::message_ride`] answers before the member's own `base_url`. `None` = none bound.
-    pub websocket: Option<NeedId>,
+    pub framed_ride: Option<NeedId>,
     /// The member's connection's own `insecure_transport.accept` (`UpstreamDef::insecure_transport`): what
     /// every dial to this member is judged by in place of the unit's ([`UnitRoute::accept`], its plane
     /// section's). `None` = the connection states none, and the unit's acceptance judges the dial.
@@ -171,7 +171,7 @@ impl MemberRoute {
         self.rides.insert(need, self.keep.clone());
         self.spelled.insert(need, spelled);
         // The first framed ride bound is the one a framed request rides.
-        self.websocket.get_or_insert(need);
+        self.framed_ride.get_or_insert(need);
         true
     }
 
@@ -189,7 +189,7 @@ impl MemberRoute {
             })
         }
         // [`Self::ride_messages`] keeps the need it bound with a framed spelling.
-        if let Some(need) = self.websocket {
+        if let Some(need) = self.framed_ride {
             return need.0.checked_add(1);
         }
         message_transport(&self.base_url).then_some(0)
@@ -304,7 +304,7 @@ pub struct Egress {
 
     /// The member sets, keyed by their names as shared text (made once, when the generation is built):
     /// a unit's route, its walk and its attempts share the key and copy no member set name.
-    pub member_sets: foldhash::HashMap<Text, Pool>,
+    pub member_sets: foldhash::HashMap<Text, MemberSet>,
 
     pub routes: foldhash::HashMap<DestinationId, MemberRoute>,
 
@@ -505,7 +505,7 @@ impl Egress {
             breaker,
             capacity: self.capacity.as_ref(),
             clock: &self.clock,
-            pools: &self.member_sets,
+            sets: &self.member_sets,
         }
     }
 
@@ -1597,7 +1597,7 @@ impl EgressFarEnd<'_> {
 
     fn admit_taken(&self, taken: Taken, call: CallId) -> Pick {
         let Taken {
-            pool: member_set,
+            set: member_set,
             member,
             permit,
             probe,
@@ -1626,7 +1626,7 @@ impl EgressFarEnd<'_> {
         let record = Dispatched {
             leg: self.route.leg,
             attempt,
-            pool: member_set.clone(),
+            member_set: member_set.clone(),
             destination: member.destination,
             // The member's name is its lane key (`plane<SEP>member`, as the seat built the
             // member set): the dial names the lane it went to, shared, never copied.
@@ -1744,7 +1744,7 @@ impl EgressFarEnd<'_> {
         };
         walking.publish();
         // The waiter counts in the node's depth for as long as it waits, and out on every exit.
-        let queued = self.egress.telemetry.parked(parked.pool());
+        let queued = self.egress.telemetry.parked(parked.set());
         let waited = parked.wait(&ports).await;
         drop(queued);
         let woke = waited.at();
@@ -1872,12 +1872,14 @@ impl EgressFarEnd<'_> {
         url: &str,
         scope: Option<&[u8]>,
         defaults: &[(Vec<u8>, Vec<u8>)],
+        owned: &[Box<str>],
         now: Dialing,
     ) -> Result<crate::auth_bindings::native::NativeCredential, busbar_ports::PortError> {
         // The head the binding is lent: the request's lines and the transport's defaults, read in place.
         let head = crate::auth::upstream_binding::UpstreamHead {
             plane: request.fields.as_slice(),
             defaults,
+            owned,
         };
         let invalid = || busbar_ports::PortError::Refused {
             code: busbar_plugin_abi::fail::refused::R_POLICY,
@@ -1943,11 +1945,13 @@ impl EgressFarEnd<'_> {
         url: &str,
         scope: Option<&[u8]>,
         defaults: &[(Vec<u8>, Vec<u8>)],
+        owned: &[Box<str>],
         now: Dialing,
     ) -> crate::connections::CallerPresented {
         let head = crate::auth::upstream_binding::UpstreamHead {
             plane: request.fields.as_slice(),
             defaults,
+            owned,
         };
         let (Ok(method), Ok(scope)) = (
             std::str::from_utf8(&request.verb),
@@ -2106,14 +2110,14 @@ impl EgressFarEnd<'_> {
                 )
             })
         };
-        let Some((destination, selected_member_set, qualified_member, record)) = live else {
+        let Some((destination, selected_set, qualified_member, record)) = live else {
             self.lock().unsent = Some(RefusalCode::UnsentNoAttempt);
             return false;
         };
         // The member's own name within its lane: read off the shared qualified name, not copied.
         let member = busbar_kernel_ledger::cost::split_plane_lane(&qualified_member).1;
         if selected.as_ref().is_some_and(|handoff| {
-            !handoff.accepts(&selected_member_set, &qualified_member, self.route.unit)
+            !handoff.accepts(&selected_set, &qualified_member, self.route.unit)
                 || request.attempt_no != record.attempt
         }) {
             self.settle_attempt(&record);
@@ -2250,7 +2254,7 @@ impl EgressFarEnd<'_> {
         };
         if bound
             && matches!(route.auth.as_ref(), Some(AuthBinding::Native(bindings))
-    if matches!(bindings.select(&selected_member_set, &qualified_member, destination),
+    if matches!(bindings.select(&selected_set, &qualified_member, destination),
         Ok(crate::auth_bindings::native::SelectedCredential::Required(binding)) if binding.framed()))
         {
             tracing::warn!(provider = %route.provider, "a frame member cannot use a delegated credential");
@@ -2359,8 +2363,7 @@ impl EgressFarEnd<'_> {
                 self.settle_attempt(&record);
                 return false;
             }
-            let result = match bindings.select(&selected_member_set, &qualified_member, destination)
-            {
+            let result = match bindings.select(&selected_set, &qualified_member, destination) {
                 Ok(crate::auth_bindings::native::SelectedCredential::None) => Ok(None),
                 Ok(crate::auth_bindings::native::SelectedCredential::Required(binding)) => {
                     if binding.framed() && ((!rides_messages && !request.open_body) || waived) {
@@ -2380,6 +2383,7 @@ impl EgressFarEnd<'_> {
                             url,
                             scope.as_deref(),
                             &defaults,
+                            &located.owned,
                             now,
                         )
                         .await
@@ -2410,7 +2414,15 @@ impl EgressFarEnd<'_> {
             }
             use crate::connections::CallerPresented;
             match self
-                .caller_credential(binding, &request, url, scope.as_deref(), &defaults, now)
+                .caller_credential(
+                    binding,
+                    &request,
+                    url,
+                    scope.as_deref(),
+                    &defaults,
+                    &located.owned,
+                    now,
+                )
                 .await
             {
                 CallerPresented::Credential(answer)
@@ -2564,8 +2576,9 @@ impl EgressFarEnd<'_> {
                 })
                 .filter(|(n, _)| {
                     !native_selected
-                        || !std::str::from_utf8(n)
-                            .is_ok_and(crate::auth::upstream_binding::framer_owned)
+                        || !std::str::from_utf8(n).is_ok_and(|name| {
+                            crate::auth::upstream_binding::framer_owned(&located.owned, name)
+                        })
                 })
                 .filter(|(n, _)| !busbar_contract::conn::is_sealed_fields_field(n))
                 // Every name passed the header-token check above, so it is ASCII: never skipped.
@@ -2577,8 +2590,9 @@ impl EgressFarEnd<'_> {
         let kept_defaults = defaults.into_iter().filter(|(n, _)| {
             !n.eq_ignore_ascii_case(CONTENT_LENGTH)
                 && (!native_selected
-                    || !std::str::from_utf8(n)
-                        .is_ok_and(crate::auth::upstream_binding::framer_owned))
+                    || !std::str::from_utf8(n).is_ok_and(|name| {
+                        crate::auth::upstream_binding::framer_owned(&located.owned, name)
+                    }))
                 && !auth
                     .iter()
                     .any(|f| !f.query && f.name.eq_ignore_ascii_case(n))

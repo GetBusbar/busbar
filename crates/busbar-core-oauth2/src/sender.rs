@@ -4,7 +4,7 @@
 //! RFC 9449 DPoP AT THE RESOURCE, as the owner reads it for core (`issuer::seam`): which head
 //! presents a sender-constrained credential, and how.
 //!
-//! A token bound to a key (`cnf.jkt`, every token of `oauth_as.fapi2: true`) is admitted only
+//! A token bound to a key (`cnf.jkt`, every token of `issuer.fapi2: true`) is admitted only
 //! with a proof of possession of that key, so before any verifier runs core asks the owner to
 //! read the head ([`seam_constraint`]):
 //!

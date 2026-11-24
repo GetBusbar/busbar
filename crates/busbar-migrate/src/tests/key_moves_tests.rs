@@ -15,11 +15,21 @@ fn doc(text: &str) -> Value {
 }
 
 fn renamed(source: &str, rows: &[KeyMove]) -> Result<(Value, Vec<String>), Refusal> {
+    renamed_in(source, rows, &[])
+}
+
+/// As [`renamed`], with `sets` the member-set parents the installed planes declare.
+fn renamed_in(
+    source: &str,
+    rows: &[KeyMove],
+    sets: &[Vec<String>],
+) -> Result<(Value, Vec<String>), Refusal> {
     let mut after = doc(source);
     let mut report = Vec::new();
     run_config(
         after.as_mapping_mut().expect("a mapping"),
         rows,
+        sets,
         &mut report,
     )?;
     Ok((after, report))
@@ -44,11 +54,12 @@ fn row(surface: Surface, scope: &[&str], old: &str, new: &str) -> KeyMove {
     }
 }
 
+/// The shipped config rows under `limits` (the member-set row has its own tests below).
 fn config_rows() -> Vec<KeyMove> {
     shipped()
         .expect("the shipped data parses")
         .iter()
-        .filter(|row| row.surface == Surface::Config)
+        .filter(|row| row.surface == Surface::Config && row.scope == ["limits"])
         .cloned()
         .collect()
 }
@@ -83,6 +94,12 @@ fn the_shipped_key_moves_parse_and_hold_the_ruled_rows() {
             "limits",
             "pool_idle_timeout_secs",
             "idle_conn_timeout_secs",
+        ),
+        (
+            Surface::Config,
+            "@set.on_exhausted",
+            "fallback_pool",
+            "fallback_set",
         ),
         (Surface::Record, "usage", "model", "lane"),
         (Surface::Record, "metering", "model", "lane"),
@@ -121,6 +138,7 @@ fn a_malformed_row_is_refused_naming_its_line() {
         ("config\tlimits\ta.b\tc\tn\n", "one key"),
         ("config\tlimits\ta\t*\tn\n", "one key"),
         ("config\tlimits\ta\ta\tn\n", "same key"),
+        ("config\tlimits.@set\ta\tb\tn\n", "first segment"),
         (
             "config\tlimits\ta\tb\tn\nconfig\tlimits\ta\tc\tn\n",
             "listed twice",
@@ -243,6 +261,90 @@ fn a_wildcard_scope_renames_under_every_entry() {
         doc("a:\n  x:\n    b: {new: 1, keep: 2}\n  y:\n    b: {new: 3}\n  z: 4\n  w:\n    c: {old: 5}\n")
     );
     assert_eq!(report.len(), 2, "{report:?}");
+}
+
+/// The shipped member-set row.
+fn fallback_row() -> KeyMove {
+    shipped()
+        .expect("the shipped data parses")
+        .iter()
+        .find(|row| row.scope.first().map(String::as_str) == Some(MEMBER_SETS))
+        .cloned()
+        .expect("the member-set fallback row is shipped")
+}
+
+/// A `@set` row renames under every member set a plane declares (an entry writing `members` at a
+/// declared set parent), in place, and nowhere else: not outside the declared parents, not in an
+/// entry of the parent that is no set, and not with no declared set at all.
+#[test]
+fn a_member_set_row_renames_in_each_declared_set_only() {
+    let row = fallback_row();
+    let source = "\
+plane:
+  hot:
+    members: [a, b]
+    on_exhausted: { fallback_pool: cold }
+  cold:
+    members: [c]
+    on_exhausted: least_bad
+  catalog:
+    on_exhausted: { fallback_pool: hot }
+elsewhere:
+  hot:
+    members: [a]
+    on_exhausted: { fallback_pool: cold }
+";
+    let sets = [vec!["plane".to_owned()]];
+    let (after, report) = renamed_in(source, std::slice::from_ref(&row), &sets).expect("renamed");
+    assert_eq!(
+        after,
+        doc("\
+plane:
+  hot:
+    members: [a, b]
+    on_exhausted: { fallback_set: cold }
+  cold:
+    members: [c]
+    on_exhausted: least_bad
+  catalog:
+    on_exhausted: { fallback_pool: hot }
+elsewhere:
+  hot:
+    members: [a]
+    on_exhausted: { fallback_pool: cold }
+")
+    );
+    assert_eq!(report.len(), 1, "{report:?}");
+    assert!(
+        report[0].contains("plane.hot.on_exhausted.fallback_pool")
+            && report[0].contains("plane.hot.on_exhausted.fallback_set"),
+        "{report:?}"
+    );
+    let (untouched, report) =
+        renamed_in(source, std::slice::from_ref(&row), &[]).expect("nothing declared");
+    assert_eq!(untouched, doc(source));
+    assert!(report.is_empty(), "{report:?}");
+}
+
+/// A set that already writes the 1.6.0 key beside the 1.5.5 one refuses CONFIG naming both.
+#[test]
+fn a_member_set_row_refuses_an_occupied_destination() {
+    let row = fallback_row();
+    let source = "plane:\n  hot:\n    members: [a]\n    on_exhausted: { fallback_pool: x, fallback_set: y }\n";
+    let refusal = renamed_in(
+        source,
+        std::slice::from_ref(&row),
+        &[vec!["plane".to_owned()]],
+    )
+    .expect_err("both spellings");
+    let Refusal::Config(text) = &refusal else {
+        panic!("{refusal:?}");
+    };
+    assert!(
+        text.contains("`plane.hot.on_exhausted.fallback_set`")
+            && text.contains("`plane.hot.on_exhausted.fallback_pool`"),
+        "{text}"
+    );
 }
 
 /// A root row renames a top-level key.
@@ -385,5 +487,36 @@ fn every_record_row_names_a_head_role() {
     {
         assert_eq!(row.scope.len(), 1, "{row:?}");
         assert!(RECORD_SCOPES.contains(&row.scope[0].as_str()), "{row:?}");
+    }
+}
+
+/// A stored 1.5.5 usage row and metering row carry `model`: the record step's rename reads the
+/// head as `lane`, no `model` is left, and the cell at that position (the lane the row counts) is
+/// untouched, so the row reads back with the same value under the new name.
+#[test]
+fn a_1_5_5_usage_and_metering_row_read_back_with_the_same_lane_value() {
+    let rows = shipped().expect("parses");
+    let cases: [(&str, &[&str], &[&str]); 2] = [
+        (
+            "usage",
+            &["window_start", "bucket_id", "model", "requests"],
+            &["1700000040", "vk_team", "claude", "7"],
+        ),
+        (
+            "metering",
+            &["bucket", "key_id", "provider", "model", "tokens_input"],
+            &["19675", "vk_team", "anthropic", "gpt-4o", "800"],
+        ),
+    ];
+    for (kind, head, cells) in cases {
+        let at = head.iter().position(|name| *name == "model").expect("old");
+        let mut renamed = names(head);
+        rename_columns(kind, &mut renamed, rows).expect("renamed");
+        assert!(!renamed.iter().any(|name| name == "model"), "{kind}");
+        assert_eq!(renamed[at], "lane", "{kind}: the same position");
+        assert_eq!(cells[at], if kind == "usage" { "claude" } else { "gpt-4o" });
+        for (i, name) in head.iter().enumerate().filter(|(i, _)| *i != at) {
+            assert_eq!(renamed[i], *name, "{kind}: every other column untouched");
+        }
     }
 }

@@ -60,14 +60,15 @@ pub fn fallback_member_sets_authorized(
     }
 }
 
-/// `, scope 'pool:<p>'` when a limit is scoped to one member group, nothing otherwise: the grant grammar's
-/// `<kind>:<value>` form, so the text names a scope and no plane.
+/// `, scope '<kind>:<p>'` when a limit is scoped to one member group, nothing otherwise: the grant grammar's
+/// `<kind>:<value>` form with core's member set table kind ([`crate::endpoints::core_table_kind()`]), so the text
+/// names a scope and no plane.
 struct LimitScope<'a>(&'a Option<busbar_contract::kept::Text>);
 
 impl std::fmt::Display for LimitScope<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
-            Some(p) => write!(f, ", scope 'pool:{p}'"),
+            Some(p) => write!(f, ", scope '{}:{p}'", crate::endpoints::core_table_kind()),
             None => Ok(()),
         }
     }
@@ -239,14 +240,21 @@ pub fn destination_guard(
             !v.member_sets().iter().any(|(n, _)| *n == member_set)
                 && v.member_index(member_set).is_none()
         }
-        && app.cost.model_unpriced(member_set)
+        && app.cost.lane_unpriced(member_set)
     {
         tracing::info!(name = %member_set, "governance: no configured rate for name; rejecting (rate_card is authoritative and complete)");
         let resp = ingress_error(
             proto,
             StatusCode::BAD_REQUEST,
             busbar_contract::protocol::KIND_INVALID_REQUEST,
-            &crate::door::VerifyRefusal::NoRate { name: member_set }.message(),
+            &crate::door::VerifyRefusal::NoRate {
+                name: member_set,
+                noun: crate::plane_driver::registry::words_of(
+                    crate::plane_driver::dispatch::fallback_key(),
+                )
+                .member,
+            }
+            .message(),
         );
         return Err(Box::new(finish_rejected(
             app, gov, proto, label, started, charged_at, resp,
@@ -369,7 +377,7 @@ fn export_request_log(
             correlation_id: None,
             ts: busbar_kernel::store::now(),
             ingress_protocol: Some(ingress_protocol),
-            pool: Some(member_set),
+            member_set: Some(member_set),
             outcome,
             latency_ms,
             labels: &[],

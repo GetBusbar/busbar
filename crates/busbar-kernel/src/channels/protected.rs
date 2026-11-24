@@ -63,7 +63,7 @@ impl ReplyStorage {
         let charge = unit.reserve_reply(
             Claim {
                 bytes: REPLY_BYTES,
-                completions: 1,
+                replies: 1,
                 ..Claim::default()
             },
             None,

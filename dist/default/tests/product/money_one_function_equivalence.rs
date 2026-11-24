@@ -550,7 +550,7 @@ async fn d8_the_gauge_figure_is_the_one_functions_integer_up_to_the_egress_bound
             &busbar_contract::records::UsageLedger {
                 requests,
                 billable_requests: requests,
-                models: Vec::new(),
+                lanes: Vec::new(),
             },
         )
         .await
@@ -569,7 +569,7 @@ async fn d8_the_gauge_figure_is_the_one_functions_integer_up_to_the_egress_bound
         .await
         .expect("the actual metrics reader prices the fee-only bucket")
         .spend_cents;
-    let mut tally = ledger_cost::Tally::at_rate_card(kernel.card());
+    let mut tally = ledger_cost::Tally::at_rate_card(kernel.rate_card());
     tally
         .fee(
             0,
@@ -705,7 +705,7 @@ async fn d2_an_open_meter_class_is_handed_to_the_one_function_by_the_enforcement
     );
 
     let silent = kernel_cost_model(Some(&[(LANE, [0.0, 2.0, 0.0, 0.0])]), 0);
-    let refusal = metered_row(LANE, units.clone(), 0).spend_micros_at_rate_card(silent.card());
+    let refusal = metered_row(LANE, units.clone(), 0).spend_micros_at_rate_card(silent.rate_card());
     assert!(
         matches!(refusal, Err(MoneyError::ClassUnpriced { ref class, .. }) if class == "hops"),
         "an unpriced open class refuses, never a silent 0: {refusal:?}"
@@ -834,9 +834,9 @@ async fn accrued_on_the_book(
         )
         .await
         .expect("the governance ledger reads")
-        .models
+        .lanes
         .iter()
-        .find(|row| row.model == OPEN_LANE)
+        .find(|row| row.lane == OPEN_LANE)
         .map(|row| {
             row.usage_units
                 .iter()

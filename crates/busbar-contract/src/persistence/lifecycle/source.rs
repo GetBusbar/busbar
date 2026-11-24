@@ -150,7 +150,7 @@ pub enum HistoricalFact<O = Kernel> {
     Usage {
         bucket: String,
         window: u64,
-        model: String,
+        lane: String,
         requests: RequestAggregation,
         ledger: UsageLedger,
         role: AccountingRole,
@@ -158,7 +158,7 @@ pub enum HistoricalFact<O = Kernel> {
     UsageUnit {
         bucket: String,
         window: u64,
-        model: String,
+        lane: String,
         unit: String,
         count: i128,
         role: AccountingRole,
@@ -172,7 +172,7 @@ pub enum HistoricalFact<O = Kernel> {
         bucket: u64,
         key_id: String,
         provider: String,
-        model: String,
+        lane: String,
         priced_from_ms: u64,
         key_group_at_use: Option<String>,
         pricing_version: Option<String>,

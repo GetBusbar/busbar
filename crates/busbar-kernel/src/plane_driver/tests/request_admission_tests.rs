@@ -190,7 +190,7 @@ fn catalog_routes_with(scope_kind: Option<Arc<str>>) -> RequestRoutes {
         &[ProviderPlane {
             instance: "seat".into(),
             image: "image".into(),
-            dialects: ["wire".into()].into(),
+            protocols: ["wire".into()].into(),
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".into()],
             group_paths: vec!["/*".into()],
@@ -262,7 +262,7 @@ fn scope_kind_pool_judges_allowed_pools_as_v155_did() {
         Arc::new(VirtualKey {
             id: "restricted".into(),
             enabled: true,
-            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool("p")]),
+            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::set("p")]),
             ..Default::default()
         })
     };
@@ -270,7 +270,7 @@ fn scope_kind_pool_judges_allowed_pools_as_v155_did() {
         Arc::new(VirtualKey {
             id: "every-pool".into(),
             enabled: true,
-            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(
+            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::set(
                 crate::plane_grants::grant::ALL_ITEMS,
             )]),
             ..Default::default()
@@ -358,7 +358,7 @@ fn pool_grant_cannot_be_used_for_direct_model_or_another_pool() {
             Arc::new(VirtualKey {
                 id: "payer".into(),
                 enabled: true,
-                allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool("p")]),
+                allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::set("p")]),
                 ..Default::default()
             }),
         );
@@ -386,7 +386,7 @@ fn a_member_scope_is_no_pool_grant_on_the_catalog_seat() {
         Arc::new(VirtualKey {
             id: format!("granted-{scope}"),
             enabled: true,
-            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(scope)]),
+            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::set(scope)]),
             ..Default::default()
         })
     };
@@ -436,7 +436,7 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
             id: "payer".into(),
             enabled: true,
             group: Some("g".into()),
-            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(
+            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::set(
                 crate::plane_grants::grant::ALL_ITEMS,
             )]),
             ..Default::default()

@@ -186,7 +186,7 @@ pub fn request_id_of(counter: u64) -> String {
 }
 
 /// The header a client's own request id comes in on: the same `X-Request-Id` the engine answers
-/// with its own id (ADMIN-API-1.6-ONE-MODEL section 7).
+/// with its own id (the admin API 1.6 single-surface design, section 7).
 pub const HEADER_CLIENT_REQUEST_ID: &str = "x-client-request-id";
 
 /// The W3C trace context header, in and out.
@@ -270,7 +270,7 @@ impl TraceParent {
 }
 
 /// What a caller sent to correlate its admin request with its own records
-/// (ADMIN-API-1.6-ONE-MODEL section 7): its own request id, when valid, and the trace it arrived in.
+/// (the admin API 1.6 single-surface design, section 7): its own request id, when valid, and the trace it arrived in.
 /// Neither is ever the request's `request_id`, which the engine always mints.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Correlation {

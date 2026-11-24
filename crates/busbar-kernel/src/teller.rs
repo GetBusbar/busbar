@@ -70,7 +70,7 @@ impl Kernel {
         Grant::<Admittance>::mint(&self.seal)
     }
 
-    pub fn admin_token(&self) -> Grant<AdminVerb> {
+    pub fn admin_verb_token(&self) -> Grant<AdminVerb> {
         Grant::<AdminVerb>::mint(&self.seal)
     }
 

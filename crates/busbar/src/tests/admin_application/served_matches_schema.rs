@@ -110,7 +110,7 @@ fn configure_every_plane(app: &mut busbar_kernel::state::App) {
         legacy: false,
         required_sections: &[],
         record_attributes: &[],
-        dialects: &[],
+        protocols: &[],
         metric_labels: &[],
         member_paths: &[],
         set_paths: &[],

@@ -34,9 +34,10 @@ pub const ACCEPT_ENCODING: &str = "accept-encoding";
 
 /// The fields the upstream connection derives for itself, lower-case: busbar's own (`host`,
 /// `content-length`, `accept-encoding`), HTTP's hop-by-hop set (RFC 9110 §7.6.1 and the proxy
-/// pair), and the framer's own protocol handshake lines (IF §13 round 23: `upgrade`, `connection`,
-/// the handshake key and version headers, a closed list), which the framer writes after auth
-/// `outbound`, so no auth style sees or signs them and the wire never carries two of one.
+/// pair, which also covers `upgrade` and `connection`). Any other head line a carrying transport
+/// writes itself on its opening is not listed here: it is what that transport DECLARES
+/// (`D_OWNED_HEAD`), and the dial drops exactly those names from the plane's head (IF §13 round
+/// 23), so the wire never carries two of one. Core names no protocol's handshake lines.
 ///
 /// A caller's `accept-encoding` is dropped here. The kernel's HTTP provider exchange supplies
 /// `identity` before completing the request head for signing and transport.
@@ -53,8 +54,6 @@ pub(crate) const RE_DERIVED: &[&str] = &[
     "upgrade",
     "proxy-authenticate",
     "proxy-authorization",
-    "sec-websocket-key",
-    "sec-websocket-version",
 ];
 
 /// busbar's own header namespace: a client field under it is addressed to busbar, never upstream.

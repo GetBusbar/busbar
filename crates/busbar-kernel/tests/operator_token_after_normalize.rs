@@ -70,7 +70,7 @@ static FALLBACK_PLANE: PlaneDecl = PlaneDecl {
         want_keys: &[],
     },
     wire_format_names: |_| &[],
-    provider_dialects: |_| &[],
+    provider_protocols: |_| &[],
     claims: |_| Vec::new(),
     admission: |_| None,
     build: |_, _| None,
@@ -117,7 +117,7 @@ fn provider_plane() -> busbar_kernel::plane_driver::provider_catalog::ProviderPl
     busbar_kernel::plane_driver::provider_catalog::ProviderPlane {
         instance: LLM.into(),
         image: "admitted-plane".into(),
-        dialects: ["proto-a".into()].into(),
+        protocols: ["proto-a".into()].into(),
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
         member_paths: vec!["/models/*".into()],
         group_paths: vec!["/*".into()],

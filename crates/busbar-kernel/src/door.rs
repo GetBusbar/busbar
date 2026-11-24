@@ -101,7 +101,7 @@ pub fn metering_row(
             .map(crate::off_path::governance::runtime::legacy_usage_whole)
             .unwrap_or_default(),
         key_id,
-        model: member,
+        lane: member,
         provider,
         requests: 1,
         billable_requests: 1,
@@ -129,6 +129,10 @@ pub enum VerifyRefusal<'n> {
         /// The name, as the caller spelled it — it appears in the message. Lent from the request:
         /// the refusal is read where it is made and copies no name.
         name: &'n str,
+        /// The declaring plane's word for one member (its `noun.member`, see
+        /// [`busbar_contract::member_set::MemberSetWords`]): the message names the member in the
+        /// plane's declared words, never a word of core's own.
+        noun: &'n str,
     },
 }
 
@@ -157,7 +161,7 @@ impl VerifyRefusal<'_> {
     #[must_use]
     pub fn reason(&self) -> ReasonCode {
         match self {
-            VerifyRefusal::NotAuthorized => ReasonCode::PoolNotPermitted,
+            VerifyRefusal::NotAuthorized => ReasonCode::MemberSetNotPermitted,
             VerifyRefusal::NoRate { .. } => ReasonCode::NoRate,
         }
     }
@@ -169,7 +173,9 @@ impl std::fmt::Display for VerifyRefusal<'_> {
             VerifyRefusal::NotAuthorized => {
                 f.write_str("Your API key does not have permission to access this resource.")
             }
-            VerifyRefusal::NoRate { name } => write!(f, "no configured rate for model '{name}'"),
+            VerifyRefusal::NoRate { name, noun } => {
+                write!(f, "no configured rate for {noun} '{name}'")
+            }
         }
     }
 }
@@ -225,7 +231,12 @@ fn priced<'n>(view: &dyn MemberSetView, name: &'n str) -> Option<VerifyRefusal<'
     if !(view.has_key() && !view.is_configured(name) && view.is_unpriced(name)) {
         return None;
     }
-    Some(VerifyRefusal::NoRate { name })
+    Some(VerifyRefusal::NoRate {
+        name,
+        noun:
+            crate::plane_driver::registry::words_of(crate::plane_driver::dispatch::fallback_key())
+                .member,
+    })
 }
 
 pub fn destination_guard<'n>(

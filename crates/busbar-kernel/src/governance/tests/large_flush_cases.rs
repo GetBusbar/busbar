@@ -86,12 +86,12 @@ fn observed_delta(change: &busbar_contract::records::correction::UsageChange) ->
     let mut after = change.replacement.clone();
     before.normalize_scale6().unwrap();
     after.normalize_scale6().unwrap();
-    let mut models: BTreeMap<String, BTreeMap<String, i128>> = BTreeMap::new();
+    let mut lanes: BTreeMap<String, BTreeMap<String, i128>> = BTreeMap::new();
     for (row, sign) in [(&before, -1), (&after, 1)] {
-        for model in &row.models {
-            for (unit, count) in &model.usage_units {
-                let slot = models
-                    .entry(model.model.clone())
+        for lane in &row.lanes {
+            for (unit, count) in &lane.usage_units {
+                let slot = lanes
+                    .entry(lane.lane.clone())
                     .or_default()
                     .entry(unit.clone())
                     .or_default();
@@ -105,12 +105,12 @@ fn observed_delta(change: &busbar_contract::records::correction::UsageChange) ->
             i128::from(after.billable_requests) - i128::from(before.billable_requests),
         )
         .unwrap(),
-        models: models
+        lanes: lanes
             .into_iter()
-            .filter_map(|(model, mut units)| {
+            .filter_map(|(lane, mut units)| {
                 units.retain(|_, count| *count != 0);
-                (!units.is_empty()).then_some(busbar_contract::records::ModelTokensDelta {
-                    model,
+                (!units.is_empty()).then_some(busbar_contract::records::LaneTokensDelta {
+                    lane,
                     scale: COUNT_SCALE,
                     usage_units: units,
                 })
@@ -210,9 +210,9 @@ async fn input_count(store: &CoreStore, bucket: &str, window: u64) -> Count {
             .get_usage(bucket, window)
             .await
             .unwrap()
-            .models
+            .lanes
             .iter()
-            .filter(|row| row.model == MODEL)
+            .filter(|row| row.lane == MODEL)
             .map(|row| {
                 Count::from_stored(
                     row.usage_units
@@ -265,9 +265,9 @@ async fn dated_input(store: &CoreStore, bucket: &str, window: u64) -> u64 {
         .get_usage(&super::super::era_bucket(bucket), window)
         .await
         .unwrap();
-    row.models
+    row.lanes
         .iter()
-        .find(|row| row.model == dated_model)
+        .find(|row| row.lane == dated_model)
         .map_or(0, |row| {
             Count::from_stored(
                 row.usage_units
@@ -366,8 +366,8 @@ async fn raw_entry_identity_survives_unknown_budget_flush_and_later_same_timesta
             .await
             .unwrap();
         for (era, expected) in [(old, CONCURRENT_INPUT), (new, NEXT_INPUT)] {
-            let name = cohort_model(BudgetEra::at(era, now), MODEL);
-            let segment = dated.models.iter().find(|row| row.model == name).unwrap();
+            let name = cohort_lane(BudgetEra::at(era, now), MODEL);
+            let segment = dated.lanes.iter().find(|row| row.lane == name).unwrap();
             assert_eq!(
                 Count::from_stored(
                     segment.usage_units[busbar_contract::records::UNIT_INPUT],
@@ -378,7 +378,7 @@ async fn raw_entry_identity_survives_unknown_budget_flush_and_later_same_timesta
             );
         }
         assert_eq!(
-            dated.models.len(),
+            dated.lanes.len(),
             2,
             "opening identities are separately persisted"
         );
@@ -390,8 +390,8 @@ async fn raw_entry_identity_survives_unknown_budget_flush_and_later_same_timesta
         assert!(batches[0]
             .1
             .iter()
-            .flat_map(|(_, _, delta)| &delta.models)
-            .all(|row| row.model != cohort_model(BudgetEra::at(new, now), MODEL)));
+            .flat_map(|(_, _, delta)| &delta.lanes)
+            .all(|row| row.lane != cohort_lane(BudgetEra::at(new, now), MODEL)));
     }
 }
 
@@ -429,20 +429,20 @@ async fn source_days_and_historical_remainders_survive_native_flush_and_hydratio
     assert_eq!(gov.flush_budgets().await, 1);
     let plain = store.ledger().get_usage(&key.id, 0).await.unwrap();
     assert_eq!((plain.requests, plain.billable_requests), (5, 5));
-    assert_eq!(plain.models.len(), 1);
+    assert_eq!(plain.lanes.len(), 1);
     assert_eq!(input(store.core().as_ref(), &key.id, 0).await, 28);
     let dated = store
         .ledger()
         .get_usage(&era_bucket(&key.id), 0)
         .await
         .unwrap();
-    assert_eq!(dated.models.len(), 8);
+    assert_eq!(dated.lanes.len(), 8);
     for (cohort, count) in &cohorts[1..] {
         for (name, unit, expected) in [
-            (cohort_model(*cohort, MODEL), "input", *count),
+            (cohort_lane(*cohort, MODEL), "input", *count),
             (cohort_tag(*cohort), ERA_FEE_UNIT, 1),
         ] {
-            let row = dated.models.iter().find(|row| row.model == name).unwrap();
+            let row = dated.lanes.iter().find(|row| row.lane == name).unwrap();
             assert_eq!(
                 Count::from_stored(row.usage_units[unit], row.scale).unwrap(),
                 whole_count(expected)
@@ -452,13 +452,13 @@ async fn source_days_and_historical_remainders_survive_native_flush_and_hydratio
     let check_baselines = |gov: &GovState| {
         let cells = gov.budget.read(&key.id);
         let cell = &cells[key.id.as_str()];
-        assert_eq!(cell.models.len(), cohorts.len());
+        assert_eq!(cell.lanes.len(), cohorts.len());
         assert!(ExactUsageDelta::of(cell, false).is_zero());
         assert!(ExactUsageDelta::of(cell, true).is_zero());
         let fees: BTreeMap<_, _> = cell.fee_eras.split(cell.billable_requests).collect();
         for (cohort, count) in cohorts {
             let model = cell
-                .models
+                .lanes
                 .iter()
                 .find(|row| row.cohort() == cohort)
                 .unwrap();
@@ -608,9 +608,9 @@ async fn ordinary_large_positive_debt_flushes_all_chunks_with_historical_counts(
         .unwrap();
     let dated_model = format!("{HISTORICAL_ERA}{}{}", super::super::ERA_LANE_SEP, MODEL);
     assert_eq!(
-        era.models
+        era.lanes
             .iter()
-            .find(|row| row.model == dated_model)
+            .find(|row| row.lane == dated_model)
             .unwrap()
             .usage_units[busbar_contract::records::UNIT_INPUT],
         i128::MAX
@@ -638,7 +638,7 @@ async fn ordinary_large_negative_debt_uses_the_full_signed_range() {
     {
         let mut cells = gov.budget.write(&key.id);
         let cell = cells.get_mut(key.id.as_str()).unwrap();
-        for model in &mut cell.models {
+        for model in &mut cell.lanes {
             model.cur.clear();
         }
         cell.dirty = true;
@@ -648,7 +648,7 @@ async fn ordinary_large_negative_debt_uses_the_full_signed_range() {
     let batches = store.batches.lock().unwrap();
     assert_eq!(batches.len(), 1);
     assert_eq!(
-        batches[0].1[0].2.models[0].usage_units[busbar_contract::records::UNIT_INPUT],
+        batches[0].1[0].2.lanes[0].usage_units[busbar_contract::records::UNIT_INPUT],
         -i128::MAX
     );
     assert!(gov.budget_flushes.lock().unwrap().is_empty());
@@ -798,8 +798,8 @@ async fn in_flight_flush_preserves_roll_refund_and_independent_window_correction
                         &cm,
                         &super::super::Adjustment {
                             key_id: &mutated_key.id,
-                            pool: "",
-                            model: MODEL,
+                            set: "",
+                            lane: MODEL,
                             entry_era: era_now(),
                             entry_id: None,
                             rate_card_epoch_ms: epoch(now),
@@ -816,8 +816,8 @@ async fn in_flight_flush_preserves_roll_refund_and_independent_window_correction
                     &cm,
                     &super::super::Adjustment {
                         key_id: &independent.id,
-                        pool: "",
-                        model: MODEL,
+                        set: "",
+                        lane: MODEL,
                         entry_era: era_now(),
                         entry_id: None,
                         rate_card_epoch_ms: epoch(next),

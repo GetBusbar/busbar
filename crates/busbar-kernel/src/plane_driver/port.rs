@@ -1491,7 +1491,7 @@ pub struct HttpIn {
 /// `cookie`), and, until each is declared by the reader that takes it ([`declare_carriers`]), the fields of core's
 /// `keys` reader (a vendor key header: its configured `issued::KeyCarriers`), the vendor key fields a
 /// client may present (`api-key`, `x-amz-security-token`), the 1.5 admin carrier an old client may still send its
-/// secret in (`x-admin-token`). Core names no proof of possession here: the field one travels in is the issuer
+/// secret in (the list's last field). Core names no proof of possession here: the field one travels in is the issuer
 /// owner's ([`crate::issuer::seam::proof_field`]), withheld beside these when a build links one
 /// ([`is_withheld_by_core`]). Every carrier an admitted instance declares is withheld beside these. A plane is
 /// never lent one of them, whatever the route's chain read (an anonymous chain reads none): the plane builds every
@@ -2249,7 +2249,7 @@ async fn drive_session(
         Some(session) => resolver.with_channels(&session.host),
         None => resolver,
     };
-    let dialect = port.dialects().first().map_or("", |d| &**d);
+    let protocol = port.dialects().first().map_or("", |p| &**p);
     // Core's `forward` span: the admitted session runs inside it, beneath the arrival's entry
     // span where there is one, and each attempt's `forward_once` opens beneath it.
     let forward = spans.forward(req.request_id);
@@ -2278,7 +2278,7 @@ async fn drive_session(
             req,
             body,
             resolver: &resolver,
-            dialect,
+            protocol,
             refusals,
             effects,
             books,
@@ -2316,7 +2316,7 @@ async fn drive_session(
                 .split_once(crate::telemetry::KEY_SEP)
                 .map_or(qualified, |(_, member_set)| member_set);
             if !member_set.is_empty() {
-                forward.record("pool", member_set);
+                super::timing::record_member_set(&forward, member_set);
             }
         }
     }
@@ -2804,6 +2804,7 @@ mod forward_span {
 
     /// `plane`, bound.
     fn driver_of(plane: Arc<dyn PlanePort>) -> PortDriver {
+        crate::test_hooks::bind_metric_words_plane_as("forward-span");
         PortDriver::new(
             plane,
             Arc::new(KernelServices::new()),

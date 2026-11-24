@@ -26,7 +26,7 @@ fn installed() -> Facts {
     Facts {
         moves: Moves {
             modules: Some(vec!["memory".to_owned(), "keys".to_owned()]),
-            ..Moves::default()
+            ..facts().moves
         },
         ..facts()
     }
@@ -98,7 +98,7 @@ fn distributed() -> Facts {
                 row("busbar-export-webhook", "request-log-webhook"),
                 row("busbar-export-file", "request-log-file"),
             ],
-            ..Moves::default()
+            ..facts().moves
         },
         ..facts()
     }

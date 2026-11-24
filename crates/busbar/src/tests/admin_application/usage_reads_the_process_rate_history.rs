@@ -257,7 +257,7 @@ async fn the_usage_read_prices_through_the_kernels_rate_dater() {
             usage_units: BTreeMap::from([("input".to_string(), i128::from(TOKENS))]),
             key_id: "vk_dated_read".into(),
             bucket,
-            model: llm_lane(LANE),
+            lane: llm_lane(LANE),
             provider: PROVIDER.into(),
             requests: 1,
             billable_requests: 1,

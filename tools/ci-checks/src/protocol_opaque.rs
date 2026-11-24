@@ -2,14 +2,15 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! S13 protocol-word-opaque (E01 phase 2, PM 08:50; owner rule D-CORE-KNOWS-KINDS): a provider-entry `protocol`
-//! word (what a plane states as D_PROVIDER_PROTOCOL; core's former name for it was "dialect") is OPAQUE to core.
+//! word (what a plane states as D_PROVIDER_PROTOCOL; core once called it by another
+//! name, which its `plugins.yaml` entry states: [`ProtocolNames`]) is OPAQUE to core.
 //! Core matches it byte for byte against another word a plugin stated, never against a word of its own: no
 //! string literal is compared to a protocol word, whatever the literal says. S3 forbids the plugin words it knows
 //! of (`plugins.yaml` vocabulary); S13 forbids the shape, so a word no `plugins.yaml` lists is caught too.
 //!
 //! A protocol-word expression is recognised by name (syn has no types): its last identifier (field, method or
-//! path) is one of [`WORD_NAMES`], or is `protocol` reached through one of [`PROVIDER_BASES`] (`provider.protocol`,
-//! `entry.protocol()`); a list of them is one of [`LIST_NAMES`]. A finding is such an expression as an operand of
+//! path) is one of [`ProtocolNames::words`], or is `protocol` reached through one of [`PROVIDER_BASES`] (`provider.protocol`,
+//! `entry.protocol()`); a list of them is one of [`ProtocolNames::lists`]. A finding is such an expression as an operand of
 //! `==`/`!=` with a non-empty string literal on the other side, the receiver of `eq`/`ne`/`eq_ignore_ascii_case`/
 //! `starts_with`/`ends_with`/`strip_prefix`/`strip_suffix` with a literal argument, the scrutinee of a `match` with
 //! a string-literal arm, the first argument of `matches!` with a string literal after it, or a list of them
@@ -22,24 +23,50 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{BinOp, Expr, ExprLit, Item, Lit, Member, Pat, Token};
 
+use std::collections::BTreeSet;
+
+use super::fleet::{parse_registry, Registry};
 use super::{is_test, item_attrs};
 
-/// Names that hold one provider protocol word wherever they appear.
-pub(crate) const WORD_NAMES: [&str; 5] = [
-    "dialect",
-    "wire_format",
-    "provider_protocol",
-    "protocol_word",
-    "provider_dialect",
-];
-/// Names that hold a list of provider protocol words.
-pub(crate) const LIST_NAMES: [&str; 5] = [
-    "dialects",
-    "provider_dialects",
-    "provider_protocols",
-    "protocol_words",
-    "wire_formats",
-];
+/// Core's own names that hold one provider protocol word wherever they appear.
+pub(crate) const KIND_WORD_NAMES: [&str; 3] = ["wire_format", "provider_protocol", "protocol_word"];
+/// Core's own names that hold a list of provider protocol words.
+pub(crate) const KIND_LIST_NAMES: [&str; 3] =
+    ["provider_protocols", "protocol_words", "wire_formats"];
+
+/// The names S13 reads as a protocol word or a list of them: core's own ([`KIND_WORD_NAMES`],
+/// [`KIND_LIST_NAMES`]) plus every name a `plugins.yaml` entry states it once gave the word
+/// (`protocol_word_names:`) or a list of them (`protocol_list_names:`), each also in its `provider_` form.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct ProtocolNames {
+    /// Names that hold one provider protocol word.
+    pub words: BTreeSet<String>,
+    /// Names that hold a list of provider protocol words.
+    pub lists: BTreeSet<String>,
+}
+
+impl ProtocolNames {
+    /// The names `registry` (a parsed `plugins.yaml`) states, with core's own.
+    pub(crate) fn new(registry: &Registry) -> Self {
+        let mut words = BTreeSet::new();
+        let mut lists = BTreeSet::new();
+        for entry in &registry.entries {
+            stated(&entry.protocol_word_names, &mut words);
+            stated(&entry.protocol_list_names, &mut lists);
+        }
+        words.extend(KIND_WORD_NAMES.iter().map(|n| (*n).to_string()));
+        lists.extend(KIND_LIST_NAMES.iter().map(|n| (*n).to_string()));
+        ProtocolNames { words, lists }
+    }
+}
+
+/// Each name an entry states, and its `provider_` form.
+fn stated(names: &[String], out: &mut BTreeSet<String>) {
+    for name in names {
+        out.insert(name.clone());
+        out.insert(format!("provider_{name}"));
+    }
+}
 /// Bases through which `protocol` is the provider entry's protocol word.
 pub(crate) const PROVIDER_BASES: [&str; 8] = [
     "provider",
@@ -86,26 +113,26 @@ fn chain(expr: &Expr, out: &mut Vec<String>) {
 }
 
 /// Whether `expr` holds one provider protocol word.
-pub(crate) fn is_word(expr: &Expr) -> bool {
-    let mut names = Vec::new();
-    chain(expr, &mut names);
-    let Some(last) = names.last() else {
+pub(crate) fn is_word(expr: &Expr, names: &ProtocolNames) -> bool {
+    let mut chained = Vec::new();
+    chain(expr, &mut chained);
+    let Some(last) = chained.last() else {
         return false;
     };
-    WORD_NAMES.contains(&last.as_str())
+    names.words.contains(last.as_str())
         || (last == "protocol"
-            && names[..names.len() - 1]
+            && chained[..chained.len() - 1]
                 .iter()
                 .any(|n| PROVIDER_BASES.contains(&n.as_str())))
 }
 
 /// Whether `expr` holds a list of provider protocol words.
-fn is_list(expr: &Expr) -> bool {
-    let mut names = Vec::new();
-    chain(expr, &mut names);
-    names
+fn is_list(expr: &Expr, names: &ProtocolNames) -> bool {
+    let mut chained = Vec::new();
+    chain(expr, &mut chained);
+    chained
         .last()
-        .is_some_and(|last| LIST_NAMES.contains(&last.as_str()))
+        .is_some_and(|last| names.lists.contains(last.as_str()))
 }
 
 /// The non-empty string literal `expr` is, if it is one.
@@ -146,11 +173,12 @@ fn pat_literals(pat: &Pat, out: &mut Vec<String>) {
     }
 }
 
-struct Scan {
+struct Scan<'n> {
+    names: &'n ProtocolNames,
     hits: Vec<(usize, String)>,
 }
 
-impl Scan {
+impl Scan<'_> {
     fn hit(&mut self, line: usize, literal: &str, how: &str) {
         self.hits.push((
             line,
@@ -159,7 +187,7 @@ impl Scan {
     }
 }
 
-impl<'ast> Visit<'ast> for Scan {
+impl<'ast> Visit<'ast> for Scan<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
         if !is_test(item_attrs(item)) {
             visit::visit_item(self, item);
@@ -176,7 +204,7 @@ impl<'ast> Visit<'ast> for Scan {
         if matches!(node.op, BinOp::Eq(_) | BinOp::Ne(_)) {
             let line = node.span().start().line;
             for (word, other) in [(&node.left, &node.right), (&node.right, &node.left)] {
-                if is_word(word) {
+                if is_word(word, self.names) {
                     if let Some(lit) = literal(other) {
                         self.hit(line, &lit, "a comparison");
                     }
@@ -199,8 +227,8 @@ impl<'ast> Visit<'ast> for Scan {
                     | "ends_with"
                     | "strip_prefix"
                     | "strip_suffix"
-            ) && is_word(&node.receiver);
-            let on_list = method == "contains" && is_list(&node.receiver);
+            ) && is_word(&node.receiver, self.names);
+            let on_list = method == "contains" && is_list(&node.receiver, self.names);
             if on_word || on_list {
                 self.hit(line, &lit, &format!("`{method}`"));
             }
@@ -209,7 +237,7 @@ impl<'ast> Visit<'ast> for Scan {
     }
 
     fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
-        if is_word(&node.expr) {
+        if is_word(&node.expr, self.names) {
             for arm in &node.arms {
                 let mut found = Vec::new();
                 pat_literals(&arm.pat, &mut found);
@@ -236,7 +264,7 @@ impl<'ast> Visit<'ast> for Scan {
                 Ok((scrutinee, pat))
             });
             if let Ok((scrutinee, pat)) = parsed {
-                if is_word(&scrutinee) {
+                if is_word(&scrutinee, self.names) {
                     let mut found = Vec::new();
                     pat_literals(&pat, &mut found);
                     for lit in found {
@@ -249,9 +277,15 @@ impl<'ast> Visit<'ast> for Scan {
     }
 }
 
-/// S13 over one parsed core file.
-pub(crate) fn protocol_literal_hits(file: &syn::File) -> Vec<(usize, String)> {
-    let mut scan = Scan { hits: Vec::new() };
+/// S13 over one parsed core file, `names` read from `plugins.yaml` ([`ProtocolNames::new`]).
+pub(crate) fn protocol_literal_hits(
+    file: &syn::File,
+    names: &ProtocolNames,
+) -> Vec<(usize, String)> {
+    let mut scan = Scan {
+        names,
+        hits: Vec::new(),
+    };
     scan.visit_file(file);
     scan.hits
 }
@@ -261,6 +295,9 @@ pub(crate) fn protocol_literal_hits(file: &syn::File) -> Vec<(usize, String)> {
 pub(crate) fn protocol_opaque(root: &std::path::Path) -> super::Outcome {
     use super::core_scan::test_file;
     use super::{rel, rust_files, scan_source, sorted_entries};
+    let yaml = std::fs::read_to_string(root.join("plugins.yaml"))
+        .map_err(|error| format!("plugins.yaml: {error}"))?;
+    let names = ProtocolNames::new(&parse_registry(&yaml));
     let mut files = Vec::new();
     for dir in sorted_entries(root)? {
         let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -295,7 +332,7 @@ pub(crate) fn protocol_opaque(root: &std::path::Path) -> super::Outcome {
         if is_test(&parsed.attrs) {
             continue;
         }
-        for (line, note) in protocol_literal_hits(&parsed) {
+        for (line, note) in protocol_literal_hits(&parsed, &names) {
             findings.push(format!(
                 "{relative}:{line}: core branches on a provider protocol word: {note} (S13 protocol-word-opaque)"
             ));
@@ -308,12 +345,24 @@ pub(crate) fn protocol_opaque(root: &std::path::Path) -> super::Outcome {
 mod tests {
     use super::*;
 
-    fn hits(source: &str) -> Vec<String> {
+    /// The names the repository's own `plugins.yaml` states: the shape tests below run on them, so a
+    /// `plugins.yaml` that stops stating them turns those tests red.
+    fn real_names() -> ProtocolNames {
+        let yaml = std::fs::read_to_string(crate::repo_root().join("plugins.yaml"))
+            .expect("plugins.yaml states the protocol word names (S13)");
+        ProtocolNames::new(&parse_registry(&yaml))
+    }
+
+    fn hits_with(source: &str, names: &ProtocolNames) -> Vec<String> {
         let file = syn::parse_file(source).expect("parses");
-        protocol_literal_hits(&file)
+        protocol_literal_hits(&file, names)
             .into_iter()
             .map(|(_, note)| note)
             .collect()
+    }
+
+    fn hits(source: &str) -> Vec<String> {
+        hits_with(source, &real_names())
     }
 
     /// Guards the rule's shapes: every way of branching on one protocol word is a finding, whatever the word.
@@ -357,6 +406,27 @@ mod tests {
             fn t2(p: &P) { let _ = p.wire_format == "x"; }
             "#,
         );
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
+    /// Guards that the names are data: a name only a `plugins.yaml` entry states (and its `provider_` form, and
+    /// the list name it states) is a protocol word, and a registry stating none leaves only core's own names.
+    #[test]
+    fn a_name_a_plugins_yaml_entry_states_is_a_protocol_word() {
+        let source = r#"
+            fn f(p: &P, flavors: &[&str]) {
+                if p.flavor == "x" {}
+                if provider_flavor == "y" {}
+                if flavors.contains(&"z") {}
+            }
+            "#;
+        let stating = parse_registry(
+            "plugins:\n  - repo: busbar-plane-x\n    kind: plane\n    protocol_word_names: [flavor]\n    protocol_list_names: [flavors]\n",
+        );
+        let found = hits_with(source, &ProtocolNames::new(&stating));
+        assert_eq!(found.len(), 3, "{found:#?}");
+        let silent = parse_registry("plugins:\n  - repo: busbar-plane-x\n    kind: plane\n");
+        let found = hits_with(source, &ProtocolNames::new(&silent));
         assert!(found.is_empty(), "{found:#?}");
     }
 }

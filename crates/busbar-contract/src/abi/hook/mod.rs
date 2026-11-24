@@ -27,21 +27,22 @@
 //! 3. [`SignalEntry`] carries a TAGGED value (`tag` + a 16-byte payload), not a bare `f64`, so an
 //!    integer signal renders as an integer and a string signal as a string once wired (1.5.5's
 //!    `SignalBag` JSON is not all-numeric).
-//! 4. `StageView` gains the OLD `HookStageProjection` fields (`at`, `model`, `attempt_number`,
+//! 4. `StageView` gains the OLD `HookStageProjection` fields (`at`, the member, `attempt_number`,
 //!    `remaining_candidates`, `previous_failure`, `outcome`, `status`), presence-bitmasked, so a
 //!    stage tap (candidate/routing/response) carries what 1.5.5 carried; a REQUEST-stage tap sets
 //!    no stage-projection presence bit (1.5.5's `stage: None`).
 //! 5. `DecideIn` gains the OLD `HookContext` (`budget_remaining` + presence,
 //!    `budget: *const `[`BudgetBucketState`]).
 //! 6. **Zero-copy body, no kernel-built JSON.**
-//!    [`PromptView::body`] is the RAW origin-dialect request bytes
+//!    [`PromptView::body`] is the RAW origin-protocol request bytes
 //!    ([`super::mechanism::call::BLOB_OCTETS`]), not kernel-flattened JSON; the SDK/plugin parses
-//!    its own dialect. `TransformOut`'s rewrite bytes are likewise plugin-produced dialect bytes
+//!    its own protocol. `TransformOut`'s rewrite bytes are likewise plugin-produced protocol bytes
 //!    written into the host's `rewrite_buf`, opaque octets, never kernel-built JSON.
 //! 7. `DecideOut` gains `VERB_HAS_REJECT_STATUS`; without it the mechanism's 403 default applies
 //!    (a plugin that rejects without an opinion on the status need not compute one).
-//! 8. `ingress_protocol` renamed `ingress_dialect` throughout (the SDK maps it to the frozen 1.5.5
-//!    wire key, whatever that key's own spelling is — a wire-key rename is not implied).
+//! 8. [`RequestView`]'s ingress-protocol field keeps its ABI spelling throughout (the SDK maps
+//!    it to the frozen 1.5.5 wire key, whatever that key's own spelling is — a wire-key rename
+//!    is not implied).
 //!    [`CandidateStatic::context_max`] widened `u32` -> `u64` (a context window is a token count,
 //!    not bounded to 32 bits).
 //!
@@ -80,7 +81,7 @@
 //!   write into the host buffer — the kernel reads only the bits; the CALLER (whichever
 //!   request-serving code invoked this chain) parses and validates the bytes, and proceeds
 //!   unmodified on failure; a `ro` rewrite is dropped by the kernel from the grant.
-//!   [`slot::NOTIFY`] (P, taps): `in` is copied into the host-owned tap pool (global cap 1024, drop
+//!   [`slot::NOTIFY`] (P, taps): `in` is copied into the host-owned tap buffer (global cap 1024, drop
 //!   metric, `StageView` plus the request's declared signals and — under a `prompt: ro` grant
 //!   only — the prompt view (WIRE-HOOK Q5), `groups:` filter); it never holds the request. [`slot::CONFIGURE`], [`slot::STATUS`], [`slot::DESCRIBE`] (O): run on a FRESH
 //!   MANAGEMENT INSTANCE through the same door; status and describe return the 1.5.5 blobs (as
@@ -108,9 +109,9 @@
 //!   of the current tree's `busbar_kernel::hooks::wire::{normalize,
 //!   transform_outcome}` (reply lowering) and the `SignalBag` `Serialize` impl walking `iter()` in
 //!   push order (the projection). Their byte-for-byte behaviour (a typed-field mismatch answers
-//!   FAILED; an out-of-range `order` index is dropped; no `requested_model`/`tool_count`/
-//!   `system_chars`; `SignalBag` flattened in insertion order) is an M3-wire acceptance test, not a
-//!   shape.
+//!   FAILED; an out-of-range `order` index is dropped; no RESERVED request-shape
+//!   fields (the requested member, the declared-definition count, `system_chars`); `SignalBag`
+//!   flattened in insertion order) is an M3-wire acceptance test, not a shape.
 //! - **Acceptance:** 181 v1.5.5 hook tests ported verbatim, plus memory-form RED tests for each
 //!   malformed class (M4 HOOK-PARITY, after this shape lands).
 //!
@@ -118,15 +119,15 @@
 //! - "hook words" (B.4's tail bullet) are Statement word marks,
 //!   [`MARK_WORD_HOOK`](crate::abi::mechanism::door::MARK_WORD_HOOK): static Statement data, not
 //!   a per-call answer. A native
-//!   ranking strategy (the OLD `RESERVED_HOOK_NAMES`: `cheapest`/`fastest`/`least_busy`/`usage`)
+//!   ordering strategy (the OLD `RESERVED_HOOK_NAMES`)
 //!   becomes a hook plugin by declaring the word it claims here.
 //! - `routes` (B.4's "routes, serve" row) is [`Tail::routes`], now [`Route`] entries (path +
 //!   method + auth: a bare path string cannot state none/key/admin auth), a
 //!   Statement fact the plugin states once; `serve` is the op the kernel calls per matched
 //!   request.
 //! - Signal ids ([`signal`]) are numbered in the OLD `Signal` enum's declared order
-//!   (`busbar-contract/src/signal.rs`): `RequestedModel, RequestTotalChars, RequestMessageCount,
-//!   RequestToolCount, RequestSystemChars, CandidateBreakerState, CandidateErrorRate,
+//!   (`busbar-contract/src/signal.rs`): ten entries, the first five request-shape signals, then
+//!   `CandidateBreakerState, CandidateErrorRate,
 //!   CandidateLatencyP95Ms, RoutingPolicy, ResponseTokensOut`. `CandidateErrorRate` and
 //!   `ResponseTokensOut` are RETIRED: their ids stay (the catalog is append-only, an old config
 //!   parses) and the kernel drops them at config load with a warning (`signal::configured`).
@@ -221,7 +222,7 @@ pub struct Ops {
 }
 
 /// One signal's value, tagged by [`SignalEntry::tag`] (not every signal is a number: the routing
-/// policy and the requested model are strings, so the ABI carries a real tag rather than coercing
+/// policy and the requested member are strings, so the ABI carries a real tag rather than coercing
 /// every signal to `f64`). 16 bytes, the same
 /// width as an [`AbiStr`], so every variant fits without indirection.
 #[repr(C)]
@@ -261,12 +262,13 @@ pub struct SignalEntry {
 
 /// [`RequestView::flags`]: `max_tokens` is present.
 pub const REQUEST_HAS_MAX_TOKENS: u32 = 1 << 0;
-/// [`RequestView::flags`]: the request declares tool definitions.
+/// [`RequestView::flags`]: the request declares invocable definitions (a plane-declared
+/// request fact).
 pub const REQUEST_HAS_TOOLS: u32 = 1 << 1;
 /// [`RequestView::flags`]: the request is streamed.
 pub const REQUEST_STREAM: u32 = 1 << 2;
 /// The projecting plane attests that its text projection represents the whole prompt.
-/// Omit for unknown, omitted, non-text or tool content. The host clears this assurance
+/// Omit for unknown, omitted, non-text or invocation content. The host clears this assurance
 /// when it withholds or truncates the projection before lending it to a hook.
 pub const REQUEST_TEXT_COMPLETE: u32 = 1 << 3;
 
@@ -277,9 +279,9 @@ pub const REQUEST_TEXT_COMPLETE: u32 = 1 << 3;
 pub struct RequestView {
     /// The `request_id`.
     pub request_id: u64,
-    /// The `pool`.
+    /// The member set (of the plane's declared root term) the request targets.
     pub pool: AbiStr,
-    /// The dialect the request arrived in.
+    /// The protocol the request arrived in.
     pub ingress_dialect: AbiStr,
     /// The `message_count`.
     pub message_count: u64,
@@ -287,7 +289,7 @@ pub struct RequestView {
     pub total_chars: u64,
     /// The `max_tokens`, meaningful only when [`REQUEST_HAS_MAX_TOKENS`] is set.
     pub max_tokens: u32,
-    /// [`REQUEST_HAS_MAX_TOKENS`] | [`REQUEST_HAS_TOOLS`] | [`REQUEST_STREAM`].
+    /// The `REQUEST_*` flag bits above.
     pub flags: u32,
     /// The requested/reported signals ([`SignalEntry`]), in push order.
     pub signals: *const SignalEntry,
@@ -313,16 +315,16 @@ pub struct PromptView {
     pub system: AbiStr,
     /// How many messages the prompt holds.
     pub message_count: u64,
-    /// The body blob contains the raw origin-dialect request bytes, as
+    /// The body blob contains the raw origin-protocol request bytes, as
     /// [`super::mechanism::call::BLOB_OCTETS`] — zero-copy, never a kernel-built JSON document
     /// (the shared mechanism's own rule: JSON crosses only as an already-opaque payload the
-    /// KERNEL never constructs). The SDK/plugin parses its own dialect (a plane's own wire format) to recover
+    /// KERNEL never constructs). The SDK/plugin parses its own protocol (a plane's own wire format) to recover
     /// the flattened `(role, text)` view.
     /// [`BLOB_ABSENT`](super::mechanism::call::BLOB_ABSENT) until the request-serving code hands
     /// the host the raw bytes; [`messages`](Self::messages) carries the flattened view regardless.
     pub body: Blob,
     /// The prompt's messages, flattened: one [`MessageView`] per message, in request order, so a
-    /// hook reads them without parsing a dialect. A
+    /// hook reads them without parsing a protocol. A
     /// pre-tag v1 layout edit: the layout golden is regenerated, no version bump.
     pub messages: *const MessageView,
     /// How many; equals [`message_count`](Self::message_count)
@@ -349,7 +351,7 @@ pub struct BudgetBucketState {
     pub bucket_id: AbiStr,
     /// The `budget_group`; NULL = the key's own bucket (not a group).
     pub budget_group: AbiStr,
-    /// The `pool`; NULL = a group-wide bucket (not pool-qualified).
+    /// The member set; NULL = a group-wide bucket (not member-set-qualified).
     pub pool: AbiStr,
     /// The `spend_micros_at_current_rate`.
     pub spend_micros_at_current_rate: i64,
@@ -374,7 +376,7 @@ pub const VERB_ABSTAIN: u32 = 1 << 1;
 pub const VERB_REJECT: u32 = 1 << 2;
 /// [`DecideOut::verbs`]: narrow to `restrict_tags`.
 pub const VERB_RESTRICT: u32 = 1 << 3;
-/// [`DecideOut::verbs`]: prioritize an unordered set in `order_buf`, retaining ordinary ranking
+/// [`DecideOut::verbs`]: prioritize an unordered set in `order_buf`, retaining ordinary ordering
 /// or weighted selection within that set and the remaining eligible fallback candidates.
 pub const VERB_PRIORITIZE: u32 = 1 << 5;
 

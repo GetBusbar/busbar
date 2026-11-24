@@ -98,7 +98,7 @@ impl std::fmt::Display for EntryKey {
 pub const ENTRY_ID_LEN: usize = 12;
 
 /// **THE ID A COUNT SEGMENT CARRIES**: the first 12 bytes of SHA-256 of the entry's [`EntryKey`]
-/// (MONEY-DESIGN section 3b). Spelled as 24 lowercase hex characters; the pseudo-model prefix of a
+/// (MONEY-DESIGN section 3b). Spelled as 24 lowercase hex characters; the pseudo-member (lane) prefix of a
 /// sibling era row is that spelling followed by `U+001F`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct EntryId(pub [u8; ENTRY_ID_LEN]);
@@ -141,7 +141,7 @@ impl From<u64> for RawRateEra {
 
 impl EntryId {
     /// The versioned metering provenance prefix. Other historical version names remain legacy.
-    pub const METERING_VERSION_PREFIX: &'static str = "busbar.card.entry.v1:";
+    pub const METERING_VERSION_PREFIX: &'static str = "busbar.rate_card.entry.v1:";
 
     /// Parse an exact metering identity. `None` denotes a legacy name; `Some(None)` denotes a
     pub fn parse_metering_version(version: &str) -> Option<Option<Self>> {

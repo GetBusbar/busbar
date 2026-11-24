@@ -203,7 +203,7 @@ async fn re_login_updates_allowed_pools_when_they_change() {
         .issue_self("sam", "corp", Some(vec!["poolA".into()]), 5000, 1000)
         .await
         .unwrap();
-    assert_eq!(b1.allowed_scopes, Some(vec![ScopeRef::pool("poolA")]));
+    assert_eq!(b1.allowed_scopes, Some(vec![ScopeRef::set("poolA")]));
 
     let (b2, _t2) = gov
         .issue_self("sam", "corp", Some(vec!["poolB".into()]), 6000, 2000)
@@ -215,7 +215,7 @@ async fn re_login_updates_allowed_pools_when_they_change() {
     );
     assert_eq!(
         b2.allowed_scopes,
-        Some(vec![ScopeRef::pool("poolB")]),
+        Some(vec![ScopeRef::set("poolB")]),
         "a changed allowed_pools must take effect on re-login, not keep the stale set"
     );
 }
@@ -778,11 +778,11 @@ fn later_role_group_used_when_earlier_role_bound_but_groupless() {
         "pools must be the union across ALL granting bindings: {pools:?}"
     );
     assert!(
-        pools.contains(&busbar_contract::records::ScopeRef::pool("pool-a")),
+        pools.contains(&busbar_contract::records::ScopeRef::set("pool-a")),
         "role A's pool must be in the union: {pools:?}"
     );
     assert!(
-        pools.contains(&busbar_contract::records::ScopeRef::pool("pool-b")),
+        pools.contains(&busbar_contract::records::ScopeRef::set("pool-b")),
         "role B's pool must be in the union: {pools:?}"
     );
 }

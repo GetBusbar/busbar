@@ -146,7 +146,7 @@ async fn neutral_runtime_custody_reserves_settles_and_reattaches_original_tariff
     });
     let original_cost = cost(1);
     admitted(&money, &gov, original_cost.clone(), key.clone(), 1);
-    let kernel = KernelServices::new().with_pool(Arc::new(Pool));
+    let kernel = KernelServices::new().with_workers(Arc::new(Pool));
     kernel.units().admitted(
         1,
         crate::host_units::UnitRecord {

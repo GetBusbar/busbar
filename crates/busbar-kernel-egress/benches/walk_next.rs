@@ -13,7 +13,7 @@ use busbar_contract::clock::HostClock;
 use busbar_kernel_egress::ports::{
     Admit, Breaker, Classified, DestinationId, MemberPermits, Outcome, Unavailable, UpstreamStatus,
 };
-use busbar_kernel_egress::{Member, Pool, Step, Walk, WalkPorts};
+use busbar_kernel_egress::{Member, MemberSet, Step, Walk, WalkPorts};
 
 const ROUNDS: u32 = 1_000_000;
 const SAMPLES: usize = 21;
@@ -69,13 +69,13 @@ fn main() {
         .collect();
     let mut sets = foldhash::HashMap::default();
     let name = busbar_contract::kept::Text::fixed("p");
-    sets.insert(name.clone(), Pool::new("p", members));
+    sets.insert(name.clone(), MemberSet::new("p", members));
     let clock = HostClock::system(no_sleep);
     let ports = WalkPorts {
         breaker: &Open,
         capacity: &MemberPermits::default(),
         clock: &clock,
-        pools: &sets,
+        sets: &sets,
     };
     let token = Pass::<Route>::mint(&KernelSeal::acquire_for_kernel());
     let mut samples = Vec::with_capacity(SAMPLES);

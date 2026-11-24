@@ -4,7 +4,7 @@
 //! A caller-mode registration's presentation (IF §12.12, CONNECT-EMIT): the walk of a customer's exchange to a
 //! member whose `auth:` style declared STYLE_CALLER (`upstream_credentials: connection`) presents the VERIFIED
 //! caller's own grant and nothing shared. [`SeatGrants`] is that presentation over one plane seat's
-//! [`StoreConnections`] (the one caller-grant store, DECISIONS-LOG CONNECT-EMIT design pick (a)):
+//! [`StoreConnections`] (the one caller-grant store, the CONNECT-EMIT design pick (a)):
 //!
 //! - the grant stored for (plane instance, verified subject, upstream) is passed to the upstream's auth instance
 //!   `outbound` as O_CALLER_GRANT, with no credential cache (the grant is per subject);

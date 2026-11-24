@@ -219,11 +219,11 @@ impl WalkBinding {
         use crate::plane_driver::provider_catalog::RouteKind;
         plan.member_sets()
             .iter()
-            .map(|(key, pool)| match &pool.kind {
+            .map(|(key, set)| match &set.kind {
                 RouteKind::NamedMemberSet(name) => Self::Walk {
                     key: key.clone(),
                     label: name.clone(),
-                    config: Some(pool.config.clone()),
+                    config: Some(set.config.clone()),
                 },
                 RouteKind::DirectMember(name) => Self::Walk {
                     key: key.clone(),
@@ -387,8 +387,9 @@ impl Inputs {
             }
         }
         // A typed plane section states its section-level `hooks` itself; a section the kernel
-        // carries raw (e.g. the `pools:` block, where a 1.5.5 all-member sets `pools.hooks` gate now
-        // lives) states them as its top-level `hooks` list, judged by `resolve` like the typed one.
+        // carries raw (e.g. the declared root term's member-set block, where a 1.5.5 all-member-sets
+        // section-level hooks gate now lives) states them as its top-level `hooks` list, judged by
+        // `resolve` like the typed one.
         let section_names = match &section_cfg {
             Some(section_cfg) => section_cfg.section_hooks.clone(),
             None => raw_section_hooks(cfg, &section)?,

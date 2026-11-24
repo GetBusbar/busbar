@@ -87,7 +87,7 @@ pub(crate) fn merged_boot_plane_decls(
     let declared: Vec<&PlaneDeclaration> = decls.iter().map(|d| &d.declaration).collect();
     if let Err(refusal) = crate::plane_driver::registry::check_owned_config_claims(
         &declared,
-        crate::plane_driver::registry::CORE_OWNED_CONCRETE_SECTIONS,
+        &crate::plane_driver::registry::core_owned_sections(),
     ) {
         panic!("plane-owned-config dup-claim guard: {refusal}");
     }
@@ -299,7 +299,7 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
     };
     let hooks = PlaneHooks {
         wire_format_names: |_| &[],
-        provider_dialects: |_| &[],
+        provider_protocols: |_| &[],
         claims: |_| Vec::new(),
         admission: |_| None,
         build: |_, _| None,

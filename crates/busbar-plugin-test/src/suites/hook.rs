@@ -11,7 +11,7 @@
 //!   independent, and `points` / `facts` agree with describe;
 //! - on: for every served point, over request-stage views, a candidate view (presence bits clear and set, tier,
 //!   tags, priced and unpriced cost terms, budgets), the S_ROUTING_POLICY word of every D_WORD, every stage tap
-//!   (S_STAGE, S_STAGE_MODEL) and the prompt/body/identity parts the hook asked for (FB_*): the answer is a
+//!   (S_STAGE, the stage-member signal) and the prompt/body/identity parts the hook asked for (FB_*): the answer is a
 //!   legal verdict (C-REFUSAL-MAP: a failure is a Refused or Failed, never a fault; reject status in range;
 //!   ORDER indices in range and distinct; RESTRICT and REWRITE only with their verb);
 //! - C-COST-TERMS / C_HAS_*: a view with an unpriced class and a candidate with no latency sample never makes the
@@ -20,10 +20,12 @@
 use busbar_plugin_abi::hook::{
     self, C_HAS_BUDGET, C_HAS_CONTEXT_MAX, C_HAS_COST, C_HAS_LATENCY, C_HAS_RATE_HEADROOM,
     FB_WANTS_PROMPT, M_ON, M_ON_IO, POINT_NOTIFY, POINT_REWRITE, POINT_ROUTE, STAGE_CANDIDATE,
-    STAGE_RESPONSE, STAGE_ROUTING, S_ATTEMPT, S_INGRESS_PROTOCOL, S_KEY_ID, S_KEY_NAME, S_POOL,
-    S_REMAINING_CANDIDATES, S_ROUTING_POLICY, S_STAGE, S_STAGE_MODEL, S_USER_SUBJECT, VERB_ABSTAIN,
-    VERB_PREFER, VERB_PRIORITIZE, VERB_REJECT, VERB_RESTRICT, VERB_REWRITE,
+    STAGE_RESPONSE, STAGE_ROUTING, S_ATTEMPT, S_INGRESS_PROTOCOL, S_KEY_ID, S_KEY_NAME,
+    S_REMAINING_CANDIDATES, S_ROUTING_POLICY, S_STAGE, S_USER_SUBJECT, VERB_ABSTAIN, VERB_PREFER,
+    VERB_PRIORITIZE, VERB_REJECT, VERB_RESTRICT, VERB_REWRITE,
 };
+// The member-set and stage-member signals; their ABI names change in ABI wave 2.
+use busbar_plugin_abi::hook::{S_POOL as S_MEMBER_SET, S_STAGE_MODEL as S_STAGE_MEMBER};
 use busbar_plugin_abi::host_side::caller::CallStack;
 use busbar_plugin_abi::plugin::Plugin;
 use busbar_plugin_abi::types::KindCode;
@@ -319,7 +321,7 @@ fn rec(index: u32, flags: u32) -> Candidate {
 fn candidate(index: u32, flags: u32, priced: bool) -> OwnedCandidate {
     OwnedCandidate {
         rec: rec(index, flags),
-        member: ["model-a", "model-b", "model-c", "model-d"][index as usize % 4],
+        member: ["member-a", "member-b", "member-c", "member-d"][index as usize % 4],
         provider: ["prov-a", "prov-b", "prov-c", "prov-d"][index as usize % 4],
         tier: (index.is_multiple_of(2)).then_some("premium"),
         tags: if index.is_multiple_of(2) {
@@ -349,8 +351,8 @@ fn all_flags() -> u32 {
 fn base(_point: u32, facts: u64) -> Case {
     Case {
         signals: vec![
-            (S_POOL, OwnedFact::Text("default")),
-            (S_INGRESS_PROTOCOL, OwnedFact::Text("alpha-chat")),
+            (S_MEMBER_SET, OwnedFact::Text("default")),
+            (S_INGRESS_PROTOCOL, OwnedFact::Text("alpha-wire")),
             (S_ATTEMPT, OwnedFact::U(1)),
             (S_REMAINING_CANDIDATES, OwnedFact::U(2)),
             (S_USER_SUBJECT, OwnedFact::Text("subject-1")),
@@ -433,18 +435,18 @@ fn views(words: &[String], point: u32, facts: u64) -> Vec<Case> {
         }
     }
 
-    // Stage taps (POINT_NOTIFY): S_STAGE present exactly there, S_STAGE_MODEL only when the attempt has a member.
+    // Stage taps (POINT_NOTIFY): S_STAGE present exactly there, S_STAGE_MEMBER only when the attempt has a member.
     if point == POINT_NOTIFY {
         for (stage, member) in [
             (STAGE_CANDIDATE, None),
-            (STAGE_ROUTING, Some("model-a")),
-            (STAGE_RESPONSE, Some("model-b")),
+            (STAGE_ROUTING, Some("member-a")),
+            (STAGE_RESPONSE, Some("member-b")),
         ] {
             let mut c = base(point, facts);
             c.candidates = vec![candidate(0, all_flags(), true)];
             c.signals.push((S_STAGE, OwnedFact::U(stage)));
             if let Some(m) = member {
-                c.signals.push((S_STAGE_MODEL, OwnedFact::Text(m)));
+                c.signals.push((S_STAGE_MEMBER, OwnedFact::Text(m)));
             }
             c.signals.push((hook::S_OUTCOME, OwnedFact::U(0)));
             c.signals.push((hook::S_STATUS, OwnedFact::U(200)));
@@ -515,9 +517,9 @@ fn check_answer(point: u32, case: &Case, answer: &Result<HookAnswer, PortError>)
         }
         VERB_PREFER | VERB_PRIORITIZE => {
             assert!(a.restrict.is_empty() && a.rewrite.is_none());
-            assert!(point == POINT_ROUTE, "a ranking verb at point {point}");
+            assert!(point == POINT_ROUTE, "an ordering verb at point {point}");
             if n > 0 {
-                assert!(!a.order.is_empty(), "a ranking verb with an empty ORDER");
+                assert!(!a.order.is_empty(), "an ordering verb with an empty ORDER");
             }
         }
         VERB_RESTRICT => {

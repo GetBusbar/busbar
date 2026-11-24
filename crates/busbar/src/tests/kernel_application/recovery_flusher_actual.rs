@@ -50,7 +50,7 @@ impl tracing::Subscriber for RecoveryDiagnostics {
 async fn input(store: &CoreStore, bucket: &str, window: u64) -> i128 {
     let usage = store.ledger().get_usage(bucket, window).await.unwrap();
     let count =
-        busbar_contract::Count::total(usage.models.iter().filter(|row| row.model == MODEL).map(
+        busbar_contract::Count::total(usage.lanes.iter().filter(|row| row.lane == MODEL).map(
             |row| {
                 busbar_contract::Count::from_stored(
                     row.usage_units
@@ -231,7 +231,7 @@ async fn metered(store: &CoreStore, key_id: &str, model: &str, n: u64, now: u64)
             scale: 0,
             key_id: key_id.into(),
             bucket: busbar_kernel::governance::metering_bucket(now),
-            model: model.into(),
+            lane: model.into(),
             provider: String::new(),
             requests: 1,
             billable_requests: 1,
@@ -407,8 +407,8 @@ async fn actual_root_flusher_resumes_not_landed_using_the_current_cost_without_b
     let correction_delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), -60)]);
     let adjustment = busbar_kernel::governance::Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: MODEL,
+        set: "",
+        lane: MODEL,
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms,

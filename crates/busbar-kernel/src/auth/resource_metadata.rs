@@ -9,19 +9,47 @@
 //!
 //! The document is published where the plane's own challenges always named it: under the seat's
 //! public URL, at the well-known string followed by the resource's path below that URL
-//! (`{public_url}/.well-known/oauth-protected-resource<path>`, RFC 9728 section 3.1 for a public
-//! URL that is an origin), which is also the URL `min3_boot::declared_audience` reads a resource
+//! (`{public_url}/.well-known/<declared name><path>`, RFC 9728 section 3.1 for a public URL that
+//! is an origin), which is also the URL `min3_boot::declared_audience` reads a resource
 //! from. An audience that is not under the seat's public URL is published by whoever serves that
 //! origin: core serves no document for it and writes no challenge naming one.
+//!
+//! The well-known name itself (the RFC 8615 suffix after `/.well-known/`) is the protocol's word,
+//! not core's: the issuer crate that serves the protocol declares it once at the composition root
+//! ([`declare`]; the issuer entry's `resource_paths:`). Until one is declared core serves no
+//! document and writes no challenge naming one.
 
-/// RFC 9728 section 3.1: the well-known URI string a protected resource's metadata is published
-/// under.
-pub const WELL_KNOWN: &str = "/.well-known/oauth-protected-resource";
+use std::sync::OnceLock;
+
+/// RFC 8615: the path prefix every well-known URI string starts with.
+const WELL_KNOWN_PREFIX: &str = "/.well-known/";
+
+/// The declared well-known string (`/.well-known/<name>`), set once by [`declare`].
+static WELL_KNOWN: OnceLock<Box<str>> = OnceLock::new();
+
+/// Declare the RFC 9728 section 3.1 well-known name a protected resource's metadata is published
+/// under (the suffix after `/.well-known/`), once, at the composition root, by the issuer crate
+/// that serves the protocol. Declaring the same name again is a no-op; `false` when another name
+/// was already declared, or `name` is empty or holds a byte a path segment cannot carry.
+pub fn declare(name: &str) -> bool {
+    if name.is_empty() || !quotable(name) || name.contains('/') {
+        return false;
+    }
+    let declared = WELL_KNOWN.get_or_init(|| format!("{WELL_KNOWN_PREFIX}{name}").into_boxed_str());
+    declared.strip_prefix(WELL_KNOWN_PREFIX) == Some(name)
+}
+
+/// The declared well-known URI string (`/.well-known/<name>`, RFC 9728 section 3.1) a protected
+/// resource's metadata is published under. `None` until [`declare`] named one.
+pub fn well_known() -> Option<&'static str> {
+    WELL_KNOWN.get().map(|declared| &**declared)
+}
 
 /// The listener path of the document for the resource `audience` of a seat whose public URL is
-/// `public_url`: [`WELL_KNOWN`] followed by the audience's path below that URL. `None` when the
-/// audience is not that URL or a path below it, or holds a byte that is neither a path byte nor
-/// quotable in a challenge (a query, a fragment, a quote, a backslash, a space or a control).
+/// `public_url`: [`well_known`] followed by the audience's path below that URL. `None` when no
+/// well-known name is declared, or the audience is not that URL or a path below it, or holds a
+/// byte that is neither a path byte nor quotable in a challenge (a query, a fragment, a quote, a
+/// backslash, a space or a control).
 pub fn path(audience: &str, public_url: &str) -> Option<String> {
     let base = public_url.trim_end_matches('/');
     let authority = base
@@ -35,12 +63,12 @@ pub fn path(audience: &str, public_url: &str) -> Option<String> {
     if !(rest.is_empty() || rest.starts_with('/')) || !quotable(rest) {
         return None;
     }
-    Some(format!("{WELL_KNOWN}{rest}"))
+    Some(format!("{}{rest}", well_known()?))
 }
 
 /// The origin (`scheme://authority`) of the http(s) resource identifier `resource`: what a seat
 /// bound to that resource and given no public URL publishes under, so the document's URL is the
-/// resource's own with [`WELL_KNOWN`] inserted between its authority and its path (RFC 9728
+/// resource's own with [`well_known`] inserted between its authority and its path (RFC 9728
 /// section 3.1). `None` for a resource that is not http(s) or names no authority.
 pub fn origin(resource: &str) -> Option<&str> {
     let scheme = ["https://", "http://"]

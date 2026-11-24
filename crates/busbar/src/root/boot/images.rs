@@ -238,16 +238,16 @@ impl FileImages {
     /// `D_LEGACY_CLASS`) becomes its row in `plane_decls()`, linked and dropped in alike. Called by
     /// the start stage beside [`Self::publish_scope_kinds`]. `Err`: two images declare the 1.5.5
     /// count columns, or an image declares a protocol word (`D_PROVIDER_PROTOCOL`) that an image admitted
-    /// before it declares (`DialectWords`: a provider's `protocol` names exactly one plane).
+    /// before it declares (`ProtocolWords`: a provider's `protocol` names exactly one plane).
     pub(crate) fn publish_planes(&self) -> Result<(), String> {
         use busbar_kernel::plane_driver::registry::{
-            described_plane, install_described_planes, DescribedPlane, DialectWords,
+            described_plane, install_described_planes, DescribedPlane, ProtocolWords,
         };
         let mut decls = Vec::new();
         let mut legacy_names = Vec::new();
         // The sums each image declares over its own usage classes (`D_UNIT_SUM`), by its instance.
         let mut sums = Vec::new();
-        let mut words = DialectWords::default();
+        let mut words = ProtocolWords::default();
         for (identity, alias) in &self.aliases {
             let Some(described) = self.images.described(identity) else {
                 continue;
@@ -293,7 +293,7 @@ impl FileImages {
                         Some((&**name, source))
                     })
                     .collect();
-            let dialects: Vec<&str> = describe.dialects.iter().map(|word| &**word).collect();
+            let protocols: Vec<&str> = describe.protocols.iter().map(|word| &**word).collect();
             // The metric words it states on core's series, as the loader kept them (D287).
             let metric_labels: Vec<(&str, &str)> = (describe.metric_labels.iter())
                 .map(|(slot, word)| (&**slot, &**word))
@@ -310,7 +310,7 @@ impl FileImages {
                 legacy: !describe.legacy_classes.is_empty(),
                 required_sections: &required,
                 record_attributes: &record_attributes,
-                dialects: &dialects,
+                protocols: &protocols,
                 metric_labels: &metric_labels,
                 member_paths: &member_paths,
                 set_paths: &set_paths,

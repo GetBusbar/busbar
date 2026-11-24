@@ -218,9 +218,9 @@ fn units_rate_card(
             for (class, nanos) in entry.raw_tier_rates().units() {
                 let nanos = nanos.ok_or_else(|| {
                     format!(
-                        "the stored overlay's rate_card['{lane}'].{class}_utok is a rate the card \
-                         cannot hold (a non-zero rate is a whole number of nano-units; it is never \
-                         rounded)"
+                        "the stored overlay's rate_card['{lane}'].{class}_utok is a rate \
+                         the rate card cannot hold (a non-zero rate is a whole number of \
+                         nano-units; it is never rounded)"
                     )
                 })?;
                 units.insert(
@@ -424,7 +424,7 @@ impl OverlaySection {
 
 /// The persisted overlay document: the API-applied hook registry + global-hook wiring, plus TOMBSTONES
 /// (`deleted`) — hooks removed via the API that must be subtracted from base config at boot. Tombstones
-/// are what let the additive `base + overlay` model express a DELETION (an additive merge alone cannot
+/// are what let the additive `base + overlay` scheme express a DELETION (an additive merge alone cannot
 /// remove a base-defined hook).
 #[derive(Debug, Clone, Deserialize)]
 pub struct OverlayDoc {

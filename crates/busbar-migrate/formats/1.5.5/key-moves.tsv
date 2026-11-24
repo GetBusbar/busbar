@@ -10,7 +10,9 @@
 #   surface  scope  old  new  note
 # - surface `config`: a key of config.yaml. scope = the dotted path of the PARENT mapping from the
 #   document root (`limits`, `a.*.b`; `*` is every key of a mapping at that level; `.` alone is the
-#   root). The key `old` under each such parent is renamed `new` in place: its value, its comments
+#   root; a first segment `@set` is every member set an installed plane declares: each entry that
+#   writes `members` at a declared D_GROUP_PATH in its block, so `@set.on_exhausted` is every set's
+#   `on_exhausted`, and no plane word is written here). The key `old` under each such parent is renamed `new` in place: its value, its comments
 #   and its position are kept (the patch writer replaces the key's span only). A parent that already
 #   holds `new` refuses CONFIG naming both paths: the upgrade never overwrites, merges or renames
 #   what an operator wrote. Runs in step 1.5.5 -> 1 after the planes' moves.
@@ -40,6 +42,10 @@
 # Core's own connection settings (limits), ruled by the PM: a connection idle set is no plane concept.
 config	limits	pool_max_idle_per_host	idle_conns_per_host	idle connections kept per upstream host
 config	limits	pool_idle_timeout_secs	idle_conn_timeout_secs	seconds an idle upstream connection is kept
+
+# Core's own member-set fallback reference: 1.5.5 spelled it `fallback_pool`; 1.6.0 reads
+# core's kind word only (busbar-kernel config/sets.rs FALLBACK_KEY_WORD).
+config	@set.on_exhausted	fallback_pool	fallback_set	a member set's fallback reference takes core's kind word
 
 # Core's own ledger columns: the value was always the lane a request was billed to (1.5.5 sqlite,
 # mysql and postgres heads, verified in corpus/1.5.5/ledger_every_column and tests/r0_row_ledger.rs).

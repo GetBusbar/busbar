@@ -78,7 +78,7 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
         out.push(ProviderPlane {
             instance: instance.clone(),
             image: identity.clone(),
-            dialects: described
+            protocols: described
                 .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_PROTOCOL)
                 .map(str::to_owned)
                 .collect(),
@@ -136,14 +136,13 @@ pub(crate) fn protocol_auth(
                 (Some(word), Some(style), Some(settings))
                     if !word.is_empty()
                         && !style.is_empty()
-                        && busbar_contract::config::dialect_styles::is_settings_object(
-                            settings,
-                        ) =>
+                        && json::parse_value(settings.as_bytes())
+                            .is_ok_and(|value| value.as_object().is_some()) =>
                 {
                     auth_bindings::ProtocolAuth {
                         word: word.into(),
                         style: style.into(),
-                        settings: busbar_contract::config::dialect_styles::Settings::Stated(
+                        settings: busbar_contract::config::outbound_styles::Settings::Stated(
                             settings.into(),
                         ),
                     }

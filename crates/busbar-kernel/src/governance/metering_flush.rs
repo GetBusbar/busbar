@@ -85,7 +85,7 @@ pub(super) fn metering_chunk(
             pricing: counts.pricing.clone(),
             key_id: key.0.clone(),
             bucket: key.1,
-            model: key.2.clone(),
+            lane: key.2.clone(),
             provider: key.3.clone(),
             priced_from_ms: key.4,
             key_group_at_use: key.5.clone(),

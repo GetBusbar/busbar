@@ -6,7 +6,7 @@ use busbar_contract::json;
 
 #[test]
 fn measurement_card_history_keeps_exact_open_classes_and_legacy_absence() {
-    use busbar_kernel::config::card::RateCardFields;
+    use busbar_kernel::config::rate_card::RateCardFields;
     use busbar_kernel_ledger::cost::{measurement_lane, LaneClass, UnitRate};
     let lane = measurement_lane("store", "primary");
     let nanos = (1_u64 << 53) + 1;
@@ -28,7 +28,7 @@ fn measurement_card_history_keeps_exact_open_classes_and_legacy_absence() {
     let form = super::PriceTableForm::of(&raw, &card);
     assert_eq!(form.to_fields(), fields);
     assert_eq!(
-        form.card().lane_pricing(&lane).class_price("input"),
+        form.rate_card().lane_pricing(&lane).class_price("input"),
         busbar_kernel_ledger::cost::ClassPrice::Nanos(nanos),
     );
 }
@@ -399,11 +399,11 @@ async fn the_admin_units_over_a_book_reach_that_books_store_for_every_recovery_v
         .expect("units over a book with a configured store hold a store");
 
     store
-        .chain_break(&units.admin_token)
+        .chain_break(&units.admin_verb_token)
         .await
         .expect("chain_break applies");
     store
-        .store_restore(&units.admin_token, "nightly")
+        .store_restore(&units.admin_verb_token, "nightly")
         .await
         .expect("store_restore applies");
 
@@ -643,7 +643,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
             },
         )])
     };
-    let boot = busbar_kernel::config::card::RateCardFields {
+    let boot = busbar_kernel::config::rate_card::RateCardFields {
         plane_fees: fee_of(BOOT_FEE),
         ..Default::default()
     };
@@ -689,7 +689,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
         let before_limits = busbar_kernel::config::limits::installed();
         let before_era = PriceTableRepricer.era_at(busbar_kernel::store::now_ms());
         let before_own = ROOT_RATE_CARD.rate_card_store().unwrap().own();
-        let card = busbar_kernel::config::card::RateCardFields {
+        let card = busbar_kernel::config::rate_card::RateCardFields {
             plane_fees: fee_of(fee),
             ..Default::default()
         };
@@ -818,7 +818,7 @@ fn plane_fees() -> busbar_kernel::config::PlaneFeesMap {
     )])
 }
 
-fn fields_at(price: f64) -> busbar_kernel::config::card::RateCardFields {
+fn fields_at(price: f64) -> busbar_kernel::config::rate_card::RateCardFields {
     let lanes = lanes_at(price);
     let fees = plane_fees();
     let units = [("gpt".to_string(), "search_units".to_string(), 2_000)];
@@ -833,7 +833,7 @@ fn fields_at(price: f64) -> busbar_kernel::config::card::RateCardFields {
 }
 async fn seed_price(
     core: &busbar_kernel::persistence::facade::CoreStore,
-    card: busbar_kernel::config::card::RateCardFields,
+    card: busbar_kernel::config::rate_card::RateCardFields,
     at: u64,
 ) {
     use busbar_kernel::governance::persistence::prices::{
@@ -857,7 +857,7 @@ async fn seed_price(
         base: snapshot.head,
         writer: 7,
         set_fields: Vec::new(),
-        card,
+        rate_card: card,
         correction: None,
     };
     let key = entry.key;
@@ -884,7 +884,7 @@ async fn seed_price(
 }
 async fn price_holder(
     core: Arc<busbar_kernel::persistence::facade::CoreStore>,
-    card: &busbar_kernel::config::card::RateCardFields,
+    card: &busbar_kernel::config::rate_card::RateCardFields,
 ) -> &'static RootHistory {
     let holder: &'static RootHistory = Box::leak(Box::default());
     holder.keep_in_store(core, 7).unwrap();
@@ -1014,7 +1014,7 @@ async fn a_restart_after_store_chunks_prices_every_posting_at_the_card_in_force_
     let restarted = price_holder(core, &fields_at(5.0)).await;
     assert_eq!(figures(restarted), figures(holder));
     assert_eq!(
-        restarted.rate_card_store().unwrap().entries()[0].card,
+        restarted.rate_card_store().unwrap().entries()[0].rate_card,
         large
     );
     assert_eq!(restarted.len(), 2, "both eras survive native persistence");
@@ -1126,7 +1126,7 @@ fn an_applied_card_round_trips_the_journal_as_the_same_card_on_every_plane() {
     };
     let read = super::PriceTableApplied::from_body(&applied.body()).expect("the body reads back");
     assert_eq!(read, applied);
-    let rebuilt = read.form.card();
+    let rebuilt = read.form.rate_card();
     let fee_lane = busbar_kernel_ledger::cost::plane_fee_lane(PLANE);
     for lane in [
         FLAT_LANE,
@@ -1176,7 +1176,7 @@ fn an_applied_card_round_trips_the_journal_as_the_same_card_on_every_plane() {
         plane_fees: &fees,
     };
     let card = super::rate_card_from_raw(&absent);
-    let rebuilt = super::PriceTableForm::of(&absent, &card).card();
+    let rebuilt = super::PriceTableForm::of(&absent, &card).rate_card();
     assert!(!rebuilt.pricing_enabled());
     assert_eq!(rebuilt.fee(), 9);
     assert_eq!(
@@ -1239,7 +1239,7 @@ async fn native_correction_restart() {
 }
 #[tokio::test]
 async fn a_store_amendment_replays_the_sealed_card_and_projects_exact_sparse_rates() {
-    use busbar_kernel::config::{card::RateCardFields, RateEntryCfg};
+    use busbar_kernel::config::{rate_card::RateCardFields, RateEntryCfg};
     use busbar_kernel_ledger::cost::{Author, ClassPrice, LaneClass, UnitRate};
     use std::collections::BTreeMap;
 
@@ -1325,7 +1325,7 @@ async fn a_store_amendment_replays_the_sealed_card_and_projects_exact_sparse_rat
     let snapshot = restarted.rate_card_store().unwrap().stored().await.unwrap();
     let rows = busbar_core_admin::v1::rate_history::entries(&snapshot);
     let amendment = rows.iter().find(|entry| entry.author == "amend").unwrap();
-    let card = &amendment.card;
+    let card = &amendment.rate_card;
     let flat = card.cards.iter().find(|card| card.plane.is_none()).unwrap();
     let plane = card
         .cards
@@ -1561,7 +1561,7 @@ async fn a_store_amendment_keeps_its_pinned_base_and_calls_the_store_outside_the
         })
         .unwrap();
     assert_eq!(amendment.base, Some(base));
-    assert_eq!(amendment.card.per_request_fee, 7);
+    assert_eq!(amendment.rate_card.per_request_fee, 7);
     assert_eq!(store.own().unwrap().1, changed);
 }
 
@@ -1878,7 +1878,7 @@ fn every_unit_a_lane_prices_and_every_cell_over_the_lanes_is_registered() {
 #[test]
 fn a_correction_of_a_units_lane_lands_where_the_lane_prices_it() {
     use busbar_contract::records::{UNIT_INPUT, UNIT_OUTPUT};
-    use busbar_kernel::config::card::RateCardFields;
+    use busbar_kernel::config::rate_card::RateCardFields;
     use busbar_kernel_ledger::cost::UnitRate;
     let lane = busbar_kernel::config::RateEntryCfg {
         units: std::collections::BTreeMap::from([

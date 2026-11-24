@@ -375,18 +375,21 @@ pub(crate) fn validate_member_set_strategies(cfg: &config::RootCfg) -> Result<()
         .provider_catalogs()
         .into_iter()
         .flat_map(|catalogs| catalogs.values())
-        .flat_map(|plan| plan.member_sets().values())
-        .filter_map(|set| match &set.kind {
+        .flat_map(|plan| {
+            let set_word = plan.words().set;
+            plan.member_sets().values().map(move |set| (set_word, set))
+        })
+        .filter_map(|(set_word, set)| match &set.kind {
             crate::plane_driver::provider_catalog::RouteKind::NamedMemberSet(name) => {
-                Some((name, &set.config))
+                Some((set_word, name, &set.config))
             }
             crate::plane_driver::provider_catalog::RouteKind::DirectMember(_) => None,
         });
-    for (set_name, member_set) in named {
+    for (set_word, set_name, member_set) in named {
         if let Some(name) = member_set.policy.native_name() {
             if !builtin_ordering_known(name) {
                 return Err(format!(
-                    "pool '{set_name}': ranking strategy '{name}' has no admitted hook plugin"
+                    "{set_word} '{set_name}': ordering strategy '{name}' has no admitted hook plugin"
                 ));
             }
         }

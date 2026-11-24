@@ -489,7 +489,7 @@ pub fn plain_refusal(refusal: &ClientRefusal) -> Vec<ToClient> {
     crate::cold::plain_refusal_items(refusal)
 }
 
-/// The client items of a refusal: the plane renders it in its dialect (`render(RENDER_REFUSAL)`, arg = one
+/// The client items of a refusal: the plane renders it in its own protocol (`render(RENDER_REFUSAL)`, arg = one
 /// REFUSAL record); when it cannot (it failed, broke the answer's shape, or the record would not encode), core's
 /// own [`plain_refusal`] is used.
 pub fn refuse<K: Calls + ?Sized>(
@@ -503,7 +503,7 @@ pub fn refuse<K: Calls + ?Sized>(
 
 /// [`refuse`] for a request whose session the plane opened: after the REFUSAL record core lends one
 /// BODY record, the request body exactly as the plane's `request` was handed it (never a head field,
-/// so never a credential carrier), so a dialect that answers in the request's own terms renders the
+/// so never a credential carrier), so a protocol that answers in the request's own terms renders the
 /// refusal as the answer to that request (a JSON-RPC error echoes the request's id, JSON-RPC 2.0
 /// section 5). A plane that reads only the REFUSAL finds it by its tag, as before; an empty body
 /// lends nothing.
@@ -564,7 +564,7 @@ fn rendered<K: Calls + ?Sized>(
 }
 
 /// `render(RENDER_CATALOG)` for a ROUTE_CATALOG route: arg = one catalog record per member of the route's walk kind
-/// the caller is granted; the plane renders the list in its own dialect.
+/// the caller is granted; the plane renders the list in its own protocol.
 pub fn catalog<K: Calls + ?Sized>(
     calls: &K,
     req: &PlaneIn<'_>,

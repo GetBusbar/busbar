@@ -42,7 +42,7 @@ pub fn inert_durable_keys_banner(
         Some(format!(
             "durable governance store contains {key_count} key(s) but auth.chain does not name the \
              `keys` verifier — those keys are INERT and NOT enforced (per-key budget / RPM / TPM / \
-             allowed_pools are bypassed; no data-plane request resolves them). Add `keys` to \
+             member-set allowlists are bypassed; no data-plane request resolves them). Add `keys` to \
              auth.chain to enforce them."
         ))
     } else {
@@ -67,7 +67,7 @@ pub fn stateful_plane_ephemeral_store_warn(
 fn on_exhausted_input_of(o: &config::OnExhausted) -> OnExhaustedInput {
     match o {
         config::OnExhausted::Status503 => OnExhaustedInput::Status503,
-        config::OnExhausted::FallbackPool(name) => {
+        config::OnExhausted::FallbackMemberSet(name) => {
             OnExhaustedInput::FallbackMemberSet(name.clone())
         }
         config::OnExhausted::LeastBad => OnExhaustedInput::LeastBad,
@@ -1037,9 +1037,9 @@ async fn rewrap_at_rest(gs: &governance::GovState) {
 #[must_use = "an unkept InstalledLimits never publishes the generation's limits"]
 pub struct InstalledLimits {
     limits: config::LimitsResolved,
-    rates: config::card::RateCardRates,
+    rates: config::rate_card::RateCardRates,
 
-    configured_rate_card: config::card::RateCardFields,
+    configured_rate_card: config::rate_card::RateCardFields,
 
     destinations: config::Destinations,
 
@@ -1186,7 +1186,7 @@ pub enum BootLine {
 
 /// D295: the root's sessionless `narrate` over one candidate's configured planes. The build hands it the lanes
 /// it holds (each member's name and its provider's base URL) and shows the answered lines at its summary point,
-/// in answer order. The boot lines of the `pools:` block are the plane's: core spells none of them.
+/// in answer order. The boot lines of the plane's member-set block are the plane's: core spells none of them.
 pub trait BootNarrator: Send + Sync {
     fn narrate<'a>(
         &'a self,
@@ -1840,9 +1840,10 @@ pub(crate) async fn build_issuer(
     let Some(seam) = crate::issuer::seam::seam() else {
         return match block {
             None => Ok(None),
-            Some(_) => {
-                Err("oauth_as: no issuer of core credentials accepted this block".to_owned())
-            }
+            Some(_) => Err(format!(
+                "{}: no issuer of core credentials accepted this block",
+                crate::auth::native_chain::ISSUED
+            )),
         };
     };
     let secrets = block
@@ -2031,7 +2032,7 @@ async fn build_app_native(
         .clone()
         .or_else(|| prior.map(|p| Arc::clone(&p.operator_file_defs)))
         .unwrap_or_default();
-    let configured_rate_card = config::card::RateCardFields::of_root(&cfg);
+    let configured_rate_card = config::rate_card::RateCardFields::of_root(&cfg);
     let grammar = cfg.grammar.clone();
     let restart_candidate = config::restart::Root::capture(&cfg, &plugins_cfg);
     let configured_view = Arc::new(config::readback::ConfiguredView::from_root(
@@ -2173,7 +2174,7 @@ async fn build_app_native(
         .flatten()
         .map(|(lane, e)| (lane.clone(), e.class_rates()))
         .collect();
-    let resolved_rates = config::card::RateCardRates {
+    let resolved_rates = config::rate_card::RateCardRates {
         lanes,
         units: Vec::new(),
         flat_minor: 0,
@@ -2275,7 +2276,7 @@ async fn build_app_native(
         });
     }
 
-    // D295: the boot lines of the lanes and member sets are the planes' (their `pools:` block): each
+    // D295: the boot lines of the lanes and member sets are the planes' (their member-set block): each
     // configured plane narrates them over the lanes core holds, shown here in answer order.
     let narrator = preparation
         .as_ref()
@@ -2581,7 +2582,7 @@ async fn build_app_native(
 
     // The issuer of core credentials, built on every boot and reload, block or none.
     let issuer = build_issuer(
-        cfg.oauth_as.as_ref(),
+        cfg.issuer.as_ref(),
         |reference| {
             secret_resolver
                 .resolve_string_at_config(

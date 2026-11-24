@@ -335,7 +335,7 @@ pub(crate) fn held(path: &Path) -> Option<SecureString> {
 /// `--validate` judge and open. Step 5 itself digests the plan again as it writes.
 static DIGESTED: OnceLock<String> = OnceLock::new();
 
-/// Step 5's digest (ADMIN-TOKEN-MIGRATE), once the secret instances are open (the converting
+/// Step 5's digest (the operator-credential migration design), once the secret instances are open (the converting
 /// boot's 2a, `--validate`'s offline opens): a held plan whose operator definition carries a
 /// 1.5.5 `token:` is read as step 5 writes it, with `settings: {sha256}` in the token's place, so
 /// the operator credential is judged exactly as the stamped boot judges it rather than refused for
@@ -707,8 +707,14 @@ pub(crate) fn moves_of(
     fn split(dotted: &str) -> Vec<String> {
         dotted.split('.').map(str::to_owned).collect()
     }
+    let owner = legacy_map(files)?;
     let mut moves = busbar_migrate::Moves {
-        legacy: legacy_map(files)?.map(|map| busbar_migrate::LegacyPlane {
+        reach: owner.as_ref().map(|map| busbar_migrate::LegacyReach {
+            term: map.term.clone(),
+            kind: map.kind.clone(),
+            routed: map.routed.iter().map(|from| split(from)).collect(),
+        }),
+        legacy: owner.map(|map| busbar_migrate::LegacyPlane {
             term: map.term,
             classes: map.columns,
         }),
@@ -745,17 +751,42 @@ pub(crate) fn moves_of(
                         into: split(into),
                     }),
             );
+        let mut groups: Vec<String> = describe
+            .group_paths
+            .iter()
+            .map(|path| path.to_string())
+            .collect();
+        if groups.is_empty() {
+            // A plane that declares no group path keeps its groups under the block's reserved
+            // group key, where the one group reader (plane_seats `DeclaredPaths`) reads them: the
+            // upgrade rewrites the same groups the boot reads. Dies once every plane declares its
+            // own D_GROUP_PATH.
+            groups.push(format!(
+                "/{}/*",
+                busbar_contract::section::RESERVED_POOLS_KEY
+            ));
+        }
+        // The key a 1.5.5 member of its groups named its entry by: the plane's declared member noun
+        // (`D_METRIC_LABEL` `noun.member`). The plane that declares the 1.5.5 names and states no noun had
+        // the held 1.5.5 spelling; any other plane had no 1.5.5 shape, and
+        // no member key of its groups is renamed.
+        let legacy_member_key = describe
+            .metric_labels
+            .iter()
+            .find(|(slot, _)| &**slot == busbar_contract::plane::metric_labels::NOUN_MEMBER)
+            .map(|(_, word)| word.to_string())
+            .or_else(|| {
+                (!describe.legacy_classes.is_empty())
+                    .then(|| busbar_contract::section::POOL_MEMBER_MODEL_KEY.to_owned())
+            });
         moves.groups.push(busbar_migrate::GroupPaths {
             term: term.to_owned(),
-            groups: describe
-                .group_paths
-                .iter()
-                .map(|path| path.to_string())
-                .collect(),
+            groups,
             upstreams: described
                 .paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
                 .map(str::to_owned)
                 .collect(),
+            legacy_member_key,
         });
     }
     Ok(moves)
@@ -818,6 +849,10 @@ fn linked_plane_units() -> Result<Vec<busbar_kernel::config_validate::PlaneUnits
 pub(crate) struct LegacyMap {
     /// The plane's root term.
     pub(crate) term: String,
+    /// The scope kind a 1.5.5 grant is carried under (its routes' walk kind, else `D_CHECKED_KIND`).
+    pub(crate) kind: String,
+    /// The 1.5.5 root paths it adopts (`D_ADOPTS_ROOT` `AR_FROM`, dotted): its 1.5.5 routed entries.
+    pub(crate) routed: Vec<String>,
     /// `(1.5.5 column, declared class)`.
     pub(crate) columns: Vec<(String, String)>,
 }
@@ -859,8 +894,35 @@ fn legacy_map(files: &crate::root::boot::images::FileImages) -> Result<Option<Le
                  term to qualify its 1.5.5 lanes by"
             )
         })?;
+        // The scope kind a 1.5.5 grant is carried under: the first kind the plane declares a grant
+        // is checked under, its routes' kinds first (each route's walk kind, then the kinds a route
+        // selects), then `D_CHECKED_KIND`, the order the kernel declares them in.
+        let kind = describe
+            .route_admissions
+            .iter()
+            .map(|admission| &*admission.walk_kind)
+            .chain(
+                describe
+                    .routes
+                    .iter()
+                    .flat_map(|route| route.resource_kinds.iter().map(|stated| &**stated)),
+            )
+            .chain(describe.checked_kinds.iter().map(|stated| &**stated))
+            .find(|stated| !stated.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "CONFIG: the plane `{identity}` declares the 1.5.5 count columns and no scope \
+                     kind to carry a 1.5.5 grant under"
+                )
+            })?;
         found = Some(LegacyMap {
             term: term.to_owned(),
+            kind: kind.to_owned(),
+            routed: describe
+                .adopts_roots
+                .iter()
+                .map(|(from, _)| from.to_string())
+                .collect(),
             columns: describe
                 .legacy_classes
                 .iter()
@@ -875,8 +937,22 @@ fn legacy_map(files: &crate::root::boot::images::FileImages) -> Result<Option<Le
 /// alike: the map the records step converts the 1.5.5 count columns by. `None` when no admitted
 /// plane declares one; the records step then refuses a stored count rather than pick a class.
 pub(crate) fn admitted_legacy_map() -> Result<Option<LegacyMap>, String> {
-    Ok(admitted()?.1.legacy.map(|plane| LegacyMap {
+    let (_, moves) = admitted()?;
+    let Some(plane) = moves.legacy else {
+        return Ok(None);
+    };
+    // The same declaring plane's reach ([`moves_of`] fills both from one [`legacy_map`]).
+    let reach = moves.reach.ok_or_else(|| {
+        format!(
+            "CONFIG: the plane declaring the 1.5.5 count columns (root term `{}`) states no scope \
+             kind to carry a 1.5.5 grant under",
+            plane.term
+        )
+    })?;
+    Ok(Some(LegacyMap {
         term: plane.term,
+        kind: reach.kind,
+        routed: reach.routed.iter().map(|from| from.join(".")).collect(),
         columns: plane.classes,
     }))
 }

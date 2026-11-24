@@ -125,7 +125,7 @@ impl StagedCatalog {
                 anchors: row.anchors,
                 ride_anchors: std::collections::BTreeMap::new(),
                 spelled: std::collections::BTreeMap::new(),
-                websocket: None,
+                framed_ride: None,
                 accept: row
                     .definition
                     .insecure_transport
@@ -183,7 +183,7 @@ pub(crate) fn prepare(
     bindings: &ProviderBindings,
     styles: &BTreeMap<Box<str>, AdmittedStyle>,
 ) -> Result<StagedCatalog, String> {
-    if registered.pool != plan.instance {
+    if registered.member_set != plan.instance {
         return Err("catalog registration reservation belongs to another plane".into());
     }
     if allocations
@@ -331,7 +331,7 @@ pub(crate) fn prepare(
             definition: Some(TargetDefinition::new(Arc::clone(&definition))),
             resource: definition.resource.clone(),
             identity: TargetIdentity::Catalog {
-                wire_format: target.dialect.as_str().into(),
+                wire_format: target.protocol.as_str().into(),
                 wire_name: target.wire_name.as_str().into(),
             },
             registered_upstream: Some(definition.name.clone()),

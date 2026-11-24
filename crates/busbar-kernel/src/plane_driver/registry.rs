@@ -107,9 +107,9 @@ pub struct DescribedPlane<'a> {
     /// Its record attributes: each fact key it declared for core to fill (`D_FACT_KEY` with
     /// `FK_CORE_SERVED` or `FK_CORE_NAMED`), by its declared name, in declared order.
     pub record_attributes: &'a [(&'a str, busbar_contract::plane::AttributeSource)],
-    /// The upstream dialect words it declares (`D_PROVIDER_PROTOCOL`), in declared order: the words a
-    /// provider entry's `protocol` names this plane by ([`DialectWords`]).
-    pub dialects: &'a [&'a str],
+    /// The upstream protocol words it declares (`D_PROVIDER_PROTOCOL`), in declared order: the words a
+    /// provider entry's `protocol` names this plane by ([`ProtocolWords`]).
+    pub protocols: &'a [&'a str],
     /// The metric words it states on core's series (`D_METRIC_LABEL`): `(slot, word)`, in declared
     /// order, each slot once (`busbar_contract::plane::metric_labels`): its row's `metric_labels`.
     pub metric_labels: &'a [(&'a str, &'a str)],
@@ -124,37 +124,37 @@ pub struct DescribedPlane<'a> {
     pub want_keys: &'a [&'a str],
 }
 
-/// THE DIALECT WORDS THE ADMITTED PLANE IMAGES DECLARE (`D_PROVIDER_PROTOCOL`), each with the one image that
+/// THE PROTOCOL WORDS THE ADMITTED PLANE IMAGES DECLARE (`D_PROVIDER_PROTOCOL`), each with the one image that
 /// declares it. A provider entry's `protocol` names exactly one plane (the entry has no type or
-/// plane field), so a dialect word is declared by one admitted plane only: the same class as two
+/// plane field), so a protocol word is declared by one admitted plane only: the same class as two
 /// planes claiming one root term. Core lists no word and reads none; it compares the images' own
 /// words. Every image is admitted through [`Self::admit`], linked and dropped in alike.
 #[derive(Debug, Default)]
-pub struct DialectWords {
+pub struct ProtocolWords {
     /// `(word, instance)`, in admission order.
     declared: Vec<(Box<str>, Box<str>)>,
 }
 
-impl DialectWords {
-    /// Admit `plane`'s dialect words. `Err` when an image admitted before it already declares one
+impl ProtocolWords {
+    /// Admit `plane`'s protocol words. `Err` when an image admitted before it already declares one
     /// of them, naming both images and the word; nothing of `plane` is recorded then. A word one
     /// image repeats never reaches here: its describe is refused (`DescribeInvalid`).
     pub fn admit(&mut self, plane: &DescribedPlane<'_>) -> Result<(), String> {
-        let taken = plane.dialects.iter().find_map(|word| {
+        let taken = plane.protocols.iter().find_map(|word| {
             self.declared
                 .iter()
                 .find(|(declared, _)| **declared == **word)
         });
         if let Some((word, first)) = taken {
             return Err(format!(
-                "CONFIG: admitted planes `{first}` and `{second}` both declare the dialect `{word}`; \
-                 a provider's `protocol` names exactly one plane, so a dialect word may be declared \
+                "CONFIG: admitted planes `{first}` and `{second}` both declare the protocol `{word}`; \
+                 a provider's `protocol` names exactly one plane, so a protocol word may be declared \
                  by one admitted plane only",
                 second = plane.instance,
             ));
         }
         self.declared.extend(
-            (plane.dialects.iter()).map(|word| (Box::from(*word), Box::from(plane.instance))),
+            (plane.protocols.iter()).map(|word| (Box::from(*word), Box::from(plane.instance))),
         );
         Ok(())
     }
@@ -225,11 +225,17 @@ pub fn install_planes(decls: &'static [&'static PlaneDecl]) {
 pub use crate::off_path::plane_registry::build_dispatch;
 pub(crate) use crate::off_path::plane_registry::merged_boot_plane_decls;
 
-/// The core sections no plane may claim as one of its own (`owned_config_sections`): only
-/// kind-neutral ones. A plane's root term and the keys inside its block (`models`, `rate_card`,
-/// ...) are the plane's, never listed here (ARCH-PLAN D1, KR-I2).
-pub const CORE_OWNED_CONCRETE_SECTIONS: &[&str] =
-    &["providers", "limits", "oauth_as", "credentials"];
+/// The core sections no plane may claim as one of its own (`owned_config_sections`): every
+/// top-level key of core's own typed config parse ([`crate::config::recognizer::core_keys`]), so
+/// core lists no section word here. A plane's root term and the keys inside its block (its
+/// members, its rate card, ...) are the plane's, never core keys (ARCH-PLAN D1, KR-I2).
+#[must_use]
+pub fn core_owned_sections() -> Vec<&'static str> {
+    crate::config::recognizer::core_keys()
+        .iter()
+        .copied()
+        .collect()
+}
 
 pub fn plane_decls() -> &'static [&'static PlaneDecl] {
     if let Some(planes) = published_planes() {
@@ -262,20 +268,12 @@ pub fn publish_planes(registered: &[&'static PlaneDecl]) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(folded);
 }
 
-/// Every scope kind, `pool` first, then each plane's in plane order, with repeats.
-fn scope_kinds_with_repeats() -> impl Iterator<Item = &'static str> {
-    std::iter::once("pool").chain(
-        plane_decls()
-            .iter()
-            .flat_map(|d| d.scope_kinds.iter().copied()),
-    )
-}
-
-/// Every scope kind once, at its first appearance: the scope-kind index order.
+/// Every scope kind once, at its first appearance in [`declared_scope_kinds`]: the scope-kind
+/// index order. Core names no kind of its own: each is a word an admitted plane declared.
 fn distinct_scope_kinds() -> impl Iterator<Item = &'static str> {
-    scope_kinds_with_repeats()
+    declared_scope_kinds()
         .enumerate()
-        .filter(|&(i, k)| !scope_kinds_with_repeats().take(i).any(|seen| seen == k))
+        .filter(|&(i, k)| !declared_scope_kinds().take(i).any(|seen| seen == k))
         .map(|(_, k)| k)
 }
 
@@ -482,17 +480,17 @@ plane_behaviour! {
     /// The distinct WIRE FORMATS this plane translates between, named. A FUNCTION rather than a
     /// slice for exactly one reason, and it is the reason the field is worth its indirection: a
     /// plane may answer from a live registry (`busbar_kernel::ingress::protocols::known_protocols`),
-    /// so a new dialect does not depend on anybody remembering to bump a literal here.
+    /// so a new protocol does not depend on anybody remembering to bump a literal here.
     /// A plane whose list is constant returns a `&'static` slice and pays nothing.
     ///
     /// `Plane::wire_formats` stays DERIVED from this list.
     wire_format_names: fn(&PlaneDecl) -> &'static [&'static str],
 
-    /// THE DIALECTS A PROVIDER'S `protocol` MAY NAME, of those this plane speaks, in its order
+    /// THE PROTOCOLS A PROVIDER'S `protocol` MAY NAME, of those this plane speaks, in its order
     /// A door plane's
-    /// are the dialects its tail's `dialect_auth` lines flag `DIALECT_PROVIDER`. The boot accepts a
+    /// are the protocols its tail's presentation lines flag as provider-facing. The boot accepts a
     /// provider whose `protocol` some registered plane lists here, and its refusal lists them all.
-    provider_dialects: fn(&PlaneDecl) -> &'static [&'static str],
+    provider_protocols: fn(&PlaneDecl) -> &'static [&'static str],
 
     /// THE PATHS THIS PLANE ANSWERS ON, and the wire format each is spoken in, computed from the
     /// plane's own RUNTIME OBJECT (its app slot, type-erased as `&dyn Any`). Every `(path, wire)`
@@ -579,7 +577,7 @@ plane_behaviour! {
     /// without core naming any plane's validate function.
     ///
     /// `None` for a plane whose section is not a 1.5.3 named-definition map (a plane whose entries
-    /// live in core's `pools:`, which keeps its own richer validation, or a plane that owns no
+    /// are read by core's one member-set reader, which keeps its own richer validation, or a plane that owns no
     /// config section of its own).
     config_validate: Option<ConfigValidateHook>,
 
@@ -622,7 +620,7 @@ plane_behaviour! {
     /// `busbar_kernel::state::AppHandle::swap`. Run once per swap, AFTER the next snapshot is fully built
     /// and BEFORE it is published, with the PRIOR and NEXT snapshots each type-erased as `&dyn Any`.
     /// A plane whose runtime state is rebuilt from config on every apply carries nothing and sets this
-    /// `None`; a plane that holds live state which deliberately OUTLIVES an apply (a connection pool,
+    /// `None`; a plane that holds live state which deliberately OUTLIVES an apply (a set of live connections,
     /// an accumulated-sightings cache) uses this to reconcile that state to the next generation —
     /// today, retiring the pooled children of a registration the next generation no longer declares,
     /// so a deleted registration's process does not run on unreferenced and unreachable.
@@ -661,7 +659,7 @@ plane_behaviour! {
     build_runtime: Option<BuildRuntimeHook>,
 
     /// PROJECT THIS PLANE'S PER-GENERATION RUNTIME SLOT into the NEUTRAL [`crate::plane_driver::route_tables::EngineTablesView`]
-    /// read seam — the cold/scrape-path viewer the core-resident `/metrics`, `/v1/models` and telemetry
+    /// read seam — the cold/scrape-path viewer the core-resident `/metrics`, member-listing and telemetry
     /// label readers reach a data-plane's routing tables through WITHOUT naming the plane's concrete
     /// `Lane`/`WeightedLane`/runtime type. The argument is the plane's own runtime object (the value
     /// `build_runtime` inserted into `plane_slots[runtime_slot_key(<decl key>)]`), erased as `&dyn Any`;

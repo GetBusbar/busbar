@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The one validator of the transport output model (transport 1.0; interface revision C.2 rule 2, F3).
+//! The one validator of the transport output grammar (transport 1.0; interface revision C.2 rule 2, F3).
 //!
 //! The engine's transport adapter and the conformance suite judge every answer of a transport session with
 //! this one state machine, so they cannot disagree on the grammar. It checks rules L1 to L7 and L9 of
