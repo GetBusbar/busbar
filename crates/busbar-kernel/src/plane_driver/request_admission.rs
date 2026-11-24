@@ -475,7 +475,11 @@ impl RequestRoutes {
     /// when it registers a member; else, on a seat whose provider catalog holds exactly one walk,
     /// that sole walk, resolved as if the request had named it (a caller that names no member
     /// selects the sole member; several require an explicit name). Nothing else is a default: a
-    /// seat with neither refuses the route.
+    /// seat with neither refuses the route. A registration walk that registers no member is no
+    /// default (RULING NO-DEFAULT-ROUTE): a verified caller naming nothing there has asked for
+    /// nothing that exists, so it is answered not found (Route), never "not granted" (Scope).
+    /// A default that registers a member and is not granted to the key stays Scope (the walk's
+    /// grant check), and a named walk resolves through [`Self::resolve`] unchanged.
     fn unnamed(&self) -> Result<(RequestDomain, String), AdmissionError> {
         let registered = self
             .registration_lanes
@@ -492,11 +496,11 @@ impl RequestRoutes {
                 RequestDomain::Named(catalog_name(&set.kind).into()),
                 walk.clone(),
             )),
-            (_, _, Some(registered)) => Ok((
+            (true, _, Some(registered)) => Ok((
                 RequestDomain::Named(registered.to_owned()),
                 registered.to_owned(),
             )),
-            (_, _, None) => Err(AdmissionError::Route),
+            (false, None, _) | (true, _, None) => Err(AdmissionError::Route),
         }
     }
 }
