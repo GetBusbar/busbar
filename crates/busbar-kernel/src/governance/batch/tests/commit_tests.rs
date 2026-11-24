@@ -59,6 +59,12 @@ struct Faults {
     /// The instance accepts less than it declares (0: as declared): a commit whose encoding does
     /// not fit is refused (`Failure::Refused`, as the plugin adapter maps a capacity refusal).
     accept: AtomicUsize,
+    /// Park every commit (before it reaches the Store) until released (`NativeFaults::pause`).
+    paused: AtomicBool,
+    released: tokio::sync::Notify,
+    /// The store layer's own attempt timeout (the plugin adapter's call deadline): a commit
+    /// parked longer answers `Failure::Unknown` and applies nothing.
+    attempt_timeout: Mutex<Option<Duration>>,
 }
 
 impl Faults {
@@ -73,6 +79,9 @@ impl Faults {
             lose_reply: AtomicBool::new(false),
             never_answer: AtomicBool::new(false),
             accept: AtomicUsize::new(0),
+            paused: AtomicBool::new(false),
+            released: tokio::sync::Notify::new(),
+            attempt_timeout: Mutex::new(None),
         })
     }
     fn commits(&self) -> usize {
@@ -83,6 +92,21 @@ impl Faults {
     }
     fn attempts(&self) -> usize {
         self.commits() + self.refused.lock().unwrap().len()
+    }
+    fn pause(&self, paused: bool) {
+        self.paused.store(paused, Ordering::SeqCst);
+        if !paused {
+            self.released.notify_waiters();
+        }
+    }
+    async fn ready(&self) {
+        loop {
+            let released = self.released.notified();
+            if !self.paused.load(Ordering::SeqCst) {
+                return;
+            }
+            released.await;
+        }
     }
 }
 
@@ -132,6 +156,14 @@ impl PersistenceBackend for Faults {
                 return Err(Failure::Refused);
             }
             self.sent.lock().unwrap().push(prepared.clone());
+            let limit = *self.attempt_timeout.lock().unwrap();
+            if let Some(limit) = limit {
+                if tokio::time::timeout(limit, self.ready()).await.is_err() {
+                    // The attempt timed out while parked: nothing applied, the outcome unknown.
+                    return Err(Failure::Unknown);
+                }
+            }
+            self.ready().await;
             let decision = self.inner.commit(prepared, key).await;
             if self.lose_reply.swap(false, Ordering::SeqCst) {
                 return Err(Failure::Unknown);
@@ -1180,4 +1212,52 @@ async fn a_store_that_commits_nothing_stalls_the_money_latch_and_the_next_commit
     );
     assert_eq!(latch.held(), 0, "every committed tail returned its place");
     assert_eq!(stored(&store).await, expected(held.iter()));
+}
+
+/// The store layer's own ATTEMPT TIMEOUT fires while a money commit is parked (SWF's hang case):
+/// the outcome is unknown, so the writer re-sends the IDENTICAL retained attempt (same attempt id,
+/// same candidate bytes; ruling 4), never a rebuild, and the batch applies exactly once.
+#[tokio::test]
+async fn an_attempt_timeout_while_parked_resends_the_identical_attempt_and_applies_once() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 201).await;
+    let held = vec![unit(21), unit(22)];
+    faults.pause(true);
+    *faults.attempt_timeout.lock().unwrap() = Some(Duration::from_millis(50));
+    let from = faults.commits();
+    let parked = tokio::time::timeout(PATIENCE, money.tick(ids(&held)))
+        .await
+        .expect("the attempt timeout answers");
+    assert!(matches!(parked.end, TickEnd::Uncertain(_)), "{parked:?}");
+    assert!(parked.committed.is_empty());
+    let retained = money
+        .in_flight()
+        .expect("the timed-out attempt is retained");
+    *faults.attempt_timeout.lock().unwrap() = None;
+    faults.pause(false);
+    let settled = money.tick(Vec::new()).await;
+    assert_eq!(settled.end, TickEnd::Applied, "{settled:?}");
+    assert_eq!(settled.committed.len(), 2);
+    let sent = faults.sent_since(from);
+    assert_eq!(sent.len(), 2, "the parked send, then the re-send");
+    assert_eq!(
+        sent[0].candidate().id,
+        sent[1].candidate().id,
+        "the same attempt"
+    );
+    assert_eq!(
+        sent[0].fingerprint(),
+        sent[1].fingerprint(),
+        "the same bytes"
+    );
+    assert_eq!(puts(&sent[0]), puts(&sent[1]));
+    assert_eq!(money.stats().watermark_reads, 0, "never rebuilt");
+    let _ = retained;
+    assert_eq!(
+        stored(&store).await,
+        expected(held.iter()),
+        "applied exactly once"
+    );
+    assert_eq!(watermark_of(&store, 201).await.map(|w| w.seq), Some(1));
 }
