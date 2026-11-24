@@ -515,12 +515,19 @@ fn the_boot_types_only_the_declared_registration_table() {
 }
 
 #[test]
-fn a_plane_receives_only_its_own_resolved_caller_registrations() {
+fn a_plane_receives_only_its_own_resolved_credential_facts() {
     use busbar_contract::json::{json, Value};
     use busbar_kernel::auth_bindings::OperatorAuth;
-    use busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH;
+    use busbar_plugin_abi::auth::{STYLE_CALLER, STYLE_SCOPE};
+    use busbar_plugin_abi::plane::{tag::D_CALLER_UPSTREAMS_PATH, FB_UPSTREAM_BINDING_FACTS};
 
     let operator = [
+        OperatorAuth {
+            name: "exchange",
+            module: "auth",
+            style: Some("oauth-token-exchange"),
+            settings_keys: Vec::new(),
+        },
         OperatorAuth {
             name: "member",
             module: "auth",
@@ -539,6 +546,7 @@ fn a_plane_receives_only_its_own_resolved_caller_registrations() {
     for (name, binding, mode) in [
         ("first", "member", "connection"),
         ("second", "service", "own"),
+        ("third", "exchange", "own"),
     ] {
         let authored = json!({ "servers": {
             "shared": { "url": "https://shared.example/", "auth": binding, "upstream_credentials": mode }
@@ -552,14 +560,15 @@ fn a_plane_receives_only_its_own_resolved_caller_registrations() {
         .unwrap();
         split
             .resolve_bindings(
-                &[("auth", vec!["oauth-connection", "bearer"])],
+                &[(
+                    "auth",
+                    vec!["oauth-connection", "bearer", "oauth-token-exchange"],
+                )],
                 &operator,
-                &|_, style| {
-                    if style == "oauth-connection" {
-                        busbar_plugin_abi::auth::STYLE_CALLER
-                    } else {
-                        0
-                    }
+                &|_, style| match style {
+                    "oauth-connection" => STYLE_CALLER,
+                    "oauth-token-exchange" => STYLE_SCOPE,
+                    _ => 0,
                 },
             )
             .unwrap();
@@ -573,31 +582,54 @@ fn a_plane_receives_only_its_own_resolved_caller_registrations() {
         declarations.insert(name.to_owned(), split);
     }
     let facts = PlaneConfigFacts {
-        caller_upstreams: caller_upstreams(&declarations),
+        registrations: registration_facts(&declarations),
         ..Default::default()
     };
-    let description = busbar_plugin_loader::instance::Described {
+    let mut description = busbar_plugin_loader::instance::Described {
         kind: KindCode::Plane,
         methods: 0,
-        facts: 0,
+        facts: FB_UPSTREAM_BINDING_FACTS,
         items: vec![(D_CALLER_UPSTREAMS_PATH, b"/callers".to_vec())],
         schema: None,
         metrics: Vec::new(),
     };
     let specs = specifications(&instances, None, &facts, false);
-    for ((_, spec), expected) in specs.iter().zip([json!(["shared"]), json!([])]) {
-        let mut bag: Value = busbar_contract::json::parse_value(spec.config_json).unwrap();
-        assert_eq!(bag["servers"]["shared"], json!({}));
-        description
+    for ((_, spec), (callers, exchanges)) in specs.iter().zip([
+        (json!(["shared"]), json!([])),
+        (json!([]), json!([])),
+        (json!([]), json!(["shared"])),
+    ]) {
+        let object =
+            json!({"caller_upstreams":callers.clone(), "token_exchange_upstreams":exchanges});
+        for (bits, expected) in [(FB_UPSTREAM_BINDING_FACTS, &object), (0, &callers)] {
+            description.facts = bits;
+            let mut bag: Value = busbar_contract::json::parse_value(spec.config_json).unwrap();
+            assert_eq!(bag["servers"]["shared"], json!({}));
+            description
+                .write_core_values(
+                    &mut bag,
+                    spec.public_url,
+                    spec.caller_upstreams,
+                    spec.token_exchange_upstreams,
+                    spec.route_auth,
+                    spec.name,
+                )
+                .unwrap();
+            assert_eq!(&bag["callers"], expected);
+        }
+        // A host writing the legacy array refuses an authored structured slot even with
+        // matching callers. An operator cannot pass it off as the newer capability.
+        let mut bag = json!({"callers": object});
+        assert!(description
             .write_core_values(
                 &mut bag,
                 spec.public_url,
                 spec.caller_upstreams,
+                spec.token_exchange_upstreams,
                 spec.route_auth,
-                spec.name,
+                spec.name
             )
-            .unwrap();
-        assert_eq!(bag["callers"], expected);
+            .is_err());
     }
 }
 

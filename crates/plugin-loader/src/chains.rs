@@ -686,6 +686,7 @@ pub(crate) struct OwnedSpec {
     limits: busbar_plugin_abi::host_side::caller::InstanceLimits,
     public_url: Option<String>,
     caller_upstreams: Vec<Box<str>>,
+    token_exchange_upstreams: Vec<Box<str>>,
     route_auth: Option<json::Value>,
 }
 
@@ -706,6 +707,7 @@ impl OwnedSpec {
             limits: s.limits,
             public_url: s.public_url.map(str::to_owned),
             caller_upstreams: s.caller_upstreams.to_vec(),
+            token_exchange_upstreams: s.token_exchange_upstreams.to_vec(),
             route_auth: s.route_auth.cloned(),
         }
     }
@@ -720,6 +722,7 @@ impl OwnedSpec {
             limits: self.limits,
             public_url: self.public_url.as_deref(),
             caller_upstreams: &self.caller_upstreams,
+            token_exchange_upstreams: &self.token_exchange_upstreams,
             route_auth: self.route_auth.as_ref(),
         }
     }
@@ -785,16 +788,19 @@ fn bind_error(name: &str, e: BindError) -> OpenError {
 
 /// RFC 6901 `pointer` into `v`: the parent object and the last token. A position already holding
 /// the identical value (a reload of a document that carries what core wrote) is left as it is;
-/// any other held value is refused, whatever the value is.
+/// `legacy_member` names the field of a structured value whose exact prior representation an
+/// older host could have written at this same slot. A differing held value is refused.
 pub(crate) fn set_at(
     v: &mut json::Value,
     pointer: &str,
     value: json::Value,
     name: &str,
+    legacy_member: Option<&str>,
 ) -> Result<(), OpenError> {
     let (object, key) = core_value_slot(v, pointer, name)?;
     match object.get(&key) {
         Some(held) if *held == value => return Ok(()),
+        Some(held) if legacy_member.and_then(|field| value.get(field)) == Some(held) => {}
         Some(held) if !held.is_null() => {
             return Err(plan_error(format!("{name}: core cannot write {pointer}: the operator's config already holds that position")));
         }
@@ -821,9 +827,9 @@ fn core_value_slot<'v>(
     Ok((object, key))
 }
 
-/// Project the plane's settled caller-list field back to the author's bag. A null is an
+/// Project the plane's settled registration facts back to the author's bag. A null is an
 /// unfilled slot, just as it is at open. The enclosing object may contain plane-owned settings.
-fn restore_caller_upstreams(
+fn restore_upstream_facts(
     settled: &mut json::Value,
     operator: Option<&json::Value>,
     described: &Described,
@@ -840,12 +846,8 @@ fn restore_caller_upstreams(
     let answer = parent.get(&key);
     if !answer.is_none_or(|answer| {
         answer.is_null()
-            || answer.as_array().is_some_and(|names| {
-                names
-                    .iter()
-                    .map(|name| name.as_str())
-                    .eq(s.caller_upstreams.iter().map(|name| Some(name.as_ref())))
-            })
+            || *answer
+                == described.upstream_binding_facts(s.caller_upstreams, s.token_exchange_upstreams)
     }) {
         return Err(plan_error(format!(
             "{}: open CONFIG changed core's caller upstreams at {pointer}",
@@ -1158,6 +1160,7 @@ impl Registry {
                 &mut v,
                 s.public_url,
                 s.caller_upstreams,
+                s.token_exchange_upstreams,
                 s.route_auth,
                 s.name,
             )?;
@@ -1491,7 +1494,7 @@ impl Registry {
         {
             return Err(leaked(&pointer));
         }
-        let config_json = restore_caller_upstreams(&mut settled, operator.as_ref(), described, s)?
+        let config_json = restore_upstream_facts(&mut settled, operator.as_ref(), described, s)?
             .unwrap_or(config_json);
         let mut core_cfg = Vec::new();
         for rec in out.core_cfg {

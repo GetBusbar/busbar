@@ -66,6 +66,8 @@ fn own_acceptance(
 pub struct Declared {
     pub visible_bag: Value,
     pub definitions: ConfiguredUpstreams,
+    /// Names sorted by registration, derived while resolving this plane's outbound styles.
+    pub token_exchange_upstreams: Vec<Box<str>>,
     pub origins: BTreeMap<Box<str>, String>,
     pub parsed: BTreeMap<Box<str>, UpstreamCfg>,
     /// Each registration naming a `providers:` entry (`provider: <name>`): (its path, the entry's name).
@@ -113,6 +115,7 @@ impl Declared {
         let bindings = bind_upstreams_for(&self.instance, &views, styles, operator, flags)?;
         let mut definitions = BTreeMap::new();
         let mut implicit = Vec::new();
+        let mut exchanges = Vec::new();
         for binding in bindings {
             let Some(current) = self.definitions.get(&binding.name) else {
                 return Err(vec![
@@ -121,6 +124,9 @@ impl Declared {
             };
             let mut definition = (*current).clone();
             definition.auth = binding.auth;
+            if binding.scoped_token_exchange {
+                exchanges.push(binding.name.clone());
+            }
             if let Some(spec) = binding.implicit {
                 let credential = self
                     .parsed
@@ -142,6 +148,7 @@ impl Declared {
             }
             definitions.insert(binding.name, Arc::new(definition));
         }
+        self.token_exchange_upstreams = exchanges;
         self.definitions = ConfiguredUpstreams::from_definitions(definitions);
         Ok(implicit)
     }
@@ -522,6 +529,7 @@ pub fn declared_with_library(
         return Err(refused);
     }
     Ok(Declared {
+        token_exchange_upstreams: Vec::new(),
         visible_bag,
         definitions: ConfiguredUpstreams::from_definitions(definitions),
         origins,

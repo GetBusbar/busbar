@@ -14,7 +14,7 @@ use busbar_plugin_abi::types::Str;
 
 busbar_plugin_abi::kind! {
     /// A secret-shaped kind for the admit tests.
-    pub trait Source: kind = 2, abi = 3 {
+    pub trait Source: kind = 2, abi = 2 {
         views {}
         pods {}
         tags { VALUE = 0x0100; }
@@ -459,6 +459,22 @@ fn the_engines_own_versions_agree_and_are_remembered() {
     assert!(agreed.knows(secret_contract().speaks.second));
     assert!(!agreed.knows(secret_contract().speaks.second + 1));
     assert!(!agreed.knows_core(CORE_CONTRACT.speaks.second + 1));
+}
+
+/// The pre-capability stamp on the 602236ffc0 development line still passes real admission.
+#[test]
+fn the_plane_stamp_predating_structured_binding_facts_still_agrees() {
+    let mut stamp = own_stamp();
+    stamp.kind = KindCode::Plane as u32;
+    stamp.core_abi = 2;
+    stamp.core_minor = 0;
+    stamp.core_layout = 0x5cac_6883_2d92_579f;
+    stamp.kind_abi = 1;
+    stamp.kind_minor = 0;
+    stamp.layout = 0x4889_d548_f615_1d62;
+    let accepted = agreed(&stamp, &CryptoFacts::FACADE).expect("the pre-capability plane stamp");
+    assert_eq!(accepted.kind, KindCode::Plane);
+    assert_eq!((accepted.core_second, accepted.kind_second), (0, 0));
 }
 
 #[test]
