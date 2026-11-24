@@ -29,12 +29,20 @@ pub(crate) fn terminal_audit_stage_failed(error: &dyn std::fmt::Debug) -> String
 }
 
 /// BUSBAR-8034 (M10 SW-A4): a money step at unit `unit`'s end, made at `site`, answered `error`:
-/// its money was not carried and the step is retried. One warning naming the site and the unit,
-/// and one `busbar_money_results_refused_total{site}`.
+/// its money was not carried and the step is retried. One `busbar_money_results_refused_total{site}`
+/// per refusal; the warning naming the site and the unit only when `first` (once per unit and site).
 #[cold]
-pub(crate) fn money_result_refused(site: &'static str, unit: u64, error: &dyn std::fmt::Debug) {
+pub(crate) fn money_result_refused(
+    site: &'static str,
+    unit: u64,
+    first: bool,
+    error: &dyn std::fmt::Debug,
+) {
     metrics::counter!(busbar_kernel::snapshot::MONEY_RESULTS_REFUSED_TOTAL, "site" => site)
         .increment(1);
+    if !first {
+        return;
+    }
     busbar_kernel::diagnostics::diag_warn!(
         busbar_kernel::diagnostics::MONEY_RESULT_REFUSED,
         site,
