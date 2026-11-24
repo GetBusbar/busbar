@@ -495,10 +495,7 @@ async fn a_reload_that_removes_the_signing_key_refuses_a_cursor_minted_under_it(
         verify_only: Vec::new(),
     };
     // The reload that names the key installs it.
-    assert!(crate::appbuild::install_gov_signing_keys(
-        &gov,
-        Some(Some(keys))
-    ));
+    assert!(crate::appbuild::install_gov_signing_keys(&gov, Some(keys)));
     let minted = encode("base", &CursorEvidence::default(), scope).expect("a cursor is minted");
     // The reload that names no key: the keys come from the NEW config, so none is installed.
     crate::appbuild::install_gov_signing_keys(&gov, None);

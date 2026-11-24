@@ -247,6 +247,17 @@ impl AuditPosition {
         Some(position)
     }
 
+    /// Count and audit (rate-limited, subject `principal`) a `key` [`Self::parse_in`] refused when its
+    /// tag failed for `scope`; any other refusal (malformed, a form from before v4) is not recorded.
+    pub fn note_refused(key: &str, scope: &str, principal: &str) {
+        if key
+            .strip_prefix("v4:")
+            .is_some_and(|wrapped| crate::audit::cursor::bad_signature(wrapped, scope))
+        {
+            crate::audit::cursor::refuse_bad_signature(principal);
+        }
+    }
+
     /// Whether `key` is a well-formed key of a form from before v4 (refused by
     /// [`Self::parse_in`]): its reader is told to restart the walk, not that it sent garbage.
     #[must_use]
