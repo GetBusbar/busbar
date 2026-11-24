@@ -38,9 +38,10 @@ fn browser_login_refusal(
 
 /// `public_url` as a hosted login's redirect can carry it, or why it cannot: it must be an
 /// absolute URL with no user info, `https`, or `http` only for a loopback host (127.0.0.0/8, ::1,
-/// `localhost`). The identity provider sends the browser back to `<public_url>/auth/token` with the
-/// login's code, so an insecure origin would hand the code to the network. The refusal never
-/// echoes the URL (it may carry user info). The checked URL is what a bound method carries.
+/// `localhost`: [`crate::auth::login::loopback_http_host`], the rule the `Location` check reads).
+/// The identity provider sends the browser back to `<public_url>/auth/token` with the login's code,
+/// so an insecure origin would hand the code to the network. The refusal never echoes the URL (it
+/// may carry user info). The checked URL is what a bound method carries.
 pub(crate) fn checked_public_url<'u>(
     name: &str,
     public_url: Option<&'u str>,
@@ -64,11 +65,9 @@ pub(crate) fn checked_public_url<'u>(
         Ok(parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
             "top-level `public_url:` carries user info; hosted login refuses it"
         }
-        Ok(parsed) => match (parsed.scheme(), parsed.host()) {
+        Ok(parsed) => match (parsed.scheme(), parsed.host_str()) {
             ("https", Some(_)) => return Ok(text),
-            ("http", Some(url::Host::Ipv4(ip))) if ip.is_loopback() => return Ok(text),
-            ("http", Some(url::Host::Ipv6(ip))) if ip.is_loopback() => return Ok(text),
-            ("http", Some(url::Host::Domain(host))) if host.eq_ignore_ascii_case("localhost") => {
+            ("http", Some(host)) if crate::auth::login::loopback_http_host(host) => {
                 return Ok(text)
             }
             _ => "top-level `public_url:` is not `https` (and not `http` on a loopback host)",

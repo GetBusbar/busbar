@@ -372,9 +372,9 @@ fn begin_unavailable() -> Response {
 }
 
 /// `url` as a `Location` core may send a browser to: an absolute `https` URL, or `http` only on
-/// a loopback host, with no user info, spelled in printable ASCII only (so no header can be split
-/// and no parser reads it differently from the browser). Anything else a login plugin answers is
-/// refused.
+/// a loopback host (a loopback IP or `localhost`: hosted login's one loopback rule), with no user
+/// info, spelled in printable ASCII only (so no header can be split and no parser reads it
+/// differently from the browser). Anything else a login plugin answers is refused.
 fn allowed_location(url: &str) -> Option<header::HeaderValue> {
     let prefixed = |prefix: &str| {
         url.get(..prefix.len())
@@ -391,10 +391,8 @@ fn allowed_location(url: &str) -> Option<header::HeaderValue> {
     if parts.userinfo || parts.host.is_empty() {
         return None;
     }
-    let loopback = parts
-        .host
-        .parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback());
+    // The one loopback rule the `public_url` check reads.
+    let loopback = busbar_kernel::auth::login::loopback_http_host(&parts.host);
     if !(https || loopback) {
         return None;
     }
