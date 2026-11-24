@@ -1349,3 +1349,59 @@ fn r0_row_ledger_a_head_naming_both_lane_spellings_is_refused() {
     assert!(store.written.borrow().is_empty());
     assert_eq!(*store.rows.borrow(), before);
 }
+
+/// A 1.5.5 usage row set (its lane column spelled `model`) reads back as the usage ledger's
+/// `lanes` with the same lane names and the same per-lane counts as the 1.6.0 spelling, and the
+/// metering row as `lane` with the same value and counts.
+#[test]
+fn r0_row_ledger_1_5_5_model_rows_read_back_as_lanes_with_identical_counts() {
+    let read = |usage: &'static [&'static str],
+                usage_pk: &'static [&'static str],
+                metering: &'static [&'static str],
+                metering_pk: &'static [&'static str]| {
+        let store = import(&spelled(usage, usage_pk, metering, metering_pk));
+        migrate(&store).expect("converts");
+        let written = store.written.borrow().clone();
+        let mut usage_lanes: Vec<(String, Vec<(String, u64)>)> = Vec::new();
+        let mut metering_rows: Vec<(String, u64, Vec<(String, u64)>)> = Vec::new();
+        for native in &written {
+            match native {
+                Native::Usage(cell) => {
+                    for ((lane, _), counts) in cell.lanes.iter().zip(&cell.classes) {
+                        let mut counts = counts.clone();
+                        counts.sort();
+                        usage_lanes.push((lane.clone(), counts));
+                    }
+                }
+                Native::Metering(row) => {
+                    let mut classes = row.classes.clone();
+                    classes.sort();
+                    metering_rows.push((row.lane.clone(), row.units.requests, classes));
+                }
+                _ => {}
+            }
+        }
+        usage_lanes.sort();
+        metering_rows.sort();
+        (usage_lanes, metering_rows)
+    };
+    let (old_usage, old_metering) = read(
+        USAGE_1_5_5,
+        &["window_start", "bucket_id", "model"],
+        METERING_1_5_5,
+        &["bucket", "key_id", "provider", "model"],
+    );
+    let (new_usage, new_metering) = read(
+        USAGE_1_6,
+        &["window_start", "bucket_id", "lane"],
+        METERING_1_6,
+        &["bucket", "key_id", "provider", "lane"],
+    );
+    assert_eq!(old_usage, new_usage, "usage lanes: identical values");
+    assert_eq!(old_metering, new_metering, "metering rows: identical");
+    let names: Vec<&str> = old_usage.iter().map(|(lane, _)| lane.as_str()).collect();
+    assert_eq!(names, ["claude", "gpt-4o"]);
+    assert_eq!(old_metering.len(), 1);
+    assert_eq!(old_metering[0].0, "claude");
+    assert_eq!(old_metering[0].1, 7);
+}
