@@ -493,6 +493,8 @@ async fn carried<P: Reply>(
             tunnel,
         },
     )
+    // Judged by the need network's own trust store: a refused handshake's BUSBAR-5047 record names it.
+    .map(|conn| conn.judged_by(Some(std::sync::Arc::clone(io.configs().trust()))))
     .map_err(|failure| refused(&failure))?;
     #[cfg(test)]
     if let Some(framer) = held.framer {
