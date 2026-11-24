@@ -15,13 +15,15 @@
 //!
 //! Kind-level: [`Stated`] wraps the books of every session the driver drives (`drive_session`), whatever the
 //! plane, and only the rows the plane stated in its answers reach it ([`Books::stated`]). Applied and degraded
-//! rows, and every row core states itself, are written as before.
+//! rows, and every row core states itself, are written as before. No stated row is dropped: before a pending
+//! admission is granted (its books hold no unit) a row the limiter lets through is written through the
+//! audit-only path, as an unbilled request's is.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 use busbar_plugin_abi::plane::AUDIT_REJECTED;
 
-use super::port_money::AuditRow;
+use super::port_money::{write_audit, AuditRow};
 use super::port_serve::Books;
 use super::usage::{Ending, SessionUsage, UsageInvalid};
 use super::{AuditSink, Checkpoint};
@@ -85,7 +87,7 @@ impl StatedAudits {
         principal: Option<&str>,
     ) {
         if row.verdict != AUDIT_REJECTED {
-            books.stated(row);
+            write(books, sink, row, principal);
             return;
         }
         let subject = crate::cold::plane_driver::stated_audit_subject(
@@ -102,8 +104,19 @@ impl StatedAudits {
             crate::cold::plane_driver::stated_audit_suppressed(sink, &self.instance, count);
         }
         if decision.record {
-            books.stated(row);
+            write(books, sink, row, principal);
         }
+    }
+}
+
+/// A stated row the limiter let through, never dropped: to `books` when they write a row now; else (a pending
+/// admission not yet admitted: no unit, no money) through the audit-only path, to `sink` under `principal`,
+/// as an unbilled request's row is written.
+fn write(books: &dyn Books, sink: &dyn AuditSink, row: &AuditRow, principal: Option<&str>) {
+    if books.holds_audit() {
+        books.stated(row);
+    } else if write_audit(sink, row, principal).is_err() {
+        tracing::warn!(action = &*row.action, "a plane audit row was not accepted");
     }
 }
 
@@ -124,6 +137,10 @@ impl Books for Stated<'_> {
 
     fn audit(&self, row: &AuditRow) {
         self.books.audit(row);
+    }
+
+    fn holds_audit(&self) -> bool {
+        self.books.holds_audit()
     }
 
     fn stated(&self, row: &AuditRow) {

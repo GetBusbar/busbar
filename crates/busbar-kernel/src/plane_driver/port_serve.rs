@@ -64,6 +64,13 @@ pub trait Books: Sync {
         self.audit(row);
     }
 
+    /// Whether [`Self::audit`] writes a row now. A pending admission not yet admitted holds no unit and writes
+    /// none: a row the plane states then goes through the audit-only path instead ([`super::stated_audit`]), so
+    /// no stated row is dropped. Default: it does.
+    fn holds_audit(&self) -> bool {
+        true
+    }
+
     /// The end user the plane projected on its request answer (PJ_END_USER), once. Default: kept nowhere.
     fn end_user(&self, _user: &str) {}
 
