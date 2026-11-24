@@ -48,3 +48,12 @@ success-output = "immediate"
 [[profile.default.overrides]]
 filter = 'binary(cap_perf_streams_2000)'
 threads-required = "num-test-threads"
+
+# The gating load smoke (PROD-READINESS, tests/e2e_load_smoke.rs) runs about 95 s by design (boot,
+# warm, 60 s of load at c=8, a 30 s memory watch). It is not a perf cap (not in ci/perf-cap-tests.txt):
+# it gates. Its clients and the node take four threads' worth of the runner, and it is given a stated
+# limit instead of whatever slow-timeout a profile sets: marked slow at 120 s, stopped at 240 s.
+[[profile.default.overrides]]
+filter = 'binary(e2e_load_smoke)'
+threads-required = 4
+slow-timeout = { period = "120s", terminate-after = 2 }
