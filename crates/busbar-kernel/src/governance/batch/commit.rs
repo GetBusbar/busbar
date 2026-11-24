@@ -231,10 +231,6 @@ impl MoneyLatch {
     /// place is held until the writer commits or refuses the tail (or the caller [`Self::release`]s
     /// it for a unit that ends with no tail). Refused while stalled or past the bound, counted.
     pub fn admit(&self) -> bool {
-        // RED: the latch admits everything.
-        if self.bound > 0 {
-            return true;
-        }
         if self.stalled.load(Ordering::Acquire) {
             self.refused.fetch_add(1, Ordering::Relaxed);
             return false;
@@ -275,10 +271,6 @@ impl MoneyLatch {
     /// THE TIMER'S CHECK (each tick, independent of a send that hangs): past the limit since the
     /// last committed batch the latch stalls (BUSBAR-2060, once per stall). Answers whether stalled.
     pub fn observe(&self, now: Instant) -> bool {
-        // RED: the latch never stalls.
-        if self.bound < usize::MAX {
-            return false;
-        }
         let last = *self
             .last_commit
             .lock()
@@ -639,11 +631,7 @@ impl MoneyWriter {
         if node == 0 {
             return Err(MoneyCommitError::NodeZero);
         }
-        let watermark = Watermark {
-            seq: 0,
-            digest: [0; 32],
-        };
-        let _ = take;
+        let watermark = take(&store, node).await?;
         Ok(Self {
             store,
             node,
@@ -719,11 +707,6 @@ impl MoneyWriter {
             } else {
                 self.queue.push_back((id, tail));
             }
-        }
-        // RED: the stub commits nothing.
-        if self.stuck.is_none() {
-            out.watermark = self.watermark;
-            return out;
         }
         let end = loop {
             if let Some(stuck) = &self.stuck {
