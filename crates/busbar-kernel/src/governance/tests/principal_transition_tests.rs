@@ -1295,6 +1295,19 @@ fn principal_domain_metadata_is_strict_non_secret_and_only_tracks_identity_field
     unresolved["issuer"] =
         json!({"nested":[{"module":"fixture-source","settings":{"slot":"ISSUER"}}]});
     assert!(fingerprint(&unresolved).is_err());
+    // The selected field is a slot, not a settings object: a `{literal: ..}` wrapper at its root
+    // (or inside it) is host escape syntax, not identity metadata, and is refused like a reference.
+    unresolved["issuer"] = json!({"literal": "exact issuer"});
+    assert!(
+        fingerprint(&unresolved).is_err(),
+        "a root literal wrapper is refused"
+    );
+    unresolved["issuer"] =
+        json!({"nested":{"literal":{"module":"fixture-source","settings":{"slot":"ISSUER"}}}});
+    assert!(
+        fingerprint(&unresolved).is_err(),
+        "a nested literal wrapper is refused"
+    );
 }
 
 #[test]
