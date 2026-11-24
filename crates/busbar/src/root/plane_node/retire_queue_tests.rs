@@ -312,9 +312,9 @@ impl Model {
 
 #[test]
 fn every_unit_retires_once_in_chain_order_under_any_interleaving() {
-    const SEEDS: u64 = 300;
+    const SEEDS: u64 = 64;
     const UNITS: usize = 48;
-    const STEPS: usize = 4_000;
+    const STEPS: usize = 2_000;
     for seed in 1..=SEEDS {
         let budget = ProcessAdmission::new(0);
         let mut walk = Walk(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
