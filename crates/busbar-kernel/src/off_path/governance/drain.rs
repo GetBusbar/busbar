@@ -70,20 +70,10 @@ impl GovState {
         // THE SWITCH (E4): with the cold path on, a dirty cell, a rolled window or a pending
         // metering count is not unsaved spend: its counts left in a money tail when they were
         // applied, and the node's final batch answers for them (root `shutdown::incomplete`).
-        let tailed = crate::governance::batch::seam::building();
         for index in 0..crate::governance::GOV_SHARDS {
             let map = self.budget.shard_at(index).read();
             for (bucket, cell) in map.iter() {
-                let tailed_only = tailed && cell.flushing == 0 && cell.correction.is_none();
-                if tailed_only {
-                    continue;
-                }
-                if cell.dirty
-                    || cell.flushing != 0
-                    || cell.correction.is_some()
-                    || !cell.rolled.is_empty()
-                    || !cell.rolled_eras.is_empty()
-                {
+                if cell.flushing != 0 || cell.correction.is_some() {
                     out.unpersisted.push(item(
                         "budget_cell",
                         format_args!(
@@ -116,19 +106,7 @@ impl GovState {
             ));
         }
         let metering = &self.pending_metering;
-        for shard in metering.shards.iter().filter(|_| !tailed) {
-            for (key, counts) in shard.lock().unwrap_or_else(|p| p.into_inner()).iter() {
-                if !counts.is_zero() {
-                    out.unpersisted.push(item(
-                        "metering",
-                        format_args!(
-                            "group={}@{} key={} lane={} requests={}",
-                            key.5, key.1, key.0, key.2, counts.requests
-                        ),
-                    ));
-                }
-            }
-        }
+        // THE SWITCH (E4, one-way): a pending metering count left in a money tail when accrued.
         let flights = metering
             .flight
             .lock()
