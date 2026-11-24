@@ -283,7 +283,7 @@ The thousands digit is the area.
 | [BUSBAR-6017](/docs/1.6/errors/BUSBAR-6017/) | A plugin declares a retired ABI value | 1.6.0 |
 | [BUSBAR-6018](/docs/1.6/errors/BUSBAR-6018/) | A plugin's error-number declaration was refused; it runs without error codes — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-6019](/docs/1.6/errors/BUSBAR-6019/) | A plugin reported an error number it did not declare | 1.6.0 |
-| [BUSBAR-6020](/docs/1.6/errors/BUSBAR-6020/) | A plugin's settled configuration names a host or port the operator did not write | 1.6.0 |
+| [BUSBAR-6020](/docs/1.6/errors/BUSBAR-6020/) | A plugin's settled configuration names a host the operator did not write | 1.6.0 |
 
 ## 7xxx: Plane protocols
 
