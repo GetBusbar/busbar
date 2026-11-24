@@ -92,13 +92,21 @@ fn caller(app: &crate::state::App, req: &Request<Body>) -> Result<Caller, Box<Re
     ) else {
         return Err(Box::new(super::exchange::unverified(false)));
     };
+    // The head's credential lines, read once for both judgements below. A request that cannot
+    // pay for them is refused as each judgement's own reading was.
+    let Ok(head) = crate::auth::native_keys::HeadCredentials::read(Arc::clone(&snapshot), chain)
+    else {
+        return Err(Box::new(
+            crate::limits::admission::inbound_overloaded_response(),
+        ));
+    };
     // The `/auth/token` rule: a sender-constrained presentation never yields a plain bearer.
     let sender_constrained = crate::auth::sender::proof_token(req.headers()).is_some()
-        || crate::auth::native_data::refuse_sender_bound(&snapshot, chain, None).is_err();
+        || crate::auth::native_data::refuse_sender_bound(&head, chain, None).is_err();
     let issuer = app.issuer();
     let protects = |audience: &str| crate::issuer::seam::protects(issuer, audience);
     match crate::auth::native_keys::judge_for(
-        &snapshot,
+        &head,
         chain,
         None,
         gov,
