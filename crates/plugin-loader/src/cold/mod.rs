@@ -7,6 +7,7 @@
 //! here is `#[cold]` or `#[inline(never)]`, holds no `while`/`loop`, and never sweeps request data
 //! (a parameter) with a loop or an iterator. One submodule per request-path module it serves.
 
+pub(crate) mod durable;
 pub(crate) mod durable_documents;
 pub(crate) mod ffi_thread;
 pub(crate) mod highwater;
