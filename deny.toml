@@ -117,7 +117,7 @@ deny = [
     { crate = "ring", wrappers = ["busbar-transport-webrtc"], reason = "busbar-transport-webrtc still names ring (core #173), tracked: busbar-transport-webrtc#13" },
     { crate = "digest", wrappers = ["curve25519-dalek", "hmac", "md-5", "sha1", "sha2"], reason = "any new RustCrypto hash/MAC depends on it" },
     { crate = "signature", wrappers = ["ed25519"], reason = "any new RustCrypto signature crate depends on it" },
-    { crate = "rand", wrappers = ["dimpl", "metrics-util", "opentelemetry_sdk", "quinn-proto", "sctp-proto", "tungstenite"], reason = "third-party RNG dependencies are not evidence of facade routing; the seam itself links none (crypto-graph), and dimpl is the webrtc media stack's alone (str0m), tracked: busbar-transport-webrtc#9" },
+    { crate = "rand", wrappers = ["metrics-util", "opentelemetry_sdk", "quinn-proto", "sctp-proto", "tungstenite"], reason = "third-party RNG dependencies are not evidence of facade routing; the seam itself links none (crypto-graph); dimpl (third_party/dimpl) draws every random byte through the crypto provider and links no rand" },
     { crate = "rand_chacha", wrappers = ["rand"], reason = "third-party RNG dependencies are not evidence of facade routing; the seam itself links none (crypto-graph)" },
     { crate = "rand_xoshiro", wrappers = ["metrics-util"], reason = "third-party RNG dependencies are not evidence of facade routing; the seam itself links none (crypto-graph)" },
     { crate = "rand_pcg", wrappers = ["quinn-proto"], reason = "third-party RNG dependencies are not evidence of facade routing; the seam itself links none (crypto-graph)" },
@@ -125,10 +125,10 @@ deny = [
     { crate = "hyper-rustls", wrappers = ["reqwest"], reason = "TLS configs come from crypto::tls" },
     { crate = "quinn", wrappers = ["reqwest"], reason = "no HTTP/3" },
     { crate = "quinn-proto", wrappers = ["quinn"], reason = "no HTTP/3" },
-    { crate = "dimpl", wrappers = ["str0m", "str0m-proto"], reason = "the webrtc media stack only: the crypto seam has no DTLS provider (#288), and str0m drops dimpl with busbar-transport-webrtc#9" },
+    { crate = "dimpl", wrappers = ["busbar-crypto", "busbar-crypto-backend", "str0m", "str0m-proto"], reason = "the DTLS provider is the crypto backend's; third_party/dimpl draws its randomness only through that provider (#288, crypto-graph)" },
     { crate = "busbar-crypto-backend", wrappers = ["busbar-crypto"], reason = "the backend is reached only through the facade" },
     { crate = "busbar-crypto-backend", deny-multiple-versions = true, reason = "one backend per graph" },
-    { crate = "busbar-crypto", wrappers = ["busbar-artifact-verifier", "busbar-contract", "busbar-plugin-abi"], reason = "every crate reaches the facade as busbar_contract::crypto; busbar-plugin-abi[host] sits below busbar-contract and names it directly (ABI-MIN3-INTERFACE §1, §16.23), and so does busbar-artifact-verifier, the standalone YAML-free verifier that does not depend on busbar-contract (7ba7137edc; named in busbar-crypto/Cargo.toml)" },
+    { crate = "busbar-crypto", wrappers = ["busbar", "busbar-artifact-verifier", "busbar-contract", "busbar-core-connector", "busbar-default", "busbar-plugin-abi"], reason = "every crate reaches the facade as busbar_contract::crypto; busbar-plugin-abi[host] sits below busbar-contract and names it directly (ABI-MIN3-INTERFACE §1, §16.23), and so does busbar-artifact-verifier, the standalone YAML-free verifier that does not depend on busbar-contract (7ba7137edc; named in busbar-crypto/Cargo.toml); the root crates busbar and busbar-default name it only to turn on its `dtls` feature from their default features, and busbar-core-connector only as a dev-dependency turning `dtls` on for its tests (#288)" },
     { crate = "busbar-crypto", deny-multiple-versions = true, reason = "one facade per graph" },
     # WHO CAN MINT A CAPABILITY. busbar-seal's two free functions mint every capability seal: a crate that does
     # not list it cannot name the mint (the compiler refuses it). busbar-kernel mints and hands seals on through
@@ -180,6 +180,7 @@ skip = [
     { crate = "crypto-common@0.2", reason = "follows digest 0.11 (ed25519-dalek 3)" },
     { crate = "cpufeatures@0.3", reason = "sha2 0.11 and curve25519-dalek 5 (ed25519-dalek 3)" },
     { crate = "base64@0.23", reason = "pem 4 via rcgen's `pem` feature, which only the tests enable" },
+    { crate = "nom@7", reason = "x509-parser, der-parser, asn1-rs and rusticata-macros (rcgen's verifier) are on nom 7; third_party/dimpl (0.7.6) is on nom 8" },
 ]
 
 [sources]

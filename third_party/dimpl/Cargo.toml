@@ -38,6 +38,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/algesten/dimpl"
 
 [features]
+_seeded-rng = ["dep:rand"]
 _crypto-common = [
     "dep:der",
     "dep:pkcs8",
@@ -183,6 +184,7 @@ optional = true
 
 [dependencies.rand]
 version = "0.9"
+optional = true
 
 [dependencies.rand_core]
 version = "0.6"
