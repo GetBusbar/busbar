@@ -55,11 +55,12 @@ fn card_cost(budget_cents: Option<u64>) -> Arc<CostBasis> {
     )]);
     let card = BTreeMap::from([(
         "m".to_string(),
-        crate::config::RateEntryCfg {
-            input_utok: 1.0,
-            output_utok: 1.0,
-            ..Default::default()
-        },
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 1000),
+            (busbar_contract::records::UNIT_OUTPUT, 1000),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 1000),
+        ]),
     )]);
     Arc::new(CostBasis::resolve_parts(Some(&card), 0, &groups))
 }

@@ -118,18 +118,23 @@ async fn core_derives_no_unit_sum_of_its_own() {
     assert!(!listed, "the unit list names no sum no plane declared");
 }
 
-fn history_card(input_utok: f64) -> RateCard {
-    RateCard::from_micro_rates([(LaneClass::new("m", "input"), input_utok)], 0)
+fn history_card(input_micros: f64) -> RateCard {
+    RateCard::from_micro_rates([(LaneClass::new("m", "input"), input_micros)], 0)
 }
 
-fn cost(input_utok: f64, cap: u64) -> CostBasis {
+/// The card prices `input` at `input_nanos` nano-units per unit, `output` and `cache_read` at 0 and
+/// `cache_write` at the input rate (the four cells this fixture priced
+/// before, at the same rates).
+fn cost(input_nanos: u64, cap: u64) -> CostBasis {
     use busbar_kernel::config::groups::{LimitCfg, LimitMetric, LimitWindow};
     let card = BTreeMap::from([(
         "m".to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok,
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, input_nanos),
+            (busbar_contract::records::UNIT_OUTPUT, 0),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, input_nanos),
+        ]),
     )]);
     let groups = BTreeMap::from([(
         "team".to_string(),
@@ -175,7 +180,7 @@ async fn a_card_edit_mid_window_prices_every_budget_read_and_the_gate_at_the_car
         .unwrap();
     let now = busbar_kernel::store::now();
 
-    let before = cost(20.0, 1_300);
+    let before = cost(20_000, 1_300);
     gov.try_admit(&before, &key, "", now)
         .expect("under the cap");
     gov.record_usage(&before, &key, "", "m", &input(300_000), now);
@@ -194,7 +199,7 @@ async fn a_card_edit_mid_window_prices_every_budget_read_and_the_gate_at_the_car
         *history = Arc::new(next);
     }
     std::thread::sleep(std::time::Duration::from_millis(2));
-    let after = cost(10.0, 1_300);
+    let after = cost(10_000, 1_300);
     gov.try_admit(&after, &key, "", now)
         .expect("600 spent, under the cap");
     gov.record_usage(&after, &key, "", "m", &input(900_000), now);
@@ -314,14 +319,14 @@ async fn a_clean_restart_after_a_card_edit_keeps_identical_money_and_headroom() 
         (group, own, headroom)
     };
 
-    let before = cost(20.0, 1_000_000);
+    let before = cost(20_000, 1_000_000);
     let gov = GovState::new_with_core(store.clone(), None, None)
         .await
         .unwrap();
     gov.try_admit(&before, &key, "", now).expect("admits");
     gov.record_usage(&before, &key, "", "m", &input(300_000), now);
     edit_card(holder, history_card(10.0));
-    let after = cost(10.0, 1_000_000);
+    let after = cost(10_000, 1_000_000);
     gov.try_admit(&after, &key, "", now).expect("admits");
     gov.record_usage(&after, &key, "", "m", &input(900_000), now);
     let seen = reads(&gov, &after).await;
@@ -371,7 +376,7 @@ async fn a_durable_row_prices_as_the_cell_hydrated_from_it_after_a_card_edit() {
     };
     store.identity().put_key(&key).await.unwrap();
     let now = busbar_kernel::store::now();
-    let current = cost(10.0, 1_000_000);
+    let current = cost(10_000, 1_000_000);
     let team = &current.group_named("team").expect("configured").buckets[0];
     let key_window = budget_window(WINDOW_TOTAL, now);
     let team_window = budget_window(team.window, now);
@@ -439,10 +444,12 @@ async fn a_durable_row_prices_as_the_cell_hydrated_from_it_after_a_card_edit() {
 fn fee_cost(fee_cents: i64) -> CostBasis {
     let card = BTreeMap::from([(
         "m".to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 1.0,
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 1000),
+            (busbar_contract::records::UNIT_OUTPUT, 0),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 1000),
+        ]),
     )]);
     let groups = BTreeMap::from([(
         "team".to_string(),
@@ -646,7 +653,7 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
     let today = busbar_kernel::store::now();
     let yesterday = today - 86_400;
 
-    let card_a = cost(20.0, 1_000_000);
+    let card_a = cost(20_000, 1_000_000);
     gov.record_usage(&card_a, &key, "", "m", &input(300_000), yesterday);
     metered(store.as_ref(), &key.id, yesterday, 300_000, 0).await;
     gov.flush_budgets().await;
@@ -665,7 +672,7 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
         *history = Arc::new(next);
     }
     std::thread::sleep(std::time::Duration::from_millis(2));
-    let card_b = cost(10.0, 1_000_000);
+    let card_b = cost(10_000, 1_000_000);
     gov.record_usage(&card_b, &key, "", "m", &input(100_000), today);
     metered(store.as_ref(), &key.id, today, 100_000, edit_ms).await;
 
@@ -748,7 +755,7 @@ async fn a_correction_whose_window_no_longer_holds_its_segment_is_refused_and_mo
         .unwrap();
     let today = busbar_kernel::store::now();
     let yesterday = today - 86_400;
-    let card = cost(20.0, 1_000_000);
+    let card = cost(20_000, 1_000_000);
 
     metered(store.as_ref(), &key.id, yesterday, 1_000, 0).await;
 

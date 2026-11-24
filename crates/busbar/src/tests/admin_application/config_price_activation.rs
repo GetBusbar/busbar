@@ -166,16 +166,18 @@ async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler
     println!("{WITNESS}");
 }
 
-/// E:87 (MONEY). A root `rate_card` `cache_write_utok: 0` that arrives after startup (an edited
-/// config.yaml reloaded, or an environment value interpolated at boot) is the 1.5.5 spelling of "no
-/// separate write tariff": it is refused, audited and named with its remedy, and the running card is
-/// unchanged; it never makes cache writes free.
+/// E:87 (MONEY). A 1.5.5 rate card entry (`input_utok`, ..., `cache_write_utok: 0`, 1.5.5's spelling of
+/// "no separate write tariff") that arrives after startup (an edited config.yaml reloaded, or an
+/// environment value interpolated at boot) is refused, audited and named with its remedy (the
+/// upgrade converts a 1.5.5 card once; 1.6.0 reads `units` only), and the running card is
+/// unchanged; it never makes cache writes free. BREAKING-RELEASE: the 1.5.5-only reload refusal
+/// text is retired; the retired key is refused by the rate card parse wherever it is written.
 #[tokio::test]
-async fn reload_refuses_a_root_yaml_zero_cache_write() {
+async fn reload_refuses_a_retired_rate_field_and_keeps_the_running_card() {
     const CHILD: &str = "BUSBAR_ZERO_CACHE_WRITE_RELOAD_CHILD";
     const WITNESS: &str = "actual root zero cache write refusals completed";
-    const REFUSAL: &str = "rate_card.test-model.cache_write_utok: 0 is refused";
-    const REMEDY: &str = "Remove the key (writes price at input_utok)";
+    const REFUSAL: &str = "model 'test-model': unknown field `";
+    const REMEDY: &str = "upgrade the first 1.6.0 boot runs";
     const ZERO_WRITE_VAR: &str = "BUSBAR_T_ZERO_WRITE";
     isolated!(CHILD, WITNESS, witness = "zero cache write");
     crate::dist_root_install::install();
@@ -242,14 +244,15 @@ async fn reload_refuses_a_root_yaml_zero_cache_write() {
         busbar_kernel::config::overlay::OverlayStore::from_core(calls)
             .expect("actual Store overlay"),
     );
-    // The running card: writes priced at input_utok (no separate write tariff).
+    // The running card: writes priced at the input rate (no separate write tariff).
     let running = std::collections::BTreeMap::from([(
         "test-model".to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 2.5,
-            output_utok: 10.0,
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 2500),
+            (busbar_contract::records::UNIT_OUTPUT, 10000),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 2500),
+        ]),
     )]);
     app.cost = Arc::new(busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&running),
@@ -263,13 +266,13 @@ async fn reload_refuses_a_root_yaml_zero_cache_write() {
     assert_eq!(
         before.cost.routing_price("test-model", "cache_write"),
         Some(2.5),
-        "the running card prices a write at input_utok"
+        "the running card prices a write at the input rate"
     );
 
-    // A root `rate_card:` is the 1.5.5 shape this refusal exists for (a plane block's card is not a
-    // 1.5.5 shape): a runtime edit that pastes one back is refused by name, never made free.
+    // A runtime edit that pastes a 1.5.5 entry back into the plane's card is refused by name, never
+    // made free.
     let mut edited = document.clone();
-    edited["rate_card"] = json::json!({
+    edited["pools"]["rate_card"] = json::json!({
         "test-model": {"input_utok": 2.5, "output_utok": 10, "cache_write_utok": 0}
     });
     std::fs::write(
@@ -296,37 +299,32 @@ async fn reload_refuses_a_root_yaml_zero_cache_write() {
     assert_eq!(
         after.cost.routing_price("test-model", "cache_write"),
         Some(2.5),
-        "the running card still prices a write at input_utok, never 0"
+        "the running card still prices a write at the input rate, never 0"
     );
     server.abort();
 
-    // At boot, a root write rate that interpolates to 0 from the environment is refused by the same
-    // reader, before anything is built (this child process is this test's alone).
+    // At boot, a 1.5.5 write rate that interpolates to 0 from the environment is refused by the
+    // boot's own reader, before anything is built (this child process is this test's alone).
     std::env::set_var(ZERO_WRITE_VAR, "0");
     std::fs::write(
         &config_path,
         format!(
-            "{}\nrate_card:\n  test-model:\n    input_utok: 2.5\n    output_utok: 10\n    \
-             cache_write_utok: ${{{ZERO_WRITE_VAR}}}\n",
+            "{}\npools:\n  rate_card:\n    test-model:\n      input_utok: 2.5\n      \
+             output_utok: 10\n      cache_write_utok: ${{{ZERO_WRITE_VAR}}}\n",
             busbar_contract::yaml::to_string(&document).unwrap()
         ),
     )
     .unwrap();
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let refused = match busbar_kernel::appbuild::read_config_documents(
+    let refused = match busbar_kernel::appbuild::load_config_from_disk_judged(
         &config_path,
         Some(&providers_path),
         false,
         busbar_kernel::config::EnvSubst::Strict,
         &*rules,
-        busbar_kernel::appbuild::DocumentPatchLoad {
-            patch: None,
-            providers_patch: None,
-            admission: None,
-        },
     ) {
-        Ok(_) => panic!("a root write rate interpolated to 0 refuses boot"),
+        Ok(_) => panic!("a 1.5.5 write rate interpolated to 0 refuses boot"),
         Err(refused) => refused,
     };
     assert!(
