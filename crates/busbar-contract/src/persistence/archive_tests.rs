@@ -291,3 +291,43 @@ fn archive_final_eof_probe_retries_an_interruption() {
     };
     assert!(read(source, limits()).unwrap().source.interrupted);
 }
+
+#[test]
+fn archive_reads_native_ordinals_in_write_order_and_charges_each_row() {
+    let mut keys = [vec![1; 512], vec![2; 512]];
+    keys.sort_unstable_by_key(|key| std::cmp::Reverse(digest(key)));
+    let raw = row();
+    let mut writer = Writer::new(Vec::new(), header(), limits()).unwrap();
+    for key in &keys {
+        writer
+            .write_row(0, key, raw.expose_own(&Own::here()))
+            .unwrap();
+    }
+    let bytes = writer.finish().unwrap().0;
+    let verified = read(Cursor::new(&bytes), limits()).unwrap();
+    for (ordinal, key) in keys.iter().enumerate() {
+        assert_eq!(verified.find_native(0, key).unwrap(), Some(ordinal as u64));
+    }
+    let mut bound = limits();
+    bound.rows = 1;
+    assert!(matches!(
+        read(Cursor::new(&bytes), bound),
+        Err(Error::Budget)
+    ));
+    let header_len = encode_header(&header(), limits()).unwrap().len();
+    let mut bound = limits();
+    bound.index_bytes = index_metadata(&header(), header_len).unwrap()
+        + std::mem::size_of::<RowIndex>()
+        + std::mem::size_of::<usize>();
+    assert!(matches!(
+        read(Cursor::new(&bytes), bound),
+        Err(Error::Budget)
+    ));
+    let mut bound = limits();
+    bound.frame_bytes = header_len;
+    assert!(bound.frame_bytes < keys[0].len());
+    assert!(matches!(
+        read(Cursor::new(&bytes), bound),
+        Err(Error::Budget)
+    ));
+}
