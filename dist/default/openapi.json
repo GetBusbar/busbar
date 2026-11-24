@@ -11316,6 +11316,13 @@
         },
         "noun": "egress"
       },
+      "egress.passthrough_refused": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "egress"
+      },
       "egress.tls_anchor_file_changed": {
         "data_schema": {
           "additionalProperties": true,
