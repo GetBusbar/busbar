@@ -451,7 +451,7 @@ fn views_of(instance: &Instance) -> Vec<Descriptor> {
     kept
 }
 
-/// The `core/process` view `nodes` (ADMIN-API-1.6-ONE-MODEL §10.1): every node the Store holds a lease
+/// The `core/process` view `nodes` (the admin API 1.6 single-shape design §10.1): every node the Store holds a lease
 /// row for, so a client can prove it reads the whole deployment. Node ids, roles and lease times are
 /// topology, so they are read here with `kinds:read`, not on `/info`.
 fn nodes_descriptor() -> Value {
@@ -508,13 +508,14 @@ fn routing_descriptor() -> Value {
     let (view, set) = routing_ids();
     let title = format!("{} members", capitalized(words.set));
     let set_label = capitalized(words.set);
+    let member_label = capitalized(words.member);
     busbar_contract::json::json!({
         "view": view,
         "title": title,
         "shape": "table",
         "fields": [
             {"name": set, "label": set_label, "type": "string", "unit": null, "format": null, "role": "dimension"},
-            {"name": "member", "label": "Member", "type": "string", "unit": null, "format": null, "role": "id"},
+            {"name": "member", "label": member_label, "type": "string", "unit": null, "format": null, "role": "id"},
             {"name": "provider", "label": "Provider", "type": "string", "unit": null, "format": null, "role": "dimension"},
             {"name": "weight", "label": "Weight", "type": "int", "unit": "count", "format": null, "role": "measure"},
             {"name": "usable", "label": "Usable", "type": "bool", "unit": null, "format": null, "role": "status"},
@@ -683,7 +684,7 @@ fn health_row(check: &str, status: &str, detail: Value) -> Value {
 
 fn health_of(app: &App, trust: Option<&TrustReadout>, instance: &Instance) -> Vec<Value> {
     if instance.category == "core" && instance.id == "trust" {
-        // r3 §6: whether native trust custody is installed and its decisions can be kept.
+        // r3 §6: whether native trust custody is installed and its verdicts can be kept.
         let (status, detail) = super::trust_inventory::custody(trust);
         return vec![health_row("custody", status, Value::from(detail))];
     }
@@ -825,7 +826,7 @@ fn walk_links(schema: &Value, config: &Value, out: &mut Vec<Value>) {
 /// instance's served seat and the refresh report: its declaration (`facts`), the ROUTE_ADMIN routes
 /// the plane's seats mount (`routes`, [`plane_routes`], the same table `GET /openapi.json` reads
 /// their fragments off), its declared data and upgrade routes (`data_routes`, the engine's own route
-/// listing, ARCH-DECISIONS 3: empty when no seat of the instance is served; only the routes the
+/// listing, the architecture rulings 3: empty when no seat of the instance is served; only the routes the
 /// listener plan mounts are listed, PM D-ENGINE-OWNER-Q-2, and the boot log names each one it
 /// withholds) and its
 /// last provider refresh. Nothing is served that core never fills (the door-era `collisions`,
@@ -1127,7 +1128,7 @@ pub(crate) const CORE_STATE_DURABILITY: &str = "CoreState_durability";
 /// The `core/process` state schema's component name in the embedded document.
 pub(crate) const CORE_STATE_PROCESS: &str = "CoreState_process";
 
-/// The `core/process` state (ADMIN-API-1.6-ONE-MODEL r3.3 section 10.1): `crypto` is exactly
+/// The `core/process` state (the admin API 1.6 single-shape design r3.3 section 10.1): `crypto` is exactly
 /// `{backend, module, api, validated_mode, validation}`, the linked crypto backend's `NAME`,
 /// `module_version()` and contract `API`, and the one validated-mode answer `/info.crypto` serves.
 fn process_state() -> Value {
@@ -1146,7 +1147,7 @@ fn process_state() -> Value {
     Value::from(state)
 }
 
-/// The `core/durability` state (ADMIN-API-1.6-ONE-MODEL section 10.1): `store.persistence` is whether
+/// The `core/durability` state (the admin API 1.6 single-shape design section 10.1): `store.persistence` is whether
 /// configuration changes made through the API are kept in the Store and survive a restart (`false`
 /// when the configuration is locked and API configuration changes are refused).
 fn durability_state(app: &App) -> Value {
@@ -1213,7 +1214,7 @@ fn inline_refs(components: &Value, schema: &Value, depth: usize) -> Value {
 /// are the instance's own answer: core writes nothing into them, and before MIN-3 (plugins) and
 /// the core instances (MR15) there is none, so they are `null`. Core's trust subsystem answers its
 /// own (TRUST-ADMIN-PRODUCER-DESIGN r3 §3.4): the trust book's state, against `CoreState_trust`;
-/// so do `core/durability` and `core/process` (ADMIN-API-1.6-ONE-MODEL §10.1).
+/// so do `core/durability` and `core/process` (the admin API 1.6 single-shape design §10.1).
 pub(crate) fn describe_of(app: &App, trust: Option<&TrustReadout>, instance: &Instance) -> Value {
     let Some(mut members) = list_row(app, trust, instance).into_object() else {
         return Value::new_null();
@@ -1380,7 +1381,7 @@ pub(crate) fn plane_row_members(
     // client cannot fold back, so a client that routes on the plane reads it here.
     row.insert("plane", Value::from(decl.key));
     row.insert("root_term", Value::from(decl.config_section));
-    // The key member that grants it (ARCH-DECISIONS 8), named where every grant field is named; a
+    // The key member that grants it (the architecture rulings 8), named where every grant field is named; a
     // plane that declares no scope kind can be granted by none.
     let field = decl
         .scope_kinds
@@ -1892,7 +1893,7 @@ pub(crate) mod doc {
             "state": {"description": "The instance's own state answer; null before it has one"},
             "state_schema": {"type": ["object", "null"]},
             "runtime": runtime_schema(),
-            "provider_protocols": {"type": "array", "items": {"type": "string"}, "description": "A plane instance only: the words a provider entry's `protocol` names this plane by, as the plane's image states them (its dialects, in describe order), each once; empty when it states none. A word two planes state is listed on both. Absent on any other instance"},
+            "provider_protocols": {"type": "array", "items": {"type": "string"}, "description": "A plane instance only: the words a provider entry's `protocol` names this plane by, as the plane's image states them (its protocol words, in describe order), each once; empty when it states none. A word two planes state is listed on both. Absent on any other instance"},
             "provider_schema": {"type": "object", "additionalProperties": true, "description": "The JSON schema the running plane image declares for its keys in a provider entry. Omitted when the instance has no such declaration."},
             "health": health_schema(),
             "links": {"type": "array", "items": {"type": "object", "required": ["kind", "id"], "properties": {"kind": {"type": "string"}, "id": {"type": "string"}}}},
