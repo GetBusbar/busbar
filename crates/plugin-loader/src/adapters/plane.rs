@@ -40,7 +40,7 @@ use busbar_plugin_abi::vocab::route1;
 
 use crate::instance::ErrorBook;
 use busbar_ports::codec::fallback_usage::Declaration;
-use busbar_ports::codec::plane::decode_provider_schema;
+use busbar_ports::codec::plane::{decode_provider_schema, decode_run_usage};
 use busbar_ports::plane::{
     core_carrier, route_who, route_who_of, HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession,
     RouteInfo, RouteMedia, TargetIn, UsageClass,
@@ -1536,7 +1536,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::STORE | t::DELETE => flow || call == Call::End,
         t::PUSH => flow || call == Call::End || call == Call::Tick,
         t::EMIT => session || call == Call::Tick,
-        t::OBSERVE => flow || call == Call::End,
+        t::RUN_USAGE => flow || call == Call::End,
         t::SIGHT => flow || call == Call::End,
         t::COMMIT | t::WAKE_AT | t::DETACH | t::SIGNAL | t::FINISH | t::HANDLE => flow,
         t::RESPOND | t::BODY | t::MSG | t::END | t::TRAILERS => flow,
@@ -1561,7 +1561,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::ATTEMPT => call == Call::Upstream || call == Call::Piece(p::FROM_UPSTREAM),
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => flow,
-        t::WORK | t::RENDEZVOUS | t::OBS_SCOPE | t::CH_READY | t::I_ISSUE_FOR_RESOURCE => flow,
+        t::WORK | t::RENDEZVOUS | t::CH_READY | t::I_ISSUE_FOR_RESOURCE => flow,
         t::MEMBER_SET_HEALTH | t::CREDENTIAL => flow,
         t::DEMUX => call == Call::Demux && !core::mem::replace(&mut s.demux, true),
         _ => return Err(FaultReason::UnknownTag(tag)),
@@ -1627,7 +1627,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         | t::UP_MSG => s.up = true,
         t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => s.intent = true,
-        t::WORK | t::CHANNEL | t::RENDEZVOUS | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
+        t::WORK | t::CHANNEL | t::RENDEZVOUS => s.intent = true,
         t::I_ISSUE_FOR_RESOURCE | t::MEMBER_SET_HEALTH | t::CREDENTIAL => s.intent = true,
         t::ATTEMPT => {
             let a: p::AttemptRec = rec.pod_tail::<p::AttemptRec>().map_err(fault)?.0;
@@ -1826,8 +1826,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 resource: utf8(resource)?,
             }
         }
-        t::OBS_SCOPE => obs_scope(rec)?,
-        t::OBSERVE => observe(rec)?,
+        t::RUN_USAGE => PlaneOut::RunUsage(decode_run_usage(body)?),
         t::LOOKUP => {
             let (l, key) = rec.pod_tail::<p::LookupRec>()?;
             let chain = l.flags & p::LK_CHAIN != 0;
@@ -2249,72 +2248,6 @@ impl<'o> Nested<'o> {
     fn done(&self) -> Result<(), RecErr> {
         check(self.bytes.is_empty())
     }
-}
-
-/// OBS_SCOPE: OBS_SCOPE_ID (ATTACH, CLOSE only), then OBS_REQUIRE* class texts.
-fn obs_scope<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
-    let (o, tail) = rec.pod_tail::<p::ObsScopeRec>()?;
-    check((p::OBS_CREATE..=p::OBS_CLOSE).contains(&o.op))?;
-    let mut n = Nested::new(tail);
-    let scope = n.one(t::OBS_SCOPE_ID)?.map(digest).transpose()?;
-    check(scope.is_some() == (o.op != p::OBS_CREATE))?;
-    let require = n.rest();
-    for r in require {
-        let r = r?;
-        check(r.tag == t::OBS_REQUIRE)?;
-        class_text(r.body)?;
-    }
-    Ok(PlaneOut::ObsScope {
-        check: o.check,
-        op: o.op,
-        scope,
-        require,
-    })
-}
-
-/// OBSERVE: OBS_SCOPE_ID, OBS_EVENT, OBS_COMPONENT, OBS_REVISION?, OBS_COUNT*, OBS_EVIDENCE?, in that order.
-fn observe<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
-    let (o, tail) = rec.pod_tail::<p::ObserveRec>()?;
-    check((p::OBS_PROVISIONAL..=p::OBS_FINAL).contains(&o.state) && o._r == 0)?;
-    let mut n = Nested::new(tail);
-    let scope = digest(n.one(t::OBS_SCOPE_ID)?.ok_or(RecErr::Size)?)?;
-    let mut field = |tag, max: usize| -> Result<Option<&'o [u8]>, RecErr> {
-        let b = n.one(tag)?;
-        check(b.is_none_or(|b| b.len() <= max))?;
-        Ok(b)
-    };
-    let event = field(t::OBS_EVENT, 128)?.ok_or(RecErr::Size)?;
-    let component = field(t::OBS_COMPONENT, 128)?.ok_or(RecErr::Size)?;
-    let revision = field(t::OBS_REVISION, 128)?;
-    check(revision.is_some() || o.revision_order == 0)?;
-    let start = n.bytes;
-    let mut len = 0;
-    while let Some(count) = n.one(t::OBS_COUNT)? {
-        let (u, class) = Rec {
-            tag: t::OBS_COUNT,
-            body: count,
-        }
-        .pod_tail::<p::UsageRec>()?;
-        class_text(class)?;
-        check(u.scale <= 9)?;
-        len += size(count.len());
-    }
-    let counts = Records::new(&start[..len]);
-    let evidence = n.one(t::OBS_EVIDENCE)?;
-    check(evidence.is_none_or(|e| e.len() <= 256))?;
-    n.done()?;
-    Ok(PlaneOut::Observe {
-        check: o.check,
-        state: o.state,
-        rated_subject: o.rated_subject,
-        revision_order: o.revision_order,
-        scope,
-        event,
-        component,
-        revision,
-        counts,
-        evidence,
-    })
 }
 
 /// TRUST: SERVES (TR_PARTY, TR_ITEM?), STATE (TR_PARTY), VERIFY (TR_PARTY, TR_PAYLOAD, TR_SIGNATURES).

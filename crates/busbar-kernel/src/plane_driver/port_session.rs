@@ -1783,61 +1783,13 @@ impl Answer {
                 flags,
                 description: self.lent.put(description.as_bytes()),
             }),
-            PlaneOut::ObsScope {
-                check,
-                op,
-                scope,
-                require,
-            } => {
-                for rec in require {
-                    let rec = rec.map_err(|_| Violation::BadRecords)?;
-                    rec.text().map_err(|_| Violation::BadRecords)?;
-                }
-                self.intents.push(Intent::ObsScope {
-                    check,
-                    op,
-                    scope,
-                    require: self.lent.put(require.rest()),
-                });
-            }
-            PlaneOut::Observe {
-                check,
-                state,
-                rated_subject,
-                revision_order,
-                scope,
-                event,
-                component,
-                revision,
-                counts,
-                evidence,
-            } => {
-                for rec in counts {
-                    let rec = rec.map_err(|_| Violation::BadRecords)?;
-                    let (_, class) = rec
-                        .pod_tail::<UsageRec>()
-                        .map_err(|_| Violation::BadRecords)?;
-                    std::str::from_utf8(class).map_err(|_| Violation::BadRecords)?;
-                }
-                let lent = &mut self.lent;
-                let event = lent.put(event);
-                let component = lent.put(component);
-                let revision = revision.map(|r| lent.put(r));
-                let counts = lent.put(counts.rest());
-                let evidence = evidence.map(|e| lent.put(e));
-                self.intents.push(Intent::Observe {
-                    check,
-                    state,
-                    rated_subject,
-                    revision_order,
-                    scope,
-                    event,
-                    component,
-                    revision,
-                    counts,
-                    evidence,
-                });
-            }
+            // RUN-ONCE: the answer's USAGE rows are moved onto it when the answer is checked
+            // (`port_intents::route_run_usage`).
+            PlaneOut::RunUsage(run) => self.intents.push(Intent::RunUsage {
+                run: self.lent.put(run.run.as_bytes()),
+                evidence: run.evidence,
+                rows: Vec::new(),
+            }),
             PlaneOut::Sight {
                 party,
                 catalog,
@@ -3019,25 +2971,26 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 .validate_session_class(class)
                 .is_err()
         };
-        let mut session_class_refused =
+        let session_class_refused =
             self.session_class_refused || answer.usage.iter().any(|usage| validate(&usage.class));
-        for intent in &answer.intents {
-            match intent {
-                Intent::Observe { counts, .. } => {
-                    session_class_refused |=
-                        super::port_intents::observed_counts(&answer.lent, *counts)
-                            .any(|(class, _, _)| validate(class));
-                }
-                Intent::ObsScope { require, .. } => {
-                    session_class_refused |=
-                        super::port_intents::required_classes(&answer.lent, *require).any(validate);
-                }
-                _ => {}
-            }
-        }
         if self.once.forwarded && session_class_refused {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));
+        }
+        // RUN-ONCE: the USAGE rows of an answer that states RUN_USAGE are its run's final usage (the
+        // creator's, by the run's binding), never this unit's: judged as every USAGE first (class, scale,
+        // source), then moved onto the RUN_USAGE intent, so the session's usage below keeps none of them.
+        if answer
+            .intents
+            .iter()
+            .any(|intent| matches!(intent, Intent::RunUsage { .. }))
+        {
+            self.validated_usage(&answer)
+                .inspect_err(|_| self.session = None)?;
+            super::port_intents::route_run_usage(&mut answer).map_err(|violation| {
+                self.session = None;
+                SessionError::Violation(violation)
+            })?;
         }
         let usage = self
             .validated_usage(&answer)
