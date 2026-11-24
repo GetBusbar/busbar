@@ -615,7 +615,8 @@ impl OutLease<'_> {
             }) => {
                 // What `grow` exposed past the stated length (a grown block: all of it) is zeroed before the block
                 // leaves; the store wipes `[0, len)`, so a grown block is pooled all zero whatever the plugin wrote.
-                if let Some(tail) = buf.get_mut(len..exposed.min(buf.len())) {
+                let end = exposed.min(buf.len());
+                if let Some(tail) = buf.get_mut(len..end) {
                     tail.fill(0);
                     core::hint::black_box(&*tail);
                 }
