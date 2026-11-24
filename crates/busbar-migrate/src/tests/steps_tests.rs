@@ -28,8 +28,9 @@ fn upgrade(config: &str, facts: &Facts) -> (String, Vec<String>) {
 
 /// (a) goldens and (j): each 1.5.5 fixture is rewritten once to its golden, byte for byte through
 /// the patch writer. The store-less default install gains `store: {module: memory}`, the block
-/// 1.5.5 implied (AGREED QM2); the fleet config loses its overlay selector, its zero cache-write
-/// rate and its hostless metadata entry, gains the open unit at 0 and the ungoverned binding, and
+/// 1.5.5 implied (AGREED QM2); the fleet config loses its overlay selector and its hostless
+/// metadata entry (its zero cache-write rate is kept as written: no plane converts it here, RULING
+/// (c)), gains the open unit at 0 and the ungoverned binding, and
 /// keeps every comment, quote and blank line, its store module word as written. Both served
 /// `listen: 0.0.0.0:8080` without TLS, so both gain its carried plaintext acceptance (UD-22).
 #[test]

@@ -133,13 +133,34 @@ pub struct LegacyPlane {
     pub classes: Vec<(String, String)>,
 }
 
+/// The separator of a protocol-qualified legacy name, `<1.5.5 rate field>.<1.5.5 protocol word>`
+/// (`LG_FROM`): the class 1.5.5 billed that field's tokens in on that protocol. The words on both
+/// sides are the plane's; the upgrade only splits and matches them.
+pub(crate) const PROTOCOL_QUALIFIER: char = '.';
+
 impl LegacyPlane {
     /// The class `name` maps to, if declared.
-    fn class_of(&self, name: &str) -> Option<&str> {
+    pub(crate) fn class_of(&self, name: &str) -> Option<&str> {
         self.classes
             .iter()
             .find(|(from, _)| from == name)
             .map(|(_, class)| class.as_str())
+    }
+
+    /// Whether the map states any protocol-qualified row for the 1.5.5 field `field`
+    /// (`<field>.<word>`, [`PROTOCOL_QUALIFIER`]).
+    pub(crate) fn qualifies(&self, field: &str) -> bool {
+        self.classes.iter().any(|(from, _)| {
+            from.strip_prefix(field)
+                .and_then(|rest| rest.strip_prefix(PROTOCOL_QUALIFIER))
+                .is_some_and(|word| !word.is_empty())
+        })
+    }
+
+    /// The class the row `<field>.<protocol>` names: the class 1.5.5 billed `field`'s tokens in on
+    /// `protocol`. `None` when the map states no such row.
+    pub(crate) fn on_protocol(&self, field: &str, protocol: &str) -> Option<&str> {
+        self.class_of(&format!("{field}{PROTOCOL_QUALIFIER}{protocol}"))
     }
 
     /// Every class the map names that a rate card lane prices, in first-declared order. A fee unit
@@ -431,10 +452,8 @@ fn move_rate_card(
     if !has_rate_card && !has_fee {
         return Ok(());
     }
-    // Any refusal below discards the whole plan, edits included.
-    if let Some(Value::Map(table)) = root.get_key_mut(RATE_CARD) {
-        crate::migrate_1_6::spell_write_rate(table, report);
-    }
+    // Any refusal below discards the whole plan. A protocol-qualified field was converted by the
+    // 1d pass (`migrate_1_6::convert_by_protocol`) before this move; nothing is defaulted here.
     let table = if has_rate_card {
         if lookup(root, &[term, RATE_CARD]).is_some_and(|value| !value.is_null()) {
             return Err(occupied(&shown(&[term, RATE_CARD]), RATE_CARD));
