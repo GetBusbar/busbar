@@ -64,14 +64,30 @@ async fn slow_store_read_does_not_stall_the_executor() {
     .await;
     let (addr, server, _kept) = served.into_parts();
     let reads_before = reads.load(Ordering::SeqCst);
-    let (stop, worst, probe) = spawn_liveness_probe();
+    let (stop, worst, probe, worst_window) = spawn_liveness_probe();
 
     tokio::time::sleep(Duration::from_millis(20)).await;
     worst.store(0, Ordering::SeqCst);
+    *worst_window
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    // DIAG-STALL (diagnostic, remove once pinned): the phase marks of the delete's path.
+    let diag_t0 = Instant::now();
+    busbar_kernel::test_hooks::diag_stall::arm();
 
     let status = tokio::spawn(delete_team(addr)).await.expect("delete joins");
     stop.store(true, Ordering::SeqCst);
     let ticks = probe.await.expect("probe joins");
+    let diag_marks = busbar_kernel::test_hooks::diag_stall::disarm();
+    let diag_window = *worst_window
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    diag_stall_report(
+        diag_t0,
+        &diag_marks,
+        diag_window,
+        worst.load(Ordering::SeqCst),
+    );
 
     assert_eq!(
         status,
@@ -536,32 +552,91 @@ async fn status_with_body(response: reqwest::Response) -> StatusCode {
     }
     status
 }
+/// DIAG-STALL (diagnostic, remove once pinned): the worst tick gap's window, `(start, end)`.
+type WorstWindow = Arc<std::sync::Mutex<Option<(Instant, Instant)>>>;
+
 fn spawn_liveness_probe() -> (
     Arc<AtomicBool>,
     Arc<AtomicU64>,
     tokio::task::JoinHandle<u64>,
+    WorstWindow,
 ) {
     let stop = Arc::new(AtomicBool::new(false));
     let worst = Arc::new(AtomicU64::new(0));
+    let window: WorstWindow = Arc::new(std::sync::Mutex::new(None));
     let probe = {
-        let (stop, worst) = (stop.clone(), worst.clone());
+        let (stop, worst, window) = (stop.clone(), worst.clone(), window.clone());
         tokio::spawn(async move {
             let mut last = Instant::now();
             let mut ticks = 0u64;
             while !stop.load(Ordering::SeqCst) {
                 tokio::task::yield_now().await;
                 let now = Instant::now();
-                worst.fetch_max(
-                    now.duration_since(last).as_millis() as u64,
-                    Ordering::SeqCst,
-                );
+                let gap = now.duration_since(last).as_millis() as u64;
+                let before = worst.fetch_max(gap, Ordering::SeqCst);
+                if gap > before {
+                    *window
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((last, now));
+                }
                 last = now;
                 ticks += 1;
             }
             ticks
         })
     };
-    (stop, worst, probe)
+    (stop, worst, probe, window)
+}
+
+/// DIAG-STALL (diagnostic, remove once pinned): one greppable line per phase mark of the delete's
+/// path (`phase=<mark> ms=<until the next mark>`), then the worst tick gap with the phase that was
+/// in progress when the worker stopped yielding (`during`, the last mark at or before the gap's
+/// start) and every mark recorded inside the gap (`inside`: the marks the stalled stretch itself
+/// passed). Printed after the measured delete, so it does not move what it reports.
+fn diag_stall_report(
+    t0: Instant,
+    marks: &[(Instant, &'static str)],
+    window: Option<(Instant, Instant)>,
+    worst_ms: u64,
+) {
+    let at = |instant: Instant| instant.saturating_duration_since(t0).as_secs_f64() * 1000.0;
+    for (index, (instant, phase)) in marks.iter().enumerate() {
+        let next = marks.get(index + 1).map(|(next, _)| *next);
+        let ms = next.map_or(0.0, |next| {
+            next.saturating_duration_since(*instant).as_secs_f64() * 1000.0
+        });
+        println!(
+            "DIAG-STALL phase={phase} ms={ms:.1} at_ms={:.1}{}",
+            at(*instant),
+            if next.is_none() { " last" } else { "" }
+        );
+    }
+    match window {
+        Some((start, end)) => {
+            let during = marks
+                .iter()
+                .rev()
+                .find(|(instant, _)| *instant <= start)
+                .map_or("before_first_mark", |(_, phase)| *phase);
+            let inside: Vec<&str> = marks
+                .iter()
+                .filter(|(instant, _)| *instant > start && *instant < end)
+                .map(|(_, phase)| *phase)
+                .collect();
+            let after = marks
+                .iter()
+                .find(|(instant, _)| *instant >= end)
+                .map_or("after_last_mark", |(_, phase)| *phase);
+            println!(
+                "DIAG-STALL worst_gap_ms={worst_ms} during={during} gap_start_ms={:.1} \
+                 gap_end_ms={:.1} inside=[{}] next={after}",
+                at(start),
+                at(end),
+                inside.join(",")
+            );
+        }
+        None => println!("DIAG-STALL worst_gap_ms={worst_ms} during=none (no gap recorded)"),
+    }
 }
 struct SlowStore {
     inner: Arc<dyn PersistenceBackend>,
@@ -590,16 +665,28 @@ impl PersistenceBackend for SlowStore {
         self.inner.clock(dataset)
     }
     fn read(&self, request: Arc<Read>) -> Call<'_, ReadResult> {
-        Box::pin(async move { self.inner.read(request).await })
+        Box::pin(async move {
+            busbar_kernel::test_hooks::diag_stall::mark("store.read");
+            let answer = self.inner.read(request).await;
+            busbar_kernel::test_hooks::diag_stall::mark("store.read.done");
+            answer
+        })
     }
     fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
         Box::pin(async move {
             if request.namespace.0 == *b"busbar.identity1" && request.prefix.first() == Some(&b'K')
             {
+                busbar_kernel::test_hooks::diag_stall::mark("store.list_keys");
                 self.reads.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(self.delay).await;
+                let page = self.inner.scan(request).await;
+                busbar_kernel::test_hooks::diag_stall::mark("store.list_keys.done");
+                return page;
             }
-            self.inner.scan(request).await
+            busbar_kernel::test_hooks::diag_stall::mark("store.scan");
+            let page = self.inner.scan(request).await;
+            busbar_kernel::test_hooks::diag_stall::mark("store.scan.done");
+            page
         })
     }
     fn commit(
@@ -607,7 +694,12 @@ impl PersistenceBackend for SlowStore {
         candidate: PreparedCandidate,
         key: busbar_contract::persistence::CommitKey,
     ) -> Call<'_, Decision> {
-        Box::pin(async move { self.inner.commit(candidate, key).await })
+        Box::pin(async move {
+            busbar_kernel::test_hooks::diag_stall::mark("store.commit");
+            let decision = self.inner.commit(candidate, key).await;
+            busbar_kernel::test_hooks::diag_stall::mark("store.commit.done");
+            decision
+        })
     }
 }
 /// The `config.json` and `providers.json` a served App starts from: a group change builds its
