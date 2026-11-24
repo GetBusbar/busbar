@@ -120,7 +120,7 @@ pub fn encode_view(w: &mut impl Writer, v: &HookView<'_>) -> Result<(), Full> {
 
 fn candidate(w: &mut impl Writer, c: &CandidateIn<'_>) -> Result<(), Full> {
     w.put_pod_nested(tag::CANDIDATE, &c.rec, |tail| {
-        tail.put_text(tag::C_MEMBER, c.model)?;
+        tail.put_text(tag::C_MEMBER, c.member)?;
         tail.put_text(tag::C_PROVIDER, c.provider)?;
         if let Some(t) = c.tier {
             tail.put_text(tag::C_TIER, t)?;
@@ -290,7 +290,7 @@ mod tests {
         let cands = [
             CandidateIn {
                 rec: cand(0, abi::C_HAS_LATENCY | abi::C_HAS_COST),
-                model: "m0",
+                member: "m0",
                 provider: "p0",
                 tier: Some("gold"),
                 tags: &tags,
@@ -298,7 +298,7 @@ mod tests {
             },
             CandidateIn {
                 rec: cand(1, 0),
-                model: "m1",
+                member: "m1",
                 provider: "p1",
                 tier: None,
                 tags: &[],
@@ -468,7 +468,7 @@ mod tests {
     fn a_candidate_names_its_member() {
         let cands = [CandidateIn {
             rec: cand(0, 0),
-            model: "member-a",
+            member: "member-a",
             provider: "p0",
             tier: None,
             tags: &[],
