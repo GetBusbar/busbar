@@ -1127,7 +1127,7 @@ pub(super) async fn prepare_for(
             allocation
                 .into_pending_runtime(&seat, journal, move |receipt| {
                     use busbar_kernel::refusal::RefusalMap;
-                    callback_node.money_gate()?;
+                    callback_node.money_gate(Node::money_instant(mono_ns))?;
                     let unavailable = || {
                         busbar_kernel::refusal::CoreRefusals::new()
                             .for_core(route, busbar_plugin_abi::fail::refused::R_NO_ROUTE)

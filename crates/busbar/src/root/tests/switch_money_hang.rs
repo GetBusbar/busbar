@@ -111,7 +111,7 @@ async fn a_money_commit_that_never_answers_trips_the_latch_exits_unsaved_at_the_
             "the money commit is parked in the store"
         );
         assert!(
-            node.money_gate().is_ok(),
+            node.money_gate(tokio::time::Instant::now()).is_ok(),
             "under the limit nothing is refused"
         );
         // Past the limit, while the commit still has not answered: refused, counted.
@@ -119,7 +119,7 @@ async fn a_money_commit_that_never_answers_trips_the_latch_exits_unsaved_at_the_
         let before = node.money_refusals();
         for _ in 0..3 {
             let refused = node
-                .money_gate()
+                .money_gate(tokio::time::Instant::now())
                 .expect_err("a money commit hanging past the limit refuses billable work");
             assert_eq!(refused.status, 503, "{refused:?}");
         }
@@ -147,7 +147,7 @@ async fn a_money_commit_that_never_answers_trips_the_latch_exits_unsaved_at_the_
         assert!(!node.tails.holds(), "the tail committed");
         assert_eq!(faults.applied(), 1, "applied exactly once");
         assert!(
-            node.money_gate().is_ok(),
+            node.money_gate(tokio::time::Instant::now()).is_ok(),
             "the latch cleared with the applied commit"
         );
     })
