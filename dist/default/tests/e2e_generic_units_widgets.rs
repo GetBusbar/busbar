@@ -351,12 +351,18 @@ fn retry_after(refused: &Reply) -> u64 {
     seconds
 }
 
-/// The refusal a dry budget of [`WIDGET_POINTS`] answers: 429, the quota text naming the unit, a wait no longer
-/// than a month.
+/// The status a dry budget answers on this plane: core's own `R_BUDGET` row, 402 (IF §12.15, the core refusal table
+/// in `busbar-kernel` `refusal.rs`; admission table row 17). A plane may render a budget refusal in its own protocol
+/// (the llm plane answers OpenAI callers 429 `insufficient_quota`, docs/operations.md); the widgets fixture renders
+/// no refusal, so core's answer is the one served.
+const BUDGET_STATUS: u16 = 402;
+
+/// The refusal a dry budget of [`WIDGET_POINTS`] answers: [`BUDGET_STATUS`], the quota text naming the unit, a wait
+/// no longer than a month.
 fn assert_budget_refusal(refused: &Reply) {
     assert_eq!(
         refused.status,
-        429,
+        BUDGET_STATUS,
         "a dry budget of widget_points: {}",
         refused.text()
     );
@@ -556,7 +562,7 @@ fn admitted(node: &Node, key: &Key, widgets: u64, far: &FarEnd, reached: usize) 
     let deadline = Instant::now() + WAIT;
     loop {
         let reply = order(node.data, &key.token, widgets);
-        if reply.status != 429 {
+        if reply.status != BUDGET_STATUS {
             return reply;
         }
         assert_budget_refusal(&reply);
