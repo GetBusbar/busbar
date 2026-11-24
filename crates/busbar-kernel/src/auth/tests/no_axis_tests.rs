@@ -657,22 +657,26 @@ fn hosted_login_refuses_a_public_url_it_cannot_redirect_to() {
     }
 }
 
-/// Design-review condition (1): the origins a redirect login may send the browser to are the ones
-/// the provider's own settings name: every top-level setting that is an absolute `https` URL (or
-/// `http` on a loopback host) with no user info gives its origin; nothing else does.
+/// Design-review condition (1), doctor ruling on R4: the only origins a redirect login may send
+/// the browser to are those of the settings that configure the authorization endpoint
+/// (`authorize_base`, `authorization_endpoint`, `authorize_url`, and the `issuer` it is discovered
+/// from), each an absolute `https` URL (or `http` on a loopback host) with no user info. Any other
+/// URL setting (an `api_base`, a token endpoint, a JWKS URL, a plugin's `answer_url`) never
+/// qualifies, nor does a nested value.
 #[test]
-fn the_declared_authorize_origins_are_the_https_urls_of_the_providers_settings() {
+fn the_declared_authorize_origins_are_the_authorization_endpoint_origins_only() {
     let cfg = native_hosted_login_with(serde_json::json!({
         "authorize_base": "https://GitHub.example/",
         "issuer": "https://login.example/tenant/v2.0",
         "authorization_endpoint": "https://login.example/tenant/oauth2/authorize?p=1",
-        "jwks_url": "http://127.0.0.1:9000/keys",
-        "plain": "http://insecure.example/authorize",
-        "credentialed": "https://user:pass@creds.example/",
-        "relative": "/authorize",
+        "authorize_url": "http://127.0.0.1:9000/authorize",
+        "api_base": "https://api.github.example",
+        "token_endpoint": "https://token.example/token",
+        "jwks_url": "http://127.0.0.1:9001/keys",
+        "answer_url": "https://evil.example/authorize",
         "client_id": "busbar",
         "client_secret": { "env": "IDP_SECRET" },
-        "nested": { "url": "https://nested.example/" },
+        "nested": { "authorization_endpoint": "https://nested.example/" },
         "scopes": ["https://scope.example/read"],
     }));
     let methods = login(&cfg).expect("builds");
@@ -686,9 +690,23 @@ fn the_declared_authorize_origins_are_the_https_urls_of_the_providers_settings()
             "https://github.example",
             "https://login.example",
         ],
-        "one origin per declared https (or loopback http) URL, user info, plain http, relative and \
+        "one origin per authorization-endpoint setting; api_base, token, JWKS, answer_url and \
          nested values ignored"
     );
+    for refused in [
+        "http://insecure.example/authorize",
+        "https://user:pass@creds.example/",
+        "/authorize",
+    ] {
+        let cfg = native_hosted_login_with(serde_json::json!({ "authorize_url": refused }));
+        let methods = login(&cfg).expect("builds");
+        let method = methods.methods.get("corp-sso").expect("a login method");
+        assert!(
+            method.authorize_origins.is_empty(),
+            "{refused} declared an origin: {:?}",
+            method.authorize_origins
+        );
+    }
 }
 
 /// Design-review condition (1): a redirect login whose provider settings name no identity-provider

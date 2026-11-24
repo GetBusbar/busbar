@@ -110,8 +110,10 @@ fn plugins_md_names_redirect_and_credential_sign_in() {
 
 /// Review item 6 and design-review conditions (1), (5) and (7): the pages say what core checks and
 /// what the plugin checks (core the state, the plugin the nonce), that the browser is sent only to
-/// an origin the provider's settings name, that redirect begins and form submissions share one
-/// per-source budget, and that hosted login without `auth.signing_key` is refused.
+/// the origin of the authorization endpoint the provider's settings name (doctor ruling on R4: no
+/// other setting qualifies, and a redirect provider whose settings name none is refused at boot),
+/// that redirect begins and form submissions share one per-source budget, and that hosted login
+/// without `auth.signing_key` is refused.
 #[test]
 fn the_pages_state_who_checks_what_and_the_hosted_login_refusals() {
     for (page, text) in [
@@ -126,7 +128,8 @@ fn the_pages_state_who_checks_what_and_the_hosted_login_refusals() {
         for needed in [
             "checks the state before the plugin is called",
             "the plugin checks the nonce",
-            "origin the provider's settings name",
+            "only to the origin of the authorization endpoint the provider's settings name",
+            "settings name no authorization endpoint",
         ] {
             assert!(text.contains(needed), "{page} does not say {needed:?}");
         }
@@ -137,7 +140,8 @@ fn the_pages_state_who_checks_what_and_the_hosted_login_refusals() {
         .expect("docs/configuration.md has the identity-providers `browser_login` row");
     for needed in [
         "refused without `auth.signing_key`",
-        "origin the provider's settings name",
+        "only to the origin of the authorization endpoint the provider's settings name",
+        "settings name no authorization endpoint",
     ] {
         assert!(
             row.contains(needed),
