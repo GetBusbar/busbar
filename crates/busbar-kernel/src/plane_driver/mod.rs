@@ -119,7 +119,8 @@ pub struct CoreAudit;
 
 impl AuditSink for CoreAudit {
     fn record(&self, action: &str, resource: &str, outcome: &'static str, principal: &str) {
-        crate::audit::auditlog::emit_admin_hostless_now(action, resource, outcome, principal);
+        // A unit row: queued or HELD in order, never dropped (PERF-1-AUDIT C.2).
+        crate::audit::auditlog::emit_unit_row_now(action, resource, outcome, principal);
     }
 }
 

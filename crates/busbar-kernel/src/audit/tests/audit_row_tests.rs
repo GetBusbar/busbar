@@ -516,6 +516,7 @@ const fn within(file: &'static str, at: &'static str, take: Take) -> Emitter {
 const EMITTERS: &[Emitter] = &[
     every("record_by(", Take::Arg(0)),
     every("emit_admin_hostless_now(", Take::Arg(0)),
+    every("emit_unit_row_now(", Take::Arg(0)),
     every("try_emit_admin_hostless_now(", Take::Arg(0)),
     every("emit_admin_hostless(", Take::Arg(1)),
     every("emit_admin_hostless_from(", Take::Arg(1)),
