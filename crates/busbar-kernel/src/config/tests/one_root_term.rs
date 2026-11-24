@@ -120,7 +120,6 @@ nested:
 const RESERVED_BLOCK: &str = "\
 hooks: [h]
 upstream_credentials: own
-usage_observations: { m1: { accounting_namespace: ns, classes: [calls], reserve_nanos: 1 } }
 routes: { '1': { auth_instances: [a] } }
 pools: { p: { members: [m1], breaker: { trip: 3 }, gates: [g] } }
 work: { max_live: 4, retain_s: 60 }
@@ -131,10 +130,9 @@ insecure_transport: { accept: plaintext, reason: lab }
 
 /// Core's top-level words in every plane block. The member-set key (`pools` in [`RESERVED_BLOCK`]) is
 /// no word of these: it is core's in a block because that block's plane declared it ([`DECLARED_SET_KEY`]).
-const TOP_LEVEL_RESERVED: [&str; 8] = [
+const TOP_LEVEL_RESERVED: [&str; 7] = [
     "hooks",
     "upstream_credentials",
-    "usage_observations",
     "routes",
     "work",
     "rate_card",
