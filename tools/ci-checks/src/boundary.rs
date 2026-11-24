@@ -161,6 +161,8 @@ pub(crate) struct Vocab {
     pub compounds: Vec<String>,
     /// S2, S7, S9, S12: the protocols core serves itself (each entry naming an `issuer_crate:`).
     pub issuers: Vec<Issuer>,
+    /// S13: the names that hold a provider protocol word or a list of them (core's and the entries' stated ones).
+    pub protocol_names: super::protocol_opaque::ProtocolNames,
 }
 
 /// One protocol core serves itself, as its `plugins.yaml` entry states it.
@@ -196,6 +198,7 @@ impl Vocab {
         let kind: BTreeSet<String> = KIND_WORDS.iter().map(|w| normalize(w)).collect();
         let mut vocab = Vocab {
             identity: super::fleet::plugin_words(plugins_yaml, extra),
+            protocol_names: super::protocol_opaque::ProtocolNames::new(&registry),
             compounds: registry
                 .core_compounds
                 .iter()
@@ -1098,7 +1101,7 @@ pub(crate) fn core_file_findings(
         emit(
             &mut findings,
             rel,
-            super::protocol_opaque::protocol_literal_hits(file),
+            super::protocol_opaque::protocol_literal_hits(file, &vocab.protocol_names),
             "S13 protocol-word-opaque",
             "core branches on a provider protocol word: ",
         );
