@@ -504,7 +504,7 @@ pub struct Answer {
     /// unit's output gates have read it.
     pub output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
     /// OUTPUT-GATE: the plane said this answer hands the client content its OUTPUT does not state
-    /// (OUTPUT_UNREAD: an image, audio, a block it does not model). Core refuses the window it is in.
+    /// (OUTPUT_UNREAD: an image, audio, a block it does not represent). Core refuses the window it is in.
     pub unread: bool,
     pub finish: bool,
     /// An item a later slice drives (intents, accounting, upstream exchanges, records).
@@ -1981,7 +1981,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     }
 
     /// `probe`: opens a health-probe session on one member; its answer is an `upstream` answer (a minimal request
-    /// in the target's dialect, or ATT_DECLINE).
+    /// in the target's protocol, or ATT_DECLINE).
     pub fn probe(
         calls: &'k K,
         target: &TargetIn<'_>,
@@ -2203,7 +2203,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
 
     /// Core ends this live session itself, for `reason` (END_*): a plane that stated D_ENDING is handed
     /// `piece(FROM_CORE, 0, P_ENDING, EndingRec)` once, and its answer (its last to-client records, in the
-    /// client's dialect) is returned for the driver to write before the end. `None`: the plane states no
+    /// client's protocol) is returned for the driver to write before the end. `None`: the plane states no
     /// D_ENDING, refused or failed the piece, or answered a record a last answer may not carry (an upstream
     /// record, an intent, a FORWARD), or was told already (the piece is sent at most once per session): the
     /// unit ends the same way, with no last message.
