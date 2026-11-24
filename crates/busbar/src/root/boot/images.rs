@@ -759,6 +759,12 @@ pub(crate) fn process() -> Result<Arc<ProcessResources>, String> {
                     busbar_contract::kinds::codes::KindCode::Auth,
                 )
             });
+            // PLUGIN-FAULT-POLICY v3 N7: an open plane instance's 503 states its remaining cooldown as Retry-After.
+            busbar_kernel::refusal::set_open_plane_cooldown(|| {
+                busbar_plugin_loader::instance::open_cooldown_remaining(
+                    busbar_contract::kinds::codes::KindCode::Plane,
+                )
+            });
             // PLUGIN-FAULT-POLICY v3 N8: each instance's breaker on /metrics.
             busbar_kernel::breaker_readout::set_plugin_breakers(plugin_breaker_readings);
             ProcessResources::new().map(Arc::new)

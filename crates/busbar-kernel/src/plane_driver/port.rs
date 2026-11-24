@@ -1205,6 +1205,32 @@ pub(crate) fn refusal_of(
     refusals.for_port(route, error)
 }
 
+/// A port error's refusal of a request: core's refusal ([`refusal_of`]) rendered by the plane, or in core's own words
+/// when it cannot. PLUGIN-FAULT-POLICY v3 N7: an open plugin instance (`Quarantined`, 503) also states
+/// `Retry-After` = the open plane's remaining cooldown, at least 1 s. Cold: only a refused request builds it.
+pub(crate) fn port_refused<K: super::port_session::Calls + ?Sized>(
+    route: u32,
+    calls: &K,
+    req: &PlaneIn<'_>,
+    body: &[u8],
+    error: &PortError,
+    refusals: &dyn RefusalMap,
+    effects: &dyn Effects,
+) -> (ClientRefusal, Vec<ToClient>) {
+    let refusal = refusal_of(route, error, refusals);
+    let mut items = super::port_auth::refuse_request(calls, req, body, &refusal, effects);
+    if matches!(
+        error,
+        PortError::Call(busbar_plugin_abi::fail::CallError::Quarantined)
+    ) {
+        super::port_serve::stamp_retry_after(
+            &mut items,
+            Some(crate::refusal::open_plane_retry_after()),
+        );
+    }
+    (refusal, items)
+}
+
 /// Preserve the current authority's refusal vocabulary at the original route renderer.
 fn selected_refusal(
     route: u32,
@@ -2427,11 +2453,17 @@ async fn serve_session(
                 }))
             }
             Err(SessionError::Port(error)) => {
-                let decision = refusal_of(route.route, &error, refusals);
+                let (decision, items) = port_refused(
+                    route.route,
+                    port,
+                    &req,
+                    &http.body,
+                    &error,
+                    refusals,
+                    &effects,
+                );
                 Ok(Served::Refused(Refused {
-                    items: super::port_auth::refuse_request(
-                        port, &req, &http.body, &decision, &effects,
-                    ),
+                    items,
                     decision,
                     failed: !matches!(error, PortError::Refused { .. }),
                 }))
@@ -2652,9 +2684,9 @@ async fn drive_session(
             }))
         }
         Err(SessionError::Port(error)) => {
-            let refusal = refusal_of(route, &error, refusals);
+            let (refusal, items) = port_refused(route, port, req, body, &error, refusals, effects);
             Ok(Served::Refused(Refused {
-                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
+                items,
                 failed: !matches!(error, PortError::Refused { .. }),
                 decision: refusal,
             }))
