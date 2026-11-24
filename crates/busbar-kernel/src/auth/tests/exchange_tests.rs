@@ -665,8 +665,11 @@ async fn suppressed_exchange_refusal_repeats_are_counted_not_lost() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
     const S: u64 = 1_000_000_000;
     let f = Fixture::new("count");
-    let at =
-        |secs: u64| audit_exchange_refusal_at(&ExchangeError::Unbound, &f.module, &f.id, secs * S);
+    // The test's own table: the process sweep never moves its injected clock.
+    let table = std::sync::Mutex::new(RefusalWindows::new());
+    let at = |secs: u64| {
+        audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &f.id, secs * S)
+    };
     at(100);
     at(101);
     at(130);
@@ -754,4 +757,75 @@ async fn an_unsafe_subject_is_never_written_whatever_the_refusal_reason() {
             "the unsafe subject {written:?} is no window key"
         );
     }
+}
+
+const WINDOW_S: u64 = REFUSAL_AUDIT_WINDOW_NS / 1_000_000_000;
+const SEC: u64 = 1_000_000_000;
+
+/// CODES-C4 (designer 1, point 2): a count owed by a key nobody refuses again is written by itself
+/// once its window has expired, with no further refusal of that key.
+#[tokio::test]
+async fn a_suppressed_count_is_written_without_another_refusal_of_that_key() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let table = std::sync::Mutex::new(RefusalWindows::new());
+    let f = Fixture::new("owed");
+    for secs in [100, 101, 102] {
+        audit_exchange_refusal_at(
+            &table,
+            &ExchangeError::Unbound,
+            &f.module,
+            &f.id,
+            secs * SEC,
+        );
+    }
+    assert_eq!(rows_for(&f.resource("unbound")).await.len(), 1);
+    sweep_refusal_windows_at(&table, (100 + WINDOW_S - 1) * SEC);
+    assert!(
+        rows_for(&f.resource("unbound;suppressed=2"))
+            .await
+            .is_empty(),
+        "a window still open owes nothing yet"
+    );
+    sweep_refusal_windows_at(&table, (100 + WINDOW_S) * SEC);
+    let rows = rows_for(&f.resource("unbound;suppressed=2")).await;
+    assert_eq!(
+        rows.len(),
+        1,
+        "the owed count is written by the sweep: {rows:?}"
+    );
+    assert_eq!(rows[0].outcome, "rejected");
+    assert_eq!(rows[0].principal, f.id);
+    sweep_refusal_windows_at(&table, (100 + 3 * WINDOW_S) * SEC);
+    assert_eq!(
+        rows_for(&f.resource("unbound;suppressed=2")).await.len(),
+        1,
+        "an owed count is written once"
+    );
+}
+
+/// CODES-C4 (designer 1, point 2): every window, owing a count or not, leaves the table once it has
+/// expired, so a full table never stays full.
+#[tokio::test]
+async fn the_table_empties_after_the_windows_expire() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let table = std::sync::Mutex::new(RefusalWindows::new());
+    let f = Fixture::new("empties");
+    for n in 0..8u64 {
+        let id = format!("{}-{n}", f.id);
+        audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 100 * SEC);
+        if n % 2 == 0 {
+            audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 101 * SEC);
+        }
+    }
+    assert_eq!(table.lock().unwrap().len(), 8);
+    sweep_refusal_windows_at(&table, (101 + WINDOW_S) * SEC);
+    assert!(
+        table.lock().unwrap().is_empty(),
+        "expired windows are removed, those that owed a count included"
+    );
+    assert_eq!(
+        rows_for(&f.resource("unbound;suppressed=1")).await.len(),
+        4,
+        "each owed count was written before its window left"
+    );
 }
