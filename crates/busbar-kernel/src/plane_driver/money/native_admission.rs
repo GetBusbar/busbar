@@ -141,9 +141,10 @@ impl Drop for PendingAdmission {
             let observer = self.observer.as_deref();
             self.gov.refund_charge_observed(grant.charge(), observer);
             self.gov.release_request_observed(grant.charge(), observer);
-            // The final grant reference then releases the actual concurrency and shutdown hold.
-            drop(grant);
+            // Today's order (the tuple's field order): the money, then the final grant reference,
+            // which releases the actual concurrency and shutdown hold.
             drop(money);
+            drop(grant);
         }
     }
 }
