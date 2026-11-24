@@ -3,6 +3,7 @@
 
 //! SETTINGS SENSITIVITY: every plugin setting is SENSITIVE unless its plugin declares it public
 
+pub use busbar_artifact_metadata::settings_schema::MAX_SETTINGS_SCHEMA_BYTES;
 use std::collections::BTreeSet;
 
 /// The schema keyword that declares a root setting public.

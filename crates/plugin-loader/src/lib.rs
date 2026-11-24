@@ -266,6 +266,11 @@ mod work_tally_tests;
 #[deny(unsafe_code)]
 mod judge_credential_tests;
 
+#[cfg(test)]
+#[path = "tests/test_host_exit_tests.rs"]
+#[deny(unsafe_code)]
+mod test_host_exit_tests;
+
 /// Process-owned MIN-3 resources.
 pub mod process;
 

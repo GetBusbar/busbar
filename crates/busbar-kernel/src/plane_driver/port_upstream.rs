@@ -146,21 +146,13 @@ impl FromIterator<Need> for Needs {
 
 impl From<Vec<Need>> for Needs {
     fn from(needs: Vec<Need>) -> Self {
-        let mut held = Self::default();
-        for need in needs {
-            held.raise(need);
-        }
-        held
+        needs.into_iter().collect()
     }
 }
 
 impl<const N: usize> From<[Need; N]> for Needs {
     fn from(needs: [Need; N]) -> Self {
-        let mut held = Self::default();
-        for need in needs {
-            held.raise(need);
-        }
-        held
+        needs.into_iter().collect()
     }
 }
 

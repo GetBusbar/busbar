@@ -20,8 +20,8 @@ pub fn domain_fingerprint(
     let declaration = schema
         .get(DOMAIN_ANNOTATION)
         .ok_or("principal format requires declared non-secret identity domain fields")?;
-    let fields: Vec<DomainField> = serde_json::from_value(declaration.clone())
-        .map_err(|_| "invalid principal domain field declaration")?;
+    let fields: Vec<DomainField> =
+        Vec::deserialize(declaration).map_err(|_| "invalid principal domain field declaration")?;
     if fields.is_empty() || fields.len() > 32 {
         return Err("principal domain declaration requires 1..32 fields".into());
     }
@@ -78,7 +78,7 @@ pub fn domain_fingerprint(
                 "principal domain fields must contain non-secret configuration values".into(),
             );
         }
-        values.push(value.clone());
+        values.push(value);
     }
     let mut value = crate::plugin_settings::Tree(
         serde_json::to_value((fields, values)).map_err(|error| error.to_string())?,

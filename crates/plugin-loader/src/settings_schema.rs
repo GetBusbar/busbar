@@ -6,13 +6,16 @@ pub use busbar_contract::settings_public::SECRET_NAME_HINTS;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub use busbar_artifact_metadata::settings_schema::statement_schema;
+use busbar_artifact_metadata::settings_schema::MAX_SETTINGS_SCHEMA_BYTES;
 
 /// The rules an authoritative settings schema meets, whatever carries it (a Statement's settings_schema, a
 /// MIN-3 describe's D_SCHEMA: IF r29 l.2764, core's D_SCHEMA validator): at most 262144 bytes of UTF-8 JSON
 /// that is a JSON Schema object or boolean. `what` names the carrier in the refusal.
 pub(crate) fn authoritative_schema(bytes: &[u8], what: &str) -> Result<String, String> {
-    if bytes.len() > 256 * 1024 {
-        return Err(format!("{what} exceeds the 262144-byte cap"));
+    if bytes.len() > MAX_SETTINGS_SCHEMA_BYTES {
+        return Err(format!(
+            "{what} exceeds the {MAX_SETTINGS_SCHEMA_BYTES}-byte cap"
+        ));
     }
     let text = std::str::from_utf8(bytes).map_err(|_| format!("{what} is not UTF-8"))?;
     let value: serde_json::Value =

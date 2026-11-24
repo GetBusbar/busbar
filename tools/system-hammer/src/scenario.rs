@@ -5,10 +5,11 @@
 //! Suites (`scenarios/suites.yaml`) are named lists of scenarios.
 //!
 //! Placeholders are `{NAME}` tokens: `{LISTEN}`, `{ADMIN}` (host:port), `{MOCK}` (the mock's
-//! base URL), `{MOCK_ADDR}`, `{WORK}`, every variable `far-ends.yaml` states (`{SIGNER_KEY}`,
-//! ...), every variable a setup step saves (`{KEY}`, `{AT}`, ...), every docker service's
-//! `{<VAR>}` host port, and
-//! `{PAD}` (a request body's `pad` bytes of filler).
+//! base URL), `{MOCK_ADDR}`, `{WORK}`, `{ADMIN_BEARER}` and `{ADMIN_BEARER_SHA256}` (the operator
+//! token and its SHA-256, the digest 1.6 states it as), every variable
+//! `far-ends.yaml` states (`{SIGNER_KEY}`, ...), every variable a setup step saves (`{KEY}`,
+//! `{AT}`, ...), every docker service's `{<VAR>}` host port, and `{PAD}` (a request body's `pad`
+//! bytes of filler).
 
 use crate::driver::{Proto, Req, Shape};
 use crate::mock::MockConfig;
@@ -89,11 +90,21 @@ fn one() -> usize {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Step {
-    /// POST /api/v1/admin/keys `{name, group}`; saves the plaintext key as `{<as>}`.
+    /// POST /api/v1/admin/keys `{name, group, allowed_<kind>: ["*"]...}`; saves the plaintext key as
+    /// `{<as>}`. `allow` names the plane root terms the key is granted every item of (the
+    /// scenario files name them): a 1.6 key reaches only what an `allowed_*` grant
+    /// names, so a key minted with none is refused (403) on every data route. A term is written as
+    /// `allowed_<term>` exactly (never pluralised).
     MintKey {
         #[serde(rename = "as")]
         save_as: String,
         group: String,
+        #[serde(default)]
+        allow: Vec<String>,
+        /// The audience the key is bound to at mint (`audience`, placeholders filled): a plane
+        /// that binds one admits only a key minted for it.
+        #[serde(default)]
+        audience: Option<String>,
     },
     /// The audience-bound bearer a plane's own ingress takes: the minted key's
     /// claims plus `a: <aud>`, re-signed with the node signing key.
@@ -519,13 +530,18 @@ mod tests {
                     .flat_map(|c| &c.requests)
                     .map(|r| format!("{} {}\n", r.path, r.body))
                     .collect();
+                // The first `models:` block: the root one (1.5) or `pools.models` (1.6).
+                let indent = |l: &str| l.len() - l.trim_start().len();
+                let head = s.config.lines().find(|l| l.trim() == "models:");
+                let at = head.map_or(0, indent);
+                assert!(head.is_some(), "{n}: the mix configures no models");
                 for line in s
                     .config
                     .lines()
-                    .skip_while(|l| l.trim_end() != "models:")
+                    .skip_while(|l| l.trim() != "models:")
                     .skip(1)
-                    .take_while(|l| l.starts_with("  "))
-                    .filter(|l| !l.starts_with("   "))
+                    .take_while(|l| indent(l) > at)
+                    .filter(|l| indent(l) == at + 2)
                 {
                     let m = line.trim().split(':').next().unwrap();
                     assert!(
@@ -684,20 +700,30 @@ mod tests {
                 continue;
             };
             let is = |k: &Yv, name: &str| matches!(k, Yv::Str(s) if s == name);
-            let models: Vec<String> = map
-                .iter()
-                .find(|(k, _)| is(k, "models"))
-                .map(|(_, v)| match v {
-                    Yv::Map(m) => m
-                        .iter()
-                        .filter_map(|(k, _)| match k {
-                            Yv::Str(s) => Some(s.clone()),
-                            _ => None,
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                })
-                .unwrap_or_default();
+            let names_under = |m: &[(Yv, Yv)], key: &str| -> Vec<String> {
+                m.iter()
+                    .find(|(k, _)| is(k, key))
+                    .map(|(_, v)| match v {
+                        Yv::Map(m) => m
+                            .iter()
+                            .filter_map(|(k, _)| match k {
+                                Yv::Str(s) => Some(s.clone()),
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    })
+                    .unwrap_or_default()
+            };
+            // 1.5 configures models at the root, 1.6 under `pools.models` (its rate card beside
+            // them at `pools.rate_card`).
+            let mut models = names_under(&map, "models");
+            for (k, v) in map.iter_mut() {
+                if let (true, Yv::Map(pools)) = (is(k, "pools"), v) {
+                    models.extend(names_under(pools, "models"));
+                    pools.retain(|(k, _)| !is(k, "models") && !is(k, "rate_card"));
+                }
+            }
             map.retain(|(k, _)| !is(k, "models") && !is(k, "rate_card"));
             let cfg = Yv::Map(map);
             let mut refs = Vec::new();

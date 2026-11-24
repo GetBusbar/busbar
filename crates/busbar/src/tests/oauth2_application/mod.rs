@@ -540,9 +540,7 @@ async fn try_build_application(
     // `test_recording_plane` row) as any dropped-in plane arrives, and binds its route to this
     // deployment's public URL below.
     let recording = resource_auth.then(|| {
-        busbar_plugin_loader::test_host::needs_dropped_in_plugins(
-            "BUSBAR_TEST_PLANE_RECORDING_CDYLIB",
-        );
+        crate::root::exit::needs_dropped_in_plugins("BUSBAR_TEST_PLANE_RECORDING_CDYLIB");
         let image = std::path::PathBuf::from(
             std::env::var_os("BUSBAR_TEST_PLANE_RECORDING_CDYLIB")
                 .expect("BUSBAR_TEST_PLANE_RECORDING_CDYLIB names the recording plane image"),
