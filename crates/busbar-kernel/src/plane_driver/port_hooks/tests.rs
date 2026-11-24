@@ -490,7 +490,7 @@ fn rewrites_drop_stale_shape_and_overlay_only_actual_plane_facts() {
     ]);
     let mut answer = Answer::default();
     answer.facts = vec![(PJ_TOTAL_CHARS, FactVal::U(3))];
-    projected.rewritten(b"new".to_vec().into(), &answer);
+    projected.rewritten(b"new".to_vec().into(), &mut answer);
     assert_eq!(
         projected.conversation.as_deref().map(|bytes| &**bytes),
         Some(&b"new"[..])
@@ -520,10 +520,10 @@ fn a_plane_stated_projection_is_kept_by_name_and_type_and_shaped_off_with_the_en
     ];
     answer.content = Some(("chat1".into(), b"doc".to_vec().into()));
     let mut projected = Projection::default();
-    projected.absorb(&answer);
+    projected.absorb(&mut answer);
     let mut again = Answer::default();
     again.fields = vec![("turns".into(), "2".into())];
-    projected.absorb(&again);
+    projected.absorb(&mut again);
     assert_eq!(
         projected.fields,
         vec![
@@ -574,7 +574,7 @@ fn deferred_answers_keep_latest_expect_and_declared_defaults_without_fabricating
             amount,
             scale,
         });
-        projection.absorb(&answer);
+        projection.absorb(&mut answer);
     }
     let mut out = Vec::new();
     quantities(&classes, &projection.expects, &mut out).unwrap();
@@ -1305,7 +1305,7 @@ fn each_units_least_remaining_budget_is_lent_by_name_and_no_plane_can_state_it()
     let mut answer = Answer::default();
     answer.fields = vec![("budget.widget_points.remaining".into(), "999".into())];
     let mut projected = Projection::default();
-    projected.absorb(&answer);
+    projected.absorb(&mut answer);
     lend_unit_facts(
         &mut projected,
         &crate::plane_driver::usage::UnitEstimates::default(),
@@ -1340,7 +1340,7 @@ fn a_retired_projection_key_is_not_absorbed() {
     let mut projected = projection();
     let mut answer = Answer::default();
     answer.facts = vec![(retired, FactVal::U(64)), (PJ_TOTAL_CHARS, FactVal::U(3))];
-    projected.absorb(&answer);
+    projected.absorb(&mut answer);
     assert!(projected.facts.contains(&(PJ_TOTAL_CHARS, FactVal::U(3))));
     assert!(!projected.facts.iter().any(|(key, _)| *key == retired));
 }

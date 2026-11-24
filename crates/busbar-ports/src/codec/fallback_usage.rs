@@ -143,9 +143,12 @@ impl<'a> Declaration<'a> {
         self.want_keys.iter().any(|declared| &**declared == name)
     }
 
-    /// Whether `key` is a PROJECT_FIELD name this plane declared.
-    pub fn is_project_key(self, key: &str) -> bool {
-        self.project_keys.iter().any(|declared| &**declared == key)
+    /// The index of `key` among the PROJECT_FIELD names this plane declared (D_PROJECT_KEY*, in describe
+    /// order); `None` when it declared no such name.
+    pub fn project_key_index(self, key: &str) -> Option<usize> {
+        self.project_keys
+            .iter()
+            .position(|declared| &**declared == key)
     }
 
     /// The same declaration with the type of the output document the plane declared (D_OUTPUT_CONTENT_TYPE,
