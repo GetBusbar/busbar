@@ -255,6 +255,9 @@ pub const PLANE_CHANNEL_UNATTRIBUTED_TOTAL: &str = "busbar_plane_channel_unattri
 /// Channel messages dropped because the receiving slot's queue was full.
 pub const PLANE_CHANNEL_SLOT_FULL_TOTAL: &str = "busbar_plane_channel_slot_full_total";
 
+/// Plane JUDGE lookups refused for being past a plane instance's lookup allowance (BUSBAR-7114; no labels).
+pub const PLANE_JUDGE_RATE_LIMITED_TOTAL: &str = "busbar_plane_judge_rate_limited_total";
+
 /// Messages refused before they were written because a line break inside would make them more than one framed
 /// message: a plane channel write, or a line of busbar's own standard output.
 pub const LINE_BREAK_REFUSED_TOTAL: &str = "busbar_line_break_refused_total";
