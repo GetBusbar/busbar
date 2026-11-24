@@ -1862,7 +1862,7 @@ impl PlaneMoney {
         }
         if added != 0 {
             let label = match limit {
-                busbar_contract::kept::Text::Fixed(word) => metrics::SharedString::const_str(*word),
+                busbar_contract::kept::Text::Fixed(word) => metrics::SharedString::const_str(word),
                 busbar_contract::kept::Text::Shared(shared) => {
                     metrics::SharedString::from(Arc::clone(shared))
                 }
