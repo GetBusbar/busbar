@@ -25,8 +25,13 @@ impl Node {
     /// request path rendered for this refusal). The healthy check is the journal's lock-free flag
     /// ([`RuntimeJournal::admits_money`]); only a refusal does more. A node with no journal bound
     /// admits, as the old path did.
+    ///
+    /// `now` is the request's ONE admitted clock reading (charter: one clock read for decisions);
+    /// the gate reads no clock of its own (designer 1A, MW REVIEW 15:07 change 3).
     #[inline]
-    pub(crate) fn money_gate(&self) -> Result<(), ClientRefusal> {
+    pub(crate) fn money_gate(&self, now: tokio::time::Instant) -> Result<(), ClientRefusal> {
+        // RED STUB (SW-CLOCK): the reading is taken but not yet used.
+        let _ = now;
         // THE SWITCH (designer 1 point 2): money has its OWN latch (its writer's stall on the
         // watermark, and its bounded outbox), judged with or without a journal.
         // MW's ONE latch, judged AT THE GATE from its atomics (oldest unsaved tail, last committed
@@ -50,6 +55,15 @@ impl Node {
             Some(journal) if !journal.admits_money() => Err(self.refuse_money(journal)),
             _ => Ok(()),
         }
+    }
+
+    /// The instant [`Self::money_gate`] judges at, from a request's admitted reading on the node's
+    /// monotonic clock (`mono_ns`, `store::monotonic_ns`). Arithmetic on the clock's fixed origin
+    /// (`mono_instant::instant_at`): it reads nothing.
+    #[inline]
+    #[must_use]
+    pub(crate) fn money_instant(mono_ns: u64) -> tokio::time::Instant {
+        tokio::time::Instant::from_std(busbar_contract::mono_instant::instant_at(mono_ns))
     }
 
     /// The money writer's own refusal (stall past the one limit, or its outbox full).

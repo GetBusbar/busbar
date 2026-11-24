@@ -94,7 +94,7 @@ async fn a_failing_money_writer_past_the_stall_limit_refuses_billable_counted_co
             waited += step;
         }
         assert!(
-            node.money_gate().is_ok(),
+            node.money_gate(tokio::time::Instant::now()).is_ok(),
             "a money writer failing for less than the limit refuses nothing"
         );
         // Past the limit: the next failed tick latches.
@@ -105,7 +105,7 @@ async fn a_failing_money_writer_past_the_stall_limit_refuses_billable_counted_co
         let before = node.money_refusals();
         for _ in 0..3 {
             let refused = node
-                .money_gate()
+                .money_gate(tokio::time::Instant::now())
                 .expect_err("past the stall limit billable work is refused");
             assert_eq!(refused.status, 503, "{refused:?}");
         }
@@ -127,7 +127,7 @@ async fn a_failing_money_writer_past_the_stall_limit_refuses_billable_counted_co
             tokio::time::sleep(step).await;
         }
         assert!(
-            node.money_gate().is_ok(),
+            node.money_gate(tokio::time::Instant::now()).is_ok(),
             "recovered alone after the next good commit"
         );
         assert!(!node.tails.holds(), "the tail committed exactly once");
@@ -160,11 +160,14 @@ async fn the_money_outbox_bound_refuses_billable_and_counts_each_refusal() {
         .bind(writer, Arc::clone(&latch))
         .expect("bound once");
     faults.refusing.store(true, Ordering::SeqCst);
-    assert!(node.money_gate().is_ok(), "nothing held");
+    assert!(
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
+        "nothing held"
+    );
     node.tails.hand(tail(1));
     node.tails.hand(tail(1));
     assert!(
-        node.money_gate().is_ok(),
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
         "two handed but not yet counted by the flusher: no request is refused for a count it raced"
     );
     let _ = node.tails.commit().await;
@@ -175,7 +178,7 @@ async fn the_money_outbox_bound_refuses_billable_and_counts_each_refusal() {
     );
     let before = node.money_refusals();
     for _ in 0..2 {
-        node.money_gate()
+        node.money_gate(tokio::time::Instant::now())
             .expect_err("past the outbox bound billable work is refused");
     }
     assert_eq!(node.money_refusals() - before, 2, "each refusal is counted");
@@ -187,5 +190,8 @@ async fn the_money_outbox_bound_refuses_billable_and_counts_each_refusal() {
         busbar_kernel::governance::batch::final_flush::Pass::Applied
     ));
     assert!(!node.tails.holds(), "both tails committed");
-    assert!(node.money_gate().is_ok(), "under the bound again: admitted");
+    assert!(
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
+        "under the bound again: admitted"
+    );
 }
