@@ -143,3 +143,50 @@ fn store_row_operation_unwind_wipes_the_abandoned_input_and_scratch() {
     assert!(interrupted.is_err());
     proof.assert_absent("Store row operation unwind");
 }
+
+/// S5 witness: a value copied into the row by libc `memcpy` stays in caller-saved vector registers
+/// (aarch64 glibc: a 65..=128-byte copy leaves bytes 32..64 in q4/q5), and the first unwind of a
+/// process resolves libgcc_s's lazily bound symbols through `_dl_runtime_resolve`, which saves q0..q7
+/// on a stack nothing wipes. Only the first unwind of a process shows it (a warm-up panic or
+/// `LD_BIND_NOW` hides it), so the row is written and the writer panics in a child process of its
+/// own, the first panic there, with lazy binding on. The canary must be nowhere in that process.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn store_row_first_unwind_of_the_process_leaves_no_value_on_the_stack() {
+    const CHILD: &str = "BUSBAR_STORE_ROW_COLD_UNWIND";
+    const NAME: &str =
+        "store_rows::store_row_first_unwind_of_the_process_leaves_no_value_on_the_stack";
+    if std::env::var_os(CHILD).is_some() {
+        let proof = WipeProof::new();
+        {
+            let value = payload(&proof);
+            let mut scratch = SecureVec::new();
+            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                write_row(&mut RowObserver(Outcome::Panic), &mut scratch, b"k", &value)
+            }));
+            assert!(
+                unwound.is_err(),
+                "the writer panicked after observing the row"
+            );
+            assert!(scratch.is_empty());
+            drop(scratch);
+            drop(value);
+        }
+        proof.assert_absent("Store row value after the process's first (cold) unwind");
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let child = std::process::Command::new(exe)
+        .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .env_remove("LD_BIND_NOW")
+        .output()
+        .expect("run the cold-unwind child");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    let stderr = String::from_utf8_lossy(&child.stderr);
+    assert!(
+        child.status.success() && stdout.contains("1 passed"),
+        "cold-unwind child failed (status {:?}):\n{stdout}\n{stderr}",
+        child.status
+    );
+}
