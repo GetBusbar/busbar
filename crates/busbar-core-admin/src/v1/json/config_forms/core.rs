@@ -228,6 +228,66 @@ mod tests {
         )
     }
 
+    /// Fails on any member named "", any `required` entry "" and any runtime-validation text that
+    /// starts with a blank (a sentence whose leading key word was empty).
+    fn assert_no_empty_names(at: &str, value: &Value) {
+        match value {
+            Value::Object(members) => {
+                for (key, member) in members {
+                    assert!(!key.is_empty(), "{at} has a member named \"\": {value}");
+                    if key == "required" {
+                        if let Some(items) = member.as_array() {
+                            assert!(
+                                items.iter().all(|item| item.as_str() != Some("")),
+                                "{at}.required names \"\": {member}"
+                            );
+                        }
+                    }
+                    if key == "x-busbar-runtime-validation" {
+                        if let Some(items) = member.as_array() {
+                            assert!(
+                                items.iter().all(|item| !item
+                                    .as_str()
+                                    .is_some_and(|text| text.starts_with(char::is_whitespace))),
+                                "{at}.{key} has a text with an empty leading word: {member}"
+                            );
+                        }
+                    }
+                    assert_no_empty_names(&format!("{at}.{key}"), member);
+                }
+            }
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    assert_no_empty_names(&format!("{at}[{index}]"), item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// O2 / C5: the compact limit scope key is the kind core's own member set table is judged by
+    /// (`endpoints::core_table_kind`), read from the declarations. Where no plane declares one (this
+    /// crate's test process seats no plane) the forms carry no scope key at all: a form key built
+    /// from a declared kind is omitted, never emitted as a member named "".
+    #[test]
+    fn limit_forms_omit_the_scope_key_when_no_plane_declares_a_kind() {
+        assert_eq!(
+            busbar_kernel::endpoints::core_table_kind(),
+            "",
+            "this test process seats no plane"
+        );
+        let mut defs = Map::new();
+        definitions(&mut defs);
+        for name in ["Limit", "Group", "ChildDefault"] {
+            assert_no_empty_names(name, &defs[name]);
+        }
+        let mut components = Map::new();
+        insert_components(&mut components);
+        for name in ["ConfigInputLimit", "ConfigInputGroup"] {
+            assert_no_empty_names(name, &components[name]);
+        }
+    }
+
     #[test]
     fn plane_route_unread_output_permission_schema_requires_a_boolean() {
         let route = compiled("PlaneRoute");
