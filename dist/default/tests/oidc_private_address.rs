@@ -426,6 +426,7 @@ impl OidcRig {
             limits: InstanceLimits::default(),
             public_url: None,
             caller_upstreams: &[],
+            token_exchange_upstreams: &[],
             route_auth: None,
             store_migration: None,
         };
@@ -453,6 +454,7 @@ impl OidcRig {
             limits: InstanceLimits::default(),
             public_url: None,
             caller_upstreams: &[],
+            token_exchange_upstreams: &[],
             route_auth: None,
             store_migration: None,
         };

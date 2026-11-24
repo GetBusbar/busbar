@@ -78,6 +78,7 @@ async fn open_config_store(
         ),
         public_url: None,
         caller_upstreams: &[],
+        token_exchange_upstreams: &[],
         route_auth: None,
     };
     opener
