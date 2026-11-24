@@ -543,10 +543,11 @@ entry segment and metering day holding that instant — never in the window or c
 correction is made. It fails closed: a future arrival epoch, an epoch no card entry covers, an `entry` other than the one
 the unit's counts were dated with, a window that no longer holds the counts a downward delta moves,
 or a count taken below zero is refused `400 invalid_request` with a message saying why, and nothing
-is applied. The body also names the **`pool`** the unit was dispatched through, and it is
-required: a pool-scoped group budget for that pool takes the correction as well as the group-wide
+is applied. The body also names the member set the unit was dispatched through, under the scope kind
+its plane declares (the llm plane's **`pool`**), and it is
+required: a set-scoped group budget for that set takes the correction as well as the group-wide
 budgets, so `/groups/{name}/usage` and the `/metrics` bucket gauges agree with `/admin/usage`
-afterwards. A missing pool, or one this node has not configured, is refused `400 invalid_request`
+afterwards. A missing member set, or one this node has not configured, is refused `400 invalid_request`
 with a message naming the fault. `POST /api/v1/admin/ledger/amend-rate-history` appends a correction to the dated
 rate-card history, attributed to the authenticated admin principal (it carries no signature). The
 body takes `effective_from` and `effective_until` (epoch milliseconds; the window must be closed
@@ -960,7 +961,7 @@ With no store/keys, one unambiguous rule: `GET /keys` answers `200` with an empt
 
 ## Groups
 
-The `groups:` limit tree, where every limit lives (keys are pure auth), is fully readable and mutable at runtime under `/api/v1/admin/groups`. Reads are `read-only` scope; every mutation is `full`. The read shape (`GroupView`) is `{name, parent?, enabled, limits, child_default?}`; each limit is projected **explicitly** as `{metric, amount, per?, pool?, on_exhaust?, downgrade_to?}` (`metric` ∈ `requests`|`tokens`|`budget`|`concurrent`; `per` absent only for `concurrent`; `pool` present only on a pool-scoped limit). The config file's compact `{ budget: 3000, per: month }` form is write-side sugar, a consumer never has to know the metric is the map key. The **write** verbs accept a `GroupCfg` verbatim: paste a `groups:` block from config.yaml.
+The `groups:` limit tree, where every limit lives (keys are pure auth), is fully readable and mutable at runtime under `/api/v1/admin/groups`. Reads are `read-only` scope; every mutation is `full`. The read shape (`GroupView`) is `{name, parent?, enabled, limits, child_default?}`; each limit is projected **explicitly** as `{metric, amount, per?, member_set?, on_exhaust?, downgrade_to?}` (`metric` ∈ `requests`|`tokens`|`budget`|`concurrent`; `per` absent only for `concurrent`; `member_set` present only on a set-scoped limit, naming the set; the 1.5.5 read named it `pool`). The config file's compact `{ budget: 3000, per: month }` form is write-side sugar, a consumer never has to know the metric is the map key. The **write** verbs accept a `GroupCfg` verbatim: paste a `groups:` block from config.yaml.
 
 ### Reading the tree
 
@@ -968,7 +969,7 @@ The `groups:` limit tree, where every limit lives (keys are pure auth), is fully
 |---|---|
 | `GET /groups` | Every group, name-sorted. Carries the config-plane `ETag`, so a client reads then mutates without a second round-trip. Cursor-paginated (see Pagination above) |
 | `GET /groups/{name}` | One group definition (+ config-plane `ETag`); `404` for an unknown name |
-| `GET /groups/{name}/usage` | The group's **derived** current-window usage, one row per enforcement bucket (each `(window, pool?)` its limits materialise): `{group, enabled, buckets: [{window, pool?, requests, tokens, spend_cents, requests_cap?, tokens_cap?, budget_cap?, budget_remaining_cents?}], as_of}`. Spend is derived at read time from the ledger, each request priced at the card in force when it was served (nothing dollar-shaped is stored); `spend_cents`, `budget_cap` and `budget_remaining_cents` are minor units. `buckets` is empty for a group with only a `concurrent` limit (or none): there is no windowed ledger to read. The self-service dashboard read: a `user:<sub>` leaf's usage is one person's view |
+| `GET /groups/{name}/usage` | The group's **derived** current-window usage, one row per enforcement bucket (each `(window, member_set?)` its limits materialise; the 1.5.5 read named the set `pool`): `{group, enabled, buckets: [{window, member_set?, requests, tokens, spend_cents, requests_cap?, tokens_cap?, budget_cap?, budget_remaining_cents?}], as_of}`. Spend is derived at read time from the ledger, each request priced at the card in force when it was served (nothing dollar-shaped is stored); `spend_cents`, `budget_cap` and `budget_remaining_cents` are minor units. `buckets` is empty for a group with only a `concurrent` limit (or none): there is no windowed ledger to read. The self-service dashboard read: a `user:<sub>` leaf's usage is one person's view |
 | `GET /keys?group=<name>` | The keys bound to a group (see the keys table above): a leaf group's keys are one person's keys; a team group's are the team's |
 
 ### Mutating the tree
