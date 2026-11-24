@@ -65,6 +65,7 @@ fn plane_describe_tags() -> Vec<(&'static str, u16)> {
         ("D_UNIT_SUM", p::D_UNIT_SUM),
         ("D_ROUTE_MEDIA", p::D_ROUTE_MEDIA),
         ("D_HEAD_READ", p::D_HEAD_READ),
+        ("D_ROUTE_ISSUES", p::D_ROUTE_ISSUES),
         ("D_HEAD_SPAN", p::D_HEAD_SPAN),
         ("HS_FIELD", p::HS_FIELD),
         ("HS_PREFIX", p::HS_PREFIX),

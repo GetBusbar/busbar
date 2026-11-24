@@ -1020,6 +1020,17 @@ crate::kind! {
             /// field (fail closed); a field that is also a declared credential carrier is never lent, whatever is
             /// stated. A bad body, a 65th item or a duplicate is DescribeInvalid (`describe.head_read`).
             D_HEAD_READ = 0x01CA;
+            /// 1.6 wave 2 (SECURITY + money, RETRO-ISSUE-GATE G2), describe, additive: U32Rec (value = a declared
+            /// route's id, _r = 0), no tail, at most once per route. The route's units ISSUE: each may ask core to
+            /// issue a credential (I_ISSUE_FOR_RESOURCE). For a unit of such a route core judges, BEFORE money and
+            /// before any dial, that the caller issues as itself (the route has a ticket desk; the identity is not
+            /// ticket-admitted, not anonymous, not delegated) and reserves one ticket-quota place (released if no
+            /// issue): a refusal is pre-money, audited, nothing dialled, nothing billed. An issue on a route that does
+            /// not state the item is refused (reason undeclared_route). The route must be a data route (no ROUTE_*
+            /// class bit) whose caller class is CALLER_HOLDER; an undeclared route, another class, a second item for
+            /// one route or `_r` != 0 is DescribeInvalid (`describe.route_issues`). Absent: no route of the plane
+            /// issues.
+            D_ROUTE_ISSUES = 0x01CB;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1562,6 +1573,13 @@ crate::kind! {
             /// States one D_HEAD_READ item: a client head field this plane reads (see the tag).
             pub fn head_read(d: &mut crate::plugin::Describe<'_>, name: &str) {
                 d.item(tag::D_HEAD_READ, name.as_bytes());
+            }
+
+            /// States one D_ROUTE_ISSUES item: the units of declared route `route` issue a credential (see the tag).
+            pub fn route_issues(d: &mut crate::plugin::Describe<'_>, route: u32) {
+                let mut body = [0u8; 8];
+                body[..4].copy_from_slice(&route.to_le_bytes());
+                d.item(tag::D_ROUTE_ISSUES, &body);
             }
 
             /// Optional, self-described config shape at D_CALLER_UPSTREAMS_PATH. An agreeing host

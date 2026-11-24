@@ -169,6 +169,9 @@ pub struct PlaneDescribe {
     /// a name ending in one `*` as a prefix; at most 64, none twice). Empty: the plane states none, and core
     /// lends it no client head field (fail closed).
     pub head_read: Vec<Box<str>>,
+    /// D_ROUTE_ISSUES*: the declared data routes (caller class CALLER_HOLDER) whose units issue a credential,
+    /// each once. Empty: no route of the plane issues, and core refuses an issue on any of them.
+    pub issue_routes: Vec<u32>,
 }
 
 /// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
@@ -616,6 +619,14 @@ pub fn decode_describe(
             }
             t::D_ROUTE_CHARGES => charges.push(rec.body),
             t::D_UNIT_SUM => sums.push(rec.body),
+            t::D_ROUTE_ISSUES => {
+                let bad = DescribeInvalid("describe.route_issues");
+                let fact = rec.pod::<U32Rec>().map_err(|_| bad)?;
+                if fact._r != 0 || d.issue_routes.contains(&fact.value) {
+                    return Err(bad);
+                }
+                d.issue_routes.push(fact.value);
+            }
             t::D_HEAD_READ => {
                 let bad = DescribeInvalid("describe.head_read");
                 let name = rec.text().map_err(|_| bad)?;
@@ -849,6 +860,18 @@ pub fn decode_describe(
             .any(|a| a.route == *route && a.scope & route1::SCOPE_WALK != 0)
     }) {
         return Err(DescribeInvalid("describe.route_empty_walk"));
+    }
+    // An issuing route is a declared data route whose callers are credential holders: only a holder can issue
+    // as itself. Judged after the walk, so the items may stand in any order.
+    if !d.issue_routes.iter().all(|route| {
+        d.routes
+            .iter()
+            .any(|r| r.route == *route && r.flags & route1::ROUTE_ALL == 0)
+            && d.route_callers
+                .iter()
+                .any(|&(r, class)| r == *route && class == p::CALLER_HOLDER)
+    }) {
+        return Err(DescribeInvalid("describe.route_issues"));
     }
     Ok(d)
 }
@@ -2480,6 +2503,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn route_serves_empty_walk(&self, route: u32) -> bool {
         self.describe.empty_walk_routes.contains(&route)
+    }
+
+    fn route_issues(&self, route: u32) -> bool {
+        self.describe.issue_routes.contains(&route)
     }
 
     fn route_charges(&self, route: u32) -> Option<&[Box<str>]> {
