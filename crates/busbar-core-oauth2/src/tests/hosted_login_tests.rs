@@ -1087,6 +1087,31 @@ async fn a_callback_for_an_unbound_method_makes_no_plugin_call() {
     assert_eq!(door.completes(), 0);
 }
 
+/// Every refusal from the state check on is audited: a callback whose method is no longer bound
+/// (a reload removed or replaced it) writes one auth.login_failed row, reason `unbound`.
+#[tokio::test]
+async fn a_callback_for_an_unbound_method_is_audited() {
+    let mut door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+        Principal::from_id("alice"),
+    )));
+    door.bound = false;
+    let cookie = door_cookie();
+    let refused = run_callback(&door, Some(cookie.encode(&seal())), "code=c&state=st").await;
+    assert!(refused.is_err(), "an unbound method is refused");
+    assert_eq!(
+        door.rows(),
+        vec![LoginAudit::Failed {
+            method: cookie.method.clone(),
+            reason: FailReason::Unbound,
+        }],
+        "one audit row names the unbound method"
+    );
+    assert_eq!(
+        audit_row(&door.rows()[0]).message,
+        "sign-in failed: unbound"
+    );
+}
+
 /// P10: a faulted plugin is declined; one never run is unavailable.
 #[tokio::test]
 async fn a_faulted_or_unrun_completion_renders_declined_or_unavailable() {
