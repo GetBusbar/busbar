@@ -202,9 +202,7 @@ pub fn caller_fields<'s>(
 pub fn fingerprint(value: &[u8]) -> Option<Box<str>> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let key = FINGERPRINT_KEY.get()?;
-    // RED SEAM (phase B red commit): not yet keyed by the value.
-    let _ = value;
-    let mac = busbar_contract::crypto::hmac_sha256(key.expose(&crate::seal::lend()), b"").ok()?;
+    let mac = busbar_contract::crypto::hmac_sha256(key.expose(&crate::seal::lend()), value).ok()?;
     let mut out = String::with_capacity(FINGERPRINT_PREFIX.len() + 2 * FINGERPRINT_BYTES);
     out.push_str(FINGERPRINT_PREFIX);
     for &byte in &mac[..FINGERPRINT_BYTES] {

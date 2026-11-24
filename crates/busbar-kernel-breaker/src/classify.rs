@@ -38,9 +38,10 @@ pub enum CredentialOwner {
 /// caller's key never benches a member every tenant shares. Every other row reads as stated.
 #[must_use]
 pub const fn owned_fault(fault: Option<WireFault>, owner: CredentialOwner) -> Option<WireFault> {
-    // RED SEAM (phase B red commit): the row is not yet read.
-    let _ = owner;
-    fault
+    match (owner, fault) {
+        (CredentialOwner::Caller, Some(WireFault::Hard)) => Some(WireFault::Caller),
+        (_, fault) => fault,
+    }
 }
 
 /// The disposition one [`Reading`] carries.
