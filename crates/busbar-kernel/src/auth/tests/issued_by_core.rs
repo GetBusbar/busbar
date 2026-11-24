@@ -288,3 +288,25 @@ fn core_challenges_only_where_its_credential_is_admitted() {
         "an instance's own challenge answers first"
     );
 }
+
+/// ADMIT-SNAPSHOT binding 1: a refusal reason never comes from a discarded admission pass. The
+/// scopeless token's pass refuses Scope; a publication overlaps that pass (forced:
+/// `state::OVERLAP_NEXT_ADMISSION`), so the pass is discarded and the request, holding the replaced
+/// generation, is refused stale: it answers the stale reason (Policy), never the discarded Scope.
+#[tokio::test]
+async fn an_overlapped_admission_answers_the_stale_reason_not_the_discarded_pass() {
+    let f = issued_route(true, Some(AUDIENCE), false);
+    let (prepared, _owner) = presented_on(&f, 1, &issued_token(AUDIENCE, "issued-live")).await;
+    let prepared = prepared.expect("the token is live: the caller is verified");
+    crate::state::OVERLAP_NEXT_ADMISSION.with(|armed| armed.set(true));
+    let answered = prepared.complete().await;
+    assert!(
+        matches!(answered, Err(DataRefused::Policy)),
+        "an overlapped admission answered {:?}",
+        answered.as_ref().err()
+    );
+    assert!(
+        !crate::state::OVERLAP_NEXT_ADMISSION.with(std::cell::Cell::get),
+        "the admission was overlapped"
+    );
+}
