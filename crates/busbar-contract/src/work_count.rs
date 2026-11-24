@@ -29,6 +29,11 @@ pub enum Work {
     StoreRoundTrip,
     /// One reading taken by the host clock (`crate::clock::HostClock`).
     ClockRead,
+    /// One plane answer judged by the loader's plane adapter (each answer that crossed back from a plane).
+    PlaneAnswer,
+    /// One pass over the records of a plane answer by the host (the envelope check, a decode walk, a
+    /// preparation check): the work-budget gate holds it to one per [`Work::PlaneAnswer`].
+    PlaneAnswerWalk,
 }
 
 #[cfg(feature = "test-support")]
@@ -42,6 +47,10 @@ static CROSSINGS_OF: [AtomicU64; KIND_SLOTS] = [const { AtomicU64::new(0) }; KIN
 static STORE_ROUND_TRIPS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static CLOCK_READS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "test-support")]
+static PLANE_ANSWERS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "test-support")]
+static PLANE_ANSWER_WALKS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static ALLOCATION_SOURCE: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
 
@@ -66,6 +75,8 @@ pub fn tally(work: Work) {
             }
             Work::StoreRoundTrip => &STORE_ROUND_TRIPS,
             Work::ClockRead => &CLOCK_READS,
+            Work::PlaneAnswer => &PLANE_ANSWERS,
+            Work::PlaneAnswerWalk => &PLANE_ANSWER_WALKS,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
@@ -87,6 +98,10 @@ pub struct Tally {
     pub store_round_trips: u64,
     /// Clock reads by connector drives.
     pub clock_reads: u64,
+    /// Plane answers judged by the loader's plane adapter.
+    pub plane_answers: u64,
+    /// Passes over the records of those answers.
+    pub plane_answer_walks: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -99,6 +114,8 @@ impl Tally {
             crossings_of: std::array::from_fn(|at| CROSSINGS_OF[at].load(Ordering::Relaxed)),
             store_round_trips: STORE_ROUND_TRIPS.load(Ordering::Relaxed),
             clock_reads: CLOCK_READS.load(Ordering::Relaxed),
+            plane_answers: PLANE_ANSWERS.load(Ordering::Relaxed),
+            plane_answer_walks: PLANE_ANSWER_WALKS.load(Ordering::Relaxed),
         }
     }
 
@@ -114,6 +131,10 @@ impl Tally {
                 .store_round_trips
                 .wrapping_sub(earlier.store_round_trips),
             clock_reads: self.clock_reads.wrapping_sub(earlier.clock_reads),
+            plane_answers: self.plane_answers.wrapping_sub(earlier.plane_answers),
+            plane_answer_walks: self
+                .plane_answer_walks
+                .wrapping_sub(earlier.plane_answer_walks),
         }
     }
 }
