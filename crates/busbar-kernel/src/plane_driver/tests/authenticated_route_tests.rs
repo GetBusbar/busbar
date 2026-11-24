@@ -113,7 +113,7 @@ impl Calls for Interactions {
         self.looked.lock().unwrap().push(hit);
         if hit {
             sink(PlaneOut::Forward { stream: false });
-            sink(PlaneOut::Want(W_MODEL, FactRef::Text(MODEL)));
+            sink(PlaneOut::Want(W_MEMBER, FactRef::Text(MODEL)));
         } else {
             sink(PlaneOut::Respond { status: 404 });
             sink(PlaneOut::End);

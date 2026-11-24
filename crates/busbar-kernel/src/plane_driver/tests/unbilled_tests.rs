@@ -24,7 +24,7 @@ use busbar_contract::caps::{OriginKind, ReasonCode};
 use busbar_contract::records::VirtualKey;
 use busbar_contract::{Count, UnitKey};
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{SRC_REPORTED, W_MODEL};
+use busbar_plugin_abi::plane::{SRC_REPORTED, W_MEMBER};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, PortError};
 
@@ -147,7 +147,7 @@ impl Calls for Plane {
         _: &[u8],
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<Live, PortError> {
-        play(&[It::Forward, It::Want(W_MODEL, "m")], sink);
+        play(&[It::Forward, It::Want(W_MEMBER, "m")], sink);
         Ok(Live)
     }
 

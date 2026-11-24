@@ -28,7 +28,7 @@ use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
     P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER,
-    W_MODEL, W_NEEDS, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
+    W_NEEDS, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
@@ -53,7 +53,7 @@ const STICKY_MAX: usize = 256;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wants {
     /// W_MEMBER: the member, or member group, of the route's walk the request names (the selector the one
-    /// walk resolves). Until the interface retires it, a plane that states the older W_MODEL names the same.
+    /// walk resolves).
     pub member: Option<Box<str>>,
     pub stream: bool,
     pub capability: Option<Box<str>>,
@@ -178,11 +178,10 @@ impl Wants {
     pub fn from_facts(facts: &[(u32, FactVal)]) -> Self {
         let mut wants = Wants::default();
         // The older names count only where the plane states no new one, whatever their order.
-        let (mut legacy_member, mut legacy_sticky) = (None, None);
+        let mut legacy_sticky = None;
         for (key, value) in facts {
             match (*key, value) {
                 (W_MEMBER, FactVal::Text(t)) => wants.member = Some(t.clone()),
-                (W_MODEL, FactVal::Text(t)) => legacy_member = Some(t.clone()),
                 (W_STREAM, FactVal::U(n)) => wants.stream = *n != 0,
                 (W_CAPABILITY, FactVal::Text(t)) => wants.capability = Some(t.clone()),
                 (W_MAX_TOKENS, FactVal::U(n)) => wants.max_tokens = Some(*n),
@@ -202,7 +201,6 @@ impl Wants {
                 _ => {}
             }
         }
-        wants.member = wants.member.or(legacy_member);
         wants.sticky = wants.sticky.or(legacy_sticky);
         wants
     }

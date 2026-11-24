@@ -28,7 +28,6 @@
 //! plane      flags u32, ingress u32, dispatch_shape u32, answer_layout u32, scope str, label str,
 //!            subject_noun str, admin_noun str, audit_kind str, signing_domain str,
 //!            signing_kid_prefix str, cli_help str, dialects list of str,
-//!            dialect_auth list of { dialect u32, flags u32, style str, params blob },
 //!            scope_kinds list of str, op_classes list of { op str, name str },
 //!            billable_classes list of { class str, family str },
 //!            route_cost list of { class u32, weight f64 }, fee_units list of str,
@@ -329,8 +328,6 @@ unsafe fn plane_tail(o: &mut Out, t: &plane::PlaneTail) -> Result<(), RenderErro
         cli_help,
         dialects,
         protocols_len,
-        dialect_auth,
-        dialect_auth_len,
         scope_kinds,
         scope_kinds_len,
         op_classes,
@@ -380,20 +377,6 @@ unsafe fn plane_tail(o: &mut Out, t: &plane::PlaneTail) -> Result<(), RenderErro
         text(o, signing_kid_prefix, "plane.signing_kid_prefix")?;
         text(o, cli_help, "plane.cli_help")?;
         texts(o, dialects, protocols_len, "plane.protocols")?;
-        let l = list(dialect_auth, dialect_auth_len, "plane.dialect_auth")?;
-        o.len(l.len(), "plane.dialect_auth")?;
-        for d in l {
-            let plane::DialectAuth {
-                dialect,
-                flags,
-                style,
-                params,
-            } = *d;
-            o.u32(dialect);
-            o.u32(flags);
-            text(o, style, "plane.dialect_auth.style")?;
-            blob(o, params, "plane.dialect_auth.params")?;
-        }
         texts(o, scope_kinds, scope_kinds_len, "plane.scope_kinds")?;
         let l = list(op_classes, op_classes_len, "plane.op_classes")?;
         o.len(l.len(), "plane.op_classes")?;

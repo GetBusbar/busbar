@@ -185,7 +185,7 @@
 //! | `BuildCtx.config_*` | `OpenIn::settings` (`rate_card`/`fees` stripped) |
 //! | `BuildCtx.resolved_refs_*` | `OpenIn::secrets` |
 //! | `BuildCtx.public_url_*` | [`PlaneOpenIn::public_url`] |
-//! | (new) dialects, `dialect_auth`, `route_cost`, `cli_help` | tail |
+//! | (new) protocols, `route_cost`, `cli_help` | tail |
 //! | (new) needs, consumed sections, egress targets | Statement `needs`, [`SECTION_CONSUMED`](crate::abi::mechanism::door::SECTION_CONSUMED); tail [`PlaneTail::egress_targets`] |
 //! | (new) kernel-owned trust keys | tail [`PlaneTail::trust_keys`] |
 //! | (new) the section-level caller-credential refusal | tail [`PlaneTail::caller_credential_refusal`] |
@@ -318,9 +318,6 @@ pub const TAIL_HOOKS_GATED: u32 = 1 << 2;
 pub const TAIL_REFUSED_PIECE: u32 = 1 << 3;
 /// The plane can resolve `ROUTE_AUTHENTICATED` through its optional continuation.
 pub const TAIL_AUTHENTICATED_ROUTE: u32 = 1 << 4;
-
-/// [`DialectAuth::flags`]: a provider's `protocol` may name this dialect.
-pub const DIALECT_PROVIDER: u32 = 1;
 
 /// [`Claim::flags`]: the route takes no inbound credential; the kernel admits an arrival on it
 pub const CLAIM_OPEN: u32 = 1;
@@ -807,35 +804,6 @@ pub const fn class_of(reason: ReasonCode) -> RefusalClass {
     reason.class()
 }
 
-/// A dialect's default auth style (the 1.5.5 dialect defaults), as data.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct DialectAuth {
-    /// Index into [`PlaneTail::dialects`].
-    pub dialect: u32,
-    /// [`DIALECT_PROVIDER`]; any other bit refuses the load. The word was the line's alignment
-    /// padding, so an older line states `0`:
-    /// a dialect no provider may name.
-    pub flags: u32,
-    /// The style, an open string.
-    pub style: AbiStr,
-    /// The style's parameters for this dialect, a [`super::mechanism::call::BLOB_JSON`] object handed
-    /// to the auth instance as its settings, verbatim: core reads no key of it and resolves nothing
-    /// in it (D-CORE-KNOWS-KINDS; the plugin interface's form of this is the plane's
-    /// `D_PROTOCOL_AUTH`). [`Blob::ABSENT`]: the style takes none.
-    pub params: Blob,
-}
-
-impl DialectAuth {
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self {
-        dialect: 0,
-        flags: 0,
-        style: AbiStr::ZERO,
-        params: Blob::ZERO,
-    };
-}
-
 /// One operation class the plane serves one level down, and the display name a refusal naming the
 /// plane reads.
 #[repr(C)]
@@ -1104,10 +1072,6 @@ pub struct PlaneTail {
     pub dialects: *const AbiStr,
     /// How many.
     pub protocols_len: usize,
-    /// The dialects' default auth styles.
-    pub dialect_auth: *const DialectAuth,
-    /// How many.
-    pub dialect_auth_len: usize,
     /// The grant kinds that admit traffic, `scope`'s first.
     pub scope_kinds: *const AbiStr,
     /// How many.
@@ -1217,8 +1181,6 @@ impl PlaneTail {
         cli_help: AbiStr::ZERO,
         dialects: std::ptr::null(),
         protocols_len: 0,
-        dialect_auth: std::ptr::null(),
-        dialect_auth_len: 0,
         scope_kinds: std::ptr::null(),
         scope_kinds_len: 0,
         op_classes: std::ptr::null(),
@@ -1277,8 +1239,6 @@ impl PlaneTail {
         cli_help: AbiStr::ABSENT,
         dialects: std::ptr::null(),
         protocols_len: 0,
-        dialect_auth: std::ptr::null(),
-        dialect_auth_len: 0,
         scope_kinds: std::ptr::null(),
         scope_kinds_len: 0,
         op_classes: std::ptr::null(),
@@ -1316,8 +1276,6 @@ impl PlaneTail {
 
     abi_lists! {
         dialects, protocols_len: AbiStr => dialects_ptr, with_dialects, with_raw_dialects;
-        dialect_auth, dialect_auth_len: DialectAuth
-            => dialect_auth_ptr, with_dialect_auth, with_raw_dialect_auth;
         scope_kinds, scope_kinds_len: AbiStr
             => scope_kinds_ptr, with_scope_kinds, with_raw_scope_kinds;
         op_classes, op_classes_len: OpClass => op_classes_ptr, with_op_classes, with_raw_op_classes;

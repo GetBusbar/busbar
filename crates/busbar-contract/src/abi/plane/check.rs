@@ -334,7 +334,6 @@ pub fn check_tail(t: &PlaneTail) -> Result<(), Fault> {
         text(s, field)?;
     }
     listed(t.dialects, t.protocols_len, "tail.protocols")?;
-    listed(t.dialect_auth, t.dialect_auth_len, "tail.dialect_auth")?;
     listed(t.scope_kinds, t.scope_kinds_len, "tail.scope_kinds")?;
     listed(t.op_classes, t.op_classes_len, "tail.op_classes")?;
     listed(

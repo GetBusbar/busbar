@@ -3804,7 +3804,7 @@ mod tests {
     fn forward_comes_with_wants_and_never_beside_an_intent_or_from_the_client() {
         let mut r = Reply::new();
         forward(&mut r);
-        r.put_fact(p::W_MODEL, 1).unwrap();
+        r.put_fact(p::W_MEMBER, 1).unwrap();
         r.put_pod_tail(
             t::EXPECT,
             &p::UsageRec {
@@ -3817,7 +3817,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             run(Call::Request, &r).unwrap(),
-            ["forward false", "want 0x100", "expect tokens 10"]
+            ["forward false", "want 0x106", "expect tokens 10"]
         );
         assert!(run(Call::Piece(p::FROM_CORE), &r).is_ok());
         assert_eq!(run(Call::Piece(p::FROM_CLIENT), &r), Err(bad(t::FORWARD)));
@@ -3827,7 +3827,7 @@ mod tests {
             .unwrap();
         assert_eq!(run(Call::Request, &r2), Err(bad(t::FORWARD)));
         let mut r3 = Reply::new();
-        r3.put_fact(p::W_MODEL, 1).unwrap();
+        r3.put_fact(p::W_MEMBER, 1).unwrap();
         assert_eq!(run(Call::Request, &r3), Err(bad(g::FACT)));
     }
 

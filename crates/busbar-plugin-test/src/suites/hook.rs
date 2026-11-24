@@ -11,7 +11,7 @@
 //!   independent, and `points` / `facts` agree with describe;
 //! - on: for every served point, over request-stage views, a candidate view (presence bits clear and set, tier,
 //!   tags, priced and unpriced cost terms, budgets), the S_ROUTING_POLICY word of every D_WORD, every stage tap
-//!   (S_STAGE, S_STAGE_MODEL) and the prompt/body/identity parts the hook asked for (FB_*): the answer is a
+//!   (S_STAGE, S_STAGE_MEMBER) and the prompt/body/identity parts the hook asked for (FB_*): the answer is a
 //!   legal verdict (C-REFUSAL-MAP: a failure is a Refused or Failed, never a fault; reject status in range;
 //!   ORDER indices in range and distinct; RESTRICT and REWRITE only with their verb);
 //! - C-COST-TERMS / C_HAS_*: a view with an unpriced class and a candidate with no latency sample never makes the
@@ -21,7 +21,7 @@ use busbar_plugin_abi::hook::{
     self, C_HAS_BUDGET, C_HAS_CONTEXT_MAX, C_HAS_COST, C_HAS_LATENCY, C_HAS_RATE_HEADROOM,
     FB_WANTS_PROMPT, M_ON, M_ON_IO, POINT_NOTIFY, POINT_REWRITE, POINT_ROUTE, STAGE_CANDIDATE,
     STAGE_RESPONSE, STAGE_ROUTING, S_ATTEMPT, S_INGRESS_PROTOCOL, S_KEY_ID, S_KEY_NAME,
-    S_REMAINING_CANDIDATES, S_ROUTING_POLICY, S_SET, S_STAGE, S_STAGE_MODEL, S_USER_SUBJECT,
+    S_REMAINING_CANDIDATES, S_ROUTING_POLICY, S_SET, S_STAGE, S_STAGE_MEMBER, S_USER_SUBJECT,
     VERB_ABSTAIN, VERB_PREFER, VERB_PRIORITIZE, VERB_REJECT, VERB_RESTRICT, VERB_REWRITE,
 };
 use busbar_plugin_abi::host_side::caller::CallStack;
@@ -433,7 +433,7 @@ fn views(words: &[String], point: u32, facts: u64) -> Vec<Case> {
         }
     }
 
-    // Stage taps (POINT_NOTIFY): S_STAGE present exactly there, S_STAGE_MODEL only when the attempt has a member.
+    // Stage taps (POINT_NOTIFY): S_STAGE present exactly there, S_STAGE_MEMBER only when the attempt has a member.
     if point == POINT_NOTIFY {
         for (stage, member) in [
             (STAGE_CANDIDATE, None),
@@ -444,7 +444,7 @@ fn views(words: &[String], point: u32, facts: u64) -> Vec<Case> {
             c.candidates = vec![candidate(0, all_flags(), true)];
             c.signals.push((S_STAGE, OwnedFact::U(stage)));
             if let Some(m) = member {
-                c.signals.push((S_STAGE_MODEL, OwnedFact::Text(m)));
+                c.signals.push((S_STAGE_MEMBER, OwnedFact::Text(m)));
             }
             c.signals.push((hook::S_OUTCOME, OwnedFact::U(0)));
             c.signals.push((hook::S_STATUS, OwnedFact::U(200)));
