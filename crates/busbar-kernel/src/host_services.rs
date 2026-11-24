@@ -954,70 +954,6 @@ impl Drop for NativeClaimGuard {
     }
 }
 
-type TrustDecisionKey = (
-    busbar_contract::services::Incarnation,
-    busbar_contract::abi::mechanism::ticket::Ticket,
-);
-pub(crate) const NO_TRUST_DECISION_GRANT: &str =
-    "this call has no core-issued trust decision grant";
-
-/// The counterparty a trust decision grant is bound to: an entry of the granted instance's own
-/// trust facts, shared rather than copied.
-pub(crate) struct GrantedCounterparty {
-    facts: Arc<InstanceFacts>,
-    index: usize,
-    pub(crate) authority: TrustDecisionAuthority,
-    pub(crate) request_id: Option<String>,
-}
-
-/// THE ADMIN AUTHORITY a plane-relayed trust decision runs under (r3 §4.2a, condition B-C1).
-/// Built only by the admin gate from its own admission verdict and the caller's verb grant, never
-/// from request headers or from a principal alone. Absent: the plane may not decide.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrustDecisionAuthority {
-    /// The resolved principal.
-    pub principal: String,
-    /// The grant admits `trust_approve`.
-    pub approve: bool,
-    /// The grant admits `trust_revoke`.
-    pub revoke: bool,
-}
-
-impl TrustDecisionAuthority {
-    pub(crate) fn admits(&self, ruling: Ruling) -> bool {
-        match ruling {
-            Ruling::Approve => self.approve,
-            Ruling::Revoke => self.revoke,
-        }
-    }
-}
-impl GrantedCounterparty {
-    pub(crate) fn name(&self) -> &str {
-        self.facts
-            .trust
-            .get(self.index)
-            .map_or("", |(name, _)| name.as_str())
-    }
-}
-
-/// Held only while core serves an authorized private administrative write. Neither
-/// a plugin's kind nor its request bytes can create this authority.
-#[cfg(test)]
-pub(crate) struct TrustDecisionGrant<'a> {
-    services: &'a KernelServices,
-    key: TrustDecisionKey,
-}
-#[cfg(test)]
-impl Drop for TrustDecisionGrant<'_> {
-    fn drop(&mut self) {
-        self.services
-            .trust_rulings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.key);
-    }
-}
-
 pub struct KernelServices {
     observations: observations_runtime::ObservationRuntime,
     outbound: crate::host_outbound::Custody,
@@ -1031,7 +967,6 @@ pub struct KernelServices {
     native_invocations: Mutex<
         foldhash::HashMap<busbar_contract::services::Incarnation, busbar_contract::kept::Text>,
     >,
-    pub(crate) trust_rulings: Mutex<HashMap<TrustDecisionKey, GrantedCounterparty>>,
     record_bootstrap: Mutex<Option<crate::host_record_bootstrap::Bootstrap>>,
     pub(crate) native_record_bootstrap:
         Mutex<HashMap<Arc<str>, crate::host_record_bootstrap::Bootstrap>>,
@@ -1208,20 +1143,6 @@ fn trust_refused(why: Undecided) -> TrustRefused {
         Undecided::Unverified => TrustRefused::Unverified,
     }
 }
-pub(crate) fn trust_decision_answer(result: Result<KeyRow, TrustRefused>) -> Stored {
-    Stored::ready(match result {
-        Ok(row) => decided_code(row.state),
-        Err(TrustRefused::NoSuchKey | TrustRefused::Ambiguous) => svc::UNDECIDED_UNKNOWN,
-        Err(TrustRefused::NothingSighted | TrustRefused::Unverified) => svc::UNDECIDED_UNPINNED,
-        Err(TrustRefused::Stale) => svc::UNDECIDED_STALE,
-        Err(TrustRefused::Rootless) => svc::UNDECIDED_ROOTLESS,
-        Err(TrustRefused::Store(_) | TrustRefused::Unknown { .. }) => {
-            return failed(DECISION_UNKEPT)
-        }
-        Err(TrustRefused::Unavailable) => return failed(DECISION_UNKEPT),
-        Err(TrustRefused::Earlier | TrustRefused::InProgress) => svc::UNDECIDED_STALE,
-    })
-}
 
 pub(crate) struct Demotions {
     pub(crate) record: Arc<DemotionRecord>,
@@ -1277,7 +1198,6 @@ impl KernelServices {
             mono_ns: None,
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
-            trust_rulings: Mutex::default(),
             record_bootstrap: Mutex::default(),
             native_record_bootstrap: Mutex::default(),
             records: None,
@@ -1324,7 +1244,6 @@ impl KernelServices {
             mono_ns: None,
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
-            trust_rulings: Mutex::default(),
             record_bootstrap: Mutex::default(),
             native_record_bootstrap: Mutex::default(),
             records: None,
@@ -1357,47 +1276,6 @@ impl KernelServices {
             tickets: None,
             member_sets: Arc::default(),
         }
-    }
-
-    /// Only the core's gated admin dispatcher lends this scoped authority. It is
-    /// bound to the opened caller, live ticket and configured counterparty.
-    #[cfg(test)]
-    pub(crate) fn grant_trust_decision(
-        &self,
-        caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
-        counterparty: &str,
-        authority: TrustDecisionAuthority,
-    ) -> Option<TrustDecisionGrant<'_>> {
-        if caller.kind() != busbar_contract::kinds::codes::KindCode::Plane || ticket.is_none() {
-            return None;
-        }
-        let facts = self.facts(caller)?;
-        let index = facts
-            .trust
-            .iter()
-            .position(|(name, _)| name == counterparty)?;
-        let key = (caller.incarnation().clone(), ticket);
-        let mut grants = self
-            .trust_rulings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if grants.contains_key(&key) {
-            return None;
-        }
-        grants.insert(
-            key.clone(),
-            GrantedCounterparty {
-                facts,
-                index,
-                authority,
-                request_id: crate::admin::gate::request_id_in_scope(),
-            },
-        );
-        Some(TrustDecisionGrant {
-            services: self,
-            key,
-        })
     }
 
     /// Install an operator-attested cold migration grant before ANY instance admission. The
@@ -2907,7 +2785,7 @@ fn span(key_off: usize, key_len: usize, value_off: usize, value_len: usize) -> I
     }
 }
 
-/// Why an operator's trust decision was not made ([`KernelServices::trust_decide`]).
+/// Why an operator's trust decision was not made ([`KernelServices::trust_rule_by`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrustRefused {
     /// No admitted instance has the key.
@@ -4299,15 +4177,6 @@ mod trust_resolution_tests;
 #[cfg(test)]
 #[path = "tests/host_nest_tests.rs"]
 mod host_nest_tests;
-
-#[must_use]
-pub(crate) fn decided_code(state: KeyState) -> u64 {
-    match state {
-        KeyState::Same | KeyState::Approved => svc::TRUST_DECIDED_SERVING,
-        KeyState::New => svc::TRUST_DECIDED_PENDING,
-        KeyState::Drifted | KeyState::Quarantined => svc::TRUST_DECIDED_QUARANTINED,
-    }
-}
 
 #[must_use]
 pub(crate) fn key_code(state: KeyState) -> u64 {
