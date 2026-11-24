@@ -6,4 +6,3 @@
 
 pub mod canary;
 pub mod metrics;
-pub mod watch;
