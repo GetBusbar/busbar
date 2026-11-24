@@ -57,27 +57,42 @@ pub(crate) fn public_url_refusal(name: &str, public_url: Option<&str>) -> Option
     ))
 }
 
-/// The origins a redirect login of a provider may send the browser to: those of the absolute `https`
-/// URLs (`http` only on a loopback IP) with no user info among the top-level text settings the
-/// provider names (its issuer, its authorization endpoint or base), deduplicated in settings order.
-/// A credential-like key (a secret, a password, a token) is never read, nor is any nested value.
-/// With them, whether one of those origins is given by a setting that configures the authorization
-/// endpoint ([`AUTHORIZATION_KEYS`]); a redirect login without one is refused at bind.
+/// The provider settings that configure where a redirect login sends the browser to sign in:
+/// GitHub's `authorize_base`, an OAuth or OIDC `authorization_endpoint` (or the `issuer` it is
+/// discovered from), and an `authorize_url`. No other URL setting (GitHub's `api_base`, a
+/// `token_endpoint`, a `jwks_url`, a plugin's `answer_url`) ever declares a redirect origin.
+const AUTHORIZATION_KEYS: [&str; 4] = [
+    "authorize_base",
+    "authorization_endpoint",
+    "authorize_url",
+    "issuer",
+];
+
+/// The only origins a redirect login of a provider may send the browser to: those of its
+/// authorization endpoint, the absolute `https` URLs (`http` only on a loopback IP) with no user
+/// info among the top-level text settings of [`AUTHORIZATION_KEYS`], deduplicated in settings
+/// order. No other setting is read, nor is any nested value. A redirect login whose settings give
+/// none is refused at bind.
 pub(crate) fn declared_origins(
     settings: &busbar_contract::plugin_settings::Settings,
-) -> (Arc<[Box<str>]>, bool) {
+) -> Arc<[Box<str>]> {
     let public: std::collections::BTreeSet<String> = settings
         .key_names()
         .into_iter()
-        .filter(|key| !busbar_contract::settings_public::credential_name(key))
+        .filter(|key| {
+            AUTHORIZATION_KEYS.contains(&key.as_str())
+                && !busbar_contract::settings_public::credential_name(key)
+        })
         .collect();
     let view = settings.public_view(&crate::seal::acquire(), &public);
     let Ok(serde_json::Value::Object(map)) = serde_json::to_value(&view) else {
-        return (Arc::from(Vec::new()), false);
+        return Arc::from(Vec::new());
     };
     let mut origins: Vec<Box<str>> = Vec::new();
-    let mut authorization = false;
     for (key, value) in &map {
+        if !AUTHORIZATION_KEYS.contains(&key.as_str()) {
+            continue;
+        }
         let serde_json::Value::String(text) = value else {
             continue;
         };
@@ -96,25 +111,13 @@ pub(crate) fn declared_origins(
         if !allowed {
             continue;
         }
-        authorization |= AUTHORIZATION_KEYS.contains(&key.as_str());
         let origin: Box<str> = parsed.origin().ascii_serialization().into();
         if !origins.contains(&origin) {
             origins.push(origin);
         }
     }
-    (Arc::from(origins), authorization)
+    Arc::from(origins)
 }
-
-/// The provider settings that configure where a redirect login sends the browser to sign in:
-/// GitHub's `authorize_base`, an OAuth or OIDC `authorization_endpoint` (or the `issuer` it is
-/// discovered from), and an `authorize_url`. Another URL setting (GitHub's `api_base`, a
-/// `token_endpoint`, a `jwks_url`) declares an origin, but never the one sign-in starts on.
-const AUTHORIZATION_KEYS: [&str; 4] = [
-    "authorize_base",
-    "authorization_endpoint",
-    "authorize_url",
-    "issuer",
-];
 
 /// [`crate::auth::login::bind_native_logins`]: every method of `methods` is checked against
 /// `public_url` and its opened instance first, and only when all pass is each bound, so a refused
@@ -167,8 +170,7 @@ pub(crate) fn bind<'a>(
                 ));
             }
         };
-        if kind == busbar_contract::auth::LoginKind::Redirect
-            && !method.declares_authorization_origin
+        if kind == busbar_contract::auth::LoginKind::Redirect && method.authorize_origins.is_empty()
         {
             return Err(browser_login_refusal(
                 name,
@@ -224,13 +226,10 @@ impl LoginMethods {
                              `auth.signing_key` on every node, or remove `browser_login`",
                         ));
                     }
-                    let (authorize_origins, declares_authorization_origin) =
-                        declared_origins(&mc.settings);
                     methods.insert(
                         name.clone(),
                         LoginMethod {
-                            authorize_origins,
-                            declares_authorization_origin,
+                            authorize_origins: declared_origins(&mc.settings),
                             ..LoginMethod::unbound()
                         },
                     );
