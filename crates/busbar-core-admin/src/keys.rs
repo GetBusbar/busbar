@@ -203,7 +203,25 @@ mod governance_disabled_responses;
 const MAX_KEY_NAME_LEN: usize = 256;
 const MAX_KEY_ID_LEN: usize = 64;
 
-const RESERVED_METRIC_LABELS: &[&str] = &["key", "bucket", "model", "tier"];
+/// The metric labels core itself attaches to a key's series.
+const CORE_METRIC_LABELS: &[&str] = &["key", "bucket", "tier"];
+
+/// Every label name busbar attaches to metric series: core's own ([`CORE_METRIC_LABELS`]), then
+/// each admitted plane's declared member-set and member label words (D287, `D_METRIC_LABEL` slots
+/// `member_set_label` and `member_label`), each once, in plane order. Core spells no plane's word.
+fn reserved_metric_labels() -> Vec<&'static str> {
+    use busbar_contract::plane::metric_labels::{MEMBER_LABEL, MEMBER_SET_LABEL};
+    let mut names: Vec<&'static str> = CORE_METRIC_LABELS.to_vec();
+    for decl in busbar_kernel::plane_driver::registry::plane_decls() {
+        for &(slot, word) in decl.metric_labels {
+            if (slot == MEMBER_SET_LABEL || slot == MEMBER_LABEL) && !names.contains(&word) {
+                names.push(word);
+            }
+        }
+    }
+    names
+}
+
 const MAX_LABEL_COUNT: usize = 16;
 const MAX_LABEL_NAME_LEN: usize = 64;
 const MAX_LABEL_VALUE_LEN: usize = 256;
@@ -215,11 +233,12 @@ fn validate_mint_labels(labels: &std::collections::BTreeMap<String, String>) -> 
             labels.len()
         ));
     }
+    let reserved = reserved_metric_labels();
     for (name, value) in labels {
-        if RESERVED_METRIC_LABELS.contains(&name.as_str()) {
+        if reserved.contains(&name.as_str()) {
             return Err(format!(
                 "label name '{name}' is reserved (busbar attaches it to metric series); \
-                 reserved names are {RESERVED_METRIC_LABELS:?}"
+                 reserved names are {reserved:?}"
             ));
         }
         if name.len() > MAX_LABEL_NAME_LEN {
@@ -393,12 +412,15 @@ fn parse_key_if_match(
 /// denylist sync cannot move it; a rename or a rotation does. `origin` is fixed at import and is
 /// not hashed either, so a migrated key keeps the ETag it had.
 fn etag_basis(k: &VirtualKey) -> Value {
+    // The member set grant is the scopes of core's member set kind, read from the grant
+    // declarations (`busbar_kernel::endpoints::core_table_kind`), never spelled here.
+    let set_kind = busbar_kernel::endpoints::core_table_kind();
     let mut meta = json!({
         "id": k.id,
         "name": k.name,
         "allowed_pools": k.allowed_scopes.as_ref().map(|list| {
             list.iter()
-                .filter(|s| s.kind == "pool")
+                .filter(|s| s.kind == set_kind)
                 .map(|s| s.value.as_str())
                 .collect::<Vec<_>>()
         }),
@@ -414,7 +436,7 @@ fn etag_basis(k: &VirtualKey) -> Value {
         .allowed_scopes
         .iter()
         .flatten()
-        .filter(|s| s.kind != "pool")
+        .filter(|s| s.kind != set_kind)
     {
         // Each kind under its plane's grant name, `allowed_<root term>`: the kinds of one plane
         // share it, each item stated once. A kind no loaded plane declares has no name to state.
@@ -1356,8 +1378,10 @@ async fn create_key_owned(
 
     let requested_binding_mode = busbar_kernel::governance::SELF_KEY_BINDING_MODE_APP;
 
-    let requested_scopes =
-        busbar_kernel::governance::grant_scopes(req.allowed_pools.clone(), plane_scopes.clone());
+    let requested_scopes = busbar_kernel::governance::grant_scopes([
+        busbar_kernel::governance::member_set_grant(req.allowed_pools.clone()),
+        plane_scopes.clone(),
+    ]);
     let mint_req = MintRequest::new(
         caller_roles,
         requested_scopes.as_deref(),
@@ -1735,7 +1759,7 @@ fn stated_grant_kinds(body: &Value) -> Vec<String> {
     let mut kinds = Vec::new();
     for (field, value) in fields.iter().filter(|(_, value)| !value.is_null()) {
         if field == "allowed_pools" {
-            kinds.push("pool".to_string());
+            kinds.push(busbar_kernel::endpoints::core_table_kind().to_string());
         } else if let Some(plane) = busbar_kernel::governance::plane_grant_kinds(field) {
             kinds.extend(plane);
         }
@@ -1969,7 +1993,10 @@ async fn update_key_owned(
                         .cloned()
                         .collect();
                     list.extend(
-                        busbar_kernel::governance::grant_scopes(set_grant, plane_scopes)
+                        busbar_kernel::governance::grant_scopes([
+                            busbar_kernel::governance::member_set_grant(set_grant),
+                            plane_scopes,
+                        ])
                             .into_iter()
                             .flatten(),
                     );

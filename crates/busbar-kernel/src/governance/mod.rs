@@ -1402,11 +1402,20 @@ pub(crate) fn grant_union(
     Some(union)
 }
 
+/// A key's whole grant: every stated grant list (the member set grant, [`member_set_grant`], and
+/// each plane's `allowed_<root term>` scopes), in order; `None` only when no list is stated.
 pub fn grant_scopes(
-    member_sets: Option<Vec<String>>,
-    plane: Option<Vec<busbar_contract::records::ScopeRef>>,
+    grants: impl IntoIterator<Item = Option<Vec<busbar_contract::records::ScopeRef>>>,
 ) -> Option<Vec<busbar_contract::records::ScopeRef>> {
-    crate::off_path::governance::state::mod_grant_scopes(member_sets, plane)
+    crate::off_path::governance::state::mod_grant_scopes(grants)
+}
+
+/// The member sets a key or binding states under the carried grant field, as scopes of core's
+/// member set kind ([`crate::endpoints::core_table_kind`]); `None` when it states none.
+pub fn member_set_grant(
+    member_sets: Option<Vec<String>>,
+) -> Option<Vec<busbar_contract::records::ScopeRef>> {
+    crate::off_path::governance::state::member_set_scopes(member_sets)
 }
 
 // Read only off the request path, by configuration parse and validation and the admin mint.
