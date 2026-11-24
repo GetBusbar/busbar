@@ -26,8 +26,8 @@ use rustls::{RootCertStore, ServerConfig};
 
 use crate::tls::client::{BadAnchors, BadClientIdentity, PinnedKeyVerifier};
 use crate::tls::store::{
-    Anchor, Base, CacheKey, ConfigCache, Entry, EnvFn, IdentityIndex, Matcher, TrustRefusal,
-    TrustStore,
+    Anchor, Base, CacheKey, ConfigCache, Entry, EnvFn, HeldIdentity, IdentityIndex, Matcher,
+    TrustRefusal, TrustStore,
 };
 use crate::tls::{FailClosed, Tls, ALPN_OFFER};
 
@@ -727,15 +727,21 @@ impl TrustStore {
                 }
                 let key = PrivateKeyDer::from_pem_slice(pem.as_slice())
                     .map_err(|_| TrustRefusal::InvalidNeed)?;
-                Ok((chain, Arc::new(key)))
+                let held: HeldIdentity = (chain, Arc::new(busbar_contract::Secret::new(key)));
+                Ok(held)
             })
             .transpose()?;
+        let seal = busbar_kernel::seal::lend();
         let mut identity = entries.iter().find_map(|entry| entry.identity.as_ref());
         if need.is_some() {
             identity = instance_identity.as_ref();
             for operator in entries.iter().filter_map(|entry| entry.identity.as_ref()) {
                 if identity.is_some_and(|(chain, key)| {
-                    chain != &operator.0 || key.secret_der() != operator.1.secret_der()
+                    chain != &operator.0
+                        || !busbar_contract::redacted::constant_time_eq(
+                            key.expose(&seal).secret_der(),
+                            operator.1.expose(&seal).secret_der(),
+                        )
                 }) {
                     return Err(TrustRefusal::Build("conflicting client identities".into()));
                 }
@@ -776,7 +782,10 @@ impl TrustStore {
             };
             match identity {
                 None => Ok(wants.with_no_client_auth()),
-                Some((chain, key)) => wants.with_client_auth_cert(chain.clone(), key.clone_key()),
+                // rustls loads the signer from this copy through the provider, which wipes it.
+                Some((chain, key)) => {
+                    wants.with_client_auth_cert(chain.clone(), key.expose(&seal).clone_key())
+                }
             }
         })
         .map(Arc::unwrap_or_clone)
@@ -1070,19 +1079,52 @@ fn pin_bytes(written: &str) -> Option<[u8; 32]> {
     bytes.try_into().ok()
 }
 
+/// One TLS source's bytes, read into WIPING storage: a client identity's private key comes through
+/// here, so the buffer is a [`Secret`](busbar_contract::Secret) wiped when it drops, which the
+/// callers let happen as soon as they have parsed it. An environment value moves into the holder
+/// (the same allocation); inline text is copied out of its own wiping holder into this one.
 pub(crate) fn read_source(
     src: &TlsSource,
     env: EnvFn<'_>,
-) -> Result<(Vec<u8>, Option<PathBuf>), String> {
+) -> Result<(busbar_contract::Secret<Vec<u8>>, Option<PathBuf>), String> {
+    let seal = busbar_kernel::seal::lend();
     match src {
-        TlsSource::Inline(pem) => Ok((pem.as_bytes().to_vec(), None)),
+        TlsSource::Inline(pem) => Ok((
+            busbar_contract::Secret::new(pem.expose(&seal).as_bytes().to_vec()),
+            None,
+        )),
         TlsSource::Env(name) => env(name)
-            .filter(|v| !v.trim().is_empty())
+            .map(busbar_contract::Secret::new)
+            .filter(|v| !v.expose(&seal).trim().is_empty())
             .map(|v| (v.into_bytes(), None))
             .ok_or_else(|| format!("the environment variable {name} is unset or empty")),
-        TlsSource::File(path) => std::fs::read(path)
+        TlsSource::File(path) => read_file(path)
             .map(|b| (b, Some(PathBuf::from(path))))
             .map_err(|e| format!("cannot read {path}: {e}")),
+    }
+}
+
+/// A file's bytes, read into a buffer sized from the file's length up front (one spare byte for
+/// the end-of-file probe), so the read does not grow it and free an unwiped shorter copy; what was
+/// read is wiped on every exit. A file that grows between the length and the read still reads
+/// whole, as `std::fs::read` does.
+fn read_file(path: &str) -> std::io::Result<busbar_contract::Secret<Vec<u8>>> {
+    use std::io::Read as _;
+    use zeroize::Zeroize as _;
+    let mut file = std::fs::File::open(path)?;
+    let len = file
+        .metadata()
+        .map_or(0, |m| usize::try_from(m.len()).unwrap_or(0));
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len.saturating_add(1))
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
+    match file.read_to_end(&mut bytes) {
+        Ok(_) => Ok(busbar_contract::Secret::new(bytes)),
+        Err(e) => {
+            bytes.zeroize();
+            Err(e)
+        }
     }
 }
 
@@ -1090,7 +1132,8 @@ fn load_identity(
     i: usize,
     id: &busbar_kernel::config::tls::TlsClientIdentityCfg,
     env: EnvFn<'_>,
-) -> Result<(Vec<CertificateDer<'static>>, Arc<PrivateKeyDer<'static>>), String> {
+) -> Result<HeldIdentity, String> {
+    let seal = busbar_kernel::seal::lend();
     let key_name = format!("outbound.tls.destinations[{i}].client_identity");
     let bad = |why: String| {
         format!(
@@ -1099,7 +1142,7 @@ fn load_identity(
         )
     };
     let (cert_pem, _) = read_source(&id.cert, env).map_err(|e| bad(format!("cert: {e}")))?;
-    let chain = CertificateDer::pem_slice_iter(&cert_pem)
+    let chain = CertificateDer::pem_slice_iter(cert_pem.expose(&seal))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| bad(format!("cert ({}) does not parse: {e}", id.cert.describe())))?;
     if chain.is_empty() {
@@ -1109,13 +1152,19 @@ fn load_identity(
         )));
     }
     let (key_pem, _) = read_source(&id.key, env).map_err(|e| bad(format!("key: {e}")))?;
-    let key = PrivateKeyDer::from_pem_slice(&key_pem).map_err(|_| {
+    // The DER is parsed straight out of the wiping read buffer, which is wiped the moment the parse
+    // is done; the DER goes straight into its own wiping holder (`PrivateKeyDer` offers `Zeroize`
+    // but does not wipe itself on drop). The provider wipes the copy it loads the signer from.
+    let parsed: Result<PrivateKeyDer<'static>, _> =
+        PrivateKeyDer::from_pem_slice(key_pem.expose(&seal));
+    drop(key_pem);
+    let key = busbar_contract::Secret::new(parsed.map_err(|_| {
         bad(format!(
             "key ({}) holds no private key busbar can read",
             id.key.describe()
         ))
-    })?;
-    let signing = busbar_contract::crypto::tls::signing_key(&key)
+    })?);
+    let signing = busbar_contract::crypto::tls::signing_key(key.expose(&seal))
         .map_err(|e| bad(format!("the key does not sign for the certificate: {e}")))?;
     let certified = rustls::sign::CertifiedKey::new(chain.clone(), signing);
     certified
@@ -1140,20 +1189,23 @@ fn load_anchors(
             src.describe()
         )
     };
-    let (pem, file) = read_source(src, env).map_err(refuse)?;
-    let text = String::from_utf8_lossy(&pem);
-    if text.contains("PRIVATE KEY-----") {
+    let (held, file) = read_source(src, env).map_err(refuse)?;
+    let seal = busbar_kernel::seal::lend();
+    let pem = held.expose(&seal).as_slice();
+    // Matched on the bytes, so no text copy of a misplaced key is made.
+    let key_mark: &[u8] = b"PRIVATE KEY-----";
+    if pem.windows(key_mark.len()).any(|w| w == key_mark) {
         return Err(refuse(
             "it holds a private key; a trust anchor is a CA certificate only".into(),
         ));
     }
-    let certs = CertificateDer::pem_slice_iter(&pem)
+    let certs = CertificateDer::pem_slice_iter(pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| refuse(format!("the PEM does not parse: {e}")))?;
     if certs.is_empty() {
         return Err(refuse("it holds no certificate".into()));
     }
-    let file = file.map(|p| (p, sha256(&pem)));
+    let file = file.map(|p| (p, sha256(pem)));
     let mut out = Vec::new();
     for (k, cert) in certs.iter().enumerate() {
         let at = if certs.len() > 1 {

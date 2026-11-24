@@ -87,14 +87,46 @@ impl TlsRoots {
 ///
 /// A secret-store reference is refused: the trust store is built before any secret plugin can be
 /// reached (a secret store's own CA would have to come from that store), and a CA is public material.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+///
+/// The same source names a client identity's private key, so inline text is held as a wiping
+/// [`Secret`](busbar_contract::Secret) (wiped when it and every clone drop; compared in constant
+/// time), `Debug` prints `Inline(<redacted>)`, and serializing writes `<redacted>` in its place: the
+/// text is never shown or written back out.
+#[derive(Clone, PartialEq, Eq)]
 pub enum TlsSource {
     /// `{ file: <path> }`: read at boot (and digested by the hourly sweep).
     File(String),
     /// `{ env: <NAME> }`: read at boot.
     Env(String),
-    /// Inline PEM text.
-    Inline(String),
+    /// Inline PEM text, in wiping storage.
+    Inline(busbar_contract::Secret<String>),
+}
+
+/// The text a redacted inline source shows and serializes in place of its PEM.
+const REDACTED_INLINE: &str = "<redacted>";
+
+impl std::fmt::Debug for TlsSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(p) => f.debug_tuple("File").field(p).finish(),
+            Self::Env(n) => f.debug_tuple("Env").field(n).finish(),
+            Self::Inline(_) => write!(f, "Inline({REDACTED_INLINE})"),
+        }
+    }
+}
+
+/// The derived shape for a file or an environment variable; an inline source writes
+/// `<redacted>`, never its text.
+impl Serialize for TlsSource {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::File(p) => s.serialize_newtype_variant("TlsSource", 0, "File", p),
+            Self::Env(n) => s.serialize_newtype_variant("TlsSource", 1, "Env", n),
+            Self::Inline(_) => {
+                s.serialize_newtype_variant("TlsSource", 2, "Inline", REDACTED_INLINE)
+            }
+        }
+    }
 }
 
 impl TlsSource {
@@ -115,7 +147,8 @@ impl<'de> Deserialize<'de> for TlsSource {
         use serde::de::Error as _;
         let value = busbar_contract::yaml::untyped(d)?;
         match value {
-            Value::Text(pem) => Ok(Self::Inline(pem)),
+            // The parsed text MOVES into the wiping holder (the same allocation, never a copy).
+            Value::Text(pem) => Ok(Self::Inline(busbar_contract::Secret::new(pem))),
             Value::Map(map) => {
                 // A key other than `file` or `env` (a secret-store reference's `module`,
                 // `settings`) is named, however many entries the map holds.

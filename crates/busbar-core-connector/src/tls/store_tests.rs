@@ -856,3 +856,36 @@ fn a_tls_source_read_leaves_no_copy_once_dropped() {
     }
     proof.assert_absent("an inline source and its read buffer");
 }
+
+/// SECRETS-AUDIT SA-2: the one copy of a client key the trust store holds, and the buffer every
+/// source is read into, are types that wipe themselves when they drop; Debug shows no key.
+#[test]
+fn the_held_client_key_and_every_read_buffer_wipe_on_drop() {
+    fn wipes_on_drop<T: zeroize::ZeroizeOnDrop + ?Sized>(_: &T) {}
+    let private = ca("Client CA");
+    let (chain, key) = private.issue("busbar-client");
+    let cert = pem_of("CERTIFICATE", chain[0].as_ref());
+    let key_pem = pem_of("PRIVATE KEY", key.secret_der());
+    let store = build(&format!(
+        "destinations:\n  - match: ccp.corp.example\n    trust_anchors: [{}]\n    client_identity: {{ cert: {}, key: {} }}\n",
+        inline(&private.pem()),
+        inline(&cert),
+        inline(&key_pem)
+    ))
+    .expect("identity accepted");
+    let (held_chain, held_key) = store.entries[0].identity.as_ref().expect("the identity");
+    assert_eq!(held_chain, &chain);
+    wipes_on_drop(&**held_key);
+    assert_eq!(
+        held_key.expose(&busbar_kernel::seal::lend()).secret_der(),
+        key.secret_der()
+    );
+    assert!(format!("{held_key:?}").contains("[REDACTED]"));
+
+    let source = busbar_kernel::config::tls::TlsSource::Inline(key_pem.clone().into());
+    let (read, _) = crate::off_path::tls::read_source(&source, &no_env).expect("reads");
+    wipes_on_drop(&read);
+    if let busbar_kernel::config::tls::TlsSource::Inline(text) = &source {
+        wipes_on_drop(text);
+    }
+}
