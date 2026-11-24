@@ -20,8 +20,8 @@ use busbar_kernel::auth::login::{
 };
 use busbar_kernel::auth::login_limits::key::StateKey;
 use busbar_kernel::auth::login_limits::{
-    claim_login_state, credential_attempt, ClientAddr, CredentialAttempt, CredentialVerdict,
-    DoorFuture, StateClaim,
+    claim_login_state, credential_attempt, CredentialAttempt, CredentialVerdict, DoorFuture,
+    StateClaim,
 };
 use busbar_kernel::state::{App, AppHandle};
 
@@ -52,8 +52,14 @@ async fn browser(handle: Arc<AppHandle>, req: Request<Body>) -> Response {
         .get("sec-fetch-site")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    drop(req);
     let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    // Who begins a sign-in (the redirect BEGIN is limited per source): the socket peer the listener
+    // recorded, under `client_address`. Resolved only for a begin.
+    let source = (get("code").is_none() && get("method").is_some()).then(|| {
+        app.login_guard()
+            .source_of(crate::issuer::peer_of(&req), req.headers())
+    });
+    drop(req);
 
     if get("logout").is_some() {
         return signed_out();
@@ -68,7 +74,7 @@ async fn browser(handle: Arc<AppHandle>, req: Request<Body>) -> Response {
                 get("refresh").as_deref() == Some("1"),
                 sec_fetch_site.as_deref(),
             );
-            begin(&app, &method, refresh).await
+            begin(&app, &method, refresh, source).await
         }
         None => chooser(&app),
     }
@@ -100,7 +106,12 @@ fn chooser(app: &App) -> Response {
     html_no_store(render_chooser(&buttons, base_url))
 }
 
-async fn begin(app: &App, method: &str, refresh: bool) -> Response {
+async fn begin(
+    app: &App,
+    method: &str,
+    refresh: bool,
+    source: Option<busbar_kernel::auth::login_limits::ClientSource>,
+) -> Response {
     let Some(view) = login_method(app, method).filter(|m| m.has_button) else {
         return error_page(
             StatusCode::NOT_FOUND,
@@ -108,6 +119,19 @@ async fn begin(app: &App, method: &str, refresh: bool) -> Response {
             "That sign-in method isn't available here. Head back and choose one of the listed options.",
         );
     };
+    // Design-review condition (5): a redirect BEGIN calls the plugin under one of the node's few
+    // offload permits, so each source begins at most `per_source.max_submissions_per_minute` a
+    // minute; the next is throttled before any plugin call.
+    if view.login_kind == LoginKind::Redirect {
+        if let Some(source) = source {
+            if let Some(retry_after_secs) =
+                app.login_guard()
+                    .begin_throttled(method, source, busbar_kernel::store::now())
+            {
+                return too_many_attempts(retry_after_secs);
+            }
+        }
+    }
     let redirect_uri = token_redirect_uri(app);
     // A native door mints its own PKCE and keeps it in its STATE: core mints the state and the
     // nonce only.
@@ -1236,10 +1260,10 @@ fn seam_credential_form(handle: Arc<AppHandle>, req: Request<Body>) -> Answer<Fo
             return Err(Box::new(req));
         };
         let app = handle.load();
-        let source = app.login_guard().source_of(
-            req.extensions().get::<ClientAddr>().map(|a| a.0.ip()),
-            req.headers(),
-        );
+        // The socket peer the listener recorded (a native listener keeps it with the request).
+        let source = app
+            .login_guard()
+            .source_of(crate::issuer::peer_of(&req), req.headers());
 
         let bytes = match credential_form_body(req.into_body()).await {
             Ok(bytes) => bytes,
