@@ -27,8 +27,8 @@ use busbar_plugin_test::spec::{self, Cell, Expect, MessageKind, Mode, Shapes};
 use e2e_support::xdialect::{
     self, answer_valid, bill_holds, billing_identity, bind_call_id, caller_request_valid,
     cell_line, crc32, door_entries, ends_failed, ends_whole, semantics, stream_holds, tool_call_id,
-    AnswerExpect, Answered, Cut, Entries, Exchange, Fault, Framing, Messages, Rule, StreamEvent,
-    StreamExpect,
+    AnswerExpect, Answered, Cut, Entries, Exchange, Fault, Framing, Messages, Rule, Run,
+    StreamEvent, StreamExpect,
 };
 
 #[cfg(linked_section_pools)]
@@ -577,4 +577,78 @@ fn e2e_xdialect_tool_call_id_comes_from_the_members_frame() {
         bind_call_id(&named, "call_weather_abc").to_string(),
         named.to_string()
     );
+}
+
+/// A stream row's failing far end is charged to its member as one failure, and the models plane
+/// benches a member on a failure below its trip threshold (docs/circuit-breaker.md: "on the models
+/// plane ... the sub-threshold cooldown is unchanged"). On a lane of one member, every later call
+/// to that member on the same node is refused before egress (503 `R_NO_ROUTE`) until the bench
+/// ends: the far end is never dialled. So the table's schedule makes no run on a node after a
+/// failing run there to the same far end, and every run of every row is still made, once.
+#[test]
+fn e2e_xdialect_selftest_a_failing_run_does_not_bench_a_later_cell() {
+    let stream = |caller: &str, upstream: &str| Cell {
+        upstream: upstream.to_owned(),
+        mode: Mode::Stream,
+        ..selftest_cell(caller)
+    };
+    let mut refused = stream("delta", "beta");
+    refused.expect = Expect::Refused(spec::Refusal {
+        status: 400,
+        kind: "invalid_request_error".to_owned(),
+        words: "refused".to_owned(),
+        audit: None,
+    });
+    let cells = vec![
+        stream("alpha", "beta"),
+        selftest_cell("gamma"),
+        stream("gamma", "beta"),
+        stream("alpha", "delta"),
+        refused,
+        stream("delta", "beta"),
+        stream("gamma", "delta"),
+    ];
+    let stream_runs: Vec<Run> = Cut::ALL
+        .iter()
+        .map(|cut| Run::Stream(*cut))
+        .chain([Run::Failing])
+        .collect();
+    let plan = xdialect::schedule(&cells);
+    for (at, cell) in cells.iter().enumerate() {
+        let made: Vec<Run> = plan
+            .iter()
+            .filter(|pass| pass.cell == at)
+            .flat_map(|pass| pass.runs.iter().copied())
+            .collect();
+        let wanted = match (&cell.expect, cell.mode) {
+            (Expect::Refused(_), _) => vec![Run::Refused],
+            (_, Mode::Whole) => vec![Run::Whole],
+            (_, Mode::Stream) => stream_runs.clone(),
+        };
+        assert_eq!(made, wanted, "cell {at} ({}) runs", cell.label());
+    }
+    // (round, far end) -> the cell whose failing run benched that far end's member on that node.
+    let mut benched: BTreeMap<(usize, String), usize> = BTreeMap::new();
+    for pass in &plan {
+        let cell = &cells[pass.cell];
+        for run in &pass.runs {
+            if *run == Run::Refused {
+                // Refused by the plane before any egress: a bench is not what it reads.
+                continue;
+            }
+            if let Some(earlier) = benched.get(&(pass.round, cell.upstream.clone())) {
+                panic!(
+                    "cell {} ({}) run {run:?} on round {}'s node follows cell {earlier}'s failing \
+                     run to the same far end there: its member is benched, the far end is never \
+                     dialled",
+                    pass.cell,
+                    cell.label(),
+                    pass.round
+                );
+            }
+            if *run == Run::Failing {
+                benched.insert((pass.round, cell.upstream.clone()), pass.cell);
+            }
+        }
+    }
 }
