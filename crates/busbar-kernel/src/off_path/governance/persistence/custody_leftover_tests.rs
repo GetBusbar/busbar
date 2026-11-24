@@ -150,7 +150,7 @@ async fn one_pending_unit_checkpoint_refuses_naming_its_namespace() {
     for part in [
         "BUSBAR-9029: ",
         "written by a pre-release 1.6.0 build",
-        "holds 1 unsettled units in busbar.unitcp.v1",
+        "holds 1 unsettled records in busbar.unitcp.v1",
         "pre-release stores are not supported",
         "start from a fresh store",
         "the build that wrote it",
@@ -188,7 +188,7 @@ async fn one_undecided_recovery_head_refuses_naming_its_namespace() {
     assert!(found
         .refusal()
         .to_string()
-        .contains("holds 1 unsettled units in busbar.recover1"));
+        .contains("holds 1 unsettled records in busbar.recover1"));
 }
 
 #[tokio::test]
@@ -262,7 +262,7 @@ async fn a_partition_beyond_one_page_reports_a_lower_bound() {
     assert!(found
         .refusal()
         .to_string()
-        .contains("holds at least 2 unsettled units in busbar.unitcp.v1"));
+        .contains("holds at least 2 unsettled records in busbar.unitcp.v1"));
 }
 
 #[tokio::test]
