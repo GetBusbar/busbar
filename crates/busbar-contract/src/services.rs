@@ -307,7 +307,8 @@ impl DiskReport {
     }
 }
 
-/// THE HOST-HELD CREDENTIAL READ `records.secret` serves: the secret of credential `id` of `kind`
+/// THE HOST-HELD CREDENTIAL CUSTODY READ: the secret of credential `id` of `kind`, read by the auth
+/// ISSUED_WANTED lookup (`busbar_kernel::issued::CredentialIssued`).
 pub trait CredentialRead: Send + Sync {
     /// The secret and its liveness.
     fn read(&self, kind: &str, id: &str) -> (crate::redacted::Secret<String>, bool);
