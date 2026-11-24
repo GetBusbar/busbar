@@ -162,13 +162,34 @@ impl FinalFlush {
         R: FnOnce() -> RF,
         RF: Future<Output = Result<(), String>>,
     {
-        // RED stub: decides nothing and flushes nothing.
         let _running = self.running.lock().await;
-        let _ = (seal, &mut pass, retire, until, retry);
-        Ended::Unavailable {
-            passes: 0,
-            reason: "M10 B6 red stub".into(),
+        if let Some(ended) = self.ended() {
+            return ended;
         }
+        self.sealed.store(true, Ordering::Release);
+        seal();
+        let mut passes: u32 = 0;
+        let ended = loop {
+            passes = passes.saturating_add(1);
+            match pass().await {
+                Pass::Applied => {
+                    break match retire().await {
+                        Ok(()) => Ended::Retired { passes },
+                        Err(reason) => Ended::NotRetired { passes, reason },
+                    };
+                }
+                Pass::Fenced(reason) => break Ended::Fenced { passes, reason },
+                Pass::Unavailable(reason) => {
+                    let now = Instant::now();
+                    if now >= until {
+                        break Ended::Unavailable { passes, reason };
+                    }
+                    tokio::time::sleep_until(until.min(now + retry)).await;
+                }
+            }
+        };
+        *self.ended.lock().unwrap_or_else(PoisonError::into_inner) = Some(ended.clone());
+        ended
     }
 }
 
