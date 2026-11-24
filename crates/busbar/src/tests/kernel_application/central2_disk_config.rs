@@ -371,3 +371,107 @@ fn boot_providers_file_pointer_is_honored_and_override_wins() {
     let _ = std::fs::remove_dir_all(&dir);
     println!("{WITNESS}");
 }
+/// A stored overlay whose document patch breaks the admin chain (`auth.admin_auth` is not a list).
+/// Booted normally it is refused; booted with `--config-only` it is ignored, the base file loads,
+/// and the stored patch is left exactly as it was (docs/operations.md: the host remedy for a
+/// faulting admin auth plugin).
+#[test]
+fn config_only_start_ignores_a_bad_stored_admin_chain() {
+    const CHILD: &str = "BUSBAR_CENTRAL2_DISK_CHILD";
+    const WITNESS: &str = "actual root disk config assertions completed";
+    if std::env::var_os(CHILD).is_none() {
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let name = std::thread::current()
+            .name()
+            .expect("the test runner names its test thread")
+            .to_string();
+        let mut child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture"])
+                .env(CHILD, "1")
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("start the isolated actual-root test"),
+        );
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                use std::io::Read;
+                let mut output = String::new();
+                child
+                    .0
+                    .stdout
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut output)
+                    .unwrap();
+                assert!(
+                    status.success(),
+                    "the actual-root usage witness failed: {status}: {output}"
+                );
+                assert!(
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
+                    "the exact child did not complete its assertions: {output}"
+                );
+                return;
+            }
+            assert!(
+                Instant::now() < until,
+                "the actual-root usage witness timed out"
+            );
+            std::thread::park_timeout(Duration::from_millis(5));
+        }
+    }
+    crate::dist_root_install::install();
+    let (dir, config_path, _providers_path) = boot_config_dir("bad-chain", BOOT_MINIMAL_CONFIG);
+    let mut set = busbar_contract::json::Map::new();
+    set.insert(
+        "/auth/admin_auth",
+        busbar_contract::json::json!("not-a-list"),
+    );
+    let stored = busbar_kernel::config::document_patch::DocumentPatch::from_value(
+        busbar_contract::json::json!({"set": set, "remove": []}),
+    )
+    .expect("the stored patch has a valid patch shape");
+    let before = serde_json::to_string(&stored).unwrap();
+    let file_before = std::fs::read(&config_path).unwrap();
+    let load = |ignore_overlay: bool| {
+        busbar_kernel::appbuild::load_config_from_disk_with_document_patches(
+            &config_path,
+            None,
+            ignore_overlay,
+            busbar_kernel::config::EnvSubst::Strict,
+            &crate::root::door_steps::Rules::default(),
+            Some(&stored),
+            None,
+        )
+    };
+    assert!(
+        load(false).is_err(),
+        "without --config-only the stored admin chain breaks the start"
+    );
+    let loaded = load(true).expect("--config-only ignores the bad stored admin chain");
+    assert!(
+        !loaded.config_locked,
+        "the ignored overlay does not lock the base config"
+    );
+    assert_eq!(
+        serde_json::to_string(&stored).unwrap(),
+        before,
+        "the stored overlay is left untouched"
+    );
+    assert_eq!(
+        std::fs::read(&config_path).unwrap(),
+        file_before,
+        "config.yaml is left untouched"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("{WITNESS}");
+}
