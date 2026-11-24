@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! A media session is a unit of its route like any other (pm GENERIC-UNITS): admitted, metered, limited and
+//! audited under the same rules. Core decides here, kind-generic: how long a held media session may last at the
+//! latest (the plane's stated session ceiling, D_SESSION_CEILING_S, else core's held-session bound), the words its
+//! end is audited with (`media_session_closed`: route, reason, whole seconds, never any description content), and
+//! that a caller who is not a verified principal never reaches a carrier (D-ANON-MINT-NO-DIAL).
+//!
+//! The unit stays in flight (its `concurrent` slot, its holds) for as long as its session holds a bridge: the
+//! held-session loop (`plane_driver::port_carrier`) closes every bridge, with why, before the session's end
+//! settles the unit.
+
+use std::time::{Duration, Instant};
+
+use busbar_plugin_abi::plane::{
+    END_BUDGET_EXHAUSTED, END_DEADLINE, END_DRAINING, END_POLICY_BLOCKED, END_REVOKED,
+};
+
+use super::DatagramBridge;
+
+/// The audit action of a media session's end, on the kernel's audit chain beside `media_session_opened` and
+/// `media_session_refused`.
+pub const MEDIA_SESSION_CLOSED: &str = "media_session_closed";
+
+/// Why a media session ended: one static word per cause, the `reason` of its `media_session_closed` row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaEnd {
+    /// The session closed itself: the far end went away, or the transport ended it (its own liveness rule).
+    Closed,
+    /// The plane's stated session ceiling (D_SESSION_CEILING_S) passed.
+    Ceiling,
+    /// Core's bound on a held session passed (the plane states no nearer ceiling).
+    HeldMax,
+    /// The held session's DETACH ttl passed.
+    Deadline,
+    /// The unit's budget was exhausted (a running checkpoint cut it).
+    Budget,
+    /// Core ended the request: its key was revoked, disabled, rotated or expired.
+    Revoked,
+    /// The node is draining.
+    Draining,
+    /// An output gate refused what the session stated it hands the client (fail closed).
+    Policy,
+    /// The client side went away.
+    ClientGone,
+    /// The plane finished, or the held session ended with the bridge still held.
+    Ended,
+    /// The session failed (the plane failed or broke a rule).
+    Failed,
+}
+
+impl MediaEnd {
+    /// The reason word of the audit row.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Ceiling => "ceiling",
+            Self::HeldMax => "held_max",
+            Self::Deadline => "deadline",
+            Self::Budget => "budget",
+            Self::Revoked => "revoked",
+            Self::Draining => "draining",
+            Self::Policy => "policy",
+            Self::ClientGone => "client_gone",
+            Self::Ended => "ended",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// The end of a core-requested ending (`EndingRec.reason`, END_*).
+    #[must_use]
+    pub const fn of_core_end(reason: u32) -> Self {
+        match reason {
+            END_BUDGET_EXHAUSTED => Self::Budget,
+            END_DRAINING => Self::Draining,
+            END_REVOKED => Self::Revoked,
+            END_DEADLINE => Self::Deadline,
+            END_POLICY_BLOCKED => Self::Policy,
+            _ => Self::Ended,
+        }
+    }
+}
+
+/// The resource text of one `media_session_closed` row: the route, the reason word and how long the session
+/// lasted in whole seconds. Nothing of either side's description is ever written.
+#[cold]
+#[must_use]
+pub fn closed_resource(route: u32, end: MediaEnd, lasted: Duration) -> String {
+    format!(
+        "route={route} reason={} duration_s={}",
+        end.word(),
+        lasted.as_secs()
+    )
+}
+
+/// When a media session opened at `opened` ends at the latest: `ceiling_s` (the plane's stated session ceiling,
+/// `0` = it states none) after it opened, unless `held_max` after `held_from` comes first. The end is the cause
+/// that bound comes from.
+#[must_use]
+pub fn media_bound(
+    opened: Instant,
+    ceiling_s: u64,
+    held_from: Instant,
+    held_max: Duration,
+) -> (Instant, MediaEnd) {
+    let held = held_from + held_max;
+    let ceiling = (ceiling_s != 0)
+        .then(|| opened.checked_add(Duration::from_secs(ceiling_s)))
+        .flatten();
+    match ceiling {
+        Some(at) if at < held => (at, MediaEnd::Ceiling),
+        _ => (held, MediaEnd::HeldMax),
+    }
+}
+
+/// D-ANON-MINT-NO-DIAL: whether a session's caller may cause a media session (an accept or a dial). Only a
+/// verified principal that is not the anonymous one every caller of an open chain shares; a session with no
+/// principal at all is anonymous too. Anything else never reaches a carrier.
+#[must_use]
+pub const fn caller_may_reach_carrier(verified: bool, anonymous: bool) -> bool {
+    verified && !anonymous
+}
+
+impl DatagramBridge {
+    /// Core ends the media session now (a ceiling, a budget, a revocation, an output gate): the leg is closed
+    /// before the bridge is let go, so no more media flows.
+    pub fn close(&self) {
+        self.leg.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_closed_row_names_the_route_the_reason_and_whole_seconds_only() {
+        assert_eq!(
+            closed_resource(7, MediaEnd::Ceiling, Duration::from_millis(61_900)),
+            "route=7 reason=ceiling duration_s=61"
+        );
+    }
+
+    #[test]
+    fn the_nearer_of_the_ceiling_and_the_held_bound_ends_the_session() {
+        let now = Instant::now();
+        let hour = Duration::from_secs(3600);
+        assert_eq!(
+            media_bound(now, 30, now, hour),
+            (now + Duration::from_secs(30), MediaEnd::Ceiling)
+        );
+        assert_eq!(
+            media_bound(now, 0, now, hour),
+            (now + hour, MediaEnd::HeldMax)
+        );
+        assert_eq!(
+            media_bound(now, 7200, now, hour),
+            (now + hour, MediaEnd::HeldMax)
+        );
+    }
+
+    #[test]
+    fn only_a_verified_principal_that_is_not_anonymous_reaches_a_carrier() {
+        assert!(caller_may_reach_carrier(true, false));
+        assert!(!caller_may_reach_carrier(true, true));
+        assert!(!caller_may_reach_carrier(false, false));
+        assert!(!caller_may_reach_carrier(false, true));
+    }
+}

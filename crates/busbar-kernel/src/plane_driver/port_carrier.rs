@@ -30,15 +30,16 @@ use std::time::{Duration, Instant};
 use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
-    FROM_CORE, FROM_UPSTREAM, MSG_ASK, MSG_FLUSH, MSG_PACED, P_BODY, P_CLIENT_GONE, P_END, P_ERROR,
-    P_FIN, P_HEAD, P_TEXT, P_TIMER, P_TRAILERS, SK_MEDIA,
+    AUDIT_APPLIED, FROM_CORE, FROM_UPSTREAM, MSG_ASK, MSG_FLUSH, MSG_PACED, P_BODY, P_CLIENT_GONE,
+    P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT, P_TIMER, P_TRAILERS, SK_MEDIA,
 };
 use busbar_plugin_abi::records::Reply;
 use busbar_ports::codec::plane::encode_refusal;
 use tokio::sync::mpsc;
 
-use super::port_channels::{Channels, UpstreamHost};
+use super::port_channels::{Channels, Held, UpstreamHost};
 use super::port_intents::{Detach, Namespace, Resolver};
+use super::port_money::AuditRow;
 use super::port_serve::{absorb, Books, Ran};
 use super::port_session::{
     hand_out, policy_end, screen_out, Answer, Calls, Effects, SessionError, Task, UpExchange,
@@ -49,6 +50,7 @@ use super::port_upstream::{
 };
 use crate::channels::signals::{Registered, SignalRegistry, Signalled};
 use crate::channels::{ChannelMsg, UpstreamChannels};
+use crate::media::unit::{closed_resource, media_bound, MediaEnd, MEDIA_SESSION_CLOSED};
 use crate::upstreams::{UpstreamDef, Upstreams};
 
 /// The longest a session is held for channels, a media bridge, a wake time or a signal: a DETACH's `ttl_s` is
@@ -285,6 +287,54 @@ fn carried(held: Option<&dyn super::port_channels::Held>, stream: u64, flags: u3
         return false;
     }
     flags & MSG_ASK == 0 || rendezvous.is_none()
+}
+
+/// A media session's end, as a unit of its route ([`crate::media::unit`]): its leg is closed and the bridge let
+/// go, then the end is audited on the unit's books (`media_session_closed`: route, reason, whole seconds; never
+/// any description). What `held` holds that is no media session (a channel) is only let go.
+#[cold]
+fn media_closed(mut held: Box<dyn Held>, books: &dyn Books, route: u32, end: MediaEnd) {
+    let Some(opened) = held.media_opened() else {
+        return;
+    };
+    held.close_now();
+    drop(held);
+    let lasted = opened.elapsed();
+    tracing::info!(
+        audit = MEDIA_SESSION_CLOSED,
+        route,
+        reason = end.word(),
+        duration_s = lasted.as_secs(),
+        "a media session closed"
+    );
+    books.audit(&AuditRow {
+        verdict: AUDIT_APPLIED,
+        action: MEDIA_SESSION_CLOSED.into(),
+        resource: closed_resource(route, end, lasted).into(),
+    });
+}
+
+/// Closes every media session `held` holds ([`media_closed`], each with `end`); its channels stay held.
+fn let_media_go(held: &mut Channels, books: &dyn Books, route: u32, end: MediaEnd) {
+    loop {
+        let next = held
+            .iter()
+            .find(|(_, holder)| holder.media_opened().is_some())
+            .map(|(exchange, _)| *exchange);
+        let Some(exchange) = next else {
+            return;
+        };
+        if let Some(gone) = held.remove(&exchange) {
+            media_closed(gone, books, route, end);
+        }
+    }
+}
+
+/// Lets go of everything `held` holds: its media sessions first, each closed and audited with `end`, so no more
+/// media flows, then its channels.
+fn let_all_go(held: &mut Channels, books: &dyn Books, route: u32, end: MediaEnd) {
+    let_media_go(held, books, route, end);
+    held.clear();
 }
 
 /// Applies the EX_MSG items of `answers` to the channels the session holds, in answer order. An exchange that holds
@@ -568,6 +618,12 @@ impl CarrierSession {
     /// [`Self::pump`] with the walk's carrier and served member lent ([`Follow`]): the upstream exchanges the
     /// plane opens while the session is held go to that member, one at a time ([`Self::carry`]).
     ///
+    /// A media session is a unit of its route ([`crate::media::unit`]): while the session holds a bridge its unit
+    /// stays in flight (its `concurrent` slot and holds are freed only when the session's end settles it) and is
+    /// live for its money, and the held session ends at the plane's session ceiling (D_SESSION_CEILING_S) or
+    /// [`HELD_MAX`], whichever comes first. However the held session ends, every bridge it still holds is closed
+    /// here, its end audited with why, before the session's end settles the unit.
+    ///
     /// # Errors
     /// The plane refused, failed or faulted, or broke a once rule, answering a delivery.
     pub async fn pump_with<K: Calls + ?Sized, S: UpSend>(
@@ -577,10 +633,33 @@ impl CarrierSession {
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
         books: &dyn Books,
-        mut follow: Option<Follow<'_, S>>,
+        follow: Option<Follow<'_, S>>,
     ) -> Result<(), SessionError> {
+        let pumped = self
+            .pump_held(task, ran, resolver, effects, books, follow)
+            .await;
+        let end = match &pumped {
+            Ok(Some(why)) => *why,
+            Ok(None) => MediaEnd::Ended,
+            Err(_) => MediaEnd::Failed,
+        };
+        let_media_go(&mut task.held, books, resolver.route(), end);
+        pumped.map(|_| ())
+    }
+
+    /// The held session's loop ([`Self::pump_with`]). It answers the cause it ended a media session for when that
+    /// is its own (the client went away); every other cause closes its bridges where it is decided.
+    async fn pump_held<K: Calls + ?Sized, S: UpSend>(
+        &self,
+        task: &mut Task<'_, K>,
+        ran: &mut Ran,
+        resolver: &Resolver<'_>,
+        effects: &dyn Effects,
+        books: &dyn Books,
+        mut follow: Option<Follow<'_, S>>,
+    ) -> Result<Option<MediaEnd>, SessionError> {
         if task.held.is_empty() && ran.wake_at.is_none() && ran.detach.is_none() {
-            return Ok(());
+            return Ok(None);
         }
         // The hold is committed: the session outlives its request (a channel, a media bridge, a wake time or a
         // DETACH), so its unit is a live session's from here and every later running checkpoint is judged as
@@ -589,19 +668,43 @@ impl CarrierSession {
         // so a budget the request already dried cuts the hold before its first wait.
         effects.session_live();
         effects.observed_usage(task.usage());
+        let route = resolver.route();
         let started = super::timing::traced_now();
         let mut signals: Option<(Registered, mpsc::Receiver<Signalled>)> = None;
         let mut registered = false;
         let mut expires = started + HELD_MAX;
+        // What `expires` is: the cause a media session the held session holds at that bound ends with.
+        let mut bound = MediaEnd::HeldMax;
         let mut gone = false;
+        // The held session is bounded by the plane's ceiling for the first media session it holds.
+        let mut ceiled = false;
         loop {
             if ran.finished {
-                return Ok(());
+                return Ok(None);
+            }
+            // A media session is a unit of its route: its unit was marked live where the hold committed (above,
+            // every hold kind, once). The first media session it holds bounds the held session by the plane's
+            // ceiling (a later one opened later, so its bound is never the nearer).
+            if !ceiled {
+                if let Some(opened) = task
+                    .held
+                    .values()
+                    .filter_map(|held| held.media_opened())
+                    .min()
+                {
+                    ceiled = true;
+                    let (at, cause) =
+                        media_bound(opened, task.session_ceiling_secs(), started, HELD_MAX);
+                    if at < expires {
+                        expires = at;
+                        bound = cause;
+                    }
+                }
             }
             // The report that crossed the ceiling can precede the first wait. An idle
             // provider need never send another frame to wake this session.
             if effects.budget_cut() {
-                task.held.clear();
+                let_all_go(&mut task.held, books, route, MediaEnd::Budget);
                 if let Some(last) =
                     task.ending(busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED, effects)
                 {
@@ -614,21 +717,31 @@ impl CarrierSession {
             }
             if let (false, Some(detach)) = (registered, ran.detach.clone()) {
                 registered = true;
-                expires = started + Duration::from_secs(detach.ttl_s).min(HELD_MAX);
+                let ttl = Duration::from_secs(detach.ttl_s);
+                let at = started + ttl.min(HELD_MAX);
+                if at < expires {
+                    expires = at;
+                    bound = if ttl < HELD_MAX {
+                        MediaEnd::Deadline
+                    } else {
+                        MediaEnd::HeldMax
+                    };
+                }
                 signals = Some(self.register(&detach, resolver.subject())?);
             }
             if task.held.is_empty() && ran.wake_at.is_none() && signals.is_none() {
-                return Ok(());
+                return Ok(None);
             }
             let event = tokio::select! {
                 biased;
                 ending = super::port_session::core_ending(effects) => {
-                    task.held.clear();
+                    // Core ends the request (revoked, draining, a deadline): its media sessions close first.
+                    let_all_go(&mut task.held, books, route, MediaEnd::of_core_end(ending.reason));
                     if let Some(last) = task.ending_with_drain(ending.reason, ending.remaining, effects) {
                         Self::apply(task, last, ran, resolver, effects, books).await?;
                         Self::write_last(ran, effects).await;
                     }
-                    return Ok(());
+                    return Ok(None);
                 }
                 event = self.wait(
                     &mut task.held,
@@ -639,14 +752,17 @@ impl CarrierSession {
             };
             let answer = match event {
                 Event::Expired => {
-                    // The held session reached its bound (its DETACH ttl, or HELD_MAX): core ends it,
-                    // after the last messages its plane writes for the reason (D_ENDING, P_ENDING).
+                    // The held session reached its bound (the plane's session ceiling, its DETACH ttl, or
+                    // HELD_MAX): core ends it. Its media sessions close first (each leg closed, audited with
+                    // the bound's cause), then the last messages its plane writes for the reason (D_ENDING,
+                    // P_ENDING) go out.
+                    let_media_go(&mut task.held, books, route, bound);
                     if let Some(last) = task.ending(busbar_plugin_abi::plane::END_DEADLINE, effects)
                     {
                         Self::apply(task, last, ran, resolver, effects, books).await?;
                         Self::write_last(ran, effects).await;
                     }
-                    return Ok(());
+                    return Ok(None);
                 }
                 Event::Channel(exchange, Some(ChannelMsg::Message(bytes))) => {
                     task.piece(FROM_UPSTREAM, exchange, P_TEXT | P_FIN, &bytes, effects)?
@@ -659,7 +775,11 @@ impl CarrierSession {
                     task.piece(from, exchange, flags, &bytes, effects)?
                 }
                 Event::Channel(exchange, _) => {
-                    task.held.remove(&exchange);
+                    // A channel's generation ended, or a media session closed itself (its far end went away,
+                    // or its transport ended it): a media session's end is audited.
+                    if let Some(ended) = task.held.remove(&exchange) {
+                        media_closed(ended, books, route, MediaEnd::Closed);
+                    }
                     task.piece(
                         FROM_CORE,
                         exchange,
@@ -693,7 +813,7 @@ impl CarrierSession {
             let new = ran.client.get(from..).unwrap_or_default();
             if let Err(refused) = screen_out(effects, &mut ran.output, new).await {
                 ran.client.truncate(from);
-                task.held.clear();
+                let_all_go(&mut task.held, books, route, MediaEnd::Policy);
                 let mut last = policy_end(task, &mut ran.output, effects).await;
                 hand_out(effects, &mut last).await;
                 return Err(refused);
@@ -702,7 +822,7 @@ impl CarrierSession {
             ran.output.handed(&ran.client);
             if !handed {
                 if ran.detach.is_none() {
-                    return Ok(());
+                    return Ok(Some(MediaEnd::ClientGone));
                 }
                 if !gone {
                     gone = true;
@@ -717,3 +837,7 @@ impl CarrierSession {
 #[cfg(test)]
 #[path = "tests/port_carrier_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/media_unit_tests.rs"]
+mod media_unit_tests;
