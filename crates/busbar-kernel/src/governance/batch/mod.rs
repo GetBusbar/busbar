@@ -14,6 +14,7 @@
 //! (bucket, window); its counts are today's exact counts (whole requests, micro-unit `Count`s); its
 //! metering rows are today's pending metering identity and counts. The writer adds the node.
 
+pub mod final_flush;
 pub mod fold;
 pub mod tail;
 
