@@ -457,7 +457,8 @@ fn pointer_token(step: &str) -> Option<Cow<'_, str>> {
 }
 
 /// An array step: decimal digits, no sign, no leading zero.
-fn pointer_index(token: &str) -> Option<usize> {
+#[must_use]
+pub fn pointer_index(token: &str) -> Option<usize> {
     if token.starts_with('+') || (token.starts_with('0') && token.len() != 1) {
         return None;
     }
