@@ -44,6 +44,8 @@ fn counters_survive_reload_of_same_name_and_removed_instance_is_dropped() {
     open(&r, KindCode::Hook, "ranking", 5.0);
     assert_eq!(total(&r, Scope::Hooks, "headroom"), Some(3.0));
 
+    assert_eq!(total(&r, Scope::Hooks, "ranking"), Some(5.0));
+
     // Reload keeps `headroom` only.
     r.reconfigure(&[(KindCode::Hook, "headroom")]);
     assert_eq!(
@@ -69,6 +71,7 @@ fn reload_does_not_touch_other_kinds_series_of_a_kept_name() {
     let r = Recorder::new(audit_refusal);
     open(&r, KindCode::Hook, "x", 1.0);
     open(&r, KindCode::Export, "x", 1.0);
+    assert_eq!(total(&r, Scope::Metrics, "x"), Some(1.0));
     r.reconfigure(&[(KindCode::Hook, "x")]);
     assert_eq!(total(&r, Scope::Hooks, "x"), Some(1.0));
     assert_eq!(

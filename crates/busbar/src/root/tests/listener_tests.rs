@@ -92,7 +92,7 @@ async fn handoff_skips_the_stopped_worker_and_preserves_accept_time() {
     let local = workers.pop().unwrap();
     let guards = [local.place_local(), local.place_local()];
     let listener = Listening::bind_stream("127.0.0.1:0", AcceptLimits::default()).unwrap();
-    let stop = listener.stopper();
+    let stop = listener.stopper().unwrap();
     stopped.watch_listener(stop.clone());
     stop.stop();
     let incoming = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -248,9 +248,8 @@ pub fn parse_str<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Error> {
     Ok(sonic_rs::from_str(text)?)
 }
 
-/// Read one JSON document into the tree. Numbers keep their lexemes; of an object's duplicate
-/// keys the last is kept, at its own position, as serde's maps keep it (a reader of untrusted JSON
-/// never sees the first of two `"id"`s while a map-based reader sees the second).
+/// Read one JSON document into the tree. Numbers keep their lexemes. Objects keep the last
+/// value for each duplicate key and serialize their members in key order.
 ///
 /// # Errors
 /// As [`parse`].

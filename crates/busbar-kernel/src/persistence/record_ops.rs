@@ -252,6 +252,7 @@ pub(crate) struct RecordOps {
     drained: Arc<Drained>,
     opening: tokio::sync::Mutex<Option<Retained>>,
     sweeps: tokio::sync::Mutex<Sweeps>,
+    overlay_sweep: tokio::sync::Mutex<OverlaySweep>,
 }
 
 impl std::fmt::Debug for RecordOps {
@@ -292,6 +293,12 @@ impl RecordOps {
     fn requeue(&self, gen8: [u8; 8]) {
         self.drained.lock().push_back(gen8);
     }
+}
+
+#[derive(Default)]
+struct OverlaySweep {
+    cursor: Option<Vec<u8>>,
+    pending: Option<PendingId>,
 }
 
 /// What one maintenance pass did.
@@ -447,8 +454,131 @@ impl CoreStore {
         let page = self.limits().scan_items;
         let (swept, retained) = self.sweep_owner_rows(page).await?;
         pass.swept += swept;
-        pass.retained = retained;
+        pass.retained = retained + usize::from(self.sweep_overlay_marker().await?);
         Ok(pass)
+    }
+
+    /// Visit one overlay staging marker. Only a retired generation can have an absent
+    /// owner after its marker was installed. Leave historical unmarked chunks untouched.
+    /// The head predicate also protects an independently imported published generation.
+    async fn sweep_overlay_marker(&self) -> Result<bool, AccessError> {
+        use crate::config::overlay_native as overlay;
+        let mut sweep = self.record_ops.overlay_sweep.lock().await;
+        if let Some(id) = sweep.pending {
+            match self.retry(id).await {
+                Ok(submission) if matches!(settled(&submission.result), Settled::Retain) => {
+                    return Ok(true)
+                }
+                Ok(_) | Err(AccessError::UnknownOperation) => sweep.pending = None,
+                Err(error) => return Err(error),
+            }
+        }
+
+        let prefix = overlay::maintenance_address(overlay::STAGING)?;
+        let page = self
+            .backend()
+            .scan(Arc::new(Scan {
+                dataset: self.info().dataset,
+                namespace: NamespaceId(prefix.namespace),
+                prefix: prefix.key.clone(),
+                after: sweep.cursor.clone(),
+                generation: None,
+                allow_change: true,
+                max_items: 1,
+                max_bytes: self.limits().scan_bytes,
+            }))
+            .await
+            .map_err(AccessError::Backend)?;
+        sweep.cursor = page.next;
+        let Some((marker, version)) = page.rows.into_iter().next() else {
+            return Ok(false);
+        };
+        let Some(generation) = marker
+            .key
+            .strip_prefix(prefix.key.as_slice())
+            .and_then(|suffix| <[u8; 16]>::try_from(suffix).ok())
+        else {
+            return Ok(false);
+        };
+        if marker.namespace != prefix.namespace
+            || version.expose(&crate::seal::lend()).as_slice() != overlay::STAGING_VERSION
+        {
+            return Ok(false);
+        }
+        let mut gen8 = [0; 8];
+        gen8.copy_from_slice(&generation[..8]);
+        let owner = owner_address(gen8)?;
+        let head = overlay::head_address()?;
+        let ReadResult::Values {
+            observed_at,
+            values,
+        } = self
+            .backend()
+            .read(Arc::new(Read {
+                dataset: self.info().dataset,
+                addresses: vec![owner.clone(), head.clone()],
+                time: None,
+            }))
+            .await
+            .map_err(AccessError::Backend)?
+        else {
+            return Err(AccessError::Corrupt);
+        };
+        if values.len() != 2 || observed_at.authority != self.info().clock_authority {
+            return Err(AccessError::Corrupt);
+        }
+        let mut values = values.into_iter();
+        if values.next().flatten().is_some() {
+            return Ok(false);
+        }
+        let expected_head = match values.next().flatten() {
+            Some(bytes) => {
+                let published = overlay::head_generation(bytes.expose(&crate::seal::lend()))
+                    .ok_or(AccessError::Corrupt)?;
+                if published == generation {
+                    return Ok(false);
+                }
+                ExpectedValue::Exact(bytes)
+            }
+            None => ExpectedValue::Absent,
+        };
+        let chunks = overlay::maintenance_address(&overlay::chunk_prefix(&generation))?;
+        let candidate = PreparedCandidate::new(Candidate {
+            id: self.next_id()?,
+            codec: CANDIDATE_VERSION,
+            predicates: vec![
+                Predicate {
+                    address: marker.clone(),
+                    expected: ExpectedValue::Exact(version),
+                },
+                Predicate {
+                    address: owner,
+                    expected: ExpectedValue::Absent,
+                },
+                Predicate {
+                    address: head,
+                    expected: expected_head,
+                },
+            ],
+            mutations: vec![
+                Mutation::DeleteRange {
+                    namespace: NamespaceId(chunks.namespace),
+                    exact_key_length: (chunks.key.len() + 8) as u64,
+                    prefix: chunks.key,
+                },
+                Mutation::Delete(marker),
+            ],
+            time: None,
+            result: Secret::new(Vec::new()),
+        })
+        .map_err(|_| AccessError::Corrupt)?;
+        sweep.pending = Some(PendingId(candidate.candidate().id.operation));
+        let submitted = self.submit(candidate).await?;
+        if matches!(settled(&submitted.result), Settled::Retain) {
+            return Ok(true);
+        }
+        sweep.pending = None;
+        Ok(false)
     }
 
     /// Sweep every drained generation of this writer: `Exact(owner row = own writer)`, then

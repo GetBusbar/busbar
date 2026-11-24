@@ -10,9 +10,10 @@
 //! The pass removes every entry key 1.5.5's `ProviderDef` ignored and 1.6.0 refuses (the keys the
 //! boot's facts list are kept), one report line each. Unchanged, no file is planned and 1.6.0 reads
 //! the file 1.5.5 read (a `BUSBAR_PROVIDERS` selection is captured as an absolute `providers_file`,
-//! since 1.6.0 no longer reads the variable). Changed, the planned file is
+//! so the launcher can remove the override). Changed, the default target is
 //! `<config dir>/providers.busbar-1.6.yaml`, its bytes the patch writer's over the source, and the
-//! document's `providers_file` names it, relative, so the deployment moves as a directory. The 1.5.5
+//! document names it relative to its directory. A source already at the default target instead
+//! gets a separate `providers.busbar-1.6.migrated.yaml` destination. The 1.5.5
 //! catalog stays byte-identical, so `config.yaml.1.5.5` still names a file 1.5.5 reads (rollback).
 
 use std::fs;
@@ -34,7 +35,7 @@ const MAX_CATALOG_BYTES: u64 = 64 * 1024 * 1024;
 /// A new catalog, planned in memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Planned {
-    /// `<config dir>/providers.busbar-1.6.yaml`.
+    /// Destination beside the config, distinct from the legacy source.
     pub(crate) path: PathBuf,
     /// The catalog 1.5.5 read; the new file takes its mode and owner.
     pub(crate) source: PathBuf,
@@ -143,20 +144,31 @@ pub(crate) fn plan(
     }
     let text = rewrite(&raw, template.tree(), &after, &shown)?;
     template.parity(&text, &after, facts.env, &shown)?;
-    name_catalog(root, FILE)?;
+    // A legacy deployment may already use the normal output filename. Preserve that source
+    // for rollback, including when the selection reaches it through a path alias.
+    let target = dir.join(FILE);
+    let same_path = source == target
+        || fs::canonicalize(&target)
+            .is_ok_and(|target| fs::canonicalize(&source).is_ok_and(|source| source == target));
+    let filename = if same_path {
+        "providers.busbar-1.6.migrated.yaml"
+    } else {
+        FILE
+    };
+    name_catalog(root, filename)?;
     report.extend(changes);
     report.push(format!(
-        "providers_file: set to {FILE}, the catalog above with those keys removed, written beside \
+        "providers_file: set to {filename}, the catalog above with those keys removed, written beside \
          config.yaml; {shown} is kept as it is for a rollback to 1.5.5"
     ));
     if selected == Selected::Env {
         report.push(format!(
-            "remove {} from the launcher so the next boot reads providers_file: {FILE}",
+            "remove {} from the launcher so the next boot reads providers_file: {filename}",
             facts.providers_env
         ));
     }
     Ok(Some(Planned {
-        path: dir.join(FILE),
+        path: dir.join(filename),
         source,
         text,
     }))

@@ -5190,7 +5190,7 @@
         "type": "string"
       },
       "HookReportedStatus": {
-        "description": "The REPORTED settings side of `hooks/{name}/status`: what the hook says it is actually running\n(present only when the hook answered `status`).\n\nKEY NAMES only, and for a sharper reason than the desired side: the reported bag is the hook's\nECHO of the SECRET-RESOLVED settings busbar pushed it, i.e. the PLAINTEXT of every `SecretRef`,\nand this read is reachable at READ-ONLY admin scope. `null` when the hook answered `status` but\nreported no settings.",
+        "description": "The reported settings shape is retained in the schema. Native hooks do not echo running\nsettings, so this response field is null.",
         "properties": {
           "settings_keys": {
             "description": "Sorted KEY NAMES of the observed settings bag, never its values.",
@@ -5223,13 +5223,13 @@
         "type": "object"
       },
       "HookSchemaView": {
-        "description": "`GET /hooks/{name}/schema`: the hook's self-described settings JSON Schema (proxied over the\n`describe` wire message), or `null` when the hook/transport does not answer.",
+        "description": "`GET /hooks/{name}/schema` returns the settings JSON Schema from the configured hook's plugin\nregistry entry. The schema is null when no usable declaration is available.",
         "properties": {
           "name": {
             "type": "string"
           },
           "schema": {
-            "description": "The hook's settings JSON Schema verbatim (an arbitrary JSON object), or `null`."
+            "description": "The settings JSON Schema as stored in the registry, or null."
           }
         },
         "required": [
@@ -5239,7 +5239,7 @@
         "type": "object"
       },
       "HookStatusView": {
-        "description": "`GET /hooks/{name}/status`, the hook's OBSERVED state: desired vs reported settings with a\n`drift` verdict, plus the hook's self-reported metrics. `reported`/`drift` are `null` and `note`\nis present when the hook did not answer (fail-open); `metrics` is invariantly an array.",
+        "description": "`GET /hooks/{name}/status` returns the hook's desired settings metadata and recorded metrics.\nNative hooks do not echo running settings. `reported` and `drift` are null, `drift_keys` is\nempty, and `note` explains the unavailable settings.",
         "properties": {
           "as_of": {
             "format": "uint64",
@@ -5262,7 +5262,7 @@
             ]
           },
           "drift_keys": {
-            "description": "The DESIRED settings KEY NAMES the hook is not actually running: the actionable half of\n`drift`, carrying names this body already serves and no value from either bag. Invariantly an\narray (empty on the no-answer branch, where no drift is known).",
+            "description": "Always empty because running settings are unavailable.",
             "items": {
               "type": "string"
             },
@@ -5277,7 +5277,7 @@
             "type": "string"
           },
           "note": {
-            "description": "A short human note present only on the fail-open (no-answer) branch.",
+            "description": "A note explaining that native hooks do not echo running settings.",
             "type": [
               "string",
               "null"
@@ -5294,7 +5294,7 @@
             ]
           },
           "source": {
-            "description": "Always `\"live\"` (the read is a live transport query).",
+            "description": "Always `\"live\"`. The response uses current core configuration and recorded metrics.",
             "type": "string"
           }
         },
@@ -8363,7 +8363,7 @@
         "type": "object"
       },
       "PluginSchemaView": {
-        "description": "`GET /plugins/{name}/schema`: the generalized, all-kinds sibling of [`HookSchemaView`].\nCarries `trust`/`source`/`schema_error` on top of\n`{name, schema}` so busbar-ui never has to infer trust state or the describe/manifest\nprecedence rule from context; the server always picks exactly one source and reports which.",
+        "description": "`GET /plugins/{file}/schema` returns a settings schema from the current registry or a named\ninstalled archive. It also reports schema errors, trust, and the source of the response.",
         "properties": {
           "archive_sha256": {
             "description": "Digest of the same complete archive bytes inspected for this schema.",
@@ -8426,7 +8426,7 @@
             ]
           },
           "source": {
-            "description": "`\"describe\"` when a currently-loaded `kind: hook` answered its live `describe` wire\nmessage; `\"statement\"` for a linked plugin; `\"manifest\"` for a dropped-in plugin\n(its signed Statement schema, or the legacy manifest fallback); \"installed_archive\" for\nan explicit archive lookup bound to the returned archive_sha256. source=linked_statement\nrequests read the startup cache and return \"statement\" here. Lets\nbusbar-ui explain \"why does this form look different from what I expected\" without\nimplementing the describe/manifest precedence rule itself.",
+            "description": "`\"statement\"` for a linked registry entry, `\"manifest\"` for a dropped-in registry entry\nor manifest inspection, and `\"installed_archive\"` for an explicit archive lookup\nbound to the returned archive_sha256. A configured hook uses its module’s registry entry.",
             "type": "string"
           },
           "trust": {
@@ -8565,7 +8565,7 @@
             ]
           },
           "schema_url": {
-            "description": "Relative schema URL under the admin origin. Artifact URLs include source=installed_archive\nand expected_archive_sha256 to inspect the exact disk bytes, not an older loaded generation.\nA malformed legacy schema keeps a URL and reports schema_error. Absent when no schema\nis published, or the archive cannot be read within the admission cap (an unavailable error).\nLinked rows use their registered name and do not need a backing file. Cached linked\nplane/transport URLs specify source=linked_statement to avoid archive/name shadowing.",
+            "description": "Relative schema URL under the admin origin. Artifact URLs include source=installed_archive\nand expected_archive_sha256 to inspect the exact disk bytes, not an older loaded generation.\nA malformed legacy schema keeps a URL and reports schema_error. Absent when no schema\nis published, or the archive cannot be read within the admission cap (an unavailable error).\nLinked rows use their registered name in the current registry and need no backing file.",
             "type": [
               "string",
               "null"
@@ -29551,7 +29551,7 @@
                 }
               }
             },
-            "description": "`{name, schema}` (`schema` null when the hook doesn't answer describe)",
+            "description": "`{name, schema}` with a null schema when the registry has no usable declaration.",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -29919,7 +29919,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "The hook's self-described settings JSON Schema (describe proxy)",
+        "summary": "Settings JSON Schema from the configured hook's plugin registry entry",
         "x-busbar-required-scope": "read-only",
         "x-busbar-verb": "get_hooks_name_schema"
       }
@@ -30517,7 +30517,7 @@
                 }
               }
             },
-            "description": "`{name, desired, reported, drift, metrics, as_of, source}`",
+            "description": "`{name, desired, reported, drift, drift_keys, metrics, as_of, source, note}`. reported and drift are null. drift_keys is empty.",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -30885,7 +30885,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "The hook's OBSERVED state, live-queried: running settings + version (vs busbar's desired copy, with a drift verdict) and self-reported metrics. reported=null when the hook doesn't answer (fail-open)",
+        "summary": "The hook's desired settings metadata and recorded metrics. Running settings and drift are unavailable.",
         "x-busbar-required-scope": "read-only",
         "x-busbar-verb": "get_hooks_name_status"
       }
@@ -35782,7 +35782,7 @@
     },
     "/api/v1/admin/kinds/{kind}/instances/{id}/views/{view}": {
       "get": {
-        "description": "`{fields, rows, next_cursor, as_of}`: each row a positional array in `fields` order, each cell in its type's one wire encoding. `filter=<field>:<value>` (repeatable) is an exact match on a dimension or id field. Times are in milliseconds, steps in seconds.",
+        "description": "`{fields, rows, next_cursor, as_of}`: each row a positional array in `fields` order, each cell in its type's one wire encoding. `filter=<field>:<value>` (repeatable) is an exact match on a dimension or id field. Times are in milliseconds, steps in seconds. The cursor is valid while the ordered filtered rows and fields are unchanged. On 410, restart without a cursor.",
         "operationId": "GetKindsKindInstancesIdViewsView",
         "parameters": [
           {
@@ -36009,6 +36009,52 @@
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`cursor_expired`: the view snapshot changed or the cursor uses the former format; restart the view.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds when supplied by the listener's rate/backpressure refusal; absence makes no retry promise.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -42743,7 +42789,7 @@
             }
           },
           {
-            "description": "Read a named disk archive, or a linked plane/transport declaration cached during startup. Without source, resolve the current registry then the linked declaration cache.",
+            "description": "Use installed_archive to read a named disk archive. Omit source for a current-registry lookup. The linked_statement selector returns 404.",
             "in": "query",
             "name": "source",
             "required": false,
@@ -42756,7 +42802,7 @@
             }
           },
           {
-            "description": "Optional complete archive digest fence; requires source=installed_archive. Changed or missing archive returns409; never falls back to an old loaded schema.",
+            "description": "Optional complete archive digest fence. Requires source=installed_archive. Changed or missing guarded archives return 409.",
             "in": "query",
             "name": "expected_archive_sha256",
             "required": false,
@@ -42775,7 +42821,7 @@
                 }
               }
             },
-            "description": "`{name, schema, schema_error, trust, source}`: `schema` null (with `schema_error` null) when the manifest carries none; a manifest that SET `settings_schema` but failed to parse instead reports `schema_error` (never collapsed into the same null as \"no schema\"). `trust` is `trusted|unverified|rejected` (the catalog vocabulary). `source` is `describe` (a loaded hook answered live) or `statement` (linked plugin) or `manifest` (signed Statement or legacy manifest field)",
+            "description": "Plugin settings schema and source metadata. trust is a PluginTrustView object. schema and schema_error are null when no schema is declared. Malformed legacy schema text sets schema_error.",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -43182,7 +43228,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "The plugin settings JSON Schema for every kind. source=installed_archive reads the named disk artifact, optionally fenced by expected_archive_sha256; it never substitutes a loaded generation. source=linked_statement reads a linked plane/transport declaration cached during startup. Without source, resolve the loaded module by name or alias, then the linked declaration cache. Canonical Statement first, legacy manifest field only when the Statement carries no schema. Dropped plugins are read from the signed manifest without opening the library; linked plugins publish their Statement. `hook` plugins keep the live describe-proxy behavior when describe answers (source: describe); a loaded hook whose describe answers null falls back server-side to the manifest baseline (source: manifest)",
+        "summary": "Read the settings JSON Schema for a module or configured hook from the current registry. An installed_archive lookup reads the named disk artifact and accepts an optional expected_archive_sha256 fence. The linked_statement selector returns 404.",
         "x-busbar-required-scope": "read-only",
         "x-busbar-verb": "get_plugins_file_schema"
       }

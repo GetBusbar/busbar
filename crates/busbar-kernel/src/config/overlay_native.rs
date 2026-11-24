@@ -16,6 +16,8 @@ use crate::persistence::{
 };
 
 const SCHEMA: &str = "busbar.config.overlay.v1";
+pub(crate) const STAGING: &[u8] = b"staging:";
+pub(crate) const STAGING_VERSION: &[u8] = &[1];
 const HEAD: &[u8] = b"head";
 type Observed = Arc<Mutex<Option<Option<Vec<u8>>>>>;
 
@@ -344,6 +346,7 @@ impl NativeOverlay {
     }
 
     async fn submit(&self, candidate: &mut Candidate) -> Result<bool, String> {
+        let generation = candidate.request.op.bytes();
         if candidate.conflicted {
             self.retire_conflicted(candidate).await?;
             return Ok(false);
@@ -365,10 +368,12 @@ impl NativeOverlay {
                         .get(SCHEMA, key)
                         .await
                         .map_err(|error| format!("config overlay chunk read: {error:?}"))?;
-                    if saved
-                        .as_ref()
-                        .map(|bytes| bytes.expose(&crate::seal::lend()).as_slice())
-                        != Some(value.expose(&crate::seal::lend()).as_slice())
+                    if self.get(&staging_key(&generation)).await?.as_deref()
+                        != Some(STAGING_VERSION)
+                        || saved
+                            .as_ref()
+                            .map(|bytes| bytes.expose(&crate::seal::lend()).as_slice())
+                            != Some(value.expose(&crate::seal::lend()).as_slice())
                     {
                         return Err(
                             "immutable config overlay chunk conflicts with its generation".into(),
@@ -425,11 +430,14 @@ impl NativeOverlay {
                         Expected::Exact(Secret::new(bytes))
                     }),
                 }],
-                mutations: vec![Mutation::DeleteRange {
-                    schema: SCHEMA.into(),
-                    exact_key_length: (prefix.len() + 8) as u64,
-                    prefix,
-                }],
+                mutations: vec![
+                    unmark(&head.generation),
+                    Mutation::DeleteRange {
+                        schema: SCHEMA.into(),
+                        exact_key_length: (prefix.len() + 8) as u64,
+                        prefix,
+                    },
+                ],
             });
         }
         let cleanup = candidate
@@ -512,6 +520,7 @@ impl NativeOverlay {
                     prefix,
                 });
             }
+            mutations.push(unmark(&op_id));
             let stages = stage_chunks(&held, &bytes);
             operation.candidate = Some(Candidate {
                 head,
@@ -521,13 +530,16 @@ impl NativeOverlay {
                 cleanup: None,
                 request: Request {
                     op: held.into(),
-                    predicates: vec![Predicate {
-                        schema: SCHEMA.into(),
-                        key: HEAD.to_vec(),
-                        expected: expected.map_or(Expected::Absent, |bytes| {
-                            Expected::Exact(Secret::new(bytes))
-                        }),
-                    }],
+                    predicates: vec![
+                        marked(&op_id),
+                        Predicate {
+                            schema: SCHEMA.into(),
+                            key: HEAD.to_vec(),
+                            expected: expected.map_or(Expected::Absent, |bytes| {
+                                Expected::Exact(Secret::new(bytes))
+                            }),
+                        },
+                    ],
                     mutations,
                 },
             });
@@ -555,7 +567,43 @@ impl NativeOverlay {
     }
 }
 
-fn chunk_prefix(generation: &[u8; 16]) -> Vec<u8> {
+pub(crate) fn maintenance_address(
+    key: &[u8],
+) -> Result<busbar_contract::persistence::Address, crate::persistence::facade::AccessError> {
+    crate::persistence::scoped::migration_address(true, "busbar.config.overlay", SCHEMA, key)
+        .map_err(|_| crate::persistence::facade::AccessError::Corrupt)
+}
+
+pub(crate) fn head_address(
+) -> Result<busbar_contract::persistence::Address, crate::persistence::facade::AccessError> {
+    maintenance_address(HEAD)
+}
+
+pub(crate) fn head_generation(bytes: &[u8]) -> Option<[u8; 16]> {
+    let head: Head = serde_json::from_slice(bytes).ok()?;
+    (head.version == 1 && head.length != 0).then_some(head.generation)
+}
+
+fn staging_key(generation: &[u8; 16]) -> Vec<u8> {
+    [STAGING, generation.as_slice()].concat()
+}
+
+fn marked(generation: &[u8; 16]) -> Predicate {
+    Predicate {
+        schema: SCHEMA.into(),
+        key: staging_key(generation),
+        expected: Expected::Exact(Secret::new(STAGING_VERSION.to_vec())),
+    }
+}
+
+fn unmark(generation: &[u8; 16]) -> Mutation {
+    Mutation::Delete {
+        schema: SCHEMA.into(),
+        key: staging_key(generation),
+    }
+}
+
+pub(crate) fn chunk_prefix(generation: &[u8; 16]) -> Vec<u8> {
     let mut key = b"chunk:".to_vec();
     key.extend_from_slice(generation);
     key
@@ -581,7 +629,7 @@ fn stage_chunks(held: &HeldOp, bytes: &[u8]) -> Vec<Request> {
             let digest: [u8; 32] = hash.finalize();
             let tail = digest[..8].try_into().expect("fixed digest width");
             let key = chunk_key(&generation, index as u64);
-            Request {
+            let mut request = Request {
                 op: held.with_tail(tail).into(),
                 predicates: vec![Predicate {
                     schema: SCHEMA.into(),
@@ -593,7 +641,22 @@ fn stage_chunks(held: &HeldOp, bytes: &[u8]) -> Vec<Request> {
                     key,
                     value: Secret::new(chunk.to_vec()),
                 }],
+            };
+            if index == 0 {
+                request.predicates.push(Predicate {
+                    schema: SCHEMA.into(),
+                    key: staging_key(&generation),
+                    expected: Expected::Absent,
+                });
+                request.mutations.push(Mutation::Put {
+                    schema: SCHEMA.into(),
+                    key: staging_key(&generation),
+                    value: Secret::new(STAGING_VERSION.to_vec()),
+                });
+            } else {
+                request.predicates.push(marked(&generation));
             }
+            request
         })
         .collect()
 }

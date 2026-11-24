@@ -426,3 +426,90 @@ fn the_routing_view_reads_the_fallback_plane_s_words() {
     assert_eq!(descriptor["default_sort"], "pool");
     assert_eq!(descriptor["filters"], json!(["pool", "member"]));
 }
+
+fn view_window(cursor: Option<String>) -> super::super::cursor::Window {
+    let mut query = HashMap::from([("limit".into(), "2".into())]);
+    if let Some(cursor) = cursor {
+        query.insert("cursor".into(), cursor);
+    }
+    super::super::cursor::window(&query, "view.core.process.nodes", "filter", 200)
+        .ok()
+        .expect("cursor is well formed and belongs to the view")
+}
+
+#[tokio::test]
+async fn view_continuation_only_pages_the_same_ordered_projection() {
+    let op = "view.core.process.nodes";
+    let fields = json!([{"name": "node"}]);
+    let rows = vec![json!(["b"]), json!(["b"]), json!(["d"]), json!(["e"])];
+    let first = view_page(&fields, rows.clone(), &view_window(None), op, "filter").unwrap();
+    assert_eq!(first.items, rows[..2]);
+    let cursor = first.next_cursor.unwrap();
+    let second = view_page(
+        &fields,
+        rows.clone(),
+        &view_window(Some(cursor.clone())),
+        op,
+        "filter",
+    )
+    .unwrap();
+    assert_eq!(second.items, rows[2..]);
+    assert!(second.next_cursor.is_none());
+
+    let mut inserted = rows.clone();
+    inserted.insert(0, json!(["a"]));
+    let mut deleted = rows.clone();
+    deleted.remove(0);
+    let mut reordered = rows.clone();
+    reordered.swap(1, 2);
+    let changed_fields = json!([{"name": "different"}]);
+    for (fields, current) in [
+        (&fields, inserted),
+        (&fields, deleted),
+        (&fields, reordered),
+        (&changed_fields, rows),
+    ] {
+        let expired = view_page(
+            fields,
+            current.clone(),
+            &view_window(Some(cursor.clone())),
+            op,
+            "filter",
+        )
+        .err()
+        .expect("changed views must not resume from the old position");
+        assert_eq!(expired.status(), StatusCode::GONE);
+        let bytes = axum::body::to_bytes(expired.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let restart = error["error"]["details"]["oldest_available"]
+            .as_str()
+            .expect("the expired response includes a restart cursor");
+        let restarted = view_page(
+            fields,
+            current.clone(),
+            &view_window(Some(restart.to_owned())),
+            op,
+            "filter",
+        )
+        .unwrap();
+        assert_eq!(restarted.items, current[..2]);
+    }
+}
+
+#[test]
+fn legacy_view_ordinal_requires_a_restart() {
+    let op = "view.core.process.nodes";
+    let legacy = super::super::cursor::encode(op, "filter", "00000000000000000001");
+    let expired = view_page(
+        &json!([{"name": "node"}]),
+        vec![json!(["a"]), json!(["b"]), json!(["c"])],
+        &view_window(Some(legacy)),
+        op,
+        "filter",
+    )
+    .err()
+    .expect("old position-only cursors cannot establish snapshot identity");
+    assert_eq!(expired.status(), StatusCode::GONE);
+}

@@ -269,7 +269,7 @@ fn a_resumed_listener_rejoins_its_reuseport_group() {
         let port = first.local_addr().port();
         let mut second =
             Listening::bind_stream(&format!("127.0.0.1:{port}"), AcceptLimits::default()).unwrap();
-        let stop = first.stopper();
+        let stop = first.stopper().unwrap();
         stop.stop();
         let mut cx = Context::from_waker(std::task::Waker::noop());
         assert!(first.poll_accept_stream(&mut cx).is_pending());
@@ -304,7 +304,7 @@ fn a_resumed_listener_rejoins_its_reuseport_group() {
 fn a_new_stop_supersedes_a_resume_the_worker_has_not_taken() {
     worker().block_on(async {
         let mut listener = Listening::bind_stream("127.0.0.1:0", AcceptLimits::default()).unwrap();
-        let stop = listener.stopper();
+        let stop = listener.stopper().unwrap();
         let mut cx = Context::from_waker(std::task::Waker::noop());
 
         stop.stop();
@@ -332,7 +332,7 @@ fn a_stopped_listener_leaves_its_reuseport_group() {
         let port = first.local_addr().port();
         let mut second =
             Listening::bind_stream(&format!("127.0.0.1:{port}"), AcceptLimits::default()).unwrap();
-        let stop = first.stopper();
+        let stop = first.stopper().unwrap();
         std::thread::spawn(move || stop.stop()).join().unwrap();
         let clients: Vec<_> = (0..32)
             .map(|_| std::net::TcpStream::connect(("127.0.0.1", port)).unwrap())

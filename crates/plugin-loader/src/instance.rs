@@ -915,14 +915,31 @@ impl Registry {
             let metrics = metric_sink(KindCode::Store, spec.name, &opened.described.metrics)?;
             let proxy = crate::call::kinds::store::Proxy::bind(opened.instance)
                 .ok_or_else(not_this_kind)?;
-            let adapter = crate::adapters::store::StoreAdapter::new_recording(
-                proxy,
-                Arc::clone(&needs),
-                &tokio::runtime::Handle::current(),
-                seal(),
-                metrics,
-                opened.errors,
-            )?;
+            let blocking = proxy.instance().facts
+                & busbar_plugin_abi::kinds::store::store::F_BLOCKING_FILE
+                != 0;
+            let runtime = tokio::runtime::Handle::current();
+            let adapter_needs = Arc::clone(&needs);
+            let adapter_seal = seal();
+            let build = move || {
+                crate::adapters::store::StoreAdapter::new_recording(
+                    proxy,
+                    adapter_needs,
+                    &runtime,
+                    adapter_seal,
+                    metrics,
+                    opened.errors,
+                )
+            };
+            let adapter = if blocking {
+                tokio::task::spawn_blocking(build).await.map_err(|_| {
+                    OpenError::Call(CallError::Fault(
+                        busbar_plugin_abi::fail::FaultReason::Panic,
+                    ))
+                })??
+            } else {
+                build()?
+            };
             self.remember(
                 &spec,
                 KindCode::Store,

@@ -89,8 +89,8 @@ pub use busbar_contract::upgrade::{CONFIG_FORMAT, MIGRATED_ENV, STAMP_KEY, UPGRA
 pub const BACKUP_SUFFIX: &str = ".1.5.5";
 /// The most config.yaml bytes the migration reads.
 pub const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
-/// The providers catalog the upgrade writes beside config.yaml when the 1.5.5 one must change
-/// (§3 1k); config.yaml's `providers_file` then names it.
+/// Default filename for a migrated providers catalog beside config.yaml. The upgrade
+/// chooses another destination if the legacy source already uses this filename.
 pub const CATALOG_FILE: &str = catalog::FILE;
 
 /// The unstamped `--providers` refusal (§A3 1): 1.5.5 had no such flag, and the upgrade reads the
@@ -527,8 +527,8 @@ impl Plan {
     }
 
     /// The text the boot reads in place of the file at `path` (§3 step 2): the planned config.yaml
-    /// for config.yaml's own path, the planned providers catalog (§3 1k,
-    /// `providers.busbar-1.6.yaml`) for its path, `None` for every other file.
+    /// for config.yaml's own path, the planned providers catalog for its target path,
+    /// and `None` for every other file.
     #[must_use]
     pub fn held(&self, path: &Path) -> Option<&str> {
         if path == self.path.as_path() {

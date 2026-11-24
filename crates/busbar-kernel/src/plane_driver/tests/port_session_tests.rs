@@ -1677,6 +1677,10 @@ mod ticks {
         }
         assert!(!task.is_finished(), "a ticking plane's task runs on");
         task.abort();
+        assert!(task
+            .await
+            .expect_err("a ticking plane's task must be aborted")
+            .is_cancelled());
 
         for none in [None, Some(0)] {
             let (silent, plane) = seat(none);
@@ -1686,6 +1690,7 @@ mod ticks {
                 task.is_finished(),
                 "a plane declaring {none:?} has no tick task: it returns at once"
             );
+            task.await.expect("a plane without a period exits normally");
             assert_eq!(
                 plane.ticks.load(Ordering::SeqCst),
                 0,
