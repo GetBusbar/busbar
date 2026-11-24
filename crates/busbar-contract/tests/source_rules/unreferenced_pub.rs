@@ -58,6 +58,16 @@ const ALLOW: &[(&str, &str, &str)] = &[
     ("section.rs", "POOL_MEMBER_NAME_KEY", "plugin interface"),
     ("section.rs", "POOL_MEMBER_MODEL_KEY", "plugin interface"),
     ("section.rs", "split_section", "plugin interface"),
+    (
+        "section.rs",
+        "MEMBER_PROGRAM",
+        "named by a doc link in conn.rs, which another task holds",
+    ),
+    (
+        "header.rs",
+        "is_legal_header_value",
+        "named in a busbar-auth-header doc comment",
+    ),
     // Built for tests that live outside this scan (core's `tests/` directories).
     ("services.rs", "for_test", "test-support constructor"),
     // Security and caps files: cut by their own tasks (C17 T3), not this one.
