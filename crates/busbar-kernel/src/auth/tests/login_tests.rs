@@ -446,7 +446,42 @@ async fn an_identity_or_a_grant_at_begin_is_rejected_and_a_panic_faults() {
             .err(),
         Some(LoginJudged::Faulted)
     );
-    assert_eq!(begin(&app).await.err(), Some(LoginOutcome::Reject));
+    assert_eq!(
+        begin(&app).await.err(),
+        Some(LoginOutcome::Outage {
+            retry_after_secs: None
+        })
+    );
+}
+
+/// Review 2B point 2: a BEGIN the plugin never answered is an outage, never a decline: a plugin
+/// that faulted or panicked, and a step core never ran (here no such bound method; a login permit
+/// that does not come inside its wait is the same `NotRun`), each answer `Outage` with no stated
+/// retry, as a plugin that misses core's deadline already does.
+#[tokio::test]
+async fn a_begin_that_never_ran_or_faulted_is_an_outage_not_a_decline() {
+    let outage = Some(LoginOutcome::Outage {
+        retry_after_secs: None,
+    });
+    let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+    let app = bound_app(port.clone());
+    for script in [Script::Fault, Script::Panic] {
+        port.answer(script);
+        assert_eq!(begin(&app).await.err(), outage);
+    }
+    assert_eq!(
+        begin_redirect(
+            &app,
+            "no-such-method",
+            REDIRECT_URI,
+            "state-key-1",
+            "nonce-1"
+        )
+        .await
+        .err(),
+        outage,
+        "a step core never ran is an outage"
+    );
 }
 
 #[tokio::test]
