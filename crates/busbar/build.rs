@@ -52,7 +52,7 @@ include!("src/linked_gen.rs");
 #[path = "src/link_policy.rs"]
 mod link_policy;
 
-#[path = "src/test_source_gen.rs"]
+#[path = "src/tests/test_source_gen.rs"]
 mod test_source_gen;
 
 fn main() {
@@ -64,7 +64,7 @@ fn main() {
     let core = core_dir(&manifest);
     println!(
         "cargo:rerun-if-changed={}",
-        core.join("src/test_source_gen.rs").display()
+        core.join("src/tests/test_source_gen.rs").display()
     );
     println!("cargo:rerun-if-changed={}", core.join("build.rs").display());
     println!(
