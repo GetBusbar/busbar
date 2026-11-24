@@ -27,9 +27,15 @@ use crate::root::migrate_records::{self, Keys, Store};
 /// The admitted plane's root term: no build links a plane by it.
 const TERM: &str = "widget_lanes";
 
-/// The 1.5.5 rate card field names, by the kernel's own list (`RateEntryCfg::LEGACY_RATE_FIELDS`).
+/// The 1.5.5 rate card field names, in `busbar_contract::test_units::RESERVED_UNITS` position order.
+/// 1.6.0 core reads none of them (a rate card entry is `units` only), so the test states them.
 fn rate_fields() -> [&'static str; 4] {
-    busbar_kernel::config::RateEntryCfg::LEGACY_RATE_FIELDS
+    [
+        "input_utok",
+        "output_utok",
+        "cache_read_utok",
+        "cache_write_utok",
+    ]
 }
 
 /// The 1.5.5 count columns, by the migrator's own list.
@@ -97,12 +103,13 @@ impl Drop for Dir {
     }
 }
 
-/// A 1.5.5 deployment that prices one lane by its rate card's first two fields.
+/// A 1.5.5 deployment that prices one lane by its rate card's four fields. Every tier is stated: the
+/// admitted plane qualifies no field by protocol, so an omitted one refuses (RULING (c), C1).
 fn priced_1_5_5() -> String {
-    let [input, output, ..] = rate_fields();
+    let [input, output, read, write] = rate_fields();
     format!(
         "listen: 127.0.0.1:0\nstore: {{module: memory}}\nrate_card:\n  lane-a:\n    \
-         {input}: 2000\n    {output}: 8000\n"
+         {input}: 2000\n    {output}: 8000\n    {read}: 500\n    {write}: 2500\n"
     )
 }
 
