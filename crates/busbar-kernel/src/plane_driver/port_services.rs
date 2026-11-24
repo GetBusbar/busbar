@@ -158,6 +158,10 @@ impl Held for MediaHeld {
         self.bridge.refusal()
     }
 
+    fn opening(&mut self) -> BoxFut<'_, Result<Box<[u8]>, RecordsDenied>> {
+        self.bridge.opening()
+    }
+
     /// The leg's next piece the plane may see; `Ended` once the session has closed. Cancel safe: a piece is taken
     /// from the leg only when its `next` returns it, and judged and returned with no await between.
     fn recv(&mut self) -> BoxFut<'_, Option<ChannelMsg>> {
