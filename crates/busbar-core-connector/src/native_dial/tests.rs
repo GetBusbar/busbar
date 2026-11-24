@@ -537,7 +537,7 @@ mod driven {
 
     /// The test's framer in place of the session `begin` makes, its statement acted on as `begin_session`
     /// acts on `begin`'s.
-    fn framed(conn: &mut NativeConnection, answer: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>))) {
+    fn framed(conn: &mut NativeConnection, answer: crate::need::net::Framer) {
         conn.session = Some(TransportConn::lean(answer, false, Instant::now()));
         conn.apply_last().expect("the session's statement");
     }

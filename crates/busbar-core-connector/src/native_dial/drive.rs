@@ -1021,7 +1021,7 @@ mod tests {
         /// `conn` connected, `framer` in place of the session, and the head sent: its stream.
         pub(super) async fn exchanging(
             conn: &mut NativeConnection,
-            framer: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>)),
+            framer: crate::need::net::Framer,
         ) -> u64 {
             until(|cx| conn.poll_flushed(cx))
                 .await
