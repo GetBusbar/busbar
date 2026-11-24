@@ -14,8 +14,10 @@ use super::{Path, PathRefusal};
 /// Judge a PATH_PROVEN for `path` at `now`: Ok only when core heard from `path.addr` at or after
 /// `path.made_at` and not after `now`; anything else is [`PathRefusal::Rejected`].
 pub fn accept_proven(path: &Path, now: Instant) -> Result<(), PathRefusal> {
-    let _ = (path, now);
-    Ok(())
+    match path.last_heard {
+        Some(heard) if heard >= path.made_at && heard <= now => Ok(()),
+        _ => Err(PathRefusal::Rejected),
+    }
 }
 
 #[cfg(test)]
