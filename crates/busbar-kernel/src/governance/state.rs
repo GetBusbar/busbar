@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+#![expect(
+    clippy::result_large_err,
+    reason = "LimitBlocked is a public enum matched repo-wide; boxing it is a pt2 row"
+)]
 use super::*;
 use busbar_contract::kept::Text;
 use busbar_contract::redacted::Secret;
