@@ -33,29 +33,101 @@ use e2e_support::xdialect::{
     Run, StreamEvent, StreamExpect,
 };
 
-#[cfg(linked_section_pools)]
-#[test]
-fn e2e_xdialect_llm() {
-    xdialect::run("llm");
+/// A plane's table as several tests: part `n` of `of` runs the cells of its share of the table's
+/// cases through [`xdialect::run_part`] (the whole judgement, only fewer rows on a node of its own),
+/// and the guard test holds that the parts between them run every row exactly once. The part
+/// numbers are listed once, here, and the count of parts is the length of that list.
+macro_rules! xdialect_parts {
+    ($cfg:meta, $plane:literal, $guard:ident, of = $of:literal, $($name:ident = $part:literal),+ $(,)?) => {
+        $(
+            #[cfg($cfg)]
+            #[test]
+            fn $name() {
+                xdialect::run_part($plane, $part, $of);
+            }
+        )+
+
+        #[cfg($cfg)]
+        #[test]
+        fn $guard() {
+            let parts: &[usize] = &[$($part),+];
+            assert!(
+                parts.len() == $of,
+                "XDIALECT {}: {} part tests are listed, `of` is {}",
+                $plane,
+                parts.len(),
+                $of
+            );
+            xdialect::parts_cover($plane, parts);
+        }
+    };
 }
 
-#[cfg(linked_section_decisions)]
-#[test]
-fn e2e_xdialect_decisions() {
-    xdialect::run("decisions");
-}
+// The llm table is 548 rows in 54 cases, 770 runs; its heaviest case (`chat_text_stream`, 36 stream
+// rows of four runs) is one part of its own, since a case is never cut.
+xdialect_parts!(
+    linked_section_pools,
+    "llm",
+    e2e_xdialect_llm_parts_cover_every_row_once,
+    of = 24,
+    e2e_xdialect_llm_part_00 = 0,
+    e2e_xdialect_llm_part_01 = 1,
+    e2e_xdialect_llm_part_02 = 2,
+    e2e_xdialect_llm_part_03 = 3,
+    e2e_xdialect_llm_part_04 = 4,
+    e2e_xdialect_llm_part_05 = 5,
+    e2e_xdialect_llm_part_06 = 6,
+    e2e_xdialect_llm_part_07 = 7,
+    e2e_xdialect_llm_part_08 = 8,
+    e2e_xdialect_llm_part_09 = 9,
+    e2e_xdialect_llm_part_10 = 10,
+    e2e_xdialect_llm_part_11 = 11,
+    e2e_xdialect_llm_part_12 = 12,
+    e2e_xdialect_llm_part_13 = 13,
+    e2e_xdialect_llm_part_14 = 14,
+    e2e_xdialect_llm_part_15 = 15,
+    e2e_xdialect_llm_part_16 = 16,
+    e2e_xdialect_llm_part_17 = 17,
+    e2e_xdialect_llm_part_18 = 18,
+    e2e_xdialect_llm_part_19 = 19,
+    e2e_xdialect_llm_part_20 = 20,
+    e2e_xdialect_llm_part_21 = 21,
+    e2e_xdialect_llm_part_22 = 22,
+    e2e_xdialect_llm_part_23 = 23,
+);
 
-#[cfg(linked_section_streams)]
-#[test]
-fn e2e_xdialect_streaming() {
-    xdialect::run("streams");
-}
+// The decisions table is 38 rows, about 6 s in loop 40475: one part.
+xdialect_parts!(
+    linked_section_decisions,
+    "decisions",
+    e2e_xdialect_decisions_parts_cover_every_row_once,
+    of = 1,
+    e2e_xdialect_decisions = 0,
+);
 
-#[cfg(linked_section_agents)]
-#[test]
-fn e2e_xdialect_a2a() {
-    xdialect::run("a2a");
-}
+// The streaming table is 6 rows in 4 cases, 83 s in loop 40475 (boot of the carriers and far ends
+// dominates): two parts.
+xdialect_parts!(
+    linked_section_streams,
+    "streams",
+    e2e_xdialect_streaming_parts_cover_every_row_once,
+    of = 2,
+    e2e_xdialect_streaming_part_0 = 0,
+    e2e_xdialect_streaming_part_1 = 1,
+);
+
+// The A2A table is 150 rows in 5 cases of 30 (send, stream, get, cancel, subscribe), about 2 s a row.
+xdialect_parts!(
+    linked_section_agents,
+    "a2a",
+    e2e_xdialect_a2a_parts_cover_every_row_once,
+    of = 5,
+    e2e_xdialect_a2a_part_0 = 0,
+    e2e_xdialect_a2a_part_1 = 1,
+    e2e_xdialect_a2a_part_2 = 2,
+    e2e_xdialect_a2a_part_3 = 3,
+    e2e_xdialect_a2a_part_4 = 4,
+);
 
 /// MCP's table is caller revision x upstream form x operation (XD-6), so it runs through its own
 /// runner (`e2e_support::xdialect_mcp`): sessions, the HTTP+SSE stream and a stdio child are no

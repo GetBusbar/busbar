@@ -5318,18 +5318,112 @@ const BENCH_WORDS: &[&str] = &[
     "no_route",
 ];
 
-/// THE RUN of one plane's table (the five plane tests): every cell, one line each, then the counts.
-/// A plane whose pinned checkout has no table fails here: the red-first record its plane card
-/// (XD-2 to XD-6) turns green.
-pub fn run(plane: &str) {
+/// The table's cases cut into `of` parts, each a set of case ids: every case is in exactly one part.
+/// A case is never cut, because the cells of one case share what the judgement reads across them
+/// (a whole row's content that its stream row is held to, and the bill compared between the pairs
+/// of a case). Heaviest case first (a run counts one, a stream row's four), each onto the lightest
+/// part so far, ties to the lower part: the same table always gives the same parts.
+pub fn partition(cells: &[Cell], of: usize) -> Vec<BTreeSet<String>> {
+    assert!(of >= 1, "a table is cut into at least one part");
+    let mut weight: BTreeMap<&str, usize> = BTreeMap::new();
+    for cell in cells {
+        *weight.entry(cell.case.as_str()).or_default() += runs_of(cell).len();
+    }
+    let mut cases: Vec<(&str, usize)> = weight.into_iter().collect();
+    cases.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mut parts: Vec<(usize, BTreeSet<String>)> = vec![(0, BTreeSet::new()); of];
+    for (case, runs) in cases {
+        let lightest = (0..of)
+            .min_by_key(|at| (parts[*at].0, *at))
+            .expect("at least one part");
+        parts[lightest].0 += runs;
+        parts[lightest].1.insert(case.to_owned());
+    }
+    parts.into_iter().map(|(_, cases)| cases).collect()
+}
+
+/// Load the table of `plane` as every run does.
+fn load_table(plane: &str) -> Table {
     let dir = table_dir(plane);
     assert!(
         dir.join("cells.tsv").is_file(),
         "no translation table at the pinned revision: busbar-plane-{plane} holds no {}",
         dir.join("cells.tsv").display()
     );
-    let table = Table::load(&dir)
-        .unwrap_or_else(|why| panic!("XDIALECT {plane}: the translation table is refused:\n{why}"));
+    Table::load(&dir)
+        .unwrap_or_else(|why| panic!("XDIALECT {plane}: the translation table is refused:\n{why}"))
+}
+
+/// THE GUARD of a plane's split table: the `of` part tests, numbered `parts` (exactly 0 to `of`
+/// less one), between them run every row of the table exactly once and each runs at least one, so
+/// a row added, moved or dropped cannot leave a test that runs nothing or a row that runs nowhere.
+pub fn parts_cover(plane: &str, parts: &[usize]) {
+    let of = parts.len();
+    assert!(
+        parts.iter().copied().eq(0..of),
+        "XDIALECT {plane}: the part tests are numbered {parts:?}, not 0 to {of}"
+    );
+    let table = load_table(plane);
+    let cut = partition(&table.cells, of);
+    let mut rows = 0;
+    for (at, cases) in cut.iter().enumerate() {
+        let held = table
+            .cells
+            .iter()
+            .filter(|cell| cases.contains(&cell.case))
+            .count();
+        assert!(
+            held > 0,
+            "XDIALECT {plane}: part {at} of {of} holds no row ({} rows in the table): fewer part \
+             tests are needed",
+            table.cells.len()
+        );
+        rows += held;
+    }
+    assert!(
+        rows == table.cells.len(),
+        "XDIALECT {plane}: the {of} parts hold {rows} rows of the table's {}",
+        table.cells.len()
+    );
+    for cell in &table.cells {
+        let at: Vec<usize> = cut
+            .iter()
+            .enumerate()
+            .filter(|(_, cases)| cases.contains(&cell.case))
+            .map(|(at, _)| at)
+            .collect();
+        assert!(
+            at.len() == 1,
+            "XDIALECT {plane}: row {} (case {}) is in parts {at:?}, not exactly one",
+            cell.label(),
+            cell.case
+        );
+    }
+}
+
+/// THE RUN of one part of a plane's table (the plane's part tests, `of` of them): the cells of the
+/// part's cases, one line each, then the counts. The table's judgement is untouched: a part is the
+/// same rows, in table order, on its own booted node. A plane whose pinned checkout has no table
+/// fails here: the red-first record its plane card (XD-2 to XD-6) turns green.
+pub fn run_part(plane: &str, part: usize, of: usize) {
+    let mut table = load_table(plane);
+    // The `unheld` count is pinned for the whole table, so it is counted before the cut.
+    let unheld = table.cells.iter().filter(|cell| cell.unheld).count();
+    let all_rows = table.cells.len();
+    let mine = partition(&table.cells, of)
+        .into_iter()
+        .nth(part)
+        .unwrap_or_else(|| panic!("XDIALECT {plane}: no part {part} of {of}"));
+    table.cells.retain(|cell| mine.contains(&cell.case));
+    assert!(
+        !table.cells.is_empty(),
+        "XDIALECT {plane}: part {part} of {of} holds no row of the table's {all_rows}"
+    );
+    println!(
+        "XDIALECT {plane} part {part} of {of}: {} of the table's {all_rows} rows",
+        table.cells.len()
+    );
+    let table = table;
     let mut matrix = Matrix::boot(plane, &table);
     let mut results: Vec<(&Cell, Vec<Fault>)> =
         table.cells.iter().map(|cell| (cell, Vec::new())).collect();
@@ -5441,7 +5535,6 @@ pub fn run(plane: &str) {
         "XDIALECT {plane}: {ran} cells ran of {} rows",
         table.cells.len()
     );
-    let unheld = table.cells.iter().filter(|cell| cell.unheld).count();
     assert!(
         unheld == unheld_pinned(plane),
         "XDIALECT {plane}: the table holds {unheld} `unheld` row(s); their count is pinned at {} \
