@@ -62,7 +62,7 @@ impl ConsumedCredentials {
 /// NEVER RELAYED UNLESS FOREIGN (SEC-01 LOCK 2, fail closed): passthrough relays a credential only
 /// when the place that built it marked it foreign to Busbar ([`Self::foreign_to_busbar`]): no Busbar
 /// verifier accepted it (an open door's provider key, a third party's token). Every other credential
-/// (a virtual key, a ticket, a delegated token, an admin token, a session, or one nobody judged) is
+/// (a virtual key, a ticket, a delegated token, an operator credential, a session, or one nobody judged) is
 /// treated as Busbar's own and never leaves by passthrough. The mark travels with the one buffer to
 /// every holder, so the far end reads it where it would lend ([`Self::is_foreign_to_busbar`]).
 ///
