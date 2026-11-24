@@ -1347,7 +1347,9 @@ pub mod tests {
                 added {
                     tags {
                         /// An optional record introduced at revision 1.
-                        LATER = 0x0300, since = 1;
+                        LATER = 0x0300, since = 1, absent = not_stated;
+                        /// An added authority limit: absent reads strict (d2A binding b).
+                        LIMIT = 0x0301, since = 1, absent = strict;
                     }
                     consts {
                         FB_LATER: u32 = 0b10, since = 1;
@@ -1379,10 +1381,18 @@ pub mod tests {
         assert_eq!(fp_d::secret::FB_LATER, 0b10);
         assert_eq!(
             fp_d::secret::tag::ADDED,
-            &[crate::versions::Added {
-                tag: 0x0300,
-                since: 1
-            }]
+            &[
+                crate::versions::Added {
+                    tag: 0x0300,
+                    since: 1,
+                    absent: crate::versions::Absent::NotStated,
+                },
+                crate::versions::Added {
+                    tag: 0x0301,
+                    since: 1,
+                    absent: crate::versions::Absent::Strict,
+                },
+            ]
         );
         assert!(fp_a::secret::tag::ADDED.is_empty());
         assert_eq!(
