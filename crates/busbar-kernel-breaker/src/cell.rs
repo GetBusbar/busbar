@@ -693,6 +693,9 @@ impl BreakerCell {
             max_honored_retry_after_secs,
         );
 
+        // K3 standing ruling: a trip or a failed recovery probe makes this suppression transient,
+        // so the active diagnostic no longer reports the stated hard-down.
+        self.reported_hard_down.store(false, Ordering::Release);
         self.suppress_locked(now_time);
         self.cooldown_until
             .fetch_max(now_time.saturating_add(duration), Ordering::Release);
