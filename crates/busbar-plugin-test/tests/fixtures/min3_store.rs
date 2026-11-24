@@ -366,17 +366,17 @@ impl<const MODE: u8> Open for Fixture<MODE> {
         d.secret_path("/secret");
         match MODE {
             1 => {
-                d.facts(wire::F_BLOCKING_FILE | wire::FB_EPHEMERAL);
+                d.facts(wire::F_BLOCKING_FILE | wire::FB_EPHEMERAL | wire::FB_ATOMIC_COMMIT);
                 d.ceiling_us(CEIL_OPEN, LANE_OPEN_US);
                 d.ceiling_us(wire::M_COMMIT, LANE_COMMIT_US);
                 d.ceiling_us(wire::M_SCAN, LANE_SCAN_US);
             }
             2 => {
                 std::thread::sleep(STALL_DESCRIBE);
-                d.facts(wire::FB_EPHEMERAL);
+                d.facts(wire::FB_EPHEMERAL | wire::FB_ATOMIC_COMMIT);
             }
             _ => {
-                d.facts(wire::FB_EPHEMERAL);
+                d.facts(wire::FB_EPHEMERAL | wire::FB_ATOMIC_COMMIT);
             }
         }
     }

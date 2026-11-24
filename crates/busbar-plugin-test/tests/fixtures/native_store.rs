@@ -36,7 +36,7 @@ impl Open for Fixture {
 
     fn describe(d: &mut Describe<'_>) {
         d.schema(r#"{"type":"object"}"#);
-        d.facts(wire::FB_EPHEMERAL);
+        d.facts(wire::FB_EPHEMERAL | wire::FB_ATOMIC_COMMIT);
     }
 }
 
