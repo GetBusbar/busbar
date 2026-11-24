@@ -1,15 +1,22 @@
 name: production-mix
 group: mix
-description: "Everything the default build links, on at once: keys auth, prometheus + OTLP + request-log file exports, a ranking hook, LLM (four providers: openai, anthropic, gemini, bedrock; whole and streamed), MCP, A2A, decisions, streams mint, with admin ops in the background."
+description: "Everything the default build links, on at once: keys auth, a ranking hook over a priced pool, LLM (four providers: openai, anthropic, gemini, bedrock; whole and streamed), MCP, A2A, decisions, streams mint, with admin ops in the background. No export sinks: 1.6 ships the 1.5.5 exporters as separately installed plugins."
 env:
-  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
   HAMMER_BEDROCK_KEY: "AKIAHAMMERACCESSKEY:hammer-secret-access-key"
 config: |
+  config_version: 1
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
   public_url: "http://{LISTEN}"
+  store: { module: memory }
   identity-providers:
-    admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    # 1.6 reads a key from `authorization` alone unless the keys instance names its carriers:
+    # the anthropic and gemini clients present theirs in `x-api-key` and `x-goog-api-key`.
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
   auth:
     chain: [keys]
     admin_auth: [admin-tokens]
@@ -18,76 +25,99 @@ config: |
     bench:
       limits:
         - { requests: 1000000000, per: minute }
-  advanced:
-    allow_destinations: ["127.0.0.1"]
-  store: { module: memory }
-  export:
-    metrics: { module: prometheus, settings: { buffer_seconds: 60 } }
-    traces: { module: otlp, settings: { url: "{MOCK}/v1/traces" } }
-    req-log: { module: request-log-file, settings: { path: "{WORK}/requests.jsonl" } }
+  # No export sinks: the 1.6 default build links none of the 1.5.5 exporters (prometheus, otlp,
+  # request-log-file ship as separately installed plugins), so the release profile cannot train them.
   providers:
     openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
     anthropic: { api_key: { env: HAMMER_UPSTREAM_KEY } }
     gemini: { api_key: { env: HAMMER_UPSTREAM_KEY } }
     bedrock: { api_key: { env: HAMMER_BEDROCK_KEY } }
-    dec: { api_key: { env: HAMMER_UPSTREAM_KEY } }
-  models:
-    m-openai: { provider: openai }
-    m-anthropic: { provider: anthropic }
-    m-gemini: { provider: gemini }
-    m-bedrock: { provider: bedrock }
-  rate_card:
-    m-openai: { input_utok: 100000, output_utok: 200000 }
-    m-anthropic: { input_utok: 1000, output_utok: 2000 }
-    m-gemini: { input_utok: 1000, output_utok: 2000 }
-  decisions:
-    models:
-      d-jev: { provider: dec, upstream_model: systemone }
+    # Reached by the decisions plane alone, which declares no default egress style.
+    dec: { api_key: { env: HAMMER_UPSTREAM_KEY }, auth: bearer }
+    rt: { api_key: none }
+  # A present rate card prices every class the llm plane declares, for every model (BUSBAR-3118):
+  # each lane is its input/output rate, cache writes at the input rate, every other class 0.
   pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+      m-anthropic: { provider: anthropic }
+      m-gemini: { provider: gemini }
+      m-bedrock: { provider: bedrock }
+    rate_card:
+      m-openai:
+        units: { input: 100000, output: 200000, cache_read: 0, cache_write: 100000, search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, guardrail_sensitive_information_policy_free_units: 0, guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, guardrail_word_policy_units: 0, cache_write_30m: 100000, cache_write_12h: 100000, code_execution_requests: 0, image_tool_uncached_text_input_tokens: 0, image_tool_cached_text_input_tokens: 0, image_tool_text_input_cache_unknown_tokens: 0, image_tool_uncached_image_input_tokens: 0, image_tool_cached_image_input_tokens: 0, image_tool_image_input_cache_unknown_tokens: 0, image_tool_uncached_input_tokens: 0, image_tool_cached_input_tokens: 0, image_tool_input_cache_unknown_tokens: 0, image_tool_text_output_tokens: 0, image_tool_image_output_tokens: 0, image_tool_output_tokens: 0, image_generation_completed_calls: 0, code_interpreter_completed_calls: 0, hosted_shell_completed_calls: 0, characters: 0, interactions_flex_input_tokens: 0, interactions_flex_output_tokens: 0, interactions_flex_cache_read_tokens: 0, interactions_priority_input_tokens: 0, interactions_priority_output_tokens: 0, interactions_priority_cache_read_tokens: 0 }
+      m-anthropic:
+        units: { input: 1000, output: 2000, cache_read: 0, cache_write: 1000, search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, guardrail_sensitive_information_policy_free_units: 0, guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, guardrail_word_policy_units: 0, cache_write_30m: 1000, cache_write_12h: 1000, code_execution_requests: 0, image_tool_uncached_text_input_tokens: 0, image_tool_cached_text_input_tokens: 0, image_tool_text_input_cache_unknown_tokens: 0, image_tool_uncached_image_input_tokens: 0, image_tool_cached_image_input_tokens: 0, image_tool_image_input_cache_unknown_tokens: 0, image_tool_uncached_input_tokens: 0, image_tool_cached_input_tokens: 0, image_tool_input_cache_unknown_tokens: 0, image_tool_text_output_tokens: 0, image_tool_image_output_tokens: 0, image_tool_output_tokens: 0, image_generation_completed_calls: 0, code_interpreter_completed_calls: 0, hosted_shell_completed_calls: 0, characters: 0, interactions_flex_input_tokens: 0, interactions_flex_output_tokens: 0, interactions_flex_cache_read_tokens: 0, interactions_priority_input_tokens: 0, interactions_priority_output_tokens: 0, interactions_priority_cache_read_tokens: 0 }
+      m-gemini:
+        units: { input: 1000, output: 2000, cache_read: 0, cache_write: 1000, search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, guardrail_sensitive_information_policy_free_units: 0, guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, guardrail_word_policy_units: 0, cache_write_30m: 1000, cache_write_12h: 1000, code_execution_requests: 0, image_tool_uncached_text_input_tokens: 0, image_tool_cached_text_input_tokens: 0, image_tool_text_input_cache_unknown_tokens: 0, image_tool_uncached_image_input_tokens: 0, image_tool_cached_image_input_tokens: 0, image_tool_image_input_cache_unknown_tokens: 0, image_tool_uncached_input_tokens: 0, image_tool_cached_input_tokens: 0, image_tool_input_cache_unknown_tokens: 0, image_tool_text_output_tokens: 0, image_tool_image_output_tokens: 0, image_tool_output_tokens: 0, image_generation_completed_calls: 0, code_interpreter_completed_calls: 0, hosted_shell_completed_calls: 0, characters: 0, interactions_flex_input_tokens: 0, interactions_flex_output_tokens: 0, interactions_flex_cache_read_tokens: 0, interactions_priority_input_tokens: 0, interactions_priority_output_tokens: 0, interactions_priority_cache_read_tokens: 0 }
+      m-bedrock:
+        units: { input: 1000, output: 2000, cache_read: 0, cache_write: 1000, search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, guardrail_sensitive_information_policy_free_units: 0, guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, guardrail_word_policy_units: 0, cache_write_30m: 1000, cache_write_12h: 1000, code_execution_requests: 0, image_tool_uncached_text_input_tokens: 0, image_tool_cached_text_input_tokens: 0, image_tool_text_input_cache_unknown_tokens: 0, image_tool_uncached_image_input_tokens: 0, image_tool_cached_image_input_tokens: 0, image_tool_image_input_cache_unknown_tokens: 0, image_tool_uncached_input_tokens: 0, image_tool_cached_input_tokens: 0, image_tool_input_cache_unknown_tokens: 0, image_tool_text_output_tokens: 0, image_tool_image_output_tokens: 0, image_tool_output_tokens: 0, image_generation_completed_calls: 0, code_interpreter_completed_calls: 0, hosted_shell_completed_calls: 0, characters: 0, interactions_flex_input_tokens: 0, interactions_flex_output_tokens: 0, interactions_flex_cache_read_tokens: 0, interactions_priority_input_tokens: 0, interactions_priority_output_tokens: 0, interactions_priority_cache_read_tokens: 0 }
     p-cheapest:
       hooks: [cheapest]
       members:
         - model: m-openai
         - model: m-anthropic
-  mcp:
-    canonical_uri: "http://{LISTEN}/mcp"
-    authorization_servers: ["http://{ADMIN}"]
-    scopes_supported: ["mcp:tools:list", "mcp:tools:call"]
-  tools:
-    probe:
-      url: "{MOCK_TLS}/mcp"
-      allow_private: true
-      tls: { ca_cert_pem: {MOCK_CA_PEM_JSON} }
-      pin: { mechanism: cert_spki, key: "{MOCK_SPKI}" }
-      tools_allow:
-        ping:
-          schema_hash: "sha256:{MCP_SCHEMA_HASH}"
-          description: "Returns the label it was given."
+  decisions:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      d-jev: { provider: dec, upstream_model: systemone }
   agents:
-    probe:
-      url: "{MOCK}/"
-      allow_private: true
-      pin: { mechanism: jws_issuer_key, key: "{SIGNER_KEY}" }
+    format: 2
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    agents:
+      probe:
+        url: "{MOCK}/"
+        allow_private: true
+        pin: jws_issuer_key
+  # A model name is one lane across planes: the streams member is its own name.
   streams:
-    media: { listen: "127.0.0.1:{FREE_PORT_A}" }
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-rt: { provider: rt }
     session:
-      model: m-openai
+      model: m-rt
+  tools:
+    format: 2
+    canonical_uri: "http://{LISTEN}/mcp"
+    resource: { authorization_servers: ["http://{ADMIN}"] }
+    servers:
+      probe:
+        url: "{MOCK_TLS}/mcp"
+        core_upstream: true
+        allow_private: true
+        tls:
+          trust: {MOCK_CA_PEM_JSON}
+          pin_spki: ["{MOCK_SPKI}"]
+        pin: { mechanism: cert_spki }
+        tools_allow:
+          ping:
+            description: "Returns the label it was given."
+  trust:
+    tools:
+      probe:
+        items:
+          ping: "sha256:{MCP_SCHEMA_HASH}"
+    agents:
+      probe:
+        root: { mechanism: jws_issuer_key, key: "{SIGNER_KEY}" }
 providers: |
-  openai: { protocol: openai, base_url: "{MOCK}" }
-  anthropic: { protocol: anthropic, base_url: "{MOCK}" }
-  gemini: { protocol: gemini, base_url: "{MOCK}" }
-  bedrock: { protocol: bedrock, base_url: "{MOCK}" }
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+  anthropic: { protocol: anthropic, base_url: "{MOCK}", error_map: {} }
+  gemini: { protocol: gemini, base_url: "{MOCK}", error_map: {} }
+  bedrock: { protocol: bedrock, base_url: "{MOCK}", error_map: {} }
   dec: { protocol: jev, base_url: "{MOCK}" }
+  rt: { protocol: openai_realtime, base_url: "{MOCK}" }
 setup:
-  - mint_key: { as: KEY, group: bench }
+  - mint_key: { as: KEY, group: bench, allow: [pools, decisions, streams] }
+  # The tools and a2a planes admit only a key minted for their audience.
+  - mint_key: { as: AT_MCP, group: bench, allow: [tools], audience: "http://{LISTEN}/mcp" }
+  - mint_key: { as: AT_A2A, group: bench, allow: [agents], audience: "http://{LISTEN}/a2a" }
   - http: { listener: admin, path: /api/v1/admin/tools/probe/connect }
   - http: { listener: admin, path: /api/v1/admin/agents/probe/connect, save: { FP: fingerprint } }
   - http: { listener: admin, path: /api/v1/admin/agents/probe/approve, body: '{"fingerprint":"{FP}"}' }
-  - audience_token: { as: AT_MCP, from: "{KEY}", aud: "http://{LISTEN}/mcp" }
-  - audience_token: { as: AT_A2A, from: "{KEY}", aud: "http://{LISTEN}/a2a" }
-  - audience_token: { as: AT_RT, from: "{KEY}", aud: "http://{LISTEN}/v1/realtime" }
 cases:
-  - name: mix (llm 70%, mcp 10%, a2a 5%, decisions 5%, streams 3%, ranking pool 5%, scrape 2%)
+  - name: mix (llm 70%, mcp 10%, a2a 5%, decisions 5%, streams 3%, ranking pool 5%)
     shape: { closed: 64 }
     requests:
       - { path: /v1/chat/completions, weight: 30, contains: hammer-ok, headers: { authorization: "Bearer {KEY}", content-type: application/json }, body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}' }
@@ -97,10 +127,9 @@ cases:
       - { path: /v1/chat/completions, weight: 7, contains: hammer-ok, headers: { authorization: "Bearer {KEY}", content-type: application/json }, body: '{"model":"m-bedrock","messages":[{"role":"user","content":"hello"}],"max_tokens":16}' }
       - { path: /v1/chat/completions, weight: 5, contains: hammer-ok, headers: { authorization: "Bearer {KEY}", content-type: application/json }, body: '{"model":"p-cheapest","messages":[{"role":"user","content":"hello"}],"max_tokens":16}' }
       - { path: /mcp, weight: 10, contains: "ping: hammer", headers: { authorization: "Bearer {AT_MCP}", content-type: application/json, mcp-method: tools/call, mcp-protocol-version: "2026-07-28", Mcp-Name: probe_ping }, body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"probe_ping","arguments":{"label":"hammer"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}' }
-      - { path: /a2a/agents/probe, weight: 5, contains: TASK_STATE_COMPLETED, headers: { authorization: "Bearer {AT_A2A}", content-type: application/json }, body: '{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"role":"user","messageId":"msg-0001","parts":[{"text":"ping"}]}}}' }
+      - { path: /a2a/agents/probe, weight: 5, contains: TASK_STATE_COMPLETED, headers: { authorization: "Bearer {AT_A2A}", content-type: application/json }, body: '{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","messageId":"msg-0001","parts":[{"text":"ping"}]}}}' }
       - { path: /v1/systemone, weight: 5, contains: allow, headers: { authorization: "Bearer {KEY}", content-type: application/json }, body: '{"model":"d-jev","input":{"amount":10}}' }
-      - { path: /v1/realtime/client_secrets, weight: 3, headers: { authorization: "Bearer {AT_RT}", content-type: application/json }, body: "{}" }
-      - { method: GET, path: /metrics, weight: 2, headers: { authorization: "Bearer {KEY}" } }
+      - { path: /v1/realtime/client_secrets, weight: 3, headers: { authorization: "Bearer {KEY}", content-type: application/json }, body: "{}" }
     background:
       shape: { open: 20, connections: 4 }
       requests:

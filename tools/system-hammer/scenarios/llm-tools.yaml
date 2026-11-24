@@ -5,11 +5,19 @@ env:
   BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
   HAMMER_BEDROCK_KEY: "AKIAHAMMERACCESSKEY:hammer-secret-access-key"
 config: |
+  config_version: 1
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
   public_url: "http://{LISTEN}"
+  store: { module: memory }
   identity-providers:
-    admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    # 1.6 reads a key from `authorization` alone unless the keys instance names its carriers:
+    # the anthropic and gemini clients present theirs in `x-api-key` and `x-goog-api-key`.
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
   auth:
     chain: [keys]
     admin_auth: [admin-tokens]
@@ -25,16 +33,15 @@ config: |
     gemini: { api_key: { env: HAMMER_UPSTREAM_KEY } }
     cohere: { api_key: { env: HAMMER_UPSTREAM_KEY } }
     bedrock: { api_key: { env: HAMMER_BEDROCK_KEY } }
-  models:
-    m-openai: { provider: openai }
-    m-responses: { provider: responses }
-    m-anthropic: { provider: anthropic }
-    m-gemini: { provider: gemini }
-    m-cohere: { provider: cohere }
-    m-bedrock: { provider: bedrock }
-  advanced:
-    allow_destinations: ["127.0.0.1"]
-  store: { module: memory }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+      m-responses: { provider: responses }
+      m-anthropic: { provider: anthropic }
+      m-gemini: { provider: gemini }
+      m-cohere: { provider: cohere }
+      m-bedrock: { provider: bedrock }
 config_1_5: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"
@@ -64,14 +71,14 @@ config_1_5: |
     m-cohere: { provider: cohere }
     m-bedrock: { provider: bedrock }
 providers: |
-  openai: { protocol: openai, base_url: "{MOCK}" }
-  responses: { protocol: responses, base_url: "{MOCK}" }
-  anthropic: { protocol: anthropic, base_url: "{MOCK}" }
-  gemini: { protocol: gemini, base_url: "{MOCK}" }
-  cohere: { protocol: cohere, base_url: "{MOCK}" }
-  bedrock: { protocol: bedrock, base_url: "{MOCK}" }
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+  responses: { protocol: responses, base_url: "{MOCK}", error_map: {} }
+  anthropic: { protocol: anthropic, base_url: "{MOCK}", error_map: {} }
+  gemini: { protocol: gemini, base_url: "{MOCK}", error_map: {} }
+  cohere: { protocol: cohere, base_url: "{MOCK}", error_map: {} }
+  bedrock: { protocol: bedrock, base_url: "{MOCK}", error_map: {} }
 setup:
-  - mint_key: { as: KEY, group: bench }
+  - mint_key: { as: KEY, group: bench, allow: [pools] }
 matrix:
   - { ingress: [openai, anthropic, gemini], egress: [openai], function_call: [true], key: "{KEY}", shape: { closed: 32 } }
   - { ingress: [openai], egress: [anthropic, bedrock], function_call: [true], key: "{KEY}", shape: { closed: 32 } }

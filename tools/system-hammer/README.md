@@ -56,14 +56,14 @@ throughput windows.
 ```yaml
 name: plane-mcp            # = file name
 group: planes
-config: |                  # busbar 1.6 config; {LISTEN} {ADMIN} {MOCK} {WORK} ... are filled in
+config: |                  # busbar 1.6 config (first key `config_version: 1`); {LISTEN} {ADMIN} {MOCK} {WORK} ... are filled in
   ...
 config_1_5: |              # optional: the 1.5.x grammar; without it a 1.5 binary SKIPs
 providers: |               # providers.yaml
 plugins: [busbar-store-sqlite]   # dynamic plugin tarballs needed from --plugins-dir
 docker: [{ var: PG_PORT, image: "postgres:16", port: 5432, ... }]
 setup:                     # mint_key, audience_token, http (save fields), rsa_service_account, sleep_ms
-  - mint_key: { as: KEY, group: bench }
+  - mint_key: { as: KEY, group: bench, allow: [pools] }   # allowed_pools: ["*"]; `audience:` binds it to a plane
 cases:                     # each measured separately against the same booted gateway
   - name: tools/call
     shape: { closed: 32 }  # or { open: 500, connections: 64 }
