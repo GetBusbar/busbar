@@ -1244,6 +1244,17 @@ An `insecure_transport` block was refused at load: it is not a map, its `accept`
 
 **What to do:** Fix or delete the block. `accept` takes `plaintext`, `unverified_tls` or both, once each, with a `reason`; an acceptance an instance does not need is refused, so remove it.
 
+<a id="config-private-reach-unnamed"></a>
+### BUSBAR-3164 — A plugin instance asks to reach a private host its settings do not name
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-private-reach-unnamed`
+
+At `check`, a plugin instance declared an endpoint in a private-reach egress class (operator infrastructure, or loopback allowed), and no value the operator wrote at one of the module's declared `fetch` endpoint settings names that host and port, or such a setting names a host without a port. Only those settings count: a value anywhere else in the instance's settings, a `browser-redirect` setting, a default the plugin fills in and a value a dropped-in secret plugin produces grant nothing. The configuration is refused before any connection is opened; the line names the instance, its module and (for a missing port) the setting, never the host. Each refusal writes one `plugin.private_reach_refused` audit row per instance per minute. `busbar --validate` prints, per instance, which setting grants private reach to which host.
+
+**What to do:** Write the host the instance must reach, with its port (`host:port`, or a URL with its port or its scheme's default port), in the endpoint setting the module documents for it. If you did not expect this instance to reach a private address, do not run it: the module asked for a destination you did not give it.
+
 <a id="config-grammar-changed"></a>
 ### BUSBAR-3170 — A configuration word, section or style changed its owner after it was read
 
@@ -2659,7 +2670,7 @@ A plugin failed a call or wrote a log line with an error number that is not in i
 **What to do:** Report the plugin to its author with the logged `number`: the plugin's docs/diagnostics.json and its declared numbers disagree (its C-ERRORS conformance case catches this in its own CI).
 
 <a id="plugin-settled-host-refused"></a>
-### BUSBAR-6020 — A plugin's settled configuration names a host the operator did not write
+### BUSBAR-6020 — A plugin's settled configuration names a host or port the operator did not write
 
 - **Severity:** fatal
 - **Since:** 1.6.0

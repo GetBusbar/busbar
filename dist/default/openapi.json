@@ -11764,6 +11764,13 @@
         },
         "noun": "plugin"
       },
+      "plugin.private_reach_refused": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plugin"
+      },
       "plugin.refusals": {
         "data_schema": {
           "additionalProperties": true,

@@ -1592,6 +1592,15 @@ fn build(
     let binder = super::min3_candidate_secrets::new_binder(cfg.grammar().map_err(|error| error.0)?);
     // The process's one secret kind, built over the binder and kept for the life of the process.
     let secrets = BootSecrets::empty(Arc::clone(&binder), Arc::clone(process.slots()));
+    // R1-CHECK-ENDPOINTS point 7: a refused private-reach check (BUSBAR-3164) writes one rejected audit row per
+    // instance per window. Installed once per process, before any check runs.
+    busbar_plugin_loader::instance::operator_hosts::set_reach_audit(|instance, module| {
+        busbar_kernel::audit_ring::AUDIT.record_row(
+            busbar_kernel::config_validate::private_reach::private_reach_refused_row(
+                instance, module,
+            ),
+        );
+    });
     let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()))
         .with_plane_max_out(cfg.limits.request_body_max_bytes);
     // Both boot and --validate build this registry before opening any instance. A named

@@ -52,7 +52,7 @@ fn declared_for(config: &[u8]) -> Option<&'static str> {
 }
 
 macro_rules! reach_image {
-    ($m:ident, $T:ident, $name:literal, $position:ident) => {
+    ($m:ident, $T:ident, $name:literal, $position:ident, $endpoint:literal) => {
         mod $m {
             use busbar_plugin_abi::auth;
             use busbar_plugin_abi::fail::Fail;
@@ -80,7 +80,8 @@ macro_rules! reach_image {
                 fn describe(d: &mut Describe<'_>) {
                     d.methods(auth::M_OUTBOUND)
                         .schema(super::SCHEMA)
-                        .$position("/url");
+                        .$position("/url")
+                        .endpoint_path(busbar_plugin_abi::records::endpoint_purpose::FETCH, $endpoint);
                     d.item_text(auth::tag::D_OUTBOUND_STYLE, "reach-style");
                 }
             }
@@ -92,8 +93,17 @@ macro_rules! reach_image {
     };
 }
 
-reach_image!(at_secret, AtSecret, "reach-secret-position", secret_path);
-reach_image!(at_ref, AtRef, "reach-ref-position", ref_path);
+reach_image!(
+    at_secret,
+    AtSecret,
+    "reach-secret-position",
+    secret_path,
+    "/url"
+);
+reach_image!(at_ref, AtRef, "reach-ref-position", ref_path, "/url");
+// INTERFACE-MOVE row 17 / R1-CHECK-ENDPOINTS point 6: the reference sits at a secret position that is NOT a declared
+// endpoint position.
+reach_image!(off_path, OffPath, "reach-off-path", secret_path, "/other");
 
 /// The binder as the kernel binder: `/url` at a secret position becomes `{"$secret": 1}`; at a reference
 /// position `resolve_refs` asks `source` and writes its answer as a JSON string, or refuses with the kernel
@@ -218,7 +228,7 @@ fn registry(custody: &Arc<Custody>) -> Registry {
         Arc::clone(process.slots()),
         Ceilings::DEFAULT,
     );
-    for plugin in [&at_secret::PLUGIN, &at_ref::PLUGIN] {
+    for plugin in [&at_secret::PLUGIN, &at_ref::PLUGIN, &off_path::PLUGIN] {
         let admitted =
             crate::test_host::admit_linked(plugin).expect("the linked auth image admits");
         images.admit(admitted).expect("the auth image is added");
@@ -325,7 +335,7 @@ fn a_reference_at_a_secret_position_names_the_host_its_resolved_url_states() {
     let other = check(AT_SECRET, REFERENCE, "other", Some(VALUE));
     let text = refusal(&other);
     assert!(
-        text.starts_with("auth.reach (module reach-secret-position) declares"),
+        text.starts_with("BUSBAR-3164: auth.reach (module reach-secret-position) declares"),
         "the private-reach refusal: {text}"
     );
     assert!(!text.contains("10.0.0.9"), "{text}");
@@ -353,7 +363,7 @@ fn a_reference_at_a_ref_position_names_the_host_its_resolved_url_states() {
     let other = check(AT_REF, REFERENCE, "other", Some(VALUE));
     let text = refusal(&other);
     assert!(
-        text.starts_with("auth.reach (module reach-ref-position) declares"),
+        text.starts_with("BUSBAR-3164: auth.reach (module reach-ref-position) declares"),
         "the private-reach refusal: {text}"
     );
     assert!(!text.contains("10.0.0.9"), "{text}");
@@ -451,7 +461,7 @@ fn validate_defers_a_secret_reference_it_cannot_resolve_and_open_judges_it() {
     let text =
         open(AT_SECRET, REFERENCE, "other", Some(VALUE)).expect("10.0.0.9 is refused at open");
     assert!(
-        text.starts_with("auth.reach (module reach-secret-position) declares"),
+        text.starts_with("BUSBAR-3164: auth.reach (module reach-secret-position) declares"),
         "the private-reach refusal: {text}"
     );
     assert_no_value(&text, "the refusal");
@@ -468,7 +478,7 @@ fn validate_still_refuses_a_plain_setting_that_does_not_name_the_host() {
         Err(OpenError::Config { code, text, .. }) => {
             assert_eq!(code, R_CONFIG, "{text}");
             assert!(
-                text.starts_with("auth.reach (module reach-ref-position) declares"),
+                text.starts_with("BUSBAR-3164: auth.reach (module reach-ref-position) declares"),
                 "{text}"
             );
         }
@@ -525,7 +535,7 @@ fn a_resolved_value_names_a_host_only_as_a_canonical_url_or_host_port() {
         let outcome = check(AT_SECRET, REFERENCE, "named", Some(value));
         let text = refusal(&outcome);
         assert!(
-            text.starts_with("auth.reach (module reach-secret-position) declares"),
+            text.starts_with("BUSBAR-3164: auth.reach (module reach-secret-position) declares"),
             "{value}: {text}"
         );
         assert!(outcome.frozen.is_empty(), "{value}: nothing frozen");
@@ -546,31 +556,78 @@ fn a_resolved_value_names_a_host_only_as_a_canonical_url_or_host_port() {
 
 /// R1-CHECK-ENDPOINTS point 4: `--validate` never says Ok for what it did not judge. A private-reach endpoint
 /// only an unresolvable secret reference may name is reported, per endpoint, as not judged and resolved at open
-/// (fixed core text, no host), and the open still judges it.
+/// (no host), and the open still judges it. Points 1 and row 17: `--validate` notes, per instance, which setting
+/// grants private reach to which host. (One test takes the process's notes, so no other test races it.)
 #[test]
-fn validate_reports_a_deferred_endpoint_as_not_judged() {
+fn validate_notes_which_setting_grants_which_host_and_what_it_did_not_judge() {
+    use super::operator_hosts::{take_reach_notes, Reach, ReachNote};
     let custody = Arc::new(Custody {
         frozen: Mutex::new(Vec::new()),
     });
     let registry = registry(&custody);
-    let config = br#"{"url":{"env":"OPS_DB_URL"},"declare":"named"}"#;
-    let logs = Arc::new(Mutex::new(Vec::new()));
-    let result = tracing::subscriber::with_default(Capture(Arc::clone(&logs)), || {
+    let run = |name: &'static str, identity: &str, config: &[u8]| {
+        let s = InstanceSpec {
+            name,
+            ..spec(identity, config)
+        };
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
             .expect("runtime")
-            .block_on(registry.check(&spec(AT_SECRET, config)))
-    });
-    result.expect("--validate defers the comparison");
-    let logs = logs.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let notes: Vec<&String> = logs
-        .iter()
-        .filter(|line| line.contains("not judged: resolved at open"))
+            .block_on(registry.check(&s))
+    };
+    run(
+        "auth.notes-deferred",
+        AT_SECRET,
+        br#"{"url":{"env":"OPS_DB_URL"},"declare":"named"}"#,
+    )
+    .expect("--validate defers the comparison");
+    run(
+        "auth.notes-plain",
+        AT_REF,
+        br#"{"url":"db.internal:5432","declare":"named"}"#,
+    )
+    .expect("a plain match passes --validate");
+    let notes: Vec<ReachNote> = take_reach_notes()
+        .into_iter()
+        .filter(|n| n.instance.starts_with("auth.notes-"))
         .collect();
-    assert_eq!(notes.len(), 1, "one note per deferred endpoint: {logs:?}");
-    assert!(notes[0].contains("auth.reach"), "{}", notes[0]);
-    assert_no_value(notes[0], "the note");
+    assert_eq!(
+        notes,
+        [
+            ReachNote {
+                instance: "auth.notes-deferred".into(),
+                module: AT_SECRET.into(),
+                setting: "/url".into(),
+                reach: Reach::NotJudged,
+            },
+            ReachNote {
+                instance: "auth.notes-plain".into(),
+                module: AT_REF.into(),
+                setting: "/url".into(),
+                reach: Reach::Host("db.internal:5432".into()),
+            },
+        ]
+    );
+}
+
+/// INTERFACE-MOVE row 17 / R1-CHECK-ENDPOINTS point 6: a secret reference outside the declared `fetch`
+/// positions is never resolved for the comparison and names nothing, so a plugin cannot make core resolve the
+/// instance's other secrets by declaring an unnamed private endpoint.
+#[test]
+fn a_reference_outside_the_declared_endpoint_positions_is_not_resolved() {
+    let outcome = check("reach-off-path", REFERENCE, "named", Some(VALUE));
+    let text = refusal(&outcome);
+    assert!(
+        text.starts_with("BUSBAR-3164: auth.reach (module reach-off-path) declares"),
+        "{text}"
+    );
+    assert_no_value(&text, "the refusal");
+    assert_eq!(
+        outcome.resolves, 0,
+        "no reference outside a declared position is resolved"
+    );
+    assert!(outcome.frozen.is_empty());
 }
 
 /// The production registry of [`registry`] with an `env` secret image admitted under `signer`: the module the
@@ -582,7 +639,7 @@ fn registry_with_env(custody: &Arc<Custody>, signer: crate::admit::Signer) -> Re
         Arc::clone(process.slots()),
         Ceilings::DEFAULT,
     );
-    for plugin in [&at_secret::PLUGIN, &at_ref::PLUGIN] {
+    for plugin in [&at_secret::PLUGIN, &at_ref::PLUGIN, &off_path::PLUGIN] {
         let admitted =
             crate::test_host::admit_linked(plugin).expect("the linked auth image admits");
         images.admit(admitted).expect("the auth image is added");
@@ -645,7 +702,7 @@ fn a_reference_through_a_dropped_in_secret_source_names_no_host() {
         Err(OpenError::Config { code, text, .. }) => {
             assert_eq!(code, R_CONFIG, "{text}");
             assert!(
-                text.starts_with("auth.reach (module reach-secret-position) declares"),
+                text.starts_with("BUSBAR-3164: auth.reach (module reach-secret-position) declares"),
                 "{text}"
             );
             assert_no_value(&text, "the refusal");
