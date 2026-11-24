@@ -856,7 +856,7 @@ fn credential_typecheck_holds_the_secret_digest_type_to_its_contract() {
         r#"
         pub struct SecretDigest([u8; 32]);
         impl std::fmt::Debug for SecretDigest { fn fmt(&self, f: &mut Formatter<'_>) -> Result { f.write_str("SecretDigest(..)") } }
-        impl PartialEq for SecretDigest { fn eq(&self, other: &Self) -> bool { busbar_contract::constant_time_eq(&self.0, &other.0) } }
+        impl PartialEq for SecretDigest { fn eq(&self, other: &Self) -> bool { busbar_contract::redacted::constant_time_eq(&self.0, &other.0) } }
         fn digest(s: &Secret<Vec<u8>>) -> SecretDigest { todo!() }
     "#,
     );

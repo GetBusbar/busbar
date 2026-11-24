@@ -55,18 +55,6 @@ fn from_ranked_preserves_a_clean_subset_order() {
 }
 
 #[test]
-fn op_shape_may_stream_only_invoke() {
-    for shape in OpShape::ALL {
-        let expected = matches!(shape, OpShape::Invoke);
-        assert_eq!(
-            shape.may_stream(),
-            expected,
-            "{shape:?} may_stream mismatch"
-        );
-    }
-}
-
-#[test]
 fn op_shape_as_str_is_stable_and_distinct() {
     let strs: Vec<&str> = OpShape::ALL.iter().map(|s| s.as_str()).collect();
     assert_eq!(

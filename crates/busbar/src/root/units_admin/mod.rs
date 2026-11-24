@@ -2793,7 +2793,7 @@ fn verbs_reason(reason: busbar_core_admin::refusal::ReasonCode) -> ReasonCode {
     }
 }
 
-pub(crate) fn audit(walk: &AdminWalk, ended: &Outcome) -> busbar_contract::AuditFacts {
+pub(crate) fn audit(walk: &AdminWalk, ended: &Outcome) -> busbar_contract::unit::AuditFacts {
     let Some(resolved) = walk.verb else {
         return unresolved_facts(Some(walk.request.method()), ended);
     };
@@ -2803,7 +2803,7 @@ pub(crate) fn audit(walk: &AdminWalk, ended: &Outcome) -> busbar_contract::Audit
             .as_ref()
             .is_some_and(|answer| (200..300).contains(&answer.status));
     seal_root_only(walk, &resolved, applied);
-    busbar_contract::AuditFacts {
+    busbar_contract::unit::AuditFacts {
         op_class: resolved.op_class(),
         finish: finish_of(ended),
     }
@@ -2875,9 +2875,9 @@ fn adjustment_audit_outcome(answer: Option<&AdminAnswer>, applied: bool) -> &'st
 pub(crate) fn unresolved_facts(
     method: Option<&str>,
     outcome: &Outcome,
-) -> busbar_contract::AuditFacts {
-    busbar_contract::AuditFacts {
-        op_class: busbar_contract::OpClassId::new(match method {
+) -> busbar_contract::unit::AuditFacts {
+    busbar_contract::unit::AuditFacts {
+        op_class: busbar_contract::ids::OpClassId::new(match method {
             Some(method) if !is_read_method(method) => OP_UNRESOLVED_WRITE,
             _ => OP_UNRESOLVED_READ,
         }),
@@ -2893,10 +2893,10 @@ fn is_read_method(method: &str) -> bool {
     method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD")
 }
 
-fn finish_of(outcome: &Outcome) -> busbar_contract::FinishClass {
+fn finish_of(outcome: &Outcome) -> busbar_contract::unit::FinishClass {
     match outcome {
-        Outcome::Completed => busbar_contract::FinishClass::Complete,
-        _ => busbar_contract::FinishClass::Error,
+        Outcome::Completed => busbar_contract::unit::FinishClass::Complete,
+        _ => busbar_contract::unit::FinishClass::Error,
     }
 }
 

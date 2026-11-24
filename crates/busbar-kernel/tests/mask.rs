@@ -26,17 +26,10 @@ fn every_location_form_says_how_it_is_masked() {
         MaskKind::BoundedPrefix
     );
 
-    assert!(ArrivalLocation::Signed {
-        over: SignedOver::Both
-    }
-    .needs_whole_body());
-
     assert_eq!(
         ArrivalLocation::PathSegment(0).mask(),
         MaskKind::SameLengthFill
     );
-    assert!(!ArrivalLocation::PathSegment(0).needs_whole_body());
-    assert!(!ArrivalLocation::Header("x").needs_whole_body());
 }
 
 #[test]

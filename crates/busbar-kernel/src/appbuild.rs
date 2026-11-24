@@ -1832,7 +1832,7 @@ pub fn provider_credentials_resolve(
 pub(crate) async fn build_issuer(
     block: Option<&config::CheckedIssuance>,
     resolve_secret: impl Fn(
-        &busbar_contract::SecretRef,
+        &busbar_contract::kinds::SecretRef,
     ) -> Result<busbar_contract::secure::SecureString, String>,
     public_url: Option<String>,
     admin_origin: Result<String, String>,

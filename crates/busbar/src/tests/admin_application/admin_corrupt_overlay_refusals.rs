@@ -218,7 +218,7 @@ async fn test_admin_v1_config_settings_reset_refuses_when_overlay_is_too_new() {
     doc["version"] = json::json!(busbar_kernel::config::overlay::OVERLAY_VERSION + 1);
     let payload = json::to_vec(&doc).unwrap();
     assert!(
-        payload.len() <= busbar_contract::MAX_RECORD_BYTES,
+        payload.len() <= busbar_contract::bounded::MAX_RECORD_BYTES,
         "the existing one-chunk test generation stays bounded"
     );
     let head = calls

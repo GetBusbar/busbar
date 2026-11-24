@@ -111,20 +111,6 @@ fn every_shape_is_enumerated_once_with_a_distinct_word() {
 }
 
 #[test]
-fn only_the_invoke_shape_may_stream() {
-    assert!(OpShape::Invoke.may_stream());
-    for shape in OpShape::ALL {
-        if *shape == OpShape::Invoke {
-            continue;
-        }
-        assert!(
-            !shape.may_stream(),
-            "{shape:?} answers once; it must not be able to claim a stream"
-        );
-    }
-}
-
-#[test]
 fn the_named_invoke_family_is_one_shape_with_seven_distinct_words() {
     let family: Vec<&str> = ALL
         .iter()

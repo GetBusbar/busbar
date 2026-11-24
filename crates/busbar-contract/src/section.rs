@@ -140,12 +140,6 @@ pub fn member_target(target_from: &str) -> Option<&str> {
 /// THE MEMBER-PROGRAM PATH of a need's `target_from`: `settings.*`, where `*` stands for EACH registration of the section, names
 pub const MEMBER_PROGRAM: &str = "settings.*";
 
-/// Whether `target_from` is the member-program path ([`MEMBER_PROGRAM`]).
-#[must_use]
-pub fn member_program(target_from: &str) -> bool {
-    target_from == MEMBER_PROGRAM
-}
-
 /// THE OWNED-SECTION PATH of a need's `trust_from`: `owned.<section>.<key>[...]` names a value in one of the plane's OTHER OWNED
 pub const OWNED_PATH_PREFIX: &str = "owned.";
 

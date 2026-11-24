@@ -1190,13 +1190,13 @@ pub(crate) fn finish_tag(finish: FinishClass) -> &'static str {
 }
 
 /// The frozen text for which side of the unit a locator's value belongs to.
-pub(crate) fn direction_tag(direction: busbar_contract::ClassDirection) -> &'static str {
+pub(crate) fn direction_tag(direction: busbar_contract::ids::ClassDirection) -> &'static str {
     match direction {
-        busbar_contract::ClassDirection::Input => "Input",
-        busbar_contract::ClassDirection::Response => "Response",
-        busbar_contract::ClassDirection::CacheRead => "CacheRead",
-        busbar_contract::ClassDirection::CacheWrite => "CacheWrite",
-        busbar_contract::ClassDirection::Kernel => "Kernel",
+        busbar_contract::ids::ClassDirection::Input => "Input",
+        busbar_contract::ids::ClassDirection::Response => "Response",
+        busbar_contract::ids::ClassDirection::CacheRead => "CacheRead",
+        busbar_contract::ids::ClassDirection::CacheWrite => "CacheWrite",
+        busbar_contract::ids::ClassDirection::Kernel => "Kernel",
     }
 }
 

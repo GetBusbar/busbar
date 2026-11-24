@@ -11,7 +11,7 @@
 //! into `UsageLine`s for the existing `Posting::from_usage` + `cost::price` path.
 
 use busbar_contract::caps::{QuantitySource, ReasonCode, UsageLine};
-use busbar_contract::{Count, MeterClassId};
+use busbar_contract::{ids::MeterClassId, Count};
 use std::sync::Arc;
 
 use busbar_plugin_abi::plane::{UsageRec, SRC_ESTIMATED, SRC_FLOOR, SRC_REPORTED};

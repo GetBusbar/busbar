@@ -17,14 +17,15 @@ fn dir(name: &str) -> PathBuf {
     d
 }
 
+/// How many archives a rename rotation keeps when the manifest declares none.
+const KEEP: u32 = 9;
+
 fn dest(path: &Path, rotate_at: Option<u64>) -> DiskDest {
     DiskDest {
         key: "path".into(),
         path: path.display().to_string().into(),
         rotate_at,
-        rotate: DiskRotate::Rename {
-            keep: busbar_contract::services::DISK_KEEP,
-        },
+        rotate: DiskRotate::Rename { keep: KEEP },
     }
 }
 
@@ -170,7 +171,7 @@ fn a_rename_rotation_keeps_nine_archives_and_drops_only_the_oldest() {
     let d = dir("keep9");
     let file = d.join("log.jsonl");
     let to = DiskDest {
-        rotate: DiskRotate::declared(Some(busbar_contract::services::DISK_KEEP)),
+        rotate: DiskRotate::declared(Some(KEEP)),
         ..dest(&file, Some(3))
     };
     for i in 0..11_u8 {

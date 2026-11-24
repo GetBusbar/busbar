@@ -380,19 +380,21 @@ fn an_unprovided_transport_protocol_is_refused_as_a_missing_transport_plugin() {
 
 struct Plane(&'static str);
 
-impl busbar_contract::Plugin for Plane {
+impl busbar_contract::plugin::Plugin for Plane {
     fn key(&self) -> &'static str {
         self.0
     }
-    fn kind(&self) -> busbar_contract::Kind {
-        busbar_contract::Kind::Plane
+    fn kind(&self) -> busbar_contract::plugin::Kind {
+        busbar_contract::plugin::Kind::Plane
     }
-    fn abi(&self) -> busbar_contract::AbiVersion {
-        busbar_contract::AbiVersion::from_wire(1)
+    fn abi(&self) -> busbar_contract::plugin::AbiVersion {
+        busbar_contract::plugin::AbiVersion::from_wire(1)
     }
 }
 
-fn plane_row(plane: fn() -> Arc<dyn busbar_contract::Plugin>) -> crate::root::linked::LinkedClaims {
+fn plane_row(
+    plane: fn() -> Arc<dyn busbar_contract::plugin::Plugin>,
+) -> crate::root::linked::LinkedClaims {
     crate::root::linked::LinkedClaims { plane, claims: &[] }
 }
 
@@ -407,7 +409,7 @@ fn two_planes_declaring_one_key_are_refused_at_boot() {
         matches!(
             refused,
             BootRefusal::DuplicateKey {
-                kind: busbar_contract::Kind::Plane,
+                kind: busbar_contract::plugin::Kind::Plane,
                 key: "twice",
             }
         ),

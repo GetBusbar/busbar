@@ -43,20 +43,6 @@ pub fn window<T: Kept>(capacity: usize) -> Window<T> {
     }
 }
 
-/// A window of `capacity` slots holding the newest `capacity` of `run`, oldest first (restore).
-#[must_use]
-pub fn window_from<T: Kept>(capacity: usize, run: Vec<T>) -> Window<T> {
-    let skip = run.len().saturating_sub(capacity);
-    let mut slots: Vec<T> = run.into_iter().skip(skip).collect();
-    let len = slots.len();
-    slots.resize_with(capacity, T::default);
-    Window {
-        slots,
-        start: 0,
-        len,
-    }
-}
-
 /// A book of `capacity` slots; the slots, the free list and the index are all sized to it.
 #[must_use]
 pub fn book<K, T: Kept>(capacity: usize) -> Book<K, T>
