@@ -687,3 +687,140 @@ fn serde_whole_numbers_use_the_same_scale_and_range_as_decimal_text() {
         .is_err());
     assert!(super::CountVisitor.visit_u128::<Error>(u128::MAX).is_err());
 }
+
+/// The exact total of mantissas as a two-limb signed integer: `hi * 2^128 + lo`.
+/// Built here, from plain limb addition, so the property below names no bignum crate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TwoLimb {
+    hi: i128,
+    lo: u128,
+}
+
+impl TwoLimb {
+    fn add(self, x: i128) -> TwoLimb {
+        // Sign-extend `x` to two limbs: the high limb is all ones for a negative addend.
+        let x_hi: i128 = if x < 0 { -1 } else { 0 };
+        let (lo, carried) = self.lo.overflowing_add(x as u128);
+        let hi = self
+            .hi
+            .checked_add(x_hi)
+            .and_then(|hi| hi.checked_add(i128::from(carried)))
+            .expect("the high limb is bounded by the item count");
+        TwoLimb { hi, lo }
+    }
+
+    /// The total as one `i128`, if it fits.
+    fn narrow(self) -> Option<i128> {
+        let lo = self.lo as i128;
+        match self.hi {
+            0 if lo >= 0 => Some(lo),
+            -1 if lo < 0 => Some(lo),
+            _ => None,
+        }
+    }
+}
+
+fn reference_total(values: &[i128]) -> Result<Count, CountError> {
+    values
+        .iter()
+        .fold(TwoLimb::default(), |acc, &x| acc.add(x))
+        .narrow()
+        .map(Count::from_micros)
+        .ok_or(CountError::Overflow)
+}
+
+fn assert_total_matches_reference(values: &[i128]) {
+    assert_eq!(
+        Count::total(values.iter().copied().map(Count::from_micros)),
+        reference_total(values),
+        "total of {} values diverged from the two-limb reference",
+        values.len()
+    );
+}
+
+#[test]
+fn the_reference_itself_agrees_with_the_known_edges() {
+    assert_eq!(reference_total(&[i128::MAX, 1, -1]), Ok(MAX));
+    assert_eq!(reference_total(&[i128::MAX, 1]), Err(CountError::Overflow));
+    assert_eq!(reference_total(&[i128::MIN, -1, 1]), Ok(MIN));
+    assert_eq!(reference_total(&[i128::MIN, -1]), Err(CountError::Overflow));
+    assert_eq!(reference_total(&[]), Ok(Count::ZERO));
+}
+
+#[test]
+fn a_total_that_overflows_and_cancels_is_exact() {
+    assert_eq!(
+        Count::total([MAX, Count::EPSILON, Count::from_micros(-1)]),
+        Ok(MAX)
+    );
+    assert_eq!(
+        Count::total([MAX, Count::EPSILON]),
+        Err(CountError::Overflow)
+    );
+    // Out of range above, back, out of range below, back: the total fits.
+    assert_eq!(
+        Count::total([MAX, MAX, MIN, MIN, MIN, MAX, Count::from_micros(3)]),
+        Ok(Count::ZERO)
+    );
+    // Two full wraps upward are not cancelled by one downward step.
+    assert_eq!(
+        Count::total([MAX, MAX, MAX, MAX, MIN]),
+        Err(CountError::Overflow)
+    );
+}
+
+/// PROPERTY: `Count::total` equals the exact two-limb sum, narrowed, for every sequence;
+/// in particular long alternating runs that leave the `i128` range and return many times.
+#[test]
+fn totals_equal_the_two_limb_reference_on_every_sequence() {
+    fn wide(rng: &mut Xorshift) -> i128 {
+        let hi = u128::from(rng.step());
+        let lo = u128::from(rng.step());
+        ((hi << 64) | lo) as i128
+    }
+    let mut rng = Xorshift(0xC0FF_EE00_D15E_A5E5);
+
+    // Random full-width values: most sequences overflow, some cancel back.
+    for _ in 0..20_000 {
+        let len = rng.below(12);
+        let values: Vec<i128> = (0..len).map(|_| wide(&mut rng)).collect();
+        assert_total_matches_reference(&values);
+    }
+
+    // Long alternating runs near the edges: up by k wraps, down by k wraps, repeatedly.
+    for _ in 0..2_000 {
+        let mut values = Vec::new();
+        for _ in 0..(1 + rng.below(8)) {
+            let k = 1 + rng.below(6);
+            for _ in 0..k {
+                values.push(i128::MAX - i128::from(rng.step() % 1_000));
+            }
+            for _ in 0..k {
+                values.push(i128::MIN + i128::from(rng.step() % 1_000));
+            }
+        }
+        // A small nudge that keeps some totals in range and pushes others out.
+        let shift = rng.below(127);
+        values.push(wide(&mut rng) >> shift);
+        assert_total_matches_reference(&values);
+        values.reverse();
+        assert_total_matches_reference(&values);
+    }
+
+    // A long run that overflows upward thousands of times before cancelling exactly.
+    let mut values = vec![i128::MAX; 5_000];
+    values.resize(10_000, i128::MIN);
+    values.push(5_000);
+    assert_total_matches_reference(&values);
+    assert_eq!(
+        Count::total(values.iter().copied().map(Count::from_micros)),
+        Ok(Count::ZERO)
+    );
+
+    // Small values, never near the edge: the sum is the plain sum.
+    for _ in 0..2_000 {
+        let len = rng.below(64);
+        let values: Vec<i128> = (0..len).map(|_| i128::from(rng.step() as i64)).collect();
+        assert_total_matches_reference(&values);
+    }
+}
