@@ -169,9 +169,7 @@ impl PhysicalPlan {
         // The head's fields as borrowed pairs, on the stack for any ordinary head (as the framed
         // path lends them): the route match reads them and keeps nothing.
         let mut fields: smallvec::SmallVec<[(&str, &[u8]); 32]> = smallvec::SmallVec::new();
-        for (name, value) in &head.fields {
-            fields.push((name.as_str(), value.as_slice()));
-        }
+        fields.extend(head.fields.iter());
         let line = match self.guests.matched(&head.method, &head.target, &fields) {
             Matched::Line(line) => line,
             Matched::MethodMiss(_) | Matched::NoRoute if self.unrouted.is_some() => {
@@ -553,6 +551,8 @@ impl PhysicalConnection {
 
     /// Consume cancellation only through this connection's exact live stream owner.
     /// The bridge resolves numeric input events to these owners before starting async work.
+    /// DIAG-B8c (temporary): `#[track_caller]` so the request records which line cancelled it.
+    #[track_caller]
     pub fn cancel(&self, owner: &StreamOwner) -> bool {
         if !Arc::ptr_eq(&self.flows, &owner.flows) {
             return false;
@@ -572,22 +572,14 @@ impl Drop for PhysicalConnection {
 fn head_size(head: &Head) -> Option<usize> {
     // Retain allocation debt, including unused capacity and the header descriptor array.
     // Logical lengths alone would refund backing that this immutable Head still owns.
-    let mut bytes = head
+    let bytes = head
         .method
         .capacity()
         .checked_add(head.target.capacity())?
         .checked_add(head.authority.capacity())?
         .checked_add(head.query.as_ref().map_or(0, String::capacity))?
-        .checked_add(
-            head.fields
-                .capacity()
-                .checked_mul(std::mem::size_of::<(String, Vec<u8>)>())?,
-        )?;
-    for (name, value) in &head.fields {
-        bytes = bytes
-            .checked_add(name.capacity())?
-            .checked_add(value.capacity())?;
-    }
+        // The field lines: their one allocation, charged as when each line was its own (HEADER-COPY).
+        .checked_add(head.fields.charge()?)?;
     Some(bytes)
 }
 
@@ -610,11 +602,12 @@ struct StreamState {
     revocation: Mutex<Option<RevocationWatch>>,
     /// DIAG-B9 (temporary): the first owner whose release cancelled this request, read by a
     /// DATA unit that finds its admitted request no longer live.
-    cancelled_by: Mutex<Option<&'static str>>,
+    cancelled_by: Mutex<Option<(&'static str, &'static std::panic::Location<'static>)>>,
     // The response/feed owner may outlive both the Router call and all input backing.
     _request: RequestLease,
 }
 impl StreamState {
+    #[track_caller]
     fn cancel(&self, who: &'static str) {
         {
             let mut by = self
@@ -622,7 +615,7 @@ impl StreamState {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if by.is_none() {
-                *by = Some(who);
+                *by = Some((who, std::panic::Location::caller()));
             }
         }
         *self.phase.lock().unwrap_or_else(PoisonError::into_inner) = Phase::Cancelled;
@@ -652,6 +645,7 @@ impl StreamOwner {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[track_caller]
     fn retire(&self) -> bool {
         let removed = {
             let mut flows = self.flows.lock().unwrap_or_else(PoisonError::into_inner);
@@ -893,11 +887,7 @@ impl RequestBinding {
                 query: self.head.query.as_deref().unwrap_or_default(),
                 query_present: self.head.query.is_some(),
                 authority: &self.head.authority,
-                headers: self
-                    .head
-                    .fields
-                    .iter()
-                    .map(|(name, value)| (name.as_str(), value.as_slice())),
+                headers: self.head.fields.iter(),
                 peer: &self.facts.peer,
                 tls_peer_cert: self.facts.peer_certificate(),
                 body,
@@ -938,12 +928,30 @@ impl RequestBinding {
         Ok(())
     }
     /// DIAG-B9 (temporary): the owner whose release first cancelled this request, if any.
-    pub fn diag_cancelled_by(&self) -> Option<&'static str> {
-        *self
+    /// DIAG-B8c: with the source line that cancelled it, and the phase it is in now.
+    pub fn diag_cancelled_by(&self) -> String {
+        let by = *self
             .state
             .cancelled_by
             .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let phase = match *self
+            .state
+            .phase
+            .lock()
             .unwrap_or_else(PoisonError::into_inner)
+        {
+            Phase::Pending => "pending",
+            Phase::Completing => "completing",
+            Phase::Admitted => "admitted",
+            Phase::Refusing => "refusing",
+            Phase::Executing { .. } => "executing",
+            Phase::Cancelled => "cancelled",
+        };
+        match by {
+            Some((who, at)) => format!("{who} at {at} (phase {phase})"),
+            None => format!("none (phase {phase})"),
+        }
     }
     pub fn check_live(&self) -> Result<(), ArrivalRefusal> {
         self.check_not_cancelled()?;

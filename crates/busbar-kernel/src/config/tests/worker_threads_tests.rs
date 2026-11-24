@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The data-plane worker count is `data_workers_for(advanced.worker_threads)`: the stated count,
-//! else `data_workers()`, the cores this process may use (PM-DECIDES-1124 item 13).
+//! The data-plane worker count is `data_workers_for(launch, advanced.worker_threads, fallback)`:
+//! with no launch variable, the stated count, else `data_workers()`, the cores this process may
+//! use (PM-DECIDES-1124 item 13; the variables' order: root::retired_env tests).
 
 use super::sections::{data_workers, data_workers_for, MAX_WORKER_THREADS};
 
@@ -33,7 +34,7 @@ fn the_stated_count_is_the_count_and_unset_is_one_per_core() {
     ] {
         let carried = advanced(yaml).expect("the key loads");
         assert_eq!(
-            data_workers_for(carried.worker_threads),
+            data_workers_for(None, carried.worker_threads, None),
             expected,
             "{yaml}: the data-plane worker count"
         );
@@ -103,10 +104,16 @@ fn the_key_is_written_back_and_not_named_as_removed() {
 /// (which never had the key) refused it as an unknown field.
 #[test]
 fn a_settings_patch_naming_the_key_is_refused_as_1_5_5_refused_it() {
-    // The admin doors decode bodies with serde_json, whose refusal names the key;
-    // the `busbar_contract::json` facade keeps its reasons input-free and would not.
-    let error =
-        serde_json::from_str::<crate::config::patch::AdvancedPatch>(r#"{"worker_threads": 4}"#)
-            .expect_err("refused");
-    assert!(error.to_string().contains("worker_threads"), "{error}");
+    // The `busbar_contract::json` facade names an unknown key and its path in its refusal
+    // (RULING NO-SERDE-JSON-LEFTOVERS (b)).
+    let error = busbar_contract::json::parse_str::<crate::config::patch::AdvancedPatch>(
+        r#"{"worker_threads": 4}"#,
+    )
+    .expect_err("refused");
+    assert!(
+        error
+            .to_string()
+            .starts_with("worker_threads: unknown field `worker_threads`, expected "),
+        "{error}"
+    );
 }

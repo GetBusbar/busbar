@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use super::*;
 use crate::trust::reverify::Policy;
 use crate::trust::section::{DeclaredPin, TrustEntry};
+use busbar_plugin_abi::plane as abi_plane;
 
 const PAYLOAD: &[u8] = br#"{"name":"peer","version":"1"}"#;
 
@@ -41,13 +42,6 @@ fn entry(root_key: Option<String>, root: bool) -> TrustEntry {
     }
 }
 
-fn caller(instance: &str) -> Caller {
-    Caller::for_test(
-        Arc::from(instance),
-        busbar_contract::kinds::codes::KindCode::Plane,
-    )
-}
-
 fn host() -> KernelServices {
     let s = KernelServices::new();
     ready(s.admit(
@@ -76,12 +70,55 @@ fn eddsa() -> Value {
     json!({ "alg": "EdDSA", "kid": "k1" })
 }
 
-fn verify(s: &KernelServices, cp: &str, payload: &[u8], sigs: &Value) -> Stored {
-    s.trust_verify(&caller("inst"), cp, payload, sigs.to_string().as_bytes())
+/// A native plane's caller as the port adapter builds it (IF §12.14): `name` is the configured
+/// instance name the trust book keys off.
+fn plane(name: &str) -> busbar_plugin_abi::host_side::caller::Caller<'_> {
+    busbar_plugin_abi::host_side::caller::Caller {
+        plugin: "plane",
+        kind: busbar_plugin_abi::types::KindCode::Plane,
+        name,
+        instance: 1,
+        slot: 0,
+        chain: 1,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
+        stack: busbar_plugin_abi::host_side::caller::CallStack::default(),
+        out_of_process: false,
+        mono_ns: 0,
+        limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+    }
 }
 
-fn verdict(st: &Stored) -> (Outcome, u64, &[u8]) {
-    (st.outcome, st.value, st.bytes.as_slice())
+/// The trust book a native plane's TRUST_VERIFY intent runs on: [`KernelServices::plane_trust_book`]'s
+/// book over this kernel's own judge. TRUST_VERIFY reads only the judge's declared root keys, never the
+/// decision record, so the record here is left unattached.
+fn plane_book(s: &KernelServices) -> crate::trust::plane_book::CoreTrustBook {
+    crate::trust::plane_book::CoreTrustBook::new(
+        Arc::clone(&s.trust),
+        Arc::new(DemotionRecord::new()),
+        Arc::new(crate::trust::plane_book::TrustAudit::tracing()),
+        crate::store::now_ms,
+    )
+}
+
+/// A TRUST_VERIFY answer as the plane reads it: the `SIGNED_*` verdict and the `named` member.
+struct Verified {
+    value: u32,
+    named: String,
+}
+
+/// TRUST_VERIFY by instance `inst` through the plane's trust book: `sigs` as the document wrote it.
+fn verify_as(s: &KernelServices, inst: &str, cp: &str, payload: &[u8], sigs: &[u8]) -> Verified {
+    let mut named = String::new();
+    let value = plane_book(s).verify(&plane(inst), cp, payload, sigs, &mut named);
+    Verified { value, named }
+}
+
+fn verify(s: &KernelServices, cp: &str, payload: &[u8], sigs: &Value) -> Verified {
+    verify_as(s, "inst", cp, payload, sigs.to_string().as_bytes())
+}
+
+fn verdict(st: &Verified) -> (u32, &[u8]) {
+    (st.value, st.named.as_bytes())
 }
 
 #[test]
@@ -89,11 +126,7 @@ fn a_signature_by_the_root_key_verifies() {
     let s = host();
     let sigs = json!([signature(&key(1), &eddsa(), PAYLOAD)]);
     let st = verify(&s, "issuer", PAYLOAD, &sigs);
-    assert_eq!(
-        verdict(&st),
-        (Outcome::Ready, svc::SIGNED_VERIFIED, &b""[..])
-    );
-    assert!(st.spans.is_empty());
+    assert_eq!(verdict(&st), (abi_plane::SIGNED_VERIFIED, &b""[..]));
 }
 
 #[test]
@@ -106,10 +139,7 @@ fn a_tampered_signature_is_not_by_the_root() {
     raw[10] ^= 0x01;
     sig["signature"] = Value::String(URL_SAFE_NO_PAD.encode(raw));
     let st = verify(&s, "issuer", PAYLOAD, &json!([sig]));
-    assert_eq!(
-        verdict(&st),
-        (Outcome::Ready, svc::SIGNED_NOT_BY_ROOT, &b""[..])
-    );
+    assert_eq!(verdict(&st), (abi_plane::SIGNED_NOT_BY_ROOT, &b""[..]));
 }
 
 #[test]
@@ -117,11 +147,11 @@ fn a_tampered_payload_or_another_key_is_not_by_the_root() {
     let s = host();
     let sigs = json!([signature(&key(1), &eddsa(), PAYLOAD)]);
     let st = verify(&s, "issuer", br#"{"name":"peer","version":"2"}"#, &sigs);
-    assert_eq!(st.value, svc::SIGNED_NOT_BY_ROOT);
+    assert_eq!(st.value, abi_plane::SIGNED_NOT_BY_ROOT);
     let other = json!([signature(&key(2), &eddsa(), PAYLOAD)]);
     assert_eq!(
         verify(&s, "issuer", PAYLOAD, &other).value,
-        svc::SIGNED_NOT_BY_ROOT
+        abi_plane::SIGNED_NOT_BY_ROOT
     );
 }
 
@@ -134,7 +164,7 @@ fn a_second_signature_by_the_root_verifies_and_a_malformed_one_refuses() {
     ]);
     assert_eq!(
         verify(&s, "issuer", PAYLOAD, &both).value,
-        svc::SIGNED_VERIFIED
+        abi_plane::SIGNED_VERIFIED
     );
     let garbage_first = json!([
         { "protected": URL_SAFE_NO_PAD.encode(eddsa().to_string()), "signature": "AAAA" },
@@ -142,7 +172,7 @@ fn a_second_signature_by_the_root_verifies_and_a_malformed_one_refuses() {
     ]);
     assert_eq!(
         verify(&s, "issuer", PAYLOAD, &garbage_first).value,
-        svc::SIGNED_MALFORMED_SIGNATURE
+        abi_plane::SIGNED_MALFORMED_SIGNATURE
     );
 }
 
@@ -156,7 +186,7 @@ fn the_header_algorithm_only_agrees_with_the_key() {
     ] {
         let sigs = json!([signature(&key(1), &header, PAYLOAD)]);
         let st = verify(&s, "issuer", PAYLOAD, &sigs);
-        assert_eq!(verdict(&st), (Outcome::Ready, svc::SIGNED_ALGORITHM, named));
+        assert_eq!(verdict(&st), (abi_plane::SIGNED_ALGORITHM, named));
     }
 }
 
@@ -170,10 +200,7 @@ fn a_critical_member_is_refused_by_name() {
         PAYLOAD,
         &json!([signature(&key(1), &crit, PAYLOAD)]),
     );
-    assert_eq!(
-        verdict(&st),
-        (Outcome::Ready, svc::SIGNED_CRITICAL, &b"b64"[..])
-    );
+    assert_eq!(verdict(&st), (abi_plane::SIGNED_CRITICAL, &b"b64"[..]));
     let empty = json!({ "alg": "EdDSA", "crit": [] });
     let st = verify(
         &s,
@@ -181,33 +208,33 @@ fn a_critical_member_is_refused_by_name() {
         PAYLOAD,
         &json!([signature(&key(1), &empty, PAYLOAD)]),
     );
-    assert_eq!(st.value, svc::SIGNED_MALFORMED_HEADER);
+    assert_eq!(st.value, abi_plane::SIGNED_MALFORMED_HEADER);
 }
 
 #[test]
 fn no_signature_too_many_and_malformed_parts_each_answer_their_verdict() {
     let s = host();
-    let none = s.trust_verify(&caller("inst"), "issuer", PAYLOAD, b"");
-    assert_eq!(verdict(&none), (Outcome::Ready, svc::SIGNED_NONE, &b""[..]));
+    let none = verify_as(&s, "inst", "issuer", PAYLOAD, b"");
+    assert_eq!(verdict(&none), (abi_plane::SIGNED_NONE, &b""[..]));
     assert_eq!(
         verify(&s, "issuer", PAYLOAD, &json!([])).value,
-        svc::SIGNED_NONE
+        abi_plane::SIGNED_NONE
     );
     let one = signature(&key(1), &eddsa(), PAYLOAD);
     let nine = Value::Array(vec![one; 9]);
     assert_eq!(
         verify(&s, "issuer", PAYLOAD, &nine).value,
-        svc::SIGNED_TOO_MANY
+        abi_plane::SIGNED_TOO_MANY
     );
     let not_b64 = json!([{ "protected": "!!", "signature": "AAAA" }]);
     assert_eq!(
         verify(&s, "issuer", PAYLOAD, &not_b64).value,
-        svc::SIGNED_MALFORMED_HEADER
+        abi_plane::SIGNED_MALFORMED_HEADER
     );
     let no_protected = json!([{ "signature": "AAAA" }]);
     assert_eq!(
         verify(&s, "issuer", PAYLOAD, &no_protected).value,
-        svc::SIGNED_MALFORMED_HEADER
+        abi_plane::SIGNED_MALFORMED_HEADER
     );
     let short = json!([{
         "protected": URL_SAFE_NO_PAD.encode(eddsa().to_string()),
@@ -215,43 +242,46 @@ fn no_signature_too_many_and_malformed_parts_each_answer_their_verdict() {
     }]);
     assert_eq!(
         verify(&s, "issuer", PAYLOAD, &short).value,
-        svc::SIGNED_MALFORMED_SIGNATURE
+        abi_plane::SIGNED_MALFORMED_SIGNATURE
     );
 }
 
 #[test]
 fn a_root_key_that_is_not_a_key_is_malformed_before_anything_else() {
     let s = host();
-    let st = s.trust_verify(&caller("inst"), "bad-root", PAYLOAD, b"");
-    assert_eq!(
-        verdict(&st),
-        (Outcome::Ready, svc::SIGNED_MALFORMED_ROOT, &b""[..])
-    );
+    let st = verify_as(&s, "inst", "bad-root", PAYLOAD, b"");
+    assert_eq!(verdict(&st), (abi_plane::SIGNED_MALFORMED_ROOT, &b""[..]));
 }
 
+/// Only a declared root key verifies (IF §8.6, TRUST_VERIFY): a counterparty that declares no root key, a
+/// counterparty the instance does not declare and an instance that was never admitted all answer
+/// SIGNED_MALFORMED_ROOT (audited `trust_root_missing`), and a signatures document that is not JSON answers
+/// SIGNED_MALFORMED_SIGNATURE: the same root signature verifies under none of them, and does under the root.
 #[test]
 fn only_a_declared_root_key_verifies() {
     let s = host();
     let sigs = json!([signature(&key(1), &eddsa(), PAYLOAD)]).to_string();
-    let refused = |inst: &str, cp: &str, sigs: &[u8]| {
-        let st = s.trust_verify(&caller(inst), cp, PAYLOAD, sigs);
-        (st.outcome, st.error)
-    };
+    let verdict_of =
+        |inst: &str, cp: &str, sigs: &[u8]| verify_as(&s, inst, cp, PAYLOAD, sigs).value;
     assert_eq!(
-        refused("inst", "no-root", sigs.as_bytes()),
-        (Outcome::Refused, NO_ROOT_KEY)
+        verdict_of("inst", "no-root", sigs.as_bytes()),
+        abi_plane::SIGNED_MALFORMED_ROOT
     );
     assert_eq!(
-        refused("inst", "nobody", sigs.as_bytes()),
-        (Outcome::Refused, NOT_A_COUNTERPARTY)
+        verdict_of("inst", "nobody", sigs.as_bytes()),
+        abi_plane::SIGNED_MALFORMED_ROOT
     );
     assert_eq!(
-        refused("stranger", "issuer", sigs.as_bytes()),
-        (Outcome::Refused, NOT_ADMITTED)
+        verdict_of("stranger", "issuer", sigs.as_bytes()),
+        abi_plane::SIGNED_MALFORMED_ROOT
     );
     assert_eq!(
-        refused("inst", "issuer", b"[{"),
-        (Outcome::Refused, SIGNATURES_NOT_JSON)
+        verdict_of("inst", "issuer", b"[{"),
+        abi_plane::SIGNED_MALFORMED_SIGNATURE
+    );
+    assert_eq!(
+        verdict_of("inst", "issuer", sigs.as_bytes()),
+        abi_plane::SIGNED_VERIFIED
     );
 }
 
@@ -267,7 +297,7 @@ fn a_malformed_protected_header_is_refused() {
         let sigs = json!([{ "protected": bad, "signature": URL_SAFE_NO_PAD.encode([0u8; 64]) }]);
         assert_eq!(
             verify(&s, "issuer", PAYLOAD, &sigs).value,
-            svc::SIGNED_MALFORMED_HEADER,
+            abi_plane::SIGNED_MALFORMED_HEADER,
             "header {bad:?} must be refused"
         );
     }
@@ -286,7 +316,7 @@ fn the_protected_header_is_verified_as_received_not_as_we_would_spell_it() {
     }]);
     assert_eq!(
         verdict(&verify(&s, "issuer", PAYLOAD, &sigs)),
-        (Outcome::Ready, svc::SIGNED_VERIFIED, &b""[..])
+        (abi_plane::SIGNED_VERIFIED, &b""[..])
     );
 }
 
@@ -338,13 +368,13 @@ fn a_rotation_carrying_two_signatures_verifies_under_either_pinned_key_and_no_th
     for incoming_or_outgoing in ["vendor-2026", "vendor-2025"] {
         assert_eq!(
             verdict(&verify(&s, incoming_or_outgoing, PAYLOAD, &both)),
-            (Outcome::Ready, svc::SIGNED_VERIFIED, &b""[..]),
+            (abi_plane::SIGNED_VERIFIED, &b""[..]),
             "{incoming_or_outgoing}"
         );
     }
     assert_eq!(
         verify(&s, "third", PAYLOAD, &both).value,
-        svc::SIGNED_NOT_BY_ROOT
+        abi_plane::SIGNED_NOT_BY_ROOT
     );
 }
 
@@ -392,13 +422,16 @@ fn card_key(seed: u8) -> String {
 fn busbar_signed(deployment: &crate::governance::GovState, payload: &[u8]) -> Value {
     // The signer appends the signature and then its key id, and answers the signature's length.
     let mut first = Vec::new();
-    let sig_len = SignKey::sign(deployment, CARD_DOMAIN, b"", &mut first).expect("a signing key");
+    let sig_len = deployment
+        .sign_in_domain(CARD_DOMAIN, b"", &mut first)
+        .expect("a signing key");
     let kid = String::from_utf8(first.split_off(sig_len)).expect("a text key id");
     let protected = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": kid }).to_string());
     let input = format!("{protected}.{}", URL_SAFE_NO_PAD.encode(payload));
     let mut sig = Vec::new();
-    let sig_len =
-        SignKey::sign(deployment, CARD_DOMAIN, input.as_bytes(), &mut sig).expect("signed");
+    let sig_len = deployment
+        .sign_in_domain(CARD_DOMAIN, input.as_bytes(), &mut sig)
+        .expect("signed");
     sig.truncate(sig_len);
     json!({ "protected": protected, "signature": URL_SAFE_NO_PAD.encode(sig) })
 }
@@ -409,12 +442,12 @@ async fn a_card_signed_by_a_different_busbar_deployment_does_not_verify_here() {
     let ours = json!([busbar_signed(&deployment(7).await, PAYLOAD)]);
     assert_eq!(
         verdict(&verify(&s, "ours", PAYLOAD, &ours)),
-        (Outcome::Ready, svc::SIGNED_VERIFIED, &b""[..])
+        (abi_plane::SIGNED_VERIFIED, &b""[..])
     );
     let theirs = json!([busbar_signed(&deployment(9).await, PAYLOAD)]);
     assert_eq!(
         verify(&s, "ours", PAYLOAD, &theirs).value,
-        svc::SIGNED_NOT_BY_ROOT
+        abi_plane::SIGNED_NOT_BY_ROOT
     );
 }
 
@@ -439,7 +472,7 @@ async fn the_card_key_is_not_the_token_key_and_cannot_be_walked_back_to_it() {
     let card = json!([busbar_signed(&deployment(7).await, PAYLOAD)]);
     assert_eq!(
         verify(&s, "token-key", PAYLOAD, &card).value,
-        svc::SIGNED_NOT_BY_ROOT,
+        abi_plane::SIGNED_NOT_BY_ROOT,
         "a served card's signature is not the token key's"
     );
 }
@@ -451,7 +484,7 @@ async fn rotating_the_token_key_rotates_the_card_key_with_it() {
     let after = json!([busbar_signed(&deployment(8).await, PAYLOAD)]);
     assert_eq!(
         verify(&s, "before", PAYLOAD, &after).value,
-        svc::SIGNED_NOT_BY_ROOT
+        abi_plane::SIGNED_NOT_BY_ROOT
     );
 }
 

@@ -3,12 +3,10 @@
 
 //! One object-safety fixture per kind trait.
 
-use busbar_contract::bounded::PlaneAlloc;
 use busbar_contract::kinds::{Challenge, ChallengeState, Head, SecretRef, StoreError};
 use busbar_contract::plugin::{AbiVersion, Kind, Plugin};
 
 const _PLUGIN: Option<&dyn Plugin> = None;
-const _PLANE_ALLOC: Option<&dyn PlaneAlloc> = None;
 
 /// The smallest plane: its declarations, nothing more.
 struct FixturePlane;

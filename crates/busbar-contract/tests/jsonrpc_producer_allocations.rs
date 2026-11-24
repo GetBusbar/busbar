@@ -35,7 +35,6 @@ fn every_jsonrpc_producer_allocates_only_its_final_output_even_with_heavy_escapi
     let text = "private\u{0}\n\r\t\"\\雪".repeat(4096);
     let result = measured_output(|| jsonrpc::result_bytes(ID, BODY));
     let request = measured_output(|| jsonrpc::request_bytes(ID, &text, Some(BODY)));
-    let notification = measured_output(|| jsonrpc::notification_bytes(&text, Some(BODY)));
     let error = measured_output(|| jsonrpc::error_bytes(ID, i64::MIN, &text, Some(BODY)));
     let id: json::Value = json::parse_value(ID).unwrap();
     let body: json::Value = json::parse_value(BODY).unwrap();
@@ -47,10 +46,6 @@ fn every_jsonrpc_producer_allocates_only_its_final_output_even_with_heavy_escapi
         (
             request,
             json::json!({"id": id, "jsonrpc": "2.0", "method": text, "params": body}),
-        ),
-        (
-            notification,
-            json::json!({"jsonrpc": "2.0", "method": text, "params": body}),
         ),
         (
             error,

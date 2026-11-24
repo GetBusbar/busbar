@@ -33,15 +33,6 @@ pub mod verb;
 pub mod verbs;
 pub mod versions;
 
-pub use admin_state::{AdminState, AppAdmin};
-pub use governance::{Governance, GovernanceError};
-pub use refusal::{ReasonCode, Refusal, RefusalStep};
-pub use verb::{
-    verb_name, KernelVerb, VerbScope, AUDIT_VERBS, LEDGER_VERBS, LEGACY_VERBS, NAMED_SURFACES,
-    NEW_VERBS,
-};
-pub use verbs::{required_scope, Verbs};
-
 #[cfg(test)]
 #[path = "tests/table_matches_openapi.rs"]
 mod table_matches_openapi;
@@ -81,7 +72,7 @@ pub fn install() {
 }
 
 fn seam_record_boot(app: &busbar_kernel::state::App) {
-    use AppAdmin as _;
+    use crate::admin_state::AppAdmin as _;
     app.record_version_at(0, "system", "boot");
 }
 

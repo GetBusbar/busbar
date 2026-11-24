@@ -607,7 +607,7 @@ fn literal_admin_routes(src: &str) -> Vec<(String, String)> {
         ("PATH_CONFIG_VALIDATE", c::PATH_CONFIG_VALIDATE),
     ];
     let start = src
-        .find("impl AdminTransport for JsonV1")
+        .find("impl JsonV1 {")
         .expect("v1/json/mod.rs implements the JSON transport");
     let body = &src[start..];
     let body = &body[..body

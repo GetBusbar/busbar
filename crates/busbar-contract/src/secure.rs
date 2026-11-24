@@ -180,7 +180,7 @@ impl AsRef<str> for SecureString {
 
 impl PartialEq for SecureString {
     fn eq(&self, other: &Self) -> bool {
-        crate::constant_time_eq(self.0.as_bytes(), other.0.as_bytes())
+        crate::redacted::constant_time_eq(self.0.as_bytes(), other.0.as_bytes())
     }
 }
 
@@ -277,7 +277,7 @@ impl<const N: usize> AsRef<[u8]> for SecureArray<N> {
 
 impl<const N: usize> PartialEq for SecureArray<N> {
     fn eq(&self, other: &Self) -> bool {
-        crate::constant_time_eq(&self.0, &other.0)
+        crate::redacted::constant_time_eq(&self.0, &other.0)
     }
 }
 

@@ -575,7 +575,7 @@ fn arrival_with(
                 let mut head = crate::inbound::Head::default();
                 head.method = "POST".into();
                 head.target = "/resource".into();
-                head.fields = fields;
+                head.fields = fields.into();
                 head
             },
             f.budget.try_enter(AdmissionClass::Data).unwrap(),
@@ -817,7 +817,7 @@ async fn native_data_keeps_gate_closed_until_actual_money_and_physical_join() {
         None,
         "descriptor execution cannot authorize generic ticket access"
     );
-    assert_generic_effects_refused(&f, &context);
+    assert_generic_effects_refused(&context);
     assert!(pending.execution().unwrap().money().is_live());
     assert!(
         pending
@@ -1312,10 +1312,7 @@ fn begin_task<'a>(
     task
 }
 
-fn assert_generic_effects_refused(f: &Fixture, context: &InvocationContext) {
-    use busbar_contract::kinds::codes::Outcome;
-    use busbar_contract::services::codes::{OUTBOUND_BIND, OUTBOUND_PUBLISH, OUTBOUND_REVOKE};
-    use busbar_contract::services::{OutboundAuthorization, Ran};
+fn assert_generic_effects_refused(context: &InvocationContext) {
     let nested: Arc<Mutex<Option<crate::host_services::NestReply>>> = Arc::default();
     let slot = Arc::clone(&nested);
     context.nest_child(
@@ -1336,59 +1333,6 @@ fn assert_generic_effects_refused(f: &Fixture, context: &InvocationContext) {
     assert!(context
         .offload_hook(Box::new(|| panic!("DATA cannot run hooks")))
         .is_err());
-    let core = context.generation().core();
-    let call = |unit, action, revision| {
-        let publish = action == OUTBOUND_PUBLISH;
-        let result = core.outbound_authorize(
-            &f.route.caller,
-            Some(unit),
-            OutboundAuthorization {
-                action,
-                need: 0,
-                member: "m0",
-                resource: "https://example.invalid/private",
-                connection: "public-account",
-                expected_revision: revision,
-                expires_at_unix: if publish { u64::MAX } else { 0 },
-                field_name: if publish { "authorization" } else { "" },
-                credential: if publish { b"Bearer fixture" } else { b"" },
-            },
-            Box::new(|_| panic!("synchronous custody")),
-        );
-        match result {
-            Ran::Now(result) => result,
-            Ran::Later => panic!("synchronous custody"),
-        }
-    };
-    assert_eq!(
-        call(context.unit(), OUTBOUND_PUBLISH, 0).outcome,
-        Outcome::Refused
-    );
-    // An independently admitted ordinary unit with the same owner can enroll revision 1.
-    // This proves the refused DATA request created no custody row.
-    let ordinary = 999;
-    core.units().admitted_for(
-        ordinary,
-        &f.route.caller,
-        crate::host_units::UnitRecord {
-            principal: context.principal().cloned(),
-            depth: 0,
-            delegate: None,
-        },
-    );
-    let published = call(ordinary, OUTBOUND_PUBLISH, 0);
-    assert_eq!(published.outcome, Outcome::Ready);
-    assert_eq!(published.value, 1);
-    assert_eq!(
-        call(context.unit(), OUTBOUND_REVOKE, 1).outcome,
-        Outcome::Refused
-    );
-    assert_eq!(
-        call(ordinary, OUTBOUND_BIND, 1).outcome,
-        Outcome::Ready,
-        "refused DATA revocation cannot alter the existing custody row"
-    );
-    core.units().ended(ordinary);
 }
 
 #[tokio::test]

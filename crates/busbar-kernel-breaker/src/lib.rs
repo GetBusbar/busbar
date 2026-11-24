@@ -40,7 +40,7 @@ use cell::{
 use cfg::BreakerCfg;
 
 /// The member locator, as the contract crate defines it. The egress unit names the same one,
-pub use busbar_contract::DestinationId;
+pub use busbar_contract::dest::DestinationId;
 pub use cell::ProbeDispatch;
 
 /// The default sticky cooldown applied by a hard-down trip (1.5.5's `DEFAULT_HARD_DOWN_COOLDOWN_SECS`).
@@ -200,7 +200,7 @@ impl Destination {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReportedHardDown {
     /// The cell serving this member set, including the seed of a member set first encountered now.
-    pub pool: bool,
+    pub member_set: bool,
     /// At least one cell of the destination.
     pub destination: bool,
 }
@@ -234,7 +234,7 @@ impl BreakerUnit {
     }
 
     /// Bind a generation's observation limits to the existing destination state. Each generation
-    /// passes its own handle to organic and active-probe observations, including late completions.
+    /// passes its own handle to organic and active-probe observations, including late results.
     #[must_use]
     pub fn for_generation(
         &self,
@@ -566,7 +566,7 @@ impl BreakerUnit {
             .get(member_set)
             .map_or(default, |c| c.reported_hard_down());
         ReportedHardDown {
-            pool: member_set_down,
+            member_set: member_set_down,
             destination: default
                 || member_set_down
                 || dest.member_sets.values().any(|c| c.reported_hard_down()),
@@ -756,6 +756,52 @@ impl BreakerUnit {
             .and_then(|d| d.cell(member_set))
         {
             cell.release_probe_owned(owned_epoch);
+        }
+    }
+
+    /// THE NOT-TRUSTED HOLD (PM decision on OWNER RULING 6): `destination`'s far end, dialled for
+    /// `member_set` (graded by `cfg`), was refused at its handshake as not the destination configured.
+    /// The `(member_set, destination)` cell is held out under its own reason for the breaker's own
+    /// cooldown, never as a fault ([`BreakerCell::hold_untrusted`]): the walk passes the member over
+    /// as it passes over an open cell, with no new test on the admission, and the hold closes itself
+    /// with one re-dial per cooldown. Another member set dialling the same far end meets it on its own
+    /// dial and is held in turn. `true` when the hold is fresh. A refusal is rare, so this takes the
+    /// map's lock once (cold).
+    pub fn hold_untrusted(
+        &self,
+        member_set: &str,
+        destination: DestinationId,
+        cfg: &BreakerCfg,
+        now: u64,
+    ) -> bool {
+        let max_honored = self.max_honored_retry_after_secs();
+        self.on_cell(member_set, destination, |cell| {
+            cell.hold_untrusted(now, cfg, max_honored)
+        })
+    }
+
+    /// Whether `destination` is held out of `member_set` as not trusted ([`Self::hold_untrusted`]).
+    /// Off the request path only: a walk's exhaustion and the admin read.
+    pub fn held_untrusted(&self, member_set: &str, destination: DestinationId) -> bool {
+        self.existing(member_set, destination)
+            .is_some_and(|cell| cell.held_untrusted())
+    }
+
+    /// A probe won by [`Self::try_admit`] on a member set no breaker policy grades, whose attempt
+    /// SERVED: a cell held as not trusted is lifted (its far end verified); any other probe is released
+    /// as [`Self::release_probe`] releases it (no policy grades it).
+    pub fn release_probe_served(
+        &self,
+        member_set: &str,
+        destination: DestinationId,
+        owned_epoch: u64,
+    ) {
+        if let Some(cell) = self
+            .read()
+            .get(&destination)
+            .and_then(|d| d.cell(member_set))
+        {
+            cell.release_probe_served(owned_epoch);
         }
     }
 }

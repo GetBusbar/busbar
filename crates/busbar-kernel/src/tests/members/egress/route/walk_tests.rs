@@ -8,7 +8,7 @@ use busbar_contract::transport::wire::{WireFault, WireStatus};
 
 use super::harness::{frame, frame_with_upstream, ok_frames, Health, Script};
 use super::{member, Node, Routed};
-use busbar_contract::DestinationId;
+use busbar_contract::dest::DestinationId;
 use busbar_kernel_egress::ports::{disposition, Outcome};
 
 fn two_lane_pool() -> Node {

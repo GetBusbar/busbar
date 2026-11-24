@@ -228,16 +228,25 @@ impl<'a> StoreJournal<'a> {
         Ok(observed)
     }
 
-    /// Whether `observed` is the selected head `proof` names.
+    /// Whether `observed` is the selected head `proof` names: `selected_head_predicate`'s expected
+    /// value (absent when `proof` selects nothing) compared in place, never built.
     pub(super) fn names_head(
         &self,
         proof: &VerifiedHead,
         observed: &Option<Secret<Vec<u8>>>,
     ) -> Result<bool> {
-        Ok(matches_value(
-            &self.selected_head_predicate(proof)?.expected,
-            observed,
-        ))
+        self.names_proof(proof)?;
+        Ok(observed.as_ref() == proof.selected.as_ref())
+    }
+
+    /// The check `selected_head_predicate` makes before it builds its predicate (the proof is of
+    /// this dataset and this node), without building it: a caller that needs only the check
+    /// allocates nothing (XRAY2 DEC).
+    pub(super) fn names_proof(&self, proof: &VerifiedHead) -> Result<()> {
+        if proof.dataset != self.store.info().dataset || proof.node != self.node {
+            return Err(Error::Authority);
+        }
+        Ok(())
     }
 
     /// One read of `proof`'s owned predicates, `extra`, the dataset root and this writer's control
@@ -362,7 +371,7 @@ impl<'a> StoreJournal<'a> {
         proof: &VerifiedHead,
         sequence: u64,
     ) -> Result<(u64, Record)> {
-        self.selected_head_predicate(proof)?;
+        self.names_proof(proof)?;
         if sequence == 0 || sequence > proof.head.sequence {
             return Err(Error::Invalid);
         }
@@ -457,7 +466,22 @@ impl<'a> StoreJournal<'a> {
         sequence: u64,
         ordinal: u64,
     ) -> Result<Record> {
-        self.selected_head_predicate(proof)?;
+        self.read_original_at(proof, sequence, ordinal, None).await
+    }
+
+    /// [`Self::read_verified_record_at`], and when `carried` is `Some`, the chain hash this
+    /// process carried from its append (`RuntimeJournal::record`) checked against the decoding
+    /// `original_at` already made: a different hash is `Corrupt`, and the caller never decodes the
+    /// original a second time (XRAY2 DEC; the decoding it would repeat is the same verifier over
+    /// the same bytes, so it could only agree).
+    pub(super) async fn read_original_at(
+        &self,
+        proof: &VerifiedHead,
+        sequence: u64,
+        ordinal: u64,
+        carried: Option<&[u8; 32]>,
+    ) -> Result<Record> {
+        self.names_proof(proof)?;
         if sequence == 0
             || sequence > proof.head.sequence
             || ordinal == 0
@@ -466,7 +490,7 @@ impl<'a> StoreJournal<'a> {
             return Err(Error::Invalid);
         }
         let (record, value) = self.original_at(ordinal, None).await?;
-        if record.node_seq != sequence {
+        if record.node_seq != sequence || carried.is_some_and(|hash| record.hash != *hash) {
             return Err(Error::Corrupt);
         }
         Ok(Record::new(
@@ -485,7 +509,7 @@ impl<'a> StoreJournal<'a> {
         ordinal: u64,
         original: &Record,
     ) -> Result<()> {
-        self.selected_head_predicate(proof)?;
+        self.names_proof(proof)?;
         if ordinal == 0 || ordinal > proof.head.count || original.node != self.node {
             return Err(Error::Invalid);
         }
@@ -503,7 +527,7 @@ impl<'a> StoreJournal<'a> {
     /// The caller retains this exact original before awaiting append; sealing
     /// alone conveys no durability or permission to select a recovery verdict.
     pub(crate) fn seal(&self, proof: &VerifiedHead, entry: Entry) -> Result<Record> {
-        self.selected_head_predicate(proof)?;
+        self.names_proof(proof)?;
         let owner = owner_bytes(self.store.authority()?);
         if proof.owner.as_ref().is_some_and(|old| old != &owner) {
             return Err(Error::Authority);
@@ -525,7 +549,7 @@ impl<'a> StoreJournal<'a> {
     /// Its second record follows the first original frame, without advancing
     /// the selected journal head or claiming either frame has been persisted.
     pub(crate) fn seal_run(&self, proof: &VerifiedHead, entries: &[Entry]) -> Result<Vec<Record>> {
-        self.selected_head_predicate(proof)?;
+        self.names_proof(proof)?;
         let owner = owner_bytes(self.store.authority()?);
         if proof.owner.as_ref().is_some_and(|old| old != &owner) {
             return Err(Error::Authority);
@@ -631,7 +655,7 @@ impl<'a> StoreJournal<'a> {
         delete: bool,
         guards: &[Predicate],
     ) -> Result<WriteResult> {
-        self.selected_head_predicate(proof)?;
+        self.names_proof(proof)?;
         if records.is_empty()
             || records.len() > self.store.limits().scan_items
             || selection.operation_id == [0; 16]
@@ -795,7 +819,7 @@ impl StoreJournal<'_> {
                 )
                 .await;
         }
-        self.selected_head_predicate(proof)?;
+        self.names_proof(proof)?;
         let Some(first) = rows.first() else {
             return Err(Error::Invalid);
         };
@@ -968,3 +992,8 @@ pub(super) fn seal_record(node: u64, previous: Head, entry: Entry) -> Result<Rec
     let bytes = record.try_encode().map_err(|_| Error::Overflow)?;
     Ok(Record::new(node, record.node_seq, bytes))
 }
+
+// The kernel test binary's allocation counter is jemalloc's, absent on msvc.
+#[cfg(all(test, not(target_env = "msvc")))]
+#[path = "recovery_hooks_tests.rs"]
+mod tests;

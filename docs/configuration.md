@@ -92,8 +92,8 @@ never echoing its value, and go on: `BUSBAR_PROVIDERS` is read as the catalog pa
 it, unless `--providers` names one; `BUSBAR_UPSTREAM_HTTP1_ONLY` and
 `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` are applied over their configuration keys, as 1.5.5 applied
 them (`0` or empty is off, anything else on); `BUSBAR_WORKER_THREADS` and `TOKIO_WORKER_THREADS`
-are ignored: set the data-plane worker count with
-[`advanced.worker_threads`](#advancedworker_threads). Move the values into configuration using
+choose the data-plane worker count around `advanced.worker_threads`, as 1.5.5 ordered them (see
+[`advanced.worker_threads`](#advancedworker_threads)). Move the values into configuration using
 [the environment-input mappings](migration-1.6.md#environment-inputs) and remove the variables
 from the launcher when convenient. An empty `BUSBAR_PROVIDERS` selects nothing and counts as unset.
 
@@ -319,7 +319,10 @@ pools:
 An inline registration writes the connection keys beside its own (an MCP server with `url`, `tls` and
 `allow_private`, for instance), and is an unnamed entry. Trust keys (`pin`, the approval cadence, `tools_allow`)
 stay on the registration in both forms: they are the record of a subject, not a property of the connection. An
-entry's own pin is `tls.pin_spki`.
+entry's own pin is `tls.pin_spki`. A far end whose key is not the pinned one, whose certificate does not name
+the host the entry is written at, or whose certificate chains to no root the entry trusts, is refused before any request byte as not trusted (`403`, recorded once as
+`egress.tls_verification_failed`, logged `upstream_untrusted`, counted on `busbar_upstream_untrusted_total`) and is never counted as an outage: see
+[Not trusted is not an outage](circuit-breaker.md#not-trusted-is-not-an-outage).
 
 **`protocol` names the owning plane and is never restated on a reference.** The plane that declares an entry's
 `protocol` word owns the entry: its provider schema judges the entry's plane-owned keys, and only its registrations
@@ -1703,7 +1706,7 @@ plugins:
 | `dir` | string | no | `plugins` | Directory holding the signed plugin tarballs (`*.tar.gz`), relative to the working directory. Filenames are irrelevant: identity comes from each tarball's signed manifest. |
 | `trust.publishers` | list | no | empty | Entries contain `name`, a nonempty `plugins` list of exact canonical names, and nonempty `keys` records (`public_key`: hex Ed25519, `revoked`: default false). Valid active keys admit only those names automatically. Multiple keys allow rotation overlap; revoked keys refuse. Duplicate identities/keys, weak keys, empty scopes and the reserved `busbar` identity refuse. |
 | `trust.allow_untrusted` | bool | no | `false` | Explicit opt-in for unsigned or unknown-publisher code, always labelled unverified. Invalid known-publisher signatures, altered bytes, scope failures, revocations, incompatible ABI and trusted floors remain hard refusals. |
-| `fetch` | list | no | empty | Tarballs Busbar downloads into `dir` before the plugin preflight: at boot (a miss is fatal) and on `POST /plugins/reload` (a miss warns, BUSBAR-6001, and keeps the current artifact). Each entry is exactly one of `{ release: "org/repo@tag", sha256? }` (the 1.5.5 key spelling `github:` is still read as an alias; write one of the two; downloaded from `https://getbusbar.com/download/<repo>/<tag>/<repo>.tar.gz`; `org` is not part of the URL), `{ url: "https://…/plugin.tar.gz", sha256? }` or `{ env: VAR }` (the variable holds a URL, optionally `url@sha256`); a complete-archive pin is required before dropped native bootstrap/check/migration code executes (see [Plugins](plugins.md#how-plugins-are-secured)); a URL must end in a tarball filename, and an unknown key fails the parse. `sha256` is an integrity pin and the download-skip cache key (a file in `dir` already hashing to it means no network); signature verification remains the trust gate. `--validate` does no network, so it does not fetch. |
+| `fetch` | list | no | empty | Tarballs Busbar downloads into `dir` before the plugin preflight: at boot (a miss is fatal) and on `POST /plugins/reload` (a miss warns, BUSBAR-6001, and keeps the current artifact). Each entry is exactly one of `{ release: "org/repo@tag", sha256? }` (1.5.5's `github:` key is moved to `release:` by the migrator; downloaded from `https://getbusbar.com/download/<repo>/<tag>/<repo>.tar.gz`; `org` is not part of the URL), `{ url: "https://…/plugin.tar.gz", sha256? }` or `{ env: VAR }` (the variable holds a URL, optionally `url@sha256`); a complete-archive pin is required before dropped native bootstrap/check/migration code executes (see [Plugins](plugins.md#how-plugins-are-secured)); a URL must end in a tarball filename, and an unknown key fails the parse. `sha256` is an integrity pin and the download-skip cache key (a file in `dir` already hashing to it means no network); signature verification remains the trust gate. `--validate` does no network, so it does not fetch. |
 | `min_versions` | map | no | empty | Anti-downgrade floors: manifest `name` -> minimum `version`. A floored plugin must prove (trusted signature at/above the floor) that it meets it; no opt-in flag can bypass a floor. First-party plugins are automatically floored at the highest accepted version of each plugin on this host. |
 
 **Fail-closed guarantees:** with plugins enabled, ANY invalid tarball or manifest in `dir` (unparseable, missing/malformed fields, sha256 mismatch, unsupported `abi_version`) aborts boot naming the file and reason; any name/alias conflict between loadable plugins aborts boot naming both. `busbar --validate` checks operator inputs and local artifacts without network access, Store opening or overlay recovery. Authorized native grammar/check callbacks may execute; they require the bootstrap archive authorization described in [Plugins](plugins.md#how-plugins-are-secured). Validation does not prove plugin opening, readiness or backend reachability. `busbar --list-plugins` remains manifest-only.
@@ -2327,6 +2330,18 @@ host, leaves the address check to the proxy. When to change it: split-horizon DN
 resolve only at the proxy. **Risk with `proxy`:** the destination guard cannot judge an address it
 never sees.
 
+**Operator opt-out, scope of `block_private_addresses: false`.** The switch also opens private reach in
+egress classes 0, 1 and 3 to hosts a runtime plugin chooses, not only to hosts you wrote. Leave it
+`true` when any dropped-in plugin is enabled; `busbar --validate` prints one warning when it is `false`
+while `plugins.enabled` is `true`. With `proxy_resolution: proxy` and a proxy selected for the target, a
+name that does not resolve on the engine host (no answer, or the lookup failed) is handed to the proxy
+as `name:port` without the engine judging an address (`ProxyResolution::Proxy`): that is an operator
+mode, and the proxy's own egress policy is the only check on that origin. Core still judges the name
+itself first (literals, alternate encodings, metadata and localhost names), every address a name does
+resolve to, and the proxy hop itself, in the operator-infrastructure class (2). The unspecified addresses (`0.0.0.0`, `::`), the limited broadcast `255.255.255.255` and multicast
+(`224.0.0.0/4`, `ff00::/8`), also in their IPv4-mapped, -compatible and NAT64 forms, are refused in
+every egress class and under a registration's `allow_private`, whatever this switch says.
+
 **The destination guard.** One check applies to every outbound connection busbar makes (provider
 upstreams, token endpoints, health probes, export sinks, plugin fetches, plane and plugin dials). It
 applies the default private-address refusal to a destination that comes from request data or the network (a
@@ -2377,7 +2392,7 @@ apply (the next published configuration generation) is enough.
 |---|---|---|---|---|---|
 | `advanced.wait_for_commit` | boolean | `false` | `true` / `false` | Whether a metered response's last byte waits until its audit line is committed. Administrative changes always wait. | on apply (next generation) |
 | `advanced.usage_flush_interval_ms` | integer, milliseconds | `100` | 1 to 946,080,000,000 (30 years); `0` is raised to 1 with one warning | How often in-memory usage and budget counters are written out. | on apply |
-| `advanced.worker_threads` | positive integer, data-plane workers | one per CPU core the process may use (its CPU affinity and, on Linux, its container CPU limit) | 1 to 65,535; `0`, a larger number, a negative number or a non-number is refused, naming the key and the range | How many data-plane workers the engine runs. `BUSBAR_WORKER_THREADS` and `TOKIO_WORKER_THREADS` are ignored (`BUSBAR-3029`). Not in `PUT /config/settings`. | on restart |
+| `advanced.worker_threads` | positive integer, data-plane workers | one per CPU core the process may use (its CPU affinity and, on Linux, its container CPU limit) | 1 to 65,535; `0`, a larger number, a negative number or a non-number is refused, naming the key and the range | How many data-plane workers the engine runs. `BUSBAR_WORKER_THREADS`, when set to a positive integer, wins over it; it wins over `TOKIO_WORKER_THREADS`, as in 1.5.5. Not in `PUT /config/settings`. | on restart |
 
 Old keys under `advanced`, accepted from an old configuration (file, `PUT /config/settings` body,
 stored overlay or document edit), never written back, one warning line each:
@@ -2402,9 +2417,13 @@ Decides whether a metered response's last byte is released before or after a rec
 response is committed.
 
 - `false` (the default): the response is released as soon as the transport has it. Nothing on the
-  request signs, hashes, takes a lock another core holds, or waits for the store. The request's
-  audit line goes to its own core's outbox, and one background flusher writes every core's lines
-  in a single group commit every `advanced.usage_flush_interval_ms`. A refused request that names
+  request signs or waits for the store's commit of its own line. The request's audit line is
+  built and its content hashed on the request path, then staged in the node's audit book under a
+  short lock that every core of the node shares (it covers the clock read, the link trailer and
+  the stage). One background flusher writes every core's lines in a single group commit every
+  `advanced.usage_flush_interval_ms`. A hook that is handed request content or identity is the one
+  exception that waits: its content-access record is committed before the hook is called, and a
+  failed commit refuses the request (see [hooks](hooks.md)). A refused request that names
   nobody (bad credential, no route) writes no line of its own. Each core counts such refusals by
   (listener, step, reason, status), and each flush writes one line per count that is not zero:
   "N requests refused for reason R on listener L between T1 and T2".
@@ -2490,20 +2509,24 @@ convenient.
 
 #### `advanced.worker_threads`
 
-The number of data-plane workers, read once at start:
+The number of data-plane workers, read once at start. In order, the first that is set decides,
+as in 1.5.5:
 
-1. `advanced.worker_threads`, when the configuration states it: the engine starts exactly that many
-   data workers, as 1.5.5 did, also more than the CPU cores (the workers past the core count are
-   not pinned to a core);
-2. else one worker per CPU core the process may use: the operating system's answer
+1. `BUSBAR_WORKER_THREADS`, when it is a positive integer;
+2. `advanced.worker_threads`;
+3. `TOKIO_WORKER_THREADS`, when it is a positive integer;
+4. one worker per CPU core the process may use: the operating system's answer
    (`std::thread::available_parallelism`), which counts the process's CPU affinity and, on Linux,
    the container's CPU limit (cgroup v1 or v2 quota), so a pod with a 2-CPU limit on a 64-core node
    runs 2 workers.
 
 The key must be a whole number from 1 to 65,535 (the most the Tokio scheduler can run): `0`, a
 larger number, a negative number or a non-number is refused when the configuration is read, naming
-the key and the range. `BUSBAR_WORKER_THREADS` and `TOKIO_WORKER_THREADS` are ignored, each said
-once at start (`BUSBAR-3029`). The `busbar starting` line states the count (`data_workers`).
+the key and the range. A stated count (key or variable) starts exactly that many data workers, as
+1.5.5 did, also more than the CPU cores (the workers past the core count are not pinned to a core);
+a variable above 65,535 runs 65,535. Each launch variable that is set is said once at start
+(`BUSBAR-3029`), never echoing its value; one that is not a positive integer is not read and the
+next source decides. The `busbar starting` line states the count (`data_workers`).
 Footprint-sensitive sidecars set 1 or 2.
 
 ```yaml
@@ -2592,8 +2615,13 @@ sslmode are refused (encryption required); valkey
 
 Every refused dial writes one rate-limited BUSBAR-5051 line and one `egress.dial_refused` audit
 record; every TLS verification failure writes one BUSBAR-5047 line and one
-`egress.tls_verification_failed` record naming the host, the matching entries and the anchor
-fingerprints in force (never certificate bodies).
+`egress.tls_verification_failed` record naming the host, the trigger, the matching entries and the
+anchor fingerprints in force (never certificate bodies). Both are written at most once a minute per
+host and reason (a TLS failure's reason is its trigger), and all of them together within one budget
+of 1024 records a minute; every repeat held in between is counted and stated on the next record as
+`suppressed=<n>`, and what no host's own record states (a held count whose minute is over, the
+records the budget refused) is written in one `dest:*` summary record with `suppressed=<n>` and
+`over_budget=<n>`, at the latest at shutdown.
 
 ### `providers_file`
 

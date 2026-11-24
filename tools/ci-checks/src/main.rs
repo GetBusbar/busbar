@@ -27,6 +27,8 @@
 //!   (`migrate.rs`).
 //! - `migrate-overlay-separation`, `migrate-overlay-keys`, `migrate-overlay-docs`: the 1.5.5
 //!   overlay's separation, key and upgrade-page checks (`migrate_overlay.rs`).
+//! - `core-lines`, `core-bytes <binary> --target T --profile P`: DOWN-ONLY size ratchets against
+//!   `ci/size/core-lines.tsv` and `ci/size/core-bytes.tsv` (`core_lines.rs`, `core_bytes.rs`).
 //! - `migrate-size`: the migrator's separation and anchor gates, with its sizes printed
 //!   (`migrate_size.rs`).
 //! - `fleet-manifest`: `fleet/deps.toml`'s `[min3-closure]` and `plugins.yaml`'s 33 ported repos
@@ -61,6 +63,8 @@ use syn::{
     Attribute, Expr, ExprLit, ImplItem, Item, ItemMod, Lit, Meta, Token, TraitItem, UseTree,
 };
 
+mod core_bytes;
+mod core_lines;
 mod migrate;
 mod migrate_overlay;
 mod migrate_size;
@@ -95,7 +99,9 @@ const CHECKS: [&str; 21] = [
     "no-uncompiled-tests",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
-const ARG_CHECKS: [&str; 9] = [
+const ARG_CHECKS: [&str; 11] = [
+    "core-lines",
+    "core-bytes",
     "template-drift",
     "patch-drift",
     "no-host-link",
@@ -171,6 +177,8 @@ fn main() -> ExitCode {
             "migrate-overlay-keys" => migrate_overlay::hook_keys(&root),
             "migrate-overlay-docs" => migrate_overlay::docs(&root),
             "migrate-size" => migrate_size::run(&root),
+            "core-lines" => core_lines::core_lines(&root),
+            "core-bytes" => core_bytes::core_bytes(&root, rest),
             "record-op-source" => record_op_source::record_op_source(&root),
             "no-uncompiled-tests" => uncompiled_tests::no_uncompiled_tests(&root),
             "fleet-manifest" => fleet::fleet_manifest(&root),
@@ -857,3 +865,9 @@ mod uncompiled_tests_tests;
 
 #[cfg(test)]
 mod perf_cap_tests_tests;
+
+#[cfg(test)]
+mod core_lines_tests;
+
+#[cfg(test)]
+mod core_bytes_tests;

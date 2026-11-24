@@ -231,7 +231,8 @@ pub const ROUTE_POLICY_SELECTIONS_TOTAL: &str = "busbar_route_policy_selections_
 
 pub const ROUTE_POLICY_REJECTIONS_TOTAL: &str = "busbar_route_policy_rejections_total";
 
-pub const HOOK_PROJECT_OVER_CAP_TOTAL: &str = "busbar_hook_project_over_cap_total";
+/// Shared with the plugin loader, which refuses and counts an over-cap projection.
+pub use busbar_contract::plane::HOOK_PROJECT_OVER_CAP_TOTAL;
 
 /// Calls made to a hook (every attempt, fallbacks included), by hook name and call point.
 pub const HOOK_CALLS_TOTAL: &str = "busbar_hook_calls_total";
@@ -262,8 +263,6 @@ pub const LINE_BREAK_REFUSED_TOTAL: &str = "busbar_line_break_refused_total";
 /// Connections a root listener (`listen`, `admin_listen`, a plugin's inbound bind) accepted past its connection cap
 /// and closed unanswered (PERF-3).
 pub const LISTENER_CAP_REFUSALS_TOTAL: &str = "busbar_listener_cap_refusals_total";
-
-pub const PLUGIN_TEXT_CUT_TOTAL: &str = "busbar_plugin_text_cut_total";
 
 /// Plugin inspections refused because the process opened its cap of distinct images for inspection (DES-443 r3).
 pub const PLUGIN_INSPECT_CAP_REFUSALS_TOTAL: &str = "busbar_plugin_inspect_cap_refusals_total";
@@ -399,6 +398,9 @@ pub const REQUESTS_TOTAL: &str = "busbar_requests_total";
 pub use crate::telemetry::{UPSTREAM_ATTEMPTS_TOTAL, UPSTREAM_FAILURES_TOTAL};
 pub const BREAKER_TRIPS_TOTAL: &str = "busbar_breaker_trips_total";
 pub const FAILOVERS_TOTAL: &str = "busbar_failovers_total";
+/// Upstream dials refused as not trusted (a key moved from its pin, a certificate not naming the host or chaining to no root the destination trusts), by the member
+/// set (the plane's member-set word), `lane` and `trigger`.
+pub const UPSTREAM_UNTRUSTED_TOTAL: &str = "busbar_upstream_untrusted_total";
 pub const REQUEST_DURATION_SECONDS: &str = "busbar_request_duration_seconds";
 pub const TRANSLATIONS_TOTAL: &str = "busbar_translations_total";
 /// Needs admitted under an instance's `insecure_transport.accept` (DES-359 r3 L2).
@@ -459,6 +461,10 @@ pub const ADMISSION_DENIED_TOTAL: &str = "busbar_admission_denied_total";
 pub const PASSTHROUGH_REFUSED_TOTAL: &str = "busbar_passthrough_refused_total";
 
 pub const METERING_PENDING_COALESCED_TOTAL: &str = "busbar_metering_pending_coalesced_total";
+
+/// M10 SW-A4, BUSBAR-8034: money steps at a unit's end that answered an error (their money was not
+/// carried; the step is retried), by `site`.
+pub const MONEY_RESULTS_REFUSED_TOTAL: &str = "busbar_money_results_refused_total";
 
 pub const PLUGIN_REQUEST_HEADERS_TRUNCATED_TOTAL: &str =
     "busbar_plugin_request_headers_truncated_total";

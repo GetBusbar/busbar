@@ -699,7 +699,13 @@ impl RequestAllocation {
         routes: &RequestRoutes,
         asked: &RequestDomain,
     ) -> Option<(RequestDomain, String)> {
-        let governance = self.downgrades.as_ref().filter(|_| self.charges)?;
+        // DECIDE-ONCE 4/8: rates whose budgets declare no `on_exhaust: downgrade` (decided once
+        // when they were resolved) cannot answer a downgrade, so the read is absent here: the
+        // key's chain is resolved once, by the admission's plan, never also up front.
+        let governance = self
+            .downgrades
+            .as_ref()
+            .filter(|_| self.charges && self.cost.declares_downgrade())?;
         let selection = self.selection.as_deref();
         // The hops taken, in order: the chain has walked the asked member set and each of theirs, and
         // the last is where the unit moves. Each member set is read by its plane and its name, never

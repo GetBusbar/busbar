@@ -15,7 +15,6 @@ use super::service::{
     build_with_group, build_with_hook, build_with_registry, build_without_group,
     build_without_hook, AdminService,
 };
-use crate::transport::AdminTransport;
 use crate::v1::contract::taxonomy::Cond;
 use crate::v1::contract::{
     AdminError, PATH_ADMIN_AUTH, PATH_CONFIG_VALIDATE, PATH_GROUPS, PATH_HOOKS,
@@ -34,20 +33,20 @@ pub(crate) struct JsonV1;
 /// (a stream is no operation), the root serves them on the admin listener ([`live`]).
 pub(crate) const UNVERBED_PATHS: [&str; 2] = [live::AUDIT_STREAM, live::RECORDS_STREAM];
 
-impl AdminTransport for JsonV1 {
-    fn name(&self) -> &'static str {
+impl JsonV1 {
+    pub(crate) fn name(&self) -> &'static str {
         "json/v1"
     }
 
-    fn version(&self) -> &'static str {
+    pub(crate) fn version(&self) -> &'static str {
         "v1"
     }
 
-    fn area(&self) -> &'static str {
+    pub(crate) fn area(&self) -> &'static str {
         "admin"
     }
 
-    fn router(&self) -> Router<Arc<AppHandle>> {
+    pub(crate) fn router(&self) -> Router<Arc<AppHandle>> {
         #[cfg_attr(not(test), allow(clippy::let_and_return))]
         let router = Router::new()
             .route("/info", get(info))
@@ -397,6 +396,22 @@ async fn port_admin_response(
     let Some((status, fields, body)) = port_admin::answer(seats, request).await else {
         return err_json(&AdminError::not_found("resource"));
     };
+    plane_admin_answer(status, fields, body)
+}
+
+/// A plane admin answer as the admin response. A success (and any non-error status) passes as the
+/// plane wrote it; a refusal (4xx/5xx) is core's own error envelope: status, code, reason and
+/// message come from core's closed map ([`plane_refusal`]), and the plane's words ride only in
+/// `details.text` (bounded, control characters stripped). The plane's head fields never ride on a
+/// refusal.
+pub(crate) fn plane_admin_answer(
+    status: u16,
+    fields: Vec<(Vec<u8>, Vec<u8>)>,
+    body: Vec<u8>,
+) -> Response {
+    if (400..=599).contains(&status) {
+        return plane_admin_refusal(status, &fields, &body);
+    }
     let mut response = Response::new(axum::body::Body::from(body));
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
     for (name, value) in fields {
@@ -406,6 +421,80 @@ async fn port_admin_response(
         ) {
             response.headers_mut().append(name, value);
         }
+    }
+    response
+}
+
+/// One row of [`plane_refusal`]: the status core answers, core's code and reason, core's message.
+pub(crate) type PlaneRefusal = (u16, &'static str, Option<&'static str>, &'static str);
+
+const PLANE_REJECTED: &str =
+    "a plugin refused the request in its own words (its text is in `details`)";
+
+/// THE CLOSED MAP of a plane's admin refusal (S-PLANE-ADMIN-TEXT point 1), core's words only. An
+/// admin client acts on the status (404 gone, 409 re-read and retry, 403 this credential may not),
+/// so the listed 4xx keep theirs, with core's code for that status and reason `plugin_rejected`. A
+/// plane 401 or 407 is never passed: only core's gate tells an admin caller it is unauthenticated.
+/// Every other 4xx is 400, 503 stays 503 `unavailable`, every other 5xx is 500 `internal`.
+pub(crate) const fn plane_refusal(status: u16) -> PlaneRefusal {
+    const REJECTED: Option<&str> = Some("plugin_rejected");
+    match status {
+        403 => (403, "forbidden", REJECTED, PLANE_REJECTED),
+        404 => (404, "not_found", REJECTED, PLANE_REJECTED),
+        409 => (409, "conflict", REJECTED, PLANE_REJECTED),
+        412 => (412, "invalid_request", REJECTED, PLANE_REJECTED),
+        413 => (413, "request_too_large", REJECTED, PLANE_REJECTED),
+        415 => (415, "invalid_request", REJECTED, PLANE_REJECTED),
+        422 => (422, "invalid_request", REJECTED, PLANE_REJECTED),
+        429 => (429, "rate_limited", REJECTED, PLANE_REJECTED),
+        503 => (
+            503,
+            "unavailable",
+            None,
+            "the plugin could not serve the request right now (its text is in `details`)",
+        ),
+        500..=599 => (
+            500,
+            "internal",
+            None,
+            "the plugin failed the request (its text is in `details`)",
+        ),
+        _ => (400, "invalid_request", REJECTED, PLANE_REJECTED),
+    }
+}
+
+/// The longest `Retry-After` core writes from a plane's value, in seconds.
+const PLANE_RETRY_AFTER_MAX_S: u16 = 300;
+
+/// The plane's `Retry-After` as core writes it: a whole number of seconds from 1 to
+/// [`PLANE_RETRY_AFTER_MAX_S`], digits only, no sign, space or leading zero; anything else is none.
+fn plane_retry_after(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<u16> {
+    let (_, value) = fields
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(b"retry-after"))?;
+    let digits = value.len() <= 3 && value.first().is_some_and(|b| (b'1'..=b'9').contains(b));
+    let seconds = std::str::from_utf8(value).ok()?.parse::<u16>().ok()?;
+    (digits && value.iter().all(u8::is_ascii_digit) && seconds <= PLANE_RETRY_AFTER_MAX_S)
+        .then_some(seconds)
+}
+
+/// The refusal envelope of a plane's 4xx/5xx admin answer. The only head field core takes from the
+/// plane is the value of `Retry-After` on a 429 or 503, written by core when it is in bounds.
+fn plane_admin_refusal(status: u16, fields: &[(Vec<u8>, Vec<u8>)], body: &[u8]) -> Response {
+    let text = envelope::scrubbed(&String::from_utf8_lossy(body));
+    let (status, code, reason, message) = plane_refusal(status);
+    let mut response = busbar_kernel::admin::gate::admin_error_envelope_with(
+        status,
+        code,
+        reason,
+        message,
+        &busbar_contract::json::json!({ "text": text, "plugin_diag": null }),
+    );
+    if let Some(seconds) = plane_retry_after(fields).filter(|_| matches!(status, 429 | 503)) {
+        response.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            axum::http::HeaderValue::from(seconds),
+        );
     }
     response
 }
@@ -775,9 +864,6 @@ mod operator_file_policy_tests;
 #[cfg(test)]
 #[path = "tests/hook_attachment_tests.rs"]
 mod hook_attachment_tests;
-
-#[cfg(feature = "test-support")]
-pub use handlers::credential_flush_response_for_test;
 
 #[cfg(test)]
 #[path = "tests/admin_grant_tests.rs"]

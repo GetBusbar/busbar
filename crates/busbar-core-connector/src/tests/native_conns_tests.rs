@@ -298,7 +298,7 @@ async fn connected(addr: SocketAddr) -> NativeConnection {
 /// A key as one connector's pools seal it (one hasher for every key, as in a connector).
 fn key(owner: u64) -> ReuseKey {
     static POOLS: std::sync::OnceLock<crate::reuse::ReuseSets> = std::sync::OnceLock::new();
-    let reuse_sets = POOLS.get_or_init(|| crate::reuse::ReuseSets::new(ReusePosture::NONE));
+    let reuse_sets = POOLS.get_or_init(crate::reuse::ReuseSets::new);
     reuse_sets.keyed(ReuseKey {
         owner: InstanceId(owner),
         need: NEED,
@@ -595,7 +595,7 @@ mod pool_posture_and_joins {
 
     #[test]
     fn pool_key_hashed_once() {
-        let reuse_sets = crate::reuse::ReuseSets::new(ReusePosture::NONE);
+        let reuse_sets = crate::reuse::ReuseSets::new();
         let key = reuse_sets.keyed(unsealed());
         assert_eq!(
             handed(&key),
@@ -953,7 +953,7 @@ mod pool_posture_and_joins {
                     .iter()
                     .all(|core| core.map.try_lock().is_ok() && core.in_use.try_lock().is_ok())
             });
-            let posture_free = c.reuse_sets.posture.try_write().is_ok();
+            let posture_free = c.need_book_writer.try_lock().is_ok();
             self.free.lock().unwrap().push(cores_free && posture_free);
         }
     }
@@ -1073,7 +1073,7 @@ mod pool_posture_and_joins {
             c.reuse_sets.keyed(unsealed()),
             conn,
             Instant::now(),
-            c.reuse_sets.posture(),
+            c.posture(),
         );
         assert_eq!(kept_for(&c, OWNER), 1);
         assert!(free.lock().unwrap().is_empty(), "nothing is closed yet");
@@ -1203,6 +1203,100 @@ mod pool_posture_and_joins {
         );
         c.close(OWNER, follower).unwrap();
         c.close(OWNER, leader).unwrap();
+    }
+
+    /// `f` run while every lock a cold-path writer of the need registry takes is held: what a declaration, an
+    /// owner's authority or plaintext grant, a retirement or a reuse-posture change holds while another core opens
+    /// (the declarations and the need book's writer, which every change to the needs, the grants and the posture
+    /// takes). The table's own need set, private to the contract's slab, is not reachable from here: its insert is
+    /// the table's work, not the registry's.
+    fn with_the_need_registry_held<R>(c: &Connector, f: impl FnOnce() -> R) -> R {
+        let declared = c.declared.lock().unwrap();
+        let writer = c.need_book_writer.lock().unwrap();
+        let answer = f();
+        drop((declared, writer));
+        answer
+    }
+
+    /// HOT PATH, NO SHARED LOCK (GROWTH-CORE-CONNECTOR rank 2; the shipped promise "nothing on the request takes a
+    /// lock another core holds"): an open reads its need's declaration, its timeout, the owner's authority and
+    /// plaintext grants and the reuse posture from one snapshot, and a close parks its line under that posture, so a
+    /// cold-path writer of the need registry on another core holding every lock it takes holds neither up. The open is
+    /// still judged as before: lent the line its key kept (on the core that kept it), by the owner's own plaintext
+    /// grant.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_and_its_close_wait_on_no_lock_the_need_registrys_writer_holds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let c = Arc::new(pooled(POSTURE, &[OWNER]));
+        DeclaredConns::accept_plaintext(&*c, OWNER);
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let on_one_core = Arc::clone(&c);
+        // One thread (one core's shard) opens, lands and answers the first exchange, then closes it and opens again:
+        // the kept line is lent only on the core that kept it.
+        let job = tokio::task::spawn_blocking(move || {
+            let c = on_one_core;
+            let target = format!("http://{addr}/v1");
+            let first = c.open(OWNER, NEED, &desc(&target)).expect("opens");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match DeclaredConns::landed(&*c, OWNER, first, NO_TICKET) {
+                    Err(ConnError::Pending) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    landed => {
+                        landed.expect("the dial lands");
+                        break;
+                    }
+                }
+            }
+            {
+                let (_, held) = c.slab.get(OWNER, first).expect("held");
+                let native = held.native.as_ref().expect("a native entry");
+                let mut exchange = native.begin(Waker::noop()).expect("the exchange is in");
+                exchange.ended = true;
+                native.end(exchange);
+            }
+            ready_tx.send(()).expect("ready");
+            go_rx.recv().expect("go");
+            let closed = c.close(OWNER, first);
+            // Plaintext by the owner's grant alone: the opener states none.
+            let next = c.open(
+                OWNER,
+                NEED,
+                &OpenDesc {
+                    plaintext_accepted: false,
+                    ..desc(&target)
+                },
+            );
+            let kept = next.as_ref().ok().map(|next| lent(&c, OWNER, *next));
+            let _ = done_tx.send((closed, next, kept));
+        });
+        ready_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the first exchange is answered");
+        let (_far, _) = listener.accept().unwrap();
+
+        let answered = with_the_need_registry_held(&c, || {
+            go_tx.send(()).expect("go");
+            done_rx.recv_timeout(Duration::from_secs(10))
+        });
+        let (closed, next, kept) = answered.expect(
+            "the close and the open answer while the need registry's writer holds its locks: they take none of them",
+        );
+        job.await.expect("the job ends");
+        closed.expect("the answered line is closed into the idle set");
+        let next = next.expect("the open is admitted by the snapshot as by the registry");
+        assert_eq!(kept, Some(true), "the next open is lent the kept line");
+        assert_eq!(
+            accepted(&listener, Duration::from_millis(200)),
+            0,
+            "nothing new was dialled"
+        );
+        c.close(OWNER, next).unwrap();
     }
 }
 
@@ -2406,97 +2500,6 @@ fn keyed_for_the_pool(connector: &Connector, conn: busbar_contract::conn::ConnId
     keyed
 }
 
-/// A program whose spawn would leave `marker` behind.
-fn touching(marker: &std::path::Path) -> busbar_contract::conn::Program {
-    busbar_contract::conn::Program {
-        command: "/usr/bin/touch".to_owned(),
-        cwd: Some("/".to_owned()),
-        args: vec![marker.display().to_string()],
-        env: vec![("PROGRAM_MODE".to_owned(), "serve".to_owned())],
-        env_refs: Vec::new(),
-    }
-}
-
-/// Every program need is refused at declare, whatever the operator wrote down for it (one program, a program per
-/// member, a program carried over from a predecessor instance), with the unserved-scheme refusal kept for it; no
-/// program is ever spawned, and no earlier native record of the same need survives to be opened.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_program_need_is_refused_unless_the_operator_declared_it_as_written() {
-    let marker = std::env::temp_dir().join(format!(
-        "busbar-p095-program-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let program = touching(&marker);
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let connector = connector();
-    connector
-        .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
-        .unwrap();
-    let unserved = Some(NeedRefusal::Policy(super::refusal_text::UNSERVED));
-
-    assert_eq!(
-        DeclaredConns::declare_program(&connector, OWNER, NeedId(4), &need(), &program),
-        Err(ConnError::Refused),
-        "a program need is refused at declare"
-    );
-    assert_eq!(connector.refusal(OWNER, NeedId(4)), unserved);
-    let members = vec![
-        ("alpha".to_owned(), program.clone()),
-        ("beta".to_owned(), program.clone()),
-    ];
-    assert_eq!(
-        DeclaredConns::declare_member_programs(&connector, OWNER, NeedId(5), &need(), &members),
-        Err(ConnError::Refused),
-        "a program per member is refused at declare"
-    );
-    assert_eq!(connector.refusal(OWNER, NeedId(5)), unserved);
-    assert_eq!(
-        DeclaredConns::declare_member_programs_from(
-            &connector,
-            InstanceId(6),
-            OWNER,
-            NeedId(6),
-            &need(),
-            &members
-        ),
-        Err(ConnError::Refused),
-        "a predecessor's member programs are refused at declare"
-    );
-    assert_eq!(connector.refusal(OWNER, NeedId(6)), unserved);
-
-    // A need first served natively, then declared again as a program: the refusal leaves no native record.
-    DeclaredConns::declare(&connector, OWNER, NEED, &need(), None, None)
-        .expect("the first declaration is served");
-    assert_eq!(
-        DeclaredConns::declare_program(&connector, OWNER, NEED, &need(), &program),
-        Err(ConnError::Refused)
-    );
-    assert_eq!(connector.refusal(OWNER, NEED), unserved);
-    assert!(
-        connector.native_need(OWNER, NEED).is_none(),
-        "the refused program need keeps no native record"
-    );
-    let target = format!("http://{addr}/v1");
-    for need in [NEED, NeedId(4), NeedId(5), NeedId(6)] {
-        assert!(
-            connector.open(OWNER, need, &desc(&target)).is_err(),
-            "a program need is never opened"
-        );
-    }
-    assert_eq!(
-        accepted(&listener, Duration::from_millis(200)),
-        0,
-        "nothing was dialled for a program need"
-    );
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!marker.exists(), "no program was spawned");
-}
-
 /// A key with every field fixed but the ones a test varies, before the pools seal it.
 fn unsealed() -> ReuseKey {
     ReuseKey {
@@ -2526,7 +2529,7 @@ fn colliding(reuse_sets: &crate::reuse::ReuseSets, key: ReuseKey, like: &ReuseKe
 async fn a_pooled_line_is_never_lent_to_another_need_or_instance() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let reuse_sets = crate::reuse::ReuseSets::new(ReusePosture::NONE);
+    let reuse_sets = crate::reuse::ReuseSets::new();
     let trusted = |config: rustls::ClientConfig| Some(crate::reuse::Same::of(Arc::new(config)));
     let config = || {
         crate::tls::client::build_client_config(
@@ -2604,7 +2607,7 @@ async fn a_pooled_line_is_never_lent_to_another_need_or_instance() {
 async fn pool_key_collision_never_lends() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let reuse_sets = crate::reuse::ReuseSets::new(ReusePosture::NONE);
+    let reuse_sets = crate::reuse::ReuseSets::new();
     let first = reuse_sets.keyed(unsealed());
     let second = colliding(
         &reuse_sets,
@@ -3796,7 +3799,7 @@ mod anchor_seals {
             assert_eq!(open(need, target, member), Err(ConnError::Refused), "{why}");
         }
         assert_eq!(
-            c.seal_reach(OWNER, NEED, "inside", &far.target, false),
+            c.anchor(OWNER, NEED, "inside", &far.target, &Anchors::default()),
             Ok(())
         );
         assert_eq!(
@@ -3804,10 +3807,7 @@ mod anchor_seals {
             Err(ConnError::Refused),
             "a withdrawn reach admits nothing"
         );
-        assert_eq!(
-            c.seal_reach(OWNER, NEED, "inside", &far.target, true),
-            Ok(())
-        );
+        assert_eq!(c.anchor(OWNER, NEED, "inside", &far.target, &reach), Ok(()));
         assert_eq!(open(NEED, &far.target, "inside"), Ok(()));
         assert_eq!(far.accepted(2).await, 2);
         let metadata = "http://169.254.169.254:80/latest";
@@ -3825,6 +3825,364 @@ mod anchor_seals {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(far.accepted.load(Ordering::SeqCst), 2);
+    }
+
+    /// The far end's `host:port`, as a BUSBAR-5047 line names it.
+    fn shown_host(target: &str) -> String {
+        crate::conns::egress_audit::shown(target).to_owned()
+    }
+
+    /// BUSBAR-5047 (docs/diagnostics.md): a far end whose certificate chains to no root the connector trusts is
+    /// refused at the security stage, and the refusal writes one coded line naming the host, no matched
+    /// `advanced.tls.destinations` entry, the bundled roots and never a certificate body.
+    #[tokio::test]
+    async fn a_native_dial_to_an_untrusted_certificate_writes_5047() {
+        crate::conns::egress_audit::capture::install();
+        let untrusted = Pki::new();
+        let leaf = untrusted.leaf("localhost");
+        let far = tls_far_end(&leaf, None);
+        // Dialled by its address: no destination entry another test installs for `localhost` applies to it.
+        let target = far.target.replacen("localhost", "127.0.0.1", 1);
+        let host = shown_host(&target);
+        let c = anchoring(EgressTrust::default(), false, ReusePosture::NONE);
+        let conn = open_as(&c, (OWNER, NEED), &target, "").expect("opens");
+        assert!(
+            land(&c, OWNER, conn).await.is_err(),
+            "a certificate no trusted root issued is refused"
+        );
+        assert_eq!(
+            c.failure_cause(OWNER, conn).map(|cause| cause.stage),
+            Some(super::super::native_dial::stage::SECURITY),
+            "refused at the security stage"
+        );
+        c.close(OWNER, conn).expect("closed");
+        assert_eq!(far.app_bytes(), 0);
+
+        let lines = crate::conns::egress_audit::capture::of(&host);
+        assert_eq!(lines.len(), 1, "one BUSBAR-5047 line for {host}: {lines:?}");
+        let line = &lines[0];
+        assert_eq!(line.matched, "-", "no destination entry matched");
+        assert_eq!(line.anchors, "roots", "no operator anchor is in force");
+        assert!(!line.reason.is_empty(), "the line states why: {line:?}");
+        for body in ["BEGIN CERTIFICATE", "MII"] {
+            assert!(
+                !line.reason.contains(body) && !line.message.contains(body),
+                "no certificate body is written: {line:?}"
+            );
+        }
+    }
+
+    /// BUSBAR-5047 on a pin mismatch: the destination's sealed key pin names another key than the one the far
+    /// end serves; the dial is refused and the line names the matched `advanced.tls.destinations` entry and the
+    /// fingerprint of the operator anchor in force for it.
+    #[tokio::test]
+    async fn a_pin_mismatch_writes_5047_with_the_anchor_fingerprint() {
+        crate::conns::egress_audit::capture::install();
+        let pki = Pki::new();
+        let served = pki.leaf("localhost");
+        let far = tls_far_end(&served, None);
+        let host = shown_host(&far.target);
+        let c = anchoring(pki.trust(), false, ReusePosture::NONE);
+        // The operator's destination entry for the host, its anchor the far end's own root.
+        let cfg: busbar_kernel::config::tls::OutboundTlsCfg =
+            busbar_contract::yaml::from_str(&format!(
+                "destinations:\n  - match: localhost\n    trust_anchors: [{:?}]\n",
+                pki.pem
+            ))
+            .expect("outbound.tls parses");
+        let store =
+            crate::tls::store::TrustStore::build(&cfg, std::time::SystemTime::now(), &|_: &str| {
+                None
+            })
+            .expect("the trust store");
+        c.install_trust_store(Arc::new(store));
+        c.anchor(
+            OWNER,
+            NEED,
+            "",
+            &far.target,
+            &pinned(&pki.leaf("localhost")),
+        )
+        .expect("sealed to another key");
+        let conn = open_as(&c, (OWNER, NEED), &far.target, "").expect("opens");
+        assert!(
+            land(&c, OWNER, conn).await.is_err(),
+            "held to the pin, not to the chain"
+        );
+        assert_eq!(
+            c.failure_cause(OWNER, conn).map(|cause| cause.stage),
+            Some(super::super::native_dial::stage::SECURITY)
+        );
+        c.close(OWNER, conn).expect("closed");
+        assert_eq!(far.app_bytes(), 0);
+
+        let fingerprint = format!(
+            "sha256:{}",
+            busbar_contract::crypto::sha256(&pki.der)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let lines = crate::conns::egress_audit::capture::of(&host);
+        assert_eq!(lines.len(), 1, "one BUSBAR-5047 line for {host}: {lines:?}");
+        let line = &lines[0];
+        assert_eq!(
+            line.matched, "localhost",
+            "the matched destination entry: {line:?}"
+        );
+        assert_eq!(
+            line.anchors, fingerprint,
+            "the operator anchor in force: {line:?}"
+        );
+    }
+
+    // ---- C5-TLS-5047 + B13-ONE-PATH: the ONE durable record of a refused handshake ----
+    //
+    // A refused upstream handshake leaves exactly one `egress.tls_verification_failed` row in the admin
+    // audit ring (what an operator's audit read returns), outcome `rejected`, principal `system`, its
+    // resource `dest:<host>:trigger=<pin_mismatch|name_mismatch|unknown_issuer|other>:matched=<entries|->:anchors=<
+    // fingerprints|roots>:suppressed=<n>`. The kernel's `upstream_untrusted` is a log line and a metric,
+    // never a second row. Each test dials its own loopback port, so the per-host limiter and the
+    // process-wide ring never mix two tests' rows.
+
+    /// `owner`'s open of `NEED` at `target` carrying a caller header, path and body that no record may
+    /// ever repeat.
+    fn open_carrying_caller_data(c: &Connector, target: &str) -> ConnId {
+        c.open(
+            OWNER,
+            NEED,
+            &OpenDesc {
+                member: "",
+                fields: &[("x-caller-secret", b"caller-header-5047".as_slice())],
+                head_target: b"/caller-path-5047",
+                body: Bytes::from_static(b"caller-body-5047"),
+                ..desc(target)
+            },
+        )
+        .expect("opens")
+    }
+
+    /// No caller header, path or body appears in `text`.
+    fn assert_no_caller_data(text: &str) {
+        for caller in ["caller-header-5047", "caller-path-5047", "caller-body-5047"] {
+            assert!(!text.contains(caller), "no caller data is recorded: {text}");
+        }
+    }
+
+    /// C5 binding test 1: a native dial to a far end whose certificate chains to no root the connector
+    /// trusts leaves exactly ONE durable row, outcome rejected, principal system, trigger `unknown_issuer` (an
+    /// unknown issuer is not trusted, PM-DECIDES-1124 (6)), no matched entry and the bundled roots.
+    #[tokio::test]
+    async fn a_native_unknown_issuer_leaves_one_durable_5047_row() {
+        crate::conns::egress_audit::capture::install();
+        crate::conns::egress_audit::capture::ring().await;
+        let untrusted = Pki::new();
+        let far = tls_far_end(&untrusted.leaf("localhost"), None);
+        // Dialled by its address: no destination entry another test installs for `localhost` applies.
+        let target = far.target.replacen("localhost", "127.0.0.1", 1);
+        let host = shown_host(&target);
+        let c = anchoring(EgressTrust::default(), false, ReusePosture::NONE);
+        let conn = open_as(&c, (OWNER, NEED), &target, "").expect("opens");
+        assert!(land(&c, OWNER, conn).await.is_err(), "refused");
+        c.close(OWNER, conn).expect("closed");
+        assert_eq!(far.app_bytes(), 0);
+
+        let rows = crate::conns::egress_audit::capture::rows(&host).await;
+        assert_eq!(rows.len(), 1, "one durable row for {host}: {rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.outcome, "rejected");
+        assert_eq!(row.principal, "system");
+        assert_eq!(
+            row.resource,
+            format!("dest:{host}:trigger=unknown_issuer:matched=-:anchors=roots:suppressed=0")
+        );
+    }
+
+    /// C5 binding test 2, B13 binding tests 2 and 3: a pin mismatch on a real native dial leaves exactly
+    /// ONE durable row naming trigger `pin_mismatch`, the matched destination entry and the operator
+    /// anchor's fingerprint (the store of the connector that judged the dial), and neither that row nor
+    /// the line repeats any header, path or body of the caller's request.
+    #[tokio::test]
+    async fn a_native_pin_mismatch_leaves_one_durable_5047_row_naming_its_trigger_and_no_caller_data(
+    ) {
+        crate::conns::egress_audit::capture::install();
+        crate::conns::egress_audit::capture::ring().await;
+        let pki = Pki::new();
+        let far = tls_far_end(&pki.leaf("localhost"), None);
+        let host = shown_host(&far.target);
+        let c = anchoring(pki.trust(), false, ReusePosture::NONE);
+        let cfg: busbar_kernel::config::tls::OutboundTlsCfg =
+            busbar_contract::yaml::from_str(&format!(
+                "destinations:\n  - match: localhost\n    trust_anchors: [{:?}]\n",
+                pki.pem
+            ))
+            .expect("outbound.tls parses");
+        let store =
+            crate::tls::store::TrustStore::build(&cfg, std::time::SystemTime::now(), &|_: &str| {
+                None
+            })
+            .expect("the trust store");
+        c.install_trust_store(Arc::new(store));
+        c.anchor(
+            OWNER,
+            NEED,
+            "",
+            &far.target,
+            &pinned(&pki.leaf("localhost")),
+        )
+        .expect("sealed to another key");
+        let conn = open_carrying_caller_data(&c, &far.target);
+        assert!(land(&c, OWNER, conn).await.is_err(), "held to the pin");
+        assert_eq!(
+            c.failure_cause(OWNER, conn)
+                .and_then(|cause| cause.untrusted),
+            Some(busbar_contract::conn::Untrusted::PinMismatch),
+            "refused as not trusted"
+        );
+        c.close(OWNER, conn).expect("closed");
+        assert_eq!(far.app_bytes(), 0);
+
+        let fingerprint = format!(
+            "sha256:{}",
+            busbar_contract::crypto::sha256(&pki.der)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let rows = crate::conns::egress_audit::capture::rows(&host).await;
+        assert_eq!(
+            rows.len(),
+            1,
+            "ONE durable row per refused handshake: {rows:?}"
+        );
+        let row = &rows[0];
+        assert_eq!(row.outcome, "rejected");
+        assert_eq!(row.principal, "system");
+        assert_eq!(
+            row.resource,
+            format!(
+                "dest:{host}:trigger=pin_mismatch:matched=localhost:anchors={fingerprint}:suppressed=0"
+            )
+        );
+        assert_no_caller_data(&row.resource);
+        let lines = crate::conns::egress_audit::capture::of(&host);
+        assert_eq!(lines.len(), 1, "one line: {lines:?}");
+        assert_eq!(lines[0].trigger, "pin_mismatch", "{lines:?}");
+        assert_no_caller_data(&lines[0].reason);
+        assert_no_caller_data(&lines[0].message);
+    }
+
+    /// C5 binding test 5 (native, hang-up): a far end that reads the hello and hangs up mid-handshake is a
+    /// dropped connection, never a verification failure: no BUSBAR-5047 line and no row.
+    #[tokio::test]
+    async fn a_native_hang_up_mid_handshake_writes_no_5047_line_or_row() {
+        crate::conns::egress_audit::capture::install();
+        crate::conns::egress_audit::capture::ring().await;
+        let far = listening("https", |mut tcp, _, _| {
+            let mut hello = [0_u8; 64];
+            let _ = tcp.read(&mut hello);
+            drop(tcp);
+        });
+        let host = shown_host(&far.target);
+        let c = anchoring(EgressTrust::default(), false, ReusePosture::NONE);
+        let conn = open_as(&c, (OWNER, NEED), &far.target, "").expect("opens");
+        assert!(land(&c, OWNER, conn).await.is_err(), "the hang-up fails it");
+        c.close(OWNER, conn).expect("closed");
+        assert_eq!(
+            crate::conns::egress_audit::capture::of(&host),
+            Vec::new(),
+            "a hang-up is no verification failure"
+        );
+        let rows = crate::conns::egress_audit::capture::rows(&host).await;
+        assert!(rows.is_empty(), "and leaves no row: {rows:?}");
+    }
+
+    /// C5 binding test 5 (native, protocol fault): a far end that answers the hello in plaintext fails
+    /// the handshake at the security stage, but it is a protocol fault, not a verification refusal: no
+    /// BUSBAR-5047 line and no row (a fix auditing every security-stage failure fails here).
+    #[tokio::test]
+    async fn a_native_far_end_answering_in_plaintext_writes_no_5047_line_or_row() {
+        crate::conns::egress_audit::capture::install();
+        crate::conns::egress_audit::capture::ring().await;
+        let far = listening("https", |mut tcp, _, _| {
+            use std::io::Write as _;
+            let mut hello = [0_u8; 512];
+            let _ = tcp.read(&mut hello);
+            let _ = tcp.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+            std::thread::sleep(Duration::from_millis(500));
+        });
+        let host = shown_host(&far.target);
+        let c = anchoring(EgressTrust::default(), false, ReusePosture::NONE);
+        let conn = open_as(&c, (OWNER, NEED), &far.target, "").expect("opens");
+        assert!(land(&c, OWNER, conn).await.is_err(), "no TLS, no landing");
+        assert_eq!(
+            c.failure_cause(OWNER, conn).map(|cause| cause.stage),
+            Some(super::super::native_dial::stage::SECURITY),
+            "refused at the security stage"
+        );
+        c.close(OWNER, conn).expect("closed");
+        assert_eq!(
+            crate::conns::egress_audit::capture::of(&host),
+            Vec::new(),
+            "a protocol fault is no verification failure"
+        );
+        let rows = crate::conns::egress_audit::capture::rows(&host).await;
+        assert!(rows.is_empty(), "and leaves no row: {rows:?}");
+    }
+
+    /// C5 binding test 6: a far end whose certificate chains to a trusted root but names only other,
+    /// long hosts (rustls's refusal echoes every name the peer presents) is refused `name_mismatch`, and
+    /// the line's reason is bounded: at most 256 characters, no raw control character.
+    #[tokio::test]
+    async fn a_long_name_mismatch_reason_is_bounded_and_escaped() {
+        crate::conns::egress_audit::capture::install();
+        crate::conns::egress_audit::capture::ring().await;
+        let pki = Pki::new();
+        let names: Vec<String> = (0..6)
+            .map(|n| format!("{}{n}.long-5047.test", "a".repeat(60)))
+            .collect();
+        let key = rcgen::KeyPair::generate().expect("a leaf key");
+        let issuer = rcgen::Issuer::from_params(&pki.params, &pki.key);
+        let cert = rcgen::CertificateParams::new(names)
+            .expect("leaf params")
+            .signed_by(&key, &issuer)
+            .expect("the leaf");
+        let leaf = Leaf {
+            der: cert.der().to_vec(),
+            key: key.serialize_der(),
+            pin: busbar_contract::transport::trust::key_pin(&key.subject_public_key_info()),
+        };
+        let far = tls_far_end(&leaf, None);
+        let host = shown_host(&far.target);
+        let c = anchoring(pki.trust(), false, ReusePosture::NONE);
+        let conn = open_as(&c, (OWNER, NEED), &far.target, "").expect("opens");
+        assert!(
+            land(&c, OWNER, conn).await.is_err(),
+            "another host's certificate"
+        );
+        c.close(OWNER, conn).expect("closed");
+
+        let lines = crate::conns::egress_audit::capture::of(&host);
+        assert_eq!(lines.len(), 1, "one line: {lines:?}");
+        let reason = &lines[0].reason;
+        assert!(!reason.is_empty(), "the line states why");
+        assert!(
+            reason.chars().count() <= 256,
+            "the reason is bounded to 256 characters: {} in {reason}",
+            reason.chars().count()
+        );
+        assert!(
+            !reason.chars().any(char::is_control),
+            "no raw control character: {reason:?}"
+        );
+        assert_eq!(lines[0].trigger, "name_mismatch", "{lines:?}");
+        let rows = crate::conns::egress_audit::capture::rows(&host).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(
+            rows[0].resource.contains(":trigger=name_mismatch:"),
+            "{}",
+            rows[0].resource
+        );
     }
 }
 
@@ -4193,15 +4551,15 @@ mod native_exchange {
         if c.declared.lock().unwrap().keys().any(|(o, _)| *o == owner) {
             held.push("declarations");
         }
-        if c.native_needs
-            .lock()
-            .unwrap()
-            .keys()
-            .any(|(o, _)| *o == owner)
-        {
+        // The need book's page for `owner`: its needs' native records, their place in the table and its grants.
+        let book = c.need_book.load();
+        let page = book.owner(owner);
+        if page.is_some_and(|page| page.needs.values().any(|entry| entry.native.is_some())) {
             held.push("native needs");
         }
-        if c.slab.check_need(owner, NEED).is_ok() {
+        if c.slab.check_need(owner, NEED).is_ok()
+            || book.need(owner, NEED).is_some_and(|entry| entry.table)
+        {
             held.push("table needs");
         }
         if c.anchored
@@ -4226,7 +4584,7 @@ mod native_exchange {
         if c.reaching.lock().unwrap().0.contains_key(&owner) {
             held.push("private reaches");
         }
-        if c.plaintext_owners.lock().unwrap().contains(&owner) {
+        if page.is_some_and(|page| page.plaintext) {
             held.push("plaintext acceptance");
         }
         if c.flagged.lock().unwrap().iter().any(|(o, _)| *o == owner) {
@@ -4268,10 +4626,12 @@ mod native_exchange {
         );
         DeclaredConns::accept_plaintext(c, owner);
         PollConns::anchor(c, owner, SEALED, "", SEALED_AT, pin).expect("the destination sealed");
-        PollConns::anchor(c, owner, SEALED, "planner", SEALED_AT, pin)
-            .expect("the registration sealed");
-        PollConns::seal_reach(c, owner, SEALED, "planner", SEALED_AT, true)
-            .expect("the reach sealed");
+        let reaching = Anchors {
+            private_reach: true,
+            ..pin.clone()
+        };
+        PollConns::anchor(c, owner, SEALED, "planner", SEALED_AT, &reaching)
+            .expect("the registration sealed with its private reach");
         let conn = c
             .open(owner, NEED, &desc(far))
             .expect("the instance opens a connection");

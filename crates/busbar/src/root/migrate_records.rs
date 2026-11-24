@@ -420,7 +420,7 @@ fn ledger_of(cell: &records::UsageCell, legacy: &[(&str, &str)]) -> Result<Usage
         .zip(cell.classes.iter().map(Some).chain(std::iter::repeat(None)))
     {
         lanes.push(LaneTokens {
-            scale: busbar_contract::COUNT_SCALE,
+            scale: busbar_contract::count::COUNT_SCALE,
             lane: member.clone(),
             usage_units: with_classes(column_counts(units, legacy)?, classes.map(Vec::as_slice)),
         });
@@ -442,7 +442,7 @@ fn ledger_of(cell: &records::UsageCell, legacy: &[(&str, &str)]) -> Result<Usage
 fn metering_of(row: &records::Metering, legacy: &[(&str, &str)]) -> Result<MeteringRow, StoreFail> {
     Ok(MeteringRow {
         pricing: None,
-        scale: busbar_contract::COUNT_SCALE,
+        scale: busbar_contract::count::COUNT_SCALE,
         key_id: row.key_id.clone(),
         lane: row.lane.clone(),
         provider: row.provider.clone(),
