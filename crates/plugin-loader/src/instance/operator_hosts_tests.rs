@@ -83,11 +83,11 @@ fn host_and_port_as_written_are_admitted() {
 }
 
 #[test]
-fn a_host_written_without_a_port_admits_any_port() {
+fn an_ip_literal_written_without_a_port_admits_any_port() {
     assert!(judge(
-        r#"{"connection":{"host":"db.internal"}}"#,
+        r#"{"connection":{"host":"10.0.0.9"}}"#,
         &[],
-        &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
+        &[tcp(egress::OPERATOR_INFRASTRUCTURE, "10.0.0.9:5432")],
     )
     .is_ok());
 }
@@ -141,7 +141,7 @@ fn a_reference_at_a_ref_position_does_not_count_but_a_plain_value_does() {
     assert!(judge_operator_hosts(
         NAME,
         MODULE,
-        br#"{"url":"https://db.internal"}"#,
+        br#"{"url":"https://db.internal:5432"}"#,
         &[],
         &["/url"],
         &declared,
@@ -183,7 +183,7 @@ fn a_url_setting_counts_by_its_host_and_its_stated_port() {
 #[test]
 fn dns_names_match_case_insensitively_and_ip_literals_exactly() {
     assert!(judge(
-        r#"{"host":"DB.INTERNAL."}"#,
+        r#"{"host":"DB.INTERNAL.:5432"}"#,
         &[],
         &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
     )
@@ -204,7 +204,7 @@ fn dns_names_match_case_insensitively_and_ip_literals_exactly() {
     );
     refusal_text(
         judge(
-            r#"{"host":"db.internal.example"}"#,
+            r#"{"host":"db.internal.example:5432"}"#,
             &[],
             &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
         ),
@@ -271,4 +271,76 @@ fn a_number_is_not_a_host() {
         ),
         "10.0.0.9",
     );
+}
+
+/// R1-CHECK-ENDPOINTS point 1: "a host the operator wrote" is not "any string in the settings". Until the
+/// declared endpoint paths exist, a value counts only as an absolute URL, a `host:port` or an IP literal: a bare
+/// word (`"dialect":"mysql"`) and an address with `@` and no scheme (`"alert_email":"ops@corp.example"`) name
+/// nothing, and neither does a DNS name written with no port.
+#[test]
+fn a_bare_word_or_an_address_without_a_scheme_names_no_host() {
+    refusal_text(
+        judge(
+            r#"{"dialect":"mysql"}"#,
+            &[],
+            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "mysql:3306")],
+        ),
+        "mysql",
+    );
+    refusal_text(
+        judge(
+            r#"{"alert_email":"ops@corp.example"}"#,
+            &[],
+            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "corp.example:25")],
+        ),
+        "corp.example",
+    );
+    refusal_text(
+        judge(
+            r#"{"host":"db.internal"}"#,
+            &[],
+            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
+        ),
+        "db.internal",
+    );
+}
+
+/// R1-CHECK-ENDPOINTS point 2: a URL with no explicit port states its scheme's default port, never "any port";
+/// a scheme with no known default states no port, so it names nothing.
+#[test]
+fn a_url_without_a_port_states_its_scheme_default_port_only() {
+    refusal_text(
+        judge(
+            r#"{"address":"https://vault.internal"}"#,
+            &[],
+            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "vault.internal:22")],
+        ),
+        "vault.internal",
+    );
+    assert!(judge(
+        r#"{"address":"https://vault.internal"}"#,
+        &[],
+        &[tcp(egress::OPERATOR_INFRASTRUCTURE, "vault.internal:443")],
+    )
+    .is_ok());
+    refusal_text(
+        judge(
+            r#"{"address":"acme://db.internal"}"#,
+            &[],
+            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
+        ),
+        "db.internal",
+    );
+}
+
+/// R1-CHECK-ENDPOINTS point 8: one trailing dot is stripped once on each side. `db.internal..` is dialled as
+/// `db.internal.` (the freeze strips one), so `db.internal:5432` does not name it and `db.internal..:5432` does.
+#[test]
+fn a_trailing_dot_is_stripped_once_on_both_sides() {
+    let declared = [tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal..:5432")];
+    refusal_text(
+        judge(r#"{"addr":"db.internal:5432"}"#, &[], &declared),
+        "db.internal",
+    );
+    assert!(judge(r#"{"addr":"db.internal..:5432"}"#, &[], &declared).is_ok());
 }
