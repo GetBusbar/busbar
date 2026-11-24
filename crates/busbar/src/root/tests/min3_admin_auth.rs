@@ -781,7 +781,7 @@ async fn swapped_chain_over(
     app.admin_chain = ids.iter().map(|id| format!("provider-{id}")).collect();
     for name in &app.admin_chain {
         app.auth_scope_caps.insert(name.clone(), "full".into());
-        app.role_bindings.insert(
+        app.role_bindings_mut().insert(
             name.clone(),
             BTreeMap::from([(
                 "reader".into(),
@@ -1184,7 +1184,7 @@ async fn a_responder_bound_in_role_bindings_is_refused() {
     let test = OperatorReload::new();
     let base = booted_with(test.deployment(None), &test.rules).await;
     let refused = installed_with_responder(&base, |app| {
-        app.role_bindings.insert(
+        app.role_bindings_mut().insert(
             RESPONDER.to_owned(),
             BTreeMap::from([(
                 "browser".into(),

@@ -128,6 +128,9 @@ mod plane_driver_host;
 #[path = "admin_application/admin_configuration_contracts.rs"]
 mod admin_configuration_contracts;
 
+#[path = "admin_application/admin_authority_changes.rs"]
+mod admin_authority_changes;
+
 #[path = "admin_application/admin_governance_api.rs"]
 mod admin_governance_api;
 

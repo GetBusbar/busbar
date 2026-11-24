@@ -163,7 +163,12 @@ fn standing_in(
     admitted: &Arc<busbar_contract::records::VirtualKey>,
     now: u64,
 ) -> Option<Arc<busbar_contract::records::VirtualKey>> {
-    standing_with(app.governance.as_deref(), &app.role_bindings, admitted, now)
+    standing_with(
+        app.governance.as_deref(),
+        app.role_bindings(),
+        admitted,
+        now,
+    )
 }
 
 /// A complete immutable governance policy; it contains no application back-reference.

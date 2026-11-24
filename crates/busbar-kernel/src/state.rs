@@ -11,6 +11,8 @@ pub use busbar_kernel::topology::{worker_stripe, worker_stripes};
 pub use busbar_kernel::plane_driver::slots::runtime_slot_key;
 
 pub mod activation;
+mod admission_gate;
+mod bound_keys;
 mod selected_rates;
 pub use selected_rates::SelectedRateAdmission;
 pub(crate) use selected_rates::{SelectedCommitRejected, SelectedRateRejected};
@@ -233,8 +235,13 @@ pub struct App {
     pub auth_scope_caps: std::collections::HashMap<String, String>,
     /// `auth.role_bindings:` - module -> role -> operator policy (nested by module). Read by
     /// the admin authorization resolution and the governance re-key; an unbound role grants
-    /// nothing (fail closed).
-    pub role_bindings: crate::config::RoleBindings,
+    /// nothing (fail closed). Private: read through [`App::role_bindings`], changed only through
+    /// [`App::rebind`] / [`App::role_bindings_mut`], which empty `bound_keys` first, so no key
+    /// bound under bindings that changed is ever served.
+    role_bindings: crate::config::RoleBindings,
+    /// The keys `role_bindings` has bound for the principals this generation admitted
+    /// ([`App::bound_key`]). A clone starts empty: a generation never reuses another's keys.
+    bound_keys: bound_keys::BoundKeys,
     /// The config.yaml path busbar booted from — `POST /api/v1/admin/config/reload` re-runs the boot
     /// disk-load pipeline against it. `None` (tests / ephemeral) ⇒ reload is `invalid_request`.
     pub config_path: Option<std::path::PathBuf>,
@@ -779,6 +786,7 @@ impl App {
             providers_path,
             overlay_path,
             config_version,
+            bound_keys: Default::default(),
             config_generation: Arc::default(),
             require_if_match: false,
             max_keys_per_principal,
@@ -878,6 +886,45 @@ impl App {
     pub fn issuer(&self) -> Option<&crate::issuer::seam::IssuerHandle> {
         self.issuer.as_ref()
     }
+
+    /// The governed key this generation's `role_bindings.<module>` binds for the principal `id`
+    /// asserting `roles` (in the order asserted), exactly as
+    /// [`crate::governance::synthesize_bound_key`] writes it (no display name: the key's name is
+    /// `id`); `None` when the bindings grant that principal nothing. `roles` is called once per
+    /// pass over the roles and must yield the same roles each time. Computed once per principal
+    /// per generation and shared after (`state::bound_keys`).
+    pub(crate) fn bound_key<'r, I>(
+        &self,
+        module: &str,
+        id: &str,
+        roles: impl Fn() -> I,
+    ) -> Option<Arc<busbar_contract::records::VirtualKey>>
+    where
+        I: Iterator<Item = &'r str>,
+    {
+        self.bound_keys.get(module, id, &roles, &self.role_bindings)
+    }
+
+    /// `auth.role_bindings:` of this generation (module -> role -> operator policy).
+    #[must_use]
+    pub fn role_bindings(&self) -> &crate::config::RoleBindings {
+        &self.role_bindings
+    }
+
+    /// Replace this App's role bindings. Every key bound under the bindings it replaces is
+    /// dropped first, so the next admission is judged by `bindings`.
+    pub fn rebind(&mut self, bindings: crate::config::RoleBindings) {
+        self.bound_keys = bound_keys::BoundKeys::default();
+        self.role_bindings = bindings;
+    }
+
+    /// Edit this App's role bindings in place. Every key bound so far is dropped first, and no
+    /// key can be bound while the borrow lives (it is exclusive), so the next admission after
+    /// the edit is judged by the edited bindings.
+    pub fn role_bindings_mut(&mut self) -> &mut crate::config::RoleBindings {
+        self.bound_keys = bound_keys::BoundKeys::default();
+        &mut self.role_bindings
+    }
 }
 
 impl App {
@@ -969,12 +1016,33 @@ impl AdmissionLease {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test only: the next publication on this thread panics after it has written the generation
+    /// cell and its other process-wide effects, before it stores the App (a half publication).
+    pub(crate) static PANIC_BEFORE_STORE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 pub struct AppHandle {
     // 0: open, 1: shutdown refuses new admission, 2: admitted publication drained.
     config_publication: std::sync::atomic::AtomicU8,
     current: arc_swap::ArcSwap<App>,
     publication: std::sync::Mutex<()>,
-    admission: std::sync::Mutex<()>,
+    /// The admission gate. Every final admission holds it shared for its whole synchronous
+    /// decision ([`Self::admit_current`]); a publication holds it exclusively while it writes the
+    /// next generation's process-wide effects (selected policy, limits, generation cell, request
+    /// budgets, trust admissions) and stores the App ([`Self::swap_with_commit`]). So each decision
+    /// is judged under exactly one generation, all of whose effects are in place, and admissions
+    /// never wait on each other. Neither side holds it across an await. A publication that asks for
+    /// it is never starved by admissions: the gate prefers a waiting publication by its own stated
+    /// policy, not the platform lock's (`state::admission_gate`).
+    admission: admission_gate::AdmissionGate,
+    /// Raised by a publication from its first process-wide effect until it has stored the App,
+    /// under the exclusive gate. Still raised outside the gate only if that publication panicked
+    /// half way: then every admission is refused stale ([`Self::admit_current`]) until a later
+    /// publication completes, so none is judged on a half-published generation.
+    torn: std::sync::atomic::AtomicBool,
     application: tokio::sync::Mutex<()>,
     async_appliers: std::sync::Mutex<Vec<Arc<AsyncApplier>>>,
 
@@ -1010,7 +1078,8 @@ impl AppHandle {
             config_publication: std::sync::atomic::AtomicU8::new(0),
             current: arc_swap::ArcSwap::new(app),
             publication: std::sync::Mutex::new(()),
-            admission: std::sync::Mutex::new(()),
+            admission: admission_gate::AdmissionGate::default(),
+            torn: std::sync::atomic::AtomicBool::new(false),
             application: tokio::sync::Mutex::new(()),
             async_appliers: std::sync::Mutex::new(Vec::new()),
             #[cfg(debug_assertions)]
@@ -1164,17 +1233,21 @@ impl AppHandle {
 
     /// `authorize` checks the exact frozen request against this App. It must not perform I/O,
     /// call a plugin or consume replay. A successful replay owner retains the returned lease.
+    ///
+    /// The gate is held shared from the generation check to the end of `authorize`: no
+    /// publication lands in between, so `authorize` reads one generation and every process-wide
+    /// effect its publication wrote; concurrent admissions run side by side. `authorize` may run
+    /// on several threads at once and must only read shared state.
     pub fn admit_current<E>(
         &self,
         expected: &Arc<App>,
         invocation: InvocationId,
         authorize: impl FnOnce(&App) -> Result<(), E>,
     ) -> Result<AdmissionLease, AdmissionRefusal<E>> {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if !Arc::ptr_eq(expected, &self.current.load_full()) {
+        let _admission = self.admission.shared();
+        if self.torn.load(std::sync::atomic::Ordering::SeqCst)
+            || !Arc::ptr_eq(expected, &self.current.load())
+        {
             return Err(AdmissionRefusal::StaleGeneration);
         }
         authorize(expected).map_err(AdmissionRefusal::Policy)?;
@@ -1284,11 +1357,10 @@ impl AppHandle {
             candidate
         });
         // Candidate work and callbacks above finish before the short admission boundary.
-        // Final policy either observes the prior App and retains it, or observes this swap.
-        let admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        // Final policy either observes the prior App and retains it, or observes this swap: the
+        // gate is held exclusively, so no admission is deciding while the effects below are
+        // written, and none starts until the App is stored.
+        let admission = self.admission.exclusive();
         let next = if let Some(mut candidate) = selected_candidate {
             let governance = prior
                 .governance
@@ -1318,6 +1390,10 @@ impl AppHandle {
         } else {
             next
         };
+        // From the first process-wide effect until the App is stored, the publication is half
+        // done. A panic in between leaves `torn` raised, so no admission is judged on a generation
+        // whose effects are partly written (the next completed publication lowers it).
+        self.torn.store(true, std::sync::atomic::Ordering::SeqCst);
         let committed = match confirmed {
             Some(confirmed) => Some(confirmed.keep()),
             None => {
@@ -1348,7 +1424,13 @@ impl AppHandle {
         if let Some(staged) = &next.staged_trust {
             staged.commit();
         }
+        #[cfg(test)]
+        if PANIC_BEFORE_STORE.with(|armed| armed.replace(false)) {
+            panic!("injected: a publication panics between the generation cell and the App store");
+        }
         self.current.store(next.clone());
+        // Published whole: admissions are judged again.
+        self.torn.store(false, std::sync::atomic::Ordering::SeqCst);
         *published = true;
         drop(admission);
         crate::export::plugin::queue_refresh(
@@ -1540,3 +1622,11 @@ mod app_parts_tests;
 #[cfg(test)]
 #[path = "tests/wait_for_commit_flag.rs"]
 mod wait_for_commit_flag;
+
+#[cfg(test)]
+#[path = "tests/bound_key_tests.rs"]
+mod bound_key_tests;
+
+#[cfg(test)]
+#[path = "tests/admission_reload_race.rs"]
+mod admission_reload_race;
