@@ -383,6 +383,9 @@ pub mod operation {
 
 pub mod admission;
 #[cfg(test)]
+#[path = "tests/admission_tests.rs"]
+mod admission_tests;
+#[cfg(test)]
 #[path = "tests/members/mod.rs"]
 mod member_tests;
 #[cfg(test)]
