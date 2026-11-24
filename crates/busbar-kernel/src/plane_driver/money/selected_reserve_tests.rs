@@ -628,7 +628,6 @@ async fn selected_priced_session_checks_the_exact_hard_and_finish_boundaries() {
                     "gadgets".into(),
                     UnitRate::from_whole_micros(10_000).unwrap(),
                 )]),
-                ..Default::default()
             },
         )]);
         rig.cost = Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &groups));

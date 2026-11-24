@@ -20,21 +20,33 @@ const RATE_EARNED: f64 = 27.0;
 
 const RATE_CURRENT: f64 = 12.0;
 
+/// A micro-unit per-token rate as the exact nano-units the card holds.
+fn nanos(micro_per_token: f64) -> u64 {
+    (micro_per_token * 1000.0).round() as u64
+}
+
 fn card(micro_per_token: f64) -> RateCard {
     RateCard::from_config(
         Some([(
             LANE,
-            busbar_contract::billing::RawTierRates {
-                input: Some((micro_per_token * 1000.0).round() as u64),
-                ..Default::default()
-            }
-            .units(),
+            [
+                (
+                    busbar_contract::test_units::UNIT_INPUT,
+                    Some(nanos(micro_per_token)),
+                ),
+                (busbar_contract::test_units::UNIT_OUTPUT, Some(0)),
+                (busbar_contract::test_units::UNIT_CACHE_READ, Some(0)),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, Some(0)),
+            ],
         )]),
         0,
     )
 }
 
 fn enforcement_groups() -> BTreeMap<String, busbar_kernel::config::GroupCfg> {
+    // The `tokens` limit is parsed here, before the application admits its plane images: the
+    // fixture plane declares the name for this parse; the served plane declares its own sum.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     json::from_value(&json::json!({
         (GROUP): {"limits": [{"tokens": u64::MAX, "per": "day"}]}
     }))
@@ -45,13 +57,7 @@ fn current_cost() -> busbar_kernel::cost::CostBasis {
     // ROOT-TERM-CUT: the lane is the plane's own, keyed as the served path keys it.
     let rates = std::collections::BTreeMap::from([(
         super::admin_usage_history::llm_lane(LANE),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: RATE_CURRENT,
-            output_utok: 0.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        super::admin_usage_history::token_entry(nanos(RATE_CURRENT), 0, 0, 0),
     )]);
     busbar_kernel::cost::CostBasis::resolve_parts(Some(&rates), 0, &enforcement_groups())
 }
@@ -83,7 +89,7 @@ fn one_function_slice(bucket: u64, edit_ms: u64) -> Vec<LedgerEntry> {
         .into_iter()
         .map(|arrived_ms| {
             LedgerEntry::new(LANE, arrived_ms)
-                .with_whole(busbar_contract::records::UNIT_INPUT, TOKENS)
+                .with_whole(busbar_contract::test_units::UNIT_INPUT, TOKENS)
         })
         .collect()
 }
@@ -142,9 +148,9 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "pools": {"rate_card": BTreeMap::from([(LANE, busbar_kernel::config::RateEntryCfg {
-            input_utok: RATE_EARNED, output_utok: 0.0, ..Default::default()
-        })])},
+        "pools": {"rate_card": BTreeMap::from([(LANE, super::admin_usage_history::token_entry(
+            nanos(RATE_EARNED), 0, 0, nanos(RATE_EARNED),
+        ))])},
         "groups": enforcement_groups(),
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -186,10 +192,12 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
             super::admin_usage_history::LLM.to_string(),
             BTreeMap::from([(
                 LANE.to_string(),
-                super::admin_usage_history::plane_entry(busbar_kernel::config::RateEntryCfg {
-                    input_utok: RATE_CURRENT,
-                    ..Default::default()
-                }),
+                super::admin_usage_history::token_entry(
+                    nanos(RATE_CURRENT),
+                    0,
+                    0,
+                    nanos(RATE_CURRENT),
+                ),
             )]),
         )]),
         ..Default::default()
@@ -244,7 +252,7 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     // above are: since ROOT-TERM-CUT the node's card prices the lane on the plane's own card,
     // and a bare lane resolves to the absent root card, which prices every class at zero.
     let lane = super::admin_usage_history::llm_lane(LANE);
-    let units = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), TOKENS)]);
+    let units = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.into(), TOKENS)]);
     for _ in 0..2 {
         // The actual Store enforces caps across the fleet: as the serving path does, the node
         // tops up its lease on the key's capped buckets before the synchronous admission.

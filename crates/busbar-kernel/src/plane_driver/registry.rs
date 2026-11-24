@@ -376,7 +376,7 @@ pub trait PlaneBootCtx {
 }
 
 pub use busbar_contract::plane::{check_owned_config_claims, BillableClass, PlaneDeclaration};
-pub use busbar_contract::plane::{PER_REQUEST, PER_SESSION, TOKEN_FAMILY};
+pub use busbar_contract::plane::{PER_REQUEST, PER_SESSION};
 
 /// DECLARES THE PLANE BEHAVIOUR TABLE ONCE and derives both of its shapes from the one field list:
 /// [`PlaneHooks`], what a plane hands over BESIDE its contract [`PlaneDeclaration`], and

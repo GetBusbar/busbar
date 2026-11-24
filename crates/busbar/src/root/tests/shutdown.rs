@@ -11,7 +11,8 @@ use busbar_contract::persistence::{
     BackendInfo, Call, ClockObservation, DatasetId, Decision, Failure, Mutation, Page,
     PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
 };
-use busbar_contract::records::{VirtualKey, UNIT_INPUT};
+use busbar_contract::records::VirtualKey;
+use busbar_contract::test_units::UNIT_INPUT;
 use busbar_kernel::cost::CostBasis;
 use busbar_kernel::persistence::{
     boot_identity::BootIdentity,
@@ -753,7 +754,7 @@ async fn the_money_driver_lets_the_runtime_progress_and_waits_for_each_store_wri
             .get_usage(&seen.key.id, 0)
             .await
             .unwrap()
-            .total_input(),
+            .total_where(|_, class| class == UNIT_INPUT),
         i128::from(INPUT_USED) * 1_000_000
     );
     assert_eq!(
