@@ -204,7 +204,11 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
     crate::moves::run(root, &work.facts.moves, work.report)?;
     // Core's own former key spellings, from data (formats/1.5.5/key-moves.tsv), after the planes'
     // moves: a plane's declared 1.5.5 path is matched as 1.5.5 wrote it.
-    crate::key_moves::run_shipped(root, work.report)?;
+    crate::key_moves::run_shipped(
+        root,
+        &crate::moves::set_parents(&work.facts.moves),
+        work.report,
+    )?;
     catalog::carry_empty_library(root, &work.facts.moves, work.report);
     crate::body_cap::copy_body_cap(root, work.facts.moves.legacy.as_ref(), work.report)?;
     crate::secret_instances::name_modules(root, work.report)?;

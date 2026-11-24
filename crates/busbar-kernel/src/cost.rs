@@ -318,9 +318,10 @@ impl CostBasis {
         groups_cfg: &std::collections::BTreeMap<String, crate::config::GroupCfg>,
     ) -> Self {
         // Every unit each lane prices, under the name its plane declared (`class_rates`).
-        let card = busbar_kernel_ledger::cost::RateCard::from_config(
-            rate_card.map(|card| {
-                card.iter()
+        let rates = busbar_kernel_ledger::cost::RateCard::from_config(
+            rate_card.map(|table| {
+                table
+                    .iter()
                     .map(|(lane, r)| (lane.as_str(), r.class_rates()))
             }),
             per_request_fee,
@@ -329,7 +330,7 @@ impl CostBasis {
         Self {
             capped_bucket_ids: Self::capped_bucket_ids(&groups),
             generation: crate::trust::validate::next_generation(),
-            rate_card: card,
+            rate_card: rates,
             routing_prices: std::sync::Arc::new(
                 rate_card
                     .into_iter()
