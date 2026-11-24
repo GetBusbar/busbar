@@ -9,6 +9,11 @@
 //! It is bound to the operation and to the filters that produced it; used anywhere else it is 400
 //! `cursor_mismatch`. The legacy `o:` offset cursor is gone: it is `malformed_cursor`.
 //!
+//! A sort key that is already opaque base64url binary (the `/audit` feed cursor) is carried as
+//! `k2.<op>.<filter-digest>.<base64url>`, encoded once, never hex over base64. Such a list takes
+//! a cursor of at most 2048 bytes in the URL and a longer one only in the `X-Busbar-Cursor`
+//! request header ([`window_with`]).
+//!
 //! `limit` has one rule on every list: absent is the list's default; a decimal integer is clamped
 //! to `1..=LIST_LIMIT_MAX`; anything else (`abc`, `-1`, `2.5`, empty) is 400 `invalid_query_value`.
 
@@ -75,14 +80,47 @@ pub(crate) fn encode(op: &str, filter: &str, last_key: &str) -> String {
     format!("{VERSION}.{op}.{filter}.{}", hex::encode(last_key))
 }
 
+/// The opaque form: `k2.<op>.<filter-digest>.<base64url>`, for a sort key that is already opaque
+/// base64url binary (the `/audit` feed cursor, `v4:` and its base64url): it is carried as it is,
+/// never hex-encoded over base64 (M6-audit-late-fork ruling c). Any other key is [`encode`]d.
+pub(crate) fn encode_key(op: &str, filter: &str, last_key: &str) -> String {
+    match last_key.strip_prefix(OPAQUE_KEY) {
+        Some(binary) => format!("{OPAQUE}.{op}.{filter}.{binary}"),
+        None => encode(op, filter, last_key),
+    }
+}
+
+/// The version tag of the opaque form, and the sort-key prefix it carries.
+const OPAQUE: &str = "k2";
+const OPAQUE_KEY: &str = "v4:";
+
+/// The longest cursor a URL carries (`?cursor=`). A longer one is sent in [`CURSOR_HEADER`].
+pub const URL_CURSOR_MAX: usize = 2048;
+
+/// The request header a cursor longer than [`URL_CURSOR_MAX`] is sent in (any cursor may be).
+pub const CURSOR_HEADER: &str = "x-busbar-cursor";
+
+/// The longest cursor [`CURSOR_HEADER`] carries.
+pub const HEADER_CURSOR_MAX: usize = 64 * 1024;
+
 fn decode(raw: &str) -> Option<(&str, &str, String)> {
-    let rest = raw.strip_prefix(VERSION)?.strip_prefix('.')?;
+    let (opaque, rest) = match raw.strip_prefix(OPAQUE).and_then(|r| r.strip_prefix('.')) {
+        Some(rest) => (true, rest),
+        None => (false, raw.strip_prefix(VERSION)?.strip_prefix('.')?),
+    };
     // Instance/view operation names include dots. The last two components remain unambiguous:
-    // filter digests contain no dots, and the sort key is hex. Unfiltered lists bind to "".
+    // filter digests contain no dots, and the sort key is hex (k1) or base64url (k2).
     let (bound, encoded_key) = rest.rsplit_once('.')?;
     let (op, filter) = bound.rsplit_once('.')?;
     if op.is_empty() {
         return None;
+    }
+    if opaque {
+        let base64url = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+        if encoded_key.is_empty() || !encoded_key.bytes().all(base64url) {
+            return None;
+        }
+        return Some((op, filter, format!("{OPAQUE_KEY}{encoded_key}")));
     }
     let key = String::from_utf8(hex::decode(encoded_key).ok()?).ok()?;
     Some((op, filter, key))
@@ -156,13 +194,59 @@ pub fn window(
     filter: &str,
     default_limit: usize,
 ) -> Result<Window, Box<Response>> {
+    window_in(q, None, usize::MAX, op, filter, default_limit)
+}
+
+/// [`window`], the cursor taken from the `?cursor=` query (at most [`URL_CURSOR_MAX`] bytes) or
+/// from `header` (the [`CURSOR_HEADER`] value), never both.
+pub fn window_with(
+    q: &HashMap<String, String>,
+    header: Option<&str>,
+    op: &str,
+    filter: &str,
+    default_limit: usize,
+) -> Result<Window, Box<Response>> {
+    window_in(q, header, URL_CURSOR_MAX, op, filter, default_limit)
+}
+
+fn window_in(
+    q: &HashMap<String, String>,
+    header: Option<&str>,
+    url_max: usize,
+    op: &str,
+    filter: &str,
+    default_limit: usize,
+) -> Result<Window, Box<Response>> {
+    let malformed = |why: &str| {
+        Box::new(err_json_cond(
+            &AdminError::Validation(why.into()),
+            Cond::MalformedCursor,
+        ))
+    };
     let limit = limit(q, default_limit).map_err(|why| {
         Box::new(err_json_cond(
             &AdminError::Validation(why),
             Cond::InvalidQueryValue,
         ))
     })?;
-    let after = match q.get("cursor") {
+    let raw = match (q.get("cursor"), header) {
+        (Some(_), Some(_)) => {
+            return Err(malformed(
+                "send the pagination cursor in the `cursor` query or the `X-Busbar-Cursor` header, not both",
+            ))
+        }
+        (Some(raw), None) if raw.len() > url_max => {
+            return Err(malformed(
+                "a pagination cursor longer than 2048 bytes is sent in the `X-Busbar-Cursor` header, never in the URL",
+            ))
+        }
+        (None, Some(raw)) if raw.len() > HEADER_CURSOR_MAX => {
+            return Err(malformed("invalid pagination cursor"))
+        }
+        (Some(raw), None) => Some(raw.as_str()),
+        (None, header) => header,
+    };
+    let after = match raw {
         None => None,
         Some(raw) => match decode(raw) {
             None => {
