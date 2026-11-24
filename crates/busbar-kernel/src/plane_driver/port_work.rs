@@ -186,8 +186,10 @@ impl StoreWork {
     ) -> Result<(), u32> {
         use crate::persistence::scoped::Error;
         use busbar_contract::persistence::Failure;
-        use busbar_plugin_abi::records::record_size;
-        use busbar_plugin_abi::store::{AddressRec, ReadDone, ReadHead, ValueRec};
+        use busbar_plugin_abi::{
+            records::record_size,
+            store::{AddressRec, ReadDone, ReadHead, ValueRec},
+        };
         use std::mem::size_of;
 
         let published = self.book.published_at_bound(instance, max_live);
