@@ -860,7 +860,7 @@ async fn a_change_between_read_and_commit_rebuilds_from_a_fresh_read() {
             book: fx.book.clone(),
             node: "b",
         },
-        |book: &mut Book| {},
+        |_book: &mut Book| {},
     );
     let outcome = correct(
         &racing,
@@ -885,7 +885,7 @@ async fn a_change_between_read_and_commit_rebuilds_from_a_fresh_read() {
             book: fx.book.clone(),
             node: "b",
         },
-        |book: &mut Book| {},
+        |_book: &mut Book| {},
     );
     let outcome = correct(
         &racing,
