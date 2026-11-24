@@ -131,6 +131,9 @@ mod admin_configuration_contracts;
 #[path = "admin_application/admin_authority_changes.rs"]
 mod admin_authority_changes;
 
+#[path = "admin_application/admin_authority_surface.rs"]
+mod admin_authority_surface;
+
 #[path = "admin_application/admin_governance_api.rs"]
 mod admin_governance_api;
 

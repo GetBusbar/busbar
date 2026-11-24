@@ -20,6 +20,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+/// The name of the publication's exclusive section, as a breach of it is reported.
+const PUBLICATION_SECTION: &str = "the publication's exclusive section (AdmissionGate::exclusive)";
+
 #[derive(Default)]
 pub(super) struct AdmissionGate {
     gate: RwLock<()>,
@@ -45,6 +48,9 @@ pub(super) struct Exclusive<'g> {
     _gate: RwLockWriteGuard<'g, ()>,
     waiting: &'g AtomicBool,
     _turn: MutexGuard<'g, ()>,
+    /// The section calls no plugin and waits for no store while every admission waits on it: a
+    /// test build panics on either (`busbar_contract::work_count::quiet`); an empty guard otherwise.
+    _quiet: busbar_contract::work_count::Quiet,
 }
 
 impl Drop for Exclusive<'_> {
@@ -82,6 +88,7 @@ impl AdmissionGate {
                     .unwrap_or_else(PoisonError::into_inner),
                 waiting: &self.waiting,
                 _turn: turn,
+                _quiet: busbar_contract::work_count::quiet(PUBLICATION_SECTION),
             };
         }
         self.waiting.store(true, Ordering::SeqCst);
@@ -90,6 +97,7 @@ impl AdmissionGate {
             _gate: gate,
             waiting: &self.waiting,
             _turn: turn,
+            _quiet: busbar_contract::work_count::quiet(PUBLICATION_SECTION),
         }
     }
 }
