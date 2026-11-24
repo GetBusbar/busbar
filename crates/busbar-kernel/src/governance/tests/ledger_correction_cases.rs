@@ -80,7 +80,8 @@ async fn metered_entry(store: &CoreStore, key: &VirtualKey, era: RawRateEra, now
 
 #[tokio::test]
 async fn correcting_one_day_drains_its_share_before_using_historical_capacity_by_class() {
-    use busbar_contract::records::{ModelTokensDelta, UNIT_INPUT, UNIT_OUTPUT};
+    use busbar_contract::records::ModelTokensDelta;
+    use busbar_contract::test_units::{UNIT_INPUT, UNIT_OUTPUT};
     let store = crate::real_store::core().await;
     let gov = GovState::new_with_core(store.core(), None, None)
         .await

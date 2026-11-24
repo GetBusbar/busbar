@@ -336,6 +336,8 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
 
 #[tokio::test]
 async fn day_amendment_reprices_only_the_matching_part_of_month_and_lifetime_budgets() {
+    // The usage reads name the fallback plane's sum `tokens`: declared here, as a plane image would.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     use busbar_kernel::config::groups::LimitWindow;
     use busbar_kernel::governance::WINDOW_MONTH;
 
@@ -368,7 +370,10 @@ async fn day_amendment_reprices_only_the_matching_part_of_month_and_lifetime_bud
             .unwrap();
         assert_eq!(key_view, month);
         assert_eq!(key_view.requests, 2);
-        assert_eq!(key_view.tokens, busbar_contract::Count::from(2 * RAW_COUNT));
+        assert_eq!(
+            key_view.unit_count("tokens"),
+            busbar_contract::Count::from(2 * RAW_COUNT)
+        );
         assert_eq!(key_view.spend_cents, cents);
     };
     assert_spend(&gov, 30).await;

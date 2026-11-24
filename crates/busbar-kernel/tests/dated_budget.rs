@@ -371,7 +371,7 @@ async fn a_lane_added_mid_window_keeps_its_budget_after_restart() {
     let key = team_key(store.as_ref(), "vk_added_lane").await;
     let now = busbar_kernel::store::now().saturating_sub(1);
     edit_card(holder, history_card(10.0));
-    let cost = cost(10.0, 1_000);
+    let cost = cost(10_000, 1_000);
     let team = &cost.group_named("team").expect("configured").buckets[0];
 
     let gov = GovState::new_with_core(store.clone(), None, None)
