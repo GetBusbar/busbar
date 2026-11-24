@@ -188,3 +188,62 @@ fn a_refused_transfer_returns_the_exact_original() {
     assert_eq!(tag_of(&refused.0), 7);
     assert_eq!(q.len(), 0);
 }
+
+/// T-C1, unit class (C.2 second bullet): a unit row is held IN ITS UNIT'S CUSTODY and handed to
+/// the queue by the unit's retirement as a fifth join. While the queue refuses, the row stays
+/// with the unit (the join does not hold, the unit is not retired); once room frees, the row
+/// reaches the chain once, with the bytes it was written with.
+#[tokio::test]
+async fn a_unit_row_stays_in_its_units_custody_until_the_queue_takes_it() {
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    let hold = hold_admin_drain();
+    assert_eq!(
+        crate::persistence::undrained::fill_admin_queue(),
+        MAX_PENDING_AUDIT - OPERATOR_AUDIT_ROOM
+    );
+    let mut rows = UnitAuditRows::default();
+    rows.push(UnitAuditRow::new(
+        "budget_overshoot",
+        "unit:perf-1c-custody",
+        "degraded",
+        "key:custody",
+    ));
+    assert!(
+        !rows.transfer(),
+        "a full queue: the fifth join does not hold"
+    );
+    assert_eq!(rows.len(), 1, "the row stays in the unit's custody");
+    drop(hold);
+    flush_pending().await.expect("the queue drains");
+    assert!(rows.transfer(), "room: the row reaches the queue");
+    assert!(rows.is_empty());
+    flush_pending().await.expect("the row is appended");
+    assert_eq!(
+        AUDIT_LOG
+            .list_filtered(
+                0,
+                10,
+                Some("budget_overshoot"),
+                Some("unit:perf-1c-custody")
+            )
+            .len(),
+        1,
+        "exactly once"
+    );
+}
+
+/// A unit removed by any path but its retirement never takes its rows with it.
+#[test]
+fn unit_rows_dropped_with_their_unit_are_held_by_the_queue() {
+    let mut rows = UnitAuditRows::default();
+    rows.push(UnitAuditRow::new(
+        "budget_overshoot",
+        "unit:dropped",
+        "degraded",
+        "key:k",
+    ));
+    let before = PENDING_AUDIT.lock_rows().queued.len() + PENDING_AUDIT.held_len();
+    drop(rows);
+    let after = PENDING_AUDIT.lock_rows().queued.len() + PENDING_AUDIT.held_len();
+    assert!(after >= before + 1, "the queue took the row");
+}
