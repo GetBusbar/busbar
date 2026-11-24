@@ -1597,3 +1597,7 @@ mod retire_tests;
 #[cfg(test)]
 #[path = "native_open_units_tests.rs"]
 mod open_units_tests;
+
+#[cfg(test)]
+#[path = "native_money_result_tests.rs"]
+mod money_result_tests;
