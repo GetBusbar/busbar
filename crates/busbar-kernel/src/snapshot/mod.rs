@@ -249,8 +249,6 @@ pub const BILLING_TRUNCATED_TOTAL: &str = "busbar_billing_truncated_total";
 /// beyond the last (SESSION-BUDGET-CUT).
 pub const BUDGET_OVERSHOOT_MICROS_TOTAL: &str = "busbar_budget_overshoot_micros_total";
 
-pub const PLUGIN_OBSERVATIONS_DROPPED_TOTAL: &str = "busbar_plugin_observations_dropped_total";
-
 /// DX_OUTSTANDING channel messages with no ask open and no fallback to write them to, dropped.
 pub const PLANE_CHANNEL_UNATTRIBUTED_TOTAL: &str = "busbar_plane_channel_unattributed_total";
 
