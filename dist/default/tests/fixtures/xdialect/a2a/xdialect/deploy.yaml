@@ -8,15 +8,14 @@
 # end answers the card fetch with the cell's script, connect never approves the agent, and the minted key carries no
 # audience and no `agent:` grant. Those FAILs are the harness's, never the plane's.
 #
-# grpc-v10 is an agent whose card declares GRPC only. The harness's far ends speak HTTP/1.1 (http or ws); a gRPC far
-# end is PLUGIN-NEEDS row runner-grpc-far-end, so its far end is written `http` here and every cell to it fails at the
-# case's upstream transport `grpc`.
+# grpc-v10 is an agent whose card declares GRPC only: its far end serves HTTP/2 protobuf calls and HTTP/1.1 card
+# discovery at the same agent URL (the harness's grpc far end).
 far_ends:
   jsonrpc-v03: {transport: http}
   jsonrpc-v10: {transport: http}
   http_json-v03: {transport: http}
   http_json-v10: {transport: http}
-  grpc-v10: {transport: http}
+  grpc-v10: {transport: grpc}
 
 # Each far end serves this card at /.well-known/agent-card.json (and the 0.3 path /.well-known/agent.json) beside the
 # cell's scripted route. `{far_end:<dialect>}` is the far end's base URL. 1.0 cards name supportedInterfaces
