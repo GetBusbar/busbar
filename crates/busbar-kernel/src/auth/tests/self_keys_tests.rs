@@ -1456,6 +1456,106 @@ async fn a_legacy_self_serve_binding_adopts_the_first_provider_that_logs_in() {
     );
 }
 
+/// A provisioner that provisions nothing: the hosted mint's group step, out of the way.
+struct NoGroupProvision;
+
+#[async_trait::async_trait]
+impl super::super::self_keys::SelfGroupProvisioner for NoGroupProvision {
+    async fn ensure_leaf(&self, _leaf: String, _parent: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// FINISH-g4 (8), no takeover across providers: a provider-less (1.5.5) binding is never adopted
+/// by a hosted sign-in. A `github` sign-in whose subject text equals the binding's subject gets no
+/// key from it, issue or refresh, and the row still names no provider; the token exchange 1.5.5
+/// minted through still adopts it, after which the hosted provider stays refused. The hosted mint
+/// is `DeterministicEd25519Keys::new` as `auth::login::issue_self_key` builds it; the exchange
+/// opts in to adopting (`adopting_unnamed`).
+#[tokio::test]
+async fn a_hosted_sign_in_never_adopts_a_provider_less_binding_of_the_same_subject() {
+    use super::super::self_keys::{DeterministicEd25519Keys, SelfServeKeys as _};
+
+    let gov = gov().await;
+    let mint_now = busbar_kernel::store::now();
+    let ttl = Duration::from_secs(3600);
+    // The same subject text two providers can both produce.
+    let subject = principal("4242", &["eng"]);
+
+    let issued = mint_provisioned_self_key(
+        gov.clone(),
+        crate::governance::SelfMintOp::Issue,
+        &subject,
+        "corp",
+        None,
+        mint_now.saturating_add(ttl.as_secs()),
+        mint_now,
+    )
+    .await
+    .expect("issues");
+    let mut legacy = row(&gov, &issued.key_id).await;
+    legacy.idp_provider = None;
+    gov.core_store()
+        .unwrap()
+        .identity()
+        .put_key(&legacy)
+        .await
+        .unwrap();
+    gov.refresh_async().await.unwrap();
+
+    let hosted = || {
+        DeterministicEd25519Keys::new(
+            gov.clone(),
+            "github",
+            "team".to_string(),
+            None,
+            Arc::new(NoGroupProvision),
+        )
+    };
+    assert_eq!(
+        hosted().issue(&subject, ttl).await.unwrap_err(),
+        ExchangeError::Held(SelfMintRefusal::OtherProvider),
+        "a hosted sign-in is refused the provider-less binding, not handed it"
+    );
+    assert_eq!(
+        hosted().refresh(&subject, ttl).await.unwrap_err(),
+        ExchangeError::Held(SelfMintRefusal::OtherProvider),
+        "nor may a hosted refresh rotate it into its own"
+    );
+    let after = row(&gov, &issued.key_id).await;
+    assert_eq!(
+        after.idp_provider, None,
+        "the binding still names no provider"
+    );
+    assert_eq!(
+        after.generation_hash, legacy.generation_hash,
+        "and was not rotated"
+    );
+    assert_eq!(
+        self_rows(&gov, "4242").await.len(),
+        1,
+        "and no second binding was written for the subject"
+    );
+
+    let adopted = mint_provisioned_self_key(
+        gov.clone(),
+        crate::governance::SelfMintOp::Issue,
+        &subject,
+        "corp",
+        None,
+        mint_now.saturating_add(ttl.as_secs()),
+        mint_now,
+    )
+    .await
+    .expect("the token exchange still adopts the provider-less binding (1.5.5 continuity)");
+    assert_eq!(adopted.key_id, issued.key_id);
+    assert_eq!(
+        hosted().issue(&subject, ttl).await.unwrap_err(),
+        ExchangeError::Held(SelfMintRefusal::OtherProvider),
+        "once named, the binding is the exchange provider's and the hosted one stays refused"
+    );
+}
+
 #[tokio::test]
 async fn issued_key_debug_never_leaks_the_live_token() {
     let rb = bindings("test-idp-double", "eng", Some("team"));
