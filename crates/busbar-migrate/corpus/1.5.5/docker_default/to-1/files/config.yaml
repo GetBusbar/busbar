@@ -34,8 +34,6 @@ auth:
       "*":
         allowed_pools:
         - "*"
-        allow_caller_credential:
-        - "*"
 
 providers:
   anthropic:
