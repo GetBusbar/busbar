@@ -13,7 +13,9 @@ use super::Node;
 use busbar_contract::caps::ReasonCode;
 use busbar_kernel::persistence::journal::runtime::RuntimeJournal;
 use busbar_kernel::refusal::ClientRefusal;
+use std::future::Future;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 #[cfg(test)]
 #[path = "money_gate_tests.rs"]
@@ -72,5 +74,23 @@ impl Node {
     #[must_use]
     pub(crate) fn money_refusals(&self) -> u64 {
         self.money_refusals.load(Ordering::Relaxed)
+    }
+}
+
+impl Node {
+    /// The core flusher as the control runtime runs it, watched ([`Self::watched`]).
+    pub(crate) fn run_watched_core_flusher(self: Arc<Self>) -> impl Future<Output = ()> + Send {
+        let flusher = Arc::clone(&self).run_core_flusher();
+        self.watched(flusher)
+    }
+
+    /// `flusher`, watched from the moment it is made: if it ends any way but its own stop
+    /// return (MAIN-RUNTIME designer binding 1).
+    pub(crate) fn watched<F>(self: Arc<Self>, flusher: F) -> impl Future<Output = ()> + Send
+    where
+        F: Future<Output = ()> + Send,
+    {
+        drop(self);
+        flusher
     }
 }
