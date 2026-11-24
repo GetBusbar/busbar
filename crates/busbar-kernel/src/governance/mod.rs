@@ -8,7 +8,7 @@ use foldhash::{HashMap, HashMapExt};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
-/// The serving card and the UTC day in which the underlying unit arrived.
+/// The serving rate card and the UTC day in which the underlying unit arrived.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct BudgetEra {
     pub(crate) raw: RawRateEra,
@@ -153,7 +153,7 @@ mod lane_cell_seal {
             flushed: BTreeMap<String, Count>,
             flushed_era: BTreeMap<String, Count>,
         ) -> Option<Self> {
-            Self::in_cohort(model, era.into(), cur, flushed, flushed_era)
+            Self::in_cohort(lane, era.into(), cur, flushed, flushed_era)
         }
 
         pub(crate) fn cohort(&self) -> super::BudgetEra {
@@ -376,26 +376,26 @@ impl BudgetCell {
         era: RawRateEra,
         units: &std::collections::BTreeMap<String, Count>,
     ) -> Result<(), CountError> {
-        self.accrue_cohort(model, era.into(), units)
+        self.accrue_cohort(lane, era.into(), units)
     }
 
     fn accrue_cohort(
         &mut self,
-        model: &str,
+        lane: &str,
         era: BudgetEra,
         units: &std::collections::BTreeMap<String, Count>,
     ) -> Result<(), CountError> {
-        self.check_accrual(model, units)?;
+        self.check_accrual(lane, units)?;
         if let Some(branch) = self.correction.as_deref() {
-            branch.accepted.check_accrual(model, units)?;
+            branch.accepted.check_accrual(lane, units)?;
         }
-        self.mutate(|cell| cell.add_checked_cohort(model, era, units));
+        self.mutate(|cell| cell.add_checked_cohort(lane, era, units));
         Ok(())
     }
 
     fn check_accrual(
         &self,
-        model: &str,
+        lane: &str,
         units: &std::collections::BTreeMap<String, Count>,
     ) -> Result<(), CountError> {
         for (k, v) in units {
@@ -406,7 +406,7 @@ impl BudgetCell {
                 // The durable plain row sums every day and era for this lane and class.
                 self.lanes
                     .iter()
-                    .filter(|m| &*m.lane == model)
+                    .filter(|m| &*m.lane == lane)
                     .filter_map(|m| m.cur.get(k))
                     .try_fold(*v, |total, n| total.checked_add(*n))?;
             }
@@ -416,14 +416,14 @@ impl BudgetCell {
 
     fn add_checked_cohort(
         &mut self,
-        model: &str,
+        lane: &str,
         era: BudgetEra,
         units: &std::collections::BTreeMap<String, Count>,
     ) {
         let at = self
             .lanes
             .iter()
-            .position(|m| &*m.lane == model && m.cohort() == era);
+            .position(|m| &*m.lane == lane && m.cohort() == era);
         let checked = "sum checked before the cell changed";
         let Some(i) = at else {
             // An all-zero accrual leaves the cell alone: a row with no count carries nothing,
@@ -437,7 +437,7 @@ impl BudgetCell {
             }
             if !cur.is_empty() {
                 self.lanes.extend(LaneCell::in_cohort(
-                    model.into(),
+                    lane.into(),
                     era,
                     cur,
                     Default::default(),
@@ -595,7 +595,7 @@ pub(crate) fn era_lane(era: RawRateEra, model: &str) -> String {
     era_text(format_args!("{}{ERA_LANE_SEP}{model}", EraTag(era)))
 }
 
-/// Format 2 writes one disjoint contribution per recorded day and original card.
+/// Format 2 writes one disjoint contribution per recorded day and original rate card.
 const BUDGET_DAY_PREFIX: &str = "busbar.budget-day.v1:";
 
 struct CohortTag(BudgetEra);
@@ -613,8 +613,8 @@ pub(crate) fn cohort_tag(cohort: BudgetEra) -> String {
     era_text(CohortTag(cohort))
 }
 
-pub(crate) fn cohort_model(cohort: BudgetEra, model: &str) -> String {
-    era_text(format_args!("{}{ERA_LANE_SEP}{model}", CohortTag(cohort)))
+pub(crate) fn cohort_lane(cohort: BudgetEra, lane: &str) -> String {
+    era_text(format_args!("{}{ERA_LANE_SEP}{lane}", CohortTag(cohort)))
 }
 
 pub(crate) fn parse_cohort_tag(tag: &str) -> RecordStoreResult<Option<BudgetEra>> {
@@ -2182,7 +2182,7 @@ pub(crate) fn rendered_error<E>(
     wrap(crate::cold::governance::state::mod_error_text(&error))
 }
 
-/// The ascending, de-duplicated union of two ascending streams (two maps' keys), merged lazily:
+/// The ascending, de-duplicated union of two ascending sequences (two maps' keys), merged lazily:
 /// the same sequence as collecting both into a `BTreeSet`, without building one.
 pub(crate) fn sorted_union<T: Ord, A, B>(a: A, b: B) -> impl Iterator<Item = T>
 where

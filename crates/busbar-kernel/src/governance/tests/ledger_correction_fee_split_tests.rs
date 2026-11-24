@@ -202,7 +202,7 @@ fn correction_custody_transfers_model_and_fee_debt_only_within_the_same_day() {
             .usage_units[class]
     };
     for (cohort, n) in [(a, 2), (b, 1)] {
-        assert_eq!(value(cohort_model(cohort, "m"), "input"), n * 1_000_000);
+        assert_eq!(value(cohort_lane(cohort, "m"), "input"), n * 1_000_000);
         assert_eq!(value(cohort_tag(cohort), ERA_FEE_UNIT), n * 1_000_000);
     }
     for branch in [before, accepted] {

@@ -530,7 +530,7 @@ async fn selected_replay_refuses_an_incomplete_or_changed_terminal_vector() {
 
 #[tokio::test]
 async fn terminal_budget_rows_use_the_signed_snapshot_recipe_and_preserve_old_operations() {
-    use crate::governance::{cohort_model, era_bucket, era_lane, BudgetEra};
+    use crate::governance::{cohort_lane, era_bucket, era_lane, BudgetEra};
     let gov = governance().await;
     let mut ordinary = unit(1);
     ordinary.ended = true;
@@ -556,7 +556,7 @@ async fn terminal_budget_rows_use_the_signed_snapshot_recipe_and_preserve_old_op
             assert_eq!(plain.2.lanes.len(), dated_row.2.lanes.len());
             for (source, target) in plain.2.lanes.iter().zip(&dated_row.2.lanes) {
                 let name = if dated {
-                    cohort_model(BudgetEra::at(snapshot.era(), 86_399), &source.lane)
+                    cohort_lane(BudgetEra::at(snapshot.era(), 86_399), &source.lane)
                 } else {
                     era_lane(snapshot.era(), &source.lane)
                 };

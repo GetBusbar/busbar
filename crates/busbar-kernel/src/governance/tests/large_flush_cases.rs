@@ -366,7 +366,7 @@ async fn raw_entry_identity_survives_unknown_budget_flush_and_later_same_timesta
             .await
             .unwrap();
         for (era, expected) in [(old, CONCURRENT_INPUT), (new, NEXT_INPUT)] {
-            let name = cohort_model(BudgetEra::at(era, now), MODEL);
+            let name = cohort_lane(BudgetEra::at(era, now), MODEL);
             let segment = dated.lanes.iter().find(|row| row.lane == name).unwrap();
             assert_eq!(
                 Count::from_stored(
@@ -391,7 +391,7 @@ async fn raw_entry_identity_survives_unknown_budget_flush_and_later_same_timesta
             .1
             .iter()
             .flat_map(|(_, _, delta)| &delta.lanes)
-            .all(|row| row.lane != cohort_model(BudgetEra::at(new, now), MODEL)));
+            .all(|row| row.lane != cohort_lane(BudgetEra::at(new, now), MODEL)));
     }
 }
 
@@ -439,7 +439,7 @@ async fn source_days_and_historical_remainders_survive_native_flush_and_hydratio
     assert_eq!(dated.lanes.len(), 8);
     for (cohort, count) in &cohorts[1..] {
         for (name, unit, expected) in [
-            (cohort_model(*cohort, MODEL), "input", *count),
+            (cohort_lane(*cohort, MODEL), "input", *count),
             (cohort_tag(*cohort), ERA_FEE_UNIT, 1),
         ] {
             let row = dated.lanes.iter().find(|row| row.lane == name).unwrap();

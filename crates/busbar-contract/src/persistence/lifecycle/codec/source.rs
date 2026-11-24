@@ -573,7 +573,7 @@ mod tests {
                 .map(|window| HistoricalFact::Usage {
                     bucket: bucket.into(),
                     window,
-                    model: model.into(),
+                    lane: model.into(),
                     requests: RequestAggregation::Sum,
                     ledger: ledger.clone(),
                     role: AccountingRole::Exact,

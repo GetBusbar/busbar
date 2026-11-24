@@ -650,11 +650,11 @@ async fn amendments_from_two_writers_guard_the_whole_window_and_keep_applied_rep
     applied(&first, first.prepare(future, false).await.unwrap()).await;
 
     let mut flat_fee = amendment(2, key(1), 50, 75);
-    flat_fee.card.per_request_fee = 10;
+    flat_fee.rate_card.per_request_fee = 10;
     let mut plane_fee = amendment(3, key(1), 25, 100);
     plane_fee.writer = 7;
-    plane_fee.card.per_request_fee = 1;
-    plane_fee.card.plane_fees.insert(
+    plane_fee.rate_card.per_request_fee = 1;
+    plane_fee.rate_card.plane_fees.insert(
         "llm".into(),
         PlaneFees {
             per_request: 4,
@@ -704,7 +704,7 @@ async fn amendments_from_two_writers_guard_the_whole_window_and_keep_applied_rep
     assert_eq!(view.rate_card_at(74).unwrap().1.fee(), 10);
     assert_eq!(view.rate_card_at(75).unwrap().0, key(3));
     assert_eq!(
-        snapshot.entries[&key(3)].card.plane_fees["llm"].per_request,
+        snapshot.entries[&key(3)].rate_card.plane_fees["llm"].per_request,
         4
     );
 }

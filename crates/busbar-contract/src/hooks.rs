@@ -267,7 +267,7 @@ impl RoutingDecision {
 }
 
 /// Replacement request messages and injected function definitions from a hook's `rewrite` reply.
-/// The target protocol renders these dialect-agnostic JSON arrays.
+/// The target protocol renders these protocol-agnostic JSON arrays.
 ///
 /// The legacy [`parse_rewrite`](crate::hook_wire::reply::parse_rewrite) returns `None`
 /// when the reply's array fields fail its shape checks.

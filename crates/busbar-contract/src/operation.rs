@@ -194,12 +194,11 @@ impl OpVerb {
         OpVerb::CONTROL,
     ];
 
-    /// Build an `Invoke` constant with a protocol-specific name.
-    const fn named_invoke(name: &'static str) -> OpVerb {
-        OpVerb::Verb {
-            op: OpShape::Invoke,
-            name,
-        }
+    /// A PLANE-DECLARED verb: one of the core's shapes plus the plane's own wire word. `const` and
+    /// `'static` so it is meant to seed a `const` in the declaring plane's module, never a word read off
+    /// a request.
+    pub const fn declared(op: OpShape, name: &'static str) -> OpVerb {
+        OpVerb::Verb { op, name }
     }
 
     /// Build the generic verb for a shape using the shape's own name.

@@ -48,6 +48,11 @@ pub(crate) struct Entry {
     pub issuer_paths: Vec<String>,
     /// The well-known protected-resource paths of that protocol, which a plane never states (S7).
     pub resource_paths: Vec<String>,
+    /// The names the plugin once gave its provider protocol word (`protocol_word_names:`): S13 reads an
+    /// expression so named as one protocol word (`protocol_opaque.rs`).
+    pub protocol_word_names: Vec<String>,
+    /// The names it once gave a list of them (`protocol_list_names:`, S13).
+    pub protocol_list_names: Vec<String>,
 }
 
 /// The entries and the excluded repo list of a `plugins.yaml`.
@@ -57,6 +62,9 @@ pub(crate) struct Registry {
     pub excluded: Vec<String>,
     /// Core's compound words a plugin's vocabulary word may sit inside (`core_compounds:`).
     pub core_compounds: Vec<String>,
+    /// Words core's own kinds define, which S2 leaves to core even where a plugin claims one (`core_kind_words:`,
+    /// PM ruling ZERO-WAVE R1).
+    pub core_kind_words: Vec<String>,
 }
 
 fn strip_comment(value: &str) -> &str {
@@ -95,6 +103,8 @@ pub(crate) fn parse_registry(text: &str) -> Registry {
         if indent == 0 {
             if let Some(rest) = trimmed.strip_prefix("core_compounds:") {
                 registry.core_compounds = inline_list(strip_comment(rest));
+            } else if let Some(rest) = trimmed.strip_prefix("core_kind_words:") {
+                registry.core_kind_words = inline_list(strip_comment(rest));
             }
             in_excluded = trimmed.split(':').next() == Some("excluded_repos");
             continue;
@@ -140,6 +150,10 @@ pub(crate) fn parse_registry(text: &str) -> Registry {
             entry.issuer_paths = inline_list(strip_comment(rest));
         } else if let Some(rest) = trimmed.strip_prefix("resource_paths:") {
             entry.resource_paths = inline_list(strip_comment(rest));
+        } else if let Some(rest) = trimmed.strip_prefix("protocol_word_names:") {
+            entry.protocol_word_names = inline_list(strip_comment(rest));
+        } else if let Some(rest) = trimmed.strip_prefix("protocol_list_names:") {
+            entry.protocol_list_names = inline_list(strip_comment(rest));
         }
     }
     registry
