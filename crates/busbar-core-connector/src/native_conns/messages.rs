@@ -133,7 +133,7 @@ impl Exchange {
         let flags = match next.send(message) {
             Ok(flags) => flags,
             Err(Refusal::NotOpen) => return Err(ConnError::Closed),
-            Err(Refusal::Sequence | Refusal::Transport) => return Err(ConnError::Refused),
+            Err(_) => return Err(ConnError::Refused),
         };
         match conn.poll_send_message(cx, stream, bytes, flags) {
             Poll::Pending | Poll::Ready(Ok(0)) if !bytes.is_empty() => Err(ConnError::Pending),
