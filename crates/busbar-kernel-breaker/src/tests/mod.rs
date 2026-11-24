@@ -826,6 +826,16 @@ fn dropping_armed_guard_releases_probe() {
     );
 }
 
+#[test]
+fn releasing_retired_probe_preserves_retirement() {
+    let unit = BreakerUnit::new();
+    let d = DestinationId::new(0);
+    let epoch = win_probe(&unit, d);
+    unit.retire_destination(d);
+    unit.release_probe("", d, epoch);
+    assert_eq!(unit.lifetime(d), None);
+}
+
 /// A STALLED guard (it won an earlier probe, whose outcome was since recorded, and a newer probe
 #[test]
 fn stalled_guard_does_not_release_a_newer_probe() {
