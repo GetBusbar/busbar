@@ -593,7 +593,8 @@ async fn a_stream_cut_by_its_far_end_bills_and_meters_what_its_plane_ledgered() 
         Count::from(40u64),
         "every token the plane ledgered bills"
     );
-    assert!(spend >= 5, "and the fee its plane reported stands: {spend}");
+    assert_eq!(spend, 5, "the reported fee is charged exactly once");
+    assert_eq!(metered(row, busbar_contract::plane::PER_REQUEST), 1_000_000);
     let u = r
         .gov
         .derived_bucket_usage_async(&r.cost, &r.key.id, WINDOW_TOTAL, true, NOW)
@@ -2176,11 +2177,36 @@ async fn rejected_reserved_adoption_returns_the_unchanged_real_token_for_retry_o
             (0, 0, 5)
         );
         r.money.open(UnitKey::new(2), r.unit.clone());
+        let existing_report = [UnitCount {
+            class: INPUT,
+            source: UNITS_ESTIMATED,
+            amount: 17,
+        }];
+        let _ = r.money.checkpoint(&ctx(2), &existing_report);
+        let existing_checkpoint = exit_evidence(&r)
+            .into_iter()
+            .find(|open| open.unit == UnitKey::new(2))
+            .unwrap()
+            .checkpoint;
         let returned = match adopt(&r, reservation, 2) {
             Err(returned) => returned,
             Ok(()) => panic!("existing destination must not be replaced"),
         };
         let (_, reservation) = returned.into_parts();
+        let preserved = exit_evidence(&r)
+            .into_iter()
+            .find(|open| open.unit == UnitKey::new(2))
+            .unwrap();
+        assert_eq!(preserved.checkpoint, existing_checkpoint);
+        assert_eq!(
+            preserved
+                .reported
+                .iter()
+                .map(|count| (count.class, count.source, count.amount))
+                .collect::<Vec<_>>(),
+            [(INPUT, UNITS_ESTIMATED, 17)],
+            "rejection preserves the occupied unit's facts"
+        );
         assert_eq!(
             r.money.serving(UnitKey::new(2), str::to_owned).as_deref(),
             Some("m")
@@ -2949,8 +2975,8 @@ async fn open_at_exit_reports_a_unit_open_at_shutdown_once_and_never_once_ended(
     assert!(exit_evidence(&r).is_empty());
 }
 
-/// SHUTDOWN-HANG 8.13: at the instant the gate's live count returns to 0 (seen from a second
-/// thread spinning on it), the unit's terminal checkpoint is already in the book as `ended`; and
+/// SHUTDOWN-HANG 8.13: synchronously at the gate's release, the terminal checkpoint
+/// is already in the book as `ended`; and
 /// while the unit runs, its exit line carries the staged revision and no persisted one.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_live_count_falls_only_after_the_terminal_stage() {
@@ -2990,22 +3016,23 @@ async fn the_live_count_falls_only_after_the_terminal_stage() {
         );
         drop(exit);
 
-        let gate = Arc::clone(r.gov.admissions());
         let gov = Arc::clone(&r.gov);
-        let spinner = std::thread::spawn(move || {
-            while gate.live() != 0 {
-                std::hint::spin_loop();
-            }
-            gov.unit_checkpoint_states()
+        let (observed, observation) = std::sync::mpsc::channel();
+        r.gov.admissions().observe_next_release(move || {
+            let ended = gov
+                .unit_checkpoint_states()
                 .into_iter()
                 .find(|state| state.id == checkpoint)
-                .map(|state| state.ended)
+                .map(|state| state.ended);
+            observed.send((gov.admissions().live(), ended)).unwrap();
         });
         r.money.settle_end_as(unit, ended(200, false));
         assert_eq!(
-            spinner.join().unwrap(),
-            Some(true),
-            "the ended entry was staged before the grant's count fell"
+            observation
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap(),
+            (0, Some(true)),
+            "the ended entry is staged at release, before settlement can continue"
         );
     }
 }
