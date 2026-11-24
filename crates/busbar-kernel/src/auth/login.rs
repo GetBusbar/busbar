@@ -35,6 +35,10 @@ use crate::state::{App, AppHandle};
 pub(crate) struct NativeDoor {
     pub(crate) port: Arc<dyn AuthPort>,
     pub(crate) kind: LoginKind,
+    /// The generation's `public_url` as the bind checked it (an absolute `https` URL, `http` only
+    /// for a loopback host, no user info): a bound method has one, so no hosted-login step reads
+    /// the optional field again.
+    pub(crate) public_url: Arc<str>,
 }
 
 /// One resolved hosted-login method (`identity-providers.<name>` with a `browser_login` block)
@@ -330,6 +334,9 @@ pub struct LoginMethodView {
     pub presentation: Option<busbar_contract::auth_calls::LoginPresentation>,
     /// Redirect or credential, as its describe facts state it.
     pub login_kind: LoginKind,
+    /// The generation's `public_url` as the bind checked it: the base of the redirect address
+    /// `<public_url>/auth/token` and the `base_url` the pages name.
+    pub public_url: Arc<str>,
 }
 
 fn method_view(name: &str, m: &LoginMethod) -> Option<LoginMethodView> {
@@ -339,6 +346,7 @@ fn method_view(name: &str, m: &LoginMethod) -> Option<LoginMethodView> {
         has_button: m.has_button,
         presentation: None,
         login_kind: door.kind,
+        public_url: Arc::clone(&door.public_url),
     })
 }
 
@@ -381,11 +389,11 @@ pub struct RedirectStart {
     pub sealed_state: String,
 }
 
-/// Whether `redirect_uri` is this generation's own, `<public_url>/auth/token`: the only address a
-/// redirect login sends the identity provider's answer to (never one a request names). Any other
-/// is never handed to a plugin.
-fn own_redirect_uri(app: &App, redirect_uri: &str) -> bool {
-    redirect_uri == crate::cold::auth::login::token_redirect_uri(app.public_url.as_deref())
+/// Whether `redirect_uri` is `door`'s own, `<public_url>/auth/token` under the public URL its bind
+/// checked: the only address a redirect login sends the identity provider's answer to (never one
+/// a request names). Any other is never handed to a plugin.
+fn own_redirect_uri(door: &NativeDoor, redirect_uri: &str) -> bool {
+    redirect_uri.strip_prefix(&*door.public_url) == Some("/auth/token")
 }
 
 /// BEGIN of a redirect login, told apart as [`LoginJudged`] when no redirect was started.
@@ -405,7 +413,7 @@ pub(crate) async fn begin_redirect_judged(
     if !offers(door.kind, LOGIN_BEGIN) {
         return Err(LoginJudged::Plugin(LoginOutcome::Reject));
     }
-    if !own_redirect_uri(app, redirect_uri) {
+    if !own_redirect_uri(door, redirect_uri) {
         return Err(LoginJudged::NotRun);
     }
     let step = LoginIn::Begin {
@@ -495,7 +503,7 @@ pub async fn complete_redirect(
     if !offers(door.kind, LOGIN_COMPLETE) {
         return (LoginJudged::Plugin(LoginOutcome::Reject), None);
     }
-    if !own_redirect_uri(app, redirect_uri) {
+    if !own_redirect_uri(door, redirect_uri) {
         return (LoginJudged::NotRun, None);
     }
     let Some(state) = seal_key(app).open(&binding(method, state_key), sealed_state) else {
