@@ -170,24 +170,25 @@ struct EntryJson<C> {
     writer: u64,
     #[serde(default)]
     set: Vec<String>,
-    card: C,
+    #[serde(rename = "card")]
+    rate_card: C,
     #[serde(default)]
     correction: Option<String>,
 }
 
-/// An entry whose card records no sum members: the original encoding, byte for byte.
+/// An entry whose rate card records no sum members: the original encoding, byte for byte.
 const ENTRY_V1: u32 = 1;
-/// An entry whose card records the member classes each sum it prices was expanded to when it was
+/// An entry whose rate card records the member classes each sum it prices was expanded to when it was
 /// applied (`RateCardFields::sums`): the history prices it by those members, never by the sums
-/// installed when it is read. An entry of a card that prices no sum stays version 1, so its bytes
+/// installed when it is read. An entry of a rate card that prices no sum stays version 1, so its bytes
 /// and digest are unchanged. A version 1 entry that prices a sum needs no conversion: no released
 /// version wrote one (rate-card sums are new in 1.6.0, unreleased; a pre-release store is
 /// unsupported).
 const ENTRY_V2_SUMS: u32 = 2;
 
-/// The version an entry of `card` is written as, and must be read as.
-fn entry_version(card: &RateCardFields) -> u32 {
-    if card.sums.is_some() {
+/// The version an entry of `fields` is written as, and must be read as.
+fn entry_version(fields: &RateCardFields) -> u32 {
+    if fields.sums.is_some() {
         ENTRY_V2_SUMS
     } else {
         ENTRY_V1
@@ -208,7 +209,7 @@ impl StoredEntry {
             base: self.base.map(|k| k.hex()),
             writer: self.writer,
             set: self.set_fields.clone(),
-            card: rate_card,
+            rate_card,
             correction: self.correction.as_deref().map(hex::encode),
         };
         json::to_vec(&json).unwrap_or_default()
@@ -224,12 +225,12 @@ impl StoredEntry {
             ));
         }
         let rate_card = RateCardFields::from_bytes(
-            &busbar_contract::json::to_vec(&json.card)
+            &busbar_contract::json::to_vec(&json.rate_card)
                 .map_err(|e| format!("rate-card entry {key}: {e}"))?,
         )?;
         if json.v != entry_version(&rate_card) {
             return Err(format!(
-                "rate-card entry {key}: version {} does not match its card (recorded sum members \
+                "rate-card entry {key}: version {} does not match its fields (recorded sum members \
                  are version {ENTRY_V2_SUMS} exactly)",
                 json.v
             ));

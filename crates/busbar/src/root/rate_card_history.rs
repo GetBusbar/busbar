@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) fn digest_hex(card: &RateCardFields) -> String {
     hex::encode(card.digest())
 }
-/// A stored rate-history entry's card as the history prices it: each sum by the members the entry
+/// A stored rate-history entry's rate card as the history prices it: each sum by the members the entry
 /// recorded when it was applied ([`RateCardFields::recorded_rates`]), never by the sums installed
 /// at rebuild time (boot, a new node, re-pricing past rows).
 pub fn rate_card_of(rate_card: &RateCardFields) -> busbar_kernel_ledger::cost::RateCard {

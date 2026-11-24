@@ -6,7 +6,10 @@ use super::{
     Activation, EntryAuthor, Outcome, Phase, PricePlan, Snapshot, StoredEntry, StoredIntent,
     VoidRecord,
 };
-use crate::{config::card::RateCardFields, persistence::facade::CoreStore};
+use crate::{
+    config::card::{sha256, RateCardFields},
+    persistence::facade::CoreStore,
+};
 use busbar_kernel_ledger::cost::{EntryKey, History, RateCard};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -258,7 +261,7 @@ impl PriceTableStore {
         let mut identity = authority.writer.to_vec();
         identity.extend_from_slice(&authority.execution_epoch.to_be_bytes());
         identity.extend_from_slice(&node.to_be_bytes());
-        let digest = crate::config::card::sha256(&identity);
+        let digest = sha256(&identity);
         Ok(Arc::new(Self {
             store,
             node,
@@ -799,7 +802,7 @@ impl PriceTableStore {
         origin: &str,
         recovery: bool,
     ) -> Result<PreparedRateCard, String> {
-        // The card as it enters the history: every sum it prices with the members it is priced by
+        // The rate card as it enters the history: every sum it prices with the members it is priced by
         // now, so the entry keeps that price whatever a later plane image declares. Compared as
         // recorded, a configuration a changed sum re-prices is a new dated entry from now on.
         let recorded = rate_card.with_sums_recorded();
@@ -964,9 +967,9 @@ impl PriceTableStore {
                 "the rate-card history is not loaded".into(),
             ));
         }
-        // An amendment edits a stored card, which keeps the sum members it recorded; a card that
+        // An amendment edits a stored rate card, which keeps the sum members it recorded; a rate card that
         // records none (it prices no sum, or was built outside the history) records the members
-        // the installed sums give it now, as a configured card does (`prepare_with`).
+        // the installed sums give it now, as a configured rate card does (`prepare_with`).
         let rate_card = rate_card.with_sums_recorded();
         let (from, until) = window;
         let author = EntryAuthor::Amend {
