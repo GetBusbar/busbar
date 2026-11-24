@@ -50,6 +50,9 @@ pub enum Work {
     /// One pass over the records of a plane answer by the host (the envelope check, a decode walk, a
     /// preparation check): the work-budget gate holds it to one per [`Work::PlaneAnswer`].
     PlaneAnswerWalk,
+    /// One TCP connect begun toward an upstream (every native dial and fallback goes through
+    /// one `socket::connect`): a request that reuses a live connection counts none.
+    UpstreamConnect,
 }
 
 #[cfg(feature = "test-support")]
@@ -71,6 +74,8 @@ static SHARED_LOCKS: AtomicU64 = AtomicU64::new(0);
 static PLANE_ANSWERS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static PLANE_ANSWER_WALKS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "test-support")]
+static UPSTREAM_CONNECTS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static ALLOCATION_SOURCE: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
 
@@ -98,6 +103,7 @@ pub fn tally(work: Work) {
             Work::SharedLock => &SHARED_LOCKS,
             Work::PlaneAnswer => &PLANE_ANSWERS,
             Work::PlaneAnswerWalk => &PLANE_ANSWER_WALKS,
+            Work::UpstreamConnect => &UPSTREAM_CONNECTS,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
@@ -129,6 +135,8 @@ pub struct Tally {
     pub plane_answers: u64,
     /// Passes over the records of those answers.
     pub plane_answer_walks: u64,
+    /// TCP connects begun toward an upstream.
+    pub upstream_connects: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -146,6 +154,7 @@ impl Tally {
             digest_bytes: busbar_crypto::work::read().1,
             plane_answers: PLANE_ANSWERS.load(Ordering::Relaxed),
             plane_answer_walks: PLANE_ANSWER_WALKS.load(Ordering::Relaxed),
+            upstream_connects: UPSTREAM_CONNECTS.load(Ordering::Relaxed),
         }
     }
 
@@ -168,6 +177,9 @@ impl Tally {
             plane_answer_walks: self
                 .plane_answer_walks
                 .wrapping_sub(earlier.plane_answer_walks),
+            upstream_connects: self
+                .upstream_connects
+                .wrapping_sub(earlier.upstream_connects),
         }
     }
 }
