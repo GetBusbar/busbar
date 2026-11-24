@@ -205,7 +205,16 @@ impl Context {
         }
         if let Some(execution) = &self.native {
             let generation = self.retained_generation().ok_or(TxnError::Forbidden)?;
-            let door = execution.door_for(generation).ok_or(TxnError::Forbidden)?;
+            // On the generation it was admitted on, the admission stands as admitted. Once a
+            // later generation serves (a config effect queued behind a publication), it is
+            // re-judged against that generation's authority: a revoked provider, credential,
+            // binding or ceiling denies it before its effect, never after a committed receipt.
+            let door = if std::ptr::eq(generation.as_ref(), app) {
+                execution.door_for(generation)
+            } else {
+                execution.current_door(generation, app)
+            }
+            .ok_or(TxnError::Forbidden)?;
             return Ok(Authority {
                 full_operator: full_operator(&door),
             });
