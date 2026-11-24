@@ -123,6 +123,17 @@ fn usage_series_equals_daily_sum() {
 
 #[test]
 fn usage_group_by_each_dim() {
+    // An unqualified lane's row is read under the fallback plane; core names none of its own.
+    use busbar_kernel::test_hooks::member_sets::{bind, Described};
+    bind(&[Described {
+        key: "series-fallback",
+        fallback: true,
+        root_term: "series_fallback",
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        scope_kinds: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+    }]);
     let rows = vec![(
         D1,
         vec![
