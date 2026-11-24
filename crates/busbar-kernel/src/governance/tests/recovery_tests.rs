@@ -1950,3 +1950,56 @@ async fn new_child_still_selected_after_fast_exit() {
         "the already selected parent revision is not persisted again"
     );
 }
+
+/// XRAY2-8: one flusher tick, plus the budget flight capture it runs for a dirty cell, deep-clones
+/// (payload included) no more recovery events out of a book holding sixteen retained Settled
+/// operations than out of a book holding one. The tick's cost follows the work it drives, never
+/// the size of the book.
+#[tokio::test]
+async fn a_flush_tick_clones_no_more_recovery_events_as_the_book_grows() {
+    async fn tick_clones(retained: usize) -> u64 {
+        use super::super::{ExactUsageDelta, GovState};
+        let gov = GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .unwrap();
+        gov.attach_recovery_sink(Arc::new(Journal::default()))
+            .await
+            .unwrap();
+        gov.resume_raw_recovery().await.unwrap();
+        for requests in 1..=retained {
+            let intent = raw_intent(&gov, requests as i128).await;
+            gov.drive_raw_recovery(intent.operation_id).await.unwrap();
+            assert_eq!(
+                gov.recovery_event(intent.operation_id).unwrap().state,
+                RecoveryState::Settled
+            );
+        }
+        assert_eq!(
+            gov.recovery_book.entries.lock().unwrap().len(),
+            retained,
+            "every settled operation is still held by the book"
+        );
+        let before = super::book_event_clones_on_this_thread();
+        gov.flush_budgets().await;
+        let settled = gov.capture_foreign_settled_snapshot().await;
+        gov.capture_usage_recovery(
+            "another-bucket",
+            0,
+            ExactUsageDelta {
+                requests: 1,
+                ..Default::default()
+            },
+            ExactUsageDelta::default(),
+            &settled,
+            crate::store::now_ms(),
+        )
+        .unwrap();
+        super::book_event_clones_on_this_thread() - before
+    }
+    let small = tick_clones(1).await;
+    let large = tick_clones(16).await;
+    assert_eq!(
+        large, small,
+        "a tick deep-cloned {large} recovery events from a book of 16 and {small} from a book of 1"
+    );
+}

@@ -466,7 +466,7 @@ impl GovState {
     }
 
     pub(crate) fn has_unsettled_raw_bucket(&self, bucket: &str) -> RecordStoreResult<bool> {
-        for event in self.selected_recovery_events() {
+        for event in self.selected_recovery_snapshot() {
             if event.kind == RecoveryKind::Usage && event.state != RecoveryState::Settled {
                 let custody: UsageCustody = decode(&event.payload)?;
                 if custody.bucket == bucket {
@@ -481,11 +481,11 @@ impl GovState {
         let mut first_error = None;
         loop {
             let before: Vec<([u8; 16], u64)> = self
-                .selected_recovery_events()
+                .selected_recovery_snapshot()
                 .iter()
                 .map(|event| (event.operation_id, event.revision))
                 .collect();
-            for event in self.selected_recovery_events() {
+            for event in self.selected_recovery_snapshot() {
                 if let Err(error) = self.select_recovery_children(&event, true).await {
                     first_error.get_or_insert(error);
                     continue;
@@ -497,7 +497,7 @@ impl GovState {
                 }
             }
             let after: Vec<([u8; 16], u64)> = self
-                .selected_recovery_events()
+                .selected_recovery_snapshot()
                 .iter()
                 .map(|event| (event.operation_id, event.revision))
                 .collect();
@@ -1193,7 +1193,7 @@ impl GovState {
         let epoch = self.recovery_selection_epoch();
         let (correction_plain, correction_dated) =
             self.quarantined_correction_negative_capacity(bucket, window)?;
-        let observations = self.selected_recovery_events();
+        let observations = self.selected_recovery_snapshot();
         if epoch != self.recovery_selection_epoch() {
             return Err(invalid("selected raw custody changed during capture"));
         }
@@ -1250,7 +1250,7 @@ impl GovState {
                 }
                 let runner = self.recovery_driver(event.operation_id)?;
                 let _running = runner.try_enter().map_err(invalid)?;
-                if self.recovery_event(event.operation_id).as_ref() != Some(event) {
+                if self.recovery_event(event.operation_id).as_ref() != Some(&**event) {
                     return Err(invalid("raw negative owner changed during capture"));
                 }
                 let (negative_plain, negative_dated) = negative.deltas();
@@ -1670,7 +1670,7 @@ impl GovState {
         if !self.recovery_enabled() {
             return snapshot;
         }
-        for parent in self.selected_recovery_events() {
+        for parent in self.selected_recovery_snapshot() {
             let Ok(links) = decode::<Links>(&parent.payload) else {
                 continue;
             };
