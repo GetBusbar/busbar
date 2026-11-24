@@ -1,0 +1,789 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! RUN-ONCE BILLING, the money side (design RUN-ONCE-BILLING with its AMENDMENT A-G, row IX-D).
+//! Kind-neutral: a RUN is any long-running or background work a plane opened (its run id is the
+//! work id); core names no provider and no plane.
+//!
+//! THE BINDING (amendment A). When a run is created, core appends ONE binding row to the node's
+//! money candidate, keyed by the run id, holding the payer: the creator's charge chain (its
+//! buckets, in chain order), the lane the create was admitted on and the member (the creator's key
+//! id, the metering row's key). The plane never sees it and cannot state another payer. It is
+//! written `Absent`: a duplicate create cannot bind twice. It lives in core's money namespace
+//! ([`RUN_MONEY`]), never in the plane's work record, so the money candidate never spans the work
+//! dataset.
+//!
+//! THE RUN TAIL (rule 4). The request that reads the run's terminal snapshot states its USAGE rows
+//! once (the RUN_USAGE answer record: run id + evidence digest). Core does not put them on that
+//! request's bill: [`RunTail::stated`] builds a [`MoneyTail`] ADDRESSED TO THE BINDING'S CELLS
+//! (every bucket of the payer chain, on the binding's lane), in the window and cohort of the
+//! stating request's admitted reading (amendment G), and its metering row under the member, priced
+//! by the stating node's rate card (the version is in the metering identity, rule 6).
+//!
+//! THE RECEIPT (rule 5, amendment F). Beside the binding, keyed by the same run id, one receipt row
+//! is written `Absent` in the SAME candidate as the run tail's deltas. Its digest is
+//! (run id, class, count) only ([`receipt_digest`]); the evidence digest is recorded, never
+//! compared, so two honest reads of one terminal snapshot never conflict. On a condition conflict
+//! the writer reads the receipts ([`read_runs`]) and judges each entry ([`RunEntry::judge`]):
+//! - absent: the entry did not cause the conflict; it is sent again;
+//! - present with the same digest: ALREADY APPLIED (two polls, two nodes, a retry after a lost
+//!   reply): the run tail is dropped, counted, nothing billed twice;
+//! - present with a DIFFERENT digest: REFUSED (a final snapshot is final; a later change is an
+//!   admin correction): dropped, counted, nothing billed twice, nothing silently replaced;
+//! - present and closed unread (the ceiling passed, amendment D; or the plane stated the usage
+//!   unreadable): any later final is ALREADY APPLIED, counted, bills nothing.
+//!
+//! THE CEILING (amendment D). At the run's expiry the tick closes it ONCE with
+//! [`RunTail::closed`] (reason [`UnreadReason::Expired`]): no money (the create fee is already
+//! billed), a receipt with the usage-unread mark, under the same `Absent` receipt.
+//!
+//! SETTLE ON COMMIT (amendment E). Core settles the work when its receipt is committed, never the
+//! plane: the writer hands every decided entry to [`RunBook`], and the work host takes them with
+//! [`RunBook::settle`] (the hook); [`RunEnd::receipted`] says whether a receipt is in the store.
+//!
+//! The money candidate itself is MW's (governance/batch/commit.rs): it carries the rows of
+//! [`RunEntry::row`] beside the node's own rows and folds each run tail with the node's tails.
+//!
+//! DARK: no production caller until the switch. The items are `pub` on the lib seam (as B1's fold
+//! and MW's writer), so the dark code needs no `dead_code` escape.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use busbar_contract::count::Count;
+use busbar_contract::digest::sha256;
+use busbar_contract::persistence::{
+    Address, ExpectedValue, NamespaceId, Predicate, Read, ReadResult,
+};
+use busbar_contract::Secret;
+
+use super::tail::{
+    CellKey, MeterDelta, MoneyTail, Segment, TailError, MAX_METER_UNITS, MAX_TAIL_TEXT,
+};
+use crate::governance::{MeterIdentity, MeterKey};
+use crate::host_work::{reference_text, Reference};
+use crate::persistence::facade::CoreStore;
+use crate::persistence::keys;
+
+/// Core's run money rows: the binding and the receipt of every run, keyed by the run id. Written by
+/// whichever node creates or states the run; every row is written `Absent`, once.
+pub const RUN_MONEY: NamespaceId = NamespaceId(*b"busbar.moneyrun1");
+const BINDING_TAG: u8 = b'B';
+const RECEIPT_TAG: u8 = b'R';
+const BINDING_VERSION: u8 = 1;
+const RECEIPT_VERSION: u8 = 1;
+/// version | mark | reason | digest 32 | evidence 32 | node be8.
+const RECEIPT_BYTES: usize = 1 + 1 + 1 + 32 + 32 + 8;
+const RECEIPT_DOMAIN: &[u8] = b"busbar.run.receipt.v1";
+const MARK_BILLED: u8 = 1;
+const MARK_UNREAD: u8 = 2;
+const REASON_NONE: u8 = 0;
+const REASON_EXPIRED: u8 = 1;
+const REASON_UNREADABLE: u8 = 2;
+
+/// The most buckets one payer chain names.
+pub const MAX_RUN_CHAIN: usize = 64;
+/// The most run entries (bindings and closes) one money candidate carries; the rest wait a tick.
+pub const MAX_RUNS_PER_CANDIDATE: usize = 256;
+
+/// Why a run row could not be built, read or judged. Nothing is written for any of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunError {
+    /// The instance name is empty or too long.
+    Instance,
+    /// The payer chain is empty, too long, or names a bucket twice or an empty bucket.
+    Chain,
+    /// A lane, member, bucket or class name is empty or too long.
+    Text,
+    /// A stated class is negative, or more classes than one metering row carries.
+    Units,
+    /// A bucket of the payer chain has no window in the stating request's reading.
+    Window(String),
+    /// The stating node's metering identity names another member or lane than the binding.
+    Payer,
+    /// The run tail was refused by the tail's own rules.
+    Tail(TailError),
+    /// A binding or receipt row that is not canonical.
+    Corrupt,
+    /// A row key could not be framed.
+    Key,
+    /// One candidate would write the same run row twice.
+    Duplicate,
+    /// The run rows could not be read.
+    Read(String),
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Instance => f.write_str("a run names no instance, or a name past its bound"),
+            Self::Chain => {
+                f.write_str("a run's payer chain is empty, too long or repeats a bucket")
+            }
+            Self::Text => f.write_str("a run names an empty name or a name past its bound"),
+            Self::Units => f.write_str("a run states a negative class or too many classes"),
+            Self::Window(bucket) => write!(
+                f,
+                "the stating request's reading has no window for the payer bucket {bucket}"
+            ),
+            Self::Payer => f.write_str("a run's usage names another payer than its binding"),
+            Self::Tail(error) => write!(f, "a run tail was refused: {error}"),
+            Self::Corrupt => f.write_str("corrupt or unsupported run binding or receipt row"),
+            Self::Key => f.write_str("a run row key cannot be framed"),
+            Self::Duplicate => f.write_str("one money candidate names a run row twice"),
+            Self::Read(error) => write!(f, "the run rows cannot be read: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
+fn check_text(text: &str) -> Result<(), RunError> {
+    if text.is_empty() || text.len() > MAX_TAIL_TEXT {
+        return Err(RunError::Text);
+    }
+    Ok(())
+}
+
+/// A RUN'S IDENTITY: its work id, the instance that opened it and the work reference.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RunId {
+    instance: String,
+    reference: Reference,
+}
+
+impl RunId {
+    pub fn new(instance: &str, reference: Reference) -> Result<Self, RunError> {
+        if instance.is_empty() || instance.len() > MAX_TAIL_TEXT {
+            return Err(RunError::Instance);
+        }
+        Ok(Self {
+            instance: String::from(instance),
+            reference,
+        })
+    }
+
+    pub fn instance(&self) -> &str {
+        &self.instance
+    }
+
+    pub fn reference(&self) -> &Reference {
+        &self.reference
+    }
+
+    fn key(&self, tag: u8) -> Result<Vec<u8>, RunError> {
+        keys::framed(tag, &[self.instance.as_bytes(), self.reference.as_slice()])
+            .map_err(|_| RunError::Key)
+    }
+}
+
+impl std::fmt::Display for RunId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.instance, reference_text(&self.reference))
+    }
+}
+
+/// The address of `run`'s binding row.
+pub fn binding_address(run: &RunId) -> Result<Address, RunError> {
+    Ok(Address {
+        namespace: RUN_MONEY.0,
+        key: run.key(BINDING_TAG)?,
+    })
+}
+
+/// The address of `run`'s receipt row (beside its binding).
+pub fn receipt_address(run: &RunId) -> Result<Address, RunError> {
+    Ok(Address {
+        namespace: RUN_MONEY.0,
+        key: run.key(RECEIPT_TAG)?,
+    })
+}
+
+fn push_part(out: &mut Vec<u8>, part: &[u8]) {
+    out.extend_from_slice(&u32::try_from(part.len()).unwrap_or(u32::MAX).to_be_bytes());
+    out.extend_from_slice(part);
+}
+
+/// A reader over a row value: strict, every read bounded.
+struct Cursor<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Cursor<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], RunError> {
+        if self.bytes.len() < n {
+            return Err(RunError::Corrupt);
+        }
+        let (head, rest) = self.bytes.split_at(n);
+        self.bytes = rest;
+        Ok(head)
+    }
+    fn byte(&mut self) -> Result<u8, RunError> {
+        self.take(1)?.first().copied().ok_or(RunError::Corrupt)
+    }
+    fn text(&mut self) -> Result<String, RunError> {
+        let len = u32::from_be_bytes(self.take(4)?.try_into().map_err(|_| RunError::Corrupt)?);
+        let len = usize::try_from(len).map_err(|_| RunError::Corrupt)?;
+        if len > MAX_TAIL_TEXT {
+            return Err(RunError::Corrupt);
+        }
+        std::str::from_utf8(self.take(len)?)
+            .map(String::from)
+            .map_err(|_| RunError::Corrupt)
+    }
+    fn end(&self) -> Result<(), RunError> {
+        if self.bytes.is_empty() {
+            Ok(())
+        } else {
+            Err(RunError::Corrupt)
+        }
+    }
+}
+
+/// THE BILLING BINDING of one run: who pays for it, fixed at create.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunBinding {
+    chain: Vec<String>,
+    lane: String,
+    member: String,
+}
+
+impl RunBinding {
+    /// The creator's charge chain (its buckets, in chain order), the create's lane and the member
+    /// (the creator's key id). Refused: an empty or repeating chain, an empty or oversized name.
+    pub fn new(chain: Vec<String>, lane: &str, member: &str) -> Result<Self, RunError> {
+        if chain.is_empty() || chain.len() > MAX_RUN_CHAIN {
+            return Err(RunError::Chain);
+        }
+        for (at, bucket) in chain.iter().enumerate() {
+            check_text(bucket).map_err(|_| RunError::Chain)?;
+            if chain.iter().skip(at + 1).any(|later| later == bucket) {
+                return Err(RunError::Chain);
+            }
+        }
+        check_text(lane)?;
+        check_text(member)?;
+        Ok(Self {
+            chain,
+            lane: String::from(lane),
+            member: String::from(member),
+        })
+    }
+
+    pub fn chain(&self) -> &[String] {
+        &self.chain
+    }
+
+    pub fn lane(&self) -> &str {
+        &self.lane
+    }
+
+    pub fn member(&self) -> &str {
+        &self.member
+    }
+
+    /// The row value: version, the chain count and buckets, the lane, the member.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.push(BINDING_VERSION);
+        bytes.extend_from_slice(
+            &u16::try_from(self.chain.len())
+                .unwrap_or(u16::MAX)
+                .to_be_bytes(),
+        );
+        for bucket in &self.chain {
+            push_part(&mut bytes, bucket.as_bytes());
+        }
+        push_part(&mut bytes, self.lane.as_bytes());
+        push_part(&mut bytes, self.member.as_bytes());
+        bytes
+    }
+
+    /// Strict: the canonical encoding of a valid binding, nothing after it.
+    pub fn decode(bytes: &[u8]) -> Result<Self, RunError> {
+        let mut cursor = Cursor { bytes };
+        if cursor.byte()? != BINDING_VERSION {
+            return Err(RunError::Corrupt);
+        }
+        let count = u16::from_be_bytes(cursor.take(2)?.try_into().map_err(|_| RunError::Corrupt)?);
+        let count = usize::from(count);
+        if count > MAX_RUN_CHAIN {
+            return Err(RunError::Corrupt);
+        }
+        let mut chain = Vec::with_capacity(count);
+        for _ in 0..count {
+            chain.push(cursor.text()?);
+        }
+        let lane = cursor.text()?;
+        let member = cursor.text()?;
+        cursor.end()?;
+        Self::new(chain, &lane, &member).map_err(|_| RunError::Corrupt)
+    }
+}
+
+/// Why a run closed with its usage unread (row 11's form).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnreadReason {
+    /// The run's lifetime passed with no final (amendment D).
+    Expired,
+    /// The plane stated the run's usage unreadable (fee + zero, marked; never estimated).
+    Unreadable,
+}
+
+/// How a run's receipt closed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunMark {
+    /// Its final usage was billed (possibly zero).
+    Billed,
+    /// Closed with no usage billed.
+    Unread(UnreadReason),
+}
+
+/// THE RECEIPT of one run: written once, beside the binding, with the run tail's deltas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunReceipt {
+    pub mark: RunMark,
+    /// [`receipt_digest`]: (run id, class, count) only. The one value compared.
+    pub digest: [u8; 32],
+    /// The plane's evidence digest: recorded, never compared (amendment F).
+    pub evidence: [u8; 32],
+    /// The node that stated it (audit; not compared).
+    pub node: u64,
+}
+
+impl RunReceipt {
+    pub fn encode(&self) -> Vec<u8> {
+        let (mark, reason) = match self.mark {
+            RunMark::Billed => (MARK_BILLED, REASON_NONE),
+            RunMark::Unread(UnreadReason::Expired) => (MARK_UNREAD, REASON_EXPIRED),
+            RunMark::Unread(UnreadReason::Unreadable) => (MARK_UNREAD, REASON_UNREADABLE),
+        };
+        let mut bytes = Vec::with_capacity(RECEIPT_BYTES);
+        bytes.push(RECEIPT_VERSION);
+        bytes.push(mark);
+        bytes.push(reason);
+        bytes.extend_from_slice(&self.digest);
+        bytes.extend_from_slice(&self.evidence);
+        bytes.extend_from_slice(&self.node.to_be_bytes());
+        bytes
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, RunError> {
+        if bytes.len() != RECEIPT_BYTES {
+            return Err(RunError::Corrupt);
+        }
+        let mut cursor = Cursor { bytes };
+        if cursor.byte()? != RECEIPT_VERSION {
+            return Err(RunError::Corrupt);
+        }
+        let mark = match (cursor.byte()?, cursor.byte()?) {
+            (MARK_BILLED, REASON_NONE) => RunMark::Billed,
+            (MARK_UNREAD, REASON_EXPIRED) => RunMark::Unread(UnreadReason::Expired),
+            (MARK_UNREAD, REASON_UNREADABLE) => RunMark::Unread(UnreadReason::Unreadable),
+            _ => return Err(RunError::Corrupt),
+        };
+        let digest: [u8; 32] = cursor.take(32)?.try_into().map_err(|_| RunError::Corrupt)?;
+        let evidence: [u8; 32] = cursor.take(32)?.try_into().map_err(|_| RunError::Corrupt)?;
+        let node = u64::from_be_bytes(cursor.take(8)?.try_into().map_err(|_| RunError::Corrupt)?);
+        cursor.end()?;
+        Ok(Self {
+            mark,
+            digest,
+            evidence,
+            node,
+        })
+    }
+}
+
+/// THE RECEIPT DIGEST (amendment F): the run id and each stated (class, count), in class order,
+/// zero classes left out. Nothing else: no evidence, no node, no window, no price.
+pub fn receipt_digest(run: &RunId, units: &BTreeMap<String, Count>) -> [u8; 32] {
+    // RED stub (IX-D): the digest is not computed yet.
+    let _ = (run, units, RECEIPT_DOMAIN, sha256);
+    [0; 32]
+}
+
+/// ONE RUN_USAGE STATEMENT: the answer's USAGE rows (class, count) are the final usage of `run`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunUsage {
+    pub run: RunId,
+    /// The plane's evidence digest (recorded in the receipt, never compared).
+    pub evidence: [u8; 32],
+    /// The stated USAGE rows by class.
+    pub units: BTreeMap<String, Count>,
+}
+
+/// The stating request's admitted reading (amendment G: the statement's window): the window each
+/// bucket of its chain reads, its cohort tag, and the stating node's metering identity (key id,
+/// UTC day, lane, provider, priced-from, group at use, pricing version). The binding decides who
+/// pays; the reading decides only where in time and at which price.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunReading {
+    pub windows: BTreeMap<String, u64>,
+    /// The cohort tag (`cohort_tag`), `None` for the undated legacy-zero cohort.
+    pub era: Option<String>,
+    /// `None`: the lane meters nothing.
+    pub meter: Option<MeterKey>,
+}
+
+/// THE RUN TAIL: the money one run's final (or its unread close) moves, addressed to its binding's
+/// cells, and the receipt written with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunTail {
+    run: RunId,
+    receipt: RunReceipt,
+    tail: MoneyTail,
+}
+
+impl RunTail {
+    /// The final usage of a run, billed to its binding: each stated class on the binding's lane
+    /// on every bucket of the payer chain, in the reading's window for that bucket and its cohort,
+    /// and one metering row under the member (no request: the create counted it).
+    pub fn stated(
+        binding: &RunBinding,
+        usage: &RunUsage,
+        reading: &RunReading,
+        node: u64,
+    ) -> Result<Self, RunError> {
+        // RED stub (IX-D): nothing is addressed to the binding yet.
+        let _ = (binding, reading, MAX_METER_UNITS);
+        Ok(Self::closed(
+            usage.run.clone(),
+            UnreadReason::Unreadable,
+            usage.evidence,
+            node,
+        ))
+    }
+
+    /// A run closed ONCE with its usage unread: no money (the create fee is already billed), the
+    /// receipt marked with `reason`. The tick's close at the ceiling is `UnreadReason::Expired`.
+    pub fn closed(run: RunId, reason: UnreadReason, evidence: [u8; 32], node: u64) -> Self {
+        Self {
+            receipt: RunReceipt {
+                mark: RunMark::Unread(reason),
+                digest: receipt_digest(&run, &BTreeMap::new()),
+                evidence,
+                node,
+            },
+            run,
+            tail: MoneyTail::new(),
+        }
+    }
+
+    pub fn run(&self) -> &RunId {
+        &self.run
+    }
+
+    pub fn receipt(&self) -> &RunReceipt {
+        &self.receipt
+    }
+
+    /// The money it moves (empty for an unread close and for a final of zero usage).
+    pub fn tail(&self) -> &MoneyTail {
+        &self.tail
+    }
+}
+
+/// Why a stored run row refused an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunConflict {
+    /// The run is bound to another payer: a create cannot bind twice.
+    Rebound,
+    /// The run's final was already billed with another digest: a final snapshot is final.
+    Restated { held: [u8; 32], stated: [u8; 32] },
+    /// The stored row is not canonical.
+    Corrupt,
+}
+
+/// What a stored run row says about one entry after a condition conflict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Nothing is stored: the entry did not cause the conflict; send it again.
+    Fresh,
+    /// The same binding or receipt is stored (or the run is already closed): drop it, counted.
+    AlreadyApplied,
+    /// Another binding or digest is stored: drop it, refused, counted.
+    Refused(RunConflict),
+}
+
+/// ONE RUN ROW the money candidate writes `Absent`: a create's binding, or a run's close (its
+/// receipt plus the run tail's money).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunEntry {
+    Bind { run: RunId, binding: RunBinding },
+    Close(RunTail),
+}
+
+impl RunEntry {
+    pub fn run(&self) -> &RunId {
+        match self {
+            Self::Bind { run, .. } => run,
+            Self::Close(tail) => &tail.run,
+        }
+    }
+
+    /// The row this entry writes.
+    pub fn address(&self) -> Result<Address, RunError> {
+        match self {
+            Self::Bind { run, .. } => binding_address(run),
+            Self::Close(tail) => receipt_address(&tail.run),
+        }
+    }
+
+    /// The `Absent` predicate on its row and the Put of its row.
+    pub fn row(&self) -> Result<(Predicate, Address, Secret<Vec<u8>>), RunError> {
+        let address = self.address()?;
+        let value = match self {
+            Self::Bind { binding, .. } => binding.encode(),
+            Self::Close(tail) => tail.receipt.encode(),
+        };
+        Ok((
+            Predicate {
+                address: address.clone(),
+                expected: ExpectedValue::Absent,
+            },
+            address,
+            Secret::new(value),
+        ))
+    }
+
+    /// The money the candidate folds with the node's own tails (`None` for a binding).
+    pub fn money(&self) -> Option<&MoneyTail> {
+        match self {
+            Self::Bind { .. } => None,
+            Self::Close(tail) => Some(&tail.tail),
+        }
+    }
+
+    /// The verdict of the stored row `seen` (`None` = absent) on this entry.
+    pub fn judge(&self, seen: Option<&[u8]>) -> Verdict {
+        // RED stub (IX-D): no stored row is judged yet.
+        let _ = seen;
+        Verdict::Fresh
+    }
+}
+
+/// The `Absent` predicates and the Puts of `entries`, in order: what the money candidate adds.
+/// Refused when two entries name one row (the book never holds two; this is the last guard).
+pub fn run_rows(
+    entries: &[RunEntry],
+) -> Result<(Vec<Predicate>, Vec<(Address, Secret<Vec<u8>>)>), RunError> {
+    let mut predicates = Vec::with_capacity(entries.len());
+    let mut puts = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let (predicate, address, value) = entry.row()?;
+        if puts.iter().any(|(held, _)| *held == address) {
+            return Err(RunError::Duplicate);
+        }
+        predicates.push(predicate);
+        puts.push((address, value));
+    }
+    Ok((predicates, puts))
+}
+
+/// ONE point read of every entry's row, in order (`None` = absent): the conflict read.
+pub async fn read_runs(
+    store: &CoreStore,
+    entries: &[RunEntry],
+) -> Result<Vec<Option<Vec<u8>>>, RunError> {
+    let mut addresses = Vec::with_capacity(entries.len());
+    for entry in entries {
+        addresses.push(entry.address()?);
+    }
+    let observed = store
+        .backend()
+        .read(Arc::new(Read {
+            dataset: store.info().dataset,
+            addresses,
+            time: None,
+        }))
+        .await
+        .map_err(|failure| RunError::Read(format!("{failure:?}")))?;
+    let ReadResult::Values { values, .. } = observed else {
+        return Err(RunError::Read(
+            "the run rows read answered no values".into(),
+        ));
+    };
+    if values.len() != entries.len() {
+        return Err(RunError::Corrupt);
+    }
+    let seal = crate::seal::lend();
+    Ok(values
+        .into_iter()
+        .map(|value| value.map(|bytes| bytes.expose(&seal).clone()))
+        .collect())
+}
+
+/// How one run entry ended: what the settle hook is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunEnd {
+    /// The binding committed.
+    Bound,
+    /// The final committed with its receipt.
+    Billed,
+    /// The unread close committed with its receipt.
+    Closed(UnreadReason),
+    /// The same row was already stored: nothing written, nothing billed twice.
+    AlreadyApplied,
+    /// Another row was stored: refused, nothing written.
+    Refused(RunConflict),
+}
+
+impl RunEnd {
+    /// Whether, after this end, a receipt of the run is committed (core settles its work).
+    pub fn receipted(&self, entry_was_close: bool) -> bool {
+        match self {
+            Self::Bound => false,
+            Self::Billed | Self::Closed(_) => true,
+            Self::AlreadyApplied => entry_was_close,
+            Self::Refused(RunConflict::Restated { .. }) => entry_was_close,
+            Self::Refused(RunConflict::Rebound | RunConflict::Corrupt) => false,
+        }
+    }
+}
+
+/// Counters of one book (tests and the flip's metrics).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunStats {
+    pub bound: u64,
+    pub billed: u64,
+    pub closed: u64,
+    /// Same binding or same digest already stored (or a close of an already closed run).
+    pub already_applied: u64,
+    /// Another binding or another digest stored: refused (coded and audited by the caller).
+    pub refused: u64,
+}
+
+/// THE RUN BOOK of one node's money writer: the run entries waiting for the next candidate, and
+/// the decided ones waiting for the settle hook. One per writer; the writer owns it (`&mut`).
+#[derive(Debug, Default)]
+pub struct RunBook {
+    held: Vec<RunEntry>,
+    decided: Vec<(RunId, RunEnd, bool)>,
+    stats: RunStats,
+}
+
+impl RunBook {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Hold a create's binding for the next candidate. A second binding of a run already held is
+    /// judged against the held one (same: already applied; other: refused), never held twice.
+    pub fn bind(&mut self, run: RunId, binding: RunBinding) {
+        self.hold(RunEntry::Bind { run, binding });
+    }
+
+    /// Hold a run's close (its final, or its unread close) for the next candidate, judged against
+    /// a close of the same run already held.
+    pub fn close(&mut self, tail: RunTail) {
+        self.hold(RunEntry::Close(tail));
+    }
+
+    fn hold(&mut self, entry: RunEntry) {
+        let held = self.held.iter().find(|held| {
+            held.run() == entry.run()
+                && matches!(held, RunEntry::Bind { .. }) == matches!(entry, RunEntry::Bind { .. })
+        });
+        let Some(held) = held else {
+            self.held.push(entry);
+            return;
+        };
+        let seen = match held {
+            RunEntry::Bind { binding, .. } => binding.encode(),
+            RunEntry::Close(tail) => tail.receipt.encode(),
+        };
+        // The held entry is the one written; its own end settles the run (so `false` here).
+        let end = match entry.judge(Some(seen.as_slice())) {
+            Verdict::Fresh | Verdict::AlreadyApplied => RunEnd::AlreadyApplied,
+            Verdict::Refused(conflict) => RunEnd::Refused(conflict),
+        };
+        self.end(entry.run(), end, false);
+    }
+
+    /// The entries held, in order.
+    pub fn held(&self) -> &[RunEntry] {
+        &self.held
+    }
+
+    /// Take the entries for one candidate: at most [`MAX_RUNS_PER_CANDIDATE`], oldest first.
+    pub fn take(&mut self) -> Vec<RunEntry> {
+        let n = self.held.len().min(MAX_RUNS_PER_CANDIDATE);
+        self.held.drain(..n).collect()
+    }
+
+    /// Give entries of a candidate that did not apply back, ahead of anything held since.
+    pub fn restore(&mut self, mut entries: Vec<RunEntry>) {
+        entries.append(&mut self.held);
+        self.held = entries;
+    }
+
+    /// The candidate carrying `entries` APPLIED: each binding is bound, each close receipted.
+    pub fn committed(&mut self, entries: Vec<RunEntry>) {
+        for entry in entries {
+            let end = match &entry {
+                RunEntry::Bind { .. } => RunEnd::Bound,
+                RunEntry::Close(tail) => match tail.receipt.mark {
+                    RunMark::Billed => RunEnd::Billed,
+                    RunMark::Unread(reason) => RunEnd::Closed(reason),
+                },
+            };
+            let close = matches!(entry, RunEntry::Close(_));
+            self.end(entry.run(), end, close);
+        }
+    }
+
+    /// THE CONFLICT JUDGEMENT: the candidate carrying `entries` was refused on a predicate and the
+    /// rows read back `seen` (in order, [`read_runs`]). Entries whose row is stored end here
+    /// (already applied or refused); the rest are returned to be sent again. Fewer returned than
+    /// given means a run row caused the conflict and the candidate may be rebuilt without it.
+    pub fn judge(&mut self, entries: Vec<RunEntry>, seen: &[Option<Vec<u8>>]) -> Vec<RunEntry> {
+        let mut fresh = Vec::with_capacity(entries.len());
+        for (at, entry) in entries.into_iter().enumerate() {
+            let row = seen.get(at).and_then(Option::as_deref);
+            let close = matches!(entry, RunEntry::Close(_));
+            match entry.judge(row) {
+                Verdict::Fresh => fresh.push(entry),
+                Verdict::AlreadyApplied => self.end(entry.run(), RunEnd::AlreadyApplied, close),
+                Verdict::Refused(conflict) => {
+                    tracing::error!(
+                        run = %entry.run(),
+                        conflict = ?conflict,
+                        "a run row is refused: another binding or final is stored; nothing billed twice"
+                    );
+                    self.end(entry.run(), RunEnd::Refused(conflict), close);
+                }
+            }
+        }
+        fresh
+    }
+
+    fn end(&mut self, run: &RunId, end: RunEnd, close: bool) {
+        let stats = &mut self.stats;
+        let slot = match end {
+            RunEnd::Bound => &mut stats.bound,
+            RunEnd::Billed => &mut stats.billed,
+            RunEnd::Closed(_) => &mut stats.closed,
+            RunEnd::AlreadyApplied => &mut stats.already_applied,
+            RunEnd::Refused(_) => &mut stats.refused,
+        };
+        *slot = slot.saturating_add(1);
+        self.decided.push((run.clone(), end, close));
+    }
+
+    /// THE SETTLE HOOK (amendment E): hand every decided entry to `settle` once, in order, with
+    /// whether a receipt of its run is now committed (core settles the work on `true`).
+    pub fn settle(&mut self, mut settle: impl FnMut(&RunId, RunEnd, bool)) {
+        for (run, end, close) in self.decided.drain(..) {
+            settle(&run, end, end.receipted(close));
+        }
+    }
+
+    pub fn stats(&self) -> RunStats {
+        self.stats
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/run_tail_tests.rs"]
+mod tests;
