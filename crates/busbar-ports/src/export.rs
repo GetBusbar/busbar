@@ -167,6 +167,35 @@ pub enum NotDurable {
     },
 }
 
+/// Row 21 (W8). Why [`ExportPort::audit`] has no answer for a batch.
+#[derive(Debug)]
+pub enum AuditError {
+    /// Core built the batch wrong; nothing was sent. Never resent as it is: the caller rebuilds or splits it.
+    Unsendable(Unsendable),
+    /// The call did not answer (the instance failed, faulted or is gone): not durable, the caller keeps the batch
+    /// and resends the same bytes.
+    Port(PortError),
+}
+
+/// Row 21 (W8). How core built an audit batch wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsendable {
+    /// The positions are not `first >= 1`, contiguous and one per line.
+    NotContiguous,
+    /// More lines or line bytes than the exporter's D_AUDIT bounds.
+    PastBounds,
+    /// The framed batch does not fit the instance's request buffer.
+    TooBig,
+}
+
+impl AuditError {
+    /// Whether the caller may resend the same bytes.
+    pub fn resend(&self) -> bool {
+        // Red stub (W8): every error reads as resend.
+        true
+    }
+}
+
 pub trait ExportPort: Send + Sync + 'static {
     fn streams(&self) -> u32;
     /// D_SCOPE items: core mounts each path on its own listener and serves `render(scope)` there. Round 12: a

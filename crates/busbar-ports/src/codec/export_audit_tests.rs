@@ -275,3 +275,50 @@ fn heads_from_an_image_without_the_stream_or_out_of_rule_are_refused() {
     encode_audit_heads(&mut w, &many).unwrap();
     assert!(audit_heads(Records::new(w.as_bytes()), true).is_err());
 }
+
+/// The batch's node, as the wire carries it.
+fn node(n: u64) -> u64 {
+    n
+}
+
+/// Row 21 W6 (designer 2A 15:27): a batch and an answer Debug-print counts and positions only, never a line
+/// body (subjects, key ids) or a tail.
+#[test]
+fn an_audit_batch_and_its_answers_debug_print_counts_and_positions_only() {
+    let lines = lines();
+    let batch = AuditBatch {
+        node: node(7),
+        first: 5,
+        last: 7,
+        prev_hash: [4; 32],
+        last_hash: [9; 32],
+        lines: &lines,
+    };
+    let bytes: usize = lines.iter().map(|line| line.len()).sum();
+    let printed = format!("{batch:?}");
+    assert_eq!(
+        printed,
+        format!("AuditBatch {{ first: 5, last: 7, lines: 3, bytes: {bytes} }}")
+    );
+    for line in lines {
+        assert!(!printed.contains(&format!("{line:?}")));
+    }
+    let ack = mark(7, 7, 9);
+    assert_eq!(format!("{:?}", AuditReply::Ack(ack)), "Ack { position: 7 }");
+    assert_eq!(
+        format!(
+            "{:?}",
+            AuditReply::Append {
+                dest: 1,
+                tail: b"secret",
+                ack
+            }
+        ),
+        "Append { dest: 1, tail: 6, position: 7 }"
+    );
+    assert_eq!(
+        format!("{:?}", AuditReply::Gap(mark(7, 3, 2))),
+        "Gap { position: 3 }"
+    );
+    assert_eq!(format!("{:?}", AuditReply::NotDurable), "NotDurable");
+}
