@@ -708,3 +708,55 @@ pub async fn settle_outbound<R: PluginRecords>(
         _ => Ok(()),
     }
 }
+
+/// Design-review condition (6): the caller-connection rows and the hosted login's sealed plugin
+/// STATE share one layout (`iv ‖ AES-256-CTR ‖ HMAC`) and may be keyed from the same 32 bytes; only
+/// their HKDF labels (`busbar.connections.v1`, `busbar login-plugin-state v1`) keep them apart.
+#[cfg(test)]
+mod login_seal_separation_tests {
+    use base64::Engine as _;
+
+    use super::Seal;
+    use crate::auth::login_seal::{binding, LoginSeal};
+
+    const B64: base64::engine::general_purpose::GeneralPurpose =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    /// A connection row never opens as a login STATE, and a login STATE never opens as a
+    /// connection row, under the same material and the same binding; each opens under its own.
+    #[test]
+    fn a_connection_row_and_a_login_state_never_open_as_each_other() {
+        let material = [0x42u8; 32];
+        let connections = Seal::new(&material).expect("the connections seal derives");
+        let login = LoginSeal::derive(&material).expect("the login seal derives");
+        let bound = binding("corp-sso", "state-key-1");
+        let plain = b"pkce-verifier=v3ry-s3cret";
+
+        let row = connections
+            .seal(&bound, plain)
+            .expect("a connection row seals");
+        assert_eq!(
+            connections
+                .open(&bound, &row)
+                .map(|p| p.as_slice().to_vec()),
+            Some(plain.to_vec()),
+            "a connection row opens as one"
+        );
+        assert!(
+            login.open(&bound, &B64.encode(&row)).is_none(),
+            "a connection row does not open as a login STATE"
+        );
+
+        let state = login.seal(&bound, plain).expect("a login STATE seals");
+        assert_eq!(
+            login.open(&bound, &state).map(|p| p.as_slice().to_vec()),
+            Some(plain.to_vec()),
+            "a login STATE opens as one"
+        );
+        let raw = B64.decode(&state).expect("a sealed STATE is base64url");
+        assert!(
+            connections.open(&bound, &raw).is_none(),
+            "a login STATE does not open as a connection row"
+        );
+    }
+}
