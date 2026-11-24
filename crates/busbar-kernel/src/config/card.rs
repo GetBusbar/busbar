@@ -25,7 +25,21 @@ pub struct RateCardFields {
     /// key sets them: only a signed rate-history amendment of a measurement lane does, and the
     /// stored rate card keeps what it set. Absent, measurement counts stay recorded and unpriced.
     pub plugin_rate_cards: super::PluginRateCards,
+    /// The member classes each sum this card prices was expanded to when the card entered the rate
+    /// history ([`RateCardFields::with_sums_recorded`]): a fact of that history entry, so past
+    /// usage is re-priced by the members it was priced by, never by the sums a later plane image
+    /// installs under the same name (correcting a price is an explicit dated amendment, never a
+    /// side effect of an image change). `None`: nothing is recorded (a configuration's card as
+    /// read, or a card that prices no sum): [`RateCardFields::rates`] expands it through the
+    /// installed sums, and the history ([`RateCardFields::recorded_rates`]) prices it as
+    /// written. The operator's readback of the configuration never shows this: the configured
+    /// entries keep the sum key as written.
+    pub sums: Option<SumMembers>,
 }
+
+/// Recorded sum members, by rate card key (`<plane><SEP><lane>`, or an unqualified lane), then
+/// by the sum-named unit of that lane's entry: the member classes it priced, in declaration order.
+pub type SumMembers = BTreeMap<String, BTreeMap<String, Vec<String>>>;
 
 /// One plane's rate card and fees, as the stored form spells them.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -79,6 +93,12 @@ struct StoredRateCard {
     planes: BTreeMap<String, PlaneRateCardFields>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     plugin_rate_cards: super::PluginRateCards,
+    /// [`RateCardFields::sums`]. Absent from a card that records none, so such a card's bytes (and
+    /// its entry's digest) are what they were before sums were recorded. A stored entry written
+    /// before this field existed needs no conversion: no released version wrote one (1.6.0, which
+    /// introduced rate-card sums, is unreleased, and a pre-release store is unsupported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sums: Option<SumMembers>,
 }
 
 impl RateCardFields {
@@ -151,6 +171,34 @@ impl RateCardFields {
             plane_rate_cards: planes,
             plane_fees,
             plugin_rate_cards,
+            sums: None,
+        }
+    }
+
+    /// This card as it enters the rate history: every sum it prices recorded with the member
+    /// classes the installed sums expand it to NOW
+    /// ([`crate::config::RateEntryCfg::sum_members_on`]), so [`RateCardFields::recorded_rates`]
+    /// prices the entry by those members forever after. A card that already records its sums
+    /// (one read back from the history, which an amendment edits) keeps what it recorded. A card that prices no sum records nothing and is returned unchanged.
+    #[must_use]
+    pub fn with_sums_recorded(&self) -> Self {
+        if self.sums.is_some() {
+            return self.clone();
+        }
+        let recorded: SumMembers = busbar_kernel_ledger::cost::compose_plane_rate_cards(
+            self.rate_card.as_ref(),
+            &self.plane_rate_cards,
+        )
+        .iter()
+        .flatten()
+        .filter_map(|(lane, entry)| {
+            let members = entry.sum_members_on(lane);
+            (!members.is_empty()).then(|| (lane.clone(), members))
+        })
+        .collect();
+        RateCardFields {
+            sums: (!recorded.is_empty()).then_some(recorded),
+            ..self.clone()
         }
     }
 
@@ -171,6 +219,9 @@ impl RateCardFields {
         let mut out = Vec::new();
         if self.plugin_rate_cards != other.plugin_rate_cards {
             out.push("plugin_rate_cards".to_string());
+        }
+        if self.sums != other.sums {
+            out.push("sums".to_string());
         }
         if self.rate_card != other.rate_card {
             out.push("rate_card".to_string());
@@ -210,6 +261,7 @@ impl RateCardFields {
             per_request_fee: self.per_request_fee,
             planes,
             plugin_rate_cards: self.plugin_rate_cards.clone(),
+            sums: self.sums.clone(),
         };
         busbar_contract::json::to_vec(&stored).unwrap_or_default()
     }
@@ -221,6 +273,7 @@ impl RateCardFields {
             rate_card: stored.rate_card,
             per_request_fee: stored.per_request_fee,
             plugin_rate_cards: stored.plugin_rate_cards,
+            sums: stored.sums,
             ..RateCardFields::default()
         };
         for (plane, p) in stored.planes {
@@ -240,8 +293,26 @@ impl RateCardFields {
         sha256(&self.to_bytes())
     }
 
+    /// The rates of this card as a CONFIGURATION states them: a sum the card records
+    /// ([`RateCardFields::sums`]) prices its recorded members; an unrecorded card expands each sum
+    /// through the sums installed now ([`crate::config::RateEntryCfg::class_rates_on`]).
     #[must_use]
     pub fn rates(&self) -> RateCardRates {
+        self.rates_with(true)
+    }
+
+    /// The rates of this card as a RATE HISTORY ENTRY priced them: each sum by the member classes
+    /// the entry recorded when it was applied, every other unit as written. The installed sums
+    /// are never read, so a plane image that later declares a sum (under a name the entry priced,
+    /// with other members, or none) re-prices no past usage: changing a past price is an explicit
+    /// dated amendment. Every card enters the history through
+    /// [`RateCardFields::with_sums_recorded`].
+    #[must_use]
+    pub fn recorded_rates(&self) -> RateCardRates {
+        self.rates_with(false)
+    }
+
+    fn rates_with(&self, installed: bool) -> RateCardRates {
         let composed = busbar_kernel_ledger::cost::compose_plane_rate_cards(
             self.rate_card.as_ref(),
             &self.plane_rate_cards,
@@ -250,7 +321,14 @@ impl RateCardFields {
         let lanes = composed
             .iter()
             .flatten()
-            .map(|(lane, e)| (lane.clone(), e.class_rates_on(lane)))
+            .map(|(lane, e)| {
+                let rates = match &self.sums {
+                    Some(recorded) => e.class_rates_through(recorded.get(lane)),
+                    None if installed => e.class_rates_on(lane),
+                    None => e.class_rates_through(None),
+                };
+                (lane.clone(), rates)
+            })
             .collect();
         for (kind, instances) in &self.plugin_rate_cards {
             for (namespace, classes) in instances {
