@@ -354,6 +354,53 @@ mod control_runtime_tests {
             );
         });
     }
+
+    /// Designer binding 2 (12:47): the control runtime outlives every task spawned on it. A
+    /// background task spawns a late task on "the current runtime" only once the stop has begun
+    /// (as the audit drain and terminal confirmations do), and the stop sequence driven by `main`
+    /// waits for it without polling the runtime itself (a synchronous wait, as a drain join is).
+    /// The late task still runs to completion, on the control thread, before `block_on` returns.
+    /// On a runtime driven by `main` itself nothing else polls the late task while `main` waits.
+    #[test]
+    fn a_task_spawned_late_still_completes_before_exit() {
+        let work = ControlWork::new();
+        work.register();
+        let runtime = control_runtime(&work).expect("the control runtime builds");
+        let main = std::thread::current().id();
+        let finished = runtime.block_on(async move {
+            let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let background = tokio::spawn({
+                let stop = std::sync::Arc::clone(&stop);
+                async move {
+                    stop.notified().await;
+                    // Spawned late: after the stop began, onto the current runtime.
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        let blocking = tokio::task::spawn_blocking(|| 7)
+                            .await
+                            .expect("the late task's blocking step joins");
+                        let _ = done_tx.send((std::thread::current().id(), blocking));
+                    });
+                }
+            });
+            // Let the background task park on the stop, then begin the stop.
+            tokio::task::yield_now().await;
+            stop.notify_one();
+            // The stop sequence waits synchronously, as main's drain does: it polls nothing.
+            let late = done_rx.recv_timeout(Duration::from_secs(3));
+            background.await.expect("the background task ends");
+            late
+        });
+        let (thread, blocking) =
+            finished.expect("the late task completed while main waited for it, before exit");
+        assert_eq!(blocking, 7);
+        assert_ne!(
+            thread, main,
+            "the late task ran on the control thread, not main"
+        );
+        drop(runtime);
+    }
 }
 
 include!(concat!(env!("OUT_DIR"), "/linked.rs"));
@@ -1462,7 +1509,7 @@ async fn run(
         .unwrap_or_else(|error| die(error));
     // The one flusher of every core's audit state (design 2, A3): it starts with the bound journal
     // and before any listener loop makes a core.
-    let core_flusher = tokio::spawn(root::plane_node::node().run_core_flusher());
+    let core_flusher = tokio::spawn(root::plane_node::node().run_watched_core_flusher());
     let book = Some(book);
     // The same durably confirmed generation becomes live before any producer starts.
     boot_limits.keep().notify();
