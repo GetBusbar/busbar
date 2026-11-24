@@ -627,6 +627,74 @@ fn bc2_non_object_error_keeps_upstream_text() {
     }
 }
 
+#[test]
+fn fallback_matches_the_compact_json_prefix_and_keeps_an_explicit_message_in_full() {
+    let long = "🚌".repeat(600);
+    let error: Value = json::parse_str(r#"{"z":true,"message":3,"a":[1.00e+42,"\n\"\\",null]}"#)
+        .expect("error value");
+    for error in [
+        error,
+        Value::from(long.as_str()),
+        Value::from(format!("{}\u{1}", "x".repeat(509))),
+    ] {
+        let expected = error.to_string().chars().take(512).collect::<String>();
+        let mut body = json::json!({"jsonrpc":"2.0","id":1});
+        body["error"] = error;
+        assert_eq!(
+            read_response(&body, &json::json!(1)).unwrap(),
+            Reply::Error {
+                code: None,
+                message: expected
+            }
+        );
+    }
+    let body = json::json!({"jsonrpc":"2.0","id":1,"error":{"message":long.as_str()}});
+    assert_eq!(
+        read_response(&body, &json::json!(1)).unwrap(),
+        Reply::Error {
+            code: None,
+            message: long
+        }
+    );
+}
+
+#[test]
+fn prefix_writer_finishes_a_split_unicode_scalar_before_refusing_the_next_one() {
+    use std::io::Write as _;
+
+    let mut prefix = ErrorPrefix {
+        bytes: Vec::new(),
+        chars_left: 1,
+    };
+    let bytes = "🚌!".as_bytes();
+    prefix.write_all(&bytes[..2]).unwrap();
+    assert_eq!(
+        prefix.write_all(&bytes[2..]).unwrap_err().kind(),
+        std::io::ErrorKind::WriteZero
+    );
+    assert_eq!(prefix.bytes, "🚌".as_bytes());
+}
+
+#[test]
+fn oversized_fallback_does_not_allocate_the_full_rendered_string() {
+    use crate::alloc_counter::{AllocationLifetimeObservations, AllocationLifetimeProbe};
+
+    let text = "x".repeat(65_537);
+    let body = json::json!({"jsonrpc":"2.0","id":1,"error":text.as_str()});
+    let id = json::json!(1);
+    // The old Value::to_string() copied the complete serialized string, including both quotes.
+    let probe = AllocationLifetimeProbe::start_exact_size(text.len() + 2);
+    let reply = read_response(&body, &id).unwrap();
+    assert_eq!(probe.finish(), AllocationLifetimeObservations::default());
+    assert_eq!(
+        reply,
+        Reply::Error {
+            code: None,
+            message: format!("\"{}", &text[..511])
+        }
+    );
+}
+
 /// I18: a loopback `Origin` is never admitted implicitly. The helper has no listener locality, and a
 /// tunnel (ngrok, cloudflared) on a non-loopback-bound listener reaches it from a loopback peer with a
 /// page served from `http://localhost`, so an implicit loopback admission is the DNS-rebinding bypass.
