@@ -1344,3 +1344,39 @@ fn a_retired_projection_key_is_not_absorbed() {
     assert!(projected.facts.contains(&(PJ_TOTAL_CHARS, FactVal::U(3))));
     assert!(!projected.facts.iter().any(|(key, _)| *key == retired));
 }
+
+/// MET-05 (designer 2 point 6): the projection takes an answer's document by MOVE, never by a copy,
+/// so a request holds at most two copies of a document (the plugin's answer buffer, wiped at its
+/// release, and the one wiping buffer the projection shares): the answer is left without it.
+#[test]
+fn a_projection_takes_the_answer_document_by_move() {
+    let mut projected = Projection::default();
+    let mut answer = Answer::default();
+    answer.conversation = Some(b"turns".to_vec().into());
+    projected.absorb(&mut answer);
+    assert!(answer.conversation.is_none(), "the CONVERSATION is moved");
+    assert_eq!(
+        projected.conversation.as_deref().map(|bytes| &**bytes),
+        Some(&b"turns"[..])
+    );
+    let mut answer = Answer::default();
+    answer.content = Some(("chat1".into(), b"doc".to_vec().into()));
+    projected.absorb(&mut answer);
+    assert!(answer.content.is_none(), "the CONTENT is moved");
+    assert_eq!(projected.content_type.as_deref(), Some("chat1"));
+    assert_eq!(
+        projected.conversation.as_deref().map(|bytes| &**bytes),
+        Some(&b"doc"[..])
+    );
+    let mut answer = Answer::default();
+    answer.conversation = Some(b"restated".to_vec().into());
+    projected.rewritten(b"hook".to_vec().into(), &mut answer);
+    assert!(
+        answer.conversation.is_none(),
+        "a rewrite's answer is moved too"
+    );
+    assert_eq!(
+        projected.conversation.as_deref().map(|bytes| &**bytes),
+        Some(&b"restated"[..])
+    );
+}
