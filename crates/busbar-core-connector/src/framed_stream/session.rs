@@ -630,10 +630,11 @@ impl Answers {
                 }
                 _ => self.breach(),
             },
-            // Row 18: the bytes of the input the framer consumed. The adapter judged that the answer
-            // states exactly one, within the input; only `ingest` and `timer` answers carry it.
+            // Row 18: the bytes of the input the framer consumed, as the adapter proved them (exactly
+            // one, within the input: its rule, not judged a second time here); only `ingest` and
+            // `timer` answers carry it.
             TransportOut::Taken(n) => match self.called {
-                Called::Ingest | Called::Timer if self.taken.is_none() => self.taken = Some(n),
+                Called::Ingest | Called::Timer => self.taken = Some(n),
                 _ => self.breach(),
             },
             // SEND_TO, SECURE, RENDEZVOUS, the connectivity-check terms and candidate messages, PATH_BIND: datagram answers, which a
@@ -803,7 +804,9 @@ impl Input {
     }
 
     /// The requests an `ingest` answer framed: heads open them, ends mark them read to their end, a
-    /// peer's reset drops them.
+    /// reset drops them. A reset (the peer's or the framer's own) of a request not read to its end is
+    /// as an answer core ended early (T1, designer 2A 15:31): the rest of its body was never read, so
+    /// nothing after it is a request and the session closes once the answers it owes are out.
     fn note(&mut self, acts: &[Act]) {
         for act in acts {
             match act {
@@ -820,9 +823,7 @@ impl Input {
                         entry.1 = true;
                     }
                 }
-                Act::Reset { stream, .. } if self.follows => {
-                    self.answering.retain(|(s, _)| s != stream);
-                }
+                Act::Reset { stream, .. } if self.follows => self.answered(*stream),
                 _ => {}
             }
         }
@@ -1082,19 +1083,21 @@ impl TransportConn {
     }
 
     /// ONE INPUT, ONE CALL (row 18): `ingest(bytes)`, then what its TAKEN leaves. The adapter judged
-    /// that the answer states exactly one TAKEN within the input (FAULT otherwise); a scripted framer
-    /// that states none took everything.
+    /// that the answer states exactly one TAKEN within the input (FAULT otherwise), and the session
+    /// takes that TAKEN as proved, with no default (T4): an answer without one, or one past the input,
+    /// is a breach of the grammar, never "the framer took everything".
     fn offer(&mut self, bytes: &[u8], now: Instant) -> Result<(), Ended> {
         self.call(Called::Ingest, Call::Ingest(bytes), now)?;
-        let taken = self
+        let Some(left) = self
             .answers
             .taken
-            .map_or(bytes.len(), |n| usize::try_from(n).unwrap_or(usize::MAX))
-            .min(bytes.len());
-        if self.input.accepted {
-            self.input.note(self.answers.acts.as_slice());
-        }
-        let left = &bytes[taken..];
+            .and_then(|n| usize::try_from(n).ok())
+            .and_then(|n| bytes.get(n..))
+        else {
+            return Err(self.charge(GRAMMAR));
+        };
+        let taken = bytes.len() - left.len();
+        self.track(0);
         // No spin (designer 1, binding c): an input of which nothing is taken, twice in a row.
         if taken == 0 && !left.is_empty() {
             self.input.untaken += 1;
@@ -1156,9 +1159,33 @@ impl TransportConn {
         Ended::Fault(reason)
     }
 
-    /// The WAKE_AT the framer asked for has passed.
+    /// The WAKE_AT the framer asked for has passed. Its answer states requests as an `ingest` answer
+    /// does, and they are followed alike (row 18 T2).
     pub fn timer(&mut self, now: Instant) -> Result<&mut Actions, Ended> {
-        self.call(Called::Timer, Call::Timer, now)
+        // A gathered turn keeps what came before this answer in the array: only this answer is new.
+        let from = if self.answers.gathering {
+            self.answers.acts.len()
+        } else {
+            0
+        };
+        self.call(Called::Timer, Call::Timer, now)?;
+        self.track(from);
+        Ok(&mut self.answers.acts)
+    }
+
+    /// Row 18: the requests an `ingest` or a `timer` answer states (heads, ends, resets,
+    /// NO_NEW_STREAMS), from `from` on in the session's array, followed on an accepted connection.
+    /// The framer taking no new stream while core holds its leftover closes the session after the
+    /// answers it owes.
+    fn track(&mut self, from: usize) {
+        if !self.input.accepted {
+            return;
+        }
+        self.input
+            .note(self.answers.acts.as_slice().get(from..).unwrap_or_default());
+        if self.input.no_new && self.input.held.is_some() {
+            self.input.closes_after = true;
+        }
     }
 
     /// Core sends `piece` on `stream`: exactly one of E_HEAD, E_BODY, E_TRAILERS, E_END, E_RESET or
