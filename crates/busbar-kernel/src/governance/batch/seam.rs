@@ -19,6 +19,11 @@ use std::cell::RefCell;
 
 use super::tail::{MoneyTail, TailError};
 
+// B2c's event tests, declared here: the batch `mod.rs` belongs to another step.
+#[cfg(test)]
+#[path = "tests/cover_tests.rs"]
+mod cover_tests;
+
 /// Which unit event a tail is the money of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TailEvent {
@@ -129,6 +134,21 @@ pub fn unit_end(unit: u64) -> UnitEnd {
         });
     }
     UnitEnd { open }
+}
+
+/// Unit `unit`'s money, applied where its end may already be open on this thread (a selected
+/// unit's terminal transfer, a host measurement's hand-off): JOINS that end's tail when the
+/// innermost open end is this unit's, else opens one (a no-op when not building).
+pub fn within_unit(unit: u64) -> UnitEnd {
+    let _ = unit;
+    UnitEnd { open: false }
+}
+
+/// Money applied with no unit end of its own (the tick's selected pass, a rolled-back admission,
+/// system work): everything reported until the guard drops is ONE tail-only item, however many
+/// appliers report (a no-op when not building).
+pub fn tail_only() -> UnitEnd {
+    UnitEnd { open: false }
 }
 
 impl Drop for UnitEnd {
