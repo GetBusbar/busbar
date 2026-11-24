@@ -1,5 +1,5 @@
 ---
-title: "BUSBAR-3107: A pool's on_exhausted block is invalid"
+title: "BUSBAR-3107: A member set's on_exhausted block is invalid"
 description: "What Busbar error BUSBAR-3107 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-3107
 ---
@@ -14,25 +14,25 @@ BUSBAR-3107: <detail>. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3107
 
 ## What it means
 
-`on_exhausted` names a fallback pool that does not exist or the pool itself, or its `queue.max_ms` is 0 or longer than the pool's whole failover budget. Such a setting never engages: the pool 503s exactly as if it had no fallback.
+`on_exhausted` names a fallback member set that does not exist or the set itself, or its `queue.max_ms` is 0 or longer than the set's whole failover budget. Such a setting never engages: the set 503s exactly as if it had no fallback.
 
 ## How to fix it
 
-Point `on_exhausted.fallback_pool` at a different, defined pool, and keep `queue.max_ms` above 0 and at or below the failover budget (or raise `failover.timeout_secs`).
+Point the `on_exhausted` fallback at a different, defined member set, and keep `queue.max_ms` above 0 and at or below the failover budget (or raise `failover.timeout_secs`).
 
 ## Example
 
 ```text
-pools:
+<root term>:
   primary:
-    members: [gpt-4o]
-    on_exhausted: { fallback_pool: backup }   # no such pool
+    members: [first]
+    on_exhausted: { fallback_<set noun>: backup }   # no such set
 ```
 
 Busbar reports:
 
 ```text
-BUSBAR-3107: pool 'primary' on_exhausted references unknown fallback pool 'backup'. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3107
+BUSBAR-3107: <set noun> 'primary' on_exhausted references unknown fallback <set noun> 'backup'. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3107
 ```
 
 ---

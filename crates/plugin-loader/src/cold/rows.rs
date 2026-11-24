@@ -105,10 +105,8 @@ pub(crate) fn settings_path(pointer: &str) -> Option<String> {
 /// for a native image (which carries no Statement), the D_SECRET_PATH positions its describe declared.
 #[cold]
 pub(crate) fn secret_slots(p: &LoadablePlugin) -> Vec<String> {
-    match p.statement() {
-        Some(bytes) => busbar_contract::rendering::read(&bytes)
-            .map(|stated| stated.secret_refs)
-            .unwrap_or_default(),
+    match p.door_configuration_statement() {
+        Some(stated) => stated.secret_refs.clone(),
         None => declared(&p.manifest.sha256, tag::D_SECRET_PATH),
     }
 }
@@ -117,11 +115,10 @@ pub(crate) fn secret_slots(p: &LoadablePlugin) -> Vec<String> {
 /// reference fields, or, for a native image, the D_REF_PATH positions its describe declared.
 #[cold]
 pub(crate) fn reference_slots(p: &LoadablePlugin) -> Vec<String> {
-    match p.statement() {
-        Some(bytes) => busbar_contract::rendering::read(&bytes)
-            .ok()
-            .and_then(|stated| stated.reference_fields().ok())
-            .unwrap_or_default(),
+    match p.door_configuration_statement() {
+        Some(stated) => stated
+            .reference_fields()
+            .expect("reference fields validated at admission"),
         None => declared(&p.manifest.sha256, tag::D_REF_PATH),
     }
 }

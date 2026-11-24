@@ -542,7 +542,7 @@ pub trait Writer {
     fn put(&mut self, tag: u16, body: &[u8]) -> Result<(), Full>;
     /// One atomic record from borrowed body segments, without collecting or copying them first.
     fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full>;
-    /// A POD prefix followed by nested records. Full wipes and rolls back the whole outer record.
+    /// A POD prefix followed by nested records. Full or unwind wipes and rolls back the whole outer record.
     fn put_pod_nested<T: Pod>(
         &mut self,
         tag: u16,
@@ -568,6 +568,7 @@ pub trait Writer {
     /// position).
     fn put_metric(&mut self, id: u32, op: u32, value: f64, labels: &[&str]) -> Result<(), Full>;
     /// Writes a record whose body is nested records. The head's len is back-patched.
+    /// Full or unwind wipes and rolls back the whole record.
     fn put_nested(
         &mut self,
         tag: u16,
@@ -621,14 +622,14 @@ impl U32s<'_> {
     }
 }
 
-/// Lives outside the user callback, so dropping or forgetting its U32s borrow cannot commit.
-struct WordRecord<'a> {
+/// Lives outside the user callback, so dropping or forgetting its borrowed writer cannot commit.
+struct RecordGuard<'a> {
     w: &'a mut dyn RawWrite,
     start: usize,
     committed: bool,
 }
 
-impl Drop for WordRecord<'_> {
+impl Drop for RecordGuard<'_> {
     fn drop(&mut self) {
         if !self.committed {
             self.w.truncate(self.start);
@@ -647,7 +648,7 @@ pub(crate) fn put_u32s_in(
         .ok_or(Full)?;
     start.checked_add(HEAD).ok_or(Full)?;
     w.room(HEAD)?;
-    let mut record = WordRecord {
+    let mut record = RecordGuard {
         w,
         start,
         committed: false,
@@ -732,7 +733,8 @@ fn close_record<W: RawWrite + ?Sized>(w: &mut W, start: usize) -> Result<(), Ful
 }
 
 /// One nested record: `f` writes its body in place through a `Nested` over `w`; on Full nothing is left (the
-/// half-written record is truncated, which zeroes it). The host's `HostOut` writes through this too (IF §10.1).
+/// half-written record is truncated, which zeroes it). Unwind rolls it back too. The host's `HostOut`
+/// writes through this too (IF §10.1).
 pub(crate) fn put_nested_in(
     w: &mut dyn RawWrite,
     tag: u16,
@@ -747,13 +749,17 @@ pub(crate) fn put_prefixed_nested_in(
     prefix: &[u8],
     f: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
 ) -> Result<(), Full> {
-    let start = open_record(w, tag, prefix)?;
-    let filled = f(&mut Nested { w: &mut *w });
-    let done = filled.and_then(|()| close_record(w, start));
-    if done.is_err() {
-        w.truncate(start);
-    }
-    done
+    let start = w.written();
+    let mut record = RecordGuard {
+        w,
+        start,
+        committed: false,
+    };
+    open_record(&mut *record.w, tag, prefix)?;
+    f(&mut Nested { w: &mut *record.w })?;
+    close_record(&mut *record.w, start)?;
+    record.committed = true;
+    Ok(())
 }
 
 pub(crate) fn put_pair_in<W: RawWrite + ?Sized>(

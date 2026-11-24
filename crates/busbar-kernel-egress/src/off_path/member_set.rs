@@ -76,19 +76,47 @@ fn want_key(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
 }
 
+/// The configured members and their blocklist projection are published together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Membership {
+    configured: Vec<Member>,
+    filtered: Option<Vec<Member>>,
+}
+
+impl Membership {
+    pub(crate) fn configured(&self) -> &[Member] {
+        &self.configured
+    }
+
+    pub(crate) fn admissible(&self) -> &[Member] {
+        self.filtered.as_deref().unwrap_or(&self.configured)
+    }
+}
+
 impl MemberSet {
     /// A member set of these members with every default.
     #[must_use]
     pub fn new(name: impl Into<String>, members: Vec<Member>) -> Self {
         Self {
             name: shared(name.into()),
-            members,
+            membership: Membership {
+                configured: members,
+                filtered: None,
+            },
             once: false,
             failover: Failover::default(),
             on_exhausted: OnExhausted::default(),
             floor: WeightedFloor::default(),
-            admissible: None,
         }
+    }
+
+    /// Change fixture members and rebuild the filtered list with the configured blocklist.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn edit_members(&mut self, edit: impl FnOnce(&mut Vec<Member>)) {
+        let mut members = self.members().to_vec();
+        edit(&mut members);
+        self.membership.configured = members;
+        self.set_failover(self.failover.clone());
     }
 
     /// Set what bounds the walk and apply its blocklist, once. A blocklist that names no member of
@@ -96,11 +124,11 @@ impl MemberSet {
     /// final.
     pub fn set_failover(&mut self, failover: Failover) {
         let names_a_member = self
-            .members
+            .members()
             .iter()
             .any(|member| failover.exclusions.iter().any(|name| member.name == *name));
-        self.admissible = names_a_member.then(|| {
-            self.members
+        self.membership.filtered = names_a_member.then(|| {
+            self.members()
                 .iter()
                 .filter(|member| !failover.exclusions.iter().any(|name| member.name == *name))
                 .cloned()

@@ -57,7 +57,7 @@ A hook instance is a **module ref** whose `module:` names a loaded `kind: hook` 
 
 | Posture | How it runs | Trust anchor |
 |---|---|---|
-| In-process `kind: hook` plugin | Loaded from a signed tarball at boot or on hot-reload. The hook is a `cdylib` exporting the hook kind's **memory ABI**: one symbol, `busbar_plugin_door`, answering a table of typed slots (`decide`, `transform`, `notify`, `configure`, `status`, `describe`, `serve`). A plugin built against an earlier SDK is refused at boot. | ed25519 signature over the signed manifest; kind and Statement cross-checked at load |
+| In-process `kind: hook` plugin | Loaded from a signed tarball at boot or on hot-reload. The hook is a `cdylib` exporting the hook kind's **memory ABI**: one symbol, `busbar_plugin`, exposing typed slots. A hook declares either `on` (synchronous) or `on_io` (host I/O). A plugin built against an earlier SDK is refused at boot. | ed25519 signature over the signed manifest; kind and Statement cross-checked at load |
 | Out-of-process via a forwarding hook plugin | A forwarder plugin POSTs each `decide`/`transform`/`notify` call to your service (any language) and returns its reply. Its target URL, egress guard and timeouts are the plugin's own settings; see the plugin's documentation. | The plugin is signed; the service runs in its own process |
 
 **In-process trust is signature-based, not process-based.** A `kind: hook` plugin loads inside Busbar's address space, verified by ed25519 against the signed manifest. For fault isolation of untrusted logic, forward it out-of-process with a forwarding hook plugin (see [The forwarded wire](#the-forwarded-wire) below); the choice is performance and integration in-process vs. process isolation via the forwarder.
@@ -421,25 +421,11 @@ A `tap`, being fire-and-forget, has no `on_error` to speak of: its reply is disc
 
 ### `kind: hook` plugin ABI
 
-The transport is the **memory ABI**: the plugin exports one symbol, `busbar_plugin_door`, which
-answers a table of typed slots, one per operation: `decide`, `transform`, `notify`, `configure`,
-`status`, `describe`, `serve`. `abi_version` in the manifest is the hook kind's version
-(`abi::hook::ABI_VERSION`, 2); the host accepts exactly that version and refuses an older or newer
-plugin at boot. A hook plugin built against an earlier SDK no longer loads; see
-[Rebuilding a plugin against the 1.6.0 SDK](plugin-sdk-migration-1.6.md). Every slot is
-called off the request's own worker thread, so a hook that sleeps or spins loses only its own call.
-
-- **`decide`** (a gate) and **`transform`** (a rewrite pass) are request-path calls bounded by the
-  gate's `timeout_ms`. Their results are written into host-owned buffers; the host normalizes them
-  (a reject status is clamped to 400-499, else 403; the reject message is sanitized and capped at
-  300 characters; restrict tags are trimmed and empties dropped).
-- **`notify`** (a tap) never holds the request: its input is copied into a host-owned tap pool
-  (global cap 1024, drops counted) and its reply is never read.
-- **`configure`**, **`status`** and **`describe`** are management calls, run on a fresh management
-  instance through the same door (below).
-- **`serve`** answers routes the plugin states in its Statement (`path`, `method`, and `auth`:
-  none, key or admin). Routes are confined to `/hooks/<name>/*`; the auth is enforced before
-  `serve` is called, and admin routes are served on the admin listener only.
+The plugin exports `busbar_plugin` through the **memory ABI**. A native hook declares one opinion
+slot, `on` for synchronous decisions or `on_io` for decisions that need host I/O. Core passes the
+decision point and its view to that slot. At the notification point core reads only metric records
+from the reply. See [Rebuilding a plugin against the 1.6.0 SDK](plugin-sdk-migration-1.6.md)
+for stamp compatibility.
 
 ### The forwarded wire
 

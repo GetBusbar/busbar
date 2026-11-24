@@ -29,23 +29,29 @@ fn a_second_holder_waits_and_is_refused_past_the_bound() {
 fn the_holder_sweeps_only_new_files_a_dead_holder_left() {
     let scratch = Scratch::new();
     let path = scratch.config("listen: x\n");
-    for name in [
-        "config.yaml.busbar-new.77",
+    let keep = [
         "config.yaml.1.5.5",
         "other.yaml.busbar-new.77",
-    ] {
+        "config.yaml.busbar-new.notes",
+        "config.yaml.1.5.5.busbar-new.77.notes",
+        "config.yaml.busbar-new.+77",
+        "config.yaml.busbar-new.077",
+        "config.yaml.busbar-new.4294967296",
+    ];
+    let remove = [
+        "config.yaml.busbar-new.77",
+        "config.yaml.1.5.5.busbar-new.4294967295",
+    ];
+    for name in keep.iter().chain(&remove) {
         std::fs::write(scratch.dir().join(name), "x").unwrap();
     }
     let _held = Held::take(&path).unwrap();
-    assert_eq!(
-        scratch.names(),
-        [
-            "config.yaml",
-            "config.yaml.1.5.5",
-            "config.yaml.busbar-lock",
-            "other.yaml.busbar-new.77"
-        ]
-    );
+    for name in keep {
+        assert_eq!(std::fs::read(scratch.dir().join(name)).unwrap(), b"x");
+    }
+    for name in remove {
+        assert!(!scratch.dir().join(name).exists());
+    }
 }
 
 /// 5W's lock is config.yaml itself: a second holder waits, nothing is created beside it, and a

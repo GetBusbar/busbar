@@ -189,16 +189,22 @@ fn sweep(config: &Path) {
     } else {
         dir
     };
-    let name = name.to_string_lossy();
+    let name = name.as_encoded_bytes();
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let file = entry.file_name();
-        let file = file.to_string_lossy();
         let leftover = file
-            .strip_prefix(name.as_ref())
-            .is_some_and(|rest| LEFTOVERS.iter().any(|tail| rest.starts_with(tail)));
+            .as_encoded_bytes()
+            .strip_prefix(name)
+            .is_some_and(|rest| {
+                LEFTOVERS.iter().any(|tail| {
+                    rest.strip_prefix(tail.as_bytes())
+                        .and_then(|suffix| std::str::from_utf8(suffix).ok())
+                        .is_some_and(crate::files::temporary_pid)
+                })
+            });
         if leftover {
             let _ = fs::remove_file(entry.path());
         }

@@ -7,3 +7,5 @@
 //! it built.
 
 mod member_set;
+
+pub(crate) use member_set::Membership;

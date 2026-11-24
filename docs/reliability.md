@@ -24,10 +24,14 @@ The rest of this page ties them together with one production-like configuration.
 The following config creates a production-like setup: a weighted primary pool with fast failover and a cheap overflow, context-length failover between members, session affinity, aggressive tripping with a low streak threshold, and governance with a group limit tree plus a per-model rate card so spend is priced from real token counts.
 
 ```yaml
+config_version: 1
 listen: "0.0.0.0:8080"
+tls:
+  cert: { file: /etc/busbar/tls/fullchain.pem }
+  key: { file: /etc/busbar/tls/privkey.pem }
 
 identity-providers:
-  operator: { module: <operator-auth-module>, token: { env: BUSBAR_ADMIN_TOKEN } }
+  operator: { module: admin-tokens, settings: { sha256: "${ADMIN_TOKEN_SHA256}" } }  # SHA-256 of the bearer token, 64 lowercase hex digits
 
 auth:
   chain:
@@ -56,25 +60,32 @@ providers:
   gemini:
     api_key: { env: GEMINI_KEY }
 
-models:
-  claude-sonnet:
-    provider: anthropic
-    max_concurrent: 20
-    default_max_tokens: 4096
-
-  gpt-4o:
-    provider: openai
-    max_concurrent: 20
-
-  gemini-flash:
-    provider: gemini
-    max_concurrent: 30
-
-  claude-haiku:
-    provider: anthropic
-    max_concurrent: 40
-
 pools:
+  models:
+    claude-sonnet:
+      provider: anthropic
+      max_concurrent: 20
+      default_max_tokens: 4096
+
+    gpt-4o:
+      provider: openai
+      max_concurrent: 20
+
+    gemini-flash:
+      provider: gemini
+      max_concurrent: 30
+
+    claude-haiku:
+      provider: anthropic
+      max_concurrent: 40
+
+  rate_card:                               # per-model token pricing, micro-units per token
+    claude-sonnet: { input_utok: 3.0, output_utok: 15.0, cache_write_utok: 3.75 }
+    gpt-4o:        { input_utok: 2.5, output_utok: 10.0 }
+    gemini-flash:  { input_utok: 0.15, output_utok: 0.6 }
+    claude-haiku:  { input_utok: 0.8, output_utok: 4.0, cache_write_utok: 1.0 }
+  fees: { per_request: 0 }
+
   primary:
     members:
       - model: claude-sonnet
@@ -103,21 +114,15 @@ pools:
     members:
       - model: claude-haiku
         weight: 1
-    on_exhausted: least_bad    # degraded but available; never hard-503
+    on_exhausted: least_bad    # try an eligible member if a slot is available
 
 plugins:
   enabled: true                          # a durable store is a signed store plugin
 
 store:
-  module: <store-plugin>                # a durable store plugin; `module: memory` for the RAM store (the block is required in 1.6.0)
+  module: <store-plugin>                # a durable store plugin; `module: memory` for the RAM store (minted keys and group budgets require a store)
   settings: { ... }                      # the store plugin's own settings; see its documentation
 
-rate_card:                               # per-model token pricing, micro-units per token
-  claude-sonnet: { input_utok: 3.0, output_utok: 15.0, cache_write_utok: 3.75 }
-  gpt-4o:        { input_utok: 2.5, output_utok: 10.0 }
-  gemini-flash:  { input_utok: 0.15, output_utok: 0.6 }
-  claude-haiku:  { input_utok: 0.8, output_utok: 4.0, cache_write_utok: 1.0 }
-per_request_fee: 0
 ```
 
 What this achieves:
@@ -126,7 +131,7 @@ What this achieves:
 - **Fast trip**: two consecutive failures opens a member's breaker in the `primary` pool with a 5-second initial cooldown. Organic traffic triggers failover to the next member within the 30-second deadline.
 - **Context-length failover**: if `claude-sonnet` rejects a request as too long (200k context), Busbar excludes `claude-sonnet` and retries to `gemini-flash` (1M context) without penalizing the `claude-sonnet` lane.
 - **Session affinity**: callers with `x-session-id` headers stay pinned to the same member while it is healthy.
-- **Overflow**: if all primary members are exhausted, traffic spills to `claude-haiku`. If haiku is also exhausted, `least_bad` picks the member with the soonest recovery rather than returning 503.
+- **Overflow**: if all primary members are exhausted, traffic spills to `claude-haiku`. If haiku is also exhausted, `least_bad` tries the eligible member with the soonest recovery. If no eligible member can admit the request, the pool sheds it.
 - **Health probing**: `anthropic` lanes are re-probed on trip (`mode: dead`), so a recovered Anthropic backend is brought back promptly without waiting for organic traffic to probe it.
 - **Governance**: each team gets a signed, expiring virtual key bound to a `groups:` entry: every limit (requests, tokens, budget, concurrency) lives on the group, and the spend derives from the rate card above. Mint keys with `POST /api/v1/admin/keys`.
 

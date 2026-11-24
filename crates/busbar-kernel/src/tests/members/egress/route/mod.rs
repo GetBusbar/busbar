@@ -391,7 +391,7 @@ impl Node {
     fn destination_of(&self, pool: &str, name: &str) -> DestinationId {
         self.pools
             .get(pool)
-            .and_then(|p| p.members.iter().find(|m| m.name == name))
+            .and_then(|p| p.members().iter().find(|m| m.name == name))
             .map(|m| m.destination)
             .expect("the far end picked a member of the pool")
     }

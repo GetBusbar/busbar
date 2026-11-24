@@ -161,7 +161,7 @@ outbound:
   `egress.tls_verification_failed` record naming the host, the matching entries and the anchor
   fingerprints, never certificate bodies.
 * **Revocation.** No CRL or OCSP checking in 1.6.x.
-* There is no key that disables certificate or host-name verification, and none is reserved.
+* TLS verifies the certificate and host name by default. An instance can explicitly accept `unverified_tls` in its own `insecure_transport` block with a reason.
 
 ## 5. Codes
 

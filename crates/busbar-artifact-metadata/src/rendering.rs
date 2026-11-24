@@ -441,25 +441,33 @@ pub fn read(bytes: &[u8]) -> Result<Read, Unreadable> {
     let trust_from = i.str("trust_from")?;
     let answers = i.strs("answers")?;
     let claims = i.strs("claims")?;
+    let count_at = i.at;
     let n = i.count("measurement_classes")?;
     if n > crate::measurement::MAX_MEASUREMENT_CLASSES {
         return Err(Unreadable {
-            at: i.at,
+            at: count_at,
             what: "at most 64 measurement classes",
         });
     }
     let mut measurement_classes = Vec::new();
     for _ in 0..n {
+        let class_at = i.at;
         let class = i.str("measurement_class.class")?;
+        let family_at = i.at;
         let family = i.str("measurement_class.family")?;
         if !crate::measurement::valid_name(class.as_bytes())
-            || !crate::measurement::valid_name(family.as_bytes())
             || measurement_classes
                 .iter()
                 .any(|prior: &ReadMeasurementClass| prior.class == class)
         {
             return Err(Unreadable {
-                at: i.at,
+                at: class_at,
+                what: "distinct valid measurement classes and families",
+            });
+        }
+        if !crate::measurement::valid_name(family.as_bytes()) {
+            return Err(Unreadable {
+                at: family_at,
                 what: "distinct valid measurement classes and families",
             });
         }
