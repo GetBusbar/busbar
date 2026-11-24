@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+use busbar_contract::settings_public::credential_name;
+pub use busbar_contract::settings_public::SECRET_NAME_HINTS;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub use busbar_artifact_metadata::settings_schema::statement_schema;
@@ -20,17 +22,6 @@ pub(crate) fn authoritative_schema(bytes: &[u8], what: &str) -> Result<String, S
     }
     Ok(text.to_string())
 }
-
-pub const SECRET_NAME_HINTS: &[&str] = &[
-    "password",
-    "secret",
-    "token",
-    "credential",
-    "passphrase",
-    "private_key",
-    "apikey",
-    "api_key",
-];
 
 pub fn public_settings_of_schema(
     bytes: &[u8],
@@ -185,8 +176,7 @@ fn check_public(
             "field '{name}': {PUBLIC_MARK}: true is only allowed on a direct root-level property"
         ));
     }
-    let lower = name.to_ascii_lowercase();
-    if secret || SECRET_NAME_HINTS.iter().any(|hint| lower.contains(hint)) {
+    if secret || credential_name(name) {
         return Err(format!(
             "field '{name}' looks like a credential and cannot be declared {PUBLIC_MARK}: a \
              credential is always sensitive"
@@ -300,15 +290,12 @@ pub fn validate_secret_fields(root: &serde_json::Value) -> Result<(), String> {
                     at == Position::Root && public.contains(name),
                     marked,
                 )?;
-                if !marked {
-                    let lower = name.to_ascii_lowercase();
-                    if SECRET_NAME_HINTS.iter().any(|hint| lower.contains(hint)) {
-                        return Err(format!(
-                            "field '{name}' looks like a secret (matches one of {SECRET_NAME_HINTS:?}, \
-                             case-insensitive) but is not marked `x-busbar-secret: true` — mark it \
-                             or rename the field"
-                        ));
-                    }
+                if !marked && credential_name(name) {
+                    return Err(format!(
+                        "field '{name}' looks like a secret (matches one of {SECRET_NAME_HINTS:?}, \
+                         case-insensitive) but is not marked `x-busbar-secret: true` — mark it \
+                         or rename the field"
+                    ));
                 }
 
                 let child = match at {
@@ -489,11 +476,7 @@ fn validate_public_fields(root: &serde_json::Value) -> Result<(), String> {
                             property.get("x-busbar-secret") == Some(&serde_json::Value::Bool(true)),
                         )?;
                     }
-                    if child_exposed
-                        && SECRET_NAME_HINTS
-                            .iter()
-                            .any(|hint| name.to_ascii_lowercase().contains(hint))
-                    {
+                    if child_exposed && credential_name(name) {
                         return Err(format!(
                             "field '{name}' looks like a credential and is always sensitive"
                         ));
