@@ -130,7 +130,7 @@ impl ImagesBuilder {
         // D_RESOLVES_OFFLINE lets core resolve this image's references at --validate and config time, earlier
         // than any dropped-in code may touch secret material: only an image compiled into the signed shipped
         // binary may state it.
-        if described.resolves_offline() && !signer.compiled_in() {
+        if described.resolves_offline() && !signer.may_resolve_offline() {
             tracing::warn!(
                 plugin = identity,
                 "a dropped-in secret image states D_RESOLVES_OFFLINE, which only an image compiled into this binary may state: refused"

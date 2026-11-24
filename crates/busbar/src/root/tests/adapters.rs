@@ -618,13 +618,13 @@ fn reporting_tracks_each_unresolved_hard_down_and_keeps_the_last_diagnostic() {
     };
     assert!(!observe(failure, None));
     assert!(!observe(Outcome::Success, None));
-    assert!(breaker.reported_hard_down("pool", dest).pool);
+    assert!(breaker.reported_hard_down("pool", dest).member_set);
     assert!(!observe(Outcome::Success, owner));
     assert_eq!(breaker.cooldown_remaining("pool", dest, 6, &token), 90);
     let partial = breaker.reported_hard_down("pool", dest);
-    assert!(!partial.pool);
+    assert!(!partial.member_set);
     assert!(partial.destination);
-    assert!(breaker.reported_hard_down("fresh", dest).pool);
+    assert!(breaker.reported_hard_down("fresh", dest).member_set);
 
     breaker.probed(dest, Outcome::Success, 7, &token);
     assert!(breaker.observe("pool", dest, failure, 8, &token));

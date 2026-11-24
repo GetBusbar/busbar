@@ -12,7 +12,7 @@ use std::borrow::Cow;
 /// existing `Request|Route|Attempt|Completion` variant names unchanged, see
 /// `crate::hooks`/`busbar::config::HookStage`'s own doc comment).
 ///
-/// 1.6.0 renamed `requested_model` and `response_tokens_out` and removed `request_tool_count` (a plane states a
+/// 1.6.0 renamed the 1.5.5 bits that carried a plugin word (the member and usage-output signals) and removed the declared-definition count (a plane states a
 /// count of its own declared definitions as its own projection field); every later bit moved down by one. The
 /// 1.5.5 to 1.6.0 table is `docs/migration-1.6.md`.
 ///

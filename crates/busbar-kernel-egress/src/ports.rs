@@ -152,14 +152,14 @@ pub trait Breaker: Send + Sync {
     /// Record an organic attempt with its admission's probe epoch.
     fn observe_attempt(
         &self,
-        pool: &str,
+        member_set: &str,
         destination: DestinationId,
         attempt: AttemptOutcome<'_>,
         now: u64,
         token: &Pass<Route>,
     ) -> bool {
         self.observe_stated(
-            pool,
+            member_set,
             destination,
             attempt.outcome,
             attempt.reason,
@@ -206,7 +206,7 @@ pub trait Breaker: Send + Sync {
     fn reported_hard_down(&self, _set: &str, destination: DestinationId) -> ReportedHardDown {
         let reported = self.hard_down_reason(destination).is_some();
         ReportedHardDown {
-            pool: reported,
+            member_set: reported,
             destination: reported,
         }
     }
