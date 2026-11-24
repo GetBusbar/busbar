@@ -17,7 +17,7 @@ use std::net::IpAddr;
 
 use busbar_contract::yaml::{MappingExt as _, Pairs, Value, ValueExt};
 
-use crate::legacy_credentials::ROUTED_ENTRIES;
+use crate::legacy_credentials::routed_entries;
 use crate::{patch, Facts, Moves};
 
 /// What the upgrade does for one row.
@@ -278,12 +278,15 @@ fn at_pointer<'v>(block: &'v Value, pointer: &str) -> &'v Value {
 }
 
 /// The root terms of the installed planes that dial provider `name`, as their declarations say: the
-/// plane an unqualified 1.5.5 lane belongs to (`D_LEGACY_CLASS`) for a 1.5.5 routed entry (`ROUTED_ENTRIES`), and each
+/// plane that declares the 1.5.5 names (`D_LEGACY_CLASS`) for a 1.5.5 routed entry ([`routed_entries`]), and each
 /// plane whose own registrations (`D_UPSTREAM_PATH`) name it.
 fn dialling_planes(resolved: &Value, moves: &Moves, name: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     if let Some(legacy) = &moves.legacy {
-        if names_provider(resolved.at(ROUTED_ENTRIES), name) {
+        if routed_entries(resolved, moves)
+            .into_iter()
+            .any(|section| names_provider(section, name))
+        {
             terms.push(legacy.term.clone());
         }
     }
@@ -603,6 +606,11 @@ mod tests {
                 term: "xyz".to_owned(),
                 classes: Vec::new(),
             }),
+            reach: Some(crate::LegacyReach {
+                term: "xyz".to_owned(),
+                kind: "xy".to_owned(),
+                routed: vec![vec!["models".to_owned()]],
+            }),
             ..Moves::default()
         }
     }
@@ -727,6 +735,7 @@ mod tests {
                 term: "deci".to_owned(),
                 groups: Vec::new(),
                 upstreams: vec!["/models/*".to_owned()],
+                legacy_member_key: None,
             }],
             ..Moves::default()
         };

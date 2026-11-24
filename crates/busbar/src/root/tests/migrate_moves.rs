@@ -78,9 +78,21 @@ fn migrate_moves_the_facts_carry_the_linked_llm_planes_moves() {
             term: TERM.to_owned(),
             groups: vec!["/*".to_owned()],
             upstreams: vec!["/models/*".to_owned()],
+            legacy_member_key: Some("model".to_owned()),
         }),
         "the plane's group and member paths: {:?}",
         moves.groups
+    );
+    let reach = moves
+        .reach
+        .as_ref()
+        .expect("what the plane that declares legacy names granted and routed by");
+    assert_eq!(reach.term, TERM);
+    assert_eq!(reach.kind, "pool", "the scope kind its routes walk");
+    assert!(
+        reach.routed.contains(&path("models")),
+        "the 1.5.5 routed entries: {:?}",
+        reach.routed
     );
 }
 

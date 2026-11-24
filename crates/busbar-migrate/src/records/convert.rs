@@ -149,6 +149,7 @@ pub(super) fn row(
     value: &[u8],
     seal: Option<Seal<'_>>,
     self_id: Option<SelfId<'_>>,
+    grant_kind: Option<&str>,
 ) -> Result<Row, Refusal> {
     let tag = cells::tag_of(key).unwrap_or(0);
     let cols = Cols {
@@ -165,7 +166,7 @@ pub(super) fn row(
     };
     match tag {
         table::KEY => {
-            let (key, unverified) = key_row(&cols, self_id)?;
+            let (key, unverified) = key_row(&cols, self_id, grant_kind)?;
             Ok(Row {
                 self_unverified: unverified,
                 ..plain(Native::Key(key))
@@ -213,19 +214,29 @@ pub(super) fn row(
 }
 
 /// A KEY row (the 1.5.5 store export's v1.0.6 `keys` order), carried as a 1.5.5 key; then [`super::self_keys`].
-fn key_row(cols: &Cols<'_>, self_id: Option<SelfId<'_>>) -> Result<(VirtualKey, bool), Refusal> {
-    // Column 3 is the 1.5.5 grant (crate::migrate_1_6::GROUP_GRANT); its scope kind is the one the
-    // stored-record convention derives from that grant key, never a literal of this file.
-    let grant = crate::migrate_1_6::GROUP_GRANT;
+/// `grant_kind` is the stored scope kind of its grant ([`super::Inputs::grant_kind`]).
+fn key_row(
+    cols: &Cols<'_>,
+    self_id: Option<SelfId<'_>>,
+    grant_kind: Option<&str>,
+) -> Result<(VirtualKey, bool), Refusal> {
+    // Column 3 is the 1.5.5 grant: its stored scope kind is the one the plane declaring the 1.5.5
+    // names checks a grant under, handed in by the boot, never a literal of this file.
+    let kind = grant_kind.ok_or_else(|| {
+        Refusal::Config(
+            "a 1.5.5 key row's grant names the kind of the plane that declared the 1.5.5 names, and \
+             no installed plane declares them; nothing native was written"
+                .to_owned(),
+        )
+    })?;
     let scopes = cols
         .opt_text(3)?
         .map(|json| {
-            busbar_contract::json::parse_str::<Vec<String>>(json)
-                .map_err(|_| cols.unknown(&format!("{grant} is not a JSON array of names")))
+            busbar_contract::json::parse_str::<Vec<String>>(json).map_err(|_| {
+                cols.unknown(&format!("its `{kind}` grant is not a JSON array of names"))
+            })
         })
         .transpose()?;
-    let kind = busbar_contract::records::scope_kinds::kind_for_wire_field(grant)
-        .ok_or_else(|| cols.unknown("the 1.5.5 grant key names no scope kind"))?;
     let labels = busbar_contract::json::parse_str(cols.text(4)?)
         .map_err(|_| cols.unknown("labels is not a JSON object of text"))?;
     let enabled = match cols.int(5)? {
@@ -240,7 +251,7 @@ fn key_row(cols: &Cols<'_>, self_id: Option<SelfId<'_>>) -> Result<(VirtualKey, 
         allowed_scopes: scopes.map(|names| {
             names
                 .into_iter()
-                .map(|name| ScopeRef::of(kind.as_str(), name))
+                .map(|name| ScopeRef::of(kind, name))
                 .collect()
         }),
         labels,
@@ -255,7 +266,7 @@ fn key_row(cols: &Cols<'_>, self_id: Option<SelfId<'_>>) -> Result<(VirtualKey, 
     };
     // 1.5.5's `updated_at` (column 8) has no 1.6.0 field: it is read so a malformed row refuses.
     cols.time(8)?;
-    let verdict = super::self_keys::convert(&mut key, self_id);
+    let verdict = super::self_keys::convert(&mut key, kind, self_id);
     Ok((key, verdict == super::self_keys::Verdict::Unverified))
 }
 

@@ -367,6 +367,11 @@ pub struct Inputs<'a> {
     pub seal: Option<Seal<'a>>,
     /// The self-serve key id derivation, `None` when no signing key is configured.
     pub self_id: Option<SelfId<'a>>,
+    /// The stored scope kind of a 1.5.5 grant (1.5.5 judged one kind): the scope kind the plane that
+    /// declares the 1.5.5 names checks a grant under (`busbar_migrate::LegacyReach::kind`), handed in
+    /// by the boot. `None` when no installed plane declares them: a 1.5.5 KEY row then refuses CONFIG,
+    /// as its grant would name a kind no plane owns.
+    pub grant_kind: Option<&'a str>,
     /// Whether config.yaml is stamped: the final commit then carries MIGRATION_COMPLETED, else
     /// RECORDS_MIGRATED.
     pub stamped: bool,
@@ -553,7 +558,11 @@ fn totals_differ(when: &str) -> Refusal {
 /// 1.6.0 cannot store, or a legacy column nothing names refuses here and not mid-way. Legacy usage
 /// rows are folded per read key here too ([`Fold`]), so a fold's refusal also comes before any
 /// write, and the rows' totals are asserted equal to the folded records' totals.
-fn pass(store: &dyn RecordStore, legacy: Option<&LegacyColumns<'_>>) -> Result<Survey, Refusal> {
+fn pass(
+    store: &dyn RecordStore,
+    legacy: Option<&LegacyColumns<'_>>,
+    grant_kind: Option<&str>,
+) -> Result<Survey, Refusal> {
     let mut found = Survey {
         summary: None,
         heads: BTreeMap::new(),
@@ -601,7 +610,7 @@ fn pass(store: &dyn RecordStore, legacy: Option<&LegacyColumns<'_>>) -> Result<S
                 Read::Record { native, .. } => folded.add_native(&native)?,
             }
         } else if is_row(key) {
-            let row = convert::row(key, value, None, None)?;
+            let row = convert::row(key, value, None, None, grant_kind)?;
             let tag = usize::from(cells::tag_of(key).unwrap_or(0));
             found.remaining[tag][0] += row.fold;
             found.remaining[tag][1] += 1;
@@ -747,11 +756,11 @@ pub fn run_renamed(
     renamed: &[(String, String)],
 ) -> Result<Option<Report>, Refusal> {
     let regrant = |native: &mut Native| {
-        if let Native::Key(key) = native {
-            self_keys::rename_group_grants(key, renamed);
+        if let (Native::Key(key), Some(grant_kind)) = (native, inputs.grant_kind) {
+            self_keys::rename_group_grants(key, grant_kind, renamed);
         }
     };
-    let found = pass(store, legacy)?;
+    let found = pass(store, legacy, inputs.grant_kind)?;
     let rows: u64 = found.remaining.iter().map(|r| r[1]).sum();
     let Some((mut summary, mut held)) = found.summary else {
         if rows == 0 && found.head_rows.is_empty() {
@@ -810,7 +819,8 @@ pub fn run_renamed(
         let mut taken: BTreeSet<Vec<u8>> = BTreeSet::new();
         for (key, value) in &page {
             if cells::tag_of(key) != Some(ROW) {
-                let mut row = convert::row(key, value, inputs.seal, inputs.self_id)?;
+                let mut row =
+                    convert::row(key, value, inputs.seal, inputs.self_id, inputs.grant_kind)?;
                 regrant(&mut row.native);
                 let tag = usize::from(cells::tag_of(key).unwrap_or(0));
                 next.tags[tag][2] += row.fold;

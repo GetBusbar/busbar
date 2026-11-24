@@ -745,6 +745,6 @@ fn named_key(
     if named.has("updated_at") {
         named.time("updated_at")?;
     }
-    let verdict = super::self_keys::convert(&mut key, self_id);
+    let verdict = super::self_keys::convert(&mut key, kind.as_str(), self_id);
     Ok((key, verdict == super::self_keys::Verdict::Unverified))
 }

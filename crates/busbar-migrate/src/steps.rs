@@ -232,6 +232,7 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         root,
         template.resolved(),
         &listed,
+        &work.facts.moves,
         work.report,
         &mut work.marks,
     )?;
