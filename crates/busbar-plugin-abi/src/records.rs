@@ -955,7 +955,8 @@ impl Writer for Out<'_> {
 
 /// Canonical record encoding into caller-owned, already funded storage. This writer allocates
 /// nothing and never grows. The caller retains the backing's custody and wipes it on abandonment;
-/// only the prefix returned by `as_bytes` is a complete published record sequence.
+/// only the prefix returned by `as_bytes` is a complete published record sequence. Bytes are copied in one at a
+/// time ([`busbar_secure::copy_bytes`]), never via `memcpy`, so no secret tail is left in a vector register.
 pub struct Fixed<'a> {
     bytes: &'a mut [u8],
     len: usize,
@@ -990,11 +991,11 @@ impl RawWrite for Fixed<'_> {
     }
     fn append(&mut self, bytes: &[u8]) {
         let end = self.len + bytes.len();
-        self.bytes[self.len..end].copy_from_slice(bytes);
+        busbar_secure::copy_bytes(&mut self.bytes[self.len..end], bytes);
         self.len = end;
     }
     fn patch(&mut self, at: usize, bytes: &[u8]) {
-        self.bytes[at..at + bytes.len()].copy_from_slice(bytes);
+        busbar_secure::copy_bytes(&mut self.bytes[at..at + bytes.len()], bytes);
     }
     fn truncate(&mut self, len: usize) {
         self.bytes[len..self.len].zeroize();
@@ -1057,7 +1058,8 @@ impl Writer for Fixed<'_> {
 /// Zeroized on drop (it may hold secrets, rows or tokens). Cap 16 MiB; the host's max_out applies on copy.
 /// Growth never reallocates in place: when a write needs capacity, Reply allocates max(2 × cap, need, 256)
 /// bytes, copies `[0, len)`, zeroes the whole old block and frees it (I11). `with_capacity` pre-sizes it so a
-/// plugin that knows its answer size grows zero times. Its bytes are never exposed past `len`.
+/// plugin that knows its answer size grows zero times. Its bytes are never exposed past `len`. Every copy into it
+/// (append, patch, growth) is byte by byte ([`busbar_secure::copy_bytes`]), never `memcpy`.
 pub struct Reply {
     buf: Vec<u8>,
 }
@@ -1145,7 +1147,8 @@ impl RawWrite for Reply {
                 .max(want)
                 .max(REPLY_MIN),
         );
-        grown.extend_from_slice(&self.buf);
+        grown.resize(self.buf.len(), 0);
+        busbar_secure::copy_bytes(&mut grown, &self.buf);
         let mut old = core::mem::replace(&mut self.buf, grown);
         old.zeroize();
         Ok(())
@@ -1155,10 +1158,13 @@ impl RawWrite for Reply {
             self.buf.capacity() - self.buf.len() >= bytes.len(),
             "a record write past the room it made"
         );
-        self.buf.extend_from_slice(bytes);
+        // Within the capacity asserted above, so `resize` does not reallocate.
+        let at = self.buf.len();
+        self.buf.resize(at + bytes.len(), 0);
+        busbar_secure::copy_bytes(&mut self.buf[at..], bytes);
     }
     fn patch(&mut self, at: usize, bytes: &[u8]) {
-        self.buf[at..at + bytes.len()].copy_from_slice(bytes);
+        busbar_secure::copy_bytes(&mut self.buf[at..at + bytes.len()], bytes);
     }
     fn truncate(&mut self, len: usize) {
         if let Some(tail) = self.buf.get_mut(len..) {
