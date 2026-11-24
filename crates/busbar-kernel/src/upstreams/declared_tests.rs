@@ -56,16 +56,16 @@ fn binding_resolution_updates_only_the_instances_own_caller_list() {
         OperatorAuth {
             name: "caller-auth",
             module: "auth-image",
-            style: Some("oauth-connection"),
+            style: Some("caller-connection"),
             settings_keys: Vec::new(),
         },
     ];
     let implicit = split
         .resolve_bindings(
-            &[("auth-image", vec!["bearer", "oauth-connection"])],
+            &[("auth-image", vec!["bearer", "caller-connection"])],
             &operator,
             &|_, style| {
-                if style == "oauth-connection" {
+                if style == "caller-connection" {
                     busbar_plugin_abi::auth::STYLE_CALLER
                 } else {
                     0
