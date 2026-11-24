@@ -364,3 +364,7 @@ pub fn note_diagnostic(code: u16, name: &str) {
 #[cfg(test)]
 #[path = "tests/events_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/transition_rows_tests.rs"]
+mod transition_rows_tests;
