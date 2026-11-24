@@ -156,3 +156,52 @@ pub(crate) fn not_server_name(error: &dyn Display) -> crate::native_dial::Native
 pub(crate) fn native_failed(stage: u64, error: &dyn Display) -> crate::native_dial::NativeFailure {
     crate::native_dial::NativeFailure::at(stage, format!("{error}"))
 }
+
+/// Row 18, OUTBOUND RESIDUE: dialled sessions core closed because the far end's bytes ran past a
+/// complete answer (the request-desync class): the process count.
+pub(crate) static RESIDUE_CLOSED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// The audit action of a dialled session closed on its leftover bytes.
+const AUDIT_RESIDUE_CLOSED: &str = "transport_residue_closed";
+
+/// One audit row per instance per window.
+const RESIDUE_WINDOW_S: u64 = 60;
+
+/// The window marks, one cell per instance slot (slots past the table share a cell: two instances
+/// may then each write a row in one window, never fewer than one each). A mark is the set bit, the
+/// slot (24 bits) and the window number; each cell is swapped atomically, so nothing is locked.
+static RESIDUE_AUDITED: [std::sync::atomic::AtomicU64; 64] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 64];
+
+/// The first reading the windows are counted from.
+static RESIDUE_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// A DIALLED SESSION CLOSED ON ITS LEFTOVER BYTES: counted always; for an instance (`slot`, its
+/// configured name), one warning and one audit record per window, judged by the call's reading `now`.
+/// Never the bytes, a header or caller data.
+#[cold]
+pub(crate) fn residue_closed(instance: Option<(u32, &str)>, now: std::time::Instant) {
+    use std::sync::atomic::Ordering;
+    RESIDUE_CLOSED.fetch_add(1, Ordering::Relaxed);
+    let Some((slot, name)) = instance else {
+        return;
+    };
+    let epoch = *RESIDUE_EPOCH.get_or_init(|| now);
+    let window = now.saturating_duration_since(epoch).as_secs() / RESIDUE_WINDOW_S;
+    let mark = (1 << 63) | (u64::from(slot & 0x00FF_FFFF) << 39) | (window & ((1 << 39) - 1));
+    let cell = &RESIDUE_AUDITED[usize::try_from(slot).unwrap_or(0) % RESIDUE_AUDITED.len()];
+    if cell.swap(mark, Ordering::Relaxed) == mark {
+        return;
+    }
+    tracing::warn!(
+        instance = %name,
+        "transport_residue_closed: the far end sent bytes past a complete answer; the dialled session is closed and never reused"
+    );
+    busbar_kernel::audit_ring::AUDIT.record_by(
+        AUDIT_RESIDUE_CLOSED,
+        &format!("instance:{name}"),
+        busbar_kernel::audit_ring::OUTCOME_REJECTED,
+        "system",
+    );
+}

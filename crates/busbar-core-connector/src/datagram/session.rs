@@ -458,7 +458,9 @@ fn capture(out: TransportOut<'_>, acts: &mut Vec<Act>) {
         | TransportOut::StreamBusy
         | TransportOut::NoNewStreams
         | TransportOut::StreamTrailers { .. }
-        | TransportOut::StreamOpened(_) => {}
+        | TransportOut::StreamOpened(_)
+        // Row 18: a datagram session's timer answer states TAKEN 0 (it has no input).
+        | TransportOut::Taken(_) => {}
     }
 }
 
