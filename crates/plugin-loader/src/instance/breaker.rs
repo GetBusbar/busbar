@@ -4,7 +4,7 @@
 //! PLUGIN-FAULT-POLICY v3: one breaker cell per plugin instance, the SAME `BreakerCell` upstream members use
 //! (busbar-kernel-breaker), standing alone. Its state is mirrored into the slot's state word, the only thing a
 //! call reads: LIVE (closed), OPEN, PROBE (the cooldown passed, one call may enter) and STOPPED (integrity
-//! evidence, not the breaker). The cell is touched only on the cold side, under the slot table's mutex: the
+//! evidence, not the breaker: only a new lease of a verified image clears it). The cell is touched only on the cold side, under the slot table's mutex: the
 //! watchdog thread (a hang, a stuck call that returned, a cooldown that passed), the FAULT path, and a returning
 //! call that was itself a probe. A healthy call records nothing, so the cell trips on consecutive faults.
 //!
@@ -136,10 +136,14 @@ pub(crate) fn integrity(reason: FaultReason) -> bool {
 /// What [`SlotTable::reopen`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reopen {
-    /// The stopped instance serves again, its breaker closed and its counts kept; one `reopened` row.
+    /// The open instance serves again at once (the rest of its cooldown skipped), its breaker closed and its
+    /// counts kept; one `reopened` row.
     Reopened,
-    /// The instance is not stopped (live, open or probing recover by themselves): nothing changed.
-    NotStopped,
+    /// The instance is not open (it serves already): nothing changed.
+    NotOpen,
+    /// The instance is stopped on integrity evidence: refused, nothing changed. Only a new lease of a verified
+    /// image clears it (a restart, or a reload that opens the instance again).
+    Stopped,
     /// No live instance of that kind has that configured name.
     Unknown,
 }
@@ -354,7 +358,7 @@ impl SlotTable {
                 state = state.word(),
                 cause = cause.word(),
                 "plugin_breaker: a plugin instance is stopped on integrity evidence; it stays refused until \
-                 the operator reopens it or the node restarts"
+                 a restart or a reload opens it again from a verified image"
             ),
             HealthState::Open => tracing::warn!(
                 kind = rec.kind.word(),
@@ -478,9 +482,10 @@ impl SlotTable {
         }
     }
 
-    /// The operator's reopen of a STOPPED instance (`kind`, configured `name`): its breaker cell closes (its
-    /// lifetime counts kept), its state word returns to LIVE, and one `reopened` transition is written. Anything
-    /// but a stopped instance is left as it is. Cold: takes the table's mutex.
+    /// The operator's reopen of an OPEN instance (`kind`, configured `name`; designer 2A B3): its breaker cell closes
+    /// (its lifetime counts kept, the rest of the cooldown skipped), its state word returns to LIVE, and one
+    /// `reopened` transition is written. A stopped instance is refused ([`Reopen::Stopped`]): an integrity stop is
+    /// never cleared in place. Anything else is left as it is. Cold: takes the table's mutex.
     pub fn reopen(&self, kind: KindCode, name: &str) -> Reopen {
         let cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
         let next = cold.1;
@@ -498,11 +503,25 @@ impl SlotTable {
                 continue;
             }
             let epoch = cell.epoch();
-            if !cell.shift(epoch, SlotCell::STOPPED, SlotCell::LIVE) {
-                found = Reopen::NotStopped;
+            match cell.state(epoch) {
+                Some(SlotCell::STOPPED) => {
+                    found = Reopen::Stopped;
+                    continue;
+                }
+                Some(SlotCell::OPEN | SlotCell::PROBE) => {}
+                _ => {
+                    found = Reopen::NotOpen;
+                    continue;
+                }
+            }
+            // A probe in flight holds the word OPEN; closing the cell releases it, and its settle finds it closed.
+            breaker.cell.close();
+            if !(cell.shift(epoch, SlotCell::OPEN, SlotCell::LIVE)
+                || cell.shift(epoch, SlotCell::PROBE, SlotCell::LIVE))
+            {
+                found = Reopen::NotOpen;
                 continue;
             }
-            breaker.cell.close();
             self.moved(
                 &rec,
                 &breaker,
@@ -687,7 +706,7 @@ pub struct UnknownKind;
 
 impl SlotTable {
     /// PLUGIN-FAULT-POLICY v3 N10: the operator's reopen verb, by the kind's manifest word and the configured
-    /// instance name ([`SlotTable::reopen`]: audited as one `reopened` row). A word no kind answers to is
+    /// instance name ([`SlotTable::reopen`]: an open instance, audited as one `reopened` row). A word no kind answers to is
     /// refused.
     pub fn reopen_named(&self, kind: &str, name: &str) -> Result<Reopen, UnknownKind> {
         let kind = KindCode::ALL

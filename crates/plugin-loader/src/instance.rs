@@ -3000,9 +3000,10 @@ pub enum HealthState {
     Probing,
     /// The breaker closed: a probe succeeded or the stuck call returned.
     Closed,
-    /// Integrity evidence latched the instance stopped: refused until the operator reopens it or a restart.
+    /// Integrity evidence latched the instance stopped: refused until a new lease of a verified image (a restart,
+    /// or a reload that opens it again); the operator's reopen never clears it.
     Stopped,
-    /// The operator reopened a stopped instance.
+    /// The operator reopened an open instance (the rest of its cooldown skipped).
     Reopened,
 }
 
@@ -3125,9 +3126,9 @@ pub fn breaker_views() -> Vec<BreakerView> {
     })
 }
 
-/// PLUGIN-FAULT-POLICY v3 N10: the operator's reopen of a STOPPED instance of this process, by kind word and
-/// configured name ([`SlotTable::reopen_named`]); None before the process's plugin resources exist. The admin
-/// verb calls it; a restart needs no reopen (a start opens every instance fresh).
+/// PLUGIN-FAULT-POLICY v3 N10 (designer 2A B3): the operator's reopen of an OPEN instance of this process, by kind
+/// word and configured name ([`SlotTable::reopen_named`]); a stopped instance is refused. None before the process's
+/// plugin resources exist. The admin verb calls it; a restart opens every instance fresh.
 pub fn reopen_instance(kind: &str, name: &str) -> Option<Result<Reopen, UnknownKind>> {
     Some(ACTIVE.get()?.reopen_named(kind, name))
 }
