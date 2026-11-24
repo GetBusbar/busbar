@@ -248,7 +248,7 @@ impl Plane for WitnessPlane {
         out.put_pod(
             t::UP_CARRIER,
             &p::UpCarrier {
-                carrier: busbar_ports::plane::core_carrier::HTTP,
+                carrier: p::CARRIER_DEFAULT,
                 outbound: p::OUTBOUND_NONE,
             },
         )?;
