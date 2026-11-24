@@ -28,7 +28,8 @@ use busbar_contract::count::{Count, CountError};
 
 use super::tail::{CellKey, MeterDelta, MoneyTail, Segment, TailError};
 use crate::governance::{
-    cohort_tag, BudgetCell, BudgetEra, FeeCharge, MeterCounts, MeterIdentity, MeterKey, MeterKeyRef,
+    cohort_tag, parse_cohort_tag, BudgetCell, BudgetEra, FeeCharge, MeterCounts, MeterIdentity,
+    MeterKey, MeterKeyRef, ERA_LANE_SEP,
 };
 
 /// The stored era of a cohort: its tag, or `None` for the undated legacy-zero cohort (which the
@@ -218,6 +219,69 @@ pub(crate) fn released(
         i128::from(after.requests) - i128::from(before.requests)
     };
     tail.add_cell(key(bucket, window, Segment::Requests), delta)
+}
+
+/// What a cell holds of one unit on one lane for `window`, per cohort (its stored era tag): the
+/// current rows while the cell is in that window, the window's parked dated rows once it rolled
+/// past it. Read under the shard lock before and after a fee-unit refund
+/// (`GovState::refund_fee_unit_in_era`), so the tail is the change actually applied.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct UnitLeg(BTreeMap<Option<String>, i128>);
+
+impl UnitLeg {
+    pub(crate) fn of(cell: &BudgetCell, window: u64, lane: &str, unit: &str) -> Self {
+        let mut held: BTreeMap<Option<String>, i128> = BTreeMap::new();
+        if cell.window_start == window {
+            for row in cell.lanes.iter().filter(|row| &*row.lane == lane) {
+                if let Some(n) = row.cur.get(unit) {
+                    *held.entry(era_tag(row.cohort())).or_default() += n.micros();
+                }
+            }
+        } else if cell.window_start > window {
+            let parked = cell.rolled_eras.iter().filter(|(at, _)| *at == window);
+            for row in parked.flat_map(|(_, debt)| debt.lanes()) {
+                let Some((tag, name)) = row.lane().split_once(ERA_LANE_SEP) else {
+                    continue;
+                };
+                let Ok(Some(cohort)) = parse_cohort_tag(tag) else {
+                    continue;
+                };
+                if name != lane {
+                    continue;
+                }
+                if let Some(n) = row.usage_units.get(unit) {
+                    *held.entry(era_tag(cohort)).or_default() += *n;
+                }
+            }
+        }
+        Self(held)
+    }
+}
+
+/// A FEE UNIT TAKEN BACK AS APPLIED on `(bucket, window)`: per cohort, what the cell held after
+/// less what it held before (micro-units). Nothing changed (a clamp) adds nothing.
+pub(crate) fn unit_refunded(
+    tail: &mut MoneyTail,
+    bucket: &str,
+    window: u64,
+    lane: &str,
+    unit: &str,
+    before: &UnitLeg,
+    after: &UnitLeg,
+) -> Result<(), TailError> {
+    let eras: std::collections::BTreeSet<&Option<String>> =
+        before.0.keys().chain(after.0.keys()).collect();
+    for era in eras {
+        let was = before.0.get(era).copied().unwrap_or_default();
+        let now = after.0.get(era).copied().unwrap_or_default();
+        let segment = Segment::Unit {
+            lane: String::from(lane),
+            unit: String::from(unit),
+            era: era.clone(),
+        };
+        tail.add_cell(key(bucket, window, segment), now - was)?;
+    }
+    Ok(())
 }
 
 /// The pending identity a borrowed metering key names, as the accumulator spells it.
