@@ -76,8 +76,8 @@ pub const RETIRED_AXES: &[&str] = &[
 /// The manifest table that assigns the outbound carriers.
 pub const CARRIERS_TABLE: &str = "package.metadata.busbar.carriers";
 
-/// Each key of [`CARRIERS_TABLE`] and the path of the carrier constant it names (core_carrier for http/grpc/websocket, CARRIER_DATAGRAM for rtc). The child-process
-/// carrier is core's own and has no key.
+/// Each key of [`CARRIERS_TABLE`] and the path of the carrier constant it names (a `core_carrier` constant, or the
+/// datagram carrier constant of the plane ABI). The child-process carrier is core's own and has no key.
 pub const CARRIER_KEYS: &[(&str, &str)] = &[
     ("http", "::busbar_ports::plane::core_carrier::HTTP"),
     ("grpc", "::busbar_ports::plane::core_carrier::GRPC"),
