@@ -213,7 +213,7 @@ from the launcher when convenient. An empty `BUSBAR_PROVIDERS` counts as unset.
 | `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.h2_prior_knowledge` |
 
 The data worker count is chosen as in 1.5.5: `BUSBAR_WORKER_THREADS`, then `advanced.worker_threads`
-(1 to 65,535), then `TOKIO_WORKER_THREADS`; a variable that is not a positive integer is said once
+(1 or more; at most 128 run, as in 1.5.5), then `TOKIO_WORKER_THREADS`; a variable that is not a positive integer is said once
 and the next source decides. With none of them, 1.6.0 runs one data worker per CPU core the process
 may use (its CPU affinity and container CPU limit).
 
@@ -827,10 +827,10 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   and on every apply. A value of `0`, which 1.5.5 refused, is ignored the same way.
 - `advanced.worker_threads` still sets the data worker count, as in 1.5.5, read once at start: the
   upgrade carries a 1.5.5 value unchanged (a `0`, which 1.5.5 ignored, is removed with one report
-  line). 1.6.0 refuses a value outside 1 to 65,535, naming the key and the range (1.5.5 ran a larger
-  value as 128). `BUSBAR_WORKER_THREADS` still wins over the key and `TOKIO_WORKER_THREADS` still stands
-  in for an unset key, as in 1.5.5 (a variable above 65,535 runs 65,535; 1.5.5 ran above 128 as
-  128). Without any of them, one data worker runs per CPU core the process may use.
+  line). A count above 128, from the key or either variable, runs 128 as in 1.5.5, and 1.6.0 says
+  so once at start; it is not refused. `BUSBAR_WORKER_THREADS` still wins over the key and
+  `TOKIO_WORKER_THREADS` still stands in for an unset key, as in 1.5.5. Without any of them, one
+  data worker runs per CPU core the process may use.
 - Operator settings left `advanced` for their own sections: `advanced.upstream_http1_only` and
   `advanced.upstream_h2_prior_knowledge` (1.5.5 keys) are `outbound.http1_only` and
   `outbound.h2_prior_knowledge`; `advanced.response_headers.server_timing` (1.5.5) is
