@@ -51,10 +51,10 @@ fn audit_facts() -> busbar_contract::caps::AuditFacts {
 
 fn encoded_frame() -> EncodedFrame {
     EncodedFrame {
-        direction: busbar_contract::wire::Direction::Outbound,
+        direction: busbar_contract::transport::wire::Direction::Outbound,
         stream: busbar_contract::ids::StreamId(0),
         bytes: busbar_contract::SlabBytes::new(std::sync::Arc::from(&b""[..])),
-        meta: busbar_contract::wire::FrameMeta::default(),
+        meta: busbar_contract::transport::wire::FrameMeta::default(),
     }
 }
 

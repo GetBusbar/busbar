@@ -29,8 +29,6 @@ pub mod observation;
 pub mod rendering;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod route;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod versions;
 /// The one crypto API (CRYPTO-SEAM): every hash, MAC, key, signature, random draw and TLS config.
 pub use busbar_crypto as crypto;
 /// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
@@ -215,8 +213,6 @@ pub mod upgrade;
 pub mod upstream;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod vocab;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod wire;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod work_count;
 /// YAML: serde-saphyr pinned to 1.5.5's meaning, with ciborium's ordered `Value` as the tree.
