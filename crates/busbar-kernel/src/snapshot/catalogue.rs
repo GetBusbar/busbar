@@ -563,7 +563,7 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         Counter,
         &["part"],
         None,
-        "Request answers refused because the plane's projection passed a host cap, by part (conversation, content, fields, facts)",
+        "Request answers refused because the plane's projection passed a host cap, by part: conversation (stated twice; its size is held by the request body limit), content (over 4 MiB or stated twice), fields (a key stated twice), facts (an id stated twice)",
     ),
     row(
         PLANE_CHANNEL_UNATTRIBUTED_TOTAL,
