@@ -98,6 +98,21 @@ impl KindCode {
             KindCode::Transport => kind::TRANSPORT,
         }
     }
+
+    /// The ONE version of this kind's ABI the host accepts (no legacy loading: older and newer are
+    /// refused), from the shared kind version table.
+    #[must_use]
+    pub const fn abi_version(self) -> u32 {
+        match self {
+            KindCode::Store => crate::versions::STORE.raw(),
+            KindCode::Secret => crate::versions::SECRET.raw(),
+            KindCode::Auth => crate::versions::AUTH.raw(),
+            KindCode::Hook => crate::versions::HOOK.raw(),
+            KindCode::Export => crate::versions::EXPORT.raw(),
+            KindCode::Plane => crate::versions::PLANE.raw(),
+            KindCode::Transport => crate::versions::TRANSPORT.raw(),
+        }
+    }
 }
 
 /// What an op answered.
