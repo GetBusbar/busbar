@@ -68,7 +68,7 @@ GET /metrics
 Authorization: Bearer <admin-credential>
 ```
 
-`/metrics` and `/metrics/hooks` take **admin** auth, as in 1.5.5: only the admin listener serves them. They are an information-disclosure surface (they reveal pool structure, lane names, and failure rates), so they authenticate with the admin credential (the `admin_auth:` chain; read-only scope is enough), never a client token or virtual key. The data listener does not mount either path: a scrape there gets the same 404 as any other unknown path, whatever `export:` names.
+`/metrics` and `/metrics/hooks` take **admin** auth: only the admin listener serves them (1.5.5 served them on the data listener behind a virtual key; see [the upgrade guide](migration-1.6.md#metrics-moves-to-the-admin-listener)). They are an information-disclosure surface (they reveal pool structure, lane names, and failure rates), so they authenticate with the admin credential (the `admin_auth:` chain; read-only scope is enough), never a client token or virtual key. The data listener does not mount either path: a scrape there gets the same 404 as any other unknown path, whatever `export:` names.
 
 `/metrics/hooks` carries the hook-reported families. Core encodes both, except that an export instance which declares an admin-listener scrape route answers the text forms there; the JSON form is always core's. The representation follows `Accept`: Prometheus text exposition by default (also `text/plain`; `text/plain; version=0.0.4`), `application/openmetrics-text` for OpenMetrics, or `application/json` for the same families as JSON. Responses carry `Cache-Control: no-store`.
 

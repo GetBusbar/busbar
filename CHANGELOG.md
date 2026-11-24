@@ -7,6 +7,12 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **`/metrics` and `/metrics/hooks` are served on the admin listener only.**
+  1.6.0 Changed: 1.5.5 served them on the data listener (`listen`, default `:8080`) behind a virtual key, once a `module: prometheus` export instance was configured. 1.6.0 serves them only on the admin listener (`admin_listen`, default `127.0.0.1:8081`) behind the admin chain (read-only scope is enough), governed by `telemetry.enabled`; the data listener answers `404`. Repoint scrape jobs at the admin listener and give them an admin credential. See [the upgrade guide](docs/migration-1.6.md#metrics-moves-to-the-admin-listener).
+
+- **Three metric families are renamed.**
+  1.6.0 Changed: `busbar_pool_queued` is now `busbar_member_set_queued`; `busbar_key_tokens_total` is now `busbar_key_units_total` (with a `unit` label); `busbar_bucket_tokens` is now `busbar_bucket_units` (its `tier` label is now `unit`). The old names are not emitted, so dashboards and alerts on them return no data until rewritten. See [the upgrade guide](docs/migration-1.6.md#renamed-metric-families).
+
 - **Hook signal, export stream and export field names are kind-generic.**
   1.6.0 Changed: core names kinds, never a plugin, so the names that carried a plugin word moved: signals `requested_model` to `requested_member` and `response_tokens_out` to `response_units_out`; streams `decisions` to `routing`, `prompts` to `request_content`, `completions` to `response_content`; fields `pool` to `member_set`, `model` to `member`, `model_requested` and `model_served` to `member_requested` and `member_served`, `tokens_in` and `tokens_out` to `units_in` and `units_out`, `messages` to `request_items`, `finish_reason` to `end_reason`. Stream numbers and field bits are unchanged. 1.6.0 Removed: the `request_tool_count` hook signal, the `REQUEST_HAS_TOOLS` request flag and the `PJ_TOOL_COUNT` projection fact (a plane states such a count as its own projection field); hook signal bits after it move down by one. Hook and export plugins rebuild; the full 1.5.5 to 1.6.0 table is in [the upgrade guide](docs/migration-1.6.md#hook-signal-export-stream-and-export-field-names) and [the plugin SDK guide](docs/plugin-sdk-migration-1.6.md#hook-signal-export-stream-and-export-field-names).
 

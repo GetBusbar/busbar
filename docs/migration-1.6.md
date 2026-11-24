@@ -591,6 +591,42 @@ for uniqueness), where `<hex>` encodes the original field name's UTF-8 bytes.
 The old top-level `metrics:` configuration was already retired in 1.5.3; use an `export:`
 instance. If it remains in your files, complete the older-version upgrade before this procedure.
 
+### `/metrics` moves to the admin listener
+
+In 1.5.5, `GET /metrics` and `GET /metrics/hooks` were served on the **data** listener (`listen`,
+default `:8080`) once a `module: prometheus` export instance was configured, and a scrape
+authenticated with a virtual key (open under `chain: []`). In 1.6.0 only the **admin** listener
+(`admin_listen`, default `127.0.0.1:8081`) serves them, behind the admin chain (`admin_auth:`;
+read-only scope is enough), and they no longer depend on an export instance
+(`telemetry.enabled`, default `true`, governs them). The data listener does not mount either path,
+so a 1.5.5 scrape of `:8080/metrics` gets `404` after the upgrade. The upgrade changes no scrape
+configuration for you. Before you upgrade:
+
+- Point every Prometheus scrape job, agent or sidecar at the admin listener's address and port.
+  If the scraper runs off the host, the admin listener must be reachable from it; a
+  network-exposed admin listener needs admin mTLS unless you explicitly waive it
+  ([operations](operations.md#health-readiness-and-shutdown)).
+- Replace the virtual key the scraper sends with an admin credential that `admin_auth:` accepts.
+  A virtual key is refused on the admin listener.
+- Update any alert on scrape health (`up == 0`) that the move trips during the cutover.
+
+See [observability → /metrics](observability.md#metrics).
+
+### Renamed metric families
+
+Three 1.5.5 Prometheus families are renamed in 1.6.0. The old names are not emitted, so a
+dashboard, recording rule or alert that selects one returns no data after the upgrade and does not
+report an error. Rewrite the queries:
+
+| 1.5.5 family | 1.6.0 family | Label change |
+|---|---|---|
+| `busbar_pool_queued{pool}` | `busbar_member_set_queued{pool}` | None. |
+| `busbar_key_tokens_total{key}` | `busbar_key_units_total{key, unit}` | Adds `unit`: one series per unit the key holds a count of, in place of one token total. Sum over `unit` for the 1.5.5 total. |
+| `busbar_bucket_tokens{bucket, model, tier}` | `busbar_bucket_units{bucket, model, unit}` | `tier` becomes `unit`; its values are the unit names the lane's plane declares. |
+
+Mint labels on key series are unchanged. The family and label tables are in
+[observability](observability.md#metrics-to-watch).
+
 ### Log-line changes
 
 Every 1.5.5 boot and shutdown line is still said, in the same order, with lines 1.6 adds between
