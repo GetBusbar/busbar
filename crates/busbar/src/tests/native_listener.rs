@@ -20,10 +20,37 @@ pub(super) async fn assert_real_http() {
     .expect("the actual declared supplier serves the fixture");
 }
 
-tokio::task_local! {
-    /// Where [`with_real_server`] puts its Store dataset instead of the runner fixture's shared one:
-    /// a node booting over a dataset nothing has ever started.
-    static FRESH_DATASET: std::path::PathBuf;
+/// A Store dataset no other test shares: its own directory (so its own sqlite file and WAL/shm side
+/// files), named by process id and a per-process counter because nextest runs every test in its own
+/// process and the runner stages ONE fixture dataset. Removed when dropped.
+pub(crate) struct FreshDataset(std::path::PathBuf);
+
+impl FreshDataset {
+    pub(crate) fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "busbar-native-fixture-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("create the fresh dataset directory");
+        Self(dir)
+    }
+
+    /// The runner fixture's configuration with its Store `db_path` pointed at this dataset.
+    pub(crate) fn config(&self, document: &str) -> String {
+        let mut stated: busbar_contract::json::Value = busbar_contract::yaml::from_str(document)
+            .expect("the runner's native configuration is a document");
+        stated["store"]["settings"]["db_path"] =
+            busbar_contract::json::json!(self.0.join("application.sqlite"));
+        busbar_contract::json::to_string(&stated).expect("the native configuration re-encodes")
+    }
+}
+
+impl Drop for FreshDataset {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// One real admitted native listener, served on a fresh socket per `spawn`, all over the same
@@ -105,16 +132,10 @@ where
         .expect("the actual admitted images supply the fixture grammar");
     let document = std::fs::read_to_string(directory.join("config.yaml"))
         .expect("the runner supplies a supported native configuration");
-    let document = match FRESH_DATASET.try_with(Clone::clone) {
-        Ok(dataset) => {
-            let mut stated: busbar_contract::json::Value =
-                busbar_contract::yaml::from_str(&document)
-                    .expect("the runner's native configuration is a document");
-            stated["store"]["settings"]["db_path"] = busbar_contract::json::json!(dataset);
-            busbar_contract::json::to_string(&stated).expect("the native configuration re-encodes")
-        }
-        Err(_) => document,
-    };
+    // Every server opens its own Store dataset: the runner's one shared file is SQLITE_LOCKED when two
+    // tests open it at once (dev loop 40269, job 152789). None of these tests reads its contents.
+    let dataset = FreshDataset::new();
+    let document = dataset.config(&document);
     let deploy = config::deploy_from_yaml_str(&document, &grammar)
         .expect("the actual native fixture configuration parses");
     let cfg = config::resolve(&deploy, &Default::default())
