@@ -61,7 +61,7 @@ impl Node {
     }
 
     /// `planes`: add the data listener's `public_url`, so the routes whose challenge names the plane's public URL
-    /// (mcp) are mounted too, and the documented `mcp: { canonical_uri, authorization_servers }` (docs/mcp.md):
+    /// (mcp) are mounted too, and the format-2 `tools: { format: 2, canonical_uri, resource: { authorization_servers } }`:
     /// the audience the MCP plane is bound to (RFC 8707), `{MCP_AUDIENCE}` on the data listener, and the one
     /// issuer its protected resource metadata names (required), the admin listener. Every other linked plane's
     /// section is written empty (`agents: {}`, `decisions: {}`, `streams: {}`): a plane whose section the document
@@ -77,8 +77,8 @@ impl Node {
         let settings = format!("{{ sha256: \"{digest}\" }}");
         let sections = if planes {
             format!(
-                "public_url: \"http://127.0.0.1:{data}\"\ntools:\n  canonical_uri: \"{}\"\n  \
-                 authorization_servers: [\"http://127.0.0.1:{admin}\"]\nagents: {{}}\ndecisions: {{}}\nstreams: {{}}\n",
+                "public_url: \"http://127.0.0.1:{data}\"\ntools:\n  format: 2\n  canonical_uri: \"{}\"\n  \
+                 resource: {{ authorization_servers: [\"http://127.0.0.1:{admin}\"] }}\nagents: {{}}\ndecisions: {{}}\nstreams: {{}}\n",
                 mcp_audience(data)
             )
         } else {
@@ -625,7 +625,7 @@ fn an_mcp_block_with_a_canonical_uri_and_no_issuer_boots() {
     let digest = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
     let settings = format!("{{ sha256: \"{digest}\" }}");
     let sections = format!(
-        "public_url: \"http://127.0.0.1:{data}\"\ntools:\n  canonical_uri: \"{}\"\n",
+        "public_url: \"http://127.0.0.1:{data}\"\ntools:\n  format: 2\n  canonical_uri: \"{}\"\n",
         mcp_audience(data)
     );
     write_configs(
