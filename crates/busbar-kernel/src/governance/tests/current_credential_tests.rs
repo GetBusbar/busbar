@@ -413,3 +413,73 @@ async fn retained_authority_exposes_the_token_audience_and_expiry() {
     assert_eq!(proof.audience(), Some(audience));
     assert_eq!(proof.expires_at(), END - 100);
 }
+
+/// PERF-ADMISSION-LOCK condition 1 (key scope or group change): an edit through the effect
+/// `PATCH /api/v1/admin/keys/{id}` runs (`edit_key_outcome_claimed_async`, under the key's identity
+/// claim) is what the very next request is judged by. The data path re-reads the key as it stands
+/// on every request (`current_key`, what `CoreKey::standing` judges a core-signed token with); a
+/// stored key never enters a generation's role-binding key table, so no key computed before the
+/// edit can be served after it: narrowed, moved to another group, widened back, or disabled.
+#[tokio::test]
+async fn a_scope_and_group_edit_through_the_admin_effect_judges_the_next_request() {
+    use busbar_contract::records::ScopeRef;
+    let (gov, token) = fixture().await;
+    let proof = gov
+        .verify_token_authority(&token, START, None)
+        .expect("proof");
+    let before = proof.current_key(&gov, START, None).expect("current row");
+    let id = before.id.clone();
+    let narrowed = vec![ScopeRef {
+        kind: "bkedit_a".into(),
+        value: "chat".into(),
+    }];
+    let edits = [
+        (Some("edited"), Some(narrowed.clone())),
+        (Some("moved"), Some(Vec::new())),
+        (None, before.allowed_scopes.clone()),
+    ];
+    for (group, scopes) in edits {
+        {
+            let claim = gov.identity_key_guard(&id).await;
+            gov.edit_key_outcome_claimed_async(
+                &id,
+                super::KeyEdit {
+                    group: Some(group.map(String::from)),
+                    allowed_scopes: Some(scopes.clone()),
+                    ..super::KeyEdit::default()
+                },
+                &claim,
+            )
+            .await
+            .expect("the edit commits")
+            .expect("the key exists");
+        }
+        let next = proof
+            .current_key(&gov, START, None)
+            .expect("the next request's row");
+        assert_eq!(next.group.as_deref(), group, "the group the edit wrote");
+        assert_eq!(next.allowed_scopes, scopes, "the grants the edit wrote");
+    }
+
+    {
+        let claim = gov.identity_key_guard(&id).await;
+        gov.edit_key_outcome_claimed_async(
+            &id,
+            super::KeyEdit {
+                enabled: Some(false),
+                ..super::KeyEdit::default()
+            },
+            &claim,
+        )
+        .await
+        .expect("the edit commits")
+        .expect("the key exists");
+    }
+    assert!(
+        matches!(
+            proof.current_key(&gov, START, None),
+            Err(super::current_credential::CurrentCredentialRefusal::DisabledKey)
+        ),
+        "the next request after the key was disabled is refused as disabled"
+    );
+}
