@@ -123,20 +123,6 @@ impl LoadablePlugin {
             .map_err(named)
     }
 
-    /// The door Statement bytes this plugin's manifest carries, when it carries one. A native
-    /// image's statement is not a door's: its secret and reference positions are its describe's.
-    pub fn statement(&self) -> Option<Vec<u8>> {
-        if self.native {
-            return None;
-        }
-        self.manifest.stated_rendering().ok().flatten()
-    }
-
-    /// What this plugin declares it needs: its manifest's declares section.
-    pub fn declarations(&self) -> Result<crate::sign::Declares, String> {
-        Ok(self.manifest.declares.clone())
-    }
-
     /// Whether this plugin is the release's own: its archive verified under the first-party trust root.
     pub fn first_party(&self) -> bool {
         matches!(
