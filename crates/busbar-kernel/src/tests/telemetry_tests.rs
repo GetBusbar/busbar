@@ -1057,7 +1057,8 @@ static TELEMETRY_MOUNTED_PHASE: crate::plane_driver::registry::PlaneDecl =
             served_op_classes: &[],
             record_attributes: &[],
             caller_credential_refusal: None,
-            metric_labels: &[],
+            // The mounted plane states the fallback words: its series carry `pool` (D287).
+            metric_labels: crate::test_hooks::metric_words::FALLBACK,
             member_paths: &[],
             member_set_paths: &[],
             words: busbar_contract::member_set::MemberSetWords::CORE,
@@ -1371,7 +1372,7 @@ fn lane_slots(
 
 #[test]
 fn lane_histogram_labels() {
-    crate::plane_driver::registry::publish_planes(&[&TELEMETRY_PLANE]);
+    crate::plane_driver::registry::publish_planes(&[&TELEMETRY_PLANE, &LANE_LH]);
     let slots = lane_slots(
         "lh-pool",
         &[(0, "lh-inst\u{1f}lh-model", "lh-target")],
@@ -1392,7 +1393,7 @@ fn lane_histogram_labels() {
 
 #[test]
 fn lane_labels_attached_at_render() {
-    crate::plane_driver::registry::publish_planes(&[&TELEMETRY_PLANE]);
+    crate::plane_driver::registry::publish_planes(&[&TELEMETRY_PLANE, &LANE_LR]);
     crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let slots = lane_slots(
         "lr-pool",
@@ -1410,7 +1411,7 @@ fn lane_labels_attached_at_render() {
 
 #[test]
 fn lane_series_bounded() {
-    crate::plane_driver::registry::publish_planes(&[&TELEMETRY_PLANE]);
+    crate::plane_driver::registry::publish_planes(&[&TELEMETRY_PLANE, &LANE_LB]);
     let dropped = lane_series_dropped();
     let slots = lane_slots(
         "lb-pool",
@@ -1588,6 +1589,27 @@ words_plane!(
     ]
 );
 words_plane!(WORDS_BARE, "words-bare", false, &[]);
+
+// The planes that serve the lane tests' lanes (each lane member names its instance): a lane's member
+// set and member labels are the words its serving plane states (D287), here the fallback words.
+words_plane!(
+    LANE_LH,
+    "lh-inst",
+    false,
+    crate::test_hooks::metric_words::FALLBACK
+);
+words_plane!(
+    LANE_LR,
+    "lr-inst",
+    false,
+    crate::test_hooks::metric_words::FALLBACK
+);
+words_plane!(
+    LANE_LB,
+    "lb-inst",
+    false,
+    crate::test_hooks::metric_words::FALLBACK
+);
 
 /// Every sample of `name` that carries `(key, value)`, as its label keys.
 fn label_keys_of(name: &str, key: &str, value: &str) -> Vec<Vec<String>> {

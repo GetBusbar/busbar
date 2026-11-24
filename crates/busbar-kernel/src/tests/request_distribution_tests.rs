@@ -35,8 +35,8 @@ fn exact_owned_request_result_outlives_workspace_without_losing_output_credit() 
 }
 
 fn key() -> Key {
-    // The member set label is the bound fallback plane's word (D298).
-    crate::test_hooks::bind_metric_words_plane();
+    // The member set label is the word of the plane the series names (D287, D298).
+    crate::test_hooks::bind_metric_words_plane_as("synthetic");
     Key::from_parts(
         crate::telemetry::REQUEST_PHASE_DURATION,
         vec![
@@ -254,7 +254,7 @@ fn missing_nonce_capacity_and_invalid_samples_have_bounded_drop_reasons() {
 
 #[test]
 fn bounded_projection_selects_stable_labels_and_reports_all_omissions() {
-    crate::test_hooks::bind_metric_words_plane();
+    crate::test_hooks::bind_metric_words_plane_as("synthetic");
     let source = make_source();
     for i in (0..40).rev() {
         let key = Key::from_parts(
