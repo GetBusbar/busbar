@@ -3378,6 +3378,9 @@ mod probe_tests;
 mod open_answer_tests;
 
 #[cfg(test)]
+mod reopen_tests;
+
+#[cfg(test)]
 mod route_auth_tests;
 
 /// OPERATOR-INFRASTRUCTURE R1: private-reach CHECK endpoints against the operator-written settings.
