@@ -761,7 +761,12 @@ impl BreakerUnit {
 
     /// THE NOT-TRUSTED HOLD (PM decision on OWNER RULING 6): `destination`'s far end, dialled for
     /// `member_set` (graded by `cfg`), was refused at its handshake as not the destination configured.
-    /// Seam: no hold is placed yet.
+    /// The `(member_set, destination)` cell is held out under its own reason for the breaker's own
+    /// cooldown, never as a fault ([`BreakerCell::hold_untrusted`]): the walk passes the member over
+    /// as it passes over an open cell, with no new test on the admission, and the hold closes itself
+    /// with one re-dial per cooldown. Another member set dialling the same far end meets it on its own
+    /// dial and is held in turn. `true` when the hold is fresh. A refusal is rare, so this takes the
+    /// map's lock once (cold).
     pub fn hold_untrusted(
         &self,
         member_set: &str,
@@ -769,26 +774,35 @@ impl BreakerUnit {
         cfg: &BreakerCfg,
         now: u64,
     ) -> bool {
-        let _ = (member_set, destination, cfg, now);
-        false
+        let max_honored = self.max_honored_retry_after_secs();
+        self.on_cell(member_set, destination, |cell| {
+            cell.hold_untrusted(now, cfg, max_honored)
+        })
     }
 
     /// Whether `destination` is held out of `member_set` as not trusted ([`Self::hold_untrusted`]).
-    /// Seam: never.
+    /// Off the request path only: a walk's exhaustion and the admin read.
     pub fn held_untrusted(&self, member_set: &str, destination: DestinationId) -> bool {
-        let _ = (member_set, destination);
-        false
+        self.existing(member_set, destination)
+            .is_some_and(|cell| cell.held_untrusted())
     }
 
     /// A probe won by [`Self::try_admit`] on a member set no breaker policy grades, whose attempt
-    /// SERVED. Seam: released as [`Self::release_probe`] releases it.
+    /// SERVED: a cell held as not trusted is lifted (its far end verified); any other probe is released
+    /// as [`Self::release_probe`] releases it (no policy grades it).
     pub fn release_probe_served(
         &self,
         member_set: &str,
         destination: DestinationId,
         owned_epoch: u64,
     ) {
-        self.release_probe(member_set, destination, owned_epoch);
+        if let Some(cell) = self
+            .read()
+            .get(&destination)
+            .and_then(|d| d.cell(member_set))
+        {
+            cell.release_probe_served(owned_epoch);
+        }
     }
 }
 

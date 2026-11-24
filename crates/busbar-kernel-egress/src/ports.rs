@@ -212,8 +212,10 @@ pub trait Breaker: Send + Sync {
     }
 
     /// THE NOT-TRUSTED HOLD (PM decision on OWNER RULING 6): a member's far end was refused at its
-    /// handshake as not the destination configured, dialled for member set `set` at `now`. Seam: a
-    /// breaker that keeps no hold places none.
+    /// handshake as not the destination configured, dialled for member set `set` at `now`. The member is
+    /// held out of `set` under its own reason for the breaker's cooldown, never as a fault, and the hold
+    /// closes itself (one re-dial per cooldown; one that serves lifts it). Cold: only a refusal calls it.
+    /// A breaker that keeps no hold places none.
     fn hold_untrusted(&self, set: &str, destination: DestinationId, now: u64) {
         let _ = (set, destination, now);
     }

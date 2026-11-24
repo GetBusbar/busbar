@@ -201,9 +201,14 @@ impl BreakerAdapter {
             return false;
         };
         let Some(cfg) = self.policy.for_group(group) else {
-            // The group may have inherited a probe from the default cell. No policy grades it.
+            // The group may have inherited a probe from the default cell. No policy grades it; a probe
+            // that served lifts a not-trusted hold (its far end verified), any other is released.
             if let Some(epoch) = attempt.probe_epoch {
-                self.unit.release_probe(group, at, epoch);
+                if matches!(attempt.outcome, Outcome::Success) {
+                    self.unit.release_probe_served(group, at, epoch);
+                } else {
+                    self.unit.release_probe(group, at, epoch);
+                }
             }
             if matches!(attempt.outcome, Outcome::Success) {
                 self.unit.count_ok(at);
@@ -783,6 +788,28 @@ impl Breaker for BreakerAdapter {
 
     fn hard_down_reason(&self, destination: DestinationId) -> Option<String> {
         self.unit.hard_down_reason(self.at(destination)?)
+    }
+
+    /// The not-trusted hold on `group`'s cell for the member, graded by `group`'s policy (the breaker's
+    /// defaults where none grades it). Rare by nature, so cold.
+    fn hold_untrusted(&self, group: &str, destination: DestinationId, now: u64) {
+        let Some(at) = self.at(destination) else {
+            return;
+        };
+        let defaults;
+        let cfg = match self.policy.for_group(group) {
+            Some(cfg) => cfg,
+            None => {
+                defaults = BreakerCfg::default();
+                &defaults
+            }
+        };
+        let _ = self.unit.hold_untrusted(group, at, cfg, now);
+    }
+
+    fn held_untrusted(&self, group: &str, destination: DestinationId) -> bool {
+        self.at(destination)
+            .is_some_and(|at| self.unit.held_untrusted(group, at))
     }
 
     fn reported_hard_down(&self, group: &str, destination: DestinationId) -> ReportedHardDown {
