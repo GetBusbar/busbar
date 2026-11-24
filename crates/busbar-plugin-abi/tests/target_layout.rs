@@ -18,8 +18,8 @@ fn target_keeps_its_prefix_and_appends_one_admission_view() {
     let target = Target {
         attempt: 7,
         flags: 9,
-        dialect: Str::new("dialect"),
-        model: Str::new("model"),
+        protocol: Str::new("protocol"),
+        member: Str::new("member"),
         base_path: Str::new("/base"),
         upstream: Str::new("upstream"),
         provider: Str::new("{}"),
@@ -35,7 +35,7 @@ fn target_keeps_its_prefix_and_appends_one_admission_view() {
         assert_eq!(&call.head()[..4], &7u32.to_le_bytes());
         assert_eq!(&call.head()[4..8], &9u32.to_le_bytes());
         let texts: Vec<&str> = call.texts().iter().map(|text| text.get()).collect();
-        assert_eq!(texts, ["dialect", "model", "/base", "upstream", "{}"]);
+        assert_eq!(texts, ["protocol", "member", "/base", "upstream", "{}"]);
         assert_eq!(call.blobs()[0].len(), 0, "params: no pairs");
         assert_eq!(call.blobs()[1].get(), b"admission");
     });

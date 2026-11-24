@@ -455,8 +455,8 @@ mod against_the_contract {
         let target = busbar_plugin_abi::plane::Target {
             attempt: 2,
             flags: 1,
-            dialect: Str::new("openai"),
-            model: Str::new("m"),
+            protocol: Str::new("openai"),
+            member: Str::new("m"),
             base_path: Str::new("/v1"),
             upstream: Str::new("primary"),
             provider: Str::new("mock"),

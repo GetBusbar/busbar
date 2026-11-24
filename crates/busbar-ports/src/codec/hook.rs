@@ -325,7 +325,7 @@ mod tests {
         ];
         let signals = [
             (abi::S_ATTEMPT, FactRef::U(2)),
-            (abi::S_POOL, FactRef::Text("main")),
+            (abi::S_SET, FactRef::Text("main")),
         ];
         let fields = [
             ("tool_count", FactRef::U(3)),

@@ -54,8 +54,8 @@ crate::kind! {
         pub struct Target<'a> {
             pub attempt: u32,
             pub flags: u32,
-            pub dialect: crate::types::Str<'a>,
-            pub model: crate::types::Str<'a>,
+            pub protocol: crate::types::Str<'a>,
+            pub member: crate::types::Str<'a>,
             pub base_path: crate::types::Str<'a>,
             pub upstream: crate::types::Str<'a>,
             pub provider: crate::types::Str<'a>,
@@ -549,7 +549,7 @@ crate::kind! {
         /// name (UTF-8, 1..=128 bytes), a pool of this instance's own block. Allowed in `request` and `piece`
         /// answers only (BadRecords elsewhere); a DATA unit's answer may not state it. Answered by
         /// POOL_HEALTH_ANS (P_POOL), in intent order.
-        pub struct PoolRec {
+        pub struct MemberSetRec {
             pub check: u32,
             pub _r: u32,
         }
@@ -558,7 +558,7 @@ crate::kind! {
         /// core cannot read pool health here), every count 0 when refused. usable = 1 when any member can take
         /// a call now, else 0; inflight = the calls now running on its members (sum); trip_count = its members'
         /// breaker trips (sum). No tail: the plane never learns a member's own state.
-        pub struct PoolAns {
+        pub struct MemberSetAns {
             pub check: u32,
             pub status: u32,
             pub usable: u32,
@@ -777,8 +777,8 @@ crate::kind! {
             RESOURCE_PROTOCOL = 0x017C;
             RESOURCE_UPSTREAM_NAME = 0x017D;
             /// The pool-health intent (PoolRec + pool name) and its core-built answer (PoolAns, P_POOL).
-            POOL_HEALTH = 0x0174;
-            POOL_HEALTH_ANS = 0x0175;
+            MEMBER_SET_HEALTH = 0x0174;
+            MEMBER_SET_HEALTH_ANS = 0x0175;
             /// A1 open request body (plane 1.0, additive): an empty record, allowed only in exchange 0's `upstream`
             /// answer of a message session whose far-end carrier has no messages (not a message carrier); anywhere
             /// else FAULT BadRecords. Core opens that exchange's body and does not end it: the head states no
@@ -943,12 +943,12 @@ crate::kind! {
             D_ROUTE_EMPTY_WALK = 0x01BA;
             /// Optional TEXT, once: a D_PROVIDER_PROTOCOL word to use for an inline registration with no
             /// protocol. Opts the image into receiving the resolved `protocol` in each registration's lifecycle
-            /// settings. A named registration takes its provider's protocol. Target.dialect (including
+            /// settings. A named registration takes its provider's protocol. Target.protocol (including
             /// probes) carries the same word. Core writes only authored protocol fields back to configuration.
             D_REGISTRATION_DEFAULT_PROTOCOL = 0x01BB;
             /// 1.6.0, describe: a provider-entry `protocol` word this plane serves (TEXT, ≤ 128 bytes of
             /// `[A-Za-z0-9._-]`, each word once). Core treats the word as opaque: it matches a provider
-            /// entry's `protocol` against it, hands it back as Target.dialect and labels its own series
+            /// entry's `protocol` against it, hands it back as Target.protocol and labels its own series
             /// with it; it never compares it to a word of its own.
             D_PROVIDER_PROTOCOL = 0x01BC;
             /// 1.6.0, describe, repeatable, at most one per word: the outbound binding a keyed provider
@@ -1192,7 +1192,6 @@ crate::kind! {
         /// Round 13: W_AFFINITY (FACT_TEXT, ≤ 256 bytes) = the sticky-routing key the plane derived from the
         /// request body in its dialect (e.g. chat's `system`), stated only when the request has RQ_AFFINITY.
         /// Core's walk prefers one stable member per key (the kept far_end.rs:260 rule, §8.6 affinity below).
-            W_MODEL: u32 = 0x100;
             W_STREAM: u32 = 0x101;
             W_CAPABILITY: u32 = 0x102;
             W_MAX_TOKENS: u32 = 0x103;
@@ -1200,7 +1199,7 @@ crate::kind! {
             W_AFFINITY: u32 = 0x105;
         /// protocol facts. 0x201..=0x205 and 0x20A (round 2's token counts and F_REQUESTS) are retired: usage is
         /// USAGE records now. F_PROBE_OK: `end` of a probe session, 1 = the member answered correctly.
-            F_MODEL: u32 = 0x200;
+            F_MEMBER: u32 = 0x200;
             F_TASK_ID: u32 = 0x206;
             F_TOOL: u32 = 0x207;
             F_UPSTREAM_REQUEST_ID: u32 = 0x208;
@@ -1317,7 +1316,7 @@ crate::kind! {
             MAX_ISSUED_RECORD: u64 = 65_536;
             P_ISSUED: u32 = 0x400_0000;
         /// The FROM_CORE flag carrying POOL_HEALTH_ANS*, in intent order.
-            P_POOL: u32 = 0x800_0000;
+            P_SET: u32 = 0x800_0000;
         /// 1.6 growth, the one generic "core ends a held unit with a reason" signal (SESSION-BUDGET-CUT,
         /// SESSION-DRAIN), FROM_CORE, exchange 0, sent only to an image that stated D_ENDING and only on a live
         /// session (a SESSION or STREAM unit) core is about to end by its own decision. bytes = one EndingRec

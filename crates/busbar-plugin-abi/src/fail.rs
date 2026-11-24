@@ -388,7 +388,7 @@ pub mod fact {
     pub const FACT_UNSENT: u32 = 5;
     /// Request projection (plane `request` answer when RQ_PROJECT is set; copied by core, unchanged, into the
     /// hook view). Text keys are FACT_TEXT, the rest FACT. Replaces the plane-local hook view (exchange/project.rs).
-    pub const PJ_MODEL: u32 = 0x10; // text: the model the client asked for
+    pub const PJ_MEMBER: u32 = 0x10; // text: the model the client asked for
     pub const PJ_TOTAL_CHARS: u32 = 0x11; // screenable text chars, system included
     pub const PJ_MESSAGE_COUNT: u32 = 0x12; // wire turn count
     pub const PJ_TOOL_COUNT: u32 = 0x13; // declared tools (0 = none)
