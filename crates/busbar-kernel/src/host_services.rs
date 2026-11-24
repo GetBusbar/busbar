@@ -216,21 +216,6 @@ impl From<u64> for Refused {
     }
 }
 
-pub(crate) const NO_DEST_JUDGE: &str = "no destination judge is installed";
-
-/// BUSBAR-6014: `dest.judge` refuses the operator-infrastructure egress class from a plugin. That
-/// class is a property of a config-declared target, never a plugin's choice; a host named inside
-/// content is judged in the default or open-web class.
-const DEST_JUDGE_OPERATOR_INFRASTRUCTURE: &str = "BUSBAR-6014: dest.judge refuses the \
-     operator-infrastructure egress class: that class belongs to a target the operator configured, \
-     never to a host a plugin names; judge it in the default or open-web class";
-
-/// BUSBAR-6014: `dest.judge` refuses an egress class outside the defined `EGRESS_*` set. The guard
-/// refuses private addresses only for the classes it knows, so an undefined class fails CLOSED here:
-/// refused before the guard is asked, no address returned.
-const DEST_JUDGE_UNDEFINED_CLASS: &str = "BUSBAR-6014: dest.judge refuses an undefined \
-     egress class: judge a destination in the default, provider, open-web or loopback-allowed class";
-
 /// Whether `class` is one of the defined `EGRESS_*` classes.
 const fn defined_egress_class(class: u32) -> bool {
     use busbar_contract::conn::codes::{
@@ -246,27 +231,6 @@ const fn defined_egress_class(class: u32) -> bool {
             | EGRESS_LOOPBACK_ALLOWED
     )
 }
-
-/// Logs and audits a plugin's `dest.judge` ABI-rule refusal, once per process.
-fn flag_dest_judge_refusal(what: &str) {
-    if !DEST_JUDGE_CLASS_FLAGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        crate::diagnostics::diag_warn!(
-            crate::diagnostics::PLUGIN_CALL_REFUSED_ABI_RULE,
-            "a plugin asked dest.judge under {what}; refused (logged once per process)"
-        );
-        crate::audit::auditlog::record_plugin_refusal(
-            crate::audit::auditlog::PluginRefusal::Op,
-            "plugin",
-            "dest.judge",
-            "BUSBAR-6014",
-        );
-    }
-}
-
-/// Whether the refusal of a plugin's operator-infrastructure `dest.judge` was already logged and
-/// audited (once per process: the service carries no caller).
-static DEST_JUDGE_CLASS_FLAGGED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 
 pub type AsyncJob = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
 
@@ -2885,54 +2849,6 @@ impl KernelServices {
         }
     }
 
-    /// `dest.judge`: judge `dest` against egress class `class`'s rules.
-    pub fn dest_judge(&self, dest: &str, class: u32, flags: u32, later: Option<Later>) -> Ran {
-        let resolve = flags & svc::DEST_RESOLVE != 0;
-        let refuse_private = flags & svc::DEST_REFUSE_PRIVATE != 0;
-        let explain = flags & svc::DEST_EXPLAIN != 0;
-
-        if class == busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE {
-            flag_dest_judge_refusal("the operator-infrastructure egress class");
-            return Ran::Now(Stored::refused(DEST_JUDGE_OPERATOR_INFRASTRUCTURE));
-        }
-        if !defined_egress_class(class) {
-            flag_dest_judge_refusal("an undefined egress class");
-            return Ran::Now(Stored::refused(DEST_JUDGE_UNDEFINED_CLASS));
-        }
-        let Some(j) = &self.judge else {
-            return Ran::Now(Stored::refused(NO_DEST_JUDGE));
-        };
-        if flags & svc::DEST_PLAINTEXT_INTENT != 0 {
-            return Ran::Now(Stored::ready(if j.plaintext_admitted(dest) {
-                svc::DEST_ALLOWED
-            } else {
-                svc::DEST_PLAINTEXT
-            }));
-        }
-        let named = j.judge_name(dest, class, refuse_private);
-        match named {
-            Err(v) => return Ran::Now(Stored::ready(v)),
-            Ok(()) if resolve => {}
-            Ok(()) => return Ran::Now(Stored::ready(svc::DEST_ALLOWED)),
-        }
-        let Some(later) = later else {
-            return Ran::Now(Stored::refused(
-                "a service that may pend is callable only inside a ticketed op",
-            ));
-        };
-
-        let judgement = move |v| judged(v, explain);
-        match j.judge(
-            dest,
-            class,
-            refuse_private,
-            Box::new(move |v| later(judgement(v))),
-        ) {
-            Some(v) => Ran::Now(judged(v, explain)),
-            None => Ran::Later,
-        }
-    }
-
     /// `records.get`: `caller`'s record of `kind` under `key`, its own queued writes first.
     pub fn records_get(&self, caller: &Caller, kind: &str, key: &[u8], later: Later) -> Ran {
         match self.native_records(caller, kind) {
@@ -3709,36 +3625,6 @@ impl KernelServices {
 pub type Judged = Box<dyn FnOnce(Result<SocketAddr, u64>) + Send>;
 
 pub type Admitted = Result<(SocketAddr, Vec<IpAddr>), Refused>;
-
-fn judged(v: Admitted, explain: bool) -> Stored {
-    use std::io::Write as _;
-    // Each key (an admitted address, or the refusal's detail) is written straight into the answer.
-    fn key_span(s: &mut Stored, at: usize) {
-        s.spans.push(ItemSpan {
-            value: absent_span(),
-            ..span(at, s.bytes.len() - at, 0, 0)
-        });
-    }
-    match v {
-        Ok((_, addrs)) => {
-            let mut s = Stored::ready(svc::DEST_ALLOWED);
-            for addr in &addrs {
-                let at = s.bytes.len();
-                let _ = write!(s.bytes, "{addr}");
-                key_span(&mut s, at);
-            }
-            s
-        }
-        Err(r) => {
-            let mut s = Stored::ready(r.verdict);
-            if let Some(detail) = r.detail.filter(|_| explain) {
-                s.bytes.extend_from_slice(detail.as_bytes());
-                key_span(&mut s, 0);
-            }
-            s
-        }
-    }
-}
 
 impl KernelServices {
     /// A connector destination, with explicit security intent supplied by its transport.

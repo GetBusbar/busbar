@@ -1660,14 +1660,9 @@ impl DestJudge for FakeGuard {
 }
 
 #[test]
-fn dest_judge_answers_the_installed_guard_refusal() {
+fn judge_destination_answers_the_installed_guard_refusal() {
     let guard = Arc::new(FakeGuard::default());
     let s = KernelServices::new().with_dest_judge(guard.clone());
-    for class in [0, 4] {
-        let (_, later) = recorder();
-        let got = verdict_now(s.dest_judge("http://\x310.0.0.5:80/x", class, 0, Some(later)));
-        assert_eq!(got.value, svc::DEST_INTERNAL, "class {class}");
-    }
     assert_eq!(
         s.judge_destination(
             Destination {
@@ -1689,80 +1684,19 @@ fn dest_judge_answers_the_installed_guard_refusal() {
             reach: false,
         }]
     );
-    assert_eq!(guard.names.lock().unwrap().len(), 3);
+    assert_eq!(guard.names.lock().unwrap().len(), 1);
 }
 
-/// BUSBAR-6014: the operator-infrastructure egress class is a property of a config-declared target,
-/// never a plugin's choice, so `dest.judge` refuses it from a plugin before the guard is asked;
-/// every other class is judged as before.
+/// An egress class outside the defined `EGRESS_*` set fails CLOSED on a dial: refused before the guard is
+/// asked, no address returned. Every defined class is judged as before.
 #[test]
-fn dest_judge_refuses_the_operator_infrastructure_class() {
-    use busbar_contract::conn::codes::{
-        EGRESS_DEFAULT, EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE,
-    };
-    let guard = Arc::new(FakeGuard::default());
-    let s = KernelServices::new().with_dest_judge(guard.clone());
-    for flags in [
-        0,
-        svc::DEST_RESOLVE,
-        svc::DEST_REFUSE_PRIVATE | svc::DEST_EXPLAIN,
-    ] {
-        let (_, later) = recorder();
-        let got = verdict_now(s.dest_judge(
-            "https://db.internal/",
-            EGRESS_OPERATOR_INFRASTRUCTURE,
-            flags,
-            Some(later),
-        ));
-        assert_eq!(got.outcome, Outcome::Refused, "flags {flags}");
-        assert!(got.error.starts_with("BUSBAR-6014: "), "{}", got.error);
-        assert!(
-            got.error.contains("operator-infrastructure"),
-            "{}",
-            got.error
-        );
-    }
-    assert!(
-        guard.names.lock().unwrap().is_empty(),
-        "the guard is never asked"
-    );
-    for class in [EGRESS_DEFAULT, EGRESS_OPEN_WEB] {
-        let (_, later) = recorder();
-        let got = verdict_now(s.dest_judge("https://api.example.com/", class, 0, Some(later)));
-        assert_eq!(got.value, svc::DEST_ALLOWED, "class {class}");
-    }
-}
-
-/// BUSBAR-6014 (issue #108 finding 8): an egress class outside the defined `EGRESS_*` set fails
-/// CLOSED. The guard refuses private addresses only for the classes it knows, so an undefined class
-/// with `DEST_RESOLVE` on an internal name would hand back its private addresses: the kernel
-/// refuses before the guard is asked and returns no address. Every defined class is judged as
-/// before.
-#[test]
-fn dest_judge_refuses_an_undefined_egress_class() {
+fn judge_destination_and_dial_refuse_an_undefined_egress_class() {
     use busbar_contract::conn::codes::{
         EGRESS_DEFAULT, EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB, EGRESS_PROVIDER,
     };
     let guard = Arc::new(FakeGuard::default());
     let s = KernelServices::new().with_dest_judge(guard.clone());
     for class in [5, 6, u32::MAX] {
-        for flags in [
-            svc::DEST_RESOLVE,
-            svc::DEST_RESOLVE | svc::DEST_EXPLAIN,
-            0,
-            svc::DEST_PLAINTEXT_INTENT,
-        ] {
-            let (slot, later) = recorder();
-            let got = verdict_now(s.dest_judge("https://db.internal/", class, flags, Some(later)));
-            assert_eq!(got.outcome, Outcome::Refused, "class {class} flags {flags}");
-            assert!(got.error.starts_with("BUSBAR-6014: "), "{}", got.error);
-            assert!(got.error.contains("egress class"), "{}", got.error);
-            assert!(
-                got.bytes.is_empty(),
-                "class {class}: no address is returned"
-            );
-            assert!(slot.lock().unwrap().is_none(), "nothing pends");
-        }
         assert_eq!(
             s.judge_destination(
                 Destination {
@@ -1801,15 +1735,6 @@ fn dest_judge_refuses_an_undefined_egress_class() {
         EGRESS_OPEN_WEB,
         EGRESS_LOOPBACK_ALLOWED,
     ] {
-        let (_, later) = recorder();
-        let got = verdict_now(s.dest_judge(
-            "https://api.example.com/",
-            class,
-            svc::DEST_RESOLVE,
-            Some(later),
-        ));
-        assert_eq!(got.value, svc::DEST_ALLOWED, "class {class}");
-        assert_eq!(got.bytes, b"93.184.216.34", "class {class}");
         assert_eq!(
             s.judge_dial(
                 "https://api.example.com/",
@@ -1823,18 +1748,9 @@ fn dest_judge_refuses_an_undefined_egress_class() {
 }
 
 #[test]
-fn dest_judge_answers_the_installed_guard_admission() {
+fn judge_destination_answers_the_installed_guard_admission() {
     let guard = Arc::new(FakeGuard::default());
     let s = KernelServices::new().with_dest_judge(guard.clone());
-    let (_, later) = recorder();
-    let got = verdict_now(s.dest_judge(
-        "https://api.example.com/",
-        0,
-        svc::DEST_RESOLVE,
-        Some(later),
-    ));
-    assert_eq!(got.value, svc::DEST_ALLOWED);
-    assert_eq!(got.bytes, b"93.184.216.34");
     assert_eq!(
         s.judge_destination(
             Destination {
