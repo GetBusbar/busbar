@@ -36,7 +36,9 @@
 //! Deadlines are 1.5.5's: the walk's whole budget is the member set's request timeout, measured from the
 //! unit's start; the first answer is bounded by the member's attempt cap (never beyond what the walk
 //! has left); the whole send by the walk's remaining budget, or the stream ceiling for a streamed
-//! answer (the plane's stated one, else the deployment's). A plane that states a stream ceiling
+//! answer (the plane's stated one, else the deployment's). For a streamed send the ceiling covers the
+//! wait for the first header too: that wait is the shorter of the attempt cap and what the ceiling
+//! leaves, never past the walk's budget. A plane that states a stream ceiling
 //! also has it stamped as the unit's deadline once the route is known ([`Egress::deadline_ns`]).
 //!
 //! The kernel names no plane here and no plugin: the connection table is the kernel's own
@@ -1910,7 +1912,21 @@ impl EgressFarEnd<'_> {
         let remaining = w.walk.ctx().remaining_ms(now);
         w.live
             .as_ref()
-            .map_or(remaining, |live| live.head_wait(now, remaining))
+            .map_or(remaining, |live| self.before_answer(live, now, remaining))
+    }
+
+    /// How long `live` may wait at `now` for its first answer: its head wait (the attempt cap,
+    /// never past the walk's `remaining`) and, for a streamed send, never past what the stream
+    /// ceiling leaves of the attempt. The ceiling bounds the whole streamed send, the wait for its
+    /// first header included, so a silent far end holds its place and socket for the ceiling.
+    fn before_answer(&self, live: &Live, now: u128, remaining: u64) -> u64 {
+        let head = live.head_wait(now, remaining);
+        if !self.route.wants_stream {
+            return head;
+        }
+        let ceiling = self.egress.send_ceiling_secs().max(1).saturating_mul(1000);
+        let spent = u64::try_from(now.saturating_sub(live.attempt_start_ms)).unwrap_or(u64::MAX);
+        head.min(ceiling.saturating_sub(spent))
     }
 
     fn live_passthrough(&self) -> bool {
@@ -2991,7 +3007,7 @@ impl EgressFarEnd<'_> {
                             .unwrap_or(u64::MAX),
                     )
             } else if !live.answered {
-                live.head_wait(now.millis, remaining)
+                self.before_answer(live, now.millis, remaining)
             } else {
                 remaining
             };
@@ -3159,7 +3175,7 @@ impl EgressFarEnd<'_> {
                 (true, _) if self.route.wants_stream || live.open_body => stream_left(),
                 (true, _) => remaining.max(1),
 
-                (false, _) => live.head_wait(now, remaining),
+                (false, _) => self.before_answer(live, now, remaining),
             };
             (
                 conn,
