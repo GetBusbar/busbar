@@ -325,3 +325,27 @@ fn a_failed_archive_shift_preserves_lower_archives_and_appends_to_the_live_file(
         std::fs::remove_dir_all(d).unwrap();
     }
 }
+
+/// Doctor ruling (g8 O2): the OS words of a failed rotation go to the server log only. The plugin-facing
+/// receipt of an append that landed keeps an empty `error`.
+#[test]
+fn a_landed_append_after_a_failed_rotation_reports_no_error() {
+    let d = dir("landed-error");
+    let file = d.join("log");
+    let path = file.display().to_string();
+    std::fs::write(&file, b"live\n").unwrap();
+    std::fs::write(format!("{path}.1"), b"previous\n").unwrap();
+    let blocked = PathBuf::from(format!("{path}.2"));
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("sentinel"), b"retained").unwrap();
+    let to = DiskDest {
+        rotate: DiskRotate::Rename { keep: 2 },
+        ..dest(&file, Some(1))
+    };
+    let report = append(&to, b"new\n");
+    assert_eq!(report.step, 0, "the append landed");
+    assert_ne!(report.faults, 0, "the rotation failed");
+    assert_eq!(report.error, "", "the receipt carries no rotation words");
+    assert_eq!(report.stored().error, "");
+    let _ = std::fs::remove_dir_all(&d);
+}
