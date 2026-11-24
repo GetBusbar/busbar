@@ -799,7 +799,7 @@ pub struct FeeCharge {
     lane: Option<String>,
     era: BudgetEra,
     /// Each bucket by the budget map's own key (shared, never copied) and the window it landed on.
-    cells: Vec<(Text, u64)>,
+    pub(crate) cells: Vec<(Text, u64)>,
     chain: Option<crate::cost::ChainPlan>,
 }
 
