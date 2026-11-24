@@ -423,3 +423,82 @@ fn a_registered_plane_publication_judges_the_next_admission_by_the_planes_it_pub
 
     println!("{WITNESS}");
 }
+
+/// The judge the admission path used before the key table (`App::bound_key` at 333d78253c, the
+/// behaviour-preserving seam over what `governed_key` synthesized per request): kept compiled in
+/// the test build as the differential reference.
+fn old_judge(app: &App, module: &str, id: &str, roles: &[&str]) -> Option<Arc<VirtualKey>> {
+    let principal = crate::auth::Principal {
+        id: id.into(),
+        name: None,
+        roles: roles.iter().map(|role| String::from(*role)).collect(),
+        ttl_secs: None,
+    };
+    crate::governance::synthesize_bound_key(module, &principal, app.role_bindings())
+}
+
+/// Differential: the old judge and the new one (the generation's key table) on the same inputs,
+/// over every principal built from a spread of modules, ids (reserved namespaces, the anonymous
+/// id, the empty id) and role lists (none, unbound, repeated, reordered, the ungoverned role),
+/// cold and warm, under the pinned generation and under a clone re-bound differently. Every
+/// outcome is identical: the same refusal, or a key whose serialized bytes are the same.
+#[test]
+fn the_key_table_judges_exactly_as_the_old_judge_on_the_same_inputs() {
+    let modules = [PROVIDER, ANONYMOUS, ISSUED, "unbound-provider"];
+    let ids = [
+        "alice",
+        "bob",
+        "anonymous",
+        "client-7",
+        "vk_reserved",
+        "group:reserved",
+        "",
+    ];
+    let role_lists: [&[&str]; 10] = [
+        &[],
+        &["reader"],
+        &["writer"],
+        &["viewer"],
+        &["tools:read"],
+        &[UNGOVERNED_ROLE],
+        &["reader", "writer"],
+        &["writer", "reader"],
+        &["reader", "reader"],
+        &["viewer", "reader", "tools:read"],
+    ];
+    let first = pinned_generation();
+    let mut second = first.clone();
+    second
+        .role_bindings_mut()
+        .get_mut(PROVIDER)
+        .unwrap()
+        .insert("viewer".into(), role(Some("viewers"), &["embed"]));
+    second.role_bindings_mut().remove(ANONYMOUS);
+    let bytes = |key: &Option<Arc<VirtualKey>>| {
+        key.as_deref()
+            .map(|key| busbar_contract::json::to_vec(key).expect("a key serializes"))
+    };
+    let mut compared = 0usize;
+    for app in [&first, &second] {
+        for pass in ["cold", "warm"] {
+            for module in modules {
+                for id in ids {
+                    for roles in role_lists {
+                        let old = old_judge(app, module, id, roles);
+                        let new = bound(app, module, id, roles);
+                        assert_eq!(
+                            bytes(&new),
+                            bytes(&old),
+                            "{pass}: {module}/{id:?}/{roles:?}: the key table judged otherwise"
+                        );
+                        compared += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        compared,
+        2 * 2 * modules.len() * ids.len() * role_lists.len()
+    );
+}
