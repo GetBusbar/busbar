@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 
 use crate::governance::recovery::{RecoveryEvent, RecoveryState};
 use crate::governance::unit_checkpoint::book::{Pending, PendingGuard};
-use crate::governance::unit_checkpoint::{error, UnitCheckpoint, UnitCustody, UnitRemoval};
+#[cfg(test)]
+use crate::governance::unit_checkpoint::UnitCustody;
+use crate::governance::unit_checkpoint::{error, UnitCheckpoint, UnitRemoval};
 use crate::governance::{
     era_bucket, rendered_error, BudgetCell, GovState, RecordStoreError, RecordStoreResult,
 };
@@ -552,6 +554,7 @@ impl PendingGuard<'_> {
     /// Every entry's custody facts at exit: id, ended, persisted revision, staged revision,
     /// principal and group. A cold walk: only `unit_checkpoint_states`, for a non-retired exit's
     /// classification and the drain report.
+    #[cfg(test)]
     pub(crate) fn custody_states(&self) -> Vec<UnitCustody> {
         self.inner
             .entries

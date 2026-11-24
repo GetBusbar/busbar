@@ -17,41 +17,49 @@
 //! `stall_limit(interval)` (max(2 s, 3 x interval)) and codes BUSBAR-2060 once per stall.
 //!
 //! NO PER-UNIT COMMIT SIGNAL: a native entry does not wait on its tail's batch (nothing took
-//! that signal, so it was removed rather than kept growing). Money is unsaved until the writer
-//! commits (`holds`).
+//! that signal, so it was removed rather than kept growing); a unit end's tail carries its unit
+//! only as evidence in the outbox. Money is unsaved until the writer commits (`holds`).
 //!
 //! EXACTLY ONCE is the writer's: a tail handed to `tick` is the writer's until committed (kept
 //! across an uncertain tick, the identical attempt re-driven). This book never hands a tail twice.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use busbar_kernel::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, TailId};
 use busbar_kernel::governance::batch::final_flush::Pass;
-use busbar_kernel::governance::batch::seam::{self, Built};
+use busbar_kernel::governance::batch::seam::{self, Built, TailEvent};
 use busbar_kernel::governance::batch::MoneyTail;
 
-/// Outbox shards: one per request thread, round robin.
-const SHARDS: usize = 64;
-/// The money outbox bound MW's latch enforces at admission.
+/// The money outbox bound MW's latch enforces at admission (a flag the flusher sets).
 pub(crate) const MAX_PENDING_TAILS: usize = 262_144;
+/// Bits of a tail id that number the tails of one worker's outbox (the rest name the outbox).
+const LOCAL_BITS: u32 = 40;
+
+/// ONE WORKER'S OUTBOX (designer 1A point 7): owned by the data worker thread that hands into it;
+/// the only other party is the flusher, which swaps its contents out once per tick. The lock is
+/// therefore never contended across cores on the request path; tail ids are numbered per outbox
+/// (no process-wide counter).
+#[derive(Default)]
+struct Outbox {
+    slot: u64,
+    held: Mutex<Held>,
+}
+
+#[derive(Default)]
+struct Held {
+    next: u64,
+    tails: Vec<(TailId, Option<u64>, MoneyTail)>,
+}
+
+/// Book identities (one per book built; boot builds one).
+static NEXT_BOOK: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
-    /// This thread's outbox shard, assigned at its first tail.
-    static SHARD: Cell<Option<usize>> = const { Cell::new(None) };
-}
-static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
-
-fn shard_of_this_thread() -> usize {
-    SHARD.with(|shard| {
-        shard.get().unwrap_or_else(|| {
-            let at = NEXT_SHARD.fetch_add(1, Ordering::Relaxed) % SHARDS;
-            shard.set(Some(at));
-            at
-        })
-    })
+    /// This thread's outbox, per book (a test may build several books on one thread).
+    static OUTBOX: RefCell<Vec<(u64, Arc<Outbox>)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The node's money writer and the one latch it shares with the money gate.
@@ -62,12 +70,13 @@ struct Bound {
 
 /// One node's money tails on their way to its own money writer.
 pub(crate) struct TailBook {
+    /// This book's identity (a worker's thread-local outbox is per book; never reused).
+    id: u64,
     /// Bound once at boot, before the seam's sink is installed.
     bound: OnceLock<Bound>,
-    /// Handed by the seam since the last tick: per-core shards, each oldest first.
-    pending: Box<[Mutex<Vec<(TailId, MoneyTail)>>]>,
-    /// The next tail id.
-    next_id: AtomicU64,
+    /// Every worker's outbox, registered at that worker's first tail (the only lock a worker
+    /// takes outside its own outbox, once per thread).
+    outboxes: Mutex<Vec<Arc<Outbox>>>,
     /// Tails the writer holds, not yet committed (as of its last tick).
     held_by_writer: AtomicUsize,
     /// A tick is running: its tails are neither pending here nor known committed.
@@ -80,15 +89,7 @@ pub(crate) struct TailBook {
 
 impl Default for TailBook {
     fn default() -> Self {
-        Self {
-            bound: OnceLock::new(),
-            pending: (0..SHARDS).map(|_| Mutex::new(Vec::new())).collect(),
-            next_id: AtomicU64::new(1),
-            held_by_writer: AtomicUsize::new(0),
-            ticking: AtomicUsize::new(0),
-            refused: AtomicU64::new(0),
-            applied_generation: AtomicU64::new(0),
-        }
+        Self::new()
     }
 }
 
@@ -100,7 +101,6 @@ impl std::fmt::Debug for TailBook {
 
 /// The one latch MW's writer and the money gate share, built for the configured interval.
 #[must_use]
-#[cfg_attr(not(test), expect(dead_code, reason = "wired by THE FLIP part B"))]
 pub(crate) fn new_latch() -> Arc<MoneyLatch> {
     MoneyLatch::new(interval(), MAX_PENDING_TAILS, tokio::time::Instant::now())
 }
@@ -110,8 +110,19 @@ fn interval() -> Duration {
 }
 
 impl TailBook {
+    fn new() -> Self {
+        Self {
+            id: NEXT_BOOK.fetch_add(1, Ordering::Relaxed),
+            bound: OnceLock::new(),
+            outboxes: Mutex::new(Vec::new()),
+            held_by_writer: AtomicUsize::new(0),
+            ticking: AtomicUsize::new(0),
+            refused: AtomicU64::new(0),
+            applied_generation: AtomicU64::new(0),
+        }
+    }
+
     /// Bind the node's money writer and its latch (boot, once, before the seam's sink).
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired by THE FLIP part B"))]
     pub(crate) fn bind(
         &self,
         writer: MoneyWriter,
@@ -137,17 +148,45 @@ impl TailBook {
         self.bound.get().map(|bound| &bound.latch)
     }
 
-    /// THE SEAM'S SINK: one finished tail, tagged, into this thread's outbox shard. A refused
-    /// tail is counted here as well as by the seam (its unit's money could not be built).
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired by THE FLIP part B"))]
+    /// This thread's outbox for this book (registered at its first tail).
+    fn my_outbox(&self) -> Arc<Outbox> {
+        let me = self.id;
+        OUTBOX.with(|mine| {
+            let mut mine = mine.borrow_mut();
+            if let Some((_, outbox)) = mine.iter().find(|(book, _)| *book == me) {
+                return Arc::clone(outbox);
+            }
+            let mut all = self.outboxes.lock().unwrap_or_else(PoisonError::into_inner);
+            let outbox = Arc::new(Outbox {
+                slot: u64::try_from(all.len()).unwrap_or(u64::MAX),
+                held: Mutex::new(Held::default()),
+            });
+            all.push(Arc::clone(&outbox));
+            mine.push((me, Arc::clone(&outbox)));
+            outbox
+        })
+    }
+
+    /// THE SEAM'S SINK: one finished tail, tagged, into this worker's own outbox; the latch's
+    /// unsaved stamp is set by the first tail since the flusher took the outbox (one load
+    /// otherwise). A refused tail is counted here as well as by the seam.
     pub(crate) fn hand(&self, built: Built) {
         match built.tail {
             Ok(tail) if !tail.is_empty() => {
-                let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-                self.pending[shard_of_this_thread()]
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push((TailId(id), tail));
+                let unit = match built.event {
+                    TailEvent::UnitEnd { unit } => Some(unit),
+                    _ => None,
+                };
+                let outbox = self.my_outbox();
+                {
+                    let mut held = outbox.held.lock().unwrap_or_else(PoisonError::into_inner);
+                    held.next = held.next.wrapping_add(1);
+                    let id = (outbox.slot << LOCAL_BITS) | (held.next & ((1 << LOCAL_BITS) - 1));
+                    held.tails.push((TailId(id), unit, tail));
+                }
+                if let Some(bound) = self.bound.get() {
+                    bound.latch.unsaved(tokio::time::Instant::now());
+                }
             }
             Ok(_) => {}
             Err(_) => {
@@ -163,13 +202,45 @@ impl TailBook {
         self.refused.load(Ordering::Relaxed)
     }
 
+    fn outboxes(&self) -> Vec<Arc<Outbox>> {
+        self.outboxes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// THE FLUSHER swaps every worker's outbox out (each oldest first; the fold is order-free
+    /// across workers).
     fn take(&self) -> Vec<(TailId, MoneyTail)> {
         let mut out = Vec::new();
-        for shard in self.pending.iter() {
-            let mut held = shard.lock().unwrap_or_else(PoisonError::into_inner);
-            out.append(&mut held);
+        for outbox in self.outboxes() {
+            let taken = std::mem::take(
+                &mut outbox
+                    .held
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .tails,
+            );
+            for (id, _unit, tail) in taken {
+                out.push((id, tail));
+            }
         }
         out
+    }
+
+    /// Tails waiting in the outboxes (summed by the flusher, never on the request path).
+    fn waiting(&self) -> usize {
+        self.outboxes()
+            .iter()
+            .map(|outbox| {
+                outbox
+                    .held
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .tails
+                    .len()
+            })
+            .sum()
     }
 
     /// The tick timer's latch judgement (the money flusher, every interval).
@@ -191,6 +262,9 @@ impl TailBook {
         let mut writer = bound.writer.lock().await;
         self.ticking.fetch_add(1, Ordering::AcqRel);
         let closed = seam::advance_generation();
+        // The outbox stamp moves to the writer BEFORE the outbox is taken: a tail handed after
+        // this re-stamps the outbox, so no unsaved tail is ever unstamped.
+        bound.latch.writer_holds(tokio::time::Instant::now());
         let outcome = {
             let tick = writer.tick(self.take());
             tokio::pin!(tick);
@@ -206,6 +280,9 @@ impl TailBook {
         };
         self.held_by_writer
             .store(writer.pending(), Ordering::Release);
+        // The flusher sums the count; the bound is the flag it sets (designer 1A point 7).
+        let held = writer.pending().saturating_add(self.waiting());
+        bound.latch.publish_outbox(held);
         self.ticking.fetch_sub(1, Ordering::AcqRel);
         let pass = outcome.pass();
         if matches!(pass, Pass::Applied) {
@@ -219,15 +296,11 @@ impl TailBook {
 
     /// Whether any money is not yet committed: handed and pending here, in a running tick, or
     /// held by the writer after a tick that did not apply. Read on every exit (it walks the
-    /// per-core shards: no shared counter on the request path).
+    /// workers' outboxes: no shared counter on the request path).
     #[must_use]
     pub(crate) fn holds(&self) -> bool {
-        self.pending.iter().any(|shard| {
-            !shard
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_empty()
-        }) || self.ticking.load(Ordering::Acquire) != 0
+        self.waiting() != 0
+            || self.ticking.load(Ordering::Acquire) != 0
             || self.held_by_writer.load(Ordering::Acquire) != 0
     }
 }

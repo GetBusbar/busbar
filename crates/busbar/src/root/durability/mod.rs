@@ -26,9 +26,14 @@ mod native_audit_group_atomic;
 mod native_audit_group_lane;
 
 pub(crate) mod boot_jobs;
+// UNWIRE: no custody sink is attached at boot; the sinks remain for their tests until D1 deletes them.
+#[cfg(test)]
 mod unit_checkpoint;
+#[cfg(test)]
 mod unit_checkpoint_audit;
+#[cfg(test)]
 mod usage_recovery;
+#[cfg(test)]
 pub(crate) use unit_checkpoint::unit_checkpoint_sink;
 #[cfg(test)]
 pub(crate) use unit_checkpoint_audit::RunningAudit;
@@ -36,6 +41,7 @@ pub(crate) use unit_checkpoint_audit::RunningAudit;
 // module only the tests name the owned record, as they do `RunningAudit`.
 #[cfg(test)]
 pub(crate) use unit_checkpoint_audit::{CapturedDelegate, SelectedAuditIdentity};
+#[cfg(test)]
 pub(crate) use usage_recovery::usage_recovery_sink;
 
 mod store_identity;
@@ -118,10 +124,6 @@ pub struct Durability {
     page_index: Arc<audit_page::PageIndex>,
 
     resumed: bool,
-
-    /// Where a sealed terminal unit's audit line is noted for its checkpoint removal
-    /// (SHUTDOWN-HANG F1a). Weak: governance owns the checkpoint sink, which holds this book.
-    pub audit_hints: Option<std::sync::Weak<busbar_kernel::governance::GovState>>,
 
     /// THE NOTARY'S HEAD FEED (SEALING-FIX §3.2): every staged line is published here under this
     /// book's lock, so the notary reads the head without taking it.
@@ -551,7 +553,6 @@ pub(crate) async fn build_on_store(
         amendments_through: None,
         history_budget,
         resumed: true,
-        audit_hints: None,
         head: Arc::new(HeadFeed::default()),
         boot_records: Vec::new(),
     };

@@ -1573,7 +1573,6 @@ enum BookPhase {
     BindKeyset,
     SealAfterRestart,
     RestoreAmendments,
-    AttachRecovery,
     Hydrate,
     Ready,
 }
@@ -1746,6 +1745,15 @@ impl BookPreparation {
                 .store(generation, std::sync::atomic::Ordering::Release);
         }
         self.phase = BookPhase::OpenJournal;
+        // THE SWITCH (D1): before the cold path writes anything, a store still holding
+        // pre-release custody (unit checkpoints, undecided recovery heads, correction custody,
+        // pre-release fleet records) refuses the boot, coded BUSBAR-9029 with its two ways out.
+        // A scan that cannot complete (a store failure, or StaleScan after its bounded retries)
+        // refuses too: it is never read as "none found".
+        super::boot_app::refuse_leftover_custody(
+            busbar_kernel::governance::persistence::custody_leftover::leftover_custody(&self.core)
+                .await,
+        )?;
         self.journal = Some(
             RuntimeJournal::open(
                 self.core.clone(),
@@ -1758,6 +1766,25 @@ impl BookPreparation {
             .await
             .map_err(|error| format!("native journal admission refused: {error:?}"))?,
         );
+        // THE SWITCH (owner rule AUDIT-FINAL: money decoupled from audit): the node's OWN money
+        // commit (per-node rows and watermark row, its own candidate; MW), opened for this
+        // process's fresh node. The audit journal above carries no money.
+        let tails = super::plane_node::node().tails.clone();
+        let latch = super::durability::money_tails::new_latch();
+        let money = busbar_kernel::governance::batch::final_flush::commit::MoneyWriter::open(
+            self.core.clone(),
+            node,
+            Arc::clone(&latch),
+        )
+        .await
+        .map_err(|error| format!("money writer admission refused: {error:?}"))?;
+        tails.bind(money, latch)?;
+        // THE ONE FLAG: from here every applier reports and every finished tail goes to the
+        // node's book. Installed before any admission (listeners bind after Ready).
+        let sink = Arc::clone(&tails);
+        busbar_kernel::governance::batch::seam::install_sink(Arc::new(move |built| {
+            sink.hand(built)
+        }))?;
         self.phase = BookPhase::BindPrices;
         if self.binds_prices {
             super::kernel::ROOT_RATE_CARD.keep_in_store(self.core.clone(), node)?;
@@ -1806,7 +1833,7 @@ impl BookPreparation {
             &bound.verification_keys,
         )
         .map_err(|error| format!("response intent history: {error}"))?;
-        let (audit, checkpoint) = {
+        let (audit, _checkpoint) = {
             let durability = self.durability.as_ref().unwrap();
             let (services, checkpoint) = super::durability::audit_services::AuditServices::spawn(
                 notary,
@@ -1874,35 +1901,16 @@ impl BookPreparation {
         self.shared = Some(Arc::new(std::sync::Mutex::new(
             self.durability.take().unwrap(),
         )));
-        let journal = self.journal.as_ref().unwrap().clone();
         let shared = self.shared.as_ref().unwrap();
-        shared
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .audit_hints = Some(Arc::downgrade(&self.governance));
-        self.phase = BookPhase::AttachRecovery;
-        self.governance
-            .attach_recovery_sink(
-                super::durability::usage_recovery_sink(journal.clone())
-                    .map_err(|error| error.to_string())?,
-            )
-            .await
-            .map_err(|error| format!("usage recovery: {error}"))?;
-        self.governance
-            .attach_unit_checkpoint_sink(
-                super::durability::unit_checkpoint_sink(shared, journal.clone(), Some(checkpoint))
-                    .map_err(|error| error.to_string())?,
-            )
-            .await
-            .map_err(|error| format!("unit checkpoint recovery: {error}"))?;
+        // THE SWITCH (D1): no recovery sink and no unit checkpoint sink: nothing takes custody.
         self.phase = BookPhase::Hydrate;
-        self.governance
-            .hydrate_budgets_async(&app.cost, now)
+        // B4: the cells come back as the frozen shared base plus every node's signed rows (plus
+        // correction rows), summed through one checked total; this node is fresh.
+        let _cold_reads = self
+            .governance
+            .hydrate_node_budgets(&app.cost, node, now)
             .await
             .map_err(|error| format!("budget hydration: {error}"))?;
-        if let Err(error) = self.governance.resume_correction_verdicts(&app.cost).await {
-            tracing::warn!(%error,"usage correction remains retained for continuation");
-        }
         super::durability::bind_amendments(shared, &app.amendments).await?;
         {
             let recovered = shared.lock().unwrap_or_else(|poison| poison.into_inner());

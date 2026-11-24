@@ -314,9 +314,6 @@ impl MeasurementRuntime {
         slot: u32,
     ) -> Result<Arc<MeasurementOperation>, Refusal> {
         let gov = self.gov.upgrade().ok_or(Refusal::Unavailable)?;
-        if !gov.unit_checkpoints_enabled() {
-            return Err(Refusal::Unavailable);
-        }
         let mut operations = self.operations.lock().unwrap_or_else(|p| p.into_inner());
         operations.retain(|_, operation| !operation.settled());
         if operations.len() >= self.capacity {
@@ -546,21 +543,22 @@ impl MeasurementOperation {
                 .position(|name| name == class)
                 .is_some_and(|index| observed & (1u64 << index) != 0)
         });
-        if !self.gov.unit_checkpoints_enabled() {
-            return;
-        }
+        // UNWIRE: no running custody; a non-terminal report is carried by the terminal accrual.
         if terminal {
-            self.gov.finish_unit_checkpoint(snapshot);
+            // The terminal counts accrue in memory and their tail rides the batch (SW-B3); a refused
+            // accrual is logged, never dropped silently.
+            if let Err(error) = self.gov.accrue_measured_terminal(&snapshot) {
+                tracing::error!(unit = snapshot.unit, operation = %hex::encode(self.id), %error,
+                    "host-measured terminal accrual refused; its counts are not billed");
+            }
             state.released = true;
             state.snapshot = None;
-        } else {
-            self.gov.stage_unit_checkpoint(snapshot);
         }
         state.handed_off = state.history.len();
     }
     fn settled(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.released && !self.gov.unit_checkpoint_pending(&self.id)
+        state.released
     }
 }
 

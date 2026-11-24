@@ -283,6 +283,19 @@ pub(crate) struct LiveAdmissions {
 }
 
 impl LiveAdmissions {
+    /// One more admission charged on the cell.
+    pub(crate) fn enter(&self) {
+        self.count.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// The admission ended (its grant dropped): stamped BEFORE the count falls, so a reader that
+    /// sees zero also sees the end.
+    pub(crate) fn leave(&self) {
+        self.ended
+            .fetch_max(batch::seam::generation(), Ordering::AcqRel);
+        self.count.fetch_sub(1, Ordering::AcqRel);
+    }
+
     /// Whether the cell may be removed: no live admission, and the last admission's end (its
     /// unit's tail) is below the node's money commit watermark.
     pub(crate) fn idle(&self) -> bool {
@@ -910,6 +923,9 @@ pub struct AdmitGrant {
     /// transfer ([`Self::take_units`]): from then on its pending checkpoint entry owns it, because
     /// its counts may post after the grant's last participant ended.
     unit_hold: std::sync::Mutex<Option<unit_window::UnitHold>>,
+    /// THE SWITCH: the live-admission counts of the cells this admission charged, left when the
+    /// grant drops (the admission's end).
+    live_cells: Vec<std::sync::Arc<LiveAdmissions>>,
 }
 
 impl AdmitGrant {
@@ -979,6 +995,9 @@ impl AdmitGrant {
 impl Drop for AdmitGrant {
     fn drop(&mut self) {
         self.settled();
+        for live in self.live_cells.drain(..) {
+            live.leave();
+        }
     }
 }
 
@@ -2391,26 +2410,21 @@ pub async fn run_budget_flusher(
                 if futures::FutureExt::now_or_never(purge_due.tick()).is_some() {
                     purge_usage_windows(&gov).await;
                 }
-                resume_current_correction_verdicts(&gov, app.as_ref()).await;
-                if let Err(e) = gov.flush_unit_checkpoints().await {
-                    tracing::warn!(error = ?e,
-                        "flush_unit_checkpoints failed; retrying next tick");
-                }
-                gov.flush_budgets().await;
-                gov.flush_metering().await;
+                // THE SWITCH (D2, one-way): money rides the node's money writer. This tick settles
+                // ticket operations, lets go of what the writer committed, renews fleet grants
+                // (their own candidate) and sweeps. No correction custody, no unit sink, no
+                // writer of the shared cells.
+                let _settled = gov.settle_ticket_operations().await;
+                gov.release_tailed_budgets();
+                gov.release_tailed_metering();
+                renew_current_fleet_grants(&gov, app.as_ref()).await;
                 sweep_current_budgets(&gov, app.as_ref());
             }
             _ = shutdown.recv() => {
                 if let Some(clock) = &clock {
                     drain_money(&gov, app.as_ref(), clock, interval).await;                    break;
                 }
-                resume_current_correction_verdicts(&gov, app.as_ref()).await;
-                if let Err(e) = gov.flush_unit_checkpoints().await {
-                    tracing::warn!(error = ?e,
-                        "shutdown: flush_unit_checkpoints failed; checkpoint data may be stale on next start");
-                }
-                gov.flush_budgets_final().await;
-                gov.flush_metering_final().await;
+                // THE SWITCH: the node's final money batch (root shutdown) carries the money.
                 release_current_fleet_caps(&gov, app.as_ref()).await;
                 break;
             }
@@ -2427,19 +2441,16 @@ async fn drain_money(
     clock: &Arc<drain::DrainClock>,
     interval: std::time::Duration,
 ) {
+    // THE SWITCH (D2/D3, one-way): the drain writes no money (the node's final money batch does).
+    // Until money_stop it keeps ticket operations settled; then it hands fleet leases back.
     let halt = || clock.money_stopped() || clock.expired();
     let mut money_stop = clock.money_stop_rx();
     let mut expired = clock.expired_rx();
     loop {
-        resume_current_correction_verdicts(gov, app).await;
-        if let Err(e) = gov.flush_unit_checkpoints_until(&halt).await {
-            tracing::warn!(error = ?e, "drain: unit checkpoints remain unresolved; retrying next pass");
-        }
         if halt() {
             break;
         }
-        gov.flush_budgets().await;
-        gov.flush_metering().await;
+        let _settled = gov.settle_ticket_operations().await;
         clock.note_pass();
         tokio::select! {
             _ = tokio::time::sleep(interval.min(DRAIN_PASS_IDLE)) => {}
@@ -2448,10 +2459,33 @@ async fn drain_money(
         }
     }
     if !clock.expired() {
-        resume_current_correction_verdicts(gov, app).await;
-        gov.flush_budgets_final().await;
-        gov.flush_metering_final().await;
         release_current_fleet_caps(gov, app).await;
+    }
+}
+
+/// THE SWITCH (D2, B5 part B): the tick's fleet grant renewal, its own candidate (never riding a
+/// money or audit commit), against the cost scheme of the generation this ledger serves. `fee`
+/// is one request's flat fee unit (1): renewal asks for one more admission plus what was used.
+/// A renewal in doubt is kept and re-driven identically by the next tick (B5D ruling 4).
+async fn renew_current_fleet_grants(
+    gov: &Arc<GovState>,
+    app: Option<&Arc<crate::state::AppHandle>>,
+) {
+    let Some(app) = app else {
+        return;
+    };
+    let snapshot = app.load();
+    if snapshot
+        .governance
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, gov))
+    {
+        if let Err(error) = gov
+            .renew_fleet_grants(&snapshot.cost, 1, crate::store::now_ms() / 1_000)
+            .await
+        {
+            tracing::warn!(?error, "fleet grant renewal failed; retried next tick");
+        }
     }
 }
 
@@ -2488,26 +2522,6 @@ fn sweep_current_budgets(gov: &Arc<GovState>, app: Option<&Arc<crate::state::App
         .is_some_and(|current| Arc::ptr_eq(current, gov))
     {
         gov.sweep_budgets(&snapshot.cost, crate::store::now());
-    }
-}
-
-async fn resume_current_correction_verdicts(
-    gov: &Arc<GovState>,
-    app: Option<&Arc<crate::state::AppHandle>>,
-) {
-    let cost = app.and_then(|app| {
-        let snapshot = app.load();
-        snapshot
-            .governance
-            .as_ref()
-            .filter(|current| Arc::ptr_eq(current, gov))
-            .map(|_| snapshot.cost.clone())
-    });
-    if let Some(cost) = cost {
-        if let Err(error) = gov.resume_correction_verdicts(&cost).await {
-            diag_warn!(crate::diagnostics::BUDGET_FLUSH_PARTIAL_FAILURE,
-                error = %error, "audited correction verdict remains retained for a later flush");
-        }
     }
 }
 

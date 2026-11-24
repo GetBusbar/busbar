@@ -364,8 +364,6 @@ impl crate::governance::GovState {
         corrections
             .iter()
             .any(|correction| correction.has_unsettled_persistence())
-            || self.has_unsettled_recovery()
-            || self.has_unsettled_unit_checkpoints()
             || self.has_unsettled_ticket_operations()
     }
 }
