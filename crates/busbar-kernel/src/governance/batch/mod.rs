@@ -18,6 +18,7 @@
 //! [`build`]) and rides in the core outbox item beside its line, or alone ([`item`]).
 
 pub mod build;
+pub mod final_flush;
 pub mod fold;
 pub mod item;
 pub mod seam;
