@@ -474,10 +474,7 @@ impl BudgetCell {
             .split(self.billable_requests)
             .filter(|_| include_fee)
             .map(|(cohort, n)| (cohort.raw, cohort.day, n));
-        let rows = self
-            .lanes
-            .iter()
-            .map(|m| (&*m.lane, m.era, m.day, &m.cur));
+        let rows = self.lanes.iter().map(|m| (&*m.lane, m.era, m.day, &m.cur));
         let start_ms = self.window_start.saturating_mul(1_000);
         price_dated_cohorts_raw(rows, fees, start_ms, cost.rate_card(), dated)
     }
@@ -492,8 +489,8 @@ impl BudgetCell {
     fn advance_model_baselines(&mut self, acked: &[LaneCell], dated: bool) {
         self.mutate(|cell| {
             for s in acked {
-                let at = (cell.lanes.iter())
-                    .position(|m| m.lane == s.lane && m.cohort() == s.cohort());
+                let at =
+                    (cell.lanes.iter()).position(|m| m.lane == s.lane && m.cohort() == s.cohort());
                 match at {
                     Some(i) => {
                         if dated {
