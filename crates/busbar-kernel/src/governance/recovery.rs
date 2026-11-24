@@ -78,6 +78,15 @@ pub enum RecoveryVerdict {
     NotLanded,
 }
 
+/// RESOLVE-EVIDENCE: the one refusal a not-landed verdict meets when the ledger cannot prove the
+/// operation never applied. It rides [`RecoveryError::Conflict`] unchanged, so a caller can name it.
+pub const NOT_LANDED_LEDGER_REFUSAL: &str = "not_landed refused: the ledger cells this operation \
+     writes already hold rows, or its ledger receipt shows it applied, so it may have landed. A \
+     removal deletes the receipt and leaves no tombstone: after a removal the ledger cells, never \
+     the receipt, are the evidence, and an absent receipt does not mean not landed. A not_landed \
+     verdict is accepted only when a ledger cell the operation writes holds no row; resolve landed \
+     when the cells hold its effect";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryResolution {
     pub operation_id: [u8; 16],
@@ -666,6 +675,16 @@ impl RecoveryAdmin<'_> {
                 item.owner_node = Some(inspection.owner_node);
                 item.can_resolve = false;
                 return Ok(item);
+            }
+            // A cross-node adoption meets the same ledger evidence as a local verdict: a
+            // foreign quarantine's receipt is just as gone after a removal.
+            if resolution.verdict == RecoveryVerdict::NotLanded
+                && matches!(
+                    event.state,
+                    RecoveryState::Intent | RecoveryState::LandedUnknown
+                )
+            {
+                governance.refuse_not_landed_over_ledger(event).await?;
             }
             let transitions = match event.kind {
                 RecoveryKind::Correction => {
