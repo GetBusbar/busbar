@@ -747,12 +747,17 @@ fn three_surfaces_accept_every_listed_unit_and_refuse_a_made_up_one() {
     }
 
     // The registry's one list, as the budget refusal prints it: every unit any admitted plane ledgers, the sum
-    // included.
+    // included. A coded refusal ends `<detail>. See <docs link>` (busbar-contract `Diagnostic::coded`):
+    // the list ends at that sentence's period, which is no part of the last name.
     let (_, budget) = &refusals[2].1;
     let marker = format!("`{MADE_UP}` is not a unit any admitted plane ledgers; the units are: ");
     let list = budget
         .split_once(marker.as_str())
         .map(|(_, rest)| rest.lines().next().unwrap_or(""))
+        .map(|line| {
+            let sentence = line.split_once(". See ").map_or(line, |(list, _)| list);
+            sentence.strip_suffix('.').unwrap_or(sentence)
+        })
         .unwrap_or_else(|| panic!("the budget refusal lists the units:\n{budget}"));
     let names: Vec<&str> = list
         .split(", ")
