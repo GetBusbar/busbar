@@ -220,7 +220,7 @@ pub fn encode_serve(w: &mut impl Writer, s: &ServeIn<'_>) -> Result<(), Full> {
 /// 1.6 growth (A1): the bounds of a chain state (CHAIN_SEED, FR_CHAIN, FR_CHAIN_NEXT), in bytes.
 pub const CHAIN_STATE: core::ops::RangeInclusive<usize> = 1..=1024;
 /// 1.6 growth (A1): FR_OUT is at most the payload length plus this many bytes (the style's wrapping).
-pub const FRAME_OVERHEAD_MAX: usize = 4096;
+const FRAME_OVERHEAD_MAX: usize = 4096;
 
 /// A chain state (CHAIN_SEED or FR_CHAIN_NEXT) within [`CHAIN_STATE`]; anything else is a malformed answer.
 pub fn chain_state(body: &[u8]) -> Result<SecureVec, RecErr> {

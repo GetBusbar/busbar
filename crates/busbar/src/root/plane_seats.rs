@@ -1597,7 +1597,7 @@ fn egress_of(
             })?;
             // Every need the member rides (the spelling it rides) is declared over its own scheme and
             // held to the member's anchors and private reach exactly as its own need is.
-            for (need, _) in &route.rides {
+            for need in route.rides.keys() {
                 let base_url = route
                     .ride(need.0.checked_add(1).ok_or("ride need IDs exhausted")?)
                     .ok_or("a member's ride has no base URL")?
