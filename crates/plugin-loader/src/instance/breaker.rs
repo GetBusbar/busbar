@@ -671,3 +671,20 @@ impl SlotTable {
             .max()
     }
 }
+
+/// A reopen named a kind word no kind answers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnknownKind;
+
+impl SlotTable {
+    /// PLUGIN-FAULT-POLICY v3 N10: the operator's reopen verb, by the kind's manifest word and the configured
+    /// instance name ([`SlotTable::reopen`]: audited as one `reopened` row). A word no kind answers to is
+    /// refused.
+    pub fn reopen_named(&self, kind: &str, name: &str) -> Result<Reopen, UnknownKind> {
+        let kind = KindCode::ALL
+            .into_iter()
+            .find(|code| code.word() == kind)
+            .ok_or(UnknownKind)?;
+        Ok(self.reopen(kind, name))
+    }
+}
