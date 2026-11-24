@@ -164,6 +164,16 @@ impl FileImages {
                     })
                 })
                 .map(String::as_str),
+            self.proofs
+                .iter()
+                .filter(|(identity, proof)| {
+                    proof.digest.is_none()
+                        && self
+                            .images
+                            .described(identity)
+                            .is_some_and(|described| described.resolves_offline())
+                })
+                .map(|(identity, _)| identity.as_str()),
         );
     }
 

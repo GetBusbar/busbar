@@ -176,6 +176,13 @@ pub trait SecretAxis: Send + Sync {
     /// Whether `module` names a secret plugin this build LINKS (a reference to it needs no
     fn linked(&self, module: &str) -> bool;
 
+    /// Whether a reference to `module` resolves at config time (`--validate`, config load) through the
+    /// process-shared instance, with no operator instance settings and no network. REQUIRED, no default: every
+    /// implementer states it. The fact is the image's declared D_RESOLVES_OFFLINE, which only an image compiled
+    /// into the signed shipped binary may state (a dropped-in image stating it is refused at admission); it
+    /// must never exceed what resolves with no instance opened.
+    fn resolves_offline(&self, module: &str) -> bool;
+
     /// Whether the secret image `module` names declares module-level settings (a settings schema
     /// for its `secrets.<module>` block), whatever its arrival: linked and dropped-in images answer
     /// alike. The default declares none, so a `secrets.<module>` block is refused until the axis
