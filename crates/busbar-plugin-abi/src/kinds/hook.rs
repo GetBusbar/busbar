@@ -111,7 +111,7 @@ crate::kind! {
             VERB_REJECT: u32 = 4;
             VERB_REWRITE: u32 = 5;
         /// Hook-only signal keys (FACT / FACT_TEXT). The request-shape signals of round 1 (requested member,
-        /// total chars, item and system counts, stream; 1.5.5's declared-tools count and output cap are no core
+        /// total chars, item and system counts, stream; 1.5.5's plane-declared item count and output cap are no core
         /// keys) are the generic PJ_* keys now;
         /// 0x100..=0x106 are retired.
             S_BUDGET_REMAINING_MICROS: u32 = 0x107;

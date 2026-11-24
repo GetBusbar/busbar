@@ -49,7 +49,7 @@ impl ScopeRef {
 ///
 /// This is the STORED RECORD encoding of a kind (a store reads it back with no plane loaded), not
 /// the grant name an operator writes: the grant name is `allowed_<root term>` of the declaring
-/// plane, named only by the kernel's `plane_grants::grant` (ARCH-DECISIONS 7). So the field
+/// plane, named only by the kernel's `plane_grants::grant` (architecture decision 7). So the field
 /// generator stays private to this module's record shape.
 pub mod scope_kinds {
     /// The frozen stored-record field for a scope `kind` — `allowed_{kind}s`.
@@ -764,7 +764,7 @@ pub struct MeteringDelta {
     pub usage_units: std::collections::BTreeMap<String, i128>,
 }
 
-/// One accumulated metering row read back for a bucket (the raw material of `GET usage` by_model /
+/// One accumulated metering row read back for a bucket (the raw material of `GET usage` by_member /
 /// by_key aggregations — the service aggregates in memory; buckets are bounded by (keys × lanes)).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MeteringRow {
