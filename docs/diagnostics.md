@@ -596,15 +596,15 @@ RETIRED. Nothing emits this code: `GET /config/settings` reads the Store overlay
 **What to do:** Nothing emits this code. See BUSBAR-3017.
 
 <a id="config-rate-card-all-zero"></a>
-### BUSBAR-3020 — rate_card entry prices a lane at ALL ZERO (metered as free, uncapped)
+### BUSBAR-3020 — All configured usage rates for this lane are zero
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `config-rate-card-all-zero`
 
-A lane has a `rate_card` entry present but every tier (input, output, cache_read, cache_write) is zero, so its token usage prices to $0: budget-group `budget:` limits never accrue token cost against it and it is effectively uncapped on spend. This is LEGAL (a deliberately free lane is a valid choice, e.g. a self-hosted upstream), so it is a WARNING, not a boot error — but an accidental all-zero entry (a paste of the completeness stub left unfilled) silently under-bills every request to that lane.
+Usage at these rates contributes zero usage-based cost. Configured request fees can still accrue against a budget, and request and usage limits still apply.
 
-**What to do:** If the lane is intentionally free, ignore this. Otherwise fill in the lane's `rate_card` rates (micro-units per token) so its usage prices and counts against any `budget:` limit.
+**What to do:** If zero usage-based cost is intentional, keep these rates. Otherwise set the lane's declared class rates in its rate card.
 
 <a id="deprecated-env-var-honored"></a>
 ### BUSBAR-3021 — A deprecated environment variable is set and still honored — RETIRED *(retired)*

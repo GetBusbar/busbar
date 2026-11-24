@@ -211,6 +211,44 @@ fn core_scan_s2_leaves_a_kind_word_to_core_and_s3_still_refuses_it_as_a_key() {
     );
 }
 
+#[test]
+fn core_scan_s2_skips_only_a_retired_catalogue_entry() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let text = "diagnostics! {\n\
+                \x20   /// RETIRED: the pool check moved to its plane.\n\
+                \x20   OLD_POOL_CHECK = 3998, Config, Fatal, \"config-pool-old\", \"1.6.0\", true,\n\
+                \x20       \"A pool is invalid — RETIRED\",\n\
+                \x20       \"RETIRED. Nothing emits this code: the plane checks its pool.\",\n\
+                \x20       \"Nothing emits this code.\";\n\
+                \n\
+                \x20   /// A live entry: the pool check.\n\
+                \x20   LIVE_POOL_CHECK = 3999, Config, Fatal, \"config-pool-live\", \"1.6.0\", false,\n\
+                \x20       \"A pool is invalid\",\n\
+                \x20       \"The pool is invalid.\",\n\
+                \x20       \"Fix the pool.\";\n\
+                }\n";
+    let found = core_file_findings(
+        "crates/busbar-kernel/src/diagnostics/mod.rs",
+        text,
+        &vocab,
+        &BTreeSet::new(),
+    );
+    // Lines 2-6 are the retired entry (not read); lines 8-12 are the live one (every pool read).
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [
+            "crates/busbar-kernel/src/diagnostics/mod.rs:8",
+            "crates/busbar-kernel/src/diagnostics/mod.rs:9",
+            "crates/busbar-kernel/src/diagnostics/mod.rs:10",
+            "crates/busbar-kernel/src/diagnostics/mod.rs:11",
+            "crates/busbar-kernel/src/diagnostics/mod.rs:12",
+        ],
+        "{found:#?}"
+    );
+}
+
 // ---- S1-S6: core's tree --------------------------------------------------------------------------------------------
 
 #[test]
