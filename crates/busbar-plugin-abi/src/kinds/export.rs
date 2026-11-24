@@ -125,7 +125,9 @@ crate::kind! {
             AUDIT_NOT_DURABLE = 0x0108;
             /// Open answer (written by `Open::settled`, before the optional last CUSTODY): AuditMarkRec, the head
             /// the exporter holds per node, at most AUDIT_HEADS_MAX, one per node, only from an image that stated
-            /// D_AUDIT. A node it holds nothing for is not stated.
+            /// D_AUDIT. A node it holds nothing for is not stated. W4 (ruling 15:06): never from a file sink (an
+            /// instance with a bound D_DEST_PATH destination): core reads that sink's head from the file itself; a
+            /// stated one is a fault and the open fails.
             AUDIT_HEAD = 0x0109;
             /// metric snapshot (core-built): FAMILY*.
             M_FAMILY = 0x0110;

@@ -289,12 +289,17 @@ fn audit_unsendable(text: &str) -> PortError {
     }
 }
 
-/// Row 21 (W4): the heads an instance stated at open, as core takes them. Red stub: every stated head.
+/// Row 21 (W4, ruling 15:06 (1)): the heads an instance stated at open, as core takes them. A file sink (the APPEND
+/// form: the instance has a bound D_DEST_PATH destination, `dest_count` > 0) never states one: core reads that
+/// sink's head from the file itself (the last complete batch whose stamp verifies), so a stated head there is a
+/// fault of the instance, never a trusted head. A remote sink states the head it holds.
 pub fn trusted_audit_heads(
     heads: Vec<AuditMark>,
     dest_count: u32,
 ) -> Result<Vec<AuditMark>, RecErr> {
-    let _ = dest_count;
+    if dest_count > 0 && !heads.is_empty() {
+        return Err(RecErr::Size);
+    }
     Ok(heads)
 }
 
@@ -370,6 +375,7 @@ impl<N: Needs> ExportAdapter<N> {
         let ceiling =
             decode_ceiling(opened).map_err(|e| CallError::Fault(FaultReason::BadRecords(e)))?;
         let heads = decode_audit_heads(opened, described.audit.is_some())
+            .and_then(|heads| trusted_audit_heads(heads, dest_count))
             .map_err(|e| CallError::Fault(FaultReason::BadRecords(e)))?;
         Ok(Self {
             proxy,
