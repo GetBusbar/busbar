@@ -467,12 +467,15 @@ fn an_unadopted_legacy_root_is_named_with_its_remedy() {
 /// Money (found by G3-FACTS): a plane that declares its legacy names AND adopts the 1.5.5 root
 /// card and fee gets them through the typed price pass, every lane field a declared class, never
 /// moved raw with its 1.5.5 field names.
+/// The lane states every tier: this plane qualifies no field by protocol, so an omitted one would
+/// refuse (RULING (c), condition C1: never written at 0 or at another tier's rate).
 #[test]
 fn an_adopted_root_card_is_still_priced_by_the_legacy_map() {
     let scratch = Scratch::new();
     let path = scratch.deployment(
         "listen: 127.0.0.1:8080\nrate_card:\n  example:\n    input_utok: 1.25\n    \
-         output_utok: 10\nper_request_fee: 2\nstore:\n  module: memory\n",
+         output_utok: 10\n    cache_read_utok: 0.125\n    cache_write_utok: 1.5\nper_request_fee: \
+         2\nstore:\n  module: memory\n",
     );
     let adopt = |from: &[&str], into: &[&str]| Adopted {
         from: from.iter().map(|s| (*s).to_owned()).collect(),
