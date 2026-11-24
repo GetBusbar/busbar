@@ -2659,7 +2659,8 @@ async fn auth_middleware_held(
         _ => None,
     };
     // SEC-01 LOCK 2 (fail closed): only a credential no Busbar verifier accepted as Busbar's own (no
-    // virtual key, delegated token, spent ticket or signed key) is marked foreign, the only kind the
+    // virtual key, delegated token, spent ticket or signed key, nor a provider `auth.admin_auth` also
+    // lists: an operator position) is marked foreign, the only kind the
     // far end relays by passthrough; any other stays unmarked and is never relayed.
     if !inbound.inner.signed
         && !accepted_as_busbar_own(&verdict, consumed.ticket.is_some(), &app.admin_chain)
