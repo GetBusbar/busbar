@@ -76,7 +76,8 @@ static SINK: std::sync::OnceLock<TailSink> = std::sync::OnceLock::new();
 /// Install the process's one tail sink. Installed once; a second install is refused (a tail must
 /// never be split between two books).
 pub fn install_sink(sink: TailSink) -> Result<(), &'static str> {
-    SINK.set(sink).map_err(|_| "the money tail sink is already installed")
+    SINK.set(sink)
+        .map_err(|_| "the money tail sink is already installed")
 }
 
 /// THE MONEY GENERATION: advanced by the node's money flusher at the start of every tick, before

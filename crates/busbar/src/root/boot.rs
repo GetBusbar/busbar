@@ -1770,13 +1770,15 @@ impl BookPreparation {
         // commit (per-node rows and watermark row, its own candidate; MW), opened for this
         // process's fresh node. The audit journal above carries no money.
         let tails = super::plane_node::node().tails.clone();
+        let latch = super::durability::money_tails::new_latch();
         let money = busbar_kernel::governance::batch::final_flush::commit::MoneyWriter::open(
             self.core.clone(),
             node,
+            Arc::clone(&latch),
         )
         .await
         .map_err(|error| format!("money writer admission refused: {error:?}"))?;
-        tails.bind(money)?;
+        tails.bind(money, latch)?;
         // THE ONE FLAG: from here every applier reports and every finished tail goes to the
         // node's book. Installed before any admission (listeners bind after Ready).
         let sink = Arc::clone(&tails);

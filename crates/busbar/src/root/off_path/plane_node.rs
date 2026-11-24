@@ -249,7 +249,8 @@ impl Node {
         self.cores.started(tokio::time::Instant::now());
         // THE SWITCH (designer 1 point 2): money ticks on its OWN loop, never behind an audit
         // await; this loop is the audit flush only. Both stop at the same signal and seal.
-        let money = tokio::spawn(Arc::clone(&self).run_money_flusher(shutdown.clone()));
+        let mut money = tokio::spawn(Arc::clone(&self).run_money_flusher(shutdown.clone()));
+        let attached = self.tails.attached();
         let mut failing = false;
         let mut reported = false;
         loop {
@@ -260,6 +261,23 @@ impl Node {
                 biased;
                 () = busbar_kernel::detached::shutdown_fired(shutdown.clone()) => true,
                 () = self.cores.wake().notified() => false,
+                ended = &mut money, if attached => {
+                    // THE SWITCH (designer 1A point 2b): the money flusher never ends outside
+                    // shutdown. If it does (a panic, or a return while not stopping), money can no
+                    // longer be committed: the latch trips on its own (the gate computes it from
+                    // atomics), and the process leaves with 70 (saved state unknown), never
+                    // serving on with a dead writer.
+                    if !shutdown.as_ref().is_some_and(|rx| *rx.borrow())
+                        && self.final_flush.admits_flush()
+                    {
+                        tracing::error!(
+                            ended = ?ended.as_ref().map(|_| "returned"),
+                            "the money flusher ended outside shutdown; money cannot be committed; exiting 70"
+                        );
+                        crate::root::exit::exit(70);
+                    }
+                    return;
+                }
                 () = tokio::time::sleep(every) => false,
             };
             // THE SWITCH (B13): the graceful stop's final batch (`final_pass` under `FinalFlush`)
@@ -267,8 +285,14 @@ impl Node {
             // flushes again: a second flusher racing the final pass could commit after the exit
             // decided what was saved.
             if stopping || !self.final_flush.admits_flush() {
-                // The money loop stops at its own next boundary (never cancelled mid-commit).
-                let _ = money.await;
+                // The money loop stops at its own next boundary (never cancelled mid-commit). Its
+                // end is judged: a panic here is money that may be unsaved (exit decided by
+                // shutdown::incomplete through `tails.holds()`), logged, never discarded.
+                if attached {
+                    if let Err(error) = money.await {
+                        tracing::error!(%error, "the money flusher failed while stopping");
+                    }
+                }
                 return;
             }
             match self.flush_cores().await {
