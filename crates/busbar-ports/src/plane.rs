@@ -456,7 +456,7 @@ pub struct WorkAnswer<'a> {
     pub target: &'a str,
 }
 
-/// One answer core encodes for P_POOL (`encode_pool_answers`), in intent order. `status` 0 = answered, else a
+/// One answer core encodes for P_SET (`encode_set_answers`), in intent order. `status` 0 = answered, else a
 /// generic REFUSED code (the encoder then writes every count as 0).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemberSetAnswer {

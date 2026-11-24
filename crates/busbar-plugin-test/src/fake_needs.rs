@@ -8,7 +8,7 @@
 //! Ordinary scripts answer immediately. An explicit [`FakeNeeds::park_fetch`] script suspends until the
 //! owning operation is dropped, with no State lock held while inspecting or pending. Conns are keyed by
 //! `(instance, chain, conn id)` as the connector keys them (§13), so `release` closes only its own chain's conns;
-//! conn ids and pooled-conn ids are minted per instance from 1 and never repeat (C-POOL-STATE (a), round 19).
+//! conn ids and idle-connection ids are minted per instance from 1 and never repeat (idle-connection state (a), round 19).
 //! Every OPEN and FETCH is recorded, so a suite can hold them against the ENDPOINTs a plugin's `check` declared
 //! (TRANSPORT-SECURITY-POLICY §2, [`FakeNeeds::undeclared`]).
 //! RECORD COMMIT evaluates predicates and publishes mutations under that same lock, scoped by plugin and
@@ -204,7 +204,7 @@ struct State {
     kernel: Kernel,
     live: BTreeMap<(u64, u64, u64), ConnScript>,
     next_conn: BTreeMap<u64, u64>,
-    next_pooled: BTreeMap<u64, u64>,
+    next_idle: BTreeMap<u64, u64>,
     records: BTreeMap<(String, String, Vec<u8>), Vec<u8>>,
     record_steps: VecDeque<RecordStep>,
     record_calls: Vec<RecordCall>,
@@ -542,11 +542,11 @@ impl State {
             .and_then(VecDeque::pop_front)
             .ok_or(NeedErr::Unavailable)?;
         let id = mint(&mut self.next_conn, cx.instance)?;
-        let pooled = mint(&mut self.next_pooled, cx.instance)?;
+        let idle = mint(&mut self.next_idle, cx.instance)?;
         self.live.insert((cx.instance, cx.chain, id), script);
         Ok(OpenAnswer {
             id,
-            pooled,
+            idle,
             flags: 0,
             alpn: Vec::new(),
         })
@@ -673,7 +673,7 @@ impl Needs for FakeNeeds {
         res.set(a.id, a.flags);
         if let Err(error) = res
             .put0(&a.alpn)
-            .and_then(|()| res.put1(&a.pooled.to_le_bytes()))
+            .and_then(|()| res.put1(&a.idle.to_le_bytes()))
         {
             self.close(cx, ConnId(a.id), false).await;
             return Err(error);
@@ -842,7 +842,7 @@ impl Needs for FakeNeeds {
 
 pub(crate) struct OpenAnswer {
     pub id: u64,
-    pub pooled: u64,
+    pub idle: u64,
     pub flags: u64,
     pub alpn: Vec<u8>,
 }
@@ -930,8 +930,8 @@ impl FakeNeeds {
                         return Err(NeedErr::Denied);
                     }
                     let id = mint(&mut state.next_conn, cx.instance)?;
-                    let pooled = mint(&mut state.next_pooled, cx.instance)?;
-                    let opening = host.prepare(cx, n, id, pooled)?;
+                    let idle = mint(&mut state.next_idle, cx.instance)?;
+                    let opening = host.prepare(cx, n, id, idle)?;
                     state.socket_routes.insert((cx.instance, cx.chain, id));
                     (id, opening)
                 };

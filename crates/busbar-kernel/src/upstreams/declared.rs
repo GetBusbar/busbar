@@ -390,7 +390,7 @@ pub fn declared(
 /// `referrer` (this plane among the admitted ones) the entry belongs to the plane declaring its `protocol`, a
 /// reference may not restate it, and the entry's plane-owned keys are judged by the owning plane's
 /// D_PROVIDER_SCHEMA and lent to the registration's visible copy where it does not write them itself.
-/// D_REGISTRATION_DEFAULT_DIALECT also lends the resolved protocol to the plane before check and open.
+/// D_REGISTRATION_DEFAULT_PROTOCOL also lends the resolved protocol to the plane before check and open.
 /// Each registration's `auth:` secret reference is read under `sugars`, the grammar of the read the block belongs to.
 pub fn declared_with_library(
     instance: &str,

@@ -422,7 +422,7 @@ pub struct WorkIntent<'a> {
     pub identity: &'a [u8],
 }
 
-/// What POOL_HEALTH reads of one member set from core's lane state, at one clock reading.
+/// What MEMBER_SET_HEALTH reads of one member set from core's lane state, at one clock reading.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MemberSetHealth {
     /// Any member of the set can take a call now.
@@ -542,7 +542,7 @@ pub trait IntentHost: Send + Sync {
     fn judge<'a>(&'a self, _dest: &'a str, _class: u32, _flags: u32) -> BoxFut<'a, u32> {
         Box::pin(std::future::ready(DEST_INTERNAL))
     }
-    /// POOL_HEALTH: the live health of `pool` for the plane's admin view on `route`, or the generic REFUSED code
+    /// MEMBER_SET_HEALTH: the live health of `pool` for the plane's admin view on `route`, or the generic REFUSED code
     /// (`R_NOT_FOUND`: no such member set of this instance; `R_DENIED`: `route` is not an operator's admin route). The
     /// default is the fail-closed `R_UNSUPPORTED`: no member reported usable, no count.
     fn pool_health(&self, _route: u32, _set: &str) -> Result<MemberSetHealth, u32> {
@@ -1331,7 +1331,7 @@ impl<'h> Resolver<'h> {
         reply
     }
 
-    /// The POOL_HEALTH_ANS of every POOL_HEALTH of the answer, in intent order; `None` when it has none.
+    /// The MEMBER_SET_HEALTH_ANS of every MEMBER_SET_HEALTH of the answer, in intent order; `None` when it has none.
     fn set_health_answers(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
         let mut reply: Option<Reply> = None;
         for intent in intents {
@@ -1353,7 +1353,7 @@ impl<'h> Resolver<'h> {
                 },
             };
             let put = encode_set_answers(reply.get_or_insert_with(Reply::new), &[answer]);
-            debug_assert!(put.is_ok(), "POOL_HEALTH_ANS records fit a Reply");
+            debug_assert!(put.is_ok(), "MEMBER_SET_HEALTH_ANS records fit a Reply");
         }
         reply
     }
@@ -2173,7 +2173,7 @@ pub struct KernelIntents<R: PluginRecords> {
     who: Namespace,
     /// D_RETAIN_MAX: how many LK_RETAIN records this instance keeps; 0 = the plane states none.
     retain_max: u64,
-    /// The instance's ROUTE_ADMIN route ids: POOL_HEALTH is answered only on one of them.
+    /// The instance's ROUTE_ADMIN route ids: MEMBER_SET_HEALTH is answered only on one of them.
     admin_routes: Box<[u32]>,
 }
 
@@ -2360,8 +2360,8 @@ impl<R: PluginRecords> KernelIntents<R> {
         self
     }
 
-    /// The instance's ROUTE_ADMIN route ids (the operator's admin routes): POOL_HEALTH stated on any other route
-    /// is `R_DENIED`. None (the default): every POOL_HEALTH is denied.
+    /// The instance's ROUTE_ADMIN route ids (the operator's admin routes): MEMBER_SET_HEALTH stated on any other route
+    /// is `R_DENIED`. None (the default): every MEMBER_SET_HEALTH is denied.
     #[must_use]
     pub fn with_admin_routes(mut self, routes: Box<[u32]>) -> Self {
         self.admin_routes = routes;

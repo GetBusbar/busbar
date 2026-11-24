@@ -3912,7 +3912,7 @@ mod tests {
         assert!(run(Call::Request, &r).is_err());
     }
 
-    /// The pools POOL_HEALTH named, decoded from `call`'s answer `r`.
+    /// The pools MEMBER_SET_HEALTH named, decoded from `call`'s answer `r`.
     fn pool_health(call: Call, r: &Reply) -> Result<Vec<(u32, String)>, FaultReason> {
         let mut pools = Vec::new();
         decode_answer(

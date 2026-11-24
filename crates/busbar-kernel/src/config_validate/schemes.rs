@@ -191,7 +191,10 @@ impl SchemeTable {
             rows,
             accepted: Arc::from(accepted),
             protocols: Vec::new(),
-            message_carrier: carriers.iter().find(|one| one.messages).map(|one| one.carrier),
+            message_carrier: carriers
+                .iter()
+                .find(|one| one.messages)
+                .map(|one| one.carrier),
         })
     }
 
