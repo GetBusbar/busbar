@@ -50,11 +50,15 @@ enum Fault {
     ApplyNeverAnswer,
     /// The send waits (in flight, unanswered) until `release`, then reaches the store.
     Hold,
+    /// The send dies before the store (`Unknown`): the store never sees it.
+    LoseBeforeWrite,
 }
 
 /// What the STORE PORT answered at one crossing (not what the facade made of it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Seen {
+    /// The send never reached the store ([`Fault::LoseBeforeWrite`]).
+    NotReached,
     Applied,
     Conflict,
     Fenced,
@@ -77,6 +81,15 @@ impl Seen {
     }
 }
 
+/// The attempt one fleet cap commit carried: a re-drive of the IDENTICAL candidate carries the
+/// same operation id, the same commit key (writer slot and sequence) and the same bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Carried {
+    operation: [u8; 16],
+    key: (u32, u64),
+    fingerprint: [u8; 32],
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
@@ -89,6 +102,9 @@ struct Faulty {
     armed: Mutex<Vec<Fault>>,
     /// The store port's answer to every commit that wrote a fleet cap record, in order.
     crossed: Mutex<Vec<Seen>>,
+    /// The attempt each of those commits carried: its operation id, commit key and candidate
+    /// fingerprint, in the same order.
+    attempts: Mutex<Vec<Carried>>,
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
 }
@@ -98,6 +114,7 @@ impl Faulty {
             inner: Arc::new(MemoryBackend::default()),
             armed: Mutex::new(Vec::new()),
             crossed: Mutex::new(Vec::new()),
+            attempts: Mutex::new(Vec::new()),
             entered: tokio::sync::Notify::new(),
             release: tokio::sync::Notify::new(),
         })
@@ -108,6 +125,10 @@ impl Faulty {
     /// The store port's answers to every commit that wrote a fleet cap record, in order.
     fn crossings(&self) -> Vec<Seen> {
         lock(&self.crossed).clone()
+    }
+    /// The attempt every fleet cap commit carried, in crossing order.
+    fn attempts(&self) -> Vec<Carried> {
+        lock(&self.attempts).clone()
     }
     /// How many commits have mutated the fleet namespace (the store's own generation count): a
     /// replay that applied nothing leaves it where it was.
@@ -154,6 +175,16 @@ impl PersistenceBackend for Faulty {
             } else {
                 None
             };
+            let carried = Carried {
+                operation: prepared.candidate().id.operation,
+                key: key.wire(),
+                fingerprint: prepared.fingerprint(),
+            };
+            if fault == Some(Fault::LoseBeforeWrite) {
+                lock(&self.crossed).push(Seen::NotReached);
+                lock(&self.attempts).push(carried);
+                return Err(Failure::Unknown);
+            }
             if fault == Some(Fault::Hold) {
                 self.entered.notify_one();
                 self.release.notified().await;
@@ -161,6 +192,7 @@ impl PersistenceBackend for Faulty {
             let answer = self.inner.commit(prepared, key).await;
             if fleet {
                 lock(&self.crossed).push(Seen::of(&answer));
+                lock(&self.attempts).push(carried);
             }
             match fault {
                 Some(Fault::ApplyLoseReply) => Err(Failure::Unknown),
@@ -634,4 +666,80 @@ async fn admissions_racing_a_redriven_renewal_never_see_credit_twice() {
         record <= u128::from(CAP) * unit_micros(),
         "never past the cap"
     );
+}
+
+// --- (6) ported from money/B5b dc2716d678: in doubt for many ticks ------------------------------
+
+/// PORTED from money/B5b dc2716d678 (`fleet_cap_named_units_cases.rs`, its fourth case), assertions
+/// unchanged; only the fixture is this file's (its cap, its gadgets, its wrapper, `work_held`
+/// without a time argument). The store applies a renewal and never answers: the tick is cancelled.
+/// Then every send dies before the store for many ticks: each tick re-drives the ONE retained
+/// attempt (same operation id, commit key and bytes), plans nothing new, adopts nothing, and the
+/// node refuses work it holds no credit for. When the store answers again, its slot-row replay is
+/// adopted once, and the cap is spent exactly.
+#[tokio::test]
+async fn a_store_in_doubt_for_many_ticks_plans_nothing_new_and_never_over_admits() {
+    install_fixture();
+    let cm = rates();
+    let faulty = Faulty::new();
+    let store = started_over(&faulty).await;
+    let a = node(&store).await;
+    let k = key("vk_bfleet_b5b_stalled");
+    a.open_fleet_leases(&cm, &k, NOW);
+    tick(&a, &cm).await;
+    assert!(work_held(&a, &cm, &k), "one unit of work on a clean grant");
+    let before = held_micros(&a);
+
+    // The store applies the next renewal and never answers: the tick is cancelled.
+    faulty.arm(Fault::ApplyNeverAnswer);
+    let cancelled = tokio::time::timeout(
+        Duration::from_millis(200),
+        a.renew_fleet_grants(&cm, 0, NOW),
+    )
+    .await;
+    assert!(cancelled.is_err(), "the tick never got its answer");
+    let recorded = record_micros(&store).await;
+    assert!(recorded > before, "the store applied the renewal");
+    assert_eq!(faulty.generation(), 2);
+
+    // Then every send dies before the store, for many ticks: well past any stall limit.
+    const STALLED: usize = 24;
+    for _ in 0..STALLED {
+        faulty.arm(Fault::LoseBeforeWrite);
+    }
+    for _ in 0..STALLED {
+        assert!(
+            !work_held(&a, &cm, &k),
+            "in doubt, the node spends only what it holds, and it has spent it: refused"
+        );
+        tick(&a, &cm).await;
+    }
+    let crossings = faulty.crossings();
+    let attempts = faulty.attempts();
+    assert_eq!(crossings.len(), 2 + STALLED);
+    for (seen, carried) in crossings[2..].iter().zip(&attempts[2..]) {
+        assert_eq!(*seen, Seen::NotReached);
+        assert_eq!(
+            *carried, attempts[1],
+            "every tick re-drives the one retained attempt; no new renewal is planned"
+        );
+    }
+    assert_eq!(faulty.generation(), 2);
+    assert_eq!(record_micros(&store).await, recorded);
+    assert_eq!(held_micros(&a), before, "nothing adopted while in doubt");
+
+    // The store answers again: the replay is adopted once, and the cap is spent exactly.
+    tick(&a, &cm).await;
+    assert_eq!(faulty.crossings().len(), 3 + STALLED);
+    assert_eq!(faulty.generation(), 2, "the replay applied nothing again");
+    assert_eq!(held_micros(&a), recorded);
+    let mut admitted = 1;
+    for _ in 0..4 * CAP {
+        tick(&a, &cm).await;
+        if work_held(&a, &cm, &k) {
+            admitted += 1;
+        }
+        assert_eq!(held_micros(&a), record_micros(&store).await);
+    }
+    assert_eq!(admitted, CAP);
 }
