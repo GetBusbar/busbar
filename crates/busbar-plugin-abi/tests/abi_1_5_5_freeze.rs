@@ -168,11 +168,17 @@ fn the_1_5_5_export_streams_keep_their_numbers() {
         ("logs", i64::from(abi::export::STREAM_LOGS)),
         ("traces", i64::from(abi::export::STREAM_TRACES)),
         ("costs", i64::from(abi::export::STREAM_COSTS)),
-        ("decisions", i64::from(abi::export::STREAM_DECISIONS)),
+        ("decisions", i64::from(abi::export::STREAM_ROUTING)),
         ("events", i64::from(abi::export::STREAM_EVENTS)),
         ("identity", i64::from(abi::export::STREAM_IDENTITY)),
-        ("prompts", i64::from(abi::export::STREAM_PROMPTS)),
-        ("completions", i64::from(abi::export::STREAM_COMPLETIONS)),
+        (
+            "request_content",
+            i64::from(abi::export::STREAM_REQUEST_CONTENT),
+        ),
+        (
+            "response_content",
+            i64::from(abi::export::STREAM_RESPONSE_CONTENT),
+        ),
         ("content", i64::from(abi::export::STREAM_CONTENT)),
     ];
     assert_frozen("stream", &now, &[]);

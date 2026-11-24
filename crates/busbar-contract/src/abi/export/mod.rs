@@ -32,8 +32,8 @@
 //!
 //! B.5, transcribed:
 //! - **Tail:** `streams[]`, pinned to the frozen [`ExportStream::ALL`](crate::export_stream::ExportStream::ALL) order (metrics, logs, traces,
-//!   costs, decisions, events, identity, prompts, completions — `decisions` is a FROZEN wire word,
-//!   unchanged by this move).
+//!   costs, routing, events, identity, request_content, response_content — `routing` was `decisions` in 1.5.5; the
+//!   1.5.5 to 1.6.0 mapping is `docs/migration-1.6.md`).
 //! - `deliver{stream u8, batch jsonl}` — built at batch time with the `fields:` projection applied
 //!   KERNEL-side (never in this kind's shapes: the batch a plugin receives is already projected).
 //! - `scrape(families)` over the host snapshot service.
@@ -137,8 +137,8 @@ pub struct Ops {
 /// from. Snake_case on the wire and in config (see [`ExportField::as_token`]).
 ///
 /// A field name is shared across streams where it means the same thing (`correlation_id`, `ts`,
-/// `pool`, `model`), which is what makes a single `fields:` list projectable across a sink's whole
-/// subscription. Two spellings are deliberately NOT collapsed: `model_requested` and `model_served`
+/// `member_set`, `member`), which is what makes a single `fields:` list projectable across a sink's whole
+/// subscription. Two spellings are deliberately NOT collapsed: `member_requested` and `member_served`
 /// are separate fields because a failover or a router override means the caller did not get what
 /// they asked for, and an auditor reconstructing an incident needs both — collapsing them destroys
 /// that distinction permanently and silently.
@@ -151,12 +151,12 @@ pub enum ExportField {
     Ts,
     /// The ingress protocol the request arrived on.
     IngressProtocol,
-    /// The pool that served the request.
-    Pool,
-    /// The model the CALLER asked for.
-    ModelRequested,
-    /// The model that actually SERVED the request (may differ after a failover/override).
-    ModelServed,
+    /// The member set that served the request.
+    MemberSet,
+    /// The member the CALLER asked for.
+    MemberRequested,
+    /// The member that actually SERVED the request (may differ after a failover/override).
+    MemberServed,
     /// The upstream provider.
     Provider,
     /// The router's outcome classification.
@@ -183,12 +183,12 @@ pub enum ExportField {
     Op,
     /// Lane, as a span attribute.
     Lane,
-    /// The model, where a stream carries only one (costs/prompts/completions/traces).
-    Model,
-    /// Prompt tokens.
-    TokensIn,
-    /// Completion tokens.
-    TokensOut,
+    /// The member, where a stream carries only one (costs/request_content/response_content/traces).
+    Member,
+    /// Units consumed in.
+    UnitsIn,
+    /// Units produced out.
+    UnitsOut,
     /// Spend, in cents.
     CostCents,
     /// The authenticated subject.
@@ -219,12 +219,12 @@ pub enum ExportField {
     Actor,
     /// The resource the event acted on.
     Resource,
-    /// The prompt messages (role + content).
-    Messages,
-    /// The completion content.
+    /// The request items (role + content).
+    RequestItems,
+    /// The response content.
     Content,
-    /// The completion finish reason.
-    FinishReason,
+    /// The reason the response ended.
+    EndReason,
     /// The deployment the line came from.
     DeploymentId,
     /// The node the line came from.
@@ -248,9 +248,9 @@ impl ExportField {
         ExportField::CorrelationId,
         ExportField::Ts,
         ExportField::IngressProtocol,
-        ExportField::Pool,
-        ExportField::ModelRequested,
-        ExportField::ModelServed,
+        ExportField::MemberSet,
+        ExportField::MemberRequested,
+        ExportField::MemberServed,
         ExportField::Provider,
         ExportField::Outcome,
         ExportField::Status,
@@ -264,9 +264,9 @@ impl ExportField {
         ExportField::Ingress,
         ExportField::Op,
         ExportField::Lane,
-        ExportField::Model,
-        ExportField::TokensIn,
-        ExportField::TokensOut,
+        ExportField::Member,
+        ExportField::UnitsIn,
+        ExportField::UnitsOut,
         ExportField::CostCents,
         ExportField::Subject,
         ExportField::IdentityProvider,
@@ -282,9 +282,9 @@ impl ExportField {
         ExportField::Kind,
         ExportField::Actor,
         ExportField::Resource,
-        ExportField::Messages,
+        ExportField::RequestItems,
         ExportField::Content,
-        ExportField::FinishReason,
+        ExportField::EndReason,
         ExportField::DeploymentId,
         ExportField::NodeId,
         ExportField::ContentRef,
@@ -298,9 +298,9 @@ impl ExportField {
             ExportField::CorrelationId => "correlation_id",
             ExportField::Ts => "ts",
             ExportField::IngressProtocol => "ingress_protocol",
-            ExportField::Pool => "pool",
-            ExportField::ModelRequested => "model_requested",
-            ExportField::ModelServed => "model_served",
+            ExportField::MemberSet => "member_set",
+            ExportField::MemberRequested => "member_requested",
+            ExportField::MemberServed => "member_served",
             ExportField::Provider => "provider",
             ExportField::Outcome => "outcome",
             ExportField::Status => "status",
@@ -314,9 +314,9 @@ impl ExportField {
             ExportField::Ingress => "ingress",
             ExportField::Op => "op",
             ExportField::Lane => "lane",
-            ExportField::Model => "model",
-            ExportField::TokensIn => "tokens_in",
-            ExportField::TokensOut => "tokens_out",
+            ExportField::Member => "member",
+            ExportField::UnitsIn => "units_in",
+            ExportField::UnitsOut => "units_out",
             ExportField::CostCents => "cost_cents",
             ExportField::Subject => "subject",
             ExportField::IdentityProvider => "identity_provider",
@@ -332,9 +332,9 @@ impl ExportField {
             ExportField::Kind => "kind",
             ExportField::Actor => "actor",
             ExportField::Resource => "resource",
-            ExportField::Messages => "messages",
+            ExportField::RequestItems => "request_items",
             ExportField::Content => "content",
-            ExportField::FinishReason => "finish_reason",
+            ExportField::EndReason => "end_reason",
             ExportField::DeploymentId => "deployment_id",
             ExportField::NodeId => "node_id",
             ExportField::ContentRef => "content_ref",

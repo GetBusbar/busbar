@@ -35,7 +35,7 @@ store:
         panic!("the fixture without `export:` must resolve; errors were: {errors:#?}");
     }
     let yaml = format!(
-        "{base}export:\n  siem:\n    module: request-log-webhook\n    streams: [prompts]\n    \
+        "{base}export:\n  siem:\n    module: request-log-webhook\n    streams: [request_content]\n    \
          settings:\n      url: https://siem.example.com/l\n"
     );
     let deploy: busbar_kernel::config::DeployCfg =
@@ -46,9 +46,9 @@ store:
     assert!(
         errors
             .iter()
-            .any(|error| ["prompts", "NO PRODUCER", "later release"]
+            .any(|error| ["request_content", "NO PRODUCER", "later release"]
                 .iter()
                 .all(|word| error.contains(word))),
-        "no error mentioned all of prompts/NO PRODUCER/later release; errors were: {errors:#?}"
+        "no error mentioned all of request_content/NO PRODUCER/later release; errors were: {errors:#?}"
     );
 }
