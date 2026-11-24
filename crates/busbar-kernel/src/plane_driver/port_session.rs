@@ -2218,10 +2218,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 SessionError::NotDriven
             };
             if !data.is_live() {
-                tracing::warn!(
-                    liveness = %data.diag_liveness(),
-                    "DIAG-B9 a DATA plane input's admitted request is no longer live"
-                );
                 return Err(not_driven("the admitted request is no longer live"));
             }
             if data.route() != req.route
@@ -2937,11 +2933,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             tracing::warn!(why, "a DATA unit's plane answer is not one it drives");
             SessionError::NotDriven
         };
-        if let Some(data) = self.data.as_ref().filter(|data| !data.is_live()) {
-            tracing::warn!(
-                liveness = %data.diag_liveness(),
-                "DIAG-B9 a DATA unit's admitted request is no longer live when its plane answer arrives"
-            );
+        if self.data.as_ref().is_some_and(|data| !data.is_live()) {
             self.session = None;
             return Err(not_driven("the admitted request is no longer live"));
         }
