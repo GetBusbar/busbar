@@ -151,9 +151,9 @@ When a flag overrides a lower layer the operator also set (a different `BUSBAR_C
 specific purposes: `BUSBAR_DATA_DIR` (the plugin registry's data directory when plugins are
 enabled), `BUSBAR_RESTORE_WITNESS` (this node's [restore witness](#restore-detection) file),
 `BUSBAR_RECORD_BOOTSTRAP_RECEIPT` (see
-[cold record bootstrap](operations/cold-record-bootstrap.md)), `BUSBAR_INCREMENTAL_SCAN` (opts the
-admission gate into its incremental-scan tenant), and `BUSBAR_TIMING` (only in a binary built with
-the timing feature). Launch variables 1.5.5 read are converted at start, each named in one
+[cold record bootstrap](operations/cold-record-bootstrap.md)), and `BUSBAR_INCREMENTAL_SCAN` (opts the
+admission gate into its incremental-scan tenant).
+Launch variables 1.5.5 read are converted at start, each named in one
 `BUSBAR-3029` line; see [the upgrade guide](migration-1.6.md#environment-inputs).
 
 **Worker threads.** The request path is CPU-bound (parse, translate, serialize), so throughput
