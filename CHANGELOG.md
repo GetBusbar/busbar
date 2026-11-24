@@ -18,8 +18,18 @@ All notable changes to Busbar are documented here. The format is based on
 - **A plane's JUDGE name lookups are rate limited per plane instance.**
   1.6.0 Added: a plane instance may make core resolve at most 64 names a second through JUDGE
   (`JUDGE_RESOLVE`), in bursts of 128, on top of the limit on lookups in flight. A lookup past that is
-  not made: the plane is answered `DEST_UNRESOLVABLE`, the refusal is counted, and busbar logs it once
-  per process as BUSBAR-7114. A judgement the name alone decides costs none of the allowance.
+  not made: the plane is answered `DEST_UNRESOLVABLE`, the refusal is counted
+  (`busbar_plane_judge_rate_limited_total`), and busbar logs it once per process as BUSBAR-7114. The
+  refusal is audited as `plane_judge_rate_limited` at most once a minute per plane instance; the row
+  names the instance and states the refusals held since the last row, never the destination (admin API
+  revision 24). A judgement the name alone decides costs none of the allowance.
+
+- **A plane JUDGE in the operator-infrastructure egress class is refused.**
+  1.6.0 Changed: a plane's JUDGE intent stating class 2 (operator-infrastructure) cuts the session as
+  the plane's fault, before the destination guard is asked, logged as BUSBAR-6014. Before, it was
+  judged, and because that class refuses no private address a plane was told "allowed" for one (no
+  dial followed the answer). Judge a destination a plane names in the default, provider, open-web or
+  loopback-allowed class. The unused `dest.judge` host service is removed.
 
 - **Hook signal, export stream and export field names are kind-generic.**
   1.6.0 Changed: core names kinds, never a plugin, so the names that carried a plugin word moved: signals `requested_model` to `requested_member` and `response_tokens_out` to `response_units_out`; streams `decisions` to `routing`, `prompts` to `request_content`, `completions` to `response_content`; fields `pool` to `member_set`, `model` to `member`, `model_requested` and `model_served` to `member_requested` and `member_served`, `tokens_in` and `tokens_out` to `units_in` and `units_out`, `messages` to `request_items`, `finish_reason` to `end_reason`. Stream numbers and field bits are unchanged. 1.6.0 Removed: the `request_tool_count` hook signal, the `REQUEST_HAS_TOOLS` request flag and the `PJ_TOOL_COUNT` projection fact (a plane states such a count as its own projection field); hook signal bits after it move down by one. Hook and export plugins rebuild; the full 1.5.5 to 1.6.0 table is in [the upgrade guide](docs/migration-1.6.md#hook-signal-export-stream-and-export-field-names) and [the plugin SDK guide](docs/plugin-sdk-migration-1.6.md#hook-signal-export-stream-and-export-field-names).
