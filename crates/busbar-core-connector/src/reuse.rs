@@ -5,7 +5,7 @@
 
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use busbar_contract::conn::{InstanceId, NeedId};
@@ -203,7 +203,6 @@ impl<T> std::hash::Hash for Same<T> {
 
 /// The reuse sets, one per shard.
 pub(crate) struct ReuseSets {
-    pub(crate) posture: RwLock<ReusePosture>,
     /// How many shards ([`shard_count`], read once as the reuse sets are made).
     pub(crate) shards: usize,
     /// The process's key hasher: [`Self::keyed`] hashes each key's fields with it once.
@@ -213,7 +212,6 @@ pub(crate) struct ReuseSets {
 impl std::fmt::Debug for ReuseSets {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReuseSets")
-            .field("posture", &self.posture())
             .field("shards", &self.shards)
             .finish_non_exhaustive()
     }
@@ -234,10 +232,6 @@ impl ReuseSets {
         key
     }
 
-    /// The applied posture, copied before any connection or plugin is driven.
-    pub(crate) fn posture(&self) -> ReusePosture {
-        *self.posture.read().expect("reuse posture")
-    }
     /// The calling thread's shard: assigned on its first use and kept (1.5.5's `get`).
     pub(crate) fn shard(&self) -> usize {
         static NEXT_THREAD: AtomicUsize = AtomicUsize::new(0);
