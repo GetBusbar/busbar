@@ -1850,48 +1850,31 @@ fn an_emit_reaches_only_its_own_open_session() {
         }) as CarrierSink
     };
     let session = services.open_carrier_session(&me, &"key-1".into(), sink);
-    assert_eq!(
+    // The live emit: a plane's `PlaneOut::Emit` (plane_driver/port.rs `LineEffects::emit`, and the tick's
+    // emits) is `line_carriers().emit_from_plane` under the emitting instance's incarnation. `true` is the
+    // line written (READY on the old call), `false` the emit dropped (REFUSED on the old call).
+    let emit = |from: &Caller, session: u64, bytes: &[u8]| {
         services
-            .session_emit(&me, session, b"{\"ping\":1}\n")
-            .outcome,
-        Outcome::Ready
-    );
+            .line_carriers()
+            .emit_from_plane(from.incarnation(), session, bytes)
+    };
+    assert!(emit(&me, session, b"{\"ping\":1}\n"));
 
-    assert_eq!(
-        services
-            .session_emit(&caller("elsewhere"), session, b"x")
-            .outcome,
-        Outcome::Refused
-    );
+    assert!(!emit(&caller("elsewhere"), session, b"x"));
 
-    assert_eq!(
-        services.session_emit(&me, session + 1000, b"x").outcome,
-        Outcome::Refused
-    );
+    assert!(!emit(&me, session + 1000, b"x"));
 
-    assert_eq!(
-        services
-            .session_emit(&caller("door"), session, b"replacement")
-            .outcome,
-        Outcome::Refused,
+    assert!(
+        !emit(&caller("door"), session, b"replacement"),
         "a reopened plane with equal namespace cannot use the earlier incarnation's session"
     );
     services.close_carrier_session(session);
-    assert_eq!(
-        services.session_emit(&me, session, b"x").outcome,
-        Outcome::Refused
-    );
+    assert!(!emit(&me, session, b"x"));
     assert_eq!(*written.lock().unwrap(), vec![b"{\"ping\":1}\n".to_vec()]);
 
     let gone = services.open_carrier_session(&me, &"key-1".into(), Arc::new(|_: &[u8]| false));
-    assert_eq!(
-        services.session_emit(&me, gone, b"x").outcome,
-        Outcome::Refused
-    );
-    assert_eq!(
-        services.session_emit(&me, gone, b"x").outcome,
-        Outcome::Refused
-    );
+    assert!(!emit(&me, gone, b"x"));
+    assert!(!emit(&me, gone, b"x"));
 }
 
 #[test]
