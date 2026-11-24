@@ -120,6 +120,8 @@ struct Tree {
     manifests: BTreeMap<String, String>,
     /// Every package root (conventional roots of every tracked package and the workspace's own targets).
     roots: BTreeSet<String>,
+    /// The conventional roots of vendored `third_party/` packages: judged by the crate-level half of E2 only.
+    vendored_roots: BTreeSet<String>,
 }
 
 /// One register at a comparison revision: Some(register), or None when the file is absent there.
@@ -356,7 +358,18 @@ fn judge(tree: &Tree, now: &Register, bases: &[AtBase]) -> Vec<String> {
         }
     }
 
-    // E2: package roots.
+    // E2: package roots. A vendored root must still carry the crate-level forbid; only the doctest
+    // attribute half is waived for it (vendored doctests are never built or shipped by us).
+    for root in &tree.vendored_roots {
+        let Some(source) = tree.files.get(root) else {
+            continue;
+        };
+        if !Parsed::new(source).inner_lint("forbid") {
+            failures.push(format!(
+                "unsafe: the vendored package root {root} lacks `#![forbid(unsafe_code)]` (E2)"
+            ));
+        }
+    }
     for root in &tree.roots {
         if in_ffi(root) {
             continue;
@@ -649,7 +662,7 @@ fn read_tree(root: &Path, failures: &mut Vec<String>) -> Tree {
             manifests.insert(path, text);
         }
     }
-    let mut roots = manifest_roots(&manifests, &files);
+    let (mut roots, vendored_roots) = manifest_roots(&manifests, &files);
     let workspace = scan::load();
     for package in &workspace.packages {
         for target in package.production_roots() {
@@ -660,31 +673,36 @@ fn read_tree(root: &Path, failures: &mut Vec<String>) -> Tree {
         files,
         manifests,
         roots,
+        vendored_roots,
     }
 }
 
-/// The conventional roots of every tracked package manifest, except vendored upstream sources under
-/// `third_party/` (outside the workspace, kept byte-identical to their release, so they cannot carry
-/// first-party attributes; the core scan skips them too, ba869d548e). E2 judges first-party roots only;
-/// E1 still walks every tracked `.rs` file, vendored ones included, so no `unsafe` enters through them.
+/// The conventional roots of every tracked package manifest, as (first-party, vendored). Vendored roots are
+/// the packages under `third_party/` (outside the workspace, upstream sources the core scan skips too,
+/// ba869d548e): they cannot carry first-party doctest attributes, so E2 judges them by the crate-level
+/// `forbid(unsafe_code)` only, and E1 still walks every tracked `.rs` file, vendored ones included. This
+/// test does not check that vendored sources match their upstream release.
 fn manifest_roots(
     manifests: &BTreeMap<String, String>,
     files: &BTreeMap<String, String>,
-) -> BTreeSet<String> {
+) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut roots = BTreeSet::new();
+    let mut vendored = BTreeSet::new();
     for path in manifests.keys() {
-        if path.starts_with("third_party/") {
-            continue;
-        }
+        let is_vendored = path.starts_with("third_party/");
         let dir = &path[..path.len() - "Cargo.toml".len()];
         for root_file in ["src/lib.rs", "src/main.rs"] {
             let candidate = format!("{dir}{root_file}");
             if files.contains_key(&candidate) {
-                roots.insert(candidate);
+                if is_vendored {
+                    vendored.insert(candidate);
+                } else {
+                    roots.insert(candidate);
+                }
             }
         }
     }
-    roots
+    (roots, vendored)
 }
 
 /// The comparison revisions (UNSAFE-MIN A11): the merge base with the target tip and the tip itself,
@@ -950,6 +968,7 @@ mod fixtures {
             files,
             manifests,
             roots: ["crates/x/src/lib.rs".to_string()].into_iter().collect(),
+            vendored_roots: BTreeSet::new(),
         }
     }
 
@@ -971,10 +990,11 @@ mod fixtures {
         assert!(failures.is_empty(), "{failures:?}");
     }
 
-    /// A vendored `third_party/` package is no E2 root (it stays upstream's bytes, dev loop 40394), a
-    /// first-party one still is, and E1 still reds an `unsafe` token in a vendored file.
+    /// A vendored `third_party/` package root is judged by the crate-level forbid only (the doctest half
+    /// is waived, dev loop 40394), a first-party root still needs both, and E1 still reds an `unsafe`
+    /// token in a vendored file.
     #[test]
-    fn vendored_packages_are_no_roots_but_their_files_are_walked() {
+    fn vendored_roots_need_the_forbid_but_not_the_doctest_attribute() {
         let mut tree = tree();
         for dir in ["third_party/v", "crates/y"] {
             tree.manifests.insert(
@@ -984,17 +1004,36 @@ mod fixtures {
             tree.files
                 .insert(format!("{dir}/src/lib.rs"), "fn f() {}\n".to_string());
         }
-        let roots = manifest_roots(&tree.manifests, &tree.files);
+        let (roots, vendored) = manifest_roots(&tree.manifests, &tree.files);
         assert!(!roots.contains("third_party/v/src/lib.rs"), "{roots:?}");
         assert!(roots.contains("crates/y/src/lib.rs"), "{roots:?}");
+        assert!(
+            vendored.contains("third_party/v/src/lib.rs"),
+            "{vendored:?}"
+        );
+        assert!(!vendored.contains("crates/y/src/lib.rs"), "{vendored:?}");
         tree.roots = roots;
+        tree.vendored_roots = vendored;
+        // The vendored root without the crate-level forbid reds as E2; the first-party root without
+        // the doctest attribute still reds.
         let failures = judge(&tree, &register(4, 2, ""), &base());
+        assert!(
+            failures.iter().any(|failure| failure
+                .contains("the vendored package root third_party/v/src/lib.rs lacks")),
+            "{failures:?}"
+        );
         assert!(
             failures
                 .iter()
                 .any(|failure| failure.contains("the package root crates/y/src/lib.rs lacks")),
             "{failures:?}"
         );
+        // The vendored root with the forbid and no doctest attribute passes.
+        tree.files.insert(
+            "third_party/v/src/lib.rs".to_string(),
+            "#![forbid(unsafe_code)]\nfn f() {}\n".to_string(),
+        );
+        let failures = judge(&tree, &register(4, 2, ""), &base());
         assert!(
             !failures
                 .iter()
