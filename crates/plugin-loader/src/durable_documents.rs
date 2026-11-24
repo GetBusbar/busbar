@@ -8,9 +8,8 @@
 //! `RootDurable` (`busbar/src/root/admission.rs`), whose `DurableFs::inspect_document`,
 //! `replace_document` and `recover_document` the kernel's `DurableFs` trait declares for the
 //! startup config-document conversion (`busbar-kernel/src/durable.rs`: "only the startup owner
-//! with a confirmed PendingReplace checkpoint"; no other caller in the workspace), and
-//! `migration_secrets.rs` (the Windows identity readers, a migration step); no request path
-//! reaches them.
+//! with a confirmed PendingReplace checkpoint"; no other caller in the workspace); no request
+//! path reaches them.
 use busbar_contract::secure::SecureVec;
 use std::{io, path::Path};
 
@@ -1008,18 +1007,10 @@ mod platform {
     }
 }
 
-/// Safe native handle primitives shared with the existing private artifact owner.
-#[cfg(windows)]
-pub(crate) fn windows_parent(path: &Path) -> io::Result<(std::path::PathBuf, Vec<std::fs::File>)> {
-    platform::parents(path)
-}
-#[cfg(windows)]
+/// The native security descriptor, read by the Windows tests.
+#[cfg(all(test, windows))]
 pub(crate) fn windows_security(file: &std::fs::File) -> io::Result<Vec<u8>> {
     platform::security(file)
-}
-#[cfg(windows)]
-pub(crate) fn windows_identity(file: &std::fs::File) -> io::Result<[u8; 12]> {
-    platform::identity(file)
 }
 
 #[cfg(not(any(unix, windows)))]
