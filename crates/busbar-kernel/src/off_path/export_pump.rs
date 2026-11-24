@@ -101,7 +101,7 @@ pub(crate) fn set_views(lines: &[Line]) -> Vec<&[u8]> {
     views
 }
 
-/// One scrape of `scope` rendered into its body (`ExportCalls::scrape`/`scrape_hooks`): the port writes the
+/// One scrape of `scope` rendered into its body (`ExportCalls::scrape`): the port writes the
 /// whole response; `label` names the instance in a render refusal.
 pub(crate) fn render(
     port: &dyn ExportPort,
