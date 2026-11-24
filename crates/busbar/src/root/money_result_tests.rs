@@ -118,7 +118,11 @@ fn a_refused_terminal_at_each_site_logs_8034_once_and_counts_one() {
     for (at, &site) in MONEY_SITES.iter().enumerate() {
         let unit = 700 + u64::try_from(at).unwrap();
         let (lines, counted) = captured(|| {
-            money_result(site, UnitKey::new(unit), Err(NativeAdmissionError::NotLive));
+            money_result(
+                site,
+                UnitKey::new(unit),
+                &Err(NativeAdmissionError::NotLive),
+            );
         });
         assert_eq!(lines.len(), 1, "{site}: one line: {lines:?}");
         let line = &lines[0];
@@ -149,7 +153,7 @@ fn a_refused_terminal_at_each_site_logs_8034_once_and_counts_one() {
 fn a_terminal_that_succeeds_or_waits_logs_and_counts_nothing() {
     for site in MONEY_SITES {
         for ok in [true, false] {
-            let (lines, counted) = captured(|| money_result(site, UnitKey::new(800), Ok(ok)));
+            let (lines, counted) = captured(|| money_result(site, UnitKey::new(800), &Ok(ok)));
             assert!(lines.is_empty(), "{site}: Ok({ok}) logged {lines:?}");
             assert!(counted.is_empty(), "{site}: Ok({ok}) counted {counted:?}");
         }
