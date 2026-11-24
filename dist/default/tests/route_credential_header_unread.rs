@@ -22,8 +22,11 @@ use std::time::{Duration, Instant};
 
 const PLANE_SECTIONS: &str = include_str!("fixtures/law7_plane_sections.yaml");
 
-const LINE: &str = "route 'streaming/5' (/twilio/{call_id}) is not served: a signed route is served only once \
-                    `routes.5.auth_instances` in its plane's section binds it to its auth instances";
+/// The unbound-signed-route line (min3_listener_plan::signed_unbound_line): the reason in the admission
+/// table's words (TABLE-47), then the binding the route lacks.
+const LINE: &str = "route 'streaming/5' (/twilio/{call_id}) is not served: no signature verifier is configured \
+                    for this route (a signed route is served only once `routes.5.auth_instances` in its \
+                    plane's section binds it to its auth instances)";
 
 struct Node {
     process: boot::Reap,
@@ -77,6 +80,7 @@ fn boot_with(operator: &str) -> Node {
         dir.join("providers.yaml"),
         "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n\
          decide:\n  protocol: jev\n  base_url: \"http://127.0.0.1:9\"\n\
+         nano:\n  protocol: nanojev\n  base_url: \"http://127.0.0.1:9\"\n\
          rt:\n  protocol: openai_realtime\n  base_url: \"http://127.0.0.1:9\"\n",
     )
     .expect("providers.yaml");
@@ -89,8 +93,6 @@ listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test listen
 admin_listen: "127.0.0.1:{admin}"
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test admin listener" }}
 store: {{ module: memory }}
-providers: {{}}
-pools: {{}}
 {operator}auth:
   chain: [anonymous]
   role_bindings:
@@ -100,6 +102,9 @@ pools: {{}}
   mock:
     api_key: none
   decide:
+    api_key: none
+    auth: bearer
+  nano:
     api_key: none
     auth: bearer
   rt:
@@ -205,16 +210,20 @@ fn the_default_configuration_boots_with_the_unread_route_unmounted_and_says_so()
     );
 }
 
-/// The rule is general: with `auth.chain: [anonymous]` nothing reads plane-llm's Bedrock route header
-/// (`authorization`, SigV4), so that route is unmounted too and a data request to it gets the 404 every
-/// unknown route gets: the anonymous principal, bound by `role_bindings.anonymous`, is a verified caller,
-/// and a verified caller on no route is told 404 (spec/design/inb/LINE.md).
+/// BEHAVIOUR CHANGE (1.6.0, E01: D_ROUTE_CRED_HEADER retires; docs/migration-1.6.md): a route's own
+/// credential header no longer chooses its verifiers. plane-llm's Bedrock route (`authorization`, where
+/// SigV4 arrives) is a credential-holder route like any other: unbound
+/// (`pools.routes.<id>.auth_instances`), it runs the operator's data chain. Under the operator-chosen
+/// `auth.chain: [anonymous]` it is therefore mounted and served to the anonymous caller (before: not
+/// mounted, the 404 of no route). No "not served" line names it, and the plane answers the request.
 #[test]
-fn every_route_whose_header_nothing_reads_is_unmounted_with_its_own_line() {
+fn a_route_header_alone_leaves_the_route_on_the_data_chain() {
     let node = boot_default();
     let log = node.log();
-    let bedrock = "route 'llm/7' is not served: no configured auth instance reads 'authorization'";
-    assert_eq!(log.matches(bedrock).count(), 1, "log:\n{log}");
+    assert!(
+        !log.contains("route 'llm/7' is not served"),
+        "the Bedrock route is mounted on the data chain; log:\n{log}"
+    );
     let data = send(
         node.data,
         "POST",
@@ -223,8 +232,10 @@ fn every_route_whose_header_nothing_reads_is_unmounted_with_its_own_line() {
     );
     let nowhere = send(node.data, "POST", "/no/such/route", "");
     let (data, nowhere) = (status_and_body(&data), status_and_body(&nowhere));
-    assert!(data.0.contains(" 404 "), "{data:?}");
-    assert_eq!(data, nowhere);
+    assert_ne!(
+        data, nowhere,
+        "the plane answers the Bedrock route; it is not the answer of no route; log:\n{log}"
+    );
 }
 
 /// With an operator configured (admin-tokens) and still no instance that reads the Twilio header,
@@ -242,17 +253,294 @@ fn with_an_operator_but_no_twilio_instance_the_twilio_route_is_unmounted() {
     let nowhere = status_and_body(&get(node.data, "/no/such/route", ""));
     assert!(twilio.0.contains(" 404 "), "{twilio:?}");
     assert_eq!(twilio, nowhere);
-    // SECURITY: the operator's admin token, presented on the data route whose header admin-tokens
-    // reads (plane-llm's Bedrock route, `authorization`), is answered exactly as no route is.
+    // SECURITY: the operator's admin token, presented on plane-llm's Bedrock route, is judged by the
+    // data chain like any other foreign bearer: admin-tokens is no data-chain reader (route_readers
+    // filters it), so it opens nothing an unknown bearer does not, and it is never echoed.
+    // BEHAVIOUR CHANGE (1.6.0): before, this route was unmounted under `[anonymous]` and the token got
+    // the no-route answer; now the route is served on the operator-chosen anonymous chain, so the
+    // assertion is "answered as `Bearer not-a-token` is", not "answered as no route is".
     let bedrock = status_and_body(&send(
         node.data,
         "POST",
         "/model/anthropic.claude-v2/invoke",
         "Authorization: Bearer route-cred-operator-token\r\n",
     ));
-    let nowhere = status_and_body(&send(node.data, "POST", "/no/such/route", ""));
+    let foreign = status_and_body(&send(
+        node.data,
+        "POST",
+        "/model/anthropic.claude-v2/invoke",
+        "Authorization: Bearer not-a-token\r\n",
+    ));
     assert_eq!(
-        bedrock, nowhere,
-        "an admin token never reaches a data route; log:\n{log}"
+        bedrock.0, foreign.0,
+        "an admin token on a data route is answered as a foreign bearer is; log:\n{log}"
     );
+    assert!(
+        !bedrock.1.contains("route-cred-operator-token"),
+        "the reply never carries the admin token: {bedrock:?}"
+    );
+    assert!(
+        !node.log().contains("route-cred-operator-token"),
+        "the log never carries the admin token"
+    );
+}
+
+/// The Bedrock routes with their verifier chosen by configuration, not by a header: plane-llm's
+/// Bedrock routes are credential-holder routes on the data chain (1.6.0), and an operator who wants
+/// SigV4 on them binds the `sigv4` instance to them (`pools.routes.<id>.auth_instances`) or names it
+/// in `auth.chain`. Either way the signature is verified, and nothing unsigned reaches the upstream.
+#[cfg(all(
+    linked_section_pools,
+    linked_section_tools,
+    linked_section_agents,
+    linked_section_decisions,
+    linked_section_streams
+))]
+mod common;
+#[cfg(all(
+    linked_section_pools,
+    linked_section_tools,
+    linked_section_agents,
+    linked_section_decisions,
+    linked_section_streams
+))]
+mod e2e_support;
+
+#[cfg(all(
+    linked_section_pools,
+    linked_section_tools,
+    linked_section_agents,
+    linked_section_decisions,
+    linked_section_streams
+))]
+mod bedrock_bound {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use busbar_contract::json::json;
+
+    use super::e2e_support::{
+        bearer, chat_answer, mint_aws, send, sigv4_headers, Deployment, Node, Reply, Scripted,
+        SigV4,
+    };
+
+    const BODY: &str = r#"{"messages":[{"role":"user","content":[{"text":"hi"}]}]}"#;
+    /// The same body with one byte changed (`hi` -> `ho`): same length, other signature.
+    const TAMPERED: &str = r#"{"messages":[{"role":"user","content":[{"text":"ho"}]}]}"#;
+    /// plane-llm route 28.
+    const CONVERSE: &str = "/model/test-model/converse";
+    /// plane-llm route 29.
+    const CONVERSE_STREAM: &str = "/model/test-model/converse-stream";
+
+    fn node(tag: &str, upstream: &Scripted, chain: &str, routes: &str) -> Node {
+        Deployment::new(tag)
+            .keyless_provider("mock", "openai", &upstream.url(""))
+            .section(&format!(
+                "pools:\n  models:\n    test-model:\n      provider: mock\n  \
+                 insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+                 e2e:\n    members:\n      - {{ model: test-model }}\n{routes}"
+            ))
+            .identity("aws", "{ module: sigv4, issued_kinds: [sigv4] }")
+            .chain(chain)
+            .boot()
+    }
+
+    /// One SigV4 signer for a freshly minted AWS credential of `node`.
+    fn signer(node: &Node, name: &str) -> SigV4 {
+        let (_, akid, secret) = mint_aws(node, name, ("allowed_pools", json!(["*"])))
+            .unwrap_or_else(|why| panic!("{why}\nlog:\n{}", node.log()));
+        SigV4 {
+            akid,
+            secret,
+            region: "us-east-1".to_owned(),
+            service: "bedrock".to_owned(),
+        }
+    }
+
+    /// POST `body` to `path`, signed over `signed_body` (None: unsigned), plus `extra` headers.
+    fn post(
+        node: &Node,
+        path: &str,
+        signer: Option<&SigV4>,
+        signed_body: &str,
+        body: &str,
+        extra: &[(&str, &str)],
+    ) -> Reply {
+        let epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let signed = signer.map_or_else(Vec::new, |signer| {
+            sigv4_headers(
+                signer,
+                "POST",
+                &format!("127.0.0.1:{}", node.data),
+                path,
+                "",
+                signed_body.as_bytes(),
+                epoch,
+            )
+        });
+        let mut headers: Vec<(&str, &str)> = vec![("Content-Type", "application/json")];
+        headers.extend(signed.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+        headers.extend_from_slice(extra);
+        send(node.data, "POST", path, &headers, body.as_bytes())
+    }
+
+    fn refused(reply: &Reply) -> bool {
+        matches!(reply.status, 401 | 403)
+    }
+
+    /// Under `auth.chain: [anonymous]`, the `sigv4` instance bound to routes 28 and 29
+    /// (`pools.routes.<id>.auth_instances: [aws]`) verifies the signature there: a signed request is
+    /// admitted and reaches the upstream; an unsigned one, a tampered body, a malformed signature and
+    /// a Bearer key (`keys` is not bound) are refused and reach nothing. The anonymous data chain does
+    /// not apply to a bound route.
+    #[test]
+    fn a_bound_sigv4_instance_verifies_the_bedrock_routes_under_an_anonymous_chain() {
+        let upstream = Scripted::start(200, &chat_answer(1, 1));
+        let node = node(
+            "bedrock-sigv4-bound",
+            &upstream,
+            "[anonymous]",
+            "  routes:\n    \"28\": { auth_instances: [aws] }\n    \"29\": { auth_instances: [aws] }\n",
+        );
+        let signer = signer(&node, "bedrock-sigv4-bound");
+
+        let mut reached = 0;
+        for path in [CONVERSE, CONVERSE_STREAM] {
+            let reply = post(&node, path, Some(&signer), BODY, BODY, &[]);
+            reached += 1;
+            assert!(
+                reply.admitted() && upstream.posts("") == reached,
+                "a SigV4-signed request on {path} with `aws` bound must be admitted and reach the \
+                 upstream, got {} ({} upstream requests): {}\nlog:\n{}",
+                reply.status,
+                upstream.posts(""),
+                reply.text(),
+                node.log()
+            );
+        }
+
+        // SECURITY: each of these is refused on both bound routes and reaches nothing.
+        let key = node
+            .mint(&json!({ "name": "bedrock-bound-bearer", "allowed_pools": ["*"] }))
+            .token;
+        let key = bearer(&key);
+        let malformed = "AWS4-HMAC-SHA256 Credential=x";
+        for path in [CONVERSE, CONVERSE_STREAM] {
+            for (what, reply) in [
+                (
+                    "an unsigned request",
+                    post(&node, path, None, BODY, BODY, &[]),
+                ),
+                (
+                    "a body changed after signing",
+                    post(&node, path, Some(&signer), BODY, TAMPERED, &[]),
+                ),
+                (
+                    "a malformed signature",
+                    post(
+                        &node,
+                        path,
+                        None,
+                        BODY,
+                        BODY,
+                        &[("Authorization", malformed)],
+                    ),
+                ),
+                (
+                    "a Bearer key (`keys` is not bound)",
+                    post(
+                        &node,
+                        path,
+                        None,
+                        BODY,
+                        BODY,
+                        &[("Authorization", key.as_str())],
+                    ),
+                ),
+            ] {
+                assert!(
+                    refused(&reply),
+                    "{what} on {path} must be refused (401/403), got {}: {}\nlog:\n{}",
+                    reply.status,
+                    reply.text(),
+                    node.log()
+                );
+            }
+        }
+        assert_eq!(
+            upstream.posts(""),
+            reached,
+            "a refused request must never reach the upstream"
+        );
+    }
+
+    /// Unbound, the Bedrock routes run the data chain: under `[keys, aws]` the `sigv4` member
+    /// verifies a signed request and `keys` admits a Bearer key (as 1.5.5), while an unsigned
+    /// request and a tampered body are refused and reach nothing.
+    #[test]
+    fn the_keys_then_aws_data_chain_verifies_sigv4_and_admits_a_bearer_key() {
+        let upstream = Scripted::start(200, &chat_answer(1, 1));
+        let node = node("bedrock-sigv4-chain", &upstream, "[keys, aws]", "");
+        let signer = signer(&node, "bedrock-sigv4-chain");
+        let key = node
+            .mint(&json!({ "name": "bedrock-chain-bearer", "allowed_pools": ["*"] }))
+            .token;
+        let key = bearer(&key);
+
+        let mut reached = 0;
+        for path in [CONVERSE, CONVERSE_STREAM] {
+            for (what, reply) in [
+                (
+                    "a SigV4-signed request",
+                    post(&node, path, Some(&signer), BODY, BODY, &[]),
+                ),
+                (
+                    "a Bearer key",
+                    post(
+                        &node,
+                        path,
+                        None,
+                        BODY,
+                        BODY,
+                        &[("Authorization", key.as_str())],
+                    ),
+                ),
+            ] {
+                reached += 1;
+                assert!(
+                    reply.admitted() && upstream.posts("") == reached,
+                    "{what} on {path} under [keys, aws] must be admitted and reach the upstream, \
+                     got {} ({} upstream requests): {}\nupstream request heads:\n{}\nlog:\n{}",
+                    reply.status,
+                    upstream.posts(""),
+                    reply.text(),
+                    upstream.post_heads("").join("\n---\n"),
+                    node.log()
+                );
+            }
+            for (what, reply) in [
+                (
+                    "an unsigned request",
+                    post(&node, path, None, BODY, BODY, &[]),
+                ),
+                (
+                    "a body changed after signing",
+                    post(&node, path, Some(&signer), BODY, TAMPERED, &[]),
+                ),
+            ] {
+                assert!(
+                    refused(&reply),
+                    "{what} on {path} under [keys, aws] must be refused (401/403), got {}: {}",
+                    reply.status,
+                    reply.text()
+                );
+            }
+        }
+        assert_eq!(
+            upstream.posts(""),
+            reached,
+            "a refused request must never reach the upstream"
+        );
+    }
 }

@@ -125,9 +125,33 @@ use busbar_kernel::{LoadedConfig, ENV_CONFIG};
 
 use busbar_core_connector::listen::AcceptLimits;
 #[cfg(unix)]
-use busbar_core_connector::listen::Listening;
+use busbar_core_connector::listen::{ConnCount, Listening};
 
-#[cfg(not(target_env = "msvc"))]
+/// RELBIN (FINDING RELEASE-SHIPS-CORE-ONLY): what this binary is, the third `--version` line. The default
+/// distribution names itself and every plugin it links (dist/default `[package.metadata.busbar.always-on]`,
+/// `<key>=<crate>`, sorted); core alone names itself the core host, which links no plugin and loads plugins
+/// only from `plugins.dir`. The release smoke and `busbar-release build` read this line: a binary that is not
+/// the default distribution with its default planes never ships as the product.
+pub(crate) fn distribution_line() -> String {
+    distribution_text(env!("BUSBAR_DISTRIBUTION"), env!("BUSBAR_LINKED_PLUGINS"))
+}
+
+pub(crate) fn distribution_text(package: &str, linked: &str) -> String {
+    let linked: Vec<&str> = linked.split_whitespace().collect();
+    if linked.is_empty() {
+        format!("distribution: core-host package={package} linked=0 (no plugin linked; plugins load from plugins.dir)")
+    } else {
+        format!(
+            "distribution: {package} linked={} {}",
+            linked.len(),
+            linked.join(" ")
+        )
+    }
+}
+
+// Every target, Windows included: `--version` and `--build-info` print it on every platform (it was
+// cfg(not(target_env = "msvc")) while root/cli.rs calls it unconditionally, so the Windows build did not
+// compile).
 pub(crate) fn build_info_line() -> String {
     format!(
         "profile={profile} opt-level={opt} lto={lto} debug-assertions={da} pgo={pgo} \
@@ -314,8 +338,21 @@ fn register_root() {
     busbar_core_oauth2::install::<root::connector::AuthServerConns>();
 
     busbar_core_admin::install();
+    install_admin_openapi();
 
     root::linked::seal(ROOT_UNITS);
+}
+
+/// Installs the admin API document this build embeds (`ADMIN_OPENAPI_GZ`, from the manifest's
+/// `[package.metadata.busbar.admin-openapi]`) as the one `GET /api/v1/admin/openapi.json` serves.
+/// A build that embeds none installs nothing. The install is set once and repeats harmlessly, so
+/// every admin surface mount calls it too (`root::units_admin::mount`) and a surface never serves
+/// before it.
+pub(crate) fn install_admin_openapi() {
+    if let Some(gz) = ADMIN_OPENAPI_GZ {
+        let installed = busbar_core_admin::install_openapi_document(gz);
+        debug_assert!(installed, "one admin API document is installed per process");
+    }
 }
 
 fn register_diagnostics() {
@@ -395,6 +432,12 @@ fn main() {
             std::path::PathBuf::from(root::cli::resolve_config_path(argv.config.as_deref()));
         root::migrate::run(&config, argv.providers_flag_given(), argv.ignore_overlay)
             .unwrap_or_else(|error| die(error));
+        // An unstamped config converts in this process and re-executes onto the upgraded one: that
+        // serving boot says whether plugins are off, in its place among the boot lines; this
+        // converting pass does not say it as well.
+        if !root::migrate::stamped() {
+            busbar_kernel::preflight::plugins_off_already_said();
+        }
     }
     #[cfg(not(unix))]
     let worker_threads = *WORKERS;
@@ -717,11 +760,6 @@ async fn run(
             ),
         ))
     });
-    // Bootstrap opens the Store before the full converting configuration is resolved. Judge its
-    // authored references now: opening may settle away an unused setting, so neither the later
-    // conversion check nor the restarted boot can recover an undeclared reference it held.
-    config_validate::check_undeclared_references(&base_cfg, &deploy.plugins)
-        .unwrap_or_else(|error| die(error));
     let authoring_seal = busbar_kernel::seal::acquire();
     let base_store_settings = serde_json::to_value(
         base_cfg
@@ -749,6 +787,13 @@ async fn run(
         instances: Arc::clone(&boot_instances),
         booted: Default::default(),
     };
+    // Bootstrap opens the Store before the full converting configuration is resolved. Judge its
+    // authored references now: opening may settle away an unused setting, so neither the later
+    // conversion check nor the restarted boot can recover an undeclared reference it held. The
+    // image protection above runs first, so a Store archive the start scan did not admit is
+    // refused naming its file and the check that refused it.
+    config_validate::check_undeclared_references(&base_cfg, &deploy.plugins)
+        .unwrap_or_else(|error| die(error));
     // The power-on self-test's verdict before the serving path's first crypto use (#172): the trust
     // store, the Store's opening and every listener come after it.
     self_test_passed();
@@ -805,10 +850,10 @@ async fn run(
             // here as well.
             let provider_planes = root::min3_provider_plan::descriptors(&conversion_images)
                 .unwrap_or_else(|error| die(error));
-            let mut converting = config::resolve_quietly_with_provider_planes(
+            let converting = config::resolve_quietly_with_provider_planes(
                 &deploy, &defs, &provider_planes,
             )
-            .unwrap_or_else(|errs| die_list("effective configuration errors", errs));
+            .unwrap_or_else(|errs| die_list("config errors", errs));
             boot_instances
                 .check(&converting.config)
                 .unwrap_or_else(|error| die(error));
@@ -819,23 +864,22 @@ async fn run(
             let offline_rules = |c: &config::RootCfg| {
                 root::door_steps::offline_root_rules(c).map_err(|errors| errors.join("\n  - "))
             };
-            // A 1.5.5 operator `token:` is judged as the `settings: {sha256}` step 5 writes in its
-            // place (the reference itself stays for step 5 to resolve).
-            root::migrate::judged_with_operator_digest(&mut converting.config, |judged| {
-                config_validate::check(
-                    judged,
-                    config_validate::Check {
-                        plugins: &deploy.plugins,
-                        unset_env_vars: &[],
-                        root: &offline_rules,
-                        fetch: None,
-                        resolve_builtins: false,
-                        // Image preparation already admitted the secret sources. Check their
-                        // declarations here, before conversion opens the serving instances.
-                        secret_axis: Some(&root::native_secrets::NATIVE),
-                    },
-                )
-            })
+            // A 1.5.5 operator `token:` was already read as the `settings: {sha256}` step 5 writes
+            // in its place (`digest_held` above), so the document is judged as it is. A passing
+            // judgement's advisories are said by the restarted serving boot, not here as well.
+            config_validate::check_deferring_advice(
+                &converting.config,
+                config_validate::Check {
+                    plugins: &deploy.plugins,
+                    unset_env_vars: &[],
+                    root: &offline_rules,
+                    fetch: None,
+                    resolve_builtins: false,
+                    // Image preparation already admitted the secret sources. Check their
+                    // declarations here, before conversion opens the serving instances.
+                    secret_axis: Some(&root::native_secrets::NATIVE),
+                },
+            )
             .map(drop)
             .unwrap_or_else(|refused| match refused {
                 config_validate::Refusal::Config(errors) => {
@@ -1189,7 +1233,7 @@ async fn run(
     let provider_planes =
         root::min3_provider_plan::descriptors(&effective_images).unwrap_or_else(|error| die(error));
     let resolved = config::resolve_with_provider_planes(&deploy, &defs, &provider_planes)
-        .unwrap_or_else(|errs| die_list("effective configuration errors", errs));
+        .unwrap_or_else(|errs| die_list("config errors", errs));
     let mut cfg = resolved.config;
     // The effective configuration's `log:` is the console filter from here (unless `--log`).
     busbar_kernel::observability::apply_configured_log(cfg.log.as_deref());
@@ -1549,7 +1593,7 @@ async fn run(
     let (admin_trust_decide, admin_trust_read) = root::serve::admin_trust(&services);
     let app_handle =
         Arc::new(busbar_kernel::state::AppHandle::new(app).with_trust(admin_trust_read));
-    // POOL_HEALTH: the seats (opened before any App was published) read the pools of the App this
+    // MEMBER-SET HEALTH: the seats (opened before any App was published) read the member sets of the App this
     // handle serves now, through every later generation (the reload kernels share this reader).
     if let Some(kernel) = services.kernel() {
         kernel.plane_pools().bind(&app_handle);
@@ -1799,8 +1843,12 @@ async fn run(
             let limits = native_bind_limits(bind.max_conns, native_handshake_timeout);
             if bind.at == "admin_listen" {
                 #[cfg(unix)]
-                let listener = Listening::bind_stream(&addr, limits)
-                    .unwrap_or_else(|error| die(format!("cannot bind {addr}: {error}")));
+                let listener = Listening::bind_stream_counted(
+                    &addr,
+                    limits,
+                    Arc::new(ConnCount::new(meter_listener_refusal)),
+                )
+                .unwrap_or_else(|error| die(format!("cannot bind {addr}: {error}")));
                 #[cfg(not(unix))]
                 let listener = root::listener::SocketAdmits::new(bind_listener(&addr).await);
                 tracing::debug!(listen = %addr, "admin listening through the connector");
@@ -1949,20 +1997,33 @@ async fn refresh_node_lease(
     }
 }
 
-const ROOT_BIND_LIMITS: AcceptLimits = AcceptLimits {
-    max_conns: busbar_core_connector::listen::DEFAULT_MAX_CONNS,
-    handshake_timeout: busbar_core_connector::listen::DEFAULT_HANDSHAKE_TIMEOUT,
-};
+/// The root's own binds' limits: the cap [`default_max_conns`] derives from the open-files limit
+/// (the root binds state no `max_conns`) and the TLS handshake bound.
+///
+/// [`default_max_conns`]: busbar_core_connector::listen::default_max_conns
+fn root_bind_limits() -> AcceptLimits {
+    AcceptLimits::default()
+}
 
 fn native_bind_limits(max_conns: u64, handshake_timeout: Duration) -> AcceptLimits {
     AcceptLimits {
-        // Root bind declarations use u64::MAX as their unspecified cap. Preserve the
-        // connector's physical bound instead of turning that declaration into unlimited IO.
-        max_conns: usize::try_from(max_conns)
-            .unwrap_or(usize::MAX)
-            .min(ROOT_BIND_LIMITS.max_conns),
+        // PERF-3: a bind that states no cap (u64::MAX: the root's own binds, and a plugin's whose
+        // settings name no `max_conns`) takes the cap the open-files limit leaves, never unlimited
+        // IO; a stated cap is kept as written (1.5.5 capped no connections, so no fixed number is
+        // put over it).
+        max_conns: if max_conns == u64::MAX {
+            root_bind_limits().max_conns
+        } else {
+            usize::try_from(max_conns).unwrap_or(usize::MAX)
+        },
         handshake_timeout,
     }
+}
+
+/// Count one connection a root listener refused past its cap (`busbar_listener_cap_refusals_total`).
+#[cfg(unix)]
+fn meter_listener_refusal() {
+    metrics::counter!(busbar_kernel::snapshot::LISTENER_CAP_REFUSALS_TOTAL).increment(1);
 }
 
 #[cfg(not(unix))]
@@ -2058,8 +2119,12 @@ fn serve_thread_per_core(
             .into_iter()
             .map(Some)
             .collect();
+    // One count for the bind: its per-core listeners hold ONE cap between them, not one each (a
+    // connection handed to another core keeps the slot it took here).
+    let count = Arc::new(ConnCount::new(meter_listener_refusal));
     let mut handles = Vec::with_capacity(cores.len());
     for (i, core_id) in cores.into_iter().enumerate() {
+        let count = Arc::clone(&count);
         let watch = Arc::clone(&watch);
         let native = Arc::clone(&native);
         let alpn = alpn.clone();
@@ -2090,12 +2155,13 @@ fn serve_thread_per_core(
                         die(format!("failed to build per-core data runtime {i}: {e}"))
                     });
                 rt.block_on(async move {
-                    let listener = Listening::bind_stream(&bind_at, limits).unwrap_or_else(|e| {
-                        die(format!(
-                            "cannot bind SO_REUSEPORT data listener on '{listen}' (per-core \
+                    let listener = Listening::bind_stream_counted(&bind_at, limits, count)
+                        .unwrap_or_else(|e| {
+                            die(format!(
+                                "cannot bind SO_REUSEPORT data listener on '{listen}' (per-core \
                              runtime {i}): {e}"
-                        ))
-                    });
+                            ))
+                        });
                     watch.enrol(listener.stopper());
                     tracing::debug!(listen = %listen, "data door listening through the connector");
                     serve_listener(
@@ -2306,7 +2372,7 @@ mod native_local_money;
 #[path = "tests/native_stats_lanes.rs"]
 mod native_stats_lanes;
 
-/// MONEY, UD-90: a migrated 1.5.5 LLM config is charged exactly as 1.5.5 charged it, on the fixture.
+/// MONEY, UD-90: a migrated 1.5.5 config is charged exactly as 1.5.5 charged it, on the fixture.
 #[cfg(all(test, distribution_root, unix, linked_section_pools))]
 #[path = "tests/migrate_money.rs"]
 mod migrate_money;
@@ -2340,19 +2406,21 @@ mod native_retained_memory;
 
 #[cfg(all(test, unix))]
 #[test]
-fn root_listeners_keep_the_connector_connection_bound() {
+fn root_listeners_keep_a_connection_bound_and_honour_the_operators() {
     assert_eq!(
-        ROOT_BIND_LIMITS.max_conns,
-        busbar_core_connector::listen::DEFAULT_MAX_CONNS,
-        "root data and admin binds must not disable connection admission"
+        native_bind_limits(u64::MAX, root_bind_limits().handshake_timeout).max_conns,
+        busbar_core_connector::listen::default_max_conns(),
+        "an unset cap is the one the open-files limit leaves"
+    );
+    // PERF-3: 1.5.5 had no connection cap and held 10,000 idle keep-alive connections; a cap an
+    // operator states above the old fixed 1,024 is the cap they get.
+    assert_eq!(
+        native_bind_limits(20_000, root_bind_limits().handshake_timeout).max_conns,
+        20_000,
+        "a declared connection cap is honoured as written, above 1,024 too"
     );
     assert_eq!(
-        native_bind_limits(u64::MAX, ROOT_BIND_LIMITS.handshake_timeout).max_conns,
-        busbar_core_connector::listen::DEFAULT_MAX_CONNS,
-        "native root declarations must retain the connector connection admission bound"
-    );
-    assert_eq!(
-        native_bind_limits(1, ROOT_BIND_LIMITS.handshake_timeout).max_conns,
+        native_bind_limits(1, root_bind_limits().handshake_timeout).max_conns,
         1,
         "a stricter declared connection cap must remain effective"
     );

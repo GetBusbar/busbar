@@ -20,7 +20,7 @@
 //! `OpVerb` (then spelled `Operation`) was thirteen flat variants: seven named for one
 //! model-inference family's endpoints (`Chat`, `Embeddings`, `Moderation`, `Image`,
 //! `Transcription`, `Speech`, `Rerank`) and six named for shapes (`Invoke` … `Control`). The six
-//! were already the product of this same collapse — one variant per tool-plane or agent-plane
+//! were already the product of this same collapse — one variant per callable-target plane or delegation plane
 //! METHOD would have been ~20 arms at every exhaustive match — but the seven were never put through
 //! it, because when they were written there was only one protocol family and its endpoint names and
 //! its shapes were indistinguishable.
@@ -37,17 +37,17 @@
 //!
 //! ## THE SHAPES ARE DERIVED FROM REQUEST/RESPONSE SHAPE, NOT FROM METHOD COUNT
 //!
-//! | shape | the exchange | a model-inference plane | a tool plane | an agent-delegation plane |
+//! | shape | the exchange | a model-inference plane | a callable-target plane | a delegation plane |
 //! |---|---|---|---|---|
 //! | [`OpShape::Invoke`] | named target + args → content/artifacts or error | every one of the seven: a model + arguments answered with a result | `tools/call`, `completion/complete`, `sampling/createMessage` | `message/send`, `message/stream` |
-//! | [`OpShape::Catalogue`] | query (+cursor) → list of named things with schemas | — | `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list` | agent card, `agent/getAuthenticatedExtendedCard` |
+//! | [`OpShape::Catalogue`] | query (+cursor) → list of named things with schemas | — | `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list` | self-description document, `agent/getAuthenticatedExtendedCard` |
 //! | [`OpShape::Fetch`] | named thing → its content; nothing runs | — | `resources/read`, `prompts/get` | — |
 //! | [`OpShape::Task`] | id → state/artifacts, or a lifecycle command | — | `tasks/get`, `tasks/update`, `tasks/cancel` | `tasks/get`, `tasks/list`, `tasks/cancel`, `tasks/resubscribe` |
 //! | [`OpShape::Subscribe`] | target + intent → an acknowledgement | — | `resources/subscribe`, `resources/unsubscribe` | `tasks/pushNotificationConfig/{set,get,list,delete}` |
 //! | [`OpShape::Control`] | handshake, liveness, knobs; no subject | — | `initialize`, `ping`, `logging/setLevel` | — |
 //!
 //! **THE SEVEN MODEL-INFERENCE VERBS ARE ALL ONE SHAPE, and that is a finding rather than a
-//! convenience.** A chat completion, an embedding, a moderation, an image, a transcription, a
+//! convenience.** A conversational completion, a vector encoding, a moderation, an image, a transcription, a
 //! speech synthesis and a rerank are the SAME exchange: name a model, hand it arguments, get
 //! content or an error back. Everything that differs between them — does it stream, does it report
 //! usage, is the body multipart, is the response bytes rather than JSON — is ALREADY an
@@ -55,8 +55,8 @@
 //! capability booleans"). What was left on the tag after those facts moved to the vtable was the
 //! endpoint's NAME, which is what now rides in `name`.
 //!
-//! **STREAMING IS NOT AN OPERATION**, for the same reason and unchanged: `wants_stream()` is an
-//! `OperationHandler` fact, which is why an agent plane's `message/stream` and `message/send` are
+//! **INCREMENTAL DELIVERY IS NOT AN OPERATION**, for the same reason and unchanged: `wants_stream()` is an
+//! `OperationHandler` fact, which is why a delegation plane's `message/stream` and `message/send` are
 //! one shape.
 //!
 //! **Both directions ride the same shapes.** busbar-as-client calling `tools/list` upstream is a
@@ -64,8 +64,8 @@
 //!
 //! ## WHAT IS LOAD-BEARING TODAY, STATED RATHER THAN CLAIMED
 //!
-//! Two of the six carry traffic: [`OpShape::Invoke`] (all seven model-inference verbs plus a tool
-//! plane's `tools/call`) and [`OpShape::Subscribe`] (a tool plane's `resources/{,un}subscribe`).
+//! Two of the six carry traffic: [`OpShape::Invoke`] (all seven model-inference verbs plus a callable-target
+//! plane's `tools/call`) and [`OpShape::Subscribe`] (a callable-target plane's `resources/{,un}subscribe`).
 //! Those two are the ones with an IR subclass and a constructor. The other four are declared AHEAD
 //! of the cells that will construct them, which is the same deliberate posture the previous header
 //! took and for the same reason: their arrival is what makes every exhaustive match a compile error
@@ -91,24 +91,24 @@ pub enum OpShape {
     /// ran, it took a measurable amount of work, and the answer can arrive in pieces.
     Invoke,
     /// A query answered with a list of named things and their schemas. The discovery half of every
-    /// protocol on this axis; one shape because a tool list, a resource list and an agent card
+    /// protocol on this axis; one shape because a callable list, a resource list and a self-description document
     /// differ in their CONTENT, not in their shape.
     Catalogue,
     /// A named thing resolved to its content. Distinct from [`OpShape::Invoke`] because nothing
     /// runs: there are no arguments and no execution, so nothing to bill per call and nothing that
-    /// can fail the way a tool can fail.
+    /// can fail the way a callable target can fail.
     Fetch,
     /// A task id resolved to its state and artifacts, or a lifecycle command applied to one.
     ///
-    /// **THIS IS THE ROW THAT PAYS FOR THE WHOLE THESIS, AND IT MUST NOT BE SPLIT.** A tool plane's
-    /// tasks and an agent plane's tasks are the SAME SHAPE, so they land on the SAME shape. Two of
+    /// **THIS IS THE ROW THAT PAYS FOR THE WHOLE THESIS, AND IT MUST NOT BE SPLIT.** A callable-target plane's
+    /// tasks and a delegation plane's tasks are the SAME SHAPE, so they land on the SAME shape. Two of
     /// these would make "one core, many protocols" an assertion again — a per-plane pair of task
     /// variants is an `if protocol ==` spelled as an enum, and every exhaustive match in the tree
     /// would decide the same thing twice.
     ///
     /// **ONE SHAPE IS NOT YET ONE STORE, and the gap is stated rather than glossed.** The two
     /// planes are backed by two substrates today: `crate::plane::taskstore` writes every state
-    /// change through to the configured governance store and rehydrates at boot, while the tool
+    /// change through to the configured governance store and rehydrates at boot, while the callable-target
     /// plane's own task table is an IN-PROCESS registry that disclaims durability in its own
     /// header. That is a property of the SUBSTRATE, not of this axis.
     Task,
@@ -163,7 +163,7 @@ impl OpShape {
 /// Spelled `OpVerb` (it was `Operation` while it lived in `busbar-api`) because the transport
 /// surface's per-binding record is `transport::Operation`, and one crate names one thing once.
 ///
-/// The `Verb` variant is the only variant and that is the point: the core's decisions are taken on
+/// The `Verb` variant is the only variant and that is the point: the core's verdicts are taken on
 /// `op`, which is closed, and the word is carried through untouched. A protocol that adds a method
 /// adds a `const` in ITS OWN module; it does not touch this enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

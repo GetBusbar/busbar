@@ -12,7 +12,7 @@ use busbar_contract::persistence::{
     PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
 };
 use busbar_contract::records::{VirtualKey, UNIT_INPUT};
-use busbar_kernel::cost::CostModel;
+use busbar_kernel::cost::CostBasis;
 use busbar_kernel::persistence::{
     boot_identity::BootIdentity,
     facade::{CoreStore, Limits},
@@ -438,7 +438,7 @@ impl Fixture {
     }
     pub(super) fn accrue(&self) {
         let seen = &self.seen;
-        let cost = CostModel::resolve_parts(None, 0, &std::collections::BTreeMap::new());
+        let cost = CostBasis::resolve_parts(None, 0, &std::collections::BTreeMap::new());
         let now = busbar_kernel::store::now();
         let units = [(UNIT_INPUT.to_owned(), INPUT_USED)].into_iter().collect();
         drop(seen.gov.try_admit(&cost, &seen.key, "", now).unwrap());
@@ -759,7 +759,7 @@ async fn the_money_driver_lets_the_runtime_progress_and_waits_for_each_store_wri
         seen.metered()
             .await
             .iter()
-            .map(|row| row.tokens_input)
+            .map(|row| row.usage_units.get(UNIT_INPUT).copied().unwrap_or(0))
             .sum::<i128>(),
         i128::from(INPUT_USED) * 1_000_000
     );
@@ -825,7 +825,7 @@ async fn a_panicking_money_driver_is_reported_and_metering_and_journal_still_dra
         seen.metered()
             .await
             .iter()
-            .map(|row| row.tokens_input)
+            .map(|row| row.usage_units.get(UNIT_INPUT).copied().unwrap_or(0))
             .sum::<i128>(),
         i128::from(INPUT_USED) * 1_000_000,
         "the fallback's final metering flush ran"

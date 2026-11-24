@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-pub use busbar_contract::config::ModelCfg;
-
 use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -28,7 +26,7 @@ pub struct ProviderCfg {
     /// Optional upstream request-path override (see ProviderDef::path).
     pub path: Option<String>,
     /// Optional path-BASE override (see ProviderDef::path_base) — replaces a URL-model protocol's
-    /// hardcoded base segment so the per-request `/{model}:verb` suffix is appended to it (Vertex AI).
+    /// hardcoded base segment so the per-request `/{model}:verb` suffix is appended to it.
     pub path_base: Option<String>,
     /// OAuth token endpoint for `auth: oauth-client-credentials` (see ProviderDef::token_url).
     pub token_url: Option<String>,
@@ -48,11 +46,11 @@ pub struct ProviderCfg {
     /// `security.allow_metadata_hosts`; for a full disable use `security.allow_all_metadata`.
     /// Loopback / RFC-1918 / CGNAT / public targets are allowed regardless — a client never chooses a
     /// provider URL (model NAME → operator member set → operator URL), so private upstreams pose no
-    /// client-driven SSRF and local models (Ollama / vLLM) "just work" with no entry. Default empty
+    /// client-driven SSRF and local models "just work" with no entry. Default empty
     /// (all metadata blocked).
     pub allow_metadata_hosts: Vec<String>,
     /// The provider's options: every key of the entry that is not one of
-    /// the keys above, under its far end's own wire name (`OpenAI-Organization`, `api-version`,
+    /// the keys above, under its far end's own wire name (an organization header, an API-version query key,
     /// ...), carried unread into the plane's table. The plane that speaks the provider's wire format
     /// judges each one against that wire format's list ([`judge_options`]); the kernel names none.
     /// Read by [`deployments`] beside the typed keys, so a typed key's refusal keeps its path and
@@ -175,25 +173,25 @@ pub struct ProviderDef {
     #[serde(default)]
     pub health: Option<HealthCfg>,
     /// Optional override of the upstream request path appended to `base_url`. Defaults to the
-    /// protocol's standard path. Use it for OpenAI-compatible providers that embed the API version
+    /// protocol's standard path. Use it for providers that embed the API version
     /// in `base_url` and serve `/chat/completions` (no `/v1`), e.g. `base_url: .../api/paas/v4` +
     /// `path: /chat/completions`.
     #[serde(default)]
     pub path: Option<String>,
-    /// Optional path-BASE override for URL-model protocols (Gemini): replaces the protocol's
-    /// hardcoded base segment (`/v1beta/models`) so the per-request `/{model}:verb` suffix is appended
+    /// Optional path-BASE override for URL-model protocols: replaces the protocol's
+    /// hardcoded base segment so the per-request `/{model}:verb` suffix is appended
     /// to a different layout. Unlike `path` (a static full path that ignores the model), `path_base`
-    /// keeps the model in the URL — e.g. Vertex AI: `path_base:
-    /// /v1/projects/{project}/locations/{location}/publishers/google/models`.
+    /// keeps the model in the URL — e.g. `path_base:
+    /// /v1/projects/{project}/models`.
     #[serde(default)]
     pub path_base: Option<String>,
     /// OAuth token endpoint for `auth: oauth-client-credentials` — the URL busbar POSTs the client
-    /// credentials to for a bearer. Required for that auth style; ignored otherwise. E.g. Azure Entra:
-    /// `https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token`.
+    /// credentials to for a bearer. Required for that auth style; ignored otherwise. E.g.
+    /// `https://login.example.com/{tenant}/oauth2/v2.0/token`.
     #[serde(default)]
     pub token_url: Option<String>,
     /// OAuth scope for `auth: oauth-client-credentials`. Required for that auth style; ignored
-    /// otherwise. E.g. Azure OpenAI: `https://cognitiveservices.azure.com/.default`.
+    /// otherwise. E.g. `https://api.example.com/.default`.
     #[serde(default)]
     pub scope: Option<String>,
     /// JWT-bearer assertion `sub` (subject) claim for `auth: jwt-bearer` (RFC 7523 §3). Optional and
@@ -202,7 +200,7 @@ pub struct ProviderDef {
     /// configured, because for a Google service account the mere PRESENCE of `sub` switches the grant
     /// into domain-wide-delegation/impersonation semantics regardless of its value — so this must stay
     /// opt-in, never defaulted to `iss`, or every plain (non-delegated) service account (e.g. the
-    /// shipped Vertex AI setup) starts failing `unauthorized_client`/`invalid_grant`. Set this only when
+    /// shipped service-account setup) starts failing `unauthorized_client`/`invalid_grant`. Set this only when
     /// impersonating a specific principal (Google domain-wide delegation) or when a non-Google IdP's
     /// jwt-bearer profile requires `sub`. Ignored for every other auth style.
     #[serde(default)]
@@ -267,7 +265,7 @@ pub struct ProviderDeploy {
     /// Optional upstream request-path override (see ProviderDef::path).
     pub path: Option<String>,
     /// Optional path-BASE override (see ProviderDef::path_base) — replaces a URL-model protocol's
-    /// hardcoded base segment so the per-request `/{model}:verb` suffix is appended to it (Vertex AI).
+    /// hardcoded base segment so the per-request `/{model}:verb` suffix is appended to it.
     pub path_base: Option<String>,
     /// OAuth token endpoint for `auth: oauth-client-credentials` (see ProviderDef::token_url).
     pub token_url: Option<String>,
@@ -291,7 +289,7 @@ pub struct ProviderDeploy {
     /// host (TRANSPORT-SECURITY-POLICY §4, docs/configuration.md "The plaintext rule").
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
     /// The provider's options: every key of the entry that is not one of
-    /// the keys above, under its far end's own wire name (`OpenAI-Organization`, `api-version`,
+    /// the keys above, under its far end's own wire name (an organization header, an API-version query key,
     /// ...), carried unread into the plane's table. The plane that speaks the provider's wire format
     /// judges each one against that wire format's list ([`judge_options`]); the kernel names none.
     /// Read by [`deployments`] beside the typed keys, so a typed key's refusal keeps its path and
@@ -344,6 +342,8 @@ impl ProviderDeploy {
 struct ProviderDeployCore {
     #[serde(skip)]
     authored: AuthoredProvider,
+    // Absent only beside `auth:` (judged in `missing_field`): the bound instance holds the credential.
+    #[serde(default = "SecretRef::none")]
     api_key: SecretRef,
     #[serde(default)]
     protocol: Option<String>,
@@ -479,6 +479,13 @@ impl AuthoredEntry for ProviderDef {
 impl AuthoredEntry for ProviderDeploy {
     fn note_authored(&mut self, authored: AuthoredProvider) {
         self.authored = authored;
+    }
+    /// A deployment states its credential (`api_key`, `none` for none), as 1.5.5 required, unless its `auth:`
+    /// binds one: `auth: <instance>` names an `identity-providers:` instance that holds the secret, so the entry
+    /// carries no credential of its own (the documented `providers.<name>.auth` form).
+    fn missing_field(&self, _options: &ProviderTable) -> Option<&'static str> {
+        (!self.authored.keys.contains(LIBRARY_CREDENTIAL_KEY) && self.auth.is_none())
+            .then_some(LIBRARY_CREDENTIAL_KEY)
     }
 }
 
@@ -1124,7 +1131,7 @@ pub fn merge_tables(mut catalog: ProviderTable, deployment: ProviderTable) -> Pr
 }
 
 fn dialect_key() -> &'static str {
-    busbar_contract::section::MODEL_PROTOCOL_KEYS[0]
+    busbar_contract::member_set::MEMBER_PROTOCOL_KEYS[0]
 }
 
 const ERROR_MAP_KEY: &str = "error_map";
@@ -1471,7 +1478,7 @@ impl CatalogLocation {
 // `providers:` is core's generic connection library: named upstream data sources any plane may reference. Every
 // question about an entry has one answer, read off the entry itself. An entry is core's connection fields
 // ([`LIBRARY_CORE_KEYS`], one table for a named entry and an inline one) plus keys a plane owns, carried opaque.
-// `protocol` names the owning plane: the admitted plane that declares it as a dialect word (D_DIALECT). That
+// `protocol` names the owning plane: the admitted plane that declares it as a dialect word (D_PROVIDER_PROTOCOL). That
 // plane's provider schema (D_PROVIDER_SCHEMA, `busbar_contract::provider_keys`) judges every plane-owned key of
 // the entry, and only that plane's registrations may reference it. A registration names an entry
 // (`provider: <name>`) or writes the same keys inline, which is an unnamed entry; [`resolve_connection`] serves
@@ -1524,7 +1531,7 @@ const CATALOG_REFUSED_KEYS: &[&str] = &[
 ];
 
 /// One admitted plane as the library sees it: the config block its registrations are written in (its root term),
-/// the upstream dialect words it declares (D_DIALECT) and its provider schema (D_PROVIDER_SCHEMA), if it states
+/// the upstream dialect words it declares (D_PROVIDER_PROTOCOL) and its provider schema (D_PROVIDER_SCHEMA), if it states
 /// one.
 #[derive(Clone, Copy)]
 pub struct LibraryPlane<'a> {
@@ -1538,6 +1545,8 @@ pub struct LibraryPlane<'a> {
 pub struct Referrer<'a> {
     pub plane: LibraryPlane<'a>,
     pub admitted: &'a [LibraryPlane<'a>],
+    /// The plane's D_REGISTRATION_DEFAULT_DIALECT. Applies only to inline registrations.
+    pub registration_default: Option<&'a str>,
 }
 
 /// The library a deployment reads: the catalog file's entries (facts only) and the operator's own `providers:`.
@@ -1565,8 +1574,8 @@ impl Library<'_> {
 pub struct Connection {
     /// The library entry's name; `None` for inline core fields (an unnamed entry).
     pub provider: Option<String>,
-    /// The dialect word the connection speaks (the entry's `protocol`, or the owning plane's one word), handed to
-    /// that plane as the target's dialect. `None` only for a registration read without the admitted planes.
+    /// The entry's protocol, the declared inline default, or the owning plane's sole dialect.
+    /// `None` only for a registration read without the admitted planes.
     pub protocol: Option<String>,
     /// Core's keys under the upstream grammar (`base_url` written as `url`), without `protocol`.
     pub core: busbar_contract::json::Map,
@@ -1663,7 +1672,7 @@ fn auth_settings_of(
     busbar_contract::json::from_value(&busbar_contract::json::Value::from(bound))
 }
 
-/// Refuses a dialect word (D_DIALECT) that two admitted planes declare, naming the word and both planes' blocks.
+/// Refuses a dialect word (D_PROVIDER_PROTOCOL) that two admitted planes declare, naming the word and both planes' blocks.
 /// A word belongs to one plane (`owned_word`, `judge_library` find the declarer of an entry's `protocol`), so a
 /// shared word would give the entry to whichever plane is admitted first. Unlike a hook word
 /// (`busbar_contract::hook_wire::words`), which is refused only when an entry uses it, this refuses at admission
@@ -1838,7 +1847,17 @@ pub fn resolve_connection(
     let schema = match referrer {
         None => None,
         Some(referrer) => {
-            match owned_word(referrer, at, &entry_at, parts.protocol.as_deref()) {
+            let inline_default = if provider.is_none() {
+                referrer.registration_default
+            } else {
+                None
+            };
+            match owned_word(
+                referrer,
+                at,
+                &entry_at,
+                parts.protocol.as_deref().or(inline_default),
+            ) {
                 Ok(word) => parts.protocol = Some(word),
                 Err(why) => {
                     refused.push(why);

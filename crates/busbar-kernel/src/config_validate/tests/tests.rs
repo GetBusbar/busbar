@@ -13,7 +13,6 @@ fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     config::RootCfg {
         login_limits: Default::default(),
         plane_defs: Default::default(),
-        plane_pools: Default::default(),
         plane_sections: Default::default(),
         grammar: crate::config::GrammarField::bound(crate::config::Grammar::empty()),
         min3: Default::default(),
@@ -226,7 +225,10 @@ fn test_validate_rejects_oversized_inbound_and_webhook_concurrency_limits() {
 
 #[test]
 fn test_minimal_model_config_without_max_concurrent_deserializes() {
-    let m: config::ModelCfg = busbar_contract::yaml::from_str("provider: myprovider\n")
+    let deploy: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str("models:\n  m:\n    provider: myprovider\n").unwrap();
+    let m = config::member_sets::read_members(&deploy, &crate::tests::LLM_SETS, &|_: &str| false)
+        .map(|mut members| members.remove("m").expect("the member is read"))
         .expect("a model config with only `provider` must load (max_concurrent is optional)");
     assert_eq!(m.provider, "myprovider");
     assert_eq!(
@@ -482,7 +484,7 @@ fn test_ssrf_cgnat_allowed_but_alibaba_literal_blocked() {
 
     assert!(
         ssrf_blocked_host("https://\x3100.100.100.200/", &[], false, &[]).is_some(),
-        "the Alibaba metadata literal \x3100.100.100.200 must stay blocked even though CGNAT is allowed"
+        "the cloud-metadata literal \x3100.100.100.200 must stay blocked even though CGNAT is allowed"
     );
 }
 
@@ -587,7 +589,7 @@ fn test_allow_override_matches_obfuscated_spellings() {
 fn test_removed_member_keys_rejected_at_parse() {
     let legacy_cost =
         "members:\n  - model: m\n    cost_per_mtok: { input_utok: 1.0, output_utok: 2.0 }\n";
-    let err = busbar_contract::yaml::from_str::<config::PoolCfg>(legacy_cost)
+    let err = crate::tests::read_pool(legacy_cost)
         .expect_err("the removed cost_per_mtok member key must fail to parse");
     assert!(
         err.to_string().contains("unknown field"),
@@ -595,16 +597,15 @@ fn test_removed_member_keys_rejected_at_parse() {
     );
 
     let legacy_target = "members:\n  - target: m\n";
-    let err = busbar_contract::yaml::from_str::<config::PoolCfg>(legacy_target)
+    let err = crate::tests::read_pool(legacy_target)
         .expect_err("the retired target: member key must fail to parse");
     assert!(
         err.to_string().contains("unknown field"),
         "expected an unknown-field error for target; got: {err}"
     );
 
-    let ok =
-        busbar_contract::yaml::from_str::<config::PoolCfg>("members:\n  - model: m\n").unwrap();
-    assert_eq!(ok.members[0].model, "m");
+    let ok = crate::tests::read_pool("members:\n  - model: m\n").unwrap();
+    assert_eq!(ok.members[0].name, "m");
 }
 
 #[test]
@@ -855,8 +856,8 @@ fn an_anonymous_binding_with_no_scope_or_an_admin_grant_is_refused() {
 fn anonymous_is_no_admin_member_and_no_identity_provider() {
     for yaml in [
         "auth:\n  admin_auth: [anonymous]\n",
-        "identity-providers:\n  anonymous:\n    module: oidc-plugin\n",
-        "identity-providers:\n  anonymous:\n    module: oidc-plugin\nauth:\n  chain: [anonymous]\n",
+        "identity-providers:\n  anonymous:\n    module: example-plugin\n",
+        "identity-providers:\n  anonymous:\n    module: example-plugin\nauth:\n  chain: [anonymous]\n",
         "identity-providers:\n  open:\n    module: anonymous\nauth:\n  chain: [open]\n",
     ] {
         let errors = resolve_auth_errors(yaml);
@@ -881,8 +882,8 @@ fn anonymous_is_no_admin_member_and_no_identity_provider() {
 fn issued_is_a_reserved_provider_name() {
     const RESERVED: &str = "oauth_as";
     for yaml in [
-        "identity-providers:\n  oauth_as:\n    module: oidc-plugin\n",
-        "identity-providers:\n  oauth_as:\n    module: oidc-plugin\nauth:\n  chain: [oauth_as]\n",
+        "identity-providers:\n  oauth_as:\n    module: example-plugin\n",
+        "identity-providers:\n  oauth_as:\n    module: example-plugin\nauth:\n  chain: [oauth_as]\n",
         "identity-providers:\n  sso:\n    module: oauth_as\nauth:\n  chain: [sso]\n",
     ] {
         let errors = resolve_auth_errors(yaml);
@@ -931,7 +932,7 @@ fn an_anonymous_binding_grants_only_the_kinds_a_loaded_plane_image_states() {
         AdmissionItem, CALLERS_DISTINCT, MONEY_UNIT, SCOPE_SELECTED, SCOPE_WALK,
     };
     use crate::plane_driver::port_routes::declare_described_kinds;
-    use busbar_plugin_abi::plane::AUTH_PRINCIPAL;
+    use busbar_ports::plane::route_who::PRINCIPAL as AUTH_PRINCIPAL;
     use busbar_ports::plane::RouteInfo;
 
     let judged = |binding: &str| {
@@ -969,7 +970,7 @@ fn an_anonymous_binding_grants_only_the_kinds_a_loaded_plane_image_states() {
         walk_kind: "anon_e2e_server",
     };
     // The plane's one grant is `allowed_<root term>`: it grants both kinds its describe states.
-    let granted = "{ allowed_pools: [], allowed_anon_e2e: [github, search] }";
+    let granted = "{ allowed_pools: [], allowed_anon_e2e: [example, search] }";
 
     // Before the image is described, its root term names no grant: refused.
     refuses(granted, "allowed_anon_e2e");
@@ -1012,8 +1013,8 @@ fn an_anonymous_binding_grants_only_the_kinds_a_loaded_plane_image_states() {
     assert!(!crate::governance::plane_declares_kind("pool"));
 }
 
-/// MCP-TOOLKIND: a plane checks grants under a kind no route of it states (plane-tools asks under
-/// `mcp_tool`; its routes walk `mcp_server`). The describe's `D_CHECKED_KIND` declares it with the
+/// TOOLKIND: a plane checks grants under a kind no route of it states (a plane asks under
+/// `toolkind_tool`; its routes walk `toolkind_server`). The describe's `D_CHECKED_KIND` declares it with the
 /// route-stated kinds before role bindings are judged, so a per-name grant of it validates. A
 /// describe refused for a route without admission declares none of its checked kinds, a kind no
 /// describe names stays refused, and `pool` is never a plane kind.
@@ -1023,7 +1024,7 @@ fn role_binding_plane_scope_a_checked_kind_is_grantable_before_mount() {
         AdmissionItem, CALLERS_DISTINCT, MONEY_UNIT, SCOPE_WALK,
     };
     use crate::plane_driver::port_routes::declare_described_kinds;
-    use busbar_plugin_abi::plane::AUTH_PRINCIPAL;
+    use busbar_ports::plane::route_who::PRINCIPAL as AUTH_PRINCIPAL;
     use busbar_ports::plane::RouteInfo;
 
     let judged = |binding: &str| {
@@ -1062,7 +1063,7 @@ fn role_binding_plane_scope_a_checked_kind_is_grantable_before_mount() {
     };
     let checked: [Box<str>; 2] = ["toolkind_tool".into(), "pool".into()];
     // One list under the root term grants the walk kind and the checked kind, per name.
-    let granted = "{ allowed_pools: [], allowed_toolkind: [github, github_search] }";
+    let granted = "{ allowed_pools: [], allowed_toolkind: [example, example-b] }";
 
     refuses(granted, "allowed_toolkind");
 
@@ -1098,7 +1099,7 @@ fn role_binding_plane_scope_a_checked_kind_is_grantable_before_mount() {
 #[test]
 fn test_browser_login_requires_public_url() {
     let auth = parse_auth(
-        "identity-providers:\n  oidc:\n    module: oidc-plugin\n    browser_login: {}\n",
+        "identity-providers:\n  example:\n    module: example-plugin\n    browser_login: {}\n",
     );
     let mut cfg = make_root_cfg(HashMap::new());
     cfg.auth = Some(auth);
@@ -1125,10 +1126,10 @@ fn test_browser_login_requires_public_url() {
 #[test]
 fn test_role_binding_under_browser_method_active() {
     let auth = parse_auth(
-        "identity-providers:\n  oidc:\n    module: oidc-plugin\n    browser_login: {}\nauth:\n  role_bindings:\n    oidc:\n      member: {}\n",
+        "identity-providers:\n  example:\n    module: example-plugin\n    browser_login: {}\nauth:\n  role_bindings:\n    example:\n      member: {}\n",
     );
-    assert!(auth.methods["oidc"].browser_login.is_some());
-    assert!(auth.role_bindings["oidc"].contains_key("member"));
+    assert!(auth.methods["example"].browser_login.is_some());
+    assert!(auth.role_bindings["example"].contains_key("member"));
     let mut cfg = make_root_cfg(HashMap::new());
     cfg.auth = Some(auth);
     cfg.public_url = Some("https://busbar.example".to_string());
@@ -1141,11 +1142,11 @@ fn test_role_binding_under_browser_method_active() {
             .all(|e| !e.contains("inactive module") && !e.contains("grants nothing")),
         "methods-only module must not be flagged inactive: {res:?}"
     );
-    cfg.auth.as_mut().unwrap().methods.swap_remove("oidc");
+    cfg.auth.as_mut().unwrap().methods.swap_remove("example");
     let errs = validate(&cfg).expect_err("without the browser method the binding is inactive");
     assert!(
         errs.iter()
-            .any(|e| e.contains("role_bindings names module 'oidc'")
+            .any(|e| e.contains("role_bindings names module 'example'")
                 && e.contains("inactive module")),
         "removing the only active method must be diagnosed: {errs:?}"
     );
@@ -1491,7 +1492,7 @@ fn validate_cost_metadata(
     let flat = cfg.rate_card.is_some()
         && flat_rate_card_present(card.keys().map(|k| split_plane_lane(k).0));
     for declaration in declarations {
-        validate_plane_card(declaration, card, flat, lanes, &mut errors);
+        validate_plane_rate_card(declaration, card, flat, lanes, &mut errors);
         if let Some(fees) = cfg.plane_fees.get(declaration.key) {
             validate_plane_fees(declaration, fees, &mut errors);
         }
@@ -1553,6 +1554,10 @@ static CLASS_PLANE: crate::plane_driver::registry::PlaneDeclaration =
         record_attributes: &[],
         caller_credential_refusal: None,
         metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &[],
     };
 
 const fn bc(
@@ -1582,16 +1587,16 @@ static MODELS_PLANE: crate::plane_driver::registry::PlaneDeclaration =
     };
 
 /// The models plane's card as its `pools.rate_card` writes it, each lane qualified by its plane.
-fn llm_card(y: &str) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
+fn models_card(y: &str) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
     busbar_contract::yaml::from_str::<std::collections::BTreeMap<String, config::RateEntryCfg>>(y)
         .expect("a card parses")
         .into_iter()
-        .map(|(lane, entry)| (llm_lane(&lane), entry))
+        .map(|(lane, entry)| (models_lane(&lane), entry))
         .collect()
 }
 
 /// `lane` of the models plane, qualified as the composed card and the ledger key it.
-fn llm_lane(lane: &str) -> String {
+fn models_lane(lane: &str) -> String {
     format!("{}{PLANE_LANE_SEP}{lane}", MODELS_PLANE.key)
 }
 
@@ -1616,7 +1621,7 @@ fn a_card_missing_a_declared_class_warns_without_refusing_startup() {
     let mut cfg = make_root_cfg(HashMap::new());
     // The 1.5.5 lane `{ input_utok: 3 }` as the upgrade writes it: the tiers it omitted at the
     // figures 1.5.5 billed them (0, and cache writes at the input rate).
-    cfg.rate_card = Some(llm_card(
+    cfg.rate_card = Some(models_card(
         "m: { units: { input: 3, output: 0, cache_read: 0, cache_write: 3 } }\n",
     ));
     let (result, warnings) =
@@ -1639,7 +1644,7 @@ fn a_card_missing_a_declared_class_warns_without_refusing_startup() {
 #[test]
 fn a_card_configuring_every_declared_class_passes_with_explicit_zero() {
     let mut cfg = make_root_cfg(HashMap::new());
-    cfg.rate_card = Some(llm_card(
+    cfg.rate_card = Some(models_card(
         "m: { units: { input: 3, output: 0, cache_read: 0, cache_write: 3, search_units: 0, \
          images: 0 } }\n",
     ));
@@ -1660,7 +1665,7 @@ fn a_non_fallback_planes_card_is_checked_per_lane_including_absent_cards() {
     ];
     let mut errors = Vec::new();
     let (_, warnings) = capture_rate_warnings(|| {
-        validate_plane_card(&CLASS_PLANE, &card, false, &lanes, &mut errors)
+        validate_plane_rate_card(&CLASS_PLANE, &card, false, &lanes, &mut errors)
     });
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
@@ -1677,7 +1682,7 @@ fn a_non_fallback_planes_card_is_checked_per_lane_including_absent_cards() {
 
     let mut errors = Vec::new();
     let (_, warnings) = capture_rate_warnings(|| {
-        validate_plane_card(
+        validate_plane_rate_card(
             &CLASS_PLANE,
             &Default::default(),
             false,
@@ -1702,8 +1707,8 @@ fn a_non_fallback_planes_card_is_checked_per_lane_including_absent_cards() {
 #[test]
 fn a_model_lane_the_card_leaves_out_is_refused_while_no_card_only_warns() {
     let mut cfg = make_root_cfg(HashMap::new());
-    let lanes = [llm_lane("m1")];
-    cfg.rate_card = Some(llm_card(
+    let lanes = [models_lane("m1")];
+    cfg.rate_card = Some(models_card(
         "m2: { units: { input: 1, output: 0, cache_read: 0, cache_write: 1, search_units: 0, \
          images: 0 } }",
     ));
@@ -1730,10 +1735,10 @@ fn a_model_lane_the_card_leaves_out_is_refused_while_no_card_only_warns() {
 #[test]
 fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
     let mut cfg = make_root_cfg(HashMap::new());
-    let lanes = [llm_lane("a"), llm_lane("b"), llm_lane("c")];
+    let lanes = [models_lane("a"), models_lane("b"), models_lane("c")];
     const A: &str = "a: { units: { input: 1, output: 0, cache_read: 0, cache_write: 1, \
                      search_units: 0, images: 0 } }";
-    cfg.rate_card = Some(llm_card(A));
+    cfg.rate_card = Some(models_card(A));
     let errors = validate_cost_metadata(&cfg, &lanes, &[&MODELS_PLANE])
         .expect_err("a present card silent about configured models is refused");
     assert_eq!(
@@ -1757,7 +1762,7 @@ fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
         .chain(stub.lines().map(str::trim))
         .collect::<Vec<_>>()
         .join("\n");
-    cfg.rate_card = Some(llm_card(&pasted));
+    cfg.rate_card = Some(models_card(&pasted));
     let (result, warnings) =
         capture_rate_warnings(|| validate_cost_metadata(&cfg, &lanes, &[&MODELS_PLANE]));
     assert!(result.is_ok(), "the pasted stub is accepted: {result:?}");
@@ -1778,7 +1783,7 @@ fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
         format!("class-plane{PLANE_LANE_SEP}c"),
     ];
     let mut errors = Vec::new();
-    validate_plane_card(&CLASS_PLANE, &card, false, &lanes, &mut errors);
+    validate_plane_rate_card(&CLASS_PLANE, &card, false, &lanes, &mut errors);
     assert_eq!(
         errors,
         vec![
@@ -1792,7 +1797,7 @@ fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
 
     let mut errors = Vec::new();
     let (_, warnings) = capture_rate_warnings(|| {
-        validate_plane_card(
+        validate_plane_rate_card(
             &CLASS_PLANE,
             &Default::default(),
             false,
@@ -1814,20 +1819,23 @@ fn a_named_lane_without_token_rates_is_accepted_as_in_1_5_5() {
     // 1.5.5 accepted this card (rc=0): token fields default to 0; only an UNNAMED model refuses.
     // The 1.5.5 card `a: { output_utok: 1 }`, `b: { input_utok: 1, output_utok: 1 }` as the
     // upgrade writes it (omitted tiers at 0, cache writes at the input rate).
-    cfg.rate_card = Some(llm_card(
+    cfg.rate_card = Some(models_card(
         "a: { units: { input: 0, output: 1, cache_read: 0, cache_write: 0 } }\n\
          b: { units: { input: 1, output: 1, cache_read: 0, cache_write: 1 } }",
     ));
-    assert!(
-        validate_cost_metadata(&cfg, &[llm_lane("a"), llm_lane("b")], &[&MODELS_PLANE]).is_ok()
-    );
+    assert!(validate_cost_metadata(
+        &cfg,
+        &[models_lane("a"), models_lane("b")],
+        &[&MODELS_PLANE]
+    )
+    .is_ok());
 }
 
 #[test]
 fn missing_model_entries_refuse_while_unknown_models_and_invalid_rates_still_fail() {
     let mut cfg = make_root_cfg(HashMap::new());
-    let lanes = [llm_lane("a"), llm_lane("b")];
-    cfg.rate_card = Some(llm_card(
+    let lanes = [models_lane("a"), models_lane("b")];
+    cfg.rate_card = Some(models_card(
         "a: { units: { input: 1, output: 0, cache_read: 0, cache_write: 1, search_units: 0, \
          images: 0 } }",
     ));
@@ -1843,14 +1851,15 @@ fn missing_model_entries_refuse_while_unknown_models_and_invalid_rates_still_fai
                 .to_string()
         ]
     );
-    // A lane the card names that is no configured model of the plane is refused, naming it.
+    // A lane the card names that is no configured member of the plane is refused, naming it (the members
+    // stream: core names a plane's members in the kind-generic word, not the plane's own).
     let mut errors = Vec::new();
-    cfg.rate_card = Some(llm_card("typo: { units: { input: 1 } }"));
+    cfg.rate_card = Some(models_card("typo: { units: { input: 1 } }"));
     validate_cost_model(&cfg, &mut errors);
     assert!(
         errors
             .iter()
-            .any(|error| error.contains("'typo'") && error.contains("not defined under models")),
+            .any(|error| error.contains("'typo'") && error.contains("not defined under members")),
         "{errors:?}"
     );
     // A negative rate, and one finer than the card holds, never reach the card: a `units` rate is
@@ -1887,8 +1896,9 @@ fn parent_classes_do_not_supply_prices_for_raw_child_counts() {
     };
     let card = plane_card("class-plane", "a", "units: { measure: 0 }");
     let mut errors = Vec::new();
-    let (_, warnings) =
-        capture_rate_warnings(|| validate_plane_card(&declaration, &card, false, &[], &mut errors));
+    let (_, warnings) = capture_rate_warnings(|| {
+        validate_plane_rate_card(&declaration, &card, false, &[], &mut errors)
+    });
     assert!(errors.is_empty(), "{errors:?}");
     assert!(
         warnings.contains("lane 'a' billable class(es) detail"),
@@ -2049,7 +2059,7 @@ fn a_dropped_in_planes_declared_classes_are_honoured() {
 fn a_card_configuring_an_undeclared_class_fails_naming_it_and_the_declared_list() {
     let declarations = &[&MODELS_PLANE, &CLASS_PLANE];
     let mut cfg = make_root_cfg(HashMap::new());
-    cfg.rate_card = Some(llm_card(
+    cfg.rate_card = Some(models_card(
         "m: { units: { input: 3, output: 0, cache_read: 0, cache_write: 3, search_units: 0, \
          images: 0, typo_class: 1 } }\n",
     ));
@@ -2077,7 +2087,7 @@ fn a_card_configuring_an_undeclared_class_fails_naming_it_and_the_declared_list(
     .to_string();
     assert!(errs.contains(&want), "{errs:?}");
 
-    cfg.rate_card = Some(llm_card(
+    cfg.rate_card = Some(models_card(
         "m: { units: { input: 3, output: 0, cache_read: 0, cache_write: 3, search_units: 0, \
          images: 0 } }\n",
     ));

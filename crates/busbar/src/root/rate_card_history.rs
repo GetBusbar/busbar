@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 //! Root wiring and historical node-journal input conversion. Price persistence,
 //! pending ownership, publication and recovery live in kernel governance.
-use busbar_kernel::config::card::CardFields;
+use busbar_kernel::config::card::RateCardFields;
 pub use busbar_kernel::governance::persistence::prices::runtime::PriceTableStore;
 #[cfg(test)]
 use busbar_kernel::governance::persistence::prices::{EntryAuthor, StoredEntry};
@@ -11,10 +11,10 @@ use busbar_kernel_ledger::cost::{Author, EntryKey, History};
 #[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
-pub(crate) fn digest_hex(card: &CardFields) -> String {
+pub(crate) fn digest_hex(card: &RateCardFields) -> String {
     hex::encode(card.digest())
 }
-pub fn rate_card_of(rate_card: &CardFields) -> busbar_kernel_ledger::cost::RateCard {
+pub fn rate_card_of(rate_card: &RateCardFields) -> busbar_kernel_ledger::cost::RateCard {
     let rates = rate_card.rates();
     crate::root::kernel::register_classes(&rates.raw());
     crate::root::kernel::rate_card_from_raw(&rates.raw())
@@ -35,7 +35,7 @@ pub fn migrated(chains: &[Chain], writer: u64) -> Result<Vec<StoredEntry>, Strin
     for (node, records) in chains {
         let mut opening = None;
         let mut rest = Vec::new();
-        for (seq, body, card) in crate::root::kernel::journalled_cards_at(records) {
+        for (seq, body, card) in crate::root::kernel::journalled_rate_cards_at(records) {
             match card {
                 JournalledPriceTable::Applied(applied)
                     if applied.effective_from == 0 && opening.is_none() =>
@@ -48,7 +48,7 @@ pub fn migrated(chains: &[Chain], writer: u64) -> Result<Vec<StoredEntry>, Strin
         let has_opening = opening.is_some();
         let mut history = History::new();
 
-        let mut cards: BTreeMap<EntryKey, CardFields> = BTreeMap::new();
+        let mut cards: BTreeMap<EntryKey, RateCardFields> = BTreeMap::new();
         let mut original_keys = Vec::new();
         for (index, (seq, body, card)) in opening.into_iter().chain(rest).enumerate() {
             let migrated = |reason: Option<String>| EntryAuthor::Migrated {
@@ -148,9 +148,9 @@ pub fn migrated(chains: &[Chain], writer: u64) -> Result<Vec<StoredEntry>, Strin
 }
 
 #[cfg(test)]
-fn amended_fields(body: &[u8]) -> CardFields {
+fn amended_fields(body: &[u8]) -> RateCardFields {
     let Some(amendment) = crate::root::units_admin::amendment_from_body(body) else {
-        return CardFields::default();
+        return RateCardFields::default();
     };
     let cells: Vec<(String, String, u64)> = amendment
         .rates
@@ -158,9 +158,9 @@ fn amended_fields(body: &[u8]) -> CardFields {
         .filter_map(|(l, c, n)| n.map(|n| (l.clone(), c.clone(), n)))
         .collect();
     crate::root::kernel::legacy_cells_onto(
-        &CardFields {
+        &RateCardFields {
             rate_card: Some(BTreeMap::new()),
-            ..CardFields::default()
+            ..RateCardFields::default()
         },
         &cells,
         Some(amendment.sealed_fee),

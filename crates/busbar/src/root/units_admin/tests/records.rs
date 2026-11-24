@@ -60,6 +60,10 @@ fn fallback(key: &str) -> Option<PlaneDeclaration> {
         record_attributes: ATTRIBUTES,
         caller_credential_refusal: None,
         metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &[],
     })
 }
 
@@ -224,6 +228,9 @@ async fn records_cursor_foreign_node() {
 
 #[tokio::test]
 async fn records_filters_exact() {
+    // The sealed lane is unqualified: its `instance` is the fallback plane's root term, read off
+    // the admitted plane's declaration since members retired the spelled `pools` key.
+    bind_fallback_plane();
     let view = Memory::sealed((1..=6).map(|n| n * 1_000));
     let (_, body) = page(&view, "?key=pseudonym-3").await;
     assert_eq!(seqs(&body), vec![3], "key is exact");
@@ -346,8 +353,30 @@ async fn records_wait_wakes() {
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
 
+/// Admits the fallback plane: an unqualified (1.5.5) lane is served under its root term, read off
+/// its declaration (the llm plane's image declares `pools`; test code may spell it).
+fn bind_fallback_plane() {
+    busbar_kernel::test_hooks::member_sets::bind(&[
+        busbar_kernel::test_hooks::member_sets::Described {
+            key: "records-fallback",
+            fallback: true,
+            root_term: "pools",
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            scope_kinds: &["pool"],
+            member_paths: &["/models/*"],
+            member_set_paths: &["/*"],
+        },
+    ]);
+}
+
 #[test]
 fn pre_v7_records_never_resolve_from_config() {
+    bind_fallback_plane();
     let view = Memory::sealed([1_700_000_000_250]);
     let v7 = view.0.lock().unwrap().1[0].clone();
     let known = |key: &str| {
@@ -443,12 +472,24 @@ fn card(output: f64) -> busbar_kernel_ledger::cost::RateCard {
     crate::root::kernel::rate_card_from_config(
         [(
             "lane",
-            busbar_contract::billing::RawTierRates {
-                input: representable_nano_rate(0.0),
-                output: representable_nano_rate(output),
-                cache_read: representable_nano_rate(0.0),
-                cache_write: representable_nano_rate(0.0),
-            },
+            [
+                (
+                    busbar_contract::records::UNIT_INPUT,
+                    representable_nano_rate(0.0),
+                ),
+                (
+                    busbar_contract::records::UNIT_OUTPUT,
+                    representable_nano_rate(output),
+                ),
+                (
+                    busbar_contract::records::UNIT_CACHE_READ,
+                    representable_nano_rate(0.0),
+                ),
+                (
+                    busbar_contract::records::UNIT_CACHE_WRITE,
+                    representable_nano_rate(0.0),
+                ),
+            ],
         )],
         0,
         true,
@@ -754,7 +795,7 @@ fn records_name_the_delegated_token_a_unit_was_admitted_on() {
     text(&mut body, "dt_parent");
     body.extend_from_slice(&1_700_000_900u64.to_be_bytes());
     body.extend_from_slice(&1u64.to_be_bytes());
-    text(&mut body, "urn:test:mcp");
+    text(&mut body, "urn:test:plane-a");
     body.extend_from_slice(&1u64.to_be_bytes());
     body.extend_from_slice(&5_000_000u64.to_be_bytes());
     body.extend_from_slice(&32u32.to_be_bytes());
@@ -768,7 +809,7 @@ fn records_name_the_delegated_token_a_unit_was_admitted_on() {
     assert_eq!(delegate["id"].as_str(), Some("dt_child"), "{served}");
     assert_eq!(delegate["chain"][0].as_str(), Some("dt_parent"), "{served}");
     assert_eq!(delegate["exp"].as_u64(), Some(1_700_000_900), "{served}");
-    assert_eq!(delegate["audience"].as_str(), Some("urn:test:mcp"));
+    assert_eq!(delegate["audience"].as_str(), Some("urn:test:plane-a"));
     assert_eq!(delegate["ceiling"].as_u64(), Some(5_000_000), "{served}");
     assert_eq!(
         delegate["scope_digest"].as_str(),

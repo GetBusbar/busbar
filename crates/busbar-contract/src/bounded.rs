@@ -334,7 +334,7 @@ impl std::error::Error for PlaneAllocBudget {}
 
 /// One value in a fact map.
 ///
-/// Facts are evidence, never amounts and never decisions. The value shapes are deliberately narrow:
+/// Facts are evidence, never amounts and never verdicts. The value shapes are deliberately narrow:
 /// a plane that wants to hand the kernel structure hands it several keys, not a nested document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FactValue<'u> {

@@ -32,7 +32,7 @@ use super::port_money::PortMoney;
 use super::request_admission::{AdmittedRequest, CommittingRequest};
 use super::AuditSink;
 use super::{NativeAdmissionError, ParentMoney};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::door::UnitKeyMint;
 use crate::governance::{GovState, LimitBlocked};
 use crate::registry::Generation;
@@ -48,7 +48,7 @@ pub struct Admit {
     /// The resolved caller key (the balance and the budget chain).
     pub key: Arc<VirtualKey>,
     /// The generation's cost table the request was admitted under.
-    pub cost: Arc<CostModel>,
+    pub cost: Arc<CostBasis>,
     /// The arrival epoch, seconds.
     pub arrived: u64,
 }

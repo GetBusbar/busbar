@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The hook suite body (IF §14). Owned by the hook agent: this is the only file it edits (plus the `tests/`
+//! The hook suite body (IF §14). Owned by the hook author: this is the only file it edits (plus the `tests/`
 //! cases that call it). Drive the plugin with [`super::harness::Harness`].
 //!
 //! The cases, in order:
@@ -181,7 +181,7 @@ struct OwnedCost {
 
 struct OwnedCandidate {
     rec: Candidate,
-    model: &'static str,
+    member: &'static str,
     provider: &'static str,
     tier: Option<&'static str>,
     tags: Vec<&'static str>,
@@ -246,7 +246,7 @@ fn with_view<R>(case: &Case, f: impl FnOnce(&HookView<'_>) -> R) -> R {
         .zip(&terms)
         .map(|(c, t)| CandidateIn {
             rec: c.rec,
-            model: c.model,
+            model: c.member,
             provider: c.provider,
             tier: c.tier,
             tags: &c.tags,
@@ -319,7 +319,7 @@ fn rec(index: u32, flags: u32) -> Candidate {
 fn candidate(index: u32, flags: u32, priced: bool) -> OwnedCandidate {
     OwnedCandidate {
         rec: rec(index, flags),
-        model: ["model-a", "model-b", "model-c", "model-d"][index as usize % 4],
+        member: ["model-a", "model-b", "model-c", "model-d"][index as usize % 4],
         provider: ["prov-a", "prov-b", "prov-c", "prov-d"][index as usize % 4],
         tier: (index.is_multiple_of(2)).then_some("premium"),
         tags: if index.is_multiple_of(2) {
@@ -350,7 +350,7 @@ fn base(_point: u32, facts: u64) -> Case {
     Case {
         signals: vec![
             (S_POOL, OwnedFact::Text("default")),
-            (S_INGRESS_PROTOCOL, OwnedFact::Text("openai-chat")),
+            (S_INGRESS_PROTOCOL, OwnedFact::Text("alpha-chat")),
             (S_ATTEMPT, OwnedFact::U(1)),
             (S_REMAINING_CANDIDATES, OwnedFact::U(2)),
             (S_USER_SUBJECT, OwnedFact::Text("subject-1")),
@@ -433,9 +433,9 @@ fn views(words: &[String], point: u32, facts: u64) -> Vec<Case> {
         }
     }
 
-    // Stage taps (POINT_NOTIFY): S_STAGE present exactly there, S_STAGE_MODEL only when the attempt has a model.
+    // Stage taps (POINT_NOTIFY): S_STAGE present exactly there, S_STAGE_MODEL only when the attempt has a member.
     if point == POINT_NOTIFY {
-        for (stage, model) in [
+        for (stage, member) in [
             (STAGE_CANDIDATE, None),
             (STAGE_ROUTING, Some("model-a")),
             (STAGE_RESPONSE, Some("model-b")),
@@ -443,7 +443,7 @@ fn views(words: &[String], point: u32, facts: u64) -> Vec<Case> {
             let mut c = base(point, facts);
             c.candidates = vec![candidate(0, all_flags(), true)];
             c.signals.push((S_STAGE, OwnedFact::U(stage)));
-            if let Some(m) = model {
+            if let Some(m) = member {
                 c.signals.push((S_STAGE_MODEL, OwnedFact::Text(m)));
             }
             c.signals.push((hook::S_OUTCOME, OwnedFact::U(0)));

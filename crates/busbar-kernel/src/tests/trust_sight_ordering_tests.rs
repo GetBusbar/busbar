@@ -3,7 +3,7 @@
 
 use super::native::*;
 use crate::{
-    host_services::{TrustRefused, POOL_REFUSED},
+    host_services::{TrustRefused, WORKERS_REFUSED},
     trust::book::{Distrust, Ruling},
 };
 use busbar_contract::{
@@ -72,7 +72,7 @@ async fn dropping_an_unrun_drift_retires_ownership_before_answering_its_caller()
     let failed = rx.await.unwrap();
     assert_eq!(
         (failed.outcome, failed.error),
-        (Outcome::Failed, POOL_REFUSED)
+        (Outcome::Failed, WORKERS_REFUSED)
     );
     assert_eq!(judged(&node, None), Err(Distrust::Quarantined));
     node.trust_rule_reviewed(KEY, Ruling::Approve)

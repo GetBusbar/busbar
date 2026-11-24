@@ -172,7 +172,10 @@ mod corpus {
             .get("file")?
             .as_str()?
             .to_owned();
-        let resolved = match path.strip_prefix("${").and_then(|rest| rest.split_once('}')) {
+        let resolved = match path
+            .strip_prefix("${")
+            .and_then(|rest| rest.split_once('}'))
+        {
             Some((name, tail)) => {
                 let (_, value) = case.env.iter().find(|(key, _)| key == name)?;
                 format!("{value}{tail}")

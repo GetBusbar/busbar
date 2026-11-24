@@ -74,8 +74,6 @@ pub(crate) fn claims_of(
     images: &busbar_plugin_loader::instance::Images,
     aliases: &[(String, String)],
 ) -> Vec<OperatorClaim> {
-    use busbar_plugin_loader::admit::Signer;
-    use busbar_plugin_loader::sign::Verdict;
     aliases
         .iter()
         .filter(|(identity, _)| {
@@ -91,14 +89,9 @@ pub(crate) fn claims_of(
             first_party: images.first_party(identity),
             // A MIN-3 header states no version this claim reads; the audit row shows it empty.
             version: String::new(),
-            signer: match images.signer(identity) {
-                Some(Signer::Linked) => "linked".to_owned(),
-                Some(Signer::Dropped { verdict, .. }) => match verdict {
-                    Verdict::Trusted { publisher, .. } => publisher.clone(),
-                    Verdict::Allowed { reason, .. } => reason.clone(),
-                },
-                None => String::new(),
-            },
+            signer: images
+                .signer(identity)
+                .map_or_else(String::new, busbar_plugin_loader::admit::Signer::vouched_by),
         })
         .collect()
 }

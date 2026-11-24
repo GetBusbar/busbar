@@ -9,14 +9,25 @@ use crate::v1::contract::taxonomy::Cond;
 use crate::v1::contract::AdminError;
 
 pub fn ok_json<T: Serialize>(status: StatusCode, view: &T) -> Response {
-    match serde_json::to_string(view) {
-        Ok(body) => (
+    ok_body(status, serde_json::to_string(view).ok())
+}
+
+/// [`ok_json`] through `busbar_contract::json`'s writer, for a view that carries a
+/// `busbar_contract::json::Value`: its numbers keep their lexemes only through this writer. Every
+/// other member is written as [`ok_json`] writes it (same escapes, same number text, same order).
+pub fn ok_exact_json<T: Serialize>(status: StatusCode, view: &T) -> Response {
+    ok_body(status, busbar_contract::json::to_string(view).ok())
+}
+
+fn ok_body(status: StatusCode, body: Option<String>) -> Response {
+    match body {
+        Some(body) => (
             status,
             [(CONTENT_TYPE, busbar_contract::protocol::APPLICATION_JSON)],
             body,
         )
             .into_response(),
-        Err(_) => busbar_kernel::admin::gate::admin_error_envelope(
+        None => busbar_kernel::admin::gate::admin_error_envelope(
             StatusCode::INTERNAL_SERVER_ERROR.into(),
             "internal",
             "response serialization failed",

@@ -12,7 +12,7 @@
 //! - `spdx-headers`: every tracked `.rs` file and migration-corpus YAML carries `SPDX-License-Identifier:
 //!   Apache-2.0` near the top and none names another licence (#277, `spdx.rs`).
 //! - `no-serde-json`: JSON is sonic-rs through `busbar_contract::json` (DEP-3, #162): no first-party
-//!   Rust file or manifest under `crates/`, `dist/`, `tools/` or `testing/` names serde_json, tests
+//!   Rust file or manifest under the first-party source trees (crates, dist, the repo's utility crates, testing) names serde_json, tests
 //!   included, outside the ratchet `ci/serde-json-w3.allow`, whose lines each name the slice that
 //!   removes them and may only shrink (`no_serde_json.rs`).
 //! - `crypto-graph`: AWS-LC is the one crypto provider, reached only through the facade (229). In
@@ -38,7 +38,7 @@
 //! - `no-known-red`: no known-red, baseline or allow-failure list of failing tests (TST-8, busbar#280;
 //!   `known_red.rs`).
 //! - `no-uncompiled-tests`: every `.rs` file under `dist/default/tests` and `crates/*/tests` is compiled by a Cargo target (`uncompiled_tests.rs`).
-//! - `no-stubs`: no `todo!(` or `unimplemented!(` in crates/ or tools/, no `#[ignore` in crates/ beyond the named
+//! - `no-stubs`: no `todo!(` or `unimplemented!(` in crates/ or the repo's utility crates, no `#[ignore` in crates/ beyond the named
 //!   cost-measurement tests (RULES A.5/A.6, busbar#284; `no_stubs.rs`).
 //! - `rule-13`: a dlopened library leaves the loader only by IF §11.1's two exits (IF §15 rule 13, I13).
 //! - With arguments, the first one naming the check: `template-drift`, `patch-drift`, `no-host-link`,
@@ -117,6 +117,7 @@ mod fleet;
 mod host_link;
 mod known_red;
 mod plugin_rules;
+mod protocol_opaque;
 mod rule13;
 mod supply;
 /// The crypto seam: `busbar-crypto` and `busbar-crypto-backend` (crate directories and packages).
@@ -185,6 +186,7 @@ fn main() -> ExitCode {
             "no-host-link" => host_link::no_host_link(rest),
             "plugin-rules" => plugin_rules::plugin_rules(rest),
             "core-boundary" => boundary::core_boundary(&root, rest),
+            "protocol-opaque" => protocol_opaque::protocol_opaque(&root),
             "plugin-boundary" => boundary::plugin_boundary(&root, rest),
             other => Err(format!(
                 "unknown check `{other}` (checks: {}; with arguments: {})",
@@ -847,3 +849,6 @@ mod core_scan_tests;
 
 #[cfg(test)]
 mod uncompiled_tests_tests;
+
+#[cfg(test)]
+mod perf_cap_tests_tests;

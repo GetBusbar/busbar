@@ -34,10 +34,14 @@ fn plane(key: &'static str, record_kinds: &'static [&'static str]) -> PlaneDecla
         record_attributes: &[],
         caller_credential_refusal: None,
         metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &[],
     }
 }
 
-const MCP_KINDS: &[&str] = &["call", "demotion", "approval", "task"];
+const PLANE_A_KINDS: &[&str] = &["call", "demotion", "approval", "task"];
 
 const KERNEL_KINDS: &[&str] = &[
     "audit",
@@ -70,7 +74,7 @@ fn refusal(answer: &AdminAnswer) -> (u16, String) {
 }
 
 #[tokio::test]
-async fn an_admin_record_write_naming_mcp_cannot_alter_a_kernel_demotion_row() {
+async fn an_admin_record_write_naming_plane_a_cannot_alter_a_kernel_demotion_row() {
     let core = crate::root::real_store::core().await;
     let sink = super::live_records(Arc::clone(&core));
     let kernel = AsyncHistory::authorized_upserts(
@@ -79,7 +83,7 @@ async fn an_admin_record_write_naming_mcp_cannot_alter_a_kernel_demotion_row() {
         KERNEL_KINDS.iter().map(|k| k.to_string()),
     )
     .unwrap();
-    let key = demotion_key("mcp", "upstream-a");
+    let key = demotion_key("plane-a", "upstream-a");
     let kept = PlaneRecord {
         kind: KIND_DEMOTION.into(),
         id: key.clone(),
@@ -91,13 +95,13 @@ async fn an_admin_record_write_naming_mcp_cannot_alter_a_kernel_demotion_row() {
             .unwrap(),
     };
     kernel.upsert(kept.view()).await.unwrap();
-    let mcp = plane("mcp", MCP_KINDS);
+    let plane_a = plane("plane-a", PLANE_A_KINDS);
     for attempt in [
-        json::json!({"plane":"mcp","kind":"demotion","id":key,"body":{"nope":true}}),
-        json::json!({"plane":"mcp","kind":"demotion","id":key,"terminal":true,"body":{}}),
+        json::json!({"plane":"plane-a","kind":"demotion","id":key,"body":{"nope":true}}),
+        json::json!({"plane":"plane-a","kind":"demotion","id":key,"terminal":true,"body":{}}),
     ] {
         assert_eq!(
-            refusal(&write(&attempt, &[mcp], &sink).await),
+            refusal(&write(&attempt, &[plane_a], &sink).await),
             (403, "forbidden".into())
         );
     }
@@ -298,14 +302,14 @@ async fn an_unknown_plane_write_keeps_its_exact_record_and_never_repeats_the_ups
 /// A kernel with native trust custody: its decision record bound to a real Store and a pool for
 /// the durable trust effects (TRUST-ADMIN-PRODUCER-DESIGN r3 §6, condition A-C1).
 pub(crate) async fn bound_kernel() -> busbar_kernel::host_services::KernelServices {
-    use busbar_kernel::host_services::{BlockingPool, KernelServices};
+    use busbar_kernel::host_services::{KernelServices, OffloadWorkers};
     let record = Arc::new(busbar_kernel::trust::DemotionRecord::default());
     record
         .set_store(crate::root::real_store::core().await)
         .expect("the native Store keeps trust decisions");
     KernelServices::new()
         .with_demotions(record, "")
-        .with_pool(Arc::new(BlockingPool::new(
+        .with_pool(Arc::new(OffloadWorkers::new(
             tokio::runtime::Handle::current(),
             busbar_kernel::host_records::QUEUE_CAP,
         )))
@@ -998,7 +1002,7 @@ async fn backend_kernel(
     backend: &Arc<busbar_kernel::persistence::test_backend::Backend>,
 ) -> Arc<busbar_kernel::host_services::KernelServices> {
     use busbar_contract::services::Caller;
-    use busbar_kernel::host_services::{BlockingPool, InstanceFacts, KernelServices};
+    use busbar_kernel::host_services::{InstanceFacts, KernelServices, OffloadWorkers};
     use busbar_kernel::trust::reverify::Policy;
     use busbar_kernel::trust::section::TrustEntry;
     let record = Arc::new(busbar_kernel::trust::DemotionRecord::default());
@@ -1010,7 +1014,7 @@ async fn backend_kernel(
     let kernel = Arc::new(
         KernelServices::new()
             .with_demotions(record, "")
-            .with_pool(Arc::new(BlockingPool::new(
+            .with_pool(Arc::new(OffloadWorkers::new(
                 tokio::runtime::Handle::current(),
                 busbar_kernel::host_records::QUEUE_CAP,
             ))),

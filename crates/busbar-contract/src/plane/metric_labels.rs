@@ -12,12 +12,23 @@
 //! PLUGIN INTERFACE: part of the seam a plugin builds against.
 
 /// The label key core publishes a member set's name under (its queue depth, its phase timings, its
-/// breaker trips). A Prometheus label name.
+/// breaker trips). A metrics label name.
 pub const MEMBER_SET_LABEL: &str = "member_set_label";
-/// The label key core publishes one member's name under (its money series). A Prometheus label name.
+/// The label key core publishes one member's name under (its money series). A metrics label name.
 pub const MEMBER_LABEL: &str = "member_label";
 /// The name core gives the plane's producer drive in its timing series.
 pub const PRODUCER_DRIVE: &str = "producer_drive";
+/// The word an operator reads for ONE member set of the plane (refusals, admin views, diagnostics).
+/// A noun word: 1 to [`MAX_NOUN`] bytes of `[a-z][a-z0-9_-]*`.
+pub const NOUN_MEMBER_SET: &str = "noun.member_set";
+/// The word an operator reads for MORE THAN ONE member set of the plane. A noun word.
+pub const NOUN_MEMBER_SETS: &str = "noun.member_sets";
+/// The word an operator reads for ONE member of the plane. A noun word.
+pub const NOUN_MEMBER: &str = "noun.member";
+/// The word an operator reads for MORE THAN ONE member of the plane. A noun word.
+pub const NOUN_MEMBERS: &str = "noun.members";
+/// The longest noun word, in bytes.
+pub const MAX_NOUN: usize = 64;
 /// The prefix of a help-text slot: `help.<family>` is the help text of metric family `<family>`.
 pub const HELP_PREFIX: &str = "help.";
 
@@ -26,7 +37,7 @@ pub const MAX_SLOT: usize = 128;
 /// The longest word, in bytes.
 pub const MAX_WORD: usize = 1024;
 
-/// The Prometheus metric name in a `help.<family>` slot within the [`MAX_SLOT`] byte limit.
+/// The metric family name in a `help.<family>` slot within the [`MAX_SLOT`] byte limit.
 pub fn help_family(slot: &str) -> Option<&str> {
     if slot.len() > MAX_SLOT {
         return None;
@@ -35,7 +46,7 @@ pub fn help_family(slot: &str) -> Option<&str> {
         .filter(|family| metric_name(family))
 }
 
-/// Whether `name` is a Prometheus label name: `[a-zA-Z_][a-zA-Z0-9_]*`, not the reserved `__` prefix.
+/// Whether `name` is a metrics label name: `[a-zA-Z_][a-zA-Z0-9_]*`, not the reserved `__` prefix.
 fn label_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     let first_ok = bytes
@@ -44,7 +55,7 @@ fn label_name(name: &str) -> bool {
     first_ok && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_') && !name.starts_with("__")
 }
 
-/// Whether `family` is a Prometheus metric name: `[a-zA-Z_:][a-zA-Z0-9_:]*`.
+/// Whether `family` is a metrics family name: `[a-zA-Z_:][a-zA-Z0-9_:]*`.
 fn metric_name(family: &str) -> bool {
     let mut bytes = family.bytes();
     let first_ok = bytes
@@ -53,10 +64,19 @@ fn metric_name(family: &str) -> bool {
     first_ok && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b':')
 }
 
+/// Whether `word` is a noun word: 1 to [`MAX_NOUN`] bytes, `[a-z][a-z0-9_-]*`.
+fn noun_word(word: &str) -> bool {
+    let mut bytes = word.bytes();
+    word.len() <= MAX_NOUN
+        && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
 /// Whether `(slot, word)` is one pair a plane may state: a slot core names (one of the constants
 /// above, or [`HELP_PREFIX`] and a metric name), at most [`MAX_SLOT`] bytes, and a word of 1 to
-/// [`MAX_WORD`] bytes with no control character. A label-key slot's word is a Prometheus label
-/// name; the producer drive's word is one too, so it reads the same in every exposition.
+/// [`MAX_WORD`] bytes with no control character. A label-key slot's word is a metrics label
+/// name; the producer drive's word is one too, so it reads the same in every exposition. A noun
+/// slot's word is a noun word (1 to [`MAX_NOUN`] bytes of `[a-z][a-z0-9_-]*`).
 pub fn pair_ok(slot: &str, word: &str) -> bool {
     if slot.len() > MAX_SLOT || word.is_empty() || word.len() > MAX_WORD {
         return false;
@@ -66,6 +86,7 @@ pub fn pair_ok(slot: &str, word: &str) -> bool {
     }
     match slot {
         MEMBER_SET_LABEL | MEMBER_LABEL | PRODUCER_DRIVE => label_name(word),
+        NOUN_MEMBER_SET | NOUN_MEMBER_SETS | NOUN_MEMBER | NOUN_MEMBERS => noun_word(word),
         _ => help_family(slot).is_some(),
     }
 }

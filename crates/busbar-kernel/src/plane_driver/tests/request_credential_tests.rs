@@ -81,7 +81,7 @@ fn admit(
     let routes = RequestRoutes::new("seat", None, None, None).unwrap();
     let receipt = RequestAllocation::new(
         context,
-        Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
+        Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
         1000,
     )
     .unwrap()
@@ -181,7 +181,7 @@ async fn signed_receipt_refuses_a_different_governance_authority_domain() {
     let routes = RequestRoutes::new("seat", None, None, None).unwrap();
     let receipt = RequestAllocation::new(
         ctx.clone(),
-        Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
+        Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
         1000,
     )
     .unwrap()

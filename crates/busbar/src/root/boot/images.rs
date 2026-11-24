@@ -237,20 +237,22 @@ impl FileImages {
     /// kinds and `D_CHECKED_KIND` kinds, its usage classes and whether it declares
     /// `D_LEGACY_CLASS`) becomes its row in `plane_decls()`, linked and dropped in alike. Called by
     /// the start stage beside [`Self::publish_scope_kinds`]. `Err`: two images declare the 1.5.5
-    /// count columns, or an image declares a dialect word (`D_DIALECT`) that an image admitted
+    /// count columns, or an image declares a protocol word (`D_PROVIDER_PROTOCOL`) that an image admitted
     /// before it declares (`DialectWords`: a provider's `protocol` names exactly one plane).
     pub(crate) fn publish_planes(&self) -> Result<(), String> {
         use busbar_kernel::plane_driver::registry::{
             described_plane, install_described_planes, DescribedPlane, DialectWords,
         };
         let mut decls = Vec::new();
+        let mut legacy_names = Vec::new();
+        // The sums each image declares over its own usage classes (`D_UNIT_SUM`), by its instance.
+        let mut sums = Vec::new();
         let mut words = DialectWords::default();
         for (identity, alias) in &self.aliases {
-            let Some(describe) = self
-                .images
-                .described(identity)
-                .and_then(|described| described.plane_describe())
-            else {
+            let Some(described) = self.images.described(identity) else {
+                continue;
+            };
+            let Some(describe) = described.plane_describe() else {
                 continue;
             };
             let instance = if alias.is_empty() {
@@ -296,6 +298,10 @@ impl FileImages {
             let metric_labels: Vec<(&str, &str)> = (describe.metric_labels.iter())
                 .map(|(slot, word)| (&**slot, &**word))
                 .collect();
+            // Where its members and member sets sit, and what a request may need of a member.
+            let member_paths: Vec<&str> = described.all_member_paths().collect();
+            let set_paths: Vec<&str> = described.set_paths().collect();
+            let want_keys: Vec<&str> = describe.want_keys.iter().map(|key| &**key).collect();
             let plane = DescribedPlane {
                 instance,
                 section,
@@ -306,11 +312,41 @@ impl FileImages {
                 record_attributes: &record_attributes,
                 dialects: &dialects,
                 metric_labels: &metric_labels,
+                member_paths: &member_paths,
+                set_paths: &set_paths,
+                want_keys: &want_keys,
             };
+            // The earlier names of its classes (`D_LEGACY_CLASS`), as the kernel's readers resolve them.
+            legacy_names.extend(describe.legacy_classes.iter().map(|(word, class)| {
+                busbar_kernel::governance::units::LegacyName {
+                    word: word.clone(),
+                    class: class.clone(),
+                }
+            }));
+            for sum in &describe.unit_sums {
+                sums.push(busbar_kernel::governance::units::UnitSum {
+                    name: sum.name.clone(),
+                    plane: instance.into(),
+                    fallback: !describe.legacy_classes.is_empty(),
+                    classes: sum.classes.iter().cloned().collect(),
+                });
+            }
             words.admit(&plane)?;
             decls.push(described_plane(&plane));
         }
-        install_described_planes(decls)
+        install_described_planes(decls)?;
+        busbar_kernel::governance::units::install_unit_sums(sums).map_err(|fault| {
+            format!("a plane image declares a unit sum core refuses ({fault:?})")
+        })?;
+        // The first installation stands, as for the plane list: a later publication in one process
+        // (a second start stage) that states a name for another class changes nothing.
+        if let Err(word) = busbar_kernel::governance::units::install_legacy_names(legacy_names) {
+            tracing::warn!(
+                %word,
+                "an earlier class name is already installed for another class; the first stands"
+            );
+        }
+        Ok(())
     }
 
     /// Publish the operator claims of these images' auth images (D-OPERATOR): the start judgement, `--validate`
@@ -726,6 +762,8 @@ pub(crate) fn publish_start() -> Result<(), String> {
     prepared.publish_hooks();
     prepared.publish_scope_kinds();
     prepared.publish_planes()?;
+    // The startup upgrade reads the planes' declarations from these same admitted images.
+    crate::root::migrate::remember_admitted(crate::root::migrate::declared_of(&prepared));
     prepared.publish_operator();
     prepared.publish_native_auth()?;
     let _ = START_IMAGES_GRAMMAR.set(prepared.grammar.clone());

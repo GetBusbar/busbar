@@ -49,8 +49,10 @@ pub fn qualified(term: &str, lane: &str) -> String {
     format!("{term}{PLANE_LANE_SEP}{lane}")
 }
 
-/// The 1.5.5 count columns of a row, by name.
-fn columns(units: &Units) -> [(&'static str, u64); 4] {
+/// The 1.5.5 count columns of a row, by name, in the 1.5.5 column order: the names a plane's
+/// `D_LEGACY_CLASS` map is keyed by.
+#[must_use]
+pub fn columns(units: &Units) -> [(&'static str, u64); 4] {
     [
         ("tokens_input", units.tokens_input),
         ("tokens_output", units.tokens_output),

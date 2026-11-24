@@ -21,6 +21,7 @@ pub mod port_billing;
 pub mod port_carrier;
 pub mod port_channels;
 pub mod port_charge;
+mod port_credential;
 pub mod port_duplex;
 pub mod port_egress;
 pub mod port_fetch;
@@ -73,7 +74,7 @@ pub use far_end::{
 pub use hooks::{CallerKey, CandidateFacts, Constraint, HookJournal, HookRead, HooksRan, Restrict};
 pub use host::{
     engine_host, engine_host_from_handle, live_standing, policy_standing, standing_over,
-    EngineHost, EngineHostImpl, LivePools,
+    EngineHost, EngineHostImpl, LiveMemberSets,
 };
 pub use money::{
     EndPost, FeeRefund, Lane, MeasurementRequestGuard, MeasurementRequestState, ObservationPolicy,

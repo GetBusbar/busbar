@@ -12,7 +12,7 @@ use busbar_kernel_ledger::cost::{whole, Money, MoneyError, Tally, STANDARD_TIER_
 use std::collections::BTreeMap;
 
 fn bucket_money<'a>(
-    model: &CostModel,
+    model: &CostBasis,
     rows: impl IntoIterator<Item = (&'a str, &'a BTreeMap<String, u64>)>,
     billable_requests: u64,
 ) -> Result<Money, MoneyError> {
@@ -45,13 +45,14 @@ fn card(entries: &[(&str, f64, f64)]) -> BTreeMap<String, RateEntryCfg> {
 fn resolve_card_fee(
     rate_card: Option<&BTreeMap<String, RateEntryCfg>>,
     per_request_fee: i64,
-) -> CostModel {
-    CostModel::resolve_parts(rate_card, per_request_fee, &BTreeMap::new())
+) -> CostBasis {
+    CostBasis::resolve_parts(rate_card, per_request_fee, &BTreeMap::new())
 }
 
 fn limit(metric: LimitMetric, amount: u64, per: Option<LimitWindow>) -> LimitCfg {
     LimitCfg {
         selected: None,
+        of: None,
         metric,
         amount,
         per,
@@ -65,11 +66,15 @@ fn limit(metric: LimitMetric, amount: u64, per: Option<LimitWindow>) -> LimitCfg
 #[test]
 fn selected_resource_limits_never_enter_request_money_buckets() {
     let groups = busbar_contract::yaml::from_str("team:\n  limits:\n    - {requests: 9, per: minute}\n    - {id: rpm, upstream_resource: p/r, per_key: true, enforcement: process, requests: 1, per: minute}\n    - {id: tpm, upstream_resource: p/r, per_key: true, enforcement: process, tokens: 2, per: minute}").unwrap();
-    let cost = CostModel::resolve_parts(None, 0, &groups);
+    let cost = CostBasis::resolve_parts(None, 0, &groups);
     let group = cost.group_named("team").unwrap();
     assert_eq!(group.buckets.len(), 1);
     assert_eq!(group.buckets[0].requests_cap, Some(9));
     assert_eq!(group.buckets[0].tokens_cap, None);
+    assert_eq!(
+        group.buckets[0].unit_cap(LimitMetric::Unit("tokens").as_str()),
+        group.buckets[0].tokens_cap
+    );
 }
 
 fn group(parent: Option<&str>, limits: Vec<LimitCfg>) -> GroupCfg {
@@ -226,11 +231,9 @@ fn rate_card_is_sole_cost_source_and_drives_routing_scalar() {
     let scalar = crate::config::rate_entry_per_mtok(&c["gpt-5"]);
     assert!((scalar - 6.25).abs() < f64::EPSILON);
 
-    let err = busbar_contract::yaml::from_str::<crate::config::PoolCfg>(
-        "members:\n  - model: gpt-5\n    cost_per_mtok: 4\n",
-    )
-    .unwrap_err()
-    .to_string();
+    let err = crate::tests::read_pool("members:\n  - model: gpt-5\n    cost_per_mtok: 4\n")
+        .unwrap_err()
+        .to_string();
     assert!(
         err.contains("cost_per_mtok"),
         "the removed member cost key must fail loudly: {err}"
@@ -245,14 +248,14 @@ fn group_limits_resolve_to_per_window_buckets() {
             None,
             vec![
                 limit(LimitMetric::Requests, 10, Some(LimitWindow::Minute)),
-                limit(LimitMetric::Tokens, 500, Some(LimitWindow::Minute)),
+                limit(LimitMetric::Unit("tokens"), 500, Some(LimitWindow::Minute)),
                 limit(LimitMetric::Requests, 1000, Some(LimitWindow::Day)),
                 limit(LimitMetric::Budget, 200, Some(LimitWindow::Month)),
                 limit(LimitMetric::Concurrent, 5, None),
             ],
         ),
     )]);
-    let cm = CostModel::resolve_parts(None, 0, &groups);
+    let cm = CostBasis::resolve_parts(None, 0, &groups);
     let g = cm.group_named("bob").expect("resolved");
     assert!(g.enabled);
     assert_eq!(g.concurrent_cap, Some(5));
@@ -266,6 +269,19 @@ fn group_limits_resolve_to_per_window_buckets() {
     assert_eq!(day.requests_cap, Some(1000));
     let month = g.buckets.iter().find(|b| b.window == "month").unwrap();
     assert_eq!(month.budget_cap, Some(200));
+    for b in &g.buckets {
+        assert_eq!(
+            b.unit_cap(LimitMetric::Unit("tokens").as_str()),
+            b.tokens_cap
+        );
+    }
+    let k = key(Some("bob"));
+    for b in cm.chain_for(&k).expect("resolves").iter() {
+        assert_eq!(
+            b.unit_cap(LimitMetric::Unit("tokens").as_str()),
+            b.tokens_cap
+        );
+    }
 }
 
 #[test]
@@ -282,7 +298,7 @@ fn duplicate_metric_same_window_keeps_the_minimum() {
             ],
         ),
     )]);
-    let cm = CostModel::resolve_parts(None, 0, &groups);
+    let cm = CostBasis::resolve_parts(None, 0, &groups);
     let g = cm.group_named("g").unwrap();
     assert_eq!(g.buckets[0].requests_cap, Some(7));
     assert_eq!(g.concurrent_cap, Some(3));
@@ -309,7 +325,7 @@ fn chain_resolves_key_then_group_window_buckets() {
             ),
         ),
     ]);
-    let cm = CostModel::resolve_parts(None, 0, &groups);
+    let cm = CostBasis::resolve_parts(None, 0, &groups);
     let k = key(Some("growth"));
     let chain = cm.chain_for(&k).expect("resolves");
     let got: Vec<(String, &str, Option<u64>, Option<i64>)> = chain
@@ -350,12 +366,62 @@ fn chain_resolves_key_then_group_window_buckets() {
         (b.requests_cap, b.tokens_cap, b.budget_cap),
         (None, None, None)
     );
+    assert_eq!(
+        b.unit_cap(LimitMetric::Unit("tokens").as_str()),
+        b.tokens_cap
+    );
     assert!(chain.group_indices().is_empty());
 }
 
 #[test]
+fn unit_caps_keep_the_minimum_per_name_and_ride_the_chain() {
+    let total = LimitMetric::Unit("tokens").as_str();
+    let groups = BTreeMap::from([(
+        "widgets".to_string(),
+        group(
+            None,
+            vec![
+                limit(LimitMetric::Unit("tokens"), 900, Some(LimitWindow::Minute)),
+                limit(LimitMetric::Requests, 4, Some(LimitWindow::Minute)),
+                limit(LimitMetric::Unit("tokens"), 300, Some(LimitWindow::Minute)),
+                limit(LimitMetric::Unit("tokens"), 600, Some(LimitWindow::Minute)),
+                limit(LimitMetric::Budget, 70, Some(LimitWindow::Day)),
+            ],
+        ),
+    )]);
+    let cm = CostBasis::resolve_parts(None, 0, &groups);
+    let g = cm.group_named("widgets").unwrap();
+    let minute = g.buckets.iter().find(|b| b.window == "minute").unwrap();
+    assert_eq!(minute.tokens_cap, Some(300));
+    assert_eq!(minute.unit_cap(total), Some(300));
+    assert_eq!(minute.unit_caps.len(), 1, "one entry per name");
+    assert_eq!(minute.unit_cap("gadgets"), None);
+    let day = g.buckets.iter().find(|b| b.window == "day").unwrap();
+    assert!(
+        day.unit_caps.is_empty(),
+        "requests and budget are not count caps here"
+    );
+    assert_eq!(day.unit_cap(total), day.tokens_cap);
+
+    let k = key(Some("widgets"));
+    let chain = cm.chain_for(&k).expect("resolves");
+    let got: Vec<(String, Option<u64>, Option<u64>)> = chain
+        .iter()
+        .map(|b| (b.bucket_id.to_string(), b.unit_cap(total), b.tokens_cap))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("vk_1".to_string(), None, None),
+            ("group:widgets@minute".to_string(), Some(300), Some(300)),
+            ("group:widgets@day".to_string(), None, None),
+        ]
+    );
+}
+
+#[test]
 fn chain_with_missing_group_fails_closed_naming_it() {
-    let cm = CostModel::resolve_parts(None, 0, &BTreeMap::new());
+    let cm = CostBasis::resolve_parts(None, 0, &BTreeMap::new());
     let k = key(Some("ghost"));
     match cm.chain_for(&k) {
         Err(missing) => assert_eq!(missing, "ghost"),
@@ -957,7 +1023,7 @@ fn the_intake_prices_every_money_fixture_rate_at_its_1_5_5_figure() {
 
 /// An omitted (or `null`) `cache_write_utok` means "no separate write tariff": cache writes price
 /// at the entry's `input_utok`, never 0 (CHANGELOG "An unpriced class never silently bills 0";
-/// OpenAI bills writes at or above the input rate). An explicit rate, `0` included (an admin-API or
+/// some providers bill writes at or above the input rate). An explicit rate, `0` included (an admin-API or
 /// version-2-overlay free class), is used as written. Built from config, as a card is.
 #[test]
 fn omitted_cache_write_rate_prices_at_input() {
@@ -1013,4 +1079,122 @@ fn omitted_cache_write_rate_prices_at_input() {
             .get("cache_write_utok"),
         None
     );
+}
+
+// Admission against a named count cap written straight into a resolved bucket: a child of this
+// module because the cap reaches the bucket through the private group list.
+#[path = "../governance/tests/unit_cap_admission_tests.rs"]
+mod unit_cap_admission_tests;
+
+/// `routing_prices` read off each entry's generic price view equals the old reading (each fixed
+/// class by `token_micro_rate`, then every `units` class) bit for bit on every rate the rate card holds,
+/// on the existing fixtures with and without an open class `widgets`. The old reading's only extra
+/// entries are rates the rate card cannot hold, and `routing_price` answers None for those both ways.
+#[test]
+fn routing_prices_from_the_price_view_equal_the_old_reading() {
+    use busbar_kernel_ledger::cost::UnitRate;
+    let with_widgets = |mut entry: RateEntryCfg| {
+        entry
+            .units
+            .insert("widgets".into(), UnitRate::from_nanos(7_000));
+        entry
+    };
+    let mut units_lane = RateEntryCfg::default();
+    for (class, nanos) in RESERVED_UNITS.iter().zip([3_000u64, 15_000, 300]) {
+        units_lane
+            .units
+            .insert((*class).into(), UnitRate::from_nanos(nanos));
+    }
+    let fixtures = [
+        card(&[("m", 2.5, 10.0)])
+            .remove("m")
+            .expect("the fixture lane"),
+        RateEntryCfg {
+            input_utok: 3.0,
+            output_utok: 15.0,
+            cache_read_utok: 0.3,
+            cache_write_utok: None,
+            ..Default::default()
+        },
+        RateEntryCfg {
+            input_utok: 3.0,
+            output_utok: 15.0,
+            cache_read_utok: 0.3,
+            cache_write_utok: Some(3.75),
+            ..Default::default()
+        },
+        RateEntryCfg {
+            input_utok: 2.5,
+            output_utok: 10.0,
+            cache_write_utok: Some(3.125),
+            ..Default::default()
+        },
+        RateEntryCfg {
+            input_utok: 0.0015,
+            output_utok: 0.0014,
+            cache_read_utok: 0.002,
+            cache_write_utok: Some(0.0),
+            ..Default::default()
+        },
+        RateEntryCfg::default(),
+        units_lane,
+    ];
+    for fixture in fixtures {
+        for entry in [fixture.clone(), with_widgets(fixture)] {
+            let old: BTreeMap<String, f64> =
+                RESERVED_UNITS
+                    .iter()
+                    .filter_map(|class| {
+                        entry
+                            .token_micro_rate(class)
+                            .map(|price| ((*class).to_owned(), price))
+                    })
+                    .chain(entry.units.iter().map(|(class, price)| {
+                        (class.clone(), price.nanos_per_unit() as f64 / 1_000.0)
+                    }))
+                    .collect();
+            let rate_card = BTreeMap::from([("m".to_string(), entry.clone())]);
+            let cm = resolve_card_fee(Some(&rate_card), 0);
+            let new = &cm.routing_prices["m"];
+            for (class, price) in new.iter() {
+                assert_eq!(
+                    old.get(class).map(|old| old.to_bits()),
+                    Some(price.to_bits()),
+                    "{class} of {entry:?}"
+                );
+            }
+            let priced = |class: &str| {
+                cm.card()
+                    .lane_rates("m")
+                    .is_some_and(|rates| rates.class_priced(class))
+            };
+            let classes: std::collections::BTreeSet<&str> = old
+                .keys()
+                .chain(new.keys())
+                .map(String::as_str)
+                .chain(["widgets", "gadgets"])
+                .collect();
+            for class in classes {
+                if old.contains_key(class) && !new.contains_key(class) {
+                    assert!(
+                        !priced(class),
+                        "only a refused rate drops: {class} of {entry:?}"
+                    );
+                }
+                let old_answer = old
+                    .get(class)
+                    .copied()
+                    .filter(|_| priced(class))
+                    .filter(|price| price.is_finite() && *price >= 0.0);
+                assert_eq!(
+                    cm.routing_price("m", class).map(f64::to_bits),
+                    old_answer.map(f64::to_bits),
+                    "{class} of {entry:?}"
+                );
+            }
+            if entry.units.contains_key("widgets") {
+                assert_eq!(cm.routing_price("m", "widgets"), Some(7.0));
+            }
+        }
+    }
 }

@@ -90,11 +90,6 @@ fn unpack_checked(
 pub struct RootAdmission;
 
 impl PluginAdmission for RootAdmission {
-    /// No linked row states a door Statement: every linked plugin is a MIN-3 image.
-    fn linked_configuration(&self) -> Vec<Stated> {
-        Vec::new()
-    }
-
     fn loaded_configuration(
         &self,
         registry: &dyn busbar_contract::plugin_rows::PluginRows,
@@ -206,12 +201,12 @@ impl PluginAdmission for RootAdmission {
                 )));
             }
         }
-        // No linked row of the old interface serves a dropped-in manifest in its place.
+        // No admitted image of the old interface serves this manifest in its place.
         Ok(Admitted {
             stated: stated(manifest).map_err(Refusal::Validation)?,
             judged,
             verification,
-            linked_serves: false,
+            already_served: false,
         })
     }
 
@@ -662,7 +657,8 @@ mod inspect_tests {
                 crate::root::test_plugins::BUILD_LOADER_EXAMPLES,
             )
         });
-        let manifest = crate::root::test_plugins::native_manifest("store", &path, "acme");
+        let manifest =
+            crate::root::test_plugins::native_manifest_pack_refuses("store", &path, "acme");
         let name = manifest.name.clone();
         let lib = std::fs::read(&path).expect("the bomb image reads");
         let tarball = crate::root::loader::tarball::package(&manifest, "lib.so", &lib)
@@ -708,7 +704,8 @@ mod inspect_tests {
         });
         let lib = std::fs::read(&path).expect("the bomb image reads");
         let key = SigningKey::from_bytes(&[0x44; 32]);
-        let manifest = crate::root::test_plugins::native_manifest("store", &path, "acme");
+        let manifest =
+            crate::root::test_plugins::native_manifest_pack_refuses("store", &path, "acme");
         let name = manifest.name.clone();
         let manifest = sign(&key, manifest, &lib);
         let tarball = crate::root::loader::tarball::package(&manifest, "lib.so", &lib)

@@ -42,7 +42,7 @@ async fn a_native_unit_open_at_exit_is_reported_once_and_an_ended_one_is_not() {
     // A second binding of the same seam (a candidate rebuilt over it) must not list it twice.
     node.bind_native_money(&money);
 
-    let cost = Arc::new(busbar_kernel::cost::CostModel::resolve_parts(
+    let cost = Arc::new(busbar_kernel::cost::CostBasis::resolve_parts(
         None,
         0,
         &std::collections::BTreeMap::new(),

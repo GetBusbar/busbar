@@ -9,7 +9,7 @@
 pub mod runtime;
 
 use crate::{
-    config::card::{sha256, CardFields},
+    config::card::{sha256, RateCardFields},
     persistence::{
         commit::SubmitResult,
         facade::{AccessError, CoreStore, PendingId, Submission},
@@ -148,7 +148,7 @@ pub struct StoredEntry {
     /// `planes.<p>.rate_card`, ...).
     pub set_fields: Vec<String>,
     /// The whole rate card.
-    pub card: CardFields,
+    pub card: RateCardFields,
     /// An optional signed-correction envelope, as opaque bytes.
     pub correction: Option<Vec<u8>>,
 }
@@ -204,7 +204,7 @@ impl StoredEntry {
                 json.v
             ));
         }
-        let rate_card = CardFields::from_bytes(
+        let rate_card = RateCardFields::from_bytes(
             &busbar_contract::json::to_vec(&json.card)
                 .map_err(|e| format!("rate-card entry {key}: {e}"))?,
         )?;
@@ -306,7 +306,7 @@ pub struct Snapshot {
 impl Snapshot {
     /// Preserve the old key ordering, opening arbitration, amendments and voids.
     /// The runtime supplies its existing rate/class registration conversion.
-    pub fn history(&self, rate_card: impl Fn(&CardFields) -> RateCard) -> History {
+    pub fn history(&self, rate_card: impl Fn(&RateCardFields) -> RateCard) -> History {
         self.resolve(None, &rate_card)
     }
 
@@ -315,7 +315,7 @@ impl Snapshot {
         &self,
         node: u64,
         own: Option<EntryKey>,
-        rate_card: impl Fn(&CardFields) -> RateCard,
+        rate_card: impl Fn(&RateCardFields) -> RateCard,
     ) -> History {
         let opening = own
             .and_then(|key| self.entries.get(&key))
@@ -335,7 +335,7 @@ impl Snapshot {
     fn resolve(
         &self,
         own_opening: Option<EntryKey>,
-        rate_card: &impl Fn(&CardFields) -> RateCard,
+        rate_card: &impl Fn(&RateCardFields) -> RateCard,
     ) -> History {
         let winner =
             own_opening.or_else(|| self.entries.values().find(|e| is_opening(e)).map(|e| e.key));

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! `no-stubs` (RULES A.5/A.6, busbar#284): a stub or a skipped test is not a finished one, so no first-party
-//! Rust file under `crates/` or `tools/` invokes `todo!` or `unimplemented!`, and no file under `crates/`
+//! Rust file under `crates/` or the repo's utility crates invokes `todo!` or `unimplemented!`, and no file under `crates/`
 //! carries `#[ignore]` (also through `cfg_attr`), with one exception: the cost-measurement tests that a named
 //! CI job runs explicitly (NO-SKIP-CIJOBS) are listed in [`ALLOWED_IGNORES`], each file for the stated number
 //! of tests. The list only shrinks: an entry whose file holds no ignore any more is itself a finding.

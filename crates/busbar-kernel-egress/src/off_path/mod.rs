@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE EGRESS REQUEST-PATH MODULES' OFF-PATH CODE: what they need built once per configuration (a
-//! pool and its members, as the pool configuration is loaded), never per request. It sits outside
+//! member set and its members, as the plane's member-set configuration is loaded), never per request. It sits outside
 //! the request-path marker because it does not run per request; the request path only reads what
 //! it built.
 

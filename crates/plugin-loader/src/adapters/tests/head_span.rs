@@ -13,15 +13,24 @@ use busbar_ports::plane::HeadSpan;
 const POST: u32 = 1 << 2;
 const BAD: DescribeInvalid = DescribeInvalid("describe.head_span");
 
-/// One declared data route (id `route`) with its admission (scope walk, money unit, shared callers).
+/// One declared data route (id `route`, caller class HOLDER) with its admission (scope walk, money
+/// unit, shared callers).
 fn route(r: &mut Reply, route: u32, pattern: &[u8]) {
     let rec = p::RouteRec {
         route,
         methods: POST,
         flags: 0,
-        auth: p::AUTH_PRINCIPAL,
+        auth: 0,
     };
     r.put_pod_tail(t::D_ROUTE, &rec, pattern).unwrap();
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route,
+            class: p::CALLER_HOLDER,
+        },
+    )
+    .unwrap();
     let mut admission = Vec::new();
     for word in [route, 2, 2, 1] {
         admission.extend_from_slice(&word.to_le_bytes());
@@ -75,7 +84,7 @@ fn stated_head_rules_are_kept_in_describe_order() {
         &mut r,
         &[
             Part::Text(t::HS_FIELD, "authorization"),
-            Part::Text(t::HS_PREFIX, "AWS4-HMAC-SHA256"),
+            Part::Text(t::HS_PREFIX, "example-prefix"),
             Part::Route(1, 0),
             Part::Route(2, 1),
         ],
@@ -84,7 +93,7 @@ fn stated_head_rules_are_kept_in_describe_order() {
         &mut r,
         &[
             Part::Text(t::HS_FIELD, "x-goog-api-key"),
-            Part::Text(t::HS_SPAN, "gemini_ingress"),
+            Part::Text(t::HS_SPAN, "example_ingress"),
             Part::Route(1, 0),
         ],
     );
@@ -94,14 +103,14 @@ fn stated_head_rules_are_kept_in_describe_order() {
         [
             HeadSpan {
                 field: "authorization".into(),
-                prefix: Some("AWS4-HMAC-SHA256".into()),
+                prefix: Some("example-prefix".into()),
                 span: None,
                 routes: vec![(1, false), (2, true)].into(),
             },
             HeadSpan {
                 field: "x-goog-api-key".into(),
                 prefix: None,
-                span: Some("gemini_ingress".into()),
+                span: Some("example_ingress".into()),
                 routes: vec![(1, false)].into(),
             },
         ]
@@ -122,7 +131,7 @@ fn a_rule_off_its_grammar_is_refused() {
     let refused: [&[Part<'_>]; 9] = [
         &[Part::Text(t::HS_FIELD, ""), Part::Route(1, 0)],
         &[Part::Text(t::HS_FIELD, "X-Goog-Api-Key"), Part::Route(1, 0)],
-        &[Part::Text(t::HS_FIELD, "x_goog"), Part::Route(1, 0)],
+        &[Part::Text(t::HS_FIELD, "x_example"), Part::Route(1, 0)],
         &[Part::Text(t::HS_FIELD, &long_field), Part::Route(1, 0)],
         &[
             Part::Text(t::HS_FIELD, "authorization"),

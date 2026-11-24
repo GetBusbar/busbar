@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The card history's off-path pieces: a card entry's metering identity, spelled into the owned
+//! The rate card history's off-path pieces: a rate card entry's metering identity, spelled into the owned
 //! `pricing_version` field a unit checkpoint's count rows carry (once per checkpoint), and the
 //! upkeep of the index of which live entries price an instant (once per history write: a
 //! configuration write, an amendment, a void or a fleet read). Never per request.

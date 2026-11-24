@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Transient source spelling custody for document edits. YAML's streaming reader can deserialize
+//! Transient source spelling custody for document edits. YAML's event reader can deserialize
 //! an implicit scalar as a String, so normalizing TRUE or 0x10 changes an omitted String value.
 
 use std::collections::{BTreeMap, HashSet};

@@ -17,9 +17,10 @@ use busbar_contract::transport::codes::{
 };
 use busbar_plugin_abi::host_side::caller::Accept;
 use busbar_plugin_abi::plane::{
-    ATT_HARD, ATT_RETRY, CARRIER_GRPC, CARRIER_HTTP, FC_BILLING, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN,
-    FC_RATE_LIMIT, FC_RETRY_ELSEWHERE, FC_SERVER, OUTBOUND_NONE,
+    ATT_HARD, ATT_RETRY, FC_BILLING, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN, FC_RATE_LIMIT,
+    FC_RETRY_ELSEWHERE, FC_SERVER, OUTBOUND_NONE,
 };
+use busbar_ports::plane::core_carrier;
 
 use super::{is_request_of, request_of, route_of, EgressWalk, MemberTarget, WalkMembers, WalkSend};
 use crate::plane_driver::far_end::{dial_admitted, UnitRoute};
@@ -71,6 +72,12 @@ impl FarEnd for Fake {
     async fn send(&self, _: &Pass<Route>, request: OutboundRequest) -> bool {
         self.sent.lock().unwrap().push(request);
         !self.refuse_send
+    }
+
+    /// A further exchange on the member whose response completed (`WalkSend::open` after the first,
+    /// T149): the real far end re-admits it and sends; this one sends it as it sends the first.
+    async fn followup(&self, token: &Pass<Route>, request: OutboundRequest) -> bool {
+        self.send(token, request).await
     }
 
     async fn next(&self, _: &Pass<Route>) -> Option<FarPiece> {
@@ -558,7 +565,7 @@ fn is_request_of_agrees_with_building_the_request_and_comparing_it() {
         }
         // Carrier and missing parts: nothing is built, nothing matches.
         let grpc = UpExchange {
-            carrier: CARRIER_GRPC,
+            carrier: core_carrier::GRPC,
             ..rich.clone()
         };
         assert!(!is_request_of(&built, "lane:a", "pool", &grpc));
@@ -573,7 +580,7 @@ fn is_request_of_agrees_with_building_the_request_and_comparing_it() {
 #[test]
 fn an_exchange_this_carrier_does_not_send_is_not_a_request() {
     let grpc = UpExchange {
-        carrier: CARRIER_GRPC,
+        carrier: core_carrier::GRPC,
         ..exchange()
     };
     assert!(request_of(&"a".into(), &"p".into(), 1, grpc.clone()).is_none());
@@ -583,7 +590,7 @@ fn an_exchange_this_carrier_does_not_send_is_not_a_request() {
     };
     assert!(request_of(&"a".into(), &"p".into(), 1, no_path.clone()).is_none());
     let http = UpExchange {
-        carrier: CARRIER_HTTP,
+        carrier: core_carrier::HTTP,
         ..exchange()
     };
     assert!(request_of(&"a".into(), &"p".into(), 1, http).is_some());
@@ -645,7 +652,7 @@ fn trailing_fields_are_their_own_chunk() {
         let mut pieces = fake.pieces.lock().unwrap();
         pieces.push_back(Some(head_piece(200)));
         pieces.push_back(Some(FarPiece {
-            bytes: b"grpc-status: 0\r\n".to_vec(),
+            bytes: b"example-status: 0\r\n".to_vec(),
             fields: true,
             last: true,
             ..FarPiece::default()
@@ -656,7 +663,7 @@ fn trailing_fields_are_their_own_chunk() {
         let mut open = finish(send.open(&member, exchange())).unwrap();
         assert_eq!(
             finish(open.rest.next()).unwrap(),
-            Some(Chunk::Trailers(b"grpc-status: 0\r\n".to_vec()))
+            Some(Chunk::Trailers(b"example-status: 0\r\n".to_vec()))
         );
         assert_eq!(finish(open.rest.next()).unwrap(), None);
     });
@@ -1010,7 +1017,7 @@ async fn probe_round(
     let probes = crate::plane_driver::port_probes::PortProbes::new(
         Arc::new(ProbePlane(reads)),
         Arc::new(probe_walk(&rig)),
-        "openai".into(),
+        "alpha".into(),
         "probe-model".into(),
         Arc::new(NoEffects),
     );
@@ -1205,7 +1212,7 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
     use crate::plane_driver::port_upstream::TargetIdentity;
     let model = |name: &str| Candidate {
         identity: TargetIdentity::Catalog {
-            wire_format: "openai".into(),
+            wire_format: "alpha".into(),
             wire_name: "wire-model".into(),
         },
         qualified_member: format!("models{}{name}", crate::governance::PLANE_LANE_SEP).into(),
@@ -1226,7 +1233,7 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
         None,
         &std::collections::BTreeMap::from([("models".to_string(), plane_card)]),
     );
-    let cost = crate::cost::CostModel::resolve_parts(card.as_ref(), 0, &Default::default());
+    let cost = crate::cost::CostBasis::resolve_parts(card.as_ref(), 0, &Default::default());
 
     let priced = model("priced");
     assert_eq!(
@@ -1382,6 +1389,14 @@ mod staged_attempt_caps {
             schema: SCHEMA.into(),
             member_paths: vec!["/models/*".into()],
             group_paths: vec!["/*".into()],
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            want_keys: vec!["context_max".into()],
+            settings_schema: Some(super::LLM_SETTINGS_SCHEMA.into()),
         }];
         let resolved = crate::config::resolve_with_provider_planes(&deploy, &definitions, &planes)
             .unwrap_or_else(|errors| panic!("{errors:?}"));
@@ -1452,7 +1467,7 @@ mod walked_breaker {
     const DEST: DestinationId = DestinationId::new(1);
 
     /// The production breaker unit, bound as `root::adapters::BreakerAdapter` binds it (every pool cell and
-    /// the default cell on the default ladder, `store::pool_breaker_cfg(None)`), recording every clock
+    /// the default cell on the default ladder, `store::set_breaker_cfg(None)`), recording every clock
     /// reading it is handed and what for.
     struct Walked {
         unit: BreakerUnit,
@@ -1464,7 +1479,7 @@ mod walked_breaker {
         fn new() -> Arc<Self> {
             Arc::new(Self {
                 unit: BreakerUnit::new(),
-                cfg: crate::store::pool_breaker_cfg(None),
+                cfg: crate::store::set_breaker_cfg(None),
                 told: Mutex::default(),
             })
         }
@@ -2066,7 +2081,7 @@ mod walked_breaker {
 }
 
 /// A Verify whose trust book holds `member` of plane instance `seat` as a counterparty it has
-/// never sighted, so the operator has approved nothing of it (A2A-CONNECT-SIGHT).
+/// never sighted, so the operator has approved nothing of it (CONNECT-SIGHT).
 fn holding_unsighted(member: &str) -> crate::plane_driver::verify_step::SeatVerify {
     let book = crate::trust::book::TrustBook::default();
     let instance: std::sync::Arc<str> = std::sync::Arc::from("seat");
@@ -2166,12 +2181,11 @@ fn a_sighting_fetch_stated_outside_an_operator_egress_reaches_no_member() {
     assert!(cell.lock().unwrap().is_some(), "nothing was picked");
 }
 
-/// A sighting fetch is the plane's own listing request, plane-neutral (an agent card's GET, a tool
-/// server's `tools/list` POST): one plain HTTP request and reply is sent and its reply read; a
-/// WebSocket handshake, another carrier or a message on the exchange is never sent.
+/// A sighting fetch is the plane's own listing request, plane-neutral (a listing document's GET, a
+/// list-request POST): one plain HTTP request and reply is sent and its reply read; a
+/// message-transport handshake, another carrier or a message on the exchange is never sent.
 #[test]
 fn a_sighting_fetch_sends_only_plain_http_exchanges() {
-    use busbar_plugin_abi::plane::CARRIER_WEBSOCKET;
     let fake = picking(Fake::default());
     {
         let mut pieces = fake.pieces.lock().unwrap();
@@ -2192,13 +2206,13 @@ fn a_sighting_fetch_sends_only_plain_http_exchanges() {
     let mut send = walk.sender();
     for refused in [
         UpExchange {
-            carrier: CARRIER_WEBSOCKET,
+            carrier: core_carrier::WEBSOCKET,
             method: Some("GET".into()),
             body: Vec::new(),
             ..exchange()
         },
         UpExchange {
-            carrier: CARRIER_GRPC,
+            carrier: core_carrier::GRPC,
             ..exchange()
         },
         UpExchange {
@@ -2234,5 +2248,91 @@ fn a_sighting_fetch_sends_only_plain_http_exchanges() {
     let sent = walk.far().unwrap().sent.lock().unwrap();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0].verb, b"GET".to_vec());
+    assert_eq!(sent[1].verb, b"POST".to_vec());
+}
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
+
+/// Every exchange of a sighting fetch is one plain request and reply (W_SIGHT), the further ones the
+/// plane opens on the member too: the next page of its listing, or the session handshake a tool server
+/// needs before it lists (`initialize`), is sent as the first was. A further exchange that is a
+/// stream, another carrier or a message is never sent.
+#[test]
+fn a_sighting_fetch_sends_a_further_plain_exchange_and_nothing_else() {
+    let fake = picking(Fake::default());
+    {
+        let mut pieces = fake.pieces.lock().unwrap();
+        for _ in 0..2 {
+            pieces.push_back(Some(head_piece(200)));
+            pieces.push_back(Some(body_piece(b"{}", true)));
+        }
+    }
+    let tok = token();
+    let cell = Mutex::new(Some(fake));
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
+    let verify = holding_unsighted("a");
+    let walk = EgressWalk::new(&make, &tok, &target_for, &verify).operator_sighting();
+    let mut members = walk.members();
+    let member = finish(members.next(&operator_wants(true))).expect("the member is sighted");
+    let mut send = walk.sender();
+    {
+        let mut first = finish(send.open(&member, exchange())).expect("the listing is sent");
+        assert_eq!(first.status, 200);
+        assert_eq!(
+            finish(first.rest.next()).unwrap(),
+            Some(Chunk::Body(b"{}".to_vec()))
+        );
+        assert_eq!(finish(first.rest.next()).unwrap(), None);
+    }
+    for refused in [
+        UpExchange {
+            id: 1,
+            carrier: core_carrier::WEBSOCKET,
+            method: Some("GET".into()),
+            body: Vec::new(),
+            ..exchange()
+        },
+        UpExchange {
+            id: 1,
+            carrier: core_carrier::GRPC,
+            ..exchange()
+        },
+        UpExchange {
+            id: 1,
+            msgs: vec![(0, b"m".to_vec())],
+            ..exchange()
+        },
+    ] {
+        assert!(
+            matches!(finish(send.follow(&member, refused)), Err(SendFailed)),
+            "a further exchange of a sighting fetch is a plain request and reply or nothing"
+        );
+    }
+    assert_eq!(
+        walk.far().unwrap().sent.lock().unwrap().len(),
+        1,
+        "no refused further exchange is dialled"
+    );
+    let further = UpExchange {
+        id: 1,
+        body: br#"{"method":"initialize"}"#.to_vec(),
+        ..exchange()
+    };
+    {
+        let mut next =
+            finish(send.follow(&member, further)).expect("a plain further exchange is sent");
+        assert_eq!(next.status, 200);
+        assert_eq!(
+            finish(next.rest.next()).unwrap(),
+            Some(Chunk::Body(b"{}".to_vec()))
+        );
+    }
+    let sent = walk.far().unwrap().sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].verb, b"POST".to_vec());
 }

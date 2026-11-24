@@ -3,7 +3,7 @@
 
 //! The kernel services the core-resolved intents run on (IF §12.1, §12.11): what [`KernelIntents`] holds beside
 //! its records, push queue and signals. A service not installed answers its fail-closed value (no grant, an
-//! internal destination, a refused mint), never an unchecked yes.
+//! internal destination, a refused issue), never an unchecked yes.
 //!
 //! [`KernelIntents`]: super::port_intents::KernelIntents
 
@@ -13,7 +13,6 @@ use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 
 use super::plane_judge::PlaneJudge;
 use super::port_channels::Held;
-use super::port_intents::PoolHealth;
 use crate::channels::ChannelMsg;
 use crate::media::{DatagramCarrier, MediaBridge, Rendezvous};
 use crate::plane_grants::{Entitlements, HostSigner, Tickets};
@@ -26,11 +25,11 @@ pub struct Services {
     pub entitlements: Option<Arc<dyn Entitlements>>,
     /// JUDGE (§12.1).
     pub judge: Option<PlaneJudge>,
-    /// MINT (§12.11).
+    /// I_ISSUE_FOR_RESOURCE (§12.11): the credential issuing store.
     pub tickets: Option<Arc<dyn Tickets>>,
     /// SIGN (§12.11).
     pub signer: Option<Arc<dyn HostSigner>>,
-    /// CONNECT (§12.12).
+    /// The connections store behind RF_CONNECT_URL and connection status (§12.12).
     pub connections:
         Option<Arc<crate::connections::StoreConnections<Arc<crate::plugin_records::StoreRecords>>>>,
     /// SIGHT and TRUST (§12.14).
@@ -39,15 +38,8 @@ pub struct Services {
     pub media: Option<Arc<Rendezvous<dyn DatagramCarrier>>>,
     /// OBS_SCOPE and OBSERVE (§12.4).
     pub observations: Option<Arc<dyn UsageObservations>>,
-    /// POOL_HEALTH: the live lane state of the serving generation's pools.
-    pub pools: Option<Arc<dyn PoolHealthRead>>,
-}
-
-/// POOL_HEALTH's reader (IF §8.6 round 16): one pool's health as the serving generation's lane store holds it
-/// now, read at one clock reading. Errors are generic REFUSED codes: `R_NOT_FOUND` when the serving generation
-/// configures no such pool, `R_UNSUPPORTED` when no generation is serving yet.
-pub trait PoolHealthRead: Send + Sync {
-    fn pool_health(&self, pool: &str) -> Result<PoolHealth, u32>;
+    /// Member-set health: the live lane state of the serving generation's member sets.
+    pub pools: Option<Arc<super::LiveMemberSets>>,
 }
 
 /// Decoded from one OBSERVE (counts are (class, amount, scale) of declared classes).

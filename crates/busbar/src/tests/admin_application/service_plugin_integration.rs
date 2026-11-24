@@ -28,14 +28,11 @@ fn fixture_publisher_key() -> busbar_plugin_loader::sign::SigningKey {
     plugins::key(0x5a)
 }
 
-/// The actual distinct MySQL Store an upload test publishes, admitted for the fixture publisher
+/// The distinct second fixture Store an upload test publishes, admitted for the fixture publisher
 /// as an operator would list it (an upload carries no `plugins.fetch` pin, so the trust policy
 /// judges it by its publisher alone).
-fn trust_the_mysql_upload(config: &mut PluginsCfg) {
-    let path = std::path::PathBuf::from(
-        std::env::var_os("BUSBAR_TEST_MYSQL_CDYLIB")
-            .expect("BUSBAR_TEST_MYSQL_CDYLIB names the actual distinct MySQL Store cdylib"),
-    );
+fn trust_the_second_store_upload(config: &mut PluginsCfg) {
+    let path = plugins::fixture_store_second_library();
     let name = plugins::native_image(&path).name;
     config
         .trust
@@ -130,7 +127,7 @@ impl PluginAdmission for InventoryReads {
 #[tokio::test]
 async fn install_answers_the_admissions_refusals_in_their_classes() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -152,7 +149,7 @@ async fn install_answers_the_admissions_refusals_in_their_classes() {
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -221,7 +218,7 @@ async fn install_answers_the_admissions_refusals_in_their_classes() {
 #[tokio::test]
 async fn install_catalog_remove_roundtrip() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -243,7 +240,7 @@ async fn install_catalog_remove_roundtrip() {
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -281,10 +278,7 @@ async fn install_catalog_remove_roundtrip() {
         .build()
         .unwrap();
 
-    let upload_path = std::path::PathBuf::from(
-        std::env::var_os("BUSBAR_TEST_MYSQL_CDYLIB")
-            .expect("BUSBAR_TEST_MYSQL_CDYLIB names the actual distinct MySQL Store cdylib"),
-    );
+    let upload_path = plugins::fixture_store_second_library();
     // The native manifest completes only when the image's stamp states a Store.
     let upload = crate::root::test_plugins::native_manifest(
         "store",
@@ -358,7 +352,7 @@ async fn install_catalog_remove_roundtrip() {
 #[tokio::test]
 async fn remove_filesystem_failure_is_internal_error() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -380,7 +374,7 @@ async fn remove_filesystem_failure_is_internal_error() {
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -460,7 +454,7 @@ async fn remove_filesystem_failure_is_internal_error() {
 #[tokio::test]
 async fn catalog_repeat_gets_reuse_the_cached_scan() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -482,7 +476,7 @@ async fn catalog_repeat_gets_reuse_the_cached_scan() {
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -523,7 +517,7 @@ async fn catalog_repeat_gets_reuse_the_cached_scan() {
     }));
     let observed: &'static InventoryReads = observed;
     app.plugin_admission = Some(observed);
-    trust_the_mysql_upload(&mut app.plugins_cfg);
+    trust_the_second_store_upload(&mut app.plugins_cfg);
     let served = prepared.serve(app).await;
     let (addr, server, _book) = served.into_parts();
     let client = reqwest::Client::builder()
@@ -551,10 +545,7 @@ async fn catalog_repeat_gets_reuse_the_cached_scan() {
         1,
         "five unchanged GETs cost exactly one actual inventory scan"
     );
-    let upload_path = std::path::PathBuf::from(
-        std::env::var_os("BUSBAR_TEST_MYSQL_CDYLIB")
-            .expect("BUSBAR_TEST_MYSQL_CDYLIB names the actual distinct MySQL Store cdylib"),
-    );
+    let upload_path = plugins::fixture_store_second_library();
     // The native manifest completes only when the image's stamp states a Store.
     let upload = crate::root::test_plugins::native_manifest(
         "store",
@@ -599,7 +590,7 @@ async fn catalog_repeat_gets_reuse_the_cached_scan() {
 #[tokio::test]
 async fn catalog_unreadable_dir_does_not_serve_stale_cache() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -621,7 +612,7 @@ async fn catalog_unreadable_dir_does_not_serve_stale_cache() {
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -721,7 +712,7 @@ async fn catalog_unreadable_dir_does_not_serve_stale_cache() {
 #[tokio::test]
 async fn list_plugins_store_single_flights_concurrent_misses() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -743,7 +734,7 @@ async fn list_plugins_store_single_flights_concurrent_misses() {
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -828,7 +819,7 @@ async fn list_plugins_store_single_flights_concurrent_misses() {
 #[tokio::test]
 async fn store_plugin_catalog_async_survives_a_spawn_blocking_panic() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -850,7 +841,7 @@ async fn store_plugin_catalog_async_survives_a_spawn_blocking_panic() {
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -937,7 +928,7 @@ async fn store_plugin_catalog_async_survives_a_spawn_blocking_panic() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn list_plugins_store_scan_does_not_park_the_reactor() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -959,7 +950,7 @@ async fn list_plugins_store_scan_does_not_park_the_reactor() {
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -1057,7 +1048,7 @@ async fn list_plugins_store_scan_does_not_park_the_reactor() {
 #[tokio::test]
 async fn store_plugin_catalog_async_times_out_when_gate_is_held() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -1079,7 +1070,7 @@ async fn store_plugin_catalog_async_times_out_when_gate_is_held() {
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -1196,7 +1187,7 @@ async fn store_plugin_catalog_async_times_out_when_gate_is_held() {
 #[tokio::test]
 async fn the_store_catalog_heads_with_the_linked_store_rows() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -1218,7 +1209,7 @@ async fn the_store_catalog_heads_with_the_linked_store_rows() {
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -1295,7 +1286,7 @@ async fn the_store_catalog_heads_with_the_linked_store_rows() {
 #[tokio::test]
 async fn validate_config_pins_the_scan_to_the_running_plugins_dir() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -1317,7 +1308,7 @@ async fn validate_config_pins_the_scan_to_the_running_plugins_dir() {
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -1383,7 +1374,7 @@ async fn validate_config_pins_the_scan_to_the_running_plugins_dir() {
 #[tokio::test]
 async fn validate_config_waits_on_the_plugin_scan_gate_and_runs_off_the_reactor() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -1405,7 +1396,7 @@ async fn validate_config_waits_on_the_plugin_scan_gate_and_runs_off_the_reactor(
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -1512,7 +1503,7 @@ async fn validate_config_waits_on_the_plugin_scan_gate_and_runs_off_the_reactor(
 #[tokio::test]
 async fn every_admin_trust_moment_resolves_through_the_snapshots_builder() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -1534,7 +1525,7 @@ async fn every_admin_trust_moment_resolves_through_the_snapshots_builder() {
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -1666,7 +1657,7 @@ async fn every_admin_trust_moment_resolves_through_the_snapshots_builder() {
 #[tokio::test]
 async fn rollback_reads_the_target_and_merges_pins() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -1688,7 +1679,7 @@ async fn rollback_reads_the_target_and_merges_pins() {
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -1838,7 +1829,7 @@ async fn rollback_reads_the_target_and_merges_pins() {
 #[tokio::test]
 async fn install_filesystem_failures_are_internal_errors() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -1860,7 +1851,7 @@ async fn install_filesystem_failures_are_internal_errors() {
     );
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -1894,10 +1885,10 @@ async fn install_filesystem_failures_are_internal_errors() {
     std::fs::create_dir(&publish_dir).unwrap();
     std::fs::create_dir(publish_dir.join("plugin.tar.gz")).unwrap();
     app.plugins_dir = publish_dir.clone();
-    trust_the_mysql_upload(&mut app.plugins_cfg);
+    trust_the_second_store_upload(&mut app.plugins_cfg);
     let served = prepared.serve(app).await;
     // Each later variant is the served deployment's next generation with one field changed (and
-    // the MySQL upload trusted, as the boot App was), published on the same native listeners.
+    // the second Store upload trusted, as the boot App was), published on the same native listeners.
     let base_app = served.current();
     let (addr, server, served) = served.into_parts();
     let client = reqwest::Client::builder()
@@ -1905,10 +1896,7 @@ async fn install_filesystem_failures_are_internal_errors() {
         .build()
         .unwrap();
 
-    let upload_path = std::path::PathBuf::from(
-        std::env::var_os("BUSBAR_TEST_MYSQL_CDYLIB")
-            .expect("BUSBAR_TEST_MYSQL_CDYLIB names the actual distinct MySQL Store cdylib"),
-    );
+    let upload_path = plugins::fixture_store_second_library();
     // The native manifest completes only when the image's stamp states a Store.
     let upload = crate::root::test_plugins::native_manifest(
         "store",
@@ -1953,7 +1941,7 @@ async fn install_filesystem_failures_are_internal_errors() {
         .publish_variant(move |next| {
             next.plugins_dir = blocked;
             next.plugin_admission = Some(observed);
-            trust_the_mysql_upload(&mut next.plugins_cfg);
+            trust_the_second_store_upload(&mut next.plugins_cfg);
         })
         .await;
     let blocked_addr = addr;
@@ -1983,7 +1971,7 @@ async fn install_filesystem_failures_are_internal_errors() {
     served
         .publish_variant(|next| {
             next.plugins_dir = base_plugins_dir;
-            trust_the_mysql_upload(&mut next.plugins_cfg);
+            trust_the_second_store_upload(&mut next.plugins_cfg);
         })
         .await;
     std::fs::remove_file(directory.join("store.tar.gz")).unwrap();

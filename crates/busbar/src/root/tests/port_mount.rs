@@ -11,7 +11,7 @@ use busbar_contract::route::{
     METHOD_DELETE, METHOD_GET, METHOD_HEAD, METHOD_PATCH, METHOD_POST, METHOD_PUT,
 };
 use busbar_kernel::plane_driver::port_session::ToClient;
-use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_TICKET};
+use busbar_ports::plane::route_who::{OPTIONAL, PRINCIPAL, PUBLIC, TICKET};
 
 use super::*;
 
@@ -34,29 +34,26 @@ fn the_method_mask_mounts_the_five_verbs_and_drops_the_rest() {
 
 #[test]
 fn only_a_principal_only_route_is_behind_the_data_auth_chain() {
-    assert_eq!(auth_of(AUTH_PRINCIPAL), RouteAuth::Key);
+    assert_eq!(auth_of(PRINCIPAL), RouteAuth::Key);
     // Core classifies these itself, per request (§12.11): the data chain must not refuse them first.
     for classes in [
-        AUTH_OPTIONAL,
-        AUTH_PUBLIC,
-        AUTH_TICKET,
-        AUTH_PRINCIPAL | AUTH_TICKET,
-        AUTH_PRINCIPAL | AUTH_OPTIONAL,
+        OPTIONAL,
+        PUBLIC,
+        TICKET,
+        PRINCIPAL | TICKET,
+        PRINCIPAL | OPTIONAL,
     ] {
         assert_eq!(auth_of(classes), RouteAuth::None, "{classes:#x}");
     }
 }
 
 #[test]
-fn the_route_credential_header_wins_over_authorization() {
+fn only_the_authorization_bearer_is_the_credential() {
     let mut h = HeaderMap::new();
     h.insert("authorization", HeaderValue::from_static("Bearer tok-a"));
-    h.insert("x-api-key", HeaderValue::from_static("tok-b"));
-    assert_eq!(bearer_of(&h, None).as_deref(), Some("tok-a"));
-    assert_eq!(bearer_of(&h, Some("x-api-key")).as_deref(), Some("tok-b"));
-    assert_eq!(bearer_of(&h, Some("x-missing")), None);
+    assert_eq!(bearer_of(&h).as_deref(), Some("tok-a"));
     h.insert("authorization", HeaderValue::from_static("Basic abc"));
-    assert_eq!(bearer_of(&h, None), None);
+    assert_eq!(bearer_of(&h), None);
 }
 
 #[test]
@@ -309,18 +306,18 @@ mod optional_principal {
 
     #[test]
     fn a_route_the_data_chain_does_not_gate_resolves_the_credential_itself() {
-        use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_TICKET};
+        use busbar_ports::plane::route_who::{OPTIONAL, PRINCIPAL, PUBLIC, TICKET};
         // OPTIONAL takes the principal when a credential names one; PRINCIPAL beside another class is chosen per
         // request (a ticket or a key), so the key must be resolved here, as the chain does not gate the route.
-        assert!(resolves_credential(AUTH_OPTIONAL));
-        assert!(resolves_credential(AUTH_OPTIONAL | AUTH_PUBLIC));
-        assert!(resolves_credential(AUTH_PRINCIPAL | AUTH_OPTIONAL));
-        assert!(resolves_credential(AUTH_PRINCIPAL | AUTH_TICKET));
+        assert!(resolves_credential(OPTIONAL));
+        assert!(resolves_credential(OPTIONAL | PUBLIC));
+        assert!(resolves_credential(PRINCIPAL | OPTIONAL));
+        assert!(resolves_credential(PRINCIPAL | TICKET));
         // PRINCIPAL alone runs behind the data chain (`auth_of`); PUBLIC and TICKET never need a key.
-        assert!(!resolves_credential(AUTH_PRINCIPAL));
-        assert!(!resolves_credential(AUTH_PUBLIC));
-        assert!(!resolves_credential(AUTH_TICKET));
-        assert!(!resolves_credential(AUTH_PUBLIC | AUTH_TICKET));
+        assert!(!resolves_credential(PRINCIPAL));
+        assert!(!resolves_credential(PUBLIC));
+        assert!(!resolves_credential(TICKET));
+        assert!(!resolves_credential(PUBLIC | TICKET));
     }
 }
 
@@ -334,6 +331,7 @@ fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
         scope: None,
         downgrade_to: None,
         retry_after,
+        of: None,
     };
     let rate = blocked_response(&limit("concurrent", None));
     assert_eq!(rate.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -364,6 +362,7 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
         scope: None,
         downgrade_to: None,
         retry_after,
+        of: None,
     };
 
     let (budget, wait) = blocked_client(&limit("budget", Some(30)));
@@ -458,7 +457,8 @@ mod upgrade {
     use busbar_kernel::plane_driver::port_routes::Mounted;
     use busbar_kernel::plane_driver::port_session::ToClient;
     use busbar_plugin_abi::fail::refused::{R_INVALID, R_UNSUPPORTED};
-    use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, ROUTE_UPGRADE};
+    use busbar_plugin_abi::plane::ROUTE_UPGRADE;
+    use busbar_ports::plane::route_who::PRINCIPAL;
 
     use super::super::*;
     use crate::root::min3_boot::transports::tests::framer;
@@ -576,10 +576,9 @@ mod upgrade {
             route,
             methods,
             flags,
-            auth: AUTH_PRINCIPAL,
-            effective: AUTH_PRINCIPAL,
+            auth: PRINCIPAL,
+            effective: PRINCIPAL,
             pattern: path.into(),
-            cred_header: None,
             resource_kinds: Default::default(),
             catalog: false,
         };
@@ -630,8 +629,9 @@ mod native_route_plan {
     use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
     use busbar_plugin_abi::fail::FaultReason;
     use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::plane::{AUTH_OPERATOR, AUTH_PRINCIPAL, RENDER_REFUSAL, ROUTE_ADMIN};
+    use busbar_plugin_abi::plane::{RENDER_REFUSAL, ROUTE_ADMIN};
     use busbar_plugin_abi::records::Reply;
+    use busbar_ports::plane::route_who::{OPERATOR, PRINCIPAL};
     use busbar_ports::plane::{
         PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };
@@ -673,9 +673,9 @@ mod native_route_plan {
                         methods: *methods,
                         flags: *flags,
                         auth: if *flags == ROUTE_ADMIN {
-                            AUTH_OPERATOR
+                            OPERATOR
                         } else {
-                            AUTH_PRINCIPAL
+                            PRINCIPAL
                         },
                         pattern: (*pattern).into(),
                         cred_header: None,
@@ -955,11 +955,14 @@ mod native_route_plan {
 
     const OVERSIZED: &str = "the request body exceeds the configured limit";
 
-    /// The tools plane (its own segment `/mcp`) and the residual plane that takes every other path.
+    /// The tools plane (its own segment `/plane-a`) and the residual plane that takes every other path.
     fn tools_and_residual() -> (Arc<Plane>, Arc<Plane>) {
         (
             Plane::data(
-                &[(1, METHOD_POST, "/mcp"), (2, METHOD_POST, "/mcp/{*rest}")],
+                &[
+                    (1, METHOD_POST, "/plane-a"),
+                    (2, METHOD_POST, "/plane-a/{*rest}"),
+                ],
                 JSON_RPC,
             ),
             Plane::data(&[(1, METHOD_POST, "/{*rest}")], ENVELOPE),
@@ -1039,6 +1042,8 @@ mod native_route_plan {
     /// fragment seated the served document is the core document byte for byte.
     #[tokio::test]
     async fn a_seated_planes_admin_routes_are_in_the_served_openapi_and_its_kinds_row() {
+        use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+        crate::install_admin_openapi();
         let core = Arc::new(KernelServices::new());
         let mut stats = Plane::admin(&[(3, METHOD_GET, "/stats")]);
         Arc::get_mut(&mut stats).expect("unshared").openapi = Some(
@@ -1052,8 +1057,8 @@ mod native_route_plan {
             busbar_kernel::export::plugin::Exports::default(),
         )
         .expect("one plane's admin route is published");
-        let served: serde_json::Value = serde_json::from_str(
-            &busbar_core_admin::test_support::openapi_json_for(&published.port_seats),
+        let served = busbar_contract::json::parse_value(
+            busbar_core_admin::test_support::openapi_json_for(&published.port_seats).as_bytes(),
         )
         .expect("the served document is JSON");
         let path = busbar_kernel::api::ap("/stats");
@@ -1067,8 +1072,10 @@ mod native_route_plan {
             served["components"]["schemas"]["PlaneStats"]["type"], "object",
             "the plane's schemas are served"
         );
-        let core_doc: serde_json::Value =
-            serde_json::from_str(&busbar_core_admin::test_support::openapi_json()).unwrap();
+        let core_doc = busbar_contract::json::parse_value(
+            busbar_core_admin::test_support::openapi_json().as_bytes(),
+        )
+        .unwrap();
         for (core_path, item) in core_doc["paths"].as_object().unwrap() {
             assert_eq!(
                 &served["paths"][core_path], item,
@@ -1076,20 +1083,26 @@ mod native_route_plan {
             );
         }
 
-        let routes: serde_json::Value = serde_json::from_str(
-            &busbar_core_admin::test_support::plane_routes_json(&published.port_seats, "alpha"),
+        let routes = busbar_contract::json::parse_value(
+            busbar_core_admin::test_support::plane_routes_json(&published.port_seats, "alpha")
+                .as_bytes(),
         )
         .unwrap();
         assert_eq!(
             routes,
-            serde_json::json!([{ "route": 3, "path": path, "methods": ["GET"] }]),
+            busbar_contract::json::json!([{ "route": 3, "path": path, "methods": ["GET"] }]),
             "the plane's kinds row lists its admin routes"
         );
-        let none: serde_json::Value = serde_json::from_str(
-            &busbar_core_admin::test_support::plane_routes_json(&published.port_seats, "beta"),
+        let none = busbar_contract::json::parse_value(
+            busbar_core_admin::test_support::plane_routes_json(&published.port_seats, "beta")
+                .as_bytes(),
         )
         .unwrap();
-        assert_eq!(none, serde_json::json!([]), "another instance has none");
+        assert_eq!(
+            none,
+            busbar_contract::json::json!([]),
+            "another instance has none"
+        );
 
         let data_only = busbar_kernel::export::plugin::assemble_routes(
             app(ConfigTables::default()),
@@ -1161,28 +1174,32 @@ mod native_route_plan {
         ])
         .unwrap();
         // The normal spellings reach their mounts.
-        assert_eq!(owner(&plan, "POST", "/mcp").as_deref(), Some("tools"));
+        assert_eq!(owner(&plan, "POST", "/plane-a").as_deref(), Some("tools"));
         assert_eq!(
-            owner(&plan, "POST", "/mcp/tools/list").as_deref(),
+            owner(&plan, "POST", "/plane-a/tools/list").as_deref(),
             Some("tools")
         );
         assert_eq!(owner(&plan, "POST", "/v1/chat").as_deref(), Some("llm"));
         for unnormal in [
-            "/v1/../mcp",
-            "/v1/./../mcp/tools/list",
-            "/mcp/../v1/chat",
-            "/mcp/./tools/list",
-            "/mcp/%2e%2e/v1/chat",
-            "/v1/%2E%2E/mcp",
-            "/v1/.%2e/mcp",
-            "/mcp/..",
-            "//mcp",
-            "/v1//mcp",
-            "/mcp//tools/list",
+            "/v1/../plane-a",
+            "/v1/./../plane-a/tools/list",
+            "/plane-a/../v1/chat",
+            "/plane-a/./tools/list",
+            "/plane-a/%2e%2e/v1/chat",
+            "/v1/%2E%2E/plane-a",
+            "/v1/.%2e/plane-a",
+            "/plane-a/..",
+            "//plane-a",
+            "/v1//plane-a",
+            "/plane-a//tools/list",
         ] {
             assert_eq!(owner(&plan, "POST", unnormal), None, "{unnormal}");
         }
-        for encoded in ["/mcp%2Ftools/list", "/v1%2F..%2Fmcp", "/x%2fmcp"] {
+        for encoded in [
+            "/plane-a%2Ftools/list",
+            "/v1%2F..%2Fplane-a",
+            "/x%2fplane-a",
+        ] {
             assert_eq!(
                 owner(&plan, "POST", encoded).as_deref(),
                 Some("llm"),
@@ -1191,7 +1208,7 @@ mod native_route_plan {
         }
     }
 
-    /// The tools mount claims its own segment (`/mcp`, and what is under it) and nothing beside it:
+    /// The tools mount claims its own segment (`/plane-a`, and what is under it) and nothing beside it:
     /// a path that only begins like it, a shorter one, or one naming it under another segment is the
     /// residual plane's, and a refusal there is rendered in the residual plane's envelope.
     #[tokio::test]
@@ -1203,14 +1220,20 @@ mod native_route_plan {
             seat(&core, "llm", &residual),
         ])
         .unwrap();
-        for sibling in ["/mcpx", "/mcpx/tools", "/mc", "/xmcp", "/v1/mcp"] {
+        for sibling in [
+            "/plane-ax",
+            "/plane-ax/tools",
+            "/mc",
+            "/xplane-a",
+            "/v1/plane-a",
+        ] {
             assert_eq!(
                 owner(&plan, "POST", sibling).as_deref(),
                 Some("llm"),
                 "{sibling}"
             );
         }
-        assert_eq!(refusal_at(&plan, "/mcpx").await.1, ENVELOPE);
+        assert_eq!(refusal_at(&plan, "/plane-ax").await.1, ENVELOPE);
         assert!(tools.rendered.lock().unwrap().is_empty());
     }
 
@@ -1225,14 +1248,17 @@ mod native_route_plan {
             seat(&core, "llm", &residual),
         ])
         .unwrap();
-        assert_eq!(owner(&plan, "POST", "/mcp").as_deref(), Some("tools"));
+        assert_eq!(owner(&plan, "POST", "/plane-a").as_deref(), Some("tools"));
         assert_eq!(
-            owner(&plan, "POST", "/mcp/tasks/send").as_deref(),
+            owner(&plan, "POST", "/plane-a/tasks/send").as_deref(),
             Some("tools")
         );
-        assert_eq!(owner(&plan, "POST", "/mcp-sibling").as_deref(), Some("llm"));
-        assert_eq!(refusal_at(&plan, "/mcp/tasks/send").await.1, JSON_RPC);
-        assert_eq!(refusal_at(&plan, "/mcp-sibling").await.1, ENVELOPE);
+        assert_eq!(
+            owner(&plan, "POST", "/plane-a-sibling").as_deref(),
+            Some("llm")
+        );
+        assert_eq!(refusal_at(&plan, "/plane-a/tasks/send").await.1, JSON_RPC);
+        assert_eq!(refusal_at(&plan, "/plane-a-sibling").await.1, ENVELOPE);
         assert_eq!(
             tools
                 .rendered
@@ -1260,7 +1286,7 @@ mod native_route_plan {
             seat(&core, "llm", &residual),
         ])
         .unwrap();
-        let (status, body) = refusal_at(&plan, "/mcp").await;
+        let (status, body) = refusal_at(&plan, "/plane-a").await;
         assert_eq!(status, 413);
         use busbar_contract::json::JsonValueTrait as _;
         let rpc = busbar_contract::json::parse_value(&body).expect("a JSON body");
@@ -1434,7 +1460,6 @@ mod native_route_plan {
             limits: Default::default(),
             session_store: Arc::new(busbar_kernel::session::SessionStore::new(1024, None)),
             incremental_scan: false,
-            plane_pools: Default::default(),
             auth: Arc::new(
                 busbar_kernel::auth::AuthMiddleware::new(&cfg, &registry, &resolver).unwrap(),
             ),
@@ -1468,7 +1493,7 @@ mod native_route_plan {
             max_auto_provisioned_groups: 0,
             governance: None,
             secret_resolver: resolver,
-            cost: Arc::new(busbar_kernel::cost::CostModel::flat(1)),
+            cost: Arc::new(busbar_kernel::cost::CostBasis::flat(1)),
             plugins_dir: Default::default(),
             plugins_cfg: Default::default(),
             plugin_admission: None,
@@ -1584,6 +1609,14 @@ mod native_route_plan {
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".to_owned()],
             group_paths: Vec::new(),
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            want_keys: vec!["context_max".into()],
+            settings_schema: Some(super::LLM_SETTINGS_SCHEMA.into()),
         }];
         let mut resolved = config::resolve_with_provider_planes(&deploy, &defs, &planes).unwrap();
         let plan = resolved.catalogs.remove("chat").unwrap();
@@ -1702,6 +1735,7 @@ async fn record_unit_is_request_id() {
         scope: None,
         downgrade_to: None,
         retry_after: Some(30),
+        of: None,
     });
     stamp_request_id(refused.headers_mut(), Some(id));
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -1726,3 +1760,8 @@ async fn record_unit_is_request_id() {
         assert_ne!(other.map(|o| o.to_string()), Some(canonical.clone()));
     }
 }
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;

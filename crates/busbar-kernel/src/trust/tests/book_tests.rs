@@ -815,3 +815,41 @@ fn a_drifted_item_reverted_stays_refused_until_reapproved() {
     assert_eq!(b.judge(&i, &at("t")), Ok(()));
     assert_eq!(state(&b), Some(KeyState::Same));
 }
+
+/// A drifted item whose configuration is reloaded approving it at the digest it now offers is
+/// served: the reload is the operator deciding it again. Its demotion row, replayed, demotes an
+/// approval the item no longer stands at, so it demotes nothing.
+#[test]
+fn a_drifted_item_reapproved_in_configuration_serves_after_reload() {
+    let at = |item| TrustFacts {
+        counterparty: "cp",
+        item: Some(item),
+        digest: None,
+    };
+    let approved_at = |digest: &str| {
+        let mut e = entry(None, 0, 0);
+        e.approved.insert("t".to_string(), digest.to_string());
+        e
+    };
+    let (b, i) = book(approved_at("d1"));
+    b.sight_item(&i, "cp", "t", "d1").unwrap();
+    let (_, demotion) = b.sight_item_kept(&i, "cp", "t", "d2").unwrap();
+    let demotion = demotion.expect("the drift is kept as a demotion row");
+    assert_eq!(b.judge(&i, &at("t")), Err(Distrust::Changed), "drifted");
+
+    // Reloaded with the same approval: still demoted, row replayed or not.
+    b.admit(&i, [("cp".to_string(), approved_at("d1"))], []);
+    assert_eq!(b.judge(&i, &at("t")), Err(Distrust::Changed));
+    b.admit_decided(&i, [&demotion]);
+    assert_eq!(b.judge(&i, &at("t")), Err(Distrust::Changed));
+
+    // Reloaded approving what it offers now: served, and the old demotion row replays nothing.
+    b.admit(&i, [("cp".to_string(), approved_at("d2"))], []);
+    assert_eq!(
+        b.judge(&i, &at("t")),
+        Ok(()),
+        "re-approved in configuration"
+    );
+    b.admit_decided(&i, [&demotion]);
+    assert_eq!(b.judge(&i, &at("t")), Ok(()), "a stale demotion row");
+}

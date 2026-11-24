@@ -567,7 +567,7 @@ pub struct RecoveryAdmin<'a> {
 impl RecoveryAdmin<'_> {
     pub async fn resolve(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         resolution: RecoveryResolution,
     ) -> Result<RecoveryItem, RecoveryError> {
         resolution.validate_quiescence()?;
@@ -712,7 +712,7 @@ impl RecoveryAdmin<'_> {
 
     async fn adopt_foreign(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         resolution: RecoveryResolution,
         adoption: RecoveryAdoption,
     ) -> Result<RecoveryItem, RecoveryError> {
@@ -786,7 +786,7 @@ impl RecoveryAdmin<'_> {
 
     async fn resume_adopted(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         operation_id: [u8; 16],
     ) -> Result<RecoveryItem, RecoveryError> {
         let governance = self.governance;

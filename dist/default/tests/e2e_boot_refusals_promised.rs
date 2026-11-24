@@ -379,7 +379,10 @@ fn c94_node(tag: &str, locked: bool, gate: &Responder) -> Node {
     // The admin API takes no `insecure_transport` (a plaintext acceptance is the base config file's
     // alone), so the gate is served over TLS and the base file trusts its private CA for the
     // loopback address alone.
-    let ca = gate.ca_pem.as_ref().expect("the c94 gate is served over TLS");
+    let ca = gate
+        .ca_pem
+        .as_ref()
+        .expect("the c94 gate is served over TLS");
     let deployment = Deployment::new(tag)
         .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
         .section(&format!(

@@ -52,7 +52,6 @@ pub(crate) type Allocations = BTreeMap<(String, String), Allocation>;
 pub(crate) struct Association {
     pub(crate) destination: DestinationId,
     pub(crate) attempt_timeout_ms: Option<u64>,
-    pub(crate) context_max: Option<usize>,
     pub(crate) credential_mode: busbar_contract::config::UpstreamCreds,
 }
 
@@ -66,7 +65,6 @@ struct StagedRow {
     provider: String,
     connection_required: bool,
     attempt_timeout_ms: Option<u64>,
-    context_max: Option<usize>,
     credential_mode: busbar_contract::config::UpstreamCreds,
 }
 
@@ -149,7 +147,6 @@ impl StagedCatalog {
                 Association {
                     destination: row.allocation.destination,
                     attempt_timeout_ms: row.attempt_timeout_ms,
-                    context_max: row.context_max,
                     credential_mode: row.credential_mode,
                 },
             );
@@ -261,13 +258,6 @@ pub(crate) fn prepare(
             let style = styles
                 .get(name)
                 .ok_or("required provider style is not admitted")?;
-            // 1.6 growth (A1): until core frames held streams (A1-CORE-FRAME) a STYLE_FRAME style binds nowhere: fail closed.
-            if style.flags & STYLE_FRAME != 0 {
-                return Err(format!(
-                    "`providers.{}` binds the frame style `{name}` (STYLE_FRAME); this engine does not frame held streams yet",
-                    target.provider
-                ));
-            }
             (
                 Selection::Required(attempt),
                 Some(UpstreamAuth {
@@ -277,6 +267,7 @@ pub(crate) fn prepare(
                     caller: style.flags & STYLE_CALLER != 0,
                     scoped: style.flags & STYLE_SCOPE != 0,
                     per_request: style.flags & STYLE_PER_REQUEST != 0,
+                    framed: style.flags & STYLE_FRAME != 0,
                 }),
             )
         } else {
@@ -290,11 +281,12 @@ pub(crate) fn prepare(
         // materialization of an existing provider, not a new plane/operator configuration bag: the entry's
         // destination and its TLS identity (`tls:`, core's upstream grammar, ARCH-PLAN D2), one reader for both.
         #[derive(Serialize)]
-        struct Connection<'a> {
+        struct Connection<'a, Tls> {
             url: &'a str,
             allow_private: bool,
+            // The provider's `tls:` block, whichever tree the provider catalog holds it in.
             #[serde(skip_serializing_if = "Option::is_none")]
-            tls: Option<&'a serde_json::Value>,
+            tls: Option<&'a Tls>,
         }
         let entry = json::to_value(&Connection {
             url: &provider.base_url,
@@ -379,7 +371,6 @@ pub(crate) fn prepare(
                 connection_required: target.credential_mode
                     == busbar_contract::config::UpstreamCreds::Connection,
                 attempt_timeout_ms: target.attempt_timeout_ms,
-                context_max: target.context_max,
                 credential_mode: target.credential_mode,
             },
         );

@@ -3,8 +3,9 @@
 
 //! The auth adapter: `AuthPort` over the auth kind's `Proxy` (IF §11.3, §8.3).
 //!
-//! Each verify invocation makes exactly one plugin call and returns inline. The kernel owns lookup,
-//! refresh and replay.
+//! Each verify invocation makes exactly one plugin call. Sync verification returns inline; verify_io
+//! (D-AUTH-VERIFY-IO) encodes its request before it awaits the plugin. The kernel owns lookup, refresh and
+//! replay.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -39,7 +40,7 @@ use busbar_ports::{CallCx, PortError};
 pub struct AuthAdapter<N: Needs> {
     proxy: Proxy,
     needs: Arc<N>,
-    /// D_CRED_HEADER*, lowercase.
+    /// The header fields of the image's D_CARRIER items, lowercase (1.6.0: D_CARRIER is the only source).
     cred_headers: Box<[Box<str>]>,
     /// D_ISSUED_KIND, if declared.
     issued_kind: Option<Box<str>>,
@@ -57,7 +58,7 @@ pub struct AuthAdapter<N: Needs> {
 }
 
 impl<N: Needs> AuthAdapter<N> {
-    /// `describe` = the image's describe records (D_CRED_HEADER*, D_ISSUED_KIND?, D_ISSUED_SHAPE?,
+    /// `describe` = the image's describe records (D_ISSUED_KIND?, D_ISSUED_SHAPE?,
     /// D_BODY_MAX?, D_CHALLENGE?, D_CARRIER*, D_RESPONDER?);
     pub fn new(
         proxy: Proxy,
@@ -65,11 +66,12 @@ impl<N: Needs> AuthAdapter<N> {
         describe: Records<'_>,
         errors: &'static ErrorBook,
     ) -> Result<Self, RecErr> {
+        refuse_retired(describe)?;
         let issued_kind = enc::decode_issued_shape(describe)?.map(|(kind, _)| kind);
         let body_max = decode_body_max(describe, proxy.instance().facts)?;
         let challenge = decode_challenge(describe)?;
         let carriers = decode_carriers(describe)?;
-        let cred_headers = header_carriers(decode_cred_headers(describe)?, &carriers);
+        let cred_headers = header_carriers(&carriers);
         let responder = decode_responder(describe)?;
         Ok(AuthAdapter {
             proxy,
@@ -108,17 +110,27 @@ impl<N: Needs> AuthAdapter<N> {
         )
     }
 
-    /// One verify answer, as what it asks of the adapter next.
+    /// One verify / verify_io answer, as what it asks of the adapter next.
     /// `method` = the head's method: a responder may answer RSP_STATUS only for a method in its D_RESPONDER mask.
     fn said(
         &self,
         a: Result<Answer<'_>, CallError>,
         method: &str,
     ) -> Result<VerifyAnswer, PortError> {
+        self.said_bit(a, busbar_contract::route::method_bit(method))
+    }
+
+    /// [`Self::said`] over the head method's route bit, which a verify_io chain reads before it awaits (no
+    /// request view is held across the await).
+    fn said_bit(
+        &self,
+        a: Result<Answer<'_>, CallError>,
+        method_bit: u32,
+    ) -> Result<VerifyAnswer, PortError> {
         let a = a.map_err(PortError::Call)?;
         if a.status == Status::OK {
             if let Some(mask) = self.responder {
-                let status_allowed = mask & busbar_contract::route::method_bit(method) != 0;
+                let status_allowed = mask & method_bit != 0;
                 return decode_respond_ok(a.records(), status_allowed)
                     .map(VerifyAnswer::Responded)
                     .map_err(fault);
@@ -153,6 +165,24 @@ impl<N: Needs> AuthAdapter<N> {
         sync_out(self.inst().max_out, |out| {
             self.said(self.proxy.verify(out, at, req), method)
         })
+    }
+
+    /// One verify_io chain over an encoded request (D-AUTH-VERIFY-IO). `method_bit` = the head method's
+    /// route bit, read before the request was encoded.
+    async fn verify_chain(
+        &self,
+        cx: CallCx,
+        req: HostOut,
+        method_bit: u32,
+    ) -> Result<VerifyAnswer, PortError> {
+        let inst = self.inst();
+        let mut drv = Driver::new(&*self.needs, caller(inst, cx));
+        let owned = self
+            .proxy
+            .verify_io(&mut drv, crate::call::at(&cx), req)
+            .await
+            .map_err(PortError::Call)?;
+        self.said_bit(Ok(owned.answer()), method_bit)
     }
 }
 
@@ -199,8 +229,16 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
                 req.method,
             ));
         }
-        // Auth 4.0 has one verify: a plugin that does not declare it verifies nothing.
-        Verify::Done(Err(PortError::Call(CallError::NotDeclared)))
+        if methods & abi::M_VERIFY_IO == 0 {
+            return Verify::Done(Err(PortError::Call(CallError::NotDeclared)));
+        }
+        // D-AUTH-VERIFY-IO: the request (with Q_ISSUED after a lookup) is encoded here, before the box, so no
+        // request view is held across the await.
+        let method_bit = busbar_contract::route::method_bit(req.method);
+        let first = chain_req(self.inst().max_out, &Io { req, issued });
+        Verify::Io(Box::pin(async move {
+            self.verify_chain(cx, first?, method_bit).await
+        }))
     }
 
     fn login<'a>(
@@ -402,6 +440,18 @@ trait Encode {
     fn encode<W: Writer>(&self, w: &mut W) -> Result<(), Full>;
 }
 
+/// The verify_io request (D-AUTH-VERIFY-IO): `encode_verify_io`, with Q_ISSUED right before the closing
+/// FACT(F_NOW_S) on the second call after an ISSUED_WANTED lookup.
+struct Io<'r> {
+    req: &'r AuthIn<'r>,
+    issued: Option<&'r [u8]>,
+}
+impl Encode for Io<'_> {
+    fn encode<W: Writer>(&self, w: &mut W) -> Result<(), Full> {
+        enc::encode_verify_io(w, self.req, self.issued)
+    }
+}
+
 struct Login<'r>(&'r LoginIn<'r>);
 impl Encode for Login<'_> {
     fn encode<W: Writer>(&self, w: &mut W) -> Result<(), Full> {
@@ -446,25 +496,16 @@ fn chain_req(max_out: usize, e: &impl Encode) -> Result<HostOut, PortError> {
     Ok(req)
 }
 
-/// D_CRED_HEADER*: lowercase header names (core strips them upstream and keys the verdict cache on them).
-pub fn decode_cred_headers(describe: Records<'_>) -> Result<Box<[Box<str>]>, RecErr> {
-    let mut names: Vec<Box<str>> = Vec::new();
+/// 1.6.0 (D9): an auth describe stating a retired number (the old request-header item among them: an auth
+/// instance states D_CARRIER only) is refused, never read as what it once meant.
+pub fn refuse_retired(describe: Records<'_>) -> Result<(), RecErr> {
     for rec in describe {
         let rec = rec?;
-        if rec.tag != t::D_CRED_HEADER {
-            continue;
-        }
-        let name = rec.text()?;
-        let token =
-            |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.!#$%&'*+^`|~".contains(&b);
-        if name.is_empty() || !name.bytes().all(token) {
-            return Err(RecErr::Size);
-        }
-        if !names.iter().any(|n| **n == *name) {
-            names.push(Box::from(name));
+        if abi::RETIRED_TAGS.contains(&rec.tag) {
+            return Err(RecErr::Unknown(rec.tag));
         }
     }
-    Ok(names.into())
+    Ok(())
 }
 
 /// D_CHALLENGE? (1.6 growth, E01): the `WWW-Authenticate` text the image states for a 401 on a route its instance
@@ -487,7 +528,7 @@ pub fn decode_challenge(describe: Records<'_>) -> Result<Option<Box<str>>, RecEr
 }
 
 /// D_RESPONDER? (1.6 growth, A4): the method bits (route vocabulary) on which this responder image may answer
-/// RSP_STATUS. At most one item, a non-zero mask of known method bits, and a responder states no D_CRED_HEADER
+/// RSP_STATUS. At most one item, a non-zero mask of known method bits, and a responder states
 /// and no D_CARRIER (it never sees a credential and core strips nothing for it): anything else is a describe the
 /// loader refuses.
 pub fn decode_responder(describe: Records<'_>) -> Result<Option<u32>, RecErr> {
@@ -496,7 +537,7 @@ pub fn decode_responder(describe: Records<'_>) -> Result<Option<u32>, RecErr> {
     for rec in describe {
         let rec = rec?;
         match rec.tag {
-            t::D_CRED_HEADER | t::D_CARRIER => reads_credentials = true,
+            t::D_CARRIER => reads_credentials = true,
             t::D_RESPONDER => {
                 let mask = rec.pod::<busbar_plugin_abi::records::MaskRec>()?.mask;
                 let methods = u32::try_from(mask).map_err(|_| RecErr::Size)?;
@@ -516,15 +557,12 @@ pub fn decode_responder(describe: Records<'_>) -> Result<Option<u32>, RecErr> {
     }
     Ok(stated)
 }
-/// The header fields an image reads a credential from: its D_CRED_HEADER names, then the DC_FIELD of every header
-/// D_CARRIER it declares (proof carriers included: a proof is withheld from planes like a credential), once each. So
-/// every core reader of `cred_headers` (strip set, verdict cache key, head scans) honours a D_CARRIER image today,
-/// and phase 2 only drops the D_CRED_HEADER half.
-pub fn header_carriers(
-    cred_headers: Box<[Box<str>]>,
-    carriers: &[busbar_ports::auth::DeclaredCarrier],
-) -> Box<[Box<str>]> {
-    let mut names = cred_headers.into_vec();
+
+/// The header fields an image reads a credential from: the DC_FIELD of every header D_CARRIER it declares (proof
+/// carriers included: a proof is withheld from planes like a credential), once each, in declared order. Every
+/// core reader of `cred_headers` (strip set, verdict cache key, head scans) reads these (1.6.0: D_CARRIER only).
+pub fn header_carriers(carriers: &[busbar_ports::auth::DeclaredCarrier]) -> Box<[Box<str>]> {
+    let mut names: Vec<Box<str>> = Vec::new();
     for carrier in carriers
         .iter()
         .filter(|c| c.place == busbar_ports::auth::CarrierPlace::Header)
@@ -850,6 +888,61 @@ mod tests {
         assert!(chain_req(4096, &Nothing).expect("empty").bytes().is_empty());
     }
 
+    fn auth_in<'a>(headers: &'a [busbar_plugin_abi::types::Pair<'a>]) -> AuthIn<'a> {
+        AuthIn {
+            method: "POST",
+            path: "/v1/x",
+            query: "a=1",
+            authority: "gw.example",
+            headers,
+            peer: "10.0.0.1:443",
+            tls_peer_cert: b"cert",
+            body: b"{}",
+            now_s: 1_700_000_000,
+        }
+    }
+
+    // D-AUTH-VERIFY-IO: the verify_io chain request is `encode_verify_io` byte for byte; the second request,
+    // after an ISSUED_WANTED lookup, is the first with Q_ISSUED right before FACT(F_NOW_S).
+    #[test]
+    fn the_verify_io_request_is_the_encoded_request_and_q_issued_sits_before_the_clock() {
+        let req = auth_in(&[]);
+        let first = chain_req(
+            4096,
+            &Io {
+                req: &req,
+                issued: None,
+            },
+        )
+        .expect("fits max_out");
+        let mut direct = Reply::new();
+        enc::encode_verify_io(&mut direct, &req, None).unwrap();
+        assert_eq!(first.bytes(), direct.as_bytes());
+
+        let again = chain_req(
+            4096,
+            &Io {
+                req: &req,
+                issued: Some(b"AKIDSECRET"),
+            },
+        )
+        .expect("fits max_out");
+        let tags: Vec<u16> = Records::new(again.bytes())
+            .map(|r| r.expect("a record").tag)
+            .collect();
+        let n = tags.len();
+        assert_eq!(&tags[n - 2..], &[t::Q_ISSUED, tag::FACT]);
+        let issued = Records::new(again.bytes())
+            .map(|r| r.expect("a record"))
+            .find(|r| r.tag == t::Q_ISSUED)
+            .expect("Q_ISSUED");
+        assert_eq!(issued.body, b"AKIDSECRET");
+        // Without a lookup the request has no Q_ISSUED at all.
+        assert!(Records::new(first.bytes())
+            .map(|r| r.expect("a record").tag)
+            .all(|tag| tag != t::Q_ISSUED));
+    }
+
     fn recs(w: &Reply) -> Records<'_> {
         Records::new(w.as_bytes())
     }
@@ -864,7 +957,7 @@ mod tests {
     #[test]
     fn the_stated_body_bound_is_read_from_the_describe() {
         let mut w = Reply::new();
-        w.put_text(t::D_CRED_HEADER, "webhook-signature").unwrap();
+        carrier(&mut w, abi::CF_HEADER, 0, "webhook-signature", None);
         body_max_rec(&mut w, 1_048_576);
         assert_eq!(
             decode_body_max(recs(&w), abi::FB_NEEDS_BODY),
@@ -876,7 +969,7 @@ mod tests {
     #[test]
     fn an_image_that_states_no_body_bound_has_none() {
         let mut w = Reply::new();
-        w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
+        carrier(&mut w, abi::CF_HEADER, 0, "authorization", None);
         assert_eq!(decode_body_max(recs(&w), abi::FB_NEEDS_BODY), Ok(None));
         assert_eq!(decode_body_max(recs(&w), 0), Ok(None));
     }
@@ -1038,27 +1131,32 @@ mod tests {
         );
     }
 
+    /// 1.6.0 (D9): the old request-header item (0x0180) is retired: a describe stating it, in any shape and
+    /// beside any other item, is refused, never read; one stating D_CARRIER alone passes.
     #[test]
-    fn cred_headers_are_lowercase_tokens_deduplicated() {
-        let mut w = Reply::new();
-        w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
-        w.put_text(t::D_OUTBOUND_STYLE, "bearer").unwrap();
-        w.put_text(t::D_CRED_HEADER, "x-api-key").unwrap();
-        w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
-        let got = decode_cred_headers(recs(&w)).unwrap();
-        assert_eq!(
-            &*got,
-            &[Box::<str>::from("authorization"), Box::from("x-api-key")]
-        );
-        for bad in ["Authorization", "", "x api"] {
+    fn a_describe_stating_a_retired_auth_item_is_refused() {
+        const RETIRED_CRED_HEADER: u16 = 0x0180;
+        for name in ["authorization", "Authorization", "", "x api"] {
             let mut w = Reply::new();
-            w.put_text(t::D_CRED_HEADER, bad).unwrap();
+            w.put_text(t::D_OUTBOUND_STYLE, "style-x").unwrap();
+            w.put_text(RETIRED_CRED_HEADER, name).unwrap();
             assert_eq!(
-                decode_cred_headers(recs(&w)).unwrap_err(),
-                RecErr::Size,
-                "{bad:?}"
+                refuse_retired(recs(&w)).unwrap_err(),
+                RecErr::Unknown(RETIRED_CRED_HEADER),
+                "{name:?}"
             );
         }
+        for &retired in abi::RETIRED_TAGS {
+            let mut w = Reply::new();
+            w.put(retired, b"").unwrap();
+            assert_eq!(
+                refuse_retired(recs(&w)).unwrap_err(),
+                RecErr::Unknown(retired)
+            );
+        }
+        let mut w = Reply::new();
+        carrier(&mut w, abi::CF_HEADER, 0, "authorization", None);
+        assert_eq!(refuse_retired(recs(&w)), Ok(()));
     }
 
     fn carrier(w: &mut Reply, place: u32, flags: u32, field: &str, scheme: Option<&str>) {
@@ -1080,7 +1178,6 @@ mod tests {
         use busbar_ports::auth::{CarrierPlace, DeclaredCarrier};
         // NEEDS ARCH-E02 310: the 401 challenge and the carriers come from the bound instance's describe.
         let mut w = Reply::new();
-        w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
         w.put_text(
             t::D_CHALLENGE,
             "Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource{mount}\"",
@@ -1118,7 +1215,7 @@ mod tests {
         );
         // An image stating neither surfaces neither.
         let mut w = Reply::new();
-        w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
+        w.put_text(t::D_OUTBOUND_STYLE, "style-x").unwrap();
         assert_eq!(decode_challenge(recs(&w)).unwrap(), None);
         assert!(decode_carriers(recs(&w)).unwrap().is_empty());
     }
@@ -1126,23 +1223,22 @@ mod tests {
     #[test]
     fn header_carriers_join_the_cred_headers_every_core_reader_uses() {
         let mut w = Reply::new();
-        w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
         carrier(&mut w, abi::CF_HEADER, 0, "authorization", Some("DPoP"));
         carrier(&mut w, abi::CF_HEADER, abi::CF_PROOF, "dpop", None);
         carrier(&mut w, abi::CF_HEADER, 0, "x-corp-key", None);
         carrier(&mut w, abi::CF_QUERY, 0, "access_token", None);
         let carriers = decode_carriers(recs(&w)).unwrap();
-        let got = header_carriers(decode_cred_headers(recs(&w)).unwrap(), &carriers);
+        let got = header_carriers(&carriers);
         assert_eq!(
             got.iter().map(|n| &**n).collect::<Vec<_>>(),
             ["authorization", "dpop", "x-corp-key"],
             "header carriers once each, proof included, a query carrier is no header"
         );
-        // An image stating only D_CARRIER is read exactly as one stating D_CRED_HEADER.
+        // An image stating one header carrier reads exactly that header.
         let mut w = Reply::new();
         carrier(&mut w, abi::CF_HEADER, 0, "x-api-key", None);
         let carriers = decode_carriers(recs(&w)).unwrap();
-        let got = header_carriers(decode_cred_headers(recs(&w)).unwrap(), &carriers);
+        let got = header_carriers(&carriers);
         assert_eq!(&*got, &[Box::<str>::from("x-api-key")]);
     }
 
@@ -1170,7 +1266,7 @@ mod tests {
         }
         // A responder that states a credential header or a carrier.
         let mut w = Reply::new();
-        w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
+        carrier(&mut w, abi::CF_HEADER, 0, "authorization", None);
         mask(&mut w, u64::from(METHOD_OPTIONS));
         assert_eq!(decode_responder(recs(&w)).unwrap_err(), RecErr::Size);
         let mut w = Reply::new();
@@ -1179,7 +1275,7 @@ mod tests {
         assert_eq!(decode_responder(recs(&w)).unwrap_err(), RecErr::Size);
         // A verifier's credential items alone are not a responder's concern.
         let mut w = Reply::new();
-        w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
+        carrier(&mut w, abi::CF_HEADER, 0, "authorization", None);
         assert_eq!(decode_responder(recs(&w)).unwrap(), None);
     }
 

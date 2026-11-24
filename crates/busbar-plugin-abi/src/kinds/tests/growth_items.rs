@@ -61,6 +61,8 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
             ("RF_CONNECT_URL", p::RF_CONNECT_URL, 0x015A),
             ("PROJECT_FIELD", p::PROJECT_FIELD, 0x015B),
             ("CONTENT", p::CONTENT, 0x015C),
+            ("CREDENTIAL", p::CREDENTIAL, 0x0179),
+            ("CREDENTIAL_ANS", p::CREDENTIAL_ANS, 0x017A),
         ],
         &[
             ("D_ROOT_TERM", p::D_ROOT_TERM, 0x019E),

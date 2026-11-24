@@ -28,7 +28,7 @@
 //!     pool scope, on-exhaust behavior, downgrade target) plus any `child_default` template.
 //!
 //! ROOT-TERM-CUT: the corpus is written in the 1.6.0 shape the upgrade moves a 1.5.x file to: root
-//! `models:`, `rate_card:` and `per_request_fee:` sit inside the llm plane's `pools:` block (lanes
+//! `models:`, `rate_card:` and `per_request_fee:` sit inside the plane's `pools:` block (lanes
 //! priced by `units.<tier>`, the fee as `fees.per_request`). The snapshot reads each from where it
 //! now lives and renders it in the SAME text, so every golden is byte-identical to its 1.5.x
 //! baseline.
@@ -62,7 +62,7 @@ fn corpus_configs() -> Vec<PathBuf> {
 }
 
 /// The admitted provider plane serving `proto-a`, the dialect every corpus provider resolves to here,
-/// keeping its members in its `pools:` block where plane-llm declares them.
+/// keeping its members in its `pools:` block where the plane declares them.
 fn corpus_plane() -> crate::plane_driver::provider_catalog::ProviderPlane {
     crate::tests::pools_plane(crate::tests::LLM, &["proto-a"])
 }
@@ -132,7 +132,7 @@ fn snapshot(cfg: &super::RootCfg, deploy: &DeployCfg) -> String {
         .get(crate::tests::LLM)
         .map_or(0, |fees| fees.per_request);
     let _ = writeln!(s, "per_request_fee = {fee}");
-    // The token limits are the llm plane's own (`pools.limits`, ROOT-TERM-CUT): rendered as its
+    // The token limits are the plane's own (`pools.limits`, ROOT-TERM-CUT): rendered as its
     // block hands them to the plane, `-` where unwritten (the plane applies its own default).
     let block = crate::tests::pools_block(deploy);
     let limit = |path: &[&str]| {
@@ -157,7 +157,7 @@ fn snapshot(cfg: &super::RootCfg, deploy: &DeployCfg) -> String {
     );
 
     s.push_str("rate_card:\n");
-    // The resolved card: the llm plane's lanes, composed under its plane.
+    // The resolved card: the plane's lanes, composed under its plane.
     let lanes = cfg.rate_card.iter().flatten().filter_map(|(key, entry)| {
         let (plane, lane) = busbar_kernel_ledger::cost::split_plane_lane(key);
         (plane == crate::tests::LLM && !lane.is_empty()).then_some((lane, entry))
@@ -190,7 +190,9 @@ fn snapshot(cfg: &super::RootCfg, deploy: &DeployCfg) -> String {
     for name in model_names {
         let m = crate::tests::pools_model(deploy, &name);
         let dmt = m
-            .default_max_tokens
+            .params
+            .get("default_max_tokens")
+            .and_then(busbar_contract::yaml::ValueExt::as_u64)
             .map_or_else(|| "-".to_string(), |v| v.to_string());
         let mc = m
             .max_concurrent
@@ -256,7 +258,7 @@ fn snapshot_for(config_path: &Path) -> String {
         .unwrap_or_else(|e| panic!("parse corpus config {}: {e}", config_path.display()));
     let defs = defs_for(&deploy);
     // A real boot resolves against the admitted provider planes (41ba31d8d2): admit the one plane that
-    // serves the corpus's provider dialect, as production admits the LLM plane.
+    // serves the corpus's provider dialect, as production admits that plane.
     let cfg = super::resolve_with_provider_planes(&deploy, &defs, &[corpus_plane()])
         .map(|resolved| resolved.config)
         .unwrap_or_else(|errs| {

@@ -265,8 +265,8 @@ mod pump {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use busbar_kernel::export::pump::{DELIVER_ATTEMPTS, RESEND_BASE, RETRY_AFTER_CLAMP_S};
     use busbar_plugin_abi::kinds::export::export as x;
-    use busbar_plugin_loader::export_pump::{DELIVER_ATTEMPTS, RESEND_BASE, RETRY_AFTER_CLAMP_S};
     use busbar_ports::export::{Custody, Delivered};
     use busbar_ports::PortError;
 

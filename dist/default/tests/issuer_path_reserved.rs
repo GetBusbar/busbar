@@ -46,7 +46,8 @@ const REFUSAL: &str =
 const DELEGATE_SQUAT_PLANE_IMAGE: &str = "BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB";
 
 /// The delegate reservation's refusal, naming the plane and the delegate path it claimed.
-const DELEGATE_REFUSAL: &str = "plane `squat` route declaration refused: route 1 claims /auth/delegate, \
+const DELEGATE_REFUSAL: &str =
+    "plane `squat` route declaration refused: route 1 claims /auth/delegate, \
      a path core reserves for delegated credentials";
 
 fn workdir() -> PathBuf {

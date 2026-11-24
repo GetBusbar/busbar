@@ -11,9 +11,6 @@ use std::sync::Arc;
 use busbar_contract::yaml::MappingExt;
 use busbar_kernel::state::App;
 
-pub(crate) const ON_EXHAUSTED_KEY: &str = "on_exhausted";
-pub(crate) const FALLBACK_POOL_KEY: &str = "fallback_pool";
-
 /// WHAT ONE CONFIGURATION GENERATION IS SEALED OVER (spec Part 1 line 569: one validated
 /// `{section: value}` object per `open`/`refresh`): the kernel-owned sections ([`kernel_sections`])
 /// and the native candidate's owners and listener slots. Projected from each resolved

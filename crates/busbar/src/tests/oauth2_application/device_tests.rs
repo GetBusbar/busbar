@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use super::{
-    application_with_resource_auth_at,
-    browser::{send, Jar},
-};
+use super::browser::{send, Jar};
 use base64::Engine as _;
 use busbar_contract::crypto::ecdsa_p256;
 use busbar_contract::json::{self, JsonValueTrait as _, Value};
 use busbar_core_oauth2::config::{OauthAsCfg, StaticClientCfg, StaticClientJwk, StaticClientJwks};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const CLIENT: &str = "operator-device-client";
+/// The operator credential the deployment's admin chain admits (1.6 has no open admin posture): the
+/// operator's browser presents it to the approval pages on the admin listener.
+const OPERATOR: &str = super::NATIVE_OPERATOR;
 const ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -59,16 +58,13 @@ struct Subject {
     origin: String,
     /// The admin listener's origin, where the operator's approval page lives.
     admin: String,
-    app: Arc<busbar_kernel::state::App>,
     client: super::Client,
     key: Key,
+    /// The deployment, served for as long as the subject is used.
+    issuer: super::NativeIssuer,
 }
 
 async fn setup() -> Subject {
-    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let (admin_listener, admin_listen) = super::bind_admin().await;
-    let origin = format!("https://{}", listener.local_addr().unwrap());
     let key = Key::new();
     let config = OauthAsCfg {
         default_grant: vec!["read".into()],
@@ -82,18 +78,15 @@ async fn setup() -> Subject {
         }],
         ..Default::default()
     };
-    let deployment = super::AsDeployment {
-        public_url: &origin,
-        block: &config,
-    };
-    let app = application_with_resource_auth_at(Some(deployment), true, &admin_listen).await;
-    super::serve_split(Arc::clone(&app), listener, admin_listener, true);
+    // Booted as the binary boots it: the device page is an admin page the native admin listener
+    // judges with the operator credential (D135).
+    let issuer = super::serve_native_issuer("oauth-device", &config).await;
     Subject {
-        origin,
-        admin: format!("http://{admin_listen}"),
-        app,
+        origin: issuer.origin.clone(),
+        admin: issuer.admin.clone(),
         client: super::client(),
         key,
+        issuer,
     }
 }
 
@@ -186,6 +179,9 @@ async fn submit(
             ("csrf_token", token),
             ("action", action),
         ]);
+    if let Some(bearer) = jar.operator_bearer() {
+        request = request.bearer_auth(bearer);
+    }
     if let Some(cookie) = jar.header_for("/oauth/device") {
         request = request.header(reqwest::header::COOKIE, cookie);
     }
@@ -220,7 +216,7 @@ async fn advertised_device_flow_requires_confirmation_mints_and_revokes() {
         "authorization_pending"
     );
     let grant = start(&subject).await;
-    let mut jar = Jar::new(true);
+    let mut jar = Jar::operator(true, OPERATOR);
     let token = screen(&client, &mut jar, &subject.admin, &grant).await;
     assert!(jar.header_for("/token").is_none());
     assert!(jar.header_for("/revoke").is_none());
@@ -240,7 +236,7 @@ async fn advertised_device_flow_requires_confirmation_mints_and_revokes() {
     assert_eq!(status, 200, "{tokens}");
     let access = tokens["access_token"].as_str().unwrap();
     let refresh = tokens["refresh_token"].as_str().unwrap();
-    super::code_flow_tests::verified_claims(&subject.app, access).await;
+    super::code_flow_tests::verified_claims(&subject.issuer, access).await;
     assert!(!refresh.is_empty());
     let wrong_key = Key::new();
     let mut wrong = credentials(&subject, &wrong_key);
@@ -317,7 +313,7 @@ async fn device_forms_refuse_missing_forged_replayed_and_cross_origin_csrf_and_a
     let client = subject.client.clone();
     for attack in ["missing", "forged", "cross-origin", "replay"] {
         let grant = start(&subject).await;
-        let mut jar = Jar::new(true);
+        let mut jar = Jar::operator(true, OPERATOR);
         let token = screen(&client, &mut jar, &subject.admin, &grant).await;
         let submitted = match attack {
             "missing" => "",
@@ -362,7 +358,7 @@ async fn device_forms_refuse_missing_forged_replayed_and_cross_origin_csrf_and_a
         );
     }
     let grant = start(&subject).await;
-    let mut jar = Jar::new(true);
+    let mut jar = Jar::operator(true, OPERATOR);
     let token = screen(&client, &mut jar, &subject.admin, &grant).await;
     let (status, page) = submit(
         &client,
@@ -493,7 +489,7 @@ async fn the_verification_uri_names_the_admin_listener_and_the_page_confirms_bef
         );
     }
 
-    let mut jar = Jar::new(false);
+    let mut jar = Jar::operator(false, OPERATOR);
     let (status, headers, entry) = send(
         &client,
         &mut jar,

@@ -80,14 +80,14 @@ pub struct PluginMetric {
     /// count. The reader accepts an absent value as zero for compatibility with hook reports.
     #[serde(default)]
     pub value: f64,
-    /// Prometheus-style dimensions. Keys `^[a-z][a-z0-9_]{0,63}$`, values sanitized and bounded.
+    /// Metric dimensions. Keys `^[a-z][a-z0-9_]{0,63}$`, values sanitized and bounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<std::collections::BTreeMap<String, String>>,
     /// A `type: histogram` reported as a SUMMARY — precomputed quantiles keyed by a probability in
     /// `[0,1]` as a string (`"0.95"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quantiles: Option<std::collections::BTreeMap<String, f64>>,
-    /// A `type: histogram` reported as a native Prometheus histogram — keys are `le` upper bounds as
+    /// A `type: histogram` reported as a native (bucketed) histogram — keys are `le` upper bounds as
     /// strings (`"0.5"`, `"+Inf"`), values the CUMULATIVE count at or below that bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buckets: Option<std::collections::BTreeMap<String, f64>>,
@@ -148,7 +148,7 @@ impl PluginMetric {
         }
     }
 
-    /// Attach one Prometheus-style dimension. The host drops invalid keys. Use a bounded set of
+    /// Attach one metric dimension. The host drops invalid keys. Use a bounded set of
     /// operator-safe values.
     #[must_use]
     pub fn label(mut self, key: impl Into<String>, value: impl Into<String>) -> PluginMetric {

@@ -46,9 +46,13 @@ A **plane** gives traffic its meaning. Core's **carriers** move the bytes: TCP a
 | Tools | [MCP calls and approvals](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) |
 | Agents | [A2A delegation](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) |
 | Decisions | [Decision models and services](https://github.com/GetBusbar/busbar-plane-decisions/blob/main/docs/decisions.md) |
-| Streaming | [Voice and realtime sessions](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md) |
+| Streams | [Voice and realtime sessions](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md) |
 
-For models, supported cross-protocol requests pass through a shared intermediate representation. Same-protocol and cross-protocol routes have different fidelity guarantees; the [protocol reference](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md) names those boundaries.
+Each plane owns an intermediate representation (IR) for the concepts in its dialects, such as a model message, a tool result or a realtime session configuration. Readers extract facts for hooks and usage accounting. A same-dialect path can preserve native bytes. A cross-dialect path needs a mapping for that operation. Consult the plane's reference for its supported pairs, audited losses and refusals.
+
+### Nested calls
+
+For a tool continuing a task, core resolves the nested route and checks which plane instance claimed it. An ordinary child crossing into another instance is refused before its input or budget is reserved. The audit action is `nest_refused`, attributed to the parent's principal. An operator can authorize a hook's child call to a specific route and binding through `child_dispatch`; the grant also bounds the child's input, output, time and spend.
 
 ## State and credentials
 

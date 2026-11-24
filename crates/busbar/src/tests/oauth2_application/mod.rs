@@ -21,7 +21,6 @@ mod device_tests;
 mod fapi2_tests;
 mod hosted_provider_tests;
 mod hosted_routes_tests;
-mod issuer;
 mod mount_tests;
 mod registration_tests;
 
@@ -210,6 +209,135 @@ fn serve_boot_router(listener: std::net::TcpListener, router: axum::Router) {
         let _server = server;
         std::future::pending::<()>().await;
     });
+}
+
+/// One MCP `initialize`, the request a protected resource admits a token with.
+const RESOURCE_REQUEST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"oauth-flow","version":"1"}}}"#;
+
+/// The operator credential of a [`serve_native_issuer`] deployment: the approval pages are admin
+/// pages on the native admin listener, and 1.6 has no open admin posture (D135), so the
+/// operator's browser presents it there.
+const NATIVE_OPERATOR: &str = "oauth-native-issuer-operator";
+
+/// A deployment serving the authorization server and its protected resource, booted as the binary
+/// boots it (`native_admin`, `fapi2_tests::serve`'s production order): the native admin listener
+/// judges the operator's approval pages with the configured operator credential
+/// ([`NATIVE_OPERATOR`]); the issuer's public origin is served over TLS from the published App,
+/// where the resource's verifier discovers it and every OAuth endpoint the test calls answers.
+struct NativeIssuer {
+    /// `public_url`, over TLS: the issuer's identity and the origin of every OAuth endpoint.
+    origin: String,
+    /// The admin listener's origin, where the approval pages are published.
+    admin: String,
+    /// The native data listener, where the protected resource (`/mcp`) admits a token.
+    base: String,
+    _served: crate::distribution::rig::native_admin::ServedAdmin,
+}
+
+fn loopback_address() -> String {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback probe");
+    probe.local_addr().expect("the probe's address").to_string()
+}
+
+async fn serve_native_issuer(tag: &str, cfg: &OauthAsCfg) -> NativeIssuer {
+    use busbar_contract::json::json;
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (store_module, directory, store_settings) = crate::distribution::rig::actual_store(tag);
+    crate::dist_root_install::install();
+    let verifier = plugins::token_verifier_cdylib_path()
+        .expect("build the pinned auth-oidc product cdylib before running OAuth application tests");
+    let manifest = plugins::native_manifest("auth", &verifier, plugins::FIXTURE_PUBLISHER);
+    let verifier_module = manifest.name.clone();
+    let archive = plugins::signed(
+        &crate::dist_root_install::release_key(),
+        manifest,
+        &std::fs::read(&verifier).expect("the actual auth library reads"),
+    );
+    std::fs::write(directory.join("auth-product.tar.gz"), archive)
+        .expect("stage the actual auth archive");
+    let trusted = || plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&trusted());
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&operator_token, NATIVE_OPERATOR).expect("write the operator input");
+    let signing_key = directory.join("signing-key");
+    std::fs::write(&signing_key, hex::encode([0x46u8; 32])).expect("write the signing input");
+
+    let front = std::net::TcpListener::bind("127.0.0.1:0").expect("the issuer's TLS front");
+    front.set_nonblocking(true).expect("nonblocking TLS front");
+    let origin = format!(
+        "https://{}",
+        front.local_addr().expect("the front's address")
+    );
+    let (listen, admin_listen) = (loopback_address(), loopback_address());
+    let mut document = json!({
+        "listen": listen,
+        "admin_listen": admin_listen,
+        "public_url": origin,
+        "oauth_as": busbar_contract::json::to_value(&cfg.authoring(&busbar_kernel::seal::acquire()))
+            .expect("the OAuth config serializes"),
+        // The protected resource the issuer issues for: the MCP plane instance at the issuer's
+        // origin, its routes bound to it (CC-53), as `fapi2_tests::serve` states it.
+        "tools": {
+            // An unapproved registration (no tools allowed) at `/servers/*`, where core reads the
+            // plane's registrations, so the principal route `/mcp` is mounted.
+            "format": 2,
+            "servers": {
+                "fapi-resource": {
+                    "url": origin,
+                    "core_upstream": true,
+                    "allow_private": true,
+                    "pin": { "mechanism": "unpinned" },
+                },
+            },
+            "canonical_uri": origin,
+            "routes": {
+                "2": { "audience": origin },
+                "3": { "audience": origin },
+                "4": { "audience": origin },
+            },
+        },
+        "providers": {},
+        "store": { "module": store_module, "settings": store_settings },
+        "plugins": plugins::config_document(&trusted()),
+        "advanced": {},
+        "outbound": { "block_private_addresses": false },
+        "auth": {
+            "chain": ["keys", "oauth-resource"],
+            "admin_auth": [operator],
+            "signing_key": { "file": signing_key },
+            "role_bindings": { "oauth_as": { "read": { "allowed_tools": ["*"] } }, "oauth-resource": { "read": {} } },
+        },
+        "identity-providers": {
+            "oauth-resource": {
+                "module": verifier_module,
+                "settings": {
+                    "issuer": origin,
+                    "audience": origin,
+                    "jwks_url": format!("{origin}/jwks"),
+                    "ca_cert_pem": tls_identity().1,
+                    "role_claim": "scope",
+                },
+            },
+        },
+    });
+    document["identity-providers"][operator] = json!({
+        "module": operator,
+        "settings": { "sha256": plugins::operator_sha256_of(&operator_token) },
+    });
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(document, trusted())
+            .at_configured_binds(),
+    )
+    .await;
+    let front = serve_boot_front(front);
+    let served = prepared.serve(app).await;
+    let _ = front.set(busbar_kernel::build_router(served.current()));
+    NativeIssuer {
+        origin,
+        admin: format!("http://{admin_listen}"),
+        base: format!("http://{listen}"),
+        _served: served,
+    }
 }
 
 /// The issuer a test deploys: the deployment's `public_url`, the issuer's only identity, and the

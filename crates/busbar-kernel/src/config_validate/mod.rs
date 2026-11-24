@@ -132,11 +132,23 @@ pub fn validate_bootstrap_security(cfg: &RootCfg) -> Result<(), Vec<String>> {
 /// itself; whoever consumes the pass's result logs them, once, so a configuration judged once warns
 /// once, even when it was judged before logging was up.
 #[derive(Default)]
-pub(crate) struct Advisories(Vec<Box<dyn FnOnce() + Send + Sync>>);
+pub(crate) struct Advisories(Vec<Box<dyn FnOnce() + Send + Sync>>, Vec<String>);
 
 impl Advisories {
     pub(crate) fn raise(&mut self, advisory: impl FnOnce() + Send + Sync + 'static) {
         self.0.push(Box::new(advisory));
+    }
+
+    /// A warning line `--validate` also prints: raised as a WARN log line like any advisory, and
+    /// kept as text, because validation runs before any log subscriber exists ([`Self::said`]).
+    pub(crate) fn warn_line(&mut self, line: String) {
+        self.1.push(line.clone());
+        self.raise(move || tracing::warn!("{line}"));
+    }
+
+    /// The [`Self::warn_line`] lines, in the order they were raised.
+    pub(crate) fn said(&self) -> &[String] {
+        &self.1
     }
 
     pub(crate) fn log(self) {
@@ -147,21 +159,25 @@ impl Advisories {
 }
 
 /// Shared by semantic validation and a catalog refusal, which cannot produce a serving config.
+/// `set` is the declaring plane's word for one member set, `name` the set's. The set's name is
+/// keyed by that same word (`<word>=<name>`, spaces as `_`), so the line names the set as the
+/// operator's plane does; a field name would have to be one fixed word of core's.
 pub(crate) fn advise_heterogeneous<'a>(
-    pool: &str,
+    set: &'static str,
+    name: &str,
     protocols: impl Iterator<Item = &'a str>,
     advisories: &mut Advisories,
 ) {
     let protocols: std::collections::BTreeSet<&str> = protocols.collect();
     if protocols.len() > 1 {
-        let pool = pool.to_owned();
+        let name = name.to_owned();
+        let label = set.replace(' ', "_");
         let protocols = protocols.into_iter().collect::<Vec<_>>().join("+");
         advisories.raise(move || {
             diag_warn!(
-                crate::diagnostics::CONFIG_POOL_HETEROGENEOUS,
-                pool = %pool,
+                crate::diagnostics::CONFIG_MEMBER_SET_HETEROGENEOUS,
                 protocols = %protocols,
-                "heterogeneous pool: cross-protocol failover translates via the IR and may not preserve all provider features"
+                "heterogeneous {set}: cross-protocol failover translates via the IR and may not preserve all provider features {label}={name}"
             )
         });
     }
@@ -259,12 +275,6 @@ fn judge_with_plugins(
     }
 
     validate_providers_with(&[], cfg, unset_env_vars, &mut errors);
-
-    for (pool_name, pool_cfg) in cfg.plane_pools.values().flat_map(|pools| pools.iter()) {
-        if let Some(breaker) = &pool_cfg.breaker {
-            check_pool_breaker(pool_name, breaker, &mut errors);
-        }
-    }
 
     for (hook_name, hook) in &cfg.hooks {
         if let Err(refusal) = validate_hook_timeout(hook_name, hook.timeout_ms) {
@@ -757,7 +767,7 @@ fn judge_with_plugins(
             });
         }
 
-        let any_passthrough = catalog_groups::any_passthrough(cfg);
+        let any_passthrough = member_sets::any_passthrough(cfg);
         if any_passthrough {
             for (provider_name, provider_cfg) in &cfg.providers {
                 let resolved_key = crate::config::secret::resolve_linked_string_at_config(
@@ -795,7 +805,7 @@ fn judge_with_plugins(
 
     // Core's group grammar over every plane's groups (ROOT-TERM-CUT): the provider catalogs this
     // configuration resolved hold each plane's own.
-    catalog_groups::judge(cfg, plugins_enabled, &mut errors, advisories);
+    member_sets::judge(cfg, plugins_enabled, &mut errors, advisories);
 
     judge_cost_model(cfg, &mut errors, advisories);
 
@@ -868,29 +878,29 @@ pub fn validate_hook_timeout(name: &str, timeout_ms: u64) -> Result<(), String> 
     Ok(())
 }
 
-/// The pools' breaker rule (cooldowns and trip thresholds), each refusal under
-/// CONFIG_POOL_BREAKER_INVALID naming `pool_name`. A plane section pool's breaker block is held to
-/// this same rule at boot.
-pub fn check_pool_breaker(
+/// A member set's breaker rule (cooldowns and trip thresholds), each refusal under BUSBAR-3110
+/// naming the set `pool_name` in its plane's word `set`.
+pub fn check_member_set_breaker(
+    set: &str,
     pool_name: &str,
     breaker: &crate::config::BreakerCfg,
     errors: &mut Vec<String>,
 ) {
     if breaker.base_cooldown_secs == 0 {
-        errors.push(coded::config_pool_breaker_invalid(format!(
-            "pool '{pool_name}' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
+        errors.push(coded::member_set_breaker_invalid(format!(
+            "{set} '{pool_name}' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
         )).into());
     }
     if breaker.max_cooldown_secs == 0 {
-        errors.push(coded::config_pool_breaker_invalid(format!(
-            "pool '{pool_name}' breaker max_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
+        errors.push(coded::member_set_breaker_invalid(format!(
+            "{set} '{pool_name}' breaker max_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
         )).into());
     }
 
     if breaker.max_cooldown_secs < breaker.base_cooldown_secs {
         errors.push(
-            coded::config_pool_breaker_invalid(format!(
-                "pool '{}' breaker max_cooldown_secs ({}) must be >= base_cooldown_secs ({})",
+            coded::member_set_breaker_invalid(format!(
+                "{set} '{}' breaker max_cooldown_secs ({}) must be >= base_cooldown_secs ({})",
                 pool_name, breaker.max_cooldown_secs, breaker.base_cooldown_secs
             ))
             .into(),
@@ -899,8 +909,8 @@ pub fn check_pool_breaker(
     if let Some(trip) = &breaker.trip {
         if trip.min_requests == 0 {
             errors.push(
-                coded::config_pool_breaker_invalid(format!(
-                    "pool '{pool_name}' breaker trip.min_requests must be >= 1 (got 0)"
+                coded::member_set_breaker_invalid(format!(
+                    "{set} '{pool_name}' breaker trip.min_requests must be >= 1 (got 0)"
                 ))
                 .into(),
             );
@@ -908,8 +918,8 @@ pub fn check_pool_breaker(
 
         if trip.window_secs == 0 {
             errors.push(
-                coded::config_pool_breaker_invalid(format!(
-                    "pool '{pool_name}' breaker trip.window_secs must be >= 1 (got 0)"
+                coded::member_set_breaker_invalid(format!(
+                    "{set} '{pool_name}' breaker trip.window_secs must be >= 1 (got 0)"
                 ))
                 .into(),
             );
@@ -917,16 +927,16 @@ pub fn check_pool_breaker(
         match trip.mode {
             crate::config::BreakerTripMode::ErrorRate => {
                 if !(trip.threshold > 0.0 && trip.threshold <= 1.0) {
-                    errors.push(coded::config_pool_breaker_invalid(format!(
-                        "pool '{}' breaker trip.threshold must be in (0.0, 1.0] for error_rate mode (got {})",
+                    errors.push(coded::member_set_breaker_invalid(format!(
+                        "{set} '{}' breaker trip.threshold must be in (0.0, 1.0] for error_rate mode (got {})",
                         pool_name, trip.threshold
                     )).into());
                 }
             }
             crate::config::BreakerTripMode::Consecutive => {
                 if trip.consecutive_n == 0 {
-                    errors.push(coded::config_pool_breaker_invalid(format!(
-                        "pool '{pool_name}' breaker trip.consecutive_n must be >= 1 for consecutive mode (got 0)"
+                    errors.push(coded::member_set_breaker_invalid(format!(
+                        "{set} '{pool_name}' breaker trip.consecutive_n must be >= 1 for consecutive mode (got 0)"
                     )).into());
                 }
             }
@@ -1120,14 +1130,14 @@ fn priced_classes(
         .filter(|c| !d.fee_units.contains(c))
 }
 
-/// The refusal for lanes a PRESENT card does not name, with a paste-ready zero stub.
+/// The refusal for lanes a PRESENT rate sheet does not name, with a paste-ready zero stub.
 /// `missing` is sorted (it comes from a BTreeSet), so the stub order is the 1.5.5 order.
 fn unnamed_lanes_refusal(
     d: &crate::plane_driver::registry::PlaneDeclaration,
     missing: &[&str],
 ) -> String {
     let has = if missing.len() == 1 { " has" } else { "s have" };
-    // Every class the plane declares is in the paste-ready stub, under `units` (the 1.6.0 card:
+    // Every class the plane declares is in the paste-ready stub, under `units` (the 1.6.0 rate sheet:
     // the token classes too, ROOT-TERM-CUT).
     let zero = priced_classes(d)
         .map(|c| format!("{c}: 0"))
@@ -1135,7 +1145,7 @@ fn unnamed_lanes_refusal(
         .join(", ");
     let section = d.config_section;
     if d.fallback {
-        // The plane that carries 1.5.5's card keeps 1.5.5's sentence, at its card's path.
+        // The plane that carries 1.5.5's rate sheet keeps 1.5.5's sentence, at its rate sheet's path.
         let width = missing.iter().map(|m| m.len()).max().unwrap_or(0) + 1;
         let stub: String = missing
             .iter()
@@ -1165,20 +1175,20 @@ fn unnamed_lanes_refusal(
 struct UnpricedLane {
     lane: String,
     classes: String,
-    card_present: bool,
+    rate_card_present: bool,
     message: String,
 }
 
 #[cfg(test)]
-fn validate_plane_card(
+fn validate_plane_rate_card(
     d: &crate::plane_driver::registry::PlaneDeclaration,
-    card: &std::collections::BTreeMap<String, crate::config::RateEntryCfg>,
-    flat_card: bool,
+    rate_card: &std::collections::BTreeMap<String, crate::config::RateEntryCfg>,
+    flat_rate_card: bool,
     lanes: &[String],
     errors: &mut Vec<String>,
 ) {
     let mut advisories = Advisories::default();
-    let gaps = judge_plane_card(d, card, flat_card, lanes, errors);
+    let gaps = judge_plane_rate_card(d, rate_card, flat_rate_card, lanes, errors);
     raise_unpriced(d, gaps, &mut advisories);
     advisories.log();
 }
@@ -1198,7 +1208,7 @@ fn raise_unpriced(
                 section = section,
                 lane = gap.lane.as_str(),
                 classes = %gap.classes,
-                card_present = gap.card_present,
+                card_present = gap.rate_card_present,
                 "{}",
                 gap.message
             )
@@ -1209,16 +1219,23 @@ fn raise_unpriced(
 /// The BUSBAR-3026 advisories a present rate card raises, as boot logs them. `--validate` runs
 /// before any log subscriber exists, so it prints these through its own report instead.
 pub fn rate_card_advisories(cfg: &RootCfg) -> Vec<String> {
-    let Some(card) = cfg.rate_card.as_ref() else {
+    let Some(rate_card) = cfg.rate_card.as_ref() else {
         return Vec::new();
     };
-    let flat_card = flat_rate_card_present(card.keys().map(|key| split_plane_lane(key).0));
+    let flat_rate_card =
+        flat_rate_card_present(rate_card.keys().map(|key| split_plane_lane(key).0));
     let lanes = priced_lanes(cfg);
     // Refusals are reported by validation itself; only the advisories are wanted here.
     let mut refusals = Vec::new();
     let mut advisories = Vec::new();
     for d in crate::plane_driver::registry::plane_decls() {
-        for gap in judge_plane_card(&d.declaration, card, flat_card, &lanes, &mut refusals) {
+        for gap in judge_plane_rate_card(
+            &d.declaration,
+            rate_card,
+            flat_rate_card,
+            &lanes,
+            &mut refusals,
+        ) {
             advisories.push(gap.message);
         }
     }
@@ -1235,7 +1252,7 @@ fn priced_lanes(cfg: &RootCfg) -> Vec<String> {
 }
 
 /// Every member lane the provider catalogs serve, plane-qualified (`<instance><SEP><member>`, the
-/// lane its usage is ledgered and its card keyed by), each once.
+/// lane its usage is ledgered and its rate sheet keyed by), each once.
 fn catalog_lanes(cfg: &RootCfg) -> std::collections::BTreeSet<String> {
     cfg.grammar
         .provider_catalogs()
@@ -1245,23 +1262,23 @@ fn catalog_lanes(cfg: &RootCfg) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-fn judge_plane_card(
+fn judge_plane_rate_card(
     d: &crate::plane_driver::registry::PlaneDeclaration,
-    card: &std::collections::BTreeMap<String, crate::config::RateEntryCfg>,
-    flat_card: bool,
+    rate_card: &std::collections::BTreeMap<String, crate::config::RateEntryCfg>,
+    flat_rate_card: bool,
     lanes: &[String],
     errors: &mut Vec<String>,
 ) -> Vec<UnpricedLane> {
     let mut gaps = Vec::new();
-    // A plane's lanes are qualified by its key; the plane carrying 1.5.5's card also owns an
-    // unqualified lane (a stored 1.5.5 card read back from rate history).
+    // A plane's lanes are qualified by its key; the plane carrying 1.5.5's rate sheet also owns an
+    // unqualified lane (a stored 1.5.5 rate sheet read back from rate history).
     let owns = |plane: &str| plane == d.key || (d.fallback && plane.is_empty());
-    let on: Vec<_> = card
+    let on: Vec<_> = rate_card
         .iter()
         .filter(|(k, _)| owns(split_plane_lane(k).0))
         .collect();
     let declared = priced_classes(d);
-    let present = !on.is_empty() || (d.fallback && flat_card);
+    let present = !on.is_empty() || (d.fallback && flat_rate_card);
     // Check every configured lane independently. A rate on a different lane cannot
     // price this lane's raw counts. Class parents are reporting/cap projections,
     // not inherited prices.
@@ -1274,8 +1291,8 @@ fn judge_plane_card(
     let mut unnamed: Vec<&str> = Vec::new();
     for key in lanes {
         let lane = split_plane_lane(key).1;
-        let rate = card.get(key);
-        // A present card is the whole card: a lane it does not name is a refusal in the money
+        let rate = rate_card.get(key);
+        // A present rate sheet is the whole rate sheet: a lane it does not name is a refusal in the money
         // layer (LaneUnpriced -> 409 unpriced_class) for spend already served, so refuse it here.
         if present && rate.is_none() {
             unnamed.push(lane);
@@ -1311,7 +1328,7 @@ fn judge_plane_card(
             ),
             lane: lane.to_owned(),
             classes,
-            card_present: present,
+            rate_card_present: present,
         });
     }
     if !unnamed.is_empty() {
@@ -1348,7 +1365,7 @@ fn judge_plane_card(
 /// The features, read off what takes the application store: keys minted by the admin API (the
 /// data-plane chain's `keys` member), a group's limits and its auto-provisioned children's limits
 /// (usage and spend ledgers), priced usage (a plane's `rate_card` and `fees`: a ledger that is not
-/// kept is not a ledger), and the core OAuth issuer (`oauth_as:`: its clients, grants and tokens).
+/// kept is not a ledger), and the core issuer (its clients, grants and tokens).
 /// The admin config overlay and admin key minting are refused at their verbs, naming `store:`.
 pub fn storeless_refusals(cfg: &RootCfg) -> Vec<String> {
     const REMEDY: &str =
@@ -1391,11 +1408,15 @@ pub fn storeless_refusals(cfg: &RootCfg) -> Vec<String> {
             ));
         }
     }
-    if cfg.rate_card.as_ref().is_some_and(|card| !card.is_empty()) {
+    if cfg
+        .rate_card
+        .as_ref()
+        .is_some_and(|rate_card| !rate_card.is_empty())
+    {
         let mut planes: Vec<&str> = cfg
             .rate_card
             .iter()
-            .flat_map(|card| card.keys())
+            .flat_map(|rate_card| rate_card.keys())
             .map(|key| split_plane_lane(key).0)
             .collect();
         planes.sort();
@@ -1451,8 +1472,8 @@ fn validate_cost_model(cfg: &RootCfg, errors: &mut Vec<String>) {
 }
 
 fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advisories) {
-    if let Some(card) = &cfg.rate_card {
-        for (key, r) in card {
+    if let Some(rate_card) = &cfg.rate_card {
+        for (key, r) in rate_card {
             let (plane, lane) = split_plane_lane(key);
             let at = crate::plane_driver::registry::plane_decl_for(plane)
                 .map_or(plane, |d| d.config_section);
@@ -1516,7 +1537,7 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
         }
     }
 
-    // Completeness per installed plane (rule in validate_plane_card): with a card present, a
+    // Completeness per installed plane (rule in the plane rate-sheet check): with a rate sheet present, a
     // lane it does not name is refused; unpriced classes only warn.
     let lanes = priced_lanes(cfg);
     for lane in &lanes {
@@ -1530,20 +1551,22 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
         }
     }
     // A deployment that configures no rate card anywhere has usage pricing off, as in 1.5.5:
-    // there is no card to complete, so completeness is not judged and boot says nothing about it.
-    // Once any card is present, every plane's lanes are judged against it.
-    if let Some(card) = cfg.rate_card.as_ref() {
-        let flat_card = flat_rate_card_present(card.keys().map(|key| split_plane_lane(key).0));
+    // there is no rate sheet to complete, so completeness is not judged and boot says nothing about it.
+    // Once any rate sheet is present, every plane's lanes are judged against it.
+    if let Some(rate_card) = cfg.rate_card.as_ref() {
+        let flat_rate_card =
+            flat_rate_card_present(rate_card.keys().map(|key| split_plane_lane(key).0));
         for d in crate::plane_driver::registry::plane_decls() {
-            let gaps = judge_plane_card(&d.declaration, card, flat_card, &lanes, errors);
+            let gaps =
+                judge_plane_rate_card(&d.declaration, rate_card, flat_rate_card, &lanes, errors);
             raise_unpriced(&d.declaration, gaps, advisories);
         }
         // The admitted native plane images: what each DECLARED at describe, judged fail closed.
-        declared_units::judge_declared_units(cfg, card, &lanes, errors);
+        declared_units::judge_declared_units(cfg, rate_card, &lanes, errors);
     }
     // After completeness, as 1.5.5 ordered it: the stub for unnamed models prints first.
-    if let Some(card) = cfg.rate_card.as_ref() {
-        catalog_groups::card_lanes_name_members(cfg, card, errors);
+    if let Some(rate_card) = cfg.rate_card.as_ref() {
+        member_sets::rate_card_lanes_name_members(cfg, rate_card, errors);
     }
 
     let fee_decls = (cfg.plane_fees.iter()).filter_map(|(p, f)| Some((plane_decl_for(p)?, f)));
@@ -1553,7 +1576,7 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
 
     crate::config::groups::validate_groups(
         &cfg.groups,
-        &|p| catalog_groups::named_group_exists(cfg, p),
+        &|p| member_sets::named_group_exists(cfg, p),
         errors,
     );
     for (name, g) in &cfg.groups {
@@ -1603,7 +1626,7 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
                 errors.push(
                     coded::config_secret_reference_invalid(format!(
                     "{what}: `none` declares that there is NO credential, which is only meaningful \
-                     for a provider `api_key` (a keyless local upstream such as ollama or vLLM); \
+                     for a provider `api_key` (a keyless local upstream); \
                      {what} requires a real secret reference, e.g. \
                      {what}: {}",
                     example_reference(sugars, "MY_SECRET_VAR")
@@ -1938,11 +1961,12 @@ pub fn metadata_enforced_entries() -> Vec<String> {
     entries
 }
 
-mod catalog_groups;
 pub mod deal;
 mod declared_units;
 mod destinations;
 pub mod instance_ids;
+mod member_sets;
+pub use member_sets::judge_member_set;
 pub mod schemes;
 pub use declared_units::{install_declared_units, DeclaredUnits, PlaneUnits};
 pub use destinations::{validate_provider_destinations, ProviderDestination};
@@ -1955,7 +1979,10 @@ pub(crate) use secret_refs::{keyless_credential_allowed, secret_refs};
 pub(crate) use undeclared_secret_refs::undeclared_secret_refs;
 
 mod check;
-pub use check::{check, check_undeclared_references, check_with, no_root_rules, Check, Refusal};
+pub use check::{
+    check, check_deferring_advice, check_undeclared_references, check_with, no_root_rules, Check,
+    Refusal,
+};
 
 fn validate_providers_with(
     _known: &[&str],
@@ -2175,13 +2202,9 @@ fn validate_delegated_mint(
             );
         }
     }
-    let loaded: std::collections::BTreeSet<&str> = cfg
-        .plane_defs
-        .values()
-        .flat_map(|plane| plane.def_names())
-        .collect();
+    // resolve keys each written plane bag by the instance name used to open the seat.
     for instance in block.instances.keys() {
-        if !loaded.contains(instance.as_str()) {
+        if !cfg.endpoint_resources.contains_key(instance.as_str()) {
             refusals.push(format!(
                 "auth.policy.delegated_mint.instances.{instance} names no loaded plane instance; \
                  remove it, or define the instance"

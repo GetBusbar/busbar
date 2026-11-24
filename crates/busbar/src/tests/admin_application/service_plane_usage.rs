@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use busbar_contract::json::{self, JsonValueTrait};
 use busbar_contract::records::VirtualKey;
-use busbar_kernel::cost::{CostModel, PlaneFees};
+use busbar_kernel::cost::{CostBasis, PlaneFees};
 use busbar_kernel::governance::PLANE_LANE_SEP;
 
 use crate::root::test_plugins as plugins;
@@ -62,8 +62,15 @@ fn isolated() -> bool {
 struct PlaneKeys {
     pools: &'static str,
     fee: &'static str,
-    session: &'static str,
+    session: Option<&'static str>,
     free: &'static str,
+}
+
+/// The session plane: the installed plane whose declaration counts `per_session`.
+fn session_plane() -> &'static str {
+    planes()
+        .session
+        .expect("an actual nonfallback plane that counts per_session")
 }
 
 fn planes() -> &'static PlaneKeys {
@@ -96,7 +103,9 @@ fn planes() -> &'static PlaneKeys {
             .expect("an actual nonfallback plane that counts per_request and ledgers tool_calls")
             .key;
         // The session plane is the one whose declaration counts `per_session`: a session fee on any
-        // other plane is refused (BUSBAR-3118), so it is chosen by what it declares too.
+        // other plane is refused (BUSBAR-3118), so it is chosen by what it declares too. It is
+        // required only by the tests that state a session fee ([`session_plane`]): a test that
+        // prices no session never needs one.
         let session = rows
             .iter()
             .find(|row| {
@@ -105,8 +114,7 @@ fn planes() -> &'static PlaneKeys {
                         .fee_units
                         .contains(&busbar_kernel::plane_driver::registry::PER_SESSION)
             })
-            .expect("an actual nonfallback plane that counts per_session")
-            .key;
+            .map(|row| row.key);
         let free = rows
             .iter()
             .find(|row| !row.fallback && row.key != fee)
@@ -122,7 +130,7 @@ fn planes() -> &'static PlaneKeys {
     })
 }
 
-/// The prices a test states. ROOT-TERM-CUT (config/card.rs `CardFields::of_root` passes fee 0,
+/// The prices a test states. ROOT-TERM-CUT (config/card.rs `RateCardFields::of_root` passes fee 0,
 /// appbuild builds the cost with flat 0): there is no root flat fee, so every figure is a plane's
 /// own, written into that plane's block of the 1.6 document and booted into the Store's rate-card
 /// history as the deployment's card.
@@ -161,7 +169,7 @@ fn priced(
         // The session fee is the session plane's own: only a plane that declares `per_session`
         // counts it, and the document's other planes refuse it (BUSBAR-3118).
         let session = crate::root::boot::axis_test_grammar()
-            .section_key_of(planes().session)
+            .section_key_of(session_plane())
             .to_owned();
         document[session.as_str()]["fees"] =
             serde_json::json!({ "per_session": prices.fee.per_session });
@@ -241,7 +249,7 @@ fn staged() -> (
 
 /// The deployment with no rate-card history booted: the test binds it itself ([`read`]).
 async fn app_unbooked(
-    cost: CostModel,
+    cost: CostBasis,
 ) -> (
     busbar_kernel::state::App,
     crate::distribution::rig::native_admin::Prepared,
@@ -430,7 +438,7 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
         },
     )]);
     let (app, prepared) =
-        app_unbooked(CostModel::resolve_parts(Some(&rates), 3, &BTreeMap::new())).await;
+        app_unbooked(CostBasis::resolve_parts(Some(&rates), 3, &BTreeMap::new())).await;
     assert!(crate::root::kernel::ROOT_RATE_CARD.history().is_none());
     let gov = app.governance.as_ref().unwrap();
     let now = busbar_kernel::store::now();
@@ -500,10 +508,6 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
             bucket,
             model: TOOL_SUBJECT.to_string(),
             provider: fee_plane.to_string(),
-            tokens_input: 0,
-            tokens_output: 0,
-            tokens_cache_read: 0,
-            tokens_cache_write: 0,
             requests: CALLS,
             billable_requests: CALLS,
             key_group_at_use: String::new(),
@@ -565,7 +569,7 @@ async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
 
 async fn seed_price(
     core: &busbar_kernel::persistence::facade::CoreStore,
-    card: busbar_kernel::config::card::CardFields,
+    card: busbar_kernel::config::card::RateCardFields,
     at: u64,
 ) -> busbar_kernel::cost::EntryKey {
     use busbar_kernel::governance::persistence::prices::{
@@ -626,8 +630,8 @@ fn carded_cost(
     per_request: i64,
     per_session: i64,
 ) -> (
-    busbar_kernel::cost::CostModel,
-    busbar_kernel::config::card::CardFields,
+    busbar_kernel::cost::CostBasis,
+    busbar_kernel::config::card::RateCardFields,
 ) {
     let fee_plane = planes().fee;
 
@@ -659,20 +663,20 @@ fn carded_cost(
     )]);
     if per_session != 0 {
         // The session fee is the session plane's own (the plane that declares `per_session`).
-        fees.entry(planes().session.to_string())
+        fees.entry(session_plane().to_string())
             .or_insert(PlaneFees {
                 per_request: 0,
                 per_session: 0,
             })
             .per_session = per_session;
     }
-    let cost = busbar_kernel::cost::CostModel::resolve_parts(
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&card),
         5,
         &std::collections::BTreeMap::new(),
     )
     .with_plane_fees(&fees);
-    let fields = busbar_kernel::config::card::CardFields::from_composed(Some(&card), 5, fees);
+    let fields = busbar_kernel::config::card::RateCardFields::from_composed(Some(&card), 5, fees);
     (cost, fields)
 }
 
@@ -746,7 +750,7 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
                     &cost,
                     &key,
                     "sessions",
-                    &plane_fee_lane(planes().session),
+                    &plane_fee_lane(session_plane()),
                     &units(&[(PER_SESSION, 1)]),
                     now,
                 );
@@ -1056,7 +1060,7 @@ mod dated_pricing {
     use super::{PlaneFees, MICROS_PER_MINOR, PLANE_LANE_SEP, POOLS_MODEL};
     const FEE_PLANE: &str = "tp";
     const FREE_PLANE: &str = "np";
-    fn cost() -> busbar_kernel::cost::CostModel {
+    fn cost() -> busbar_kernel::cost::CostBasis {
         let fees = busbar_kernel::config::PlaneFeesMap::from([(
             FEE_PLANE.to_string(),
             PlaneFees {
@@ -1064,14 +1068,14 @@ mod dated_pricing {
                 per_session: 0,
             },
         )]);
-        busbar_kernel::cost::CostModel::resolve_parts(None, 5, &std::collections::BTreeMap::new())
+        busbar_kernel::cost::CostBasis::resolve_parts(None, 5, &std::collections::BTreeMap::new())
             .with_plane_fees(&fees)
     }
     fn carded_cost(
         per_call_micros: u64,
         per_request: i64,
         per_session: i64,
-    ) -> busbar_kernel::cost::CostModel {
+    ) -> busbar_kernel::cost::CostBasis {
         let entry = |units: &[(&str, u64)]| -> busbar_kernel::config::RateEntryCfg {
             let units: serde_json::Map<String, serde_json::Value> = units
                 .iter()
@@ -1098,7 +1102,7 @@ mod dated_pricing {
                 per_session,
             },
         )]);
-        busbar_kernel::cost::CostModel::resolve_parts(
+        busbar_kernel::cost::CostBasis::resolve_parts(
             Some(&card),
             5,
             &std::collections::BTreeMap::new(),
@@ -1118,7 +1122,7 @@ mod dated_pricing {
                 requests,
                 ..Default::default()
             };
-            busbar_core_admin::v1::service::derive_spend_micros_row_at_card(
+            busbar_core_admin::v1::service::derive_spend_micros_row_at_rate_card(
                 &view, 0, card, &cost, lane, &b,
             )
             .expect("priced")
@@ -1169,10 +1173,11 @@ mod dated_pricing {
                 requests,
                 ..Default::default()
             };
-            let dated = busbar_core_admin::v1::service::derive_spend_micros_row_classes_at_card(
-                &view, 0, card, &cost, lane, &b, &units,
-            )
-            .expect("priced");
+            let dated =
+                busbar_core_admin::v1::service::derive_spend_micros_row_classes_at_rate_card(
+                    &view, 0, card, &cost, lane, &b, &units,
+                )
+                .expect("priced");
             let fallback = busbar_core_admin::v1::service::derive_spend_micros_row_classes(
                 &cost, lane, &b, &units,
             )

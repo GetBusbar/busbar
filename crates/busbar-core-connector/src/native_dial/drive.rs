@@ -934,7 +934,7 @@ mod tests {
                 NativeCarrier {
                     instance: Arc::from("stated"),
                     port: Arc::new(Stated),
-                    carrier: busbar_plugin_abi::plane::CARRIER_HTTP,
+                    carrier: busbar_ports::plane::core_carrier::HTTP,
                     stall_ms: None,
                     messages: false,
                     owned_head: Arc::from([]),

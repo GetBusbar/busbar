@@ -46,7 +46,14 @@ async fn test_api_root_unmatched_paths_speak_the_admin_envelope() {
             .await
             .unwrap();
         assert_eq!(r.status().as_u16(), 404, "{path}");
-        let body = json::parse_value(&r.bytes().await.unwrap()).unwrap();
+        let content_type = r.headers().get("content-type").cloned();
+        let bytes = r.bytes().await.unwrap();
+        let body = json::parse_value(&bytes).unwrap_or_else(|e| {
+            panic!(
+                "{path}: the 404 is not the admin JSON envelope ({e}; content-type {content_type:?}): {:?}",
+                String::from_utf8_lossy(&bytes)
+            )
+        });
         assert_eq!(body["error"]["code"], "not_found", "{path}: {body}");
         assert!(
             body["error"]["type"].is_null(),

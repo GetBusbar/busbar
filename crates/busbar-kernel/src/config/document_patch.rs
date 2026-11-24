@@ -445,7 +445,7 @@ impl DocumentPatch {
         validate_stage(&self.0)
     }
 
-    /// Parse a patched source through the shared streaming boot reader. Both the transient
+    /// Parse a patched source through the shared incremental boot reader. Both the transient
     /// source tree and serialized bytes are guarded and wiped on success and error paths.
     /// A borrowed YAML Value reader is not equivalent: it refuses scalar-to-string coercions
     /// that the file reader accepts, and has different null/default handling.
@@ -842,13 +842,13 @@ fn remove_at(document: &mut Yaml, path: &[SecureString]) {
 }
 
 // serde_json's arbitrary_precision feature serializes numbers through a private map marker.
-// Convert the data model directly; each partially built container stays under wiping custody.
+// Convert the data shape directly; each partially built container stays under wiping custody.
 fn json_to_yaml(value: &Value) -> Result<Yaml, PatchError> {
     Ok(match value {
         Value::Null => Yaml::Null,
         Value::Bool(value) => Yaml::Bool(*value),
         Value::Number(value) => {
-            // The streaming bridge retains the exact numeric text separately. Its intermediate
+            // The incremental bridge retains the exact numeric text separately. Its intermediate
             // tree needs only a scalar; it must not reject or round a wider integer on the wire.
             if let Some(value) = value.as_u64() {
                 Yaml::from(value)

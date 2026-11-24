@@ -174,16 +174,19 @@ impl<IO> TrackedTls<IO> {
             .ok_or_else(|| io::Error::other("TLS write tracking did not enable"))?;
         let observation = Arc::new(Snapshot(Mutex::new(progress(initial))));
         let reader: Arc<dyn CarrierProgressReader> = observation.clone();
-        Ok((
-            Self {
-                stream: funded.stream,
-                observation,
-                output: Some(output),
-                output_bytes,
-                _credit: funded.credit,
-            },
-            reader,
-        ))
+        let mut tracked = Self {
+            stream: funded.stream,
+            observation,
+            output: Some(output),
+            output_bytes,
+            _credit: funded.credit,
+        };
+        // A completed handshake is a resting point: its flight is flushed and the session waits
+        // for its peer. Return the output part now, as a read waiting for the peer would, so a
+        // connection that is handshaken and then left idle (or waited on for its first record
+        // without a read into the session) holds only the fixed part, not the whole plan.
+        tracked.settle();
+        Ok((tracked, reader))
     }
 
     /// Hold the plan's output part before a call into the session; refused, the call is not made.

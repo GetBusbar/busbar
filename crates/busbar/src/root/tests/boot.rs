@@ -722,7 +722,11 @@ async fn a_test_harness_admin_catalog_reads_a_harness_signed_plugin_as_valid() {
     let (valid, trust) =
         the_admin_catalog_row_for_a_harness_signed_plugin("admin-trust-green").await;
     assert_eq!(valid, serde_json::json!(true), "trust: {trust}");
-    assert_eq!(trust, serde_json::json!("trusted"));
+    assert_eq!(
+        trust["verdict"],
+        serde_json::json!("trusted"),
+        "trust: {trust}"
+    );
 }
 
 #[cfg(not(feature = "test-harness"))]
@@ -735,7 +739,11 @@ async fn an_admin_catalog_without_test_harness_refuses_a_harness_signed_plugin()
     }
     let (valid, trust) = the_admin_catalog_row_for_a_harness_signed_plugin("admin-trust-red").await;
     assert_eq!(valid, serde_json::json!(false), "trust: {trust}");
-    assert_eq!(trust, serde_json::json!("rejected"));
+    assert_eq!(
+        trust["verdict"],
+        serde_json::json!("rejected"),
+        "trust: {trust}"
+    );
 }
 
 fn features_reached(manifest: &str, root: &str) -> std::collections::BTreeSet<String> {
@@ -803,7 +811,14 @@ fn the_release_feature_set_excludes_test_harness() {
     assert!(features_reached(planted, "default").contains("test-harness"));
 
     let root = dir.join("../..");
-    for script in ["scripts/release-build.sh", "scripts/pgo-build.sh"] {
+    // RELBIN: one release recipe. The shipped bytes are built by the shared release tooling (busbar-release
+    // build: dist/default, PGO and BOLT); the engine's own second recipe, scripts/release-build.sh, is gone and
+    // must not come back. scripts/pgo-build.sh builds the benchmark image only, from the same distribution.
+    assert!(
+        !root.join("scripts/release-build.sh").exists(),
+        "scripts/release-build.sh is a second release recipe beside busbar-release build"
+    );
+    for script in ["scripts/pgo-build.sh"] {
         let text = std::fs::read_to_string(root.join(script)).expect("read the release script");
         let builds: Vec<&str> = text
             .lines()
@@ -1068,11 +1083,11 @@ fn provider_location_reads_the_scheme_table_and_needs_the_carriers_supplier() {
 }
 
 /// A carrier the build assigns to a separately installed image is supplied exactly when the deployment admits that
-/// image: a ws:// provider is refused at configuration when no websocket image is installed.
+/// image: a ws:// provider is refused at configuration when no message-transport image is installed.
 #[test]
 fn an_installed_carrier_supplies_a_destination_only_when_its_image_is_installed() {
     let installed = [crate::root::min3_framers::InstalledCarrier {
-        carrier: busbar_plugin_abi::plane::CARRIER_WEBSOCKET,
+        carrier: busbar_ports::plane::core_carrier::WEBSOCKET,
         identity: "busbar-transport-ws",
     }];
     let absent =
@@ -1087,7 +1102,7 @@ fn an_installed_carrier_supplies_a_destination_only_when_its_image_is_installed(
     let ws = locate_provider_destination_with("ws://127.0.0.1:9000", &[], &installed, &|id| {
         id == "busbar-transport-ws"
     })
-    .expect("ws rides the installed websocket carrier");
+    .expect("ws rides the installed message-transport carrier");
     assert_eq!(ws.authority, "127.0.0.1:9000");
     assert!(!ws.secure);
 }

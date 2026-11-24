@@ -6,13 +6,27 @@ This guide is about connections for every plane: the `providers:` library holds 
 
 Busbar's thesis is **protocols, not providers**. It implements its wire protocols natively on both sides, as words the loaded planes declare; a *provider* is just a catalog entry that says which protocol it speaks and where it lives. Adding one is a config entry you write yourself; no code changes hands. Any provider that speaks one of those protocols (for LLMs `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere`; for decisions `jev` and `openai-decisions`; for MCP servers `mcp`) is a few lines of YAML. No new code, no pull request to Busbar, no waiting on an "integration."
 
+## Five connections for a support application
+
+A support desk might use a chat model, a documentation tool, a billing agent, a phone assistant and a ticket classifier. Here are example entries for its `providers.yaml`. Substitute your own agents and services for the example hosts.
+
+```yaml
+chat-api:     { protocol: openai, base_url: https://api.openai.com }
+manuals:      { protocol: mcp, url: https://learn.microsoft.com/api/mcp }
+billing:      { protocol: a2a, url: https://billing.example.com/a2a }
+voice-api:    { protocol: openai_realtime, base_url: https://api.openai.com }
+ticket-score: { protocol: jev, base_url: https://decisions.example.com }
+```
+
+In `config.yaml`, enable the entries you intend to use under `providers:` and bind each credential there. Each plane then references its own entry by name. For example, `pools.models.support.provider: chat-api` selects the chat connection, and `streams.models.<name>.provider: voice-api` on the phone assistant's stream model selects the realtime connection, even though the two hosts are identical. A tools server naming `manuals` and an agents registration naming `billing` still need their normal trust and caller grants. A `decisions.models.classifier` entry naming `ticket-score` gives the ticket classifier its public model name.
+
 ## What a provider entry is
 
 Providers live in `providers.yaml` as a map of name → definition. The shipped catalog is a verified starting set; you add your own entries exactly the same way. A `config.yaml` provider entry supplies the credential and the operator's consent for an entry (and may override that entry's fields). A shipped entry does nothing until your `providers:` names it.
 
 | Field | Required | What it is |
 |---|---|---|
-| `protocol` | **yes** | The wire protocol the provider speaks: one of the words the loaded planes declare. The LLM plane declares `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere` and `bedrock-invoke`; the decisions plane declares `jev`, `nanojev`, `gemini-decisions` and `openai-decisions`; the streaming plane declares `openai_realtime` and `gemini_live`, the far ends its members dial (`twilio_media_streams` is a caller-side word, the shape a Twilio call arrives in, not a provider protocol: a streams member on such a provider is refused). A word no loaded plane declares is refused when a model reaches the entry, and the refusal names the supported words. |
+| `protocol` | **yes** | The wire protocol the provider speaks: one of the words the loaded planes declare. The models plane declares `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere` and `bedrock-invoke`; the decisions plane declares `jev`, `nanojev`, `gemini-decisions` and `openai-decisions`; the streams plane declares `openai_realtime` and `gemini_live`, the far ends its members dial (`twilio_media_streams` is a caller-side word, the shape a Twilio call arrives in, not a provider protocol: a streams member on such a provider is refused). A word no loaded plane declares is refused when a model reaches the entry, and the refusal names the supported words. |
 | `base_url` (or `url`) | **yes**, unless `command` | The destination. `url` is the same key under the connection library's spelling; write one of the two, never both. Scheme + host (+ optional path prefix). Must be `https://` for external endpoints. The plane appends the protocol's own path to it (`/v1/chat/completions`, `/v1/embeddings`, `/v1/audio/transcriptions`, `/v1/messages`, ...), so `base_url` is NOT the API root: write `https://api.openai.com`, never `https://api.openai.com/v1` (that sends `/v1/v1/chat/completions`). A prefix is kept in front: `https://gw.example/prefix` sends `/prefix/v1/chat/completions`. A provider whose API embeds its own version path uses `path` (see Non-standard endpoints). |
 | `error_map` | no | Provider-specific **JSON** error codes → a canonical disposition: one of `auth`, `billing`, `rate_limit`, `context_length`, `overloaded`, `server_error`, `timeout`, `network`, or `client_error` (the shipped catalog mostly uses `billing`/`rate_limit`). HTTP-status errors (429/5xx/401/…) are classified automatically without this. |
 | `path` | no | Override the upstream request path appended to `base_url`: for providers that embed an API version in `base_url`. Static, ignores the per-request model. |
@@ -222,7 +236,7 @@ The decisions plane has its own protocol words, so its providers are entries in 
 `protocol` and a connection and nothing else that names a plane: the plane that declares the word judges the entry,
 and an entry whose word no loaded plane declares does nothing until a decisions model names it (it is then refused,
 naming the words the loaded planes support). The decisions plane declares no native credential presentation, so every
-decisions entry states its `auth`. An entry writes no `error_map` (the LLM plane owns that key, and the decisions
+decisions entry states its `auth`. An entry writes no `error_map` (the models plane owns that key, and the decisions
 plane owns none).
 
 | Entry | `protocol` | `base_url` | Credential | Notes |

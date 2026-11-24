@@ -28,7 +28,7 @@ use busbar_ports::{FactRef, PortError};
 
 use super::{end_of, Admit, PortBilling};
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::door::UnitKeyMint;
 use crate::governance::{GovState, WINDOW_TOTAL};
 use crate::plane_driver::cancel::{CancelBill, Checkpoint, MoneySeam, OpenUnitEvidence};
@@ -175,11 +175,12 @@ fn rate(input_utok: f64) -> crate::config::RateEntryCfg {
 
 /// A card that prices `lanes` (name, input µ$ per token) for group `g`, with `budget_cents` a month
 /// when given.
-fn card(lanes: &[(&str, f64)], budget_cents: Option<u64>) -> Arc<CostModel> {
+fn card(lanes: &[(&str, f64)], budget_cents: Option<u64>) -> Arc<CostBasis> {
     let limits = budget_cents
         .map(|amount| {
             vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Budget,
                 amount,
                 per: Some(LimitWindow::Month),
@@ -202,7 +203,7 @@ fn card(lanes: &[(&str, f64)], budget_cents: Option<u64>) -> Arc<CostModel> {
         .iter()
         .map(|(lane, input)| ((*lane).to_string(), rate(*input)))
         .collect::<BTreeMap<_, _>>();
-    Arc::new(CostModel::resolve_parts(Some(&card), 0, &groups))
+    Arc::new(CostBasis::resolve_parts(Some(&card), 0, &groups))
 }
 
 fn classes() -> Arc<[String]> {
@@ -213,7 +214,7 @@ struct Rig {
     gov: Arc<GovState>,
     money: Arc<PlaneMoney>,
     billing: PortBilling,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     seam: Arc<Recorder>,
     audits: Arc<Audits>,
 }
@@ -617,7 +618,7 @@ async fn session(
             resolver: &resolver,
             members: Some(walk),
             send: Some(far),
-            dialect: "openai",
+            dialect: "alpha",
             refusals: &refusals,
             effects,
             books,
@@ -787,7 +788,7 @@ async fn retirement_the_first_checkpoint_prices_its_answer_lane_on_the_admitted_
         let money = Arc::new(PlaneMoney::new(Arc::clone(&gov), Arc::new(NoPost)));
         let audits: Arc<dyn AuditSink> = Arc::new(Audits::default());
         let key = key();
-        let admit = |unit: u64, cost: Arc<CostModel>| {
+        let admit = |unit: u64, cost: Arc<CostBasis>| {
             let grant = gov.try_admit(&cost, &key, "", NOW).expect("admitted");
             money.open_admitted(
                 UnitKey::new(unit),
@@ -821,6 +822,14 @@ async fn retirement_the_first_checkpoint_prices_its_answer_lane_on_the_admitted_
         let admitted = admit(7, card_of(expensive));
         // The card changes after the unit was admitted: the next unit is admitted under it.
         let later = admit(8, card_of(!expensive));
+        // SESSION-BUDGET-CUT: a dry budget cuts a live session or stream unit; a request unit finishes.
+        // These are the streamed units of row 21, so each is a session.
+        for ctx in [&admitted, &later] {
+            assert_eq!(
+                crate::plane_driver::MoneySeam::session_opened(&*money, ctx),
+                Ok(())
+            );
+        }
         for ctx in [&admitted, &later] {
             books.served(ctx, ANSWER, "p");
             assert_eq!(
@@ -845,6 +854,9 @@ async fn retirement_the_first_checkpoint_prices_its_answer_lane_on_the_admitted_
             cut(!expensive),
             "the later card prices only the unit admitted under it (expensive: {expensive})"
         );
+        for ctx in [&admitted, &later] {
+            crate::plane_driver::MoneySeam::session_ended(&*money, ctx);
+        }
         money.settle_end(admitted.key, if expensive { 429 } else { 200 });
         money.settle_end(later.key, if expensive { 200 } else { 429 });
         assert_eq!(money.open_units(), 0);

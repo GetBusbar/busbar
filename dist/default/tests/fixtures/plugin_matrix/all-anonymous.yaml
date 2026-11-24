@@ -24,6 +24,8 @@ providers:
     api_key: none
   decide:
     api_key: none
+  rt:
+    api_key: none
 pools:
   models:
     test-model:
@@ -54,6 +56,11 @@ decisions:
     jev-1: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }
 streams:
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
+  # The streaming plane's member is its own (PV-7), on its own realtime provider: `test-model` is
+  # the llm block's member, and one model name is one lane across planes.
+  models:
+    voice-model:
+      provider: rt
   session:
-    model: test-model
+    model: voice-model
   context_window_tokens: 16384

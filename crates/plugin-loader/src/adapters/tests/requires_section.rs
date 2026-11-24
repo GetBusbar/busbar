@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! D_REQUIRES_SECTION (ENGINE-DESCRIBE-REQUIRES-SECTION): a described plane names the top-level config sections
-//! it requires a document to carry (the llm plane: `providers`). The loader keeps them in declared order, refuses a
+//! it requires a document to carry (a plane: `providers`). The loader keeps them in declared order, refuses a
 //! malformed name and a repeat, and a describe written without it still loads.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid};
@@ -17,7 +17,7 @@ fn describe(stated: &[&str]) -> Result<Vec<Box<str>>, DescribeInvalid> {
         route: 1,
         methods: POST,
         flags: 0,
-        auth: p::AUTH_PRINCIPAL,
+        auth: 0,
     };
     r.put_pod_tail(t::D_ROUTE, &rec, b"/v1/x").unwrap();
     let mut admission = Vec::new();
@@ -26,6 +26,14 @@ fn describe(stated: &[&str]) -> Result<Vec<Box<str>>, DescribeInvalid> {
     }
     admission.extend_from_slice(b"pool");
     r.put(t::D_ROUTE_ADMISSION, &admission).unwrap();
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route: 1,
+            class: p::CALLER_HOLDER,
+        },
+    )
+    .unwrap();
     for section in stated {
         r.put_text(t::D_REQUIRES_SECTION, section).unwrap();
     }

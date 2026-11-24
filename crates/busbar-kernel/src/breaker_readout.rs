@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
 //! What `/stats` reads of the served path's breakers (D5008).
 //!
 //! The breakers a walk records into are the root's, one per plane instance, retained across applies;
 //! the kernel holds none of them. The root registers this read handle on [`crate::state::App`] when
-//! it builds the plane seats, and `/stats` asks it per lane: a lookup by the lane's model, no walk
+//! it builds the plane seats, and `/stats` asks it per lane: a lookup by the lane's member, no walk
 //! over seats or members.
 
 use crate::store::BreakerState;
@@ -21,7 +24,7 @@ pub struct LaneReading {
 
 /// The served path's breakers, read by lane.
 pub trait BreakerReadout: Send + Sync {
-    /// The lane whose model is `model`, as its breakers hold it now:
-    /// `None` = no walk serves that model, so no breaker counts it. Reads only; admits nothing.
-    fn lane(&self, model: &str) -> Option<LaneReading>;
+    /// The lane whose member is `member`, as its breakers hold it now:
+    /// `None` = no walk serves that member, so no breaker counts it. Reads only; admits nothing.
+    fn lane(&self, member: &str) -> Option<LaneReading>;
 }

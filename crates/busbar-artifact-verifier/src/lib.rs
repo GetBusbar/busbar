@@ -59,18 +59,26 @@ mod abi_tests {
         assert_eq!(supported_abi("mechanism"), None);
     }
 
+    /// The old store number is 1.5.5's: 1.6.0 speaks each kind at its 1.5.5 number plus one (ABI-VERSION),
+    /// so store moved 2 -> 3 and an artifact still stamped 2 is refused (exact match, LINT-RULES R21).
     #[test]
-    fn an_artifact_stamped_with_the_old_store_number_3_is_refused() {
+    fn an_artifact_stamped_with_the_1_5_5_store_number_2_is_refused() {
+        let old_number = 2;
+        assert_eq!(
+            abi_of(KindCode::Store),
+            old_number + 1,
+            "store is 1.5.5's 2 plus one"
+        );
         let old = Manifest {
             kind: "store".to_string(),
-            abi_version: 3,
+            abi_version: old_number,
             ..Manifest::default()
         };
         let refused = validate_abi(&old, &supported_abi);
         assert!(
             refused
                 .as_ref()
-                .is_err_and(|why| why.contains("abi_version 3 is not supported")),
+                .is_err_and(|why| why.contains("abi_version 2 is not supported")),
             "{refused:?}"
         );
         let current = Manifest {

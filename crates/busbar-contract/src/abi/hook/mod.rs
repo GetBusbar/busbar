@@ -316,7 +316,7 @@ pub struct PromptView {
     /// The body blob contains the raw origin-dialect request bytes, as
     /// [`super::mechanism::call::BLOB_OCTETS`] — zero-copy, never a kernel-built JSON document
     /// (the shared mechanism's own rule: JSON crosses only as an already-opaque payload the
-    /// KERNEL never constructs). The SDK/plugin parses its own dialect (llm/mcp/a2a) to recover
+    /// KERNEL never constructs). The SDK/plugin parses its own dialect (a plane's own wire format) to recover
     /// the flattened `(role, text)` view.
     /// [`BLOB_ABSENT`](super::mechanism::call::BLOB_ABSENT) until the request-serving code hands
     /// the host the raw bytes; [`messages`](Self::messages) carries the flattened view regardless.

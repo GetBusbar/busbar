@@ -12,8 +12,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use axum::response::Response;
-use busbar_contract::records::RESERVED_UNITS;
-use busbar_kernel::config::card::CardFields;
+use busbar_kernel::config::card::RateCardFields;
 use busbar_kernel::config::RateEntryCfg;
 use busbar_kernel::cost::{measurement_lane, EntryKey, HistoryView, RateCard, PLANE_LANE_SEP};
 use busbar_kernel::governance::persistence::prices::{EntryAuthor, Snapshot, StoredEntry};
@@ -117,7 +116,7 @@ pub struct RateHistoryEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub envelope: Option<String>,
     /// The card.
-    pub card: RateHistoryCard,
+    pub card: RateHistoryRateCard,
 }
 
 /// A span of instants, start inclusive, end exclusive.
@@ -160,14 +159,15 @@ pub struct RateHistoryMigration {
 /// A whole card, as the entry stores it. Every money figure is an exact decimal string.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct RateHistoryCard {
+#[serde(rename = "RateHistoryCard")]
+pub struct RateHistoryRateCard {
     /// The flat per-request fee, in minor units (hundredths of the cost unit the card is priced
     /// in), as decimal text.
     pub per_request_fee_minor: String,
     /// Every rate card the entry holds: the flat card (`plane` null, the pools plane's) when one
     /// is configured, then each other plane's own card. A plane with no card here is not priced
     /// by this entry; a card here that names no lane refuses to price that lane.
-    pub cards: Vec<RateHistoryPlaneCard>,
+    pub cards: Vec<RateHistoryPlaneRateCard>,
     /// Each other plane's own fees.
     pub plane_fees: Vec<RateHistoryPlaneFees>,
     /// Plugin measurement rates, by plugin kind and configured namespace.
@@ -177,7 +177,8 @@ pub struct RateHistoryCard {
 /// One plane's card.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct RateHistoryPlaneCard {
+#[serde(rename = "RateHistoryPlaneCard")]
+pub struct RateHistoryPlaneRateCard {
     /// The plane registry key; null for the flat card.
     pub plane: Option<String>,
     /// The lanes the card prices, in lane order.
@@ -192,7 +193,8 @@ pub struct RateHistoryLane {
     pub lane: String,
     /// The lane as the whole card keys it: the lane for the flat card, `<plane>` U+001F `<lane>`
     /// for another plane's (the spelling the amend verb takes).
-    pub card_lane: String,
+    #[serde(rename = "card_lane")]
+    pub rate_card_lane: String,
     /// Each lane's rates, including any inherited legacy cache-write rate. An omitted class is
     /// unpriced.
     pub rates: Vec<RateHistoryRate>,
@@ -208,8 +210,8 @@ pub struct RateHistoryRate {
     /// exact decimal text.
     pub micro_per_unit: String,
     /// The rate the card prices with, in nano-units of the cost unit per unit of the class, as
-    /// decimal text. Null: the stored figure is finer than one nano-unit, so the card cannot hold
-    /// it and refuses to price the class.
+    /// decimal text. Null when the stored rate is unrepresentable or conflicting figures
+    /// resolve to the same class, so the card refuses to price it.
     pub nanos_per_unit: Option<String>,
 }
 
@@ -234,7 +236,8 @@ pub struct RateHistoryMeasurement {
     /// The configured namespace.
     pub namespace: String,
     /// The measurement lane as the whole card keys it.
-    pub card_lane: String,
+    #[serde(rename = "card_lane")]
+    pub rate_card_lane: String,
     /// Every class the namespace prices.
     pub rates: Vec<RateHistoryRate>,
 }
@@ -375,18 +378,21 @@ fn row(
     }
 }
 
-fn rate_card(fields: &CardFields) -> RateHistoryCard {
-    let flat = fields.rate_card.as_ref().map(|lanes| RateHistoryPlaneCard {
-        plane: None,
-        lanes: lanes
-            .iter()
-            .map(|(lane, rates)| lane_rates(lane, lane.clone(), rates))
-            .collect(),
-    });
+fn rate_card(fields: &RateCardFields) -> RateHistoryRateCard {
+    let flat = fields
+        .rate_card
+        .as_ref()
+        .map(|lanes| RateHistoryPlaneRateCard {
+            plane: None,
+            lanes: lanes
+                .iter()
+                .map(|(lane, rates)| lane_rates(lane, lane.clone(), rates))
+                .collect(),
+        });
     let planes = fields
         .plane_rate_cards
         .iter()
-        .map(|(plane, lanes)| RateHistoryPlaneCard {
+        .map(|(plane, lanes)| RateHistoryPlaneRateCard {
             plane: Some(plane.clone()),
             lanes: lanes
                 .iter()
@@ -395,7 +401,7 @@ fn rate_card(fields: &CardFields) -> RateHistoryCard {
                 })
                 .collect(),
         });
-    RateHistoryCard {
+    RateHistoryRateCard {
         per_request_fee_minor: fields.per_request_fee.to_string(),
         cards: flat.into_iter().chain(planes).collect(),
         plane_fees: fields
@@ -416,7 +422,7 @@ fn rate_card(fields: &CardFields) -> RateHistoryCard {
                     .map(move |(namespace, classes)| RateHistoryMeasurement {
                         kind: kind.clone(),
                         namespace: namespace.clone(),
-                        card_lane: measurement_lane(kind, namespace),
+                        rate_card_lane: measurement_lane(kind, namespace),
                         rates: classes
                             .iter()
                             .map(|(class, rate)| exact_rate(class, rate.nanos_per_unit()))
@@ -436,38 +442,45 @@ fn lane_rates(lane: &str, rate_card_lane: String, rates: &RateEntryCfg) -> RateH
         rates.cache_read_utok,
         rates.cache_write_rate(),
     ];
-    let mut out: Vec<_> = rates
+    let priced = rates.class_rates();
+    let mut out = Vec::new();
+    for (((fallback, legacy_nanos), field), micro) in rates
         .legacy_raw_tier_rates()
         .units()
         .into_iter()
+        .zip(RateEntryCfg::LEGACY_RATE_FIELDS)
         .zip(micro_rates)
-        .filter_map(|((class, legacy_nanos), micro)| {
+    {
+        let class = busbar_kernel::governance::units::legacy_class(field).unwrap_or(fallback);
+        if out.iter().any(|row: &RateHistoryRate| row.class == class) {
+            continue;
+        }
+        if token_units {
             if let Some(rate) = rates.units.get(class) {
-                return Some(exact_rate(class, rate.nanos_per_unit()));
+                out.push(exact_rate(class, rate.nanos_per_unit()));
+                continue;
             }
-            // The base's unrepresentable legacy figure remains visible after an amendment
-            // moves its other tiers to exact units. Unspecified modern classes have no row.
-            if token_units && legacy_nanos.is_some() {
-                return None;
+            // An amendment can move the representable tiers to units while leaving
+            // the original, unrepresentable figure in the legacy field.
+            if legacy_nanos.is_some() {
+                continue;
             }
-            Some(RateHistoryRate {
-                class: class.to_string(),
-                // The shortest decimal that reads back to the same stored double.
-                micro_per_unit: micro.to_string(),
-                nanos_per_unit: legacy_nanos.map(|nanos| nanos.to_string()),
-            })
-        })
-        .collect();
-    out.extend(
-        rates
-            .units
-            .iter()
-            .filter(|(class, _)| !RESERVED_UNITS.contains(&class.as_str()))
-            .map(|(class, rate)| exact_rate(class, rate.nanos_per_unit())),
-    );
+        }
+        out.push(RateHistoryRate {
+            class: class.to_string(),
+            micro_per_unit: micro.to_string(),
+            nanos_per_unit: priced.get(class).flatten().map(|nanos| nanos.to_string()),
+        });
+    }
+    let legacy_len = out.len();
+    for (class, rate) in &rates.units {
+        if !out[..legacy_len].iter().any(|row| row.class == *class) {
+            out.push(exact_rate(class, rate.nanos_per_unit()));
+        }
+    }
     RateHistoryLane {
         lane: lane.to_string(),
-        card_lane: rate_card_lane,
+        rate_card_lane,
         rates: out,
     }
 }

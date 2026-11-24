@@ -31,7 +31,7 @@ async fn custody(backend: &Arc<Backend>) -> Arc<DemotionRecord> {
 async fn kernel(record: Arc<DemotionRecord>) -> KernelServices {
     // Production custody comes with the host pool its durable trust effects run on.
     let k = KernelServices::new()
-        .with_pool(Arc::new(super::BlockingPool::new(
+        .with_pool(Arc::new(super::OffloadWorkers::new(
             tokio::runtime::Handle::current(),
             8,
         )))

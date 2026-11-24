@@ -232,10 +232,12 @@ fn operation_reply(looked: Looked) -> busbar_contract::json::Value {
     busbar_contract::json::parse_value(body.to_string().as_bytes()).unwrap()
 }
 
-/// The served admin API document, as a tree.
+/// The generated admin API document, as a tree: the drift test pins it to the committed file the
+/// default distribution installs and serves (this test binary installs none).
 #[cfg(feature = "openapi-schema")]
 fn served_document() -> busbar_contract::json::Value {
-    busbar_contract::json::parse_value(crate::v1::json::openapi_json().as_bytes()).unwrap()
+    let text = crate::v1::json::openapi_doc().to_string();
+    busbar_contract::json::parse_value(text.as_bytes()).unwrap()
 }
 
 /// The `components.schemas` entry the served document has under `name`.

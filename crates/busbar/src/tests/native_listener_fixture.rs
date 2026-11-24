@@ -104,7 +104,7 @@ impl NativeFixture {
         &self,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-        let listener = Listening::bind_stream("127.0.0.1:0", ROOT_BIND_LIMITS)
+        let listener = Listening::bind_stream("127.0.0.1:0", root_bind_limits())
             .expect("bind the fixture's local socket");
         let addr = listener.local_addr();
         let serving = tokio::spawn(serve_listener(
@@ -374,8 +374,19 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     let process = root::min3_boot::fixture::resources().expect("the test process's resources");
     let images = root::boot::images::fixture(process, &plugins)
         .expect("the fixture's admitted images supply its grammar");
-    let deploy = config::deploy_from_yaml_str(&document, &images.grammar)
+    // The document is typed under the read that holds the admitted images, as the boot types it:
+    // the attached read is what retains the resolved provider catalogs, which the lane tables
+    // (`/stats`, the admin pool views, the scrape's lane series) are built from. A document only
+    // bound to the grammar keeps no catalogs, and the App then holds no lane at all.
+    let read = Arc::new(
+        images
+            .prepared_read(&config::grammar::PhaseOneIn::of(&plugins))
+            .expect("the admitted images' prepared read"),
+    );
+    let mut deploy = config::deploy_from_yaml_str(&document, read.grammar())
         .expect("the fixture deployment parses");
+    read.attach(&mut deploy)
+        .expect("the read attaches to the document parsed under it");
     let defs = config::providers::catalog_from_str(&deployment.catalog, &images.grammar)
         .expect("the fixture's provider catalog parses");
     let provider_planes = root::min3_provider_plan::descriptors(&images)
@@ -539,7 +550,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
                 at: "listen".into(),
                 listen: "127.0.0.1:0".parse().expect("a loopback socket address"),
                 tls: None,
-                max_conns: ROOT_BIND_LIMITS.max_conns as u64,
+                max_conns: root_bind_limits().max_conns as u64,
             }],
         },
         &native.framers,
@@ -578,10 +589,10 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
             },
             Arc::new(root::serve::native_slot),
             root::listener_native::NativeLimits {
-                max_connections: ROOT_BIND_LIMITS.max_conns,
+                max_connections: root_bind_limits().max_conns,
                 body_bytes: cfg.limits.request_body_max_bytes,
                 stall_ms: None,
-                handshake_timeout: ROOT_BIND_LIMITS.handshake_timeout,
+                handshake_timeout: root_bind_limits().handshake_timeout,
                 request_timeout: Duration::from_secs(cfg.limits.request_body_read_timeout_secs),
                 write_timeout: Duration::from_secs(cfg.limits.upstream_request_timeout_secs),
                 drain_grace: busbar_kernel::detached::DETACHED_DRAIN_GRACE,
@@ -1403,9 +1414,12 @@ const RETURN_CLIENTS: usize = 32;
 /// How long after the last answer every finished call must have given its admission back: a few
 /// of the node's one-second ticks, far less than `RETURN_CALLS / 64` of them.
 const RETURN_WITHIN: Duration = Duration::from_secs(4);
+/// The correctness half's bound on the same give-back: generous (well above the old 64-a-second
+/// pace's `RETURN_CALLS / 64` seconds), so only an admission that is never given back fails it.
+const RETURN_EVENTUALLY: Duration = Duration::from_secs(60);
 
-/// SPEED-CHATCAP (perf STATEMENT-5 blocker): a finished call gives its process admission back
-/// promptly, however many calls finished before it.
+/// SPEED-CHATCAP (perf STATEMENT-5 blocker): the admission-return run, shared by its correctness
+/// half and its timing half (the perf cap).
 ///
 /// Every native unit stays installed on the node, holding its request's admission (one of the
 /// data listeners' `max_inbound_concurrent` places), until the node's pulse retires it. The pulse
@@ -1418,11 +1432,10 @@ const RETURN_WITHIN: Duration = Duration::from_secs(4);
 ///
 /// The perf fixture's shape (the anonymous caller, the llm plane on a loopback upstream, the
 /// default limits): [`RETURN_CALLS`] chat calls over [`RETURN_CLIENTS`] kept-alive clients, each
-/// call answered whole before that client's next. Every call is answered 200, and within
-/// [`RETURN_WITHIN`] of the last answer nothing is installed on the node and its terminal book is
-/// empty: every admission was given back.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn native_listener_fixture_gives_back_every_finished_calls_admission_promptly() {
+/// call answered whole before that client's next. Every call is answered 200; within `within` of
+/// the last answer nothing is installed on the node and its terminal book is empty (every
+/// admission was given back), and no unit's money is left open.
+async fn run_admission_return(within: Duration) {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let upstream = ScriptedUpstream::start(CHAT_ANSWER.to_owned());
     with_native_fixture(plane_deployment(&upstream), |fixture| async move {
@@ -1466,7 +1479,7 @@ async fn native_listener_fixture_gives_back_every_finished_calls_admission_promp
         let last = std::time::Instant::now();
         while fixture.node.native_pending() != 0 || fixture.node.terminal_pending() != 0 {
             assert!(
-                last.elapsed() < RETURN_WITHIN,
+                last.elapsed() < within,
                 "{RETURN_CALLS} calls answered in {served:?}; {:?} after the last answer {} \
                  finished calls are still installed and {} entries are in the terminal book, each \
                  holding its request's admission",
@@ -1489,6 +1502,22 @@ async fn native_listener_fixture_gives_back_every_finished_calls_admission_promp
             .expect("the listener task joins");
     })
     .await;
+}
+
+/// The correctness half of the admission-return run (gating): every one of [`RETURN_CALLS`]
+/// kept-alive chat calls is answered 200, every finished call gives its admission back (bounded
+/// only by the generous [`RETURN_EVENTUALLY`]), and no unit's money is left open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_listener_fixture_serves_every_call_and_gives_back_every_admission() {
+    run_admission_return(RETURN_EVENTUALLY).await;
+}
+
+/// The timing half of the admission-return run: a finished call gives its process admission back
+/// promptly, however many calls finished before it, within [`RETURN_WITHIN`] of the last answer.
+// PERF-CAP: wall-clock bound on admission give-back after the last of 2,048 calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_listener_fixture_gives_back_every_finished_calls_admission_promptly() {
+    run_admission_return(RETURN_WITHIN).await;
 }
 
 /// A loopback upstream that holds its one session open: on the POST it signals `arrived`, then

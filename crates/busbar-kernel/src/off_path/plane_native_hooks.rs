@@ -17,7 +17,7 @@ use crate::audit::amend::NodeAmendments;
 use crate::config::hooks::HookRegistry;
 use crate::config::HookStage;
 use crate::config::{HookCfg, HookKind, PolicyOnError, RootCfg};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::GovState;
 use crate::hooks::RequestedSignals;
 use crate::plane_driver::native_hook_bindings::{
@@ -33,7 +33,7 @@ use crate::plane_driver::port_hooks::{Call, RouteCounters, Taps};
 pub fn implicit_strategies(
     hooks: &HookRegistry,
     attachments: &[String],
-    sets: &[&crate::config::PoolCfg],
+    sets: &[&crate::config::member_sets::MemberSetCfg],
     configured: &BTreeMap<String, String>,
     words: &BTreeMap<String, Vec<Box<str>>>,
 ) -> Result<BTreeMap<String, String>, String> {
@@ -182,7 +182,7 @@ impl WalkBinding {
         }
     }
 
-    fn member_set(&self) -> Option<&crate::config::PoolCfg> {
+    fn member_set(&self) -> Option<&crate::config::member_sets::MemberSetCfg> {
         match self {
             Self::Registration { config, .. } | Self::NamedMemberSet { config, .. } => Some(config),
             Self::Walk { config, .. } => config.as_ref(),
@@ -426,6 +426,20 @@ impl Inputs {
         })
     }
 
+    /// The implicit strategy instances this seat's walks need opened before it binds (instance name
+    /// = the strategy word, to the admitted image declaring it): the free `implicit_strategies` over this
+    /// seat's attachment roots and member sets. `configured` maps each configured hook name to its
+    /// admitted image identity; `words` holds every admitted hook image's declared words.
+    pub fn implicit_strategies(
+        &self,
+        configured: &BTreeMap<String, String>,
+        words: &BTreeMap<String, Vec<Box<str>>>,
+    ) -> Result<BTreeMap<String, String>, String> {
+        self.plan
+            .implicit_strategies(&self.hooks, configured, words)
+            .map_err(|why| format!("native seat `{}`: {why}", self.section))
+    }
+
     /// Whether this seat walks the configured member set `name` with that member set's own attachments.
     pub fn walks_member_set(&self, name: &str) -> bool {
         self.plan
@@ -442,7 +456,7 @@ impl Inputs {
         opened: &BTreeMap<String, OpenedHook>,
         words: &BTreeMap<String, Vec<Box<str>>>,
         governance: Arc<GovState>,
-        cost: Arc<CostModel>,
+        cost: Arc<CostBasis>,
         amendments: Arc<NodeAmendments>,
     ) -> Result<Bindings, String> {
         let SeatPlane { routes, output } = plane.into();
@@ -487,7 +501,7 @@ impl Bindings {
         opened: &BTreeMap<String, OpenedHook>,
         words: &BTreeMap<String, Vec<Box<str>>>,
         governance: Arc<GovState>,
-        cost: Arc<CostModel>,
+        cost: Arc<CostBasis>,
         amendments: Arc<NodeAmendments>,
     ) -> Result<Self, String> {
         Inputs::capture(cfg, scope.section, scope.member_set)?.bind(
@@ -763,7 +777,7 @@ impl MemberSetTable {
     fn build(
         calls: &Calls<'_>,
         label: &str,
-        set: Option<&crate::config::PoolCfg>,
+        set: Option<&crate::config::member_sets::MemberSetCfg>,
         default: Option<&str>,
         outer: [&Attached; 2],
         output: Option<&str>,
@@ -819,7 +833,7 @@ fn policy_timeout(timeout_ms: u64) -> std::time::Duration {
 }
 
 fn inherited_ordering<'a>(
-    cfg: &crate::config::PoolCfg,
+    cfg: &crate::config::member_sets::MemberSetCfg,
     hooks: &'a crate::config::hooks::HookRegistry,
     default_hook: Option<&'a str>,
 ) -> Option<(&'a str, &'a crate::config::HookCfg)> {

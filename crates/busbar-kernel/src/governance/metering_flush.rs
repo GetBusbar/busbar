@@ -45,20 +45,17 @@ impl MeteringWrite {
     #[cfg(test)]
     pub(super) fn counts(&self) -> MeterCounts {
         let mut counts = self.remainder.clone();
-        counts.merge(MeterCounts {
+        let add = MeterCounts {
             pricing: self.delta.pricing.clone(),
             requests: self.delta.requests,
-            tokens_input: Count::from_micros(self.delta.tokens_input),
-            tokens_output: Count::from_micros(self.delta.tokens_output),
-            tokens_cache_read: Count::from_micros(self.delta.tokens_cache_read),
-            tokens_cache_write: Count::from_micros(self.delta.tokens_cache_write),
             usage_units: self
                 .delta
                 .usage_units
                 .iter()
                 .map(|(k, n)| (k.clone(), Count::from_micros(*n)))
                 .collect(),
-        });
+        };
+        counts.merge(add);
         counts
     }
 }
@@ -72,10 +69,6 @@ pub(super) fn metering_chunk(
         assert!(!count.is_negative(), "negative metering count");
         (count.micros(), Count::ZERO)
     }
-    let (input, input_left) = take(counts.tokens_input);
-    let (output, output_left) = take(counts.tokens_output);
-    let (read, read_left) = take(counts.tokens_cache_read);
-    let (write, write_left) = take(counts.tokens_cache_write);
     let mut units = std::collections::BTreeMap::new();
     let mut units_left = std::collections::BTreeMap::new();
     for (name, n) in &counts.usage_units {
@@ -100,19 +93,11 @@ pub(super) fn metering_chunk(
             scale: COUNT_SCALE,
             requests: counts.requests,
             billable_requests: counts.requests,
-            tokens_input: input,
-            tokens_output: output,
-            tokens_cache_read: read,
-            tokens_cache_write: write,
             usage_units: units,
         },
         MeterCounts {
             pricing: counts.pricing.as_ref().map(|pricing| pricing.zeroed()),
             requests: 0,
-            tokens_input: input_left,
-            tokens_output: output_left,
-            tokens_cache_read: read_left,
-            tokens_cache_write: write_left,
             usage_units: units_left,
         },
     )

@@ -15,7 +15,7 @@ crate::kind! {
         /// on the first call, and empty when the id is unknown; flags has REQ_ISSUED_LOOKED_UP after a lookup).
         /// authority = the request's authority as the client sent it: the HTTP/2-3 `:authority`
         /// pseudo-header, else the HTTP/1.1 `Host` line (never in `headers` on h2, which carries no `host`);
-        /// signing schemes that cover `host` (SigV4) sign this value.
+        /// signing schemes that cover `host` sign this value.
         pub struct AuthReq<'a> {
             pub flags: u32,
             pub _r: u32,
@@ -95,7 +95,7 @@ crate::kind! {
             RSP_FIELD = 0x010C;
             RSP_STATUS = 0x010D;
             /// 1.6 growth (A1), outbound answer of a STYLE_FRAME style only (required there; a FAULT from any other
-            /// style): CHAIN_SEED (bytes, 1..=1024), the first state of the held stream's message chain (sigv4: the
+            /// style): CHAIN_SEED (bytes, 1..=1024), the first state of the held stream's message chain (request signing: the
             /// head signature). The state is opaque to core and may carry a style's session material. Core keeps it
             /// for this one far-end attempt only, never caches or shares it (the style is STYLE_PER_REQUEST), wipes
             /// it with the attempt, and a failover attempt re-seeds from its own `outbound`.
@@ -104,13 +104,22 @@ crate::kind! {
             /// Core looks it up under this plugin's D_ISSUED_KIND and calls the same method again with
             /// AuthReq.issued set (sync verify) or Q_ISSUED added (verify_io). At most once per request.
             ISSUED_WANTED = 0x0108;
-            /// `serve` request records (text/bytes, PAIR* for headers). Auth 4.0: `verify_io` is removed
-            /// (E.9: named by no image), and with it the four records only its request used: 0x0113 (Q_PEER),
-            /// 0x0114 (Q_TLS_CERT), 0x0116 (Q_ISSUED) and 0x0117 (Q_AUTHORITY) are retired.
+            /// verify_io request encoding of AuthReq (text/bytes, PAIR* for headers, FACT(F_NOW_S)): Q_METHOD,
+            /// Q_PATH, Q_QUERY, Q_AUTHORITY, PAIR*, Q_PEER, Q_TLS_CERT, Q_BODY, Q_ISSUED? (only after a lookup),
+            /// FACT(F_NOW_S). Q_METHOD, Q_PATH, Q_QUERY, PAIR* and Q_BODY are also `serve` request records.
+            /// D-AUTH-VERIFY-IO: `verify_io` and the four records only its request uses are back at their
+            /// pre-removal numbers (0x0113 Q_PEER, 0x0114 Q_TLS_CERT, 0x0116 Q_ISSUED, 0x0117 Q_AUTHORITY).
+            /// Shipping enterprise images implement it (auth-scim, auth-entra, auth-google-workspace), so it is
+            /// never "named by no image": tests/fleet_consumers.rs holds every fleet consumer to the contract.
             Q_METHOD = 0x0110;
             Q_PATH = 0x0111;
             Q_QUERY = 0x0112;
+            Q_PEER = 0x0113;
+            Q_TLS_CERT = 0x0114;
             Q_BODY = 0x0115;
+            Q_ISSUED = 0x0116;
+            /// verify_io: AuthReq.authority (text).
+            Q_AUTHORITY = 0x0117;
             /// Round 29, `serve` request: the `provisioning.clients` entry name core matched the caller to (text).
             Q_CLIENT = 0x0118;
             /// Round 29, `serve` answer: SV_STATUS (Pod U32Rec, 200..=599), SV_HEADER* (pair shape), SV_BODY? (bytes).
@@ -134,13 +143,10 @@ crate::kind! {
             /// (consent for an upstream on behalf of the verified caller, §12.12); L_SCOPE (text) the scope wanted.
             L_CONNECT = 0x0127;
             L_SCOPE = 0x0128;
-            /// Round 22, login inputs core mints (text; hosted_login.rs:97-100 for a user login, K10 for L_CONNECT):
-            /// L_CODE_CHALLENGE (BEGIN: the S256 PKCE challenge, base64url), L_NONCE (BEGIN and COMPLETE: the OIDC
-            /// nonce), L_CODE_VERIFIER (COMPLETE: the PKCE verifier). Every REDIRECT login gets all three; the
-            /// plugin echoes them to the provider and never draws or keeps its own.
-            L_CODE_CHALLENGE = 0x0129;
+            /// Round 22, login input core mints (text): L_NONCE (BEGIN and COMPLETE: the login nonce). 1.6.0: a
+            /// plugin whose protocol uses a proof key makes the challenge and verifier itself (host random +
+            /// digest) and keeps the verifier in its sealed STATE; core sends neither.
             L_NONCE = 0x012A;
-            L_CODE_VERIFIER = 0x012B;
             /// outbound inputs: O_METHOD, O_URL, PAIR* headers, O_BODY_SHA256 (32 bytes, if FB_NEEDS_BODY_HASH),
             /// O_CALLER_CRED* (pair shape: the inbound credential header name and raw value core verified for
             /// this request; present only if FB_PASSTHROUGH and the route enables passthrough), O_SCOPE (text,
@@ -160,15 +166,13 @@ crate::kind! {
             FR_PAYLOAD = 0x0136;
             FR_CHAIN = 0x0137;
             FR_HEAD = 0x0138;
-            /// describe: a request header this plugin reads credentials from (core strips it upstream).
-            D_CRED_HEADER = 0x0180;
-            /// describe: the core-issued credential kind this plugin may look up (text, e.g. "sigv4"). At most one.
+            /// describe: the core-issued credential kind this plugin may look up (text, a request-signing scheme's name). At most one.
             D_ISSUED_KIND = 0x0181;
             /// Round 12, describe: IssuedShapeRec + 3 × TEXT. Exactly one when D_ISSUED_KIND is declared, none
             /// otherwise (DescribeInvalid).
             D_ISSUED_SHAPE = 0x0183;
-            /// describe: one outbound style this plugin implements (text; e.g. auth-header's "x-goog-api-key",
-            /// auth-oauth's "oauth-token-exchange", auth-sigv4's "sigv4"). Core validates a binding's
+            /// describe: one outbound style this plugin implements (text; a header-credential, a token-exchange or a request-signing
+            /// plugin each names its own style). Core validates a binding's
             /// `style` against these at config load; one auth instance is one outbound binding (§12.18).
             D_OUTBOUND_STYLE = 0x0182;
             /// Round 22, describe: what one declared style consumes (Pod MaskRec, mask = STYLE_*; tail = the style
@@ -215,7 +219,7 @@ crate::kind! {
             /// 1.6 growth (A4), describe: Pod MaskRec, mask = the route vocabulary's method bits (non-zero, at most
             /// one item). It marks the image a RESPONDER: core runs it before every verifier on every head of its
             /// chain (routed, unrouted and wrong-method), never caches its answer, never takes an identity from it
-            /// and lets it answer RSP_STATUS only for a method in `mask`. A responder states no D_CRED_HEADER and no
+            /// and lets it answer RSP_STATUS only for a method in `mask`. A responder states no
             /// D_CARRIER (DescribeInvalid otherwise), so it never sees a credential and core strips nothing for it.
             D_RESPONDER = 0x018D;
             /// 1.6 growth, verify input in record form: V_METHOD (TEXT), V_URL (TEXT, the absolute URL as the
@@ -259,7 +263,7 @@ crate::kind! {
         /// STYLE_CALLER = the style presents the verified caller's own grant (core resolves the mode to caller).
             STYLE_SCOPE: u64 = 1;
             STYLE_CALLER: u64 = 2;
-        /// Round 24: STYLE_PER_REQUEST = the style's credential is bound to one request (sigv4, a header read
+        /// Round 24: STYLE_PER_REQUEST = the style's credential is bound to one request (a request-signing scheme, a header read
         /// per call); core never caches or shares it (§12.2 rule 5). Without it, F_CACHE_S 0 = already expired.
             STYLE_PER_REQUEST: u64 = 4;
         /// 1.6 growth (A1): STYLE_FRAME = the style wraps every message of a held stream (`frame`). Only with
@@ -267,8 +271,8 @@ crate::kind! {
         /// otherwise). Its `outbound` answers CHAIN_SEED.
             STYLE_FRAME: u64 = 8;
         /// Round 8, describe fact bits: which login this plugin offers (today's LOGIN_KIND_REDIRECT /
-        /// LOGIN_KIND_CREDENTIAL). REDIRECT: `login` answers BEGIN/COMPLETE (browser redirect; oidc, github).
-        /// CREDENTIAL: `login` answers CREDENTIAL (a username/password form; ldap). A plugin that declares
+        /// LOGIN_KIND_CREDENTIAL). REDIRECT: `login` answers BEGIN/COMPLETE (browser redirect).
+        /// CREDENTIAL: `login` answers CREDENTIAL (a username/password form). A plugin that declares
         /// `login` sets exactly one; a plugin without `login` sets neither (DescribeInvalid otherwise).
             FB_LOGIN_REDIRECT: u64 = 16;
             FB_LOGIN_CREDENTIAL: u64 = 32;
@@ -287,6 +291,10 @@ crate::kind! {
             M_REFRESH: u64 = 1 << 3;
             M_SERVE: u64 = 1 << 4;
             M_FRAME: u64 = 1 << 5;
+        /// D-AUTH-VERIFY-IO: the I/O verify, restored additively in the next free slot (its pre-removal bit,
+        /// 1 << 1, is M_LOGIN's now; no 1.6 slot moves). Declared instead of M_VERIFY by an image whose
+        /// check needs I/O (a provider API, a directory, a JWKS fetched on demand).
+            M_VERIFY_IO: u64 = 1 << 6;
         /// 1.6 growth (A1), FrameRec.flags: the orderly end of the held stream (UP_END).
             FRAME_LAST: u32 = 1;
         /// 1.6 growth, verdict facts of a `verify` answer. VF_AUDIENCE (FACT_TEXT ≤ 512 bytes): the opaque
@@ -303,22 +311,23 @@ crate::kind! {
             CF_PROOF: u32 = 1;
             SP_WELL_KNOWN: u32 = 1;
         }
-        retired { 0x0100, 0x0101, 0x0102, 0x0113, 0x0114, 0x0116, 0x0117
-        }
+        // 0x0100..=0x0102: round 1's kind-local identity tags. 1.6.0 (D9): 0x0180 (the old request
+        // header item: an auth instance states D_CARRIER only), 0x0129 and 0x012B (the core-made
+        // login challenge and verifier: a login plugin makes its own and keeps it in its STATE).
+        retired { 0x0100, 0x0101, 0x0102, 0x0129, 0x012B, 0x0180 }
         /// Hot, pure compute: no Need, no allocation needed. Answer: ID_SUBJECT, ID_GROUP*, ID_CLAIM*, STRIP*,
-        /// FACT(F_CACHE_S)?, FACT(F_EXPIRES_AT_S)?; or ISSUED_WANTED (sigv4-style key lookup; when the second
+        /// FACT(F_CACHE_S)?, FACT(F_EXPIRES_AT_S)?; or ISSUED_WANTED (request-signing-style key lookup; when the second
         /// call comes with `issued` empty, compute the same constant-time path against a dummy key and refuse
         /// BAD_CREDENTIAL). No credential this plugin recognises: REFUSED NOT_MINE. A signed request adds REPLAY.
         /// Keys it needs (JWKS, token hashes) were fetched in open or refresh; an unknown key id is REFUSED
         /// KEYS_STALE (core refreshes and asks again).
         sync fn verify(&self, h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, req, out); Err(crate::fail::Fail::unsupported()) }
-        /// Interactive login. BEGIN(L_RETURN_TO, L_REDIRECT_URI, L_STATE_KEY, L_CODE_CHALLENGE, L_NONCE,
-        /// L_CONNECT?, L_SCOPE?): REDIRECT + STATE. The plugin puts L_STATE_KEY in the URL's `state` parameter,
-        /// L_CODE_CHALLENGE in `code_challenge` (method S256) and L_NONCE in `nonce` where its protocol has one.
-        /// COMPLETE(L_CALLBACK_QUERY, L_STATE, L_REDIRECT_URI, L_CODE_VERIFIER, L_NONCE, L_CONNECT?): it sends
-        /// L_CODE_VERIFIER as `code_verifier` and binds an id_token to L_NONCE; ID_*... for a user login, GRANT for
-        /// a caller connection. Round 22: core mints the verifier, challenge, state and nonce (one copy, core's);
-        /// STATE carries only what the plugin's protocol needs besides them (never a verifier or a nonce).
+        /// Interactive login. BEGIN(L_RETURN_TO, L_REDIRECT_URI, L_STATE_KEY, L_NONCE, L_CONNECT?, L_SCOPE?):
+        /// REDIRECT + STATE. The plugin puts L_STATE_KEY in the URL's `state` parameter and L_NONCE in `nonce`
+        /// where its protocol has one; a proof key its protocol needs it makes itself and keeps in STATE.
+        /// COMPLETE(L_CALLBACK_QUERY, L_STATE, L_REDIRECT_URI, L_NONCE, L_CONNECT?): it presents its own proof
+        /// key from STATE and binds an id_token to L_NONCE; ID_*... for a user login, GRANT for a caller
+        /// connection. Core mints the state key and nonce (one copy, core's); 1.6.0: core sends no proof key.
         /// CREDENTIAL(L_USERNAME, L_PASSWORD): ID_*.... Core stores STATE and finds it by state key.
         /// Round 21, outcomes other than an answer: the identity provider (or, for L_CONNECT, the upstream's
         /// authorization server) was not reached or answered an error = FAILED (F_UNAVAILABLE, F_TIMEOUT,
@@ -362,6 +371,13 @@ crate::kind! {
         /// as body bytes of an open body). A zero-length payload without FRAME_LAST is passed to the style,
         /// which may refuse it. With FRAME_LAST the payload is empty and FR_OUT is the stream's terminator.
         async fn frame(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> { let _ = (h, req); Err(crate::fail::Fail::unsupported()) }
+        /// D-AUTH-VERIFY-IO (M_VERIFY_IO): the same verdict as `verify` when checking needs I/O (a provider API,
+        /// a directory, a directory bind), so it may make Needs. req = Q_METHOD, Q_PATH, Q_QUERY, Q_AUTHORITY, PAIR*
+        /// (headers), Q_PEER, Q_TLS_CERT, Q_BODY, Q_ISSUED? (only on the second call after ISSUED_WANTED), then
+        /// FACT(F_NOW_S): AuthReq's fields in order. The answer grammar is `verify`'s (ID_*, STRIP*, FACT*,
+        /// REPLAY?, or ISSUED_WANTED; REFUSED NOT_MINE / BAD_CREDENTIAL / KEYS_STALE ...). Declare exactly one of
+        /// verify or verify_io; core calls verify when both are declared.
+        async fn verify_io(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> { let _ = (h, req); Err(crate::fail::Fail::unsupported()) }
 
         extras {
             /// D_CHALLENGE text rule: 1..=256 bytes, and every `{`..`}` word is `{public_url}` or `{mount}`.
@@ -500,6 +516,24 @@ crate::kind! {
                         let (bufs, at) = proxy::staged(req);
                         self.live
                             .start(slot::frame, bufs, |b, cross| pack::frame(crate::host_side::proxy::now(), b.get(at), cross), lease)
+                            .into()
+                    })
+                }
+
+                pub fn verify_io<'a, N: crate::host_side::needs::Needs>(
+                    &'a self,
+                    drv: &'a mut crate::host_side::driver::Driver<'a, N>,
+                    req: crate::host_side::out_bufs::HostOut,
+                ) -> impl core::future::Future<
+                    Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,
+                > + Send
+                + 'a {
+                    use crate::host_side::proxy;
+                    proxy::chain::<Marker, _, _>(&self.inst, drv, proxy::entry(M_VERIFY_IO), req, |req, lease| {
+                        let _ = req;
+                        let (bufs, at) = proxy::staged(req);
+                        self.live
+                            .start(slot::verify_io, bufs, |b, cross| pack::verify_io(crate::host_side::proxy::now(), b.get(at), cross), lease)
                             .into()
                     })
                 }

@@ -76,13 +76,16 @@ pub const RETIRED_AXES: &[&str] = &[
 /// The manifest table that assigns the outbound carriers.
 pub const CARRIERS_TABLE: &str = "package.metadata.busbar.carriers";
 
-/// Each key of [`CARRIERS_TABLE`] and the carrier constant it names (`busbar_plugin_abi::plane`). The child-process
+/// Each key of [`CARRIERS_TABLE`] and the path of the carrier constant it names (core_carrier for http/grpc/websocket, CARRIER_DATAGRAM for rtc). The child-process
 /// carrier is core's own and has no key.
 pub const CARRIER_KEYS: &[(&str, &str)] = &[
-    ("http", "CARRIER_HTTP"),
-    ("grpc", "CARRIER_GRPC"),
-    ("websocket", "CARRIER_WEBSOCKET"),
-    ("rtc", "CARRIER_RTC"),
+    ("http", "::busbar_ports::plane::core_carrier::HTTP"),
+    ("grpc", "::busbar_ports::plane::core_carrier::GRPC"),
+    (
+        "websocket",
+        "::busbar_ports::plane::core_carrier::WEBSOCKET",
+    ),
+    ("rtc", "::busbar_plugin_abi::plane::CARRIER_DATAGRAM"),
 ];
 
 /// The carrier constant [`CARRIER_KEYS`] names for `key` of `table`. Refused: a key that is no carrier (the
@@ -227,6 +230,37 @@ pub fn installed_exporter_rows(manifest: &str) -> Vec<(String, Vec<String>)> {
             );
         }
         out.push((identity, words));
+    }
+    out
+}
+
+/// The manifest table that names, by its 1.5.5 telemetry role, the installed exporter a 1.x marker names.
+pub const INSTALLED_EXPORTER_ROLES_TABLE: &str = "package.metadata.busbar.installed-exporter-roles";
+
+/// The 1.5.5 telemetry roles [`INSTALLED_EXPORTER_ROLES_TABLE`] may state (`busbar_migrate::ExporterRoles`).
+pub const EXPORTER_ROLES: [&str; 2] = ["metrics", "traces"];
+
+/// THE INSTALLED EXPORTER ROLE TABLE: `(role, the 1.5.5 module word)` for each row of
+/// [`INSTALLED_EXPORTER_ROLES_TABLE`], in manifest order. A row is `<role> = "<word>"`: one of [`EXPORTER_ROLES`]
+/// and the `module:` word of the installed exporter that served it in 1.5.5, which the 1.x markers name.
+/// Refused: a role not in [`EXPORTER_ROLES`], a role stated twice, and a word no installed exporter row names.
+pub fn installed_exporter_role_rows(manifest: &str) -> Vec<(String, String)> {
+    let installed = installed_exporter_rows(manifest);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (role, word) in metadata_map(manifest, INSTALLED_EXPORTER_ROLES_TABLE) {
+        assert!(
+            EXPORTER_ROLES.contains(&role.as_str()),
+            "Cargo.toml: `[{INSTALLED_EXPORTER_ROLES_TABLE}]` states `{role}`, not one of {EXPORTER_ROLES:?}"
+        );
+        assert!(
+            !out.iter().any(|(known, _)| *known == role),
+            "Cargo.toml: `[{INSTALLED_EXPORTER_ROLES_TABLE}]` states `{role}` twice"
+        );
+        assert!(
+            installed.iter().any(|(_, words)| words.contains(&word)),
+            "Cargo.toml: `[{INSTALLED_EXPORTER_ROLES_TABLE}]` role `{role}` names `{word}`, no installed exporter's word"
+        );
+        out.push((role, word));
     }
     out
 }
@@ -567,7 +601,7 @@ pub fn linked_source(
             .map(|(_, path)| path.clone())
             .unwrap_or_else(|| ident(krate));
         out.push_str(&format!(
-            "    crate::root::min3_framers::LinkedCarrier {{ carrier: ::busbar_plugin_abi::plane::{constant}, \
+            "    crate::root::min3_framers::LinkedCarrier {{ carrier: {constant}, \
              admit: || ::busbar_plugin_loader::admit::admit_linked(&{entry}::PLUGIN) }},\n"
         ));
     }
@@ -582,7 +616,7 @@ pub fn linked_source(
     );
     for (_, constant, identity) in installed_carrier_rows(manifest) {
         out.push_str(&format!(
-            "    crate::root::min3_framers::InstalledCarrier {{ carrier: ::busbar_plugin_abi::plane::{constant}, \
+            "    crate::root::min3_framers::InstalledCarrier {{ carrier: {constant}, \
              identity: {identity:?} }},\n"
         ));
     }
@@ -599,6 +633,17 @@ pub fn linked_source(
         out.push_str(&format!(
             "    crate::root::migrate::InstalledExporter {{ identity: {identity:?}, words: &{words:?} }},\n"
         ));
+    }
+    out.push_str("];\n");
+
+    // THE INSTALLED EXPORTER ROLE TABLE: in every build, beside the installed exporter table it names words of.
+    out.push_str(
+        "/// The installed exporters the 1.x markers name, by 1.5.5 telemetry role\n\
+         /// (`[package.metadata.busbar.installed-exporter-roles]`): each role and its exporter's 1.5.5 word.\n\
+         static INSTALLED_EXPORTER_ROLES: &[(&str, &str)] = &[\n",
+    );
+    for (role, word) in installed_exporter_role_rows(manifest) {
+        out.push_str(&format!("    ({role:?}, {word:?}),\n"));
     }
     out.push_str("];\n");
 

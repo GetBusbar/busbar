@@ -12,7 +12,9 @@ mod common;
 mod e2e_support;
 
 use busbar_contract::json::json;
-use e2e_support::{Deployment, Node, Reply, Scripted, bearer, chat_answer, post_json, send};
+use e2e_support::{
+    bearer, chat_answer, post_json, send, Deployment, Node, Reply, Scripted, ADMIN_TOKEN,
+};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -65,10 +67,12 @@ fn prometheus_node(tag: &str, upstream: &Scripted) -> Node {
         .boot()
 }
 
-fn scrape(node: &Node, path: &str, token: &str) -> Reply {
-    let authorization = bearer(token);
+/// The operator's scrape of `path` on the admin listener, where `/metrics` is served (ADMIN-API 1.6 MR12;
+/// the admitted scrape sink answers it behind core's admin route, CC-40).
+fn scrape(node: &Node, path: &str) -> Reply {
+    let authorization = bearer(ADMIN_TOKEN);
     send(
-        node.data,
+        node.admin,
         "GET",
         path,
         &[("Authorization", authorization.as_str())],
@@ -77,10 +81,10 @@ fn scrape(node: &Node, path: &str, token: &str) -> Reply {
 }
 
 /// The scrape of `path` once the sink's registry has its first snapshot (until then it is 503).
-fn settled(node: &Node, path: &str, token: &str) -> Reply {
+fn settled(node: &Node, path: &str) -> Reply {
     let deadline = Instant::now() + e2e_support::WAIT;
     loop {
-        let reply = scrape(node, path, token);
+        let reply = scrape(node, path);
         if reply.status != 503 {
             return reply;
         }
@@ -114,7 +118,7 @@ fn every_counter_precedes_every_gauge_precedes_every_distribution() {
 
     let deadline = Instant::now() + e2e_support::WAIT;
     let kinds = loop {
-        let reply = settled(&node, "/metrics", &token);
+        let reply = settled(&node, "/metrics");
         assert_eq!(reply.status, 200, "the scrape is served: {}", reply.text());
         let body = reply.text();
         let kinds: Vec<(String, String)> = body

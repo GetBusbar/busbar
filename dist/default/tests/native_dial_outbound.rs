@@ -30,9 +30,9 @@ use busbar_core_connector::native_dial::{
 };
 use busbar_core_connector::proxy::ProxyHop;
 use busbar_core_connector::test_support_far_ends::{Behaviour, Provider, Proxy};
-use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
+use busbar_ports::plane::core_carrier;
 
 const KEY: &str = "sk-live-0123456789abcdef";
 
@@ -74,7 +74,7 @@ impl Rig {
                 messages: port.messages(),
                 owned_head: Arc::from(port.owned_head()),
                 port,
-                carrier: CARRIER_HTTP,
+                carrier: core_carrier::HTTP,
                 stall_ms: None,
             },
             _harness: harness,

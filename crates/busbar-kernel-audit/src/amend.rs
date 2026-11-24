@@ -156,8 +156,8 @@ pub struct Adjust {
     pub subject: Subject,
     /// The lane the counts were recorded on — the key a rate-card entry is written against.
     pub lane: String,
-    /// THE CARD EPOCH: the instant, in milliseconds, whose card the counts price at. A
-    /// correction changes a count, never the card it prices against, so this is carried unchanged.
+    /// THE RATE CARD EPOCH: the instant, in milliseconds, whose rate card the counts price at. A
+    /// correction changes a count, never the rate card it prices against, so this is carried unchanged.
     pub rate_card_epoch_ms: u64,
     /// The counts as recorded, per billable class.
     pub was: ClassCounts,

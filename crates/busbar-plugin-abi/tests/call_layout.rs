@@ -81,11 +81,22 @@ fn store_secret_hook_and_export_layouts() {
 
 #[test]
 fn auth_layouts() {
-    assert_eq!(auth::ENTRIES, 6);
+    assert_eq!(auth::ENTRIES, 7);
     assert_eq!(
         auth::METHODS,
-        ["verify", "login", "outbound", "refresh", "serve", "frame"]
+        [
+            "verify",
+            "login",
+            "outbound",
+            "refresh",
+            "serve",
+            "frame",
+            "verify_io"
+        ]
     );
+    // D-AUTH-VERIFY-IO: verify_io is appended, so its bit is the next free one and no 1.6 slot moves.
+    assert_eq!(1u64 << auth::slot::verify_io, auth::M_VERIFY_IO);
+    assert_eq!(1u64 << auth::slot::frame, auth::M_FRAME);
     let req = auth::AuthReq {
         flags: 1,
         _r: 0,
@@ -110,6 +121,8 @@ fn auth_layouts() {
     assert_eq!(auth::pack::refresh(0, shape), (0, 0, 0));
     assert_eq!(auth::pack::frame(0, B, shape), (0, 0, 1));
     assert_eq!(auth::pack::serve(0, B, shape), (0, 0, 1));
+    // verify_io: one blob, the Q_* request records.
+    assert_eq!(auth::pack::verify_io(0, B, shape), (0, 0, 1));
 }
 
 #[test]

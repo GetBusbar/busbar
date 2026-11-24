@@ -13,7 +13,7 @@ use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED};
 
 use super::{Admit, PortBilling};
 use crate::config::groups::GroupCfg;
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::door::UnitKeyMint;
 use crate::governance::{GovState, LimitBlocked};
 use crate::plane_driver::port::PortSeat;
@@ -35,13 +35,13 @@ fn ready<T>(future: impl std::future::Future<Output = T>) -> T {
 struct Rig {
     billing: PortBilling,
     money: Arc<PlaneMoney>,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
 }
 
 fn rig(groups: BTreeMap<String, GroupCfg>) -> Rig {
     let store = ready(crate::real_store::core());
     let gov = Arc::new(ready(GovState::new_with_core(store, None, None)).unwrap());
-    let cost = Arc::new(CostModel::resolve_parts(None, 0, &groups));
+    let cost = Arc::new(CostBasis::resolve_parts(None, 0, &groups));
     let money = Arc::new(PlaneMoney::new(Arc::clone(&gov), Arc::new(Posted)));
     let billing = PortBilling::new(
         Arc::clone(&money),
@@ -245,6 +245,7 @@ fn a_native_child_does_not_take_a_second_concurrency_hold() {
         GroupCfg {
             limits: vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Concurrent,
                 amount: 1,
                 per: None,
@@ -371,6 +372,7 @@ fn parent_with_its_budget_spent() -> (Rig, Arc<GovState>, super::Unit) {
         GroupCfg {
             limits: vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Budget,
                 amount: 5,
                 per: Some(LimitWindow::Month),
@@ -384,7 +386,7 @@ fn parent_with_its_budget_spent() -> (Rig, Arc<GovState>, super::Unit) {
     )]);
     let store = ready(crate::real_store::core());
     let gov = Arc::new(ready(GovState::new_with_core(store, None, None)).unwrap());
-    let cost = Arc::new(CostModel::resolve_parts(None, BUDGET_FEE_CENTS, &groups));
+    let cost = Arc::new(CostBasis::resolve_parts(None, BUDGET_FEE_CENTS, &groups));
     let money = Arc::new(PlaneMoney::new(Arc::clone(&gov), Arc::new(Posted)));
     let billing = PortBilling::new(
         Arc::clone(&money),
@@ -508,6 +510,7 @@ mod routed {
     fn limit(metric: LimitMetric, amount: u64, pool: Option<&str>) -> LimitCfg {
         LimitCfg {
             selected: None,
+            of: None,
             metric,
             amount,
             per: (metric != LimitMetric::Concurrent).then_some(LimitWindow::Total),
@@ -530,7 +533,7 @@ mod routed {
 
     struct Book {
         gov: Arc<GovState>,
-        cost: Arc<CostModel>,
+        cost: Arc<CostBasis>,
         money: Arc<PlaneMoney>,
         billing: PortBilling,
         routes: RequestRoutes,
@@ -546,7 +549,7 @@ mod routed {
         )]);
         let store = ready(crate::real_store::core());
         let gov = Arc::new(ready(GovState::new_with_core(store, None, None)).unwrap());
-        let cost = Arc::new(CostModel::resolve_parts(None, 0, &groups).with_plane_fees(
+        let cost = Arc::new(CostBasis::resolve_parts(None, 0, &groups).with_plane_fees(
             &BTreeMap::from([(
                 "seat".into(),
                 PlaneFees {
@@ -684,7 +687,7 @@ mod routed {
 
     /// The model rows a bucket holds: `(lane, class, count)` for every nonzero count.
     fn rows(b: &Book, bucket: &str) -> Vec<(String, String)> {
-        ready(b.gov.bucket_model_tokens_async(bucket, WINDOW_TOTAL, NOW))
+        ready(b.gov.bucket_lane_tokens_async(bucket, WINDOW_TOTAL, NOW))
             .unwrap()
             .into_iter()
             .flat_map(|(lane, units)| {

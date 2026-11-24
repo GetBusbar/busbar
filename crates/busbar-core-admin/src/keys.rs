@@ -230,7 +230,7 @@ fn validate_mint_labels(labels: &std::collections::BTreeMap<String, String>) -> 
         }
         if !is_valid_label_name(name) {
             return Err(format!(
-                "label name '{name}' is not a valid Prometheus label name \
+                "label name '{name}' is not a valid metric label name \
                  (must match ^[a-zA-Z_][a-zA-Z0-9_]*$)"
             ));
         }
@@ -340,6 +340,16 @@ fn record_key_refusal(who: KeyAudit<'_>) {
 fn internal_error(op: &str, e: &busbar_kernel::governance::RecordStoreError) -> Response {
     diag_error!(ADMIN_STORE_OPERATION_FAILED, operation = op, error = %e, "admin store operation failed");
     crate::v1::json::err_json(&AdminError::Internal)
+}
+
+/// A key whose row was read but whose credential index or denylist the Store cannot answer: the
+/// read is retryable (503, `unavailable`), never an internal error. Its credentials are not
+/// guessed from a partial read.
+fn index_unavailable(op: &str, e: &busbar_kernel::governance::RecordStoreError) -> Response {
+    diag_error!(ADMIN_STORE_OPERATION_FAILED, operation = op, error = %e, "admin store operation failed");
+    crate::v1::json::err_json(&AdminError::Unavailable(
+        "the store could not read this key's credential index; retry".into(),
+    ))
 }
 
 #[cfg(test)]
@@ -914,6 +924,25 @@ async fn complete_key_mutation(
 ) -> Response {
     let context = busbar_kernel::auth::effect::current();
     let audit_request = busbar_kernel::audit::auditlog::current_request();
+    // The spawned future does not inherit the admin request's async-locals: carry its request id and
+    // correlation across, so the refusal envelope, its `X-Request-Id` and the audit row all name
+    // the one request id the admin unit minted (a refused key write answered its own fallback id).
+    let request_id = busbar_kernel::admin::gate::request_id_in_scope();
+    let correlation = busbar_kernel::admin::gate::correlation_in_scope();
+    let mutation = async move {
+        let correlated = async move {
+            match correlation {
+                Some(correlation) => {
+                    busbar_kernel::admin::gate::with_correlation(correlation, mutation).await
+                }
+                None => mutation.await,
+            }
+        };
+        match request_id {
+            Some(id) => busbar_kernel::admin::gate::with_request_id(id, correlated).await,
+            None => correlated.await,
+        }
+    };
     match tokio::spawn(busbar_kernel::audit::auditlog::scope_request(
         audit_request,
         busbar_kernel::auth::effect::scope(context, mutation),
@@ -2503,10 +2532,17 @@ pub(crate) async fn get_key(
         let Some(k) = gov.core_store()?.identity().get_key(&id2).await? else {
             return Ok(None);
         };
-        let view = key_view(&gov, &k, None).await?;
+        // The key row was read; its credential index and the denylist are separate reads.
+        let view = key_view(&gov, &k, None).await;
         Ok(Some((k, view)))
     }
     .await;
+    let res = match res {
+        Ok(Some((_, Err(e)))) => return index_unavailable("get_key", &e),
+        Ok(Some((k, Ok(meta)))) => Ok(Some((k, meta))),
+        Ok(None) => Ok(None),
+        Err(e) => Err(e),
+    };
     match res {
         Ok(Some((k, meta))) => {
             let etag = key_etag(&k);

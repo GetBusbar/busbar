@@ -18,8 +18,8 @@
 #define BB_SECRET_ABI 2u
 #define BB_SECRET_MINOR 0u
 #define BB_KIND_SECRET 2u
-#define BB_CORE_FP   0x5cac68832d92579full /* versions::CORE_CONTRACT.wire; C-HEADER asserts == CORE_FP */
-#define BB_SECRET_FP 0x35486c566edc8f6eull /* C-HEADER asserts == secret::FP */
+#define BB_CORE_FP   0x4e5578754a73faf0ull /* versions::CORE_CONTRACT.wire; C-HEADER asserts == CORE_FP */
+#define BB_SECRET_FP 0x6c2ea702d531c449ull /* C-HEADER asserts == secret::FP */
 
 /* §2 */
 typedef struct { const uint8_t *ptr; size_t len; } bb_bytes;  /* ptr may be NULL only when len == 0; {NULL,0} is empty everywhere (round 17, C-NULL-EMPTY) */
@@ -99,13 +99,14 @@ enum { BB_LOG_ERROR = 1, BB_LOG_WARN = 2, BB_LOG_INFO = 3, BB_LOG_DEBUG = 4, BB_
 #define BB_TAG_RESOURCE_VALUE 0x016Bu
 #define BB_TAG_RESOURCE_FORWARD 0x016Cu
 #define BB_TAG_RESOURCE_UPSTREAM 0x016Du
-#define BB_TAG_RESOURCE_DIALECT 0x016Eu
-#define BB_TAG_RESOURCE_MODEL 0x016Fu
+#define BB_TAG_RESOURCE_PROTOCOL 0x017Cu
+#define BB_TAG_RESOURCE_UPSTREAM_NAME 0x017Du
 #define BB_TAG_RESOURCE_SELECTED 0x0170u
 #define BB_TAG_RESOURCE_ECHO 0x0171u
-#define BB_TAG_RESOURCE_POOL 0x0172u
+#define BB_TAG_RESOURCE_GROUP 0x017Bu
 #define BB_TAG_RESOURCE_MEMBER 0x0173u
 #define BB_TAG_D_ROUTE_RESOURCES 0x0199u
+#define BB_TAG_D_REGISTRATION_DEFAULT_PROTOCOL 0x01BBu
 
 typedef struct { bb_str name; bb_bytes value; } bb_pair;
 /* Core 3.0: there are no per-kind view structs and no per-kind table types. A kind's table is an array of

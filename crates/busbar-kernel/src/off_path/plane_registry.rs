@@ -163,6 +163,55 @@ fn leaked(text: &str) -> &'static str {
     Box::leak(Box::from(text))
 }
 
+fn leaked_list(items: &[&str]) -> &'static [&'static str] {
+    items
+        .iter()
+        .map(|item| leaked(item))
+        .collect::<Vec<_>>()
+        .leak()
+}
+
+/// The words an operator reads for a described plane's member sets and members: each `noun.*`
+/// slot it states (`D_METRIC_LABEL`), else its member-set or member label word (its plural that
+/// word and `s`), else core's own words.
+fn stated_words(
+    labels: &'static [(&'static str, &'static str)],
+) -> busbar_contract::member_set::MemberSetWords {
+    use busbar_contract::member_set::MemberSetWords;
+    use busbar_contract::plane::metric_labels::{
+        MEMBER_LABEL, MEMBER_SET_LABEL, NOUN_MEMBER, NOUN_MEMBERS, NOUN_MEMBER_SET,
+        NOUN_MEMBER_SETS,
+    };
+    let stated = |slot: &str| -> Option<&'static str> {
+        labels
+            .iter()
+            .find(|(named, _)| *named == slot)
+            .map(|&(_, word)| word)
+    };
+    let plural = |noun: &str, one: &'static str, core_one: &str, core_many: &'static str| {
+        stated(noun).unwrap_or_else(|| {
+            if one == core_one {
+                core_many
+            } else {
+                leaked(&format!("{one}s"))
+            }
+        })
+    };
+    let core = MemberSetWords::CORE;
+    let set = stated(NOUN_MEMBER_SET)
+        .or_else(|| stated(MEMBER_SET_LABEL))
+        .unwrap_or(core.set);
+    let member = stated(NOUN_MEMBER)
+        .or_else(|| stated(MEMBER_LABEL))
+        .unwrap_or(core.member);
+    MemberSetWords {
+        set,
+        sets: plural(NOUN_MEMBER_SETS, set, core.set, core.sets),
+        member,
+        members: plural(NOUN_MEMBERS, member, core.member, core.members),
+    }
+}
+
 /// [`DescribedPlane`]'s registry row, made once per admitted plane image at start. The row's hooks
 /// are inert: a described plane is served through its port seat, never through a registry hook.
 /// The noun one registration is called by (in a not-found answer, an audit action and resource)
@@ -215,6 +264,12 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
         .map(|&(slot, word)| (leaked(slot), leaked(word)))
         .collect::<Vec<_>>()
         .leak();
+    // Where its members and member sets sit, what a request may need of a member, and the words an
+    // operator reads for them: its own statements, whatever else it states.
+    let member_paths = leaked_list(plane.member_paths);
+    let member_set_paths = leaked_list(plane.set_paths);
+    let want_keys = leaked_list(plane.want_keys);
+    let words = stated_words(metric_labels);
     let declaration = PlaneDeclaration {
         key: leaked(plane.instance),
         fallback: plane.legacy,
@@ -237,6 +292,10 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
         metric_labels,
         served_op_classes: &[],
         record_attributes,
+        member_paths,
+        member_set_paths,
+        words,
+        want_keys,
     };
     let hooks = PlaneHooks {
         wire_format_names: |_| &[],

@@ -103,6 +103,12 @@ pub struct BreakerAdapter {
     /// generation's destinations to the retained destination of the same route. A destination it
     /// does not hold is no route of this generation: it is refused, and nothing is recorded for it.
     retained: Option<foldhash::HashMap<DestinationId, DestinationId>>,
+    /// Each retained destination to the OTHER retained destinations of this generation that dial
+    /// the same member of the same upstream endpoint from another walk group (a member sitting in
+    /// several walk groups): a definitive hard-down is a fact about the shared upstream, so it trips
+    /// them all (docs/circuit-breaker.md "Breaker cell"). Empty for an adapter of its own
+    /// destinations.
+    siblings: foldhash::HashMap<DestinationId, Vec<DestinationId>>,
     /// `Some` for a generation over a retained unit: its `limits.hard_down_cooldown_secs` and
     /// `limits.max_honored_retry_after_secs`, held on the unit for every record this generation
     /// makes, so a candidate that never goes live never changes them.
@@ -120,6 +126,7 @@ impl BreakerAdapter {
             policy,
             budgets: HashMap::default(),
             retained: None,
+            siblings: foldhash::HashMap::default(),
             limits: None,
         }
     }
@@ -143,8 +150,8 @@ impl BreakerAdapter {
         &self,
         group: &str,
         destination: DestinationId,
-        outcome: Outcome,
-        probe_epoch: Option<u64>,
+        attempt: AttemptOutcome<'_>,
+        now: u64,
         record: impl FnOnce(&BreakerUnit, DestinationId, &BreakerCfg) -> bool,
     ) -> bool {
         let Some(at) = self.at(destination) else {
@@ -152,15 +159,24 @@ impl BreakerAdapter {
         };
         let Some(cfg) = self.policy.for_group(group) else {
             // The group may have inherited a probe from the default cell. No policy grades it.
-            if let Some(epoch) = probe_epoch {
+            if let Some(epoch) = attempt.probe_epoch {
                 self.unit.release_probe(group, at, epoch);
             }
-            if matches!(outcome, Outcome::Success) {
+            if matches!(attempt.outcome, Outcome::Success) {
                 self.unit.count_ok(at);
             }
             return false;
         };
-        record(self.recording(), at, cfg)
+        let unit = self.recording();
+        if matches!(attempt.outcome, Outcome::HardDown) {
+            let tripped = unit.hard_down_stated(at, attempt.reason, now);
+            // The same member reached through another group shares the definitive failure.
+            for sibling in self.siblings.get(&at).into_iter().flatten() {
+                unit.hard_down_stated(*sibling, attempt.reason, now);
+            }
+            return tripped;
+        }
+        record(unit, at, cfg)
     }
 
     /// The unit, holding this generation's limits for the record about to be made.
@@ -210,7 +226,7 @@ struct RetainedRoutes {
 pub(crate) struct RetainedBreaker {
     unit: Arc<BreakerUnit>,
     routes: Mutex<RetainedRoutes>,
-    /// The live generation's lanes: each walked member's model to its retained destinations, what
+    /// The live generation's lanes: each walked member's registration to its retained destinations, what
     /// `/stats` reads by ([`SeatBreakers`]). Replaced whole by each generation's [`Self::name_lanes`].
     lanes: Mutex<foldhash::HashMap<Box<str>, Vec<DestinationId>>>,
 }
@@ -225,7 +241,7 @@ impl RetainedBreaker {
         }
     }
 
-    /// Name the live generation's lanes: each walked member's model with the retained destination
+    /// Name the live generation's lanes: each walked member's registration with the retained destination
     /// `breaker` (that generation's adapter) records it under. The previous generation's naming is
     /// dropped whole: a lane an apply removes is read by no later `/stats`.
     pub(crate) fn name_lanes<'a>(
@@ -238,12 +254,12 @@ impl RetainedBreaker {
             let Some(at) = breaker.at(destination) else {
                 continue;
             };
-            // A member is `<instance> SEP <registration>`; the lane is read by the model it names.
-            let model = name
+            // A member is `<instance> SEP <registration>`; the lane is read by the registration it names.
+            let registration = name
                 .rsplit(busbar_kernel::governance::PLANE_LANE_SEP)
                 .next()
                 .unwrap_or(name);
-            let held = lanes.entry(model.into()).or_default();
+            let held = lanes.entry(registration.into()).or_default();
             if !held.contains(&at) {
                 held.push(at);
             }
@@ -251,11 +267,11 @@ impl RetainedBreaker {
         *self.lanes.lock().unwrap_or_else(PoisonError::into_inner) = lanes;
     }
 
-    /// The lane whose model is `model` as this instance's unit holds it: counts summed and the
+    /// The lane keyed `key` as this instance's unit holds it: counts summed and the
     /// worst state over the lane's destinations. `None` = no walk of this instance serves it.
-    fn read_lane(&self, model: &str) -> Option<(u64, u64, CellState)> {
+    fn read_lane(&self, key: &str) -> Option<(u64, u64, CellState)> {
         let lanes = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
-        let destinations = lanes.get(model)?;
+        let destinations = lanes.get(key)?;
         Some(
             destinations
                 .iter()
@@ -277,11 +293,11 @@ impl RetainedBreaker {
 pub(crate) struct SeatBreakers(pub(crate) std::collections::BTreeMap<String, Arc<RetainedBreaker>>);
 
 impl busbar_kernel::breaker_readout::BreakerReadout for SeatBreakers {
-    fn lane(&self, model: &str) -> Option<busbar_kernel::breaker_readout::LaneReading> {
+    fn lane(&self, key: &str) -> Option<busbar_kernel::breaker_readout::LaneReading> {
         let (ok, err, state) = self
             .0
             .values()
-            .filter_map(|retained| retained.read_lane(model))
+            .filter_map(|retained| retained.read_lane(key))
             .reduce(|(ok, err, state), (o, e, s)| {
                 (ok.saturating_add(o), err.saturating_add(e), state.worse(s))
             })?;
@@ -331,7 +347,19 @@ impl RetainedBreaker {
         let mut retained = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
         let mut mapped = foldhash::HashMap::default();
         let mut held = foldhash::HashSet::default();
+        // The retained destinations of one member endpoint across this generation's walk groups.
+        let mut shared: std::collections::BTreeMap<(String, String, String), Vec<DestinationId>> =
+            std::collections::BTreeMap::new();
         for (destination, identity) in routes {
+            let endpoint = match &identity {
+                RouteIdentity::Member {
+                    member,
+                    provider,
+                    base_url,
+                    ..
+                } => Some((member.clone(), provider.clone(), base_url.clone())),
+                RouteIdentity::Registration { .. } => None,
+            };
             let at = match retained.by_identity.get(&identity) {
                 Some(at) => *at,
                 None => {
@@ -350,6 +378,19 @@ impl RetainedBreaker {
             if mapped.insert(destination, at).is_some() {
                 return Err(crate::root::cold::destination_names_two_routes(destination));
             }
+            if let Some(endpoint) = endpoint {
+                shared.entry(endpoint).or_default().push(at);
+            }
+        }
+        let mut siblings: foldhash::HashMap<DestinationId, Vec<DestinationId>> =
+            foldhash::HashMap::default();
+        for ats in shared.values().filter(|ats| ats.len() > 1) {
+            for at in ats {
+                siblings.insert(
+                    *at,
+                    ats.iter().copied().filter(|other| other != at).collect(),
+                );
+            }
         }
         if let Some(destination) = budgets
             .keys()
@@ -362,6 +403,7 @@ impl RetainedBreaker {
             policy,
             budgets,
             retained: Some(mapped),
+            siblings,
             limits: Some(limits),
         })
     }
@@ -486,9 +528,7 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> bool {
-        self.with_policy(group, destination, outcome, None, |unit, at, cfg| {
-            unit.observe(group, at, outcome, cfg, now, token)
-        })
+        self.observe_stated(group, destination, outcome, None, now, token)
     }
 
     /// A hard-down the plane read keeps the reason its reading states on the unit's destination;
@@ -502,16 +542,17 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> bool {
-        if !matches!(outcome, Outcome::HardDown) {
-            return self.observe(group, destination, outcome, now, token);
-        }
-        if self.policy.for_group(group).is_none() {
-            return false;
-        }
-        let Some(at) = self.at(destination) else {
-            return false;
-        };
-        self.recording().hard_down_stated(at, reason, now)
+        self.with_policy(
+            group,
+            destination,
+            AttemptOutcome {
+                outcome,
+                reason,
+                probe_epoch: None,
+            },
+            now,
+            |unit, at, cfg| unit.observe(group, at, outcome, cfg, now, token),
+        )
     }
 
     fn observe_attempt(
@@ -522,13 +563,9 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> bool {
-        self.with_policy(
-            group,
-            destination,
-            attempt.outcome,
-            attempt.probe_epoch,
-            |unit, at, cfg| unit.observe_attempt(group, at, attempt, cfg, now, token),
-        )
+        self.with_policy(group, destination, attempt, now, |unit, at, cfg| {
+            unit.observe_attempt(group, at, attempt, cfg, now, token)
+        })
     }
 
     fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64> {

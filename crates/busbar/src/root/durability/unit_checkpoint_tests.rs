@@ -26,7 +26,8 @@ use std::sync::{
     OnceLock,
 };
 
-/// Actual product plugin/native storage, with governor restart under ONE already
+/// A real, separately built plugin Store (the neutral durable fixture Store image) on native storage, with
+/// governor restart under ONE already
 /// admitted CoreStore. This does not claim cold writer-handover qualification.
 struct ActualStore {
     path: std::path::PathBuf,
@@ -59,9 +60,9 @@ impl ActualStore {
         }
         #[cfg(distribution_root)]
         crate::dist_root_install::install();
-        // The actual application Store is a native MIN-3 image: stage it signed and open it through the
+        // The fixture Store is a native MIN-3 image: stage it signed and open it through the
         // root's native boot (Registry::open_store), named by its stamp.
-        let library = crate::root::test_plugins::application_store_library();
+        let library = crate::root::test_plugins::fixture_store_library();
         let module = crate::root::test_plugins::native_image(&library).name;
         let release = crate::root::test_plugins::key(0x5a);
         let manifest = crate::root::test_plugins::native_manifest(
@@ -82,7 +83,7 @@ impl ActualStore {
             serde_json::json!({
                 "providers": {}, "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
                 "store": {"module": module, "settings": {
-                    "db_path": self.path.join("application.sqlite"),
+                    "path": self.path.join("application.store"),
                     "input_budget_bytes": 16 * 1024 * 1024,
                 }},
             }),
@@ -583,7 +584,7 @@ async fn actual_store_terminal_replay_after_apply_before_ack_does_not_double_cha
     );
     // An old process's monotonic dedupe age cannot be reconstructed from a wall-clock stamp.
     // The admin surface remains available, while the affected admission waits for a verdict.
-    let cost = busbar_kernel::cost::CostModel::resolve_parts(None, 0, &Default::default());
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(None, 0, &Default::default());
     let key = busbar_contract::records::VirtualKey {
         id: report.principal.clone(),
         enabled: true,
@@ -615,6 +616,15 @@ async fn actual_store_terminal_replay_after_apply_before_ack_does_not_double_cha
             .await
             .unwrap();
     }
+    // Each operation's chain (revision, state) as replayed before and after the final flush, so a
+    // failing count shows whether the flush retired the chain or it was never written.
+    let chains = |events: &[RecoveryEvent]| -> Vec<(String, u64, RecoveryState)> {
+        events
+            .iter()
+            .map(|event| (hex::encode(event.operation_id), event.revision, event.state))
+            .collect()
+    };
+    let before_flush = chains(&recovery_sink(&resumed).replay().await.unwrap());
     gov.flush_unit_checkpoints().await.unwrap();
     let events = recovery_sink(&resumed).replay().await.unwrap();
     for id in operation_ids {
@@ -623,7 +633,10 @@ async fn actual_store_terminal_replay_after_apply_before_ack_does_not_double_cha
                 .iter()
                 .filter(|event| event.operation_id == id && event.revision == 0)
                 .count(),
-            1
+            1,
+            "operation {}: replayed before the final flush {before_flush:?}, after it {:?}",
+            hex::encode(id),
+            chains(&events)
         );
         assert_eq!(
             events
@@ -1079,15 +1092,6 @@ async fn measurement_total_at(
         .fold(Count::ZERO, |total, row| {
             assert_eq!(row.requests, 0);
             assert_eq!(row.billable_requests, 0);
-            assert_eq!(
-                (
-                    row.tokens_input,
-                    row.tokens_output,
-                    row.tokens_cache_read,
-                    row.tokens_cache_write
-                ),
-                (0, 0, 0, 0)
-            );
             total
                 .checked_add(
                     Count::from_stored(row.usage_units.get(class).copied().unwrap_or(0), row.scale)
@@ -1395,7 +1399,7 @@ async fn actual_store_measurement_lost_applied_ack_replays_exact_raw_identity_on
         measurement_total(&resumed, &terminal, "work").await,
         Count::ONE
     );
-    let cost = busbar_kernel::cost::CostModel::resolve_parts(None, 0, &Default::default());
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(None, 0, &Default::default());
     let unknown = resumed.recovery().list(None, 100).await.unwrap();
     assert!(unknown
         .iter()

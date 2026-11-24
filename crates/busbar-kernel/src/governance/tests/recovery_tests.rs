@@ -726,7 +726,7 @@ async fn verdict_without_both_quiescence_attestations_persists_nothing() {
     gov.resume_raw_recovery().await.unwrap();
     let selected = gov.recovery_event(intent.operation_id).unwrap();
     let count = sink.selected.lock().unwrap().len();
-    let cost = crate::cost::CostModel::flat(0);
+    let cost = crate::cost::CostBasis::flat(0);
     for (sender_quiesced, backend_quiesced) in [(false, false), (false, true), (true, false)] {
         let resolution = RecoveryResolution {
             operation_id: intent.operation_id,
@@ -795,7 +795,7 @@ async fn attested_verdict_still_requires_same_process_driver_quiescence() {
     };
     assert!(matches!(
         gov.recovery()
-            .resolve(&crate::cost::CostModel::flat(0), resolution)
+            .resolve(&crate::cost::CostBasis::flat(0), resolution)
             .await,
         Err(RecoveryError::Conflict(_))
     ));
@@ -924,7 +924,7 @@ async fn foreign_adoption_lost_reply_retains_exact_children_and_sends_only_after
         actor: "adopter".into(),
         reason: "all old senders disarmed and backend mutations settled".into(),
     };
-    let cost = crate::cost::CostModel::flat(0);
+    let cost = crate::cost::CostBasis::flat(0);
     sink.lose_adoption_reply.store(true, Ordering::Relaxed);
     assert!(matches!(
         gov.recovery().resolve(&cost, resolution.clone()).await,
@@ -1016,7 +1016,7 @@ async fn foreign_reaffirmation_preserves_original_decision_audit_and_rejects_opp
         reason: "new ownership attestation".into(),
         ..old_resolution
     };
-    let cost = crate::cost::CostModel::flat(0);
+    let cost = crate::cost::CostBasis::flat(0);
     adoption.verdict = RecoveryVerdict::Landed;
     assert!(matches!(
         gov.recovery().resolve(&cost, adoption.clone()).await,
@@ -1297,7 +1297,7 @@ async fn admin_resume_can_advance_a_captured_prerequisite_without_wedging_its_fl
 
     gov.recovery()
         .resolve(
-            &crate::cost::CostModel::flat(0),
+            &crate::cost::CostBasis::flat(0),
             RecoveryResolution {
                 operation_id: admin_unknown.operation_id,
                 body_fingerprint: admin_unknown.body_fingerprint,
@@ -1513,7 +1513,7 @@ async fn reused_host_flushes_fresh_refund_only_after_exact_foreign_settled_subtr
             .await
             .unwrap();
         gov.attach_recovery_sink(sink.clone()).await.unwrap();
-        let cost = crate::cost::CostModel::flat(0);
+        let cost = crate::cost::CostBasis::flat(0);
         gov.hydrate_budgets_async(&cost, crate::store::now())
             .await
             .unwrap();

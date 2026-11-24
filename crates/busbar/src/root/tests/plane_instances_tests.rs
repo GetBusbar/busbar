@@ -27,11 +27,11 @@ fn section(text: &str) -> Value {
 /// opens, routes, ticks or logs for it. The plane whose section is written is the one instance.
 #[test]
 fn an_image_with_no_section_makes_no_instance() {
-    let sections = BTreeMap::from([("mcp", section("canonical_uri: https://tools.example\n"))]);
+    let sections = BTreeMap::from([("alpha", section("canonical_uri: https://tools.example\n"))]);
     let planes = plane_instances(
         &[
-            image("busbar-plane-mcp", "mcp"),
-            image("busbar-plane-a2a", "a2a"),
+            image("busbar-plane-alpha", "alpha"),
+            image("busbar-plane-beta", "beta"),
             image("busbar-plane-x", ""),
         ],
         &sections,
@@ -44,12 +44,12 @@ fn an_image_with_no_section_makes_no_instance() {
             .iter()
             .map(|plane| (plane.identity.as_str(), plane.name.as_str()))
             .collect::<Vec<_>>(),
-        [("busbar-plane-mcp", "mcp")],
+        [("busbar-plane-alpha", "alpha")],
         "only the plane whose section the document writes is an instance"
     );
     assert!(
         plane_instances(
-            &[image("busbar-plane-a2a", "a2a")],
+            &[image("busbar-plane-beta", "beta")],
             &BTreeMap::new(),
             &Default::default(),
             &Grammar::empty()
@@ -64,11 +64,11 @@ fn an_image_with_no_section_makes_no_instance() {
 /// its defaults, and the plane is handed exactly that empty block.
 #[test]
 fn an_empty_section_opens_it() {
-    let sections = BTreeMap::from([("mcp", section("{}\n"))]);
+    let sections = BTreeMap::from([("alpha", section("{}\n"))]);
     let planes = plane_instances(
         &[
-            image("busbar-plane-mcp", "mcp"),
-            image("busbar-plane-a2a", "a2a"),
+            image("busbar-plane-alpha", "alpha"),
+            image("busbar-plane-beta", "beta"),
         ],
         &sections,
         &Default::default(),
@@ -78,7 +78,7 @@ fn an_empty_section_opens_it() {
     assert_eq!(planes.len(), 1, "the empty section opens its plane alone");
     assert_eq!(
         (planes[0].name.as_str(), planes[0].config.as_slice()),
-        ("mcp", &b"{}"[..])
+        ("alpha", &b"{}"[..])
     );
 }
 
@@ -107,10 +107,10 @@ fn two_images_on_one_name_are_refused_with_no_section_written() {
 /// and the position of the section's own key in the file, the key written at the document's top.
 #[test]
 fn a_refused_section_is_reported_at_its_key() {
-    let text = "providers: {}\nstore:\n  module: x\nmcp:\n  tools: 3\n";
+    let text = "providers: {}\nstore:\n  module: x\nalpha:\n  tools: 3\n";
     assert_eq!(
-        super::section_refusal(text, "mcp", "tools: expected a map"),
-        "config.yaml: invalid YAML: mcp: tools: expected a map at line 4 column 1"
+        super::section_refusal(text, "alpha", "tools: expected a map"),
+        "config.yaml: invalid YAML: alpha: tools: expected a map at line 4 column 1"
     );
     let indented = "'pools':\n  a: 1\n";
     assert_eq!(
@@ -118,8 +118,8 @@ fn a_refused_section_is_reported_at_its_key() {
         "config.yaml: invalid YAML: pools: why at line 1 column 1"
     );
     assert_eq!(
-        super::section_refusal("a: 1\n", "mcp", "why"),
-        "config.yaml: invalid YAML: mcp: why",
+        super::section_refusal("a: 1\n", "alpha", "why"),
+        "config.yaml: invalid YAML: alpha: why",
         "a key the file does not write is named without a position"
     );
 }
@@ -128,10 +128,10 @@ fn a_refused_section_is_reported_at_its_key() {
 /// document does not write is not one of them, however it is linked.
 #[test]
 fn stdio_picks_only_among_the_planes_that_open() {
-    let sections = BTreeMap::from([("mcp", section("{}\n"))]);
+    let sections = BTreeMap::from([("alpha", section("{}\n"))]);
     let planes = [
-        image("busbar-plane-mcp", "mcp"),
-        image("busbar-plane-a2a", "a2a"),
+        image("busbar-plane-alpha", "alpha"),
+        image("busbar-plane-beta", "beta"),
         image("busbar-plane-x", ""),
     ];
     assert_eq!(
@@ -139,7 +139,7 @@ fn stdio_picks_only_among_the_planes_that_open() {
             .iter()
             .map(|plane| plane.identity.as_str())
             .collect::<Vec<_>>(),
-        ["busbar-plane-mcp"]
+        ["busbar-plane-alpha"]
     );
     assert!(super::written_planes(&planes, &BTreeMap::new()).is_empty());
 }

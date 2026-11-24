@@ -41,7 +41,7 @@
 # image sets WORKDIR /); (3) store.module: sqlite + store.settings.db_path on a writable volume
 # (its directory must already exist); (4) the signed tarball actually IN plugins.dir — either
 # bind-mount it yourself, or let Busbar fetch it via
-# `plugins.fetch: [{ github: "GetBusbar/busbar-store-sqlite@vX" }]` (resolves to
+# `plugins.fetch: [{ release: "GetBusbar/busbar-store-sqlite@vX" }]` (resolves to
 # https://github.com/GetBusbar/busbar-store-sqlite/releases/download/vX/store-sqlite.tar.gz), in which
 # case plugins.dir must itself be WRITABLE (the fetch downloads into it). Example:
 #   -v busbar-plugins:/etc/busbar/plugins -v busbar-data:/var/lib/busbar

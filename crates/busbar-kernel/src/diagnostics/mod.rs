@@ -35,6 +35,7 @@
 //! [`Severity::Actionable`] is a `warn!`/`error!` at human cadence (latched if it can recur).
 //! [`Severity::Fatal`] is a boot refusal / exit.
 
+mod coded_member_sets;
 mod emit;
 pub use emit::emit;
 
@@ -128,6 +129,7 @@ macro_rules! diagnostics {
         /// Typed constructors for the templated codes: `coded::<const name in lower case>(..)`
         /// builds the code's operator message from its catalog template.
         pub mod coded {
+            pub use super::coded_member_sets::*;
             $($($(
                 #[doc = concat!(
                     "Builds the operator message of [`super::",
@@ -251,7 +253,7 @@ diagnostics! {
         "Fix or remove the named `plugins.first_party_floors` entry so the floor is a bare MAJOR.MINOR.PATCH version. Until then that first-party plugin is refused on every boot.";
 
     /// A pool mixes upstream protocols; cross-protocol failover translates via the IR and may lose features.
-    CONFIG_POOL_HETEROGENEOUS = 3010, Config, Actionable, "config-pool-heterogeneous", "1.6.0", false,
+    CONFIG_MEMBER_SET_HETEROGENEOUS = 3010, Config, Actionable, "config-pool-heterogeneous", "1.6.0", false,
         "Heterogeneous pool (cross-protocol failover may not preserve all features)",
         "A pool's members span more than one upstream protocol, so cross-protocol failover within the pool translates requests and replies via busbar's internal representation (IR) and may not preserve every provider-specific feature. Advisory: the pool is valid and serves, but mixed protocols carry a fidelity caveat.",
         "None required if intentional. If a feature is being lost across failover, split the pool so each pool is single-protocol, keeping cross-protocol members in a fallback tier rather than the same failover pool.";
@@ -301,7 +303,7 @@ diagnostics! {
     /// A plugin declares a retired ABI value or need shape; the plugin or need is refused.
     PLUGIN_DECLARES_RETIRED_ABI_VALUE = 6017, Plugins, Fatal, "plugin-declares-retired-abi-value", "1.6.0", false,
         "A plugin declares a retired ABI value",
-        "A plugin declared an operator-infrastructure need over a framed transport (`http`, `grpc`) that names no config-declared target (`target_from`), a shape the 1.6.0 ABI retired. The operator-infrastructure class is a property of a target the operator configured, never a plugin's choice. The need is refused, naming the transport; the first refusal per instance is logged and audited.",
+        "A plugin declared an operator-infrastructure need over a framed transport that names no config-declared target (`target_from`), a shape the 1.6.0 ABI retired. The operator-infrastructure class is a property of a target the operator configured, never a plugin's choice. The need is refused, naming the transport; the first refusal per instance is logged and audited.",
         "Upgrade the plugin to a release built against busbar 1.6.0. A plugin author declares `target_from` on an operator-infrastructure need.";
 
     /// A plugin call broke an ABI rule and was refused; flagged once per process and audited.
@@ -1096,16 +1098,16 @@ diagnostics! {
         "A PATCH /api/v1/admin/keys/{id} asked for `enabled: true` on a revoked key. Revoked is terminal: no admin request, sign-in or refresh ever re-enables a revoked key. The request is answered 409 `conflict` with this code, nothing is written, and the admin audit log records `key.patch` as `rejected`. This is a client-side request, so it is emitted at debug.",
         "Leave the key revoked. To give a self-serve user a working key again, DELETE the revoked key: their next sign-in issues a new key with a new id. For an admin-minted key, mint a new one.";
 
-    /// A pool member's breaker made a fresh Closed→Open trip on the native egress walk (any plane: a model lane, an MCP server, an A2A agent).
+    /// A pool member's breaker made a fresh Closed→Open trip on the native egress walk (any plane's upstream target).
     PLANE_BREAKER_TRIPPED = 5038, Proxy, Actionable, "plane-breaker-tripped", "1.6.0", false,
         "Plane breaker tripped (upstream target failing; dispatches fast-fail)",
-        "A plane target's circuit breaker (a pool member: a model lane, an MCP server, an A2A agent) transitioned Closed→Open because the upstream target is failing, so further dispatches to it in that pool fast-fail or fail over until the half-open probe recovers it. The line names the pool and the target, so the operator learns WHICH server is down. Emitted once per logical trip, not per failure.",
+        "A plane target's circuit breaker (a pool member: an upstream target a plane routes to) transitioned Closed→Open because the upstream target is failing, so further dispatches to it in that pool fast-fail or fail over until the half-open probe recovers it. The line names the pool and the target, so the operator learns WHICH server is down. Emitted once per logical trip, not per failure.",
         "Investigate the named plane target's health (the upstream it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.";
 
     /// A pool member answered a definitive auth/billing failure and its breaker went hard-down.
     PLANE_BREAKER_HARD_DOWN = 5039, Proxy, Actionable, "plane-breaker-hard-down", "1.6.0", false,
         "Plane breaker tripped hard-down (definitive auth/billing failure; sticky cooldown)",
-        "A plane target (a pool member: a model lane, an MCP server, an A2A agent) answered a DEFINITIVE failure (auth/billing) on busbar's own credential, so busbar trips its breaker hard-down in every pool: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted once per logical hard-down (the target was Closed), naming the pool and target; a caller's own rejected credential never trips it.",
+        "A plane target (a pool member: an upstream target a plane routes to) answered a DEFINITIVE failure (auth/billing) on busbar's own credential, so busbar trips its breaker hard-down in every pool: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted once per logical hard-down (the target was Closed), naming the pool and target; a caller's own rejected credential never trips it.",
         "Fix the named target's credentials or billing/quota with its provider — a hard-down is a definitive rejection, not a transient blip. It recovers via the half-open probe once the underlying auth/billing fault is resolved.";
 
     LANE_HARD_DOWN_ALL_CELLS = 5040, Proxy, Actionable, "lane-hard-down-all-cells", "1.6.0", false,
@@ -1349,8 +1351,8 @@ diagnostics! {
     /// RETIRED in 1.6.0: nothing emits it. The 1.6 migration does not carry `refresh_ttl` over to `verify_ttl`.
     MIGRATE_REFRESH_TTL_MEANING_CHANGED = 3405, Config, Actionable, "migrate-refresh-ttl-meaning-changed", "1.6.0", true,
         "Migration carried refresh_ttl over to verify_ttl, whose meaning differs — RETIRED",
-        "RETIRED. Nothing emits this code: the 1.6 migration in core does not rewrite an MCP server's `refresh_ttl` into `verify_ttl`. MCP tool-listing settings belong to the MCP plane plugin, which reports its own settings under its own `BUSBAR-<plugin>-NNNN` codes.",
-        "Nothing emits this code. Set the MCP plane's settings as its own documentation describes.";
+        "RETIRED. Nothing emits this code: the 1.6 migration in core does not rewrite a plane registration's `refresh_ttl` into `verify_ttl`. Those settings belong to the plane that owns the registration, which reports its own settings under its own `BUSBAR-<plugin>-NNNN` codes.",
+        "Nothing emits this code. Set the owning plane's settings as its own documentation describes.";
 
     /// RETIRED in 1.6.0: nothing emits it. A retired delegated admin scope is refused by the config parse, never widened.
     MIGRATE_ADMIN_SCOPE_WIDENED = 3406, Config, Actionable, "migrate-admin-scope-widened", "1.6.0", true,
@@ -1378,11 +1380,11 @@ diagnostics! {
         "RETIRED. Nothing emits this code: the migration captures nothing from BUSBAR_WORKER_THREADS. It carries `advanced.worker_threads` unchanged, except a 0, which it removes and reports. A launcher that still sets the variable gets one BUSBAR-3029 line at start.",
         "Remove BUSBAR_WORKER_THREADS from the launcher when convenient.";
 
-    /// RETIRED: core no longer judges a model's values (ARCH-E08); the llm plane refuses its own block. The number is kept so a log line that names it still resolves.
+    /// RETIRED: core no longer judges a model's values (ARCH-E08); the plane that owns the block refuses it. The number is kept so a log line that names it still resolves.
     CONFIG_MODEL_INVALID = 3102, Config, Fatal, "config-model-invalid", "1.6.0", true,
         "A model definition is invalid — RETIRED",
-        "RETIRED. Core no longer emits this code: it does not judge a model's values. The llm plane refuses its own block (an unknown provider, a `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` two pools declare differently) and names the model and the field in its own message.",
-        "Fix the model field the llm plane's message names, then run `busbar --validate`.";
+        "RETIRED. Core no longer emits this code: it does not judge a model's values. The plane that owns the block refuses it (an unknown provider, a `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` two pools declare differently) and names the model and the field in its own message.",
+        "Fix the model field the owning plane's message names, then run `busbar --validate`.";
 
     CONFIG_NAME_RESERVED_ROUTE = 3103, Config, Fatal, "config-name-reserved-route", "1.6.0", false,
         "A model, pool or provider is named after a reserved route prefix",
@@ -1397,62 +1399,62 @@ diagnostics! {
         "Pools, providers and models share one route namespace (`/<name>/...`), so a pool may not take the name of a provider or a model: one of the two would be unreachable.",
         "Rename the pool (or the provider or model) so every name is distinct, and update the references to it."
         => config_name_conflict(detail) "{detail}",
-        example "models:\n  fast: { provider: openai }\npools:\n  fast: { members: [fast] }",
+        example "models:\n  fast: { provider: example-provider }\npools:\n  fast: { members: [fast] }",
         detail "pool name 'fast' conflicts with model name 'fast'; pools and models must have distinct names";
 
-    CONFIG_POOL_MEMBERS_INVALID = 3105, Config, Fatal, "config-pool-members-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_MEMBERS_INVALID = 3105, Config, Fatal, "config-pool-members-invalid", "1.6.0", false,
         "A pool's member list is invalid",
         "A pool has no members, a member's `weight` is 0, a member's `attempt_timeout_ms` is 0 or above the 30-year ceiling, or a member names a model that is not defined (or whose provider is not). A pool with no routable member answers every request with a misleading 503.",
         "Fix the member the message names under `pools.<pool>.members:`: name a model defined under `models:`, use a weight of at least 1 and a positive timeout, or remove the pool."
-        => config_pool_members_invalid(detail) "{detail}",
+        => config_member_set_members_invalid(detail) "{detail}",
         example "pools:\n  default:\n    members: [gpt-4o, claude-sonet]   # typo",
         detail "pool 'default' references unknown model 'claude-sonet'";
 
-    CONFIG_POOL_FAILOVER_INVALID = 3106, Config, Fatal, "config-pool-failover-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_FAILOVER_INVALID = 3106, Config, Fatal, "config-pool-failover-invalid", "1.6.0", false,
         "A pool's failover block is invalid",
         "`failover.timeout_secs` is 0 (every request would 503 before its first attempt) or above 24 hours, or `failover.exclusions` names something that is not a member of the pool (so it benches nothing).",
         "Set `failover.timeout_secs` between 1 and 86400 and list only the pool's own members under `failover.exclusions`."
-        => config_pool_failover_invalid(detail) "{detail}",
+        => config_member_set_failover_invalid(detail) "{detail}",
         example "pools:\n  default:\n    members: [gpt-4o]\n    failover: { timeout_secs: 0 }",
         detail "pool 'default' failover.timeout_secs must be >= 1; a 0 budget rejects the primary attempt before it runs (every request 503s)";
 
-    CONFIG_POOL_ON_EXHAUSTED_INVALID = 3107, Config, Fatal, "config-pool-on-exhausted-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_ON_EXHAUSTED_INVALID = 3107, Config, Fatal, "config-pool-on-exhausted-invalid", "1.6.0", false,
         "A pool's on_exhausted block is invalid",
         "`on_exhausted` names a fallback pool that does not exist or the pool itself, or its `queue.max_ms` is 0 or longer than the pool's whole failover budget. Such a setting never engages: the pool 503s exactly as if it had no fallback.",
         "Point `on_exhausted.fallback_pool` at a different, defined pool, and keep `queue.max_ms` above 0 and at or below the failover budget (or raise `failover.timeout_secs`)."
-        => config_pool_on_exhausted_invalid(detail) "{detail}",
+        => config_member_set_on_exhausted_invalid(detail) "{detail}",
         example "pools:\n  primary:\n    members: [gpt-4o]\n    on_exhausted: { fallback_pool: backup }   # no such pool",
         detail "pool 'primary' on_exhausted references unknown fallback pool 'backup'";
 
-    CONFIG_POOL_AFFINITY_INVALID = 3108, Config, Fatal, "config-pool-affinity-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_AFFINITY_INVALID = 3108, Config, Fatal, "config-pool-affinity-invalid", "1.6.0", false,
         "A pool's affinity header name is invalid",
         "`affinity.header_name` must be a valid, non-empty, ASCII HTTP field-name of at most 64 characters; anything else would silently disable session affinity.",
         "Set `affinity.header_name` to a plain header name such as `x-session-id`, or remove the affinity block."
-        => config_pool_affinity_invalid(detail) "{detail}",
+        => config_member_set_affinity_invalid(detail) "{detail}",
         example "pools:\n  chat:\n    members: [gpt-4o]\n    affinity: { mode: header, header_name: \"\" }",
         detail "pool 'chat' affinity.header_name must not be empty (an empty HTTP header field-name silently disables session affinity)";
 
-    CONFIG_POOL_FALLBACK_CYCLE = 3109, Config, Fatal, "config-pool-fallback-cycle", "1.6.0", false,
+    CONFIG_MEMBER_SET_FALLBACK_CYCLE = 3109, Config, Fatal, "config-pool-fallback-cycle", "1.6.0", false,
         "Pools' on_exhausted fallbacks form a cycle",
         "Following `on_exhausted.fallback_pool` from pool to pool leads back to a pool already visited. The runtime loop guard would cut the ring on re-entry, so every pool in it 503s instead of degrading.",
         "Break the cycle the message prints: point one pool at a pool outside the ring, or remove its `on_exhausted`."
-        => config_pool_fallback_cycle(detail) "{detail}",
+        => config_member_set_fallback_cycle(detail) "{detail}",
         example "pools:\n  a: { members: [m1], on_exhausted: { fallback_pool: b } }\n  b: { members: [m2], on_exhausted: { fallback_pool: a } }",
         detail "fallback_pool cycle detected: a -> b -> a; on_exhausted fallback chains must not loop — the runtime loop guard terminates a cycle on re-entry, so every pool in the ring 503s instead of degrading. Break the cycle (point one pool at a non-looping pool or remove its on_exhausted)";
 
-    CONFIG_POOL_BREAKER_INVALID = 3110, Config, Fatal, "config-pool-breaker-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_BREAKER_INVALID = 3110, Config, Fatal, "config-pool-breaker-invalid", "1.6.0", false,
         "A pool's circuit-breaker settings are invalid",
         "A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0].",
         "Fix the field the message names under `pools.<pool>.breaker:`; docs/circuit-breaker.md gives every default."
-        => config_pool_breaker_invalid(detail) "{detail}",
+        => config_member_set_breaker_invalid(detail) "{detail}",
         example "pools:\n  default:\n    members: [gpt-4o]\n    breaker: { base_cooldown_secs: 0 }",
         detail "pool 'default' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off";
 
-    CONFIG_POOL_HOOKS_INVALID = 3111, Config, Fatal, "config-pool-hooks-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_HOOKS_INVALID = 3111, Config, Fatal, "config-pool-hooks-invalid", "1.6.0", false,
         "A pool's hook list is invalid",
         "A pool's `hooks:` list names a hook that is not defined under top-level `hooks:`, names a tap (only a gate can influence routing), or names a built-in ranking strategy this binary was built without.",
         "Define the hook under top-level `hooks:`, use a gate, or name a strategy this build carries (`busbar --help` lists the build's features)."
-        => config_pool_hooks_invalid(detail) "{detail}",
+        => config_member_set_hooks_invalid(detail) "{detail}",
         example "pools:\n  default:\n    members: [gpt-4o]\n    hooks: [pii-scrub]   # not defined under hooks:",
         detail "pool 'default' references unknown hook 'pii-scrub'; define it under top-level `hooks:`";
 
@@ -1547,8 +1549,8 @@ diagnostics! {
         "A provider's settings cannot work: a health interval or timeout of 0 or above its ceiling, an `error_map` class that does not exist, a `path` or `path_base` that does not begin with `/`, or an option the provider's protocol does not take.",
         "Fix the field the message names under `providers.<name>:`; docs/providers.md documents every provider field."
         => config_provider_invalid(detail) "{detail}",
-        example "providers:\n  openai:\n    base_url: https://api.openai.com\n    path: v1/chat/completions",
-        detail "provider 'openai' path 'v1/chat/completions' must begin with '/': a path override is appended to base_url verbatim, so a path that does not start with '/' fuses into the host (e.g. base_url + 'v1/chat/completions') and can redirect signed traffic to an attacker-controlled host";
+        example "providers:\n  example-provider:\n    base_url: https://api.example.com\n    path: v1/resource",
+        detail "provider 'example-provider' path 'v1/resource' must begin with '/': a path override is appended to base_url verbatim, so a path that does not start with '/' fuses into the host (e.g. base_url + 'v1/resource') and can redirect signed traffic to an attacker-controlled host";
 
     CONFIG_PROVIDER_DESTINATION_BLOCKED = 3124, Config, Fatal, "config-provider-destination-blocked", "1.6.0", false,
         "A provider URL targets a blocked cloud-metadata host",
@@ -1563,22 +1565,22 @@ diagnostics! {
         "A provider's outbound credential is invalid for its auth style: the referenced secret does not parse (a service-account key, a signing key), required auth settings are missing, or the settings contradict the style. The message names the provider, the style and the secret's source, never its value.",
         "Fix the secret the message points at (its secret module source) or the provider's auth settings, then run `busbar --validate`."
         => config_provider_credential_invalid(detail) "{detail}",
-        example "providers:\n  vertex:\n    auth: jwt-bearer\n    api_key: { module: <secret module>, settings: { … } }   # not a service-account JSON",
-        detail "provider 'vertex' jwt-bearer credential (from secret module '<secret module>') is invalid: service-account key is not JSON";
+        example "providers:\n  example-provider:\n    auth: jwt-bearer\n    api_key: { module: <secret module>, settings: { … } }   # not a service-account JSON",
+        detail "provider 'example-provider' jwt-bearer credential (from secret module '<secret module>') is invalid: service-account key is not JSON";
 
     CONFIG_PROVIDER_PROTOCOL_UNKNOWN = 3126, Config, Fatal, "config-provider-protocol-unknown", "1.6.0", false,
         "A provider names a protocol this build does not speak",
         "A provider's `protocol:` is not one this binary carries: it is misspelled, or the build has no plane that speaks it.",
         "Use one of the protocols the message lists, or run a build that carries the plane for it."
         => config_provider_protocol_unknown(detail) "{detail}",
-        example "providers:\n  claude:\n    protocol: antropic",
-        detail "provider 'claude' has unknown protocol 'antropic': must be one of: anthropic, bedrock, cohere, gemini, openai, responses";
+        example "providers:\n  example-provider:\n    protocol: alpah",
+        detail "provider 'example-provider' has unknown protocol 'alpah': must be one of: alpha, beta";
 
-    CONFIG_PLANE_POOL_INVALID = 3127, Config, Fatal, "config-plane-pool-invalid", "1.6.0", false,
+    CONFIG_PLANE_MEMBER_SET_INVALID = 3127, Config, Fatal, "config-plane-pool-invalid", "1.6.0", false,
         "A plane section's failover pool is invalid",
         "A failover pool inside a plane section (`tools.pools`, `agents.pools`, ...) cannot fail over as written: it has fewer than two members or more than the breaker's lane table holds, it shares its name with a registration, it names a member twice, a member belongs to another plane or is not defined, a member sits in two pools, or a `repeatable:` entry is empty.",
         "Fix the pool the message names: list two or more distinct members defined in the same plane section, give the pool its own name, and keep each registration in at most one pool."
-        => config_plane_pool_invalid(detail) "{detail}",
+        => config_plane_member_set_invalid(detail) "{detail}",
         example "tools:\n  pools:\n    search: { members: [brave] }",
         detail "tools.search: a failover pool needs at least TWO members (it has 1). A pool with one member has nowhere to fail over to, so it changes nothing; remove it or add the second registration";
 
@@ -1587,8 +1589,8 @@ diagnostics! {
         "config.yaml (or a plane section) names a provider that providers.yaml and `providers:` do not define, or one whose protocol the referencing plane does not speak.",
         "Define the provider, fix the spelling, or point the reference at a provider of the right protocol; the message lists the valid choices."
         => config_provider_reference_unknown(detail) "{detail}",
-        example "models:\n  gpt-4o: { provider: openai-eu }   # not in providers.yaml",
-        detail "provider 'openai-eu' referenced in config.yaml not found in providers.yaml";
+        example "models:\n  fast: { provider: example-eu }   # not in providers.yaml",
+        detail "provider 'example-eu' referenced in config.yaml not found in providers.yaml";
 
     CONFIG_SECTION_INVALID = 3129, Config, Fatal, "config-section-invalid", "1.6.0", false,
         "A configuration section is not valid for this build",

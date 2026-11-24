@@ -19,8 +19,8 @@ crate-type = ["cdylib"]
 
 # The native stream test's own copy of the loader's pack fixture, built here from current source.
 [[example]]
-name = "native_pack_fixture"
-path = "tests/fixtures/native_pack_fixture.rs"
+name = "host_native_pack_fixture"
+path = "tests/fixtures/host_native_pack_fixture.rs"
 crate-type = ["cdylib"]
 
 # The reference plane image (DESIGN-REFINE §18) as a dropped-in cdylib: `scripts/test-libs.sh` builds it and signs it
@@ -36,6 +36,40 @@ crate-type = ["cdylib"]
 [[example]]
 name = "recording_plane"
 path = "tests/fixtures/recording_plane.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "open_body_plane"
+path = "tests/fixtures/open_body_plane.rs"
+crate-type = ["cdylib"]
+
+# The witness plane (GENERIC-MEMBERS section 5) as a dropped-in cdylib: a non-LLM plane that states its own member,
+# member-set, scope and capacity words. `scripts/test-libs.sh` builds it for dist/default's witness_member_sets
+# test (BUSBAR_TEST_WITNESS_PLANE_CDYLIB). Never a row of dist/default; never in a release build.
+[[example]]
+name = "witness_plane"
+path = "tests/fixtures/witness_plane.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "ref_auth_image"
+path = "tests/fixtures/ref_auth_image.rs"
+crate-type = ["cdylib"]
+
+# The fixture verifier image: a neutral token-verifying `kind: auth` stand-in for the engine's admin, custody and mint
+# tests (BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB, built by `scripts/test-libs.sh`). Never a row of dist/default; never in a
+# release build.
+[[example]]
+name = "fixture_verifier_image"
+path = "tests/fixtures/fixture_verifier_image.rs"
+crate-type = ["cdylib"]
+
+# The reference export as a dropped-in cdylib (BUSBAR_TEST_REF_EXPORT_CDYLIB, built by `scripts/test-libs.sh`): the
+# neutral export module the engine's admin tests define an export instance with. Never a row of dist/default; never in
+# a release build.
+[[example]]
+name = "ref_export_image"
+path = "tests/fixtures/ref_export_image.rs"
 crate-type = ["cdylib"]
 
 # The issuer-squat plane image (ISSUER-PATH-RESERVE, OAUTH-CORE S12) as a dropped-in cdylib: its one route claims the
@@ -60,6 +94,33 @@ crate-type = ["cdylib"]
 [[example]]
 name = "delegate_squat_plane"
 path = "tests/fixtures/delegate_squat_plane.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "credential_plane"
+path = "tests/fixtures/credential_plane.rs"
+crate-type = ["cdylib"]
+
+# The fixture store (tests/fixtures/fixture_store.rs) under two distinct identities: the neutral durable `kind: store`
+# images the engine's durability, admin and boot tests configure (BUSBAR_TEST_FIXTURE_STORE_CDYLIB,
+# BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB, built by `scripts/test-libs.sh`). Never a row of dist/default; never in a
+# release build.
+[[example]]
+name = "fixture_store_image"
+path = "tests/fixtures/fixture_store_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "fixture_store_second_image"
+path = "tests/fixtures/fixture_store_second_image.rs"
+crate-type = ["cdylib"]
+
+# The widgets plane (GENERIC-UNITS f) as a dropped-in cdylib: two made-up count classes and one money walk route charging
+# both, so a distribution test proves a unit core never names is priced, limited and budgeted. `scripts/test-libs.sh`
+# builds it (BUSBAR_TEST_PLANE_WIDGETS_CDYLIB). Never a row of dist/default; never in a release build.
+[[example]]
+name = "widgets_plane"
+path = "tests/fixtures/widgets_plane.rs"
 crate-type = ["cdylib"]
 
 [[test]]
@@ -125,6 +186,11 @@ path = "tests/c_zeroize_grow_arena.rs"
 name = "c_rendezvous"
 path = "tests/c_rendezvous.rs"
 
+# The widgets plane's describe: the image's one exported symbol (`busbar_plugin`) is this binary's own.
+[[test]]
+name = "widgets_plane_describe"
+path = "tests/widgets_plane_describe.rs"
+
 [features]
 # Host targets, off by default and never in a release build: a plugin repository enables one in its
 # [dev-dependencies]. Every crate here is already in core's lock.
@@ -184,3 +250,25 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time
 
 [lints]
 workspace = true
+
+# The reference I/O auth as a dropped-in cdylib (BUSBAR_TEST_REF_AUTH_IO_CDYLIB): the neutral auth image that declares an
+# issued credential kind with its shape, for the engine's mint tests. Never a row of dist/default; never in a release build.
+[[example]]
+name = "ref_auth_io_image"
+path = "tests/fixtures/ref_auth_io_image.rs"
+crate-type = ["cdylib"]
+
+# The reference pull export (BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB): a metrics sink that declares scopes, a host-recorder
+# need and a one-instance rule, for the engine's export routes, recorder grant and one-instance tests. Never a row of
+# dist/default; never in a release build.
+[[example]]
+name = "ref_export_pull_image"
+path = "tests/fixtures/ref_export_pull_image.rs"
+crate-type = ["cdylib"]
+
+# The reference destination export (BUSBAR_TEST_REF_EXPORT_DEST_CDYLIB): a logs sink whose settings are one core-bound
+# destination, for the engine's file-lane test. Never a row of dist/default; never in a release build.
+[[example]]
+name = "ref_export_dest_image"
+path = "tests/fixtures/ref_export_dest_image.rs"
+crate-type = ["cdylib"]

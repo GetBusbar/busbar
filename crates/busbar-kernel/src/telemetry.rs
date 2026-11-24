@@ -154,6 +154,30 @@ pub(crate) fn request_finished(
     );
 }
 
+/// One request the native data listener answered for plane `plane`, as the mounted ingress
+/// middleware (`ingress::observe`) records a request it serves: the request counter by
+/// outcome and the request duration distribution (`busbar_plane_requests_total` and
+/// `busbar_plane_request_duration_seconds`; `busbar_requests_total` and
+/// `busbar_request_duration_seconds` for the fallback plane). The native listener runs no axum
+/// middleware, so without this call a served request recorded neither series.
+pub fn native_request_finished(
+    app: &App,
+    plane: &str,
+    ingress_protocol: &str,
+    member_set: &str,
+    status: u16,
+    seconds: f64,
+) {
+    request_finished(
+        app,
+        plane,
+        ingress_protocol,
+        member_set,
+        outcome_of(status),
+        seconds,
+    );
+}
+
 fn request_finished_in(
     slots: &AppSlots,
     plane: &str,
@@ -356,7 +380,7 @@ pub(crate) static UNBANKED_TRANSLATIONS: Handles<LabelMap<metrics::Counter>> =
 /// `busbar_unit_refusals_total`: instance -> reason -> handle.
 pub(crate) static UNBANKED_UNIT_REFUSALS: Handles<LabelMap<metrics::Counter>> =
     std::sync::LazyLock::new(RwLock::default);
-/// `busbar_pool_queued`: member set -> handle.
+/// The member-set queue-depth gauge (`crate::snapshot::MEMBER_SET_QUEUED`): member set -> handle.
 pub(crate) static UNBANKED_MEMBER_SET_QUEUED: Handles<metrics::Gauge> =
     std::sync::LazyLock::new(RwLock::default);
 
@@ -448,10 +472,24 @@ pub(crate) struct MetricWords {
 
 impl MetricWords {
     pub(crate) fn of_fallback() -> Self {
+        Self::of_plane(crate::plane_driver::dispatch::fallback_key())
+    }
+
+    /// The label names plane `instance` states for core's member set and member labels: the same
+    /// shape as [`Self::of_fallback`], read off any admitted plane's row. `None` for a slot the
+    /// plane states no word for, or for an instance no row has.
+    pub(crate) fn of_plane(instance: &str) -> Self {
         use busbar_contract::plane::metric_labels::{MEMBER_LABEL, MEMBER_SET_LABEL};
+        let word = |slot: &str| -> Option<&'static str> {
+            crate::plane_driver::registry::plane_decl_for(instance)?
+                .metric_labels
+                .iter()
+                .find(|(stated, _)| *stated == slot)
+                .map(|(_, word)| *word)
+        };
         Self {
-            member_set: metric_word(MEMBER_SET_LABEL),
-            member: metric_word(MEMBER_LABEL),
+            member_set: word(MEMBER_SET_LABEL),
+            member: word(MEMBER_LABEL),
         }
     }
 }
