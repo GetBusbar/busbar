@@ -259,8 +259,10 @@ pub struct SignalEntry {
     pub value: SignalValue,
 }
 
-/// [`RequestView::flags`]: `max_tokens` is present.
-pub const REQUEST_HAS_MAX_TOKENS: u32 = 1 << 0;
+/// [`RequestView::flags`] bit 0 was `REQUEST_HAS_MAX_TOKENS`: retired, never reused. A request cap is a
+/// projection field the plane states under its own name, not a member of this view; a view that sets
+/// the bit is refused.
+pub const REQUEST_RETIRED_FLAGS: u32 = 1 << 0;
 /// [`RequestView::flags`]: the request declares tool definitions.
 pub const REQUEST_HAS_TOOLS: u32 = 1 << 1;
 /// [`RequestView::flags`]: the request is streamed.
@@ -285,10 +287,10 @@ pub struct RequestView {
     pub message_count: u64,
     /// The `total_chars`.
     pub total_chars: u64,
-    /// The `max_tokens`, meaningful only when [`REQUEST_HAS_MAX_TOKENS`] is set.
-    pub max_tokens: u32,
-    /// [`REQUEST_HAS_MAX_TOKENS`] | [`REQUEST_HAS_TOOLS`] | [`REQUEST_STREAM`].
+    /// [`REQUEST_HAS_TOOLS`] | [`REQUEST_STREAM`] | [`REQUEST_TEXT_COMPLETE`]; never [`REQUEST_RETIRED_FLAGS`].
     pub flags: u32,
+    /// Alignment padding; zero.
+    pub _reserved: u32,
     /// The requested/reported signals ([`SignalEntry`]), in push order.
     pub signals: *const SignalEntry,
     /// How many.

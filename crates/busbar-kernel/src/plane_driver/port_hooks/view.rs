@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_plugin_abi::fail::fact::{
-    PJ_END_USER, PJ_MAX_TOKENS, PJ_MESSAGE_COUNT, PJ_MODEL, PJ_STREAM, PJ_SYSTEM_CHARS,
-    PJ_TEXT_COMPLETE, PJ_TOOL_COUNT, PJ_TOTAL_CHARS,
+    PJ_END_USER, PJ_MESSAGE_COUNT, PJ_MODEL, PJ_STREAM, PJ_SYSTEM_CHARS, PJ_TEXT_COMPLETE,
+    PJ_TOOL_COUNT, PJ_TOTAL_CHARS,
 };
 use busbar_ports::{FactRef, FactVal};
 
@@ -26,7 +26,6 @@ fn field_name(key: u32) -> Option<&'static str> {
         PJ_TOOL_COUNT => "tool_count",
         PJ_SYSTEM_CHARS => "system_chars",
         PJ_STREAM => "stream",
-        PJ_MAX_TOKENS => "max_tokens",
         PJ_END_USER => "end_user",
         PJ_TEXT_COMPLETE => "request_text_complete",
         _ => return None,
@@ -180,7 +179,6 @@ mod tests {
             (PJ_TOOL_COUNT, FactVal::U(1)),
             (PJ_SYSTEM_CHARS, FactVal::U(4)),
             (PJ_STREAM, FactVal::U(0)),
-            (PJ_MAX_TOKENS, FactVal::U(64)),
             (PJ_END_USER, FactVal::Text("end-user-9".into())),
             (PJ_TEXT_COMPLETE, FactVal::U(1)),
         ]
@@ -217,7 +215,6 @@ mod tests {
                 ("tool_count", "1".to_owned()),
                 ("system_chars", "4".to_owned()),
                 ("stream", "0".to_owned()),
-                ("max_tokens", "64".to_owned()),
             ]
         );
     }
@@ -230,7 +227,7 @@ mod tests {
         let shown = named(&fields(&lent, &[], true, true, "alpha-chat"));
         assert!(shown.contains(&("end_user", "end-user-9".to_owned())));
         assert!(shown.contains(&("request_text_complete", "1".to_owned())));
-        assert_eq!(shown.len(), 11);
+        assert_eq!(shown.len(), 10);
     }
 
     /// E01 phase 2 item 5 (ARCH-E13): the fields a plane states by its own names (PROJECT_FIELD)

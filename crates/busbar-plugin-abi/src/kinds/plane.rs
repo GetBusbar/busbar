@@ -1195,7 +1195,9 @@ crate::kind! {
             W_MODEL: u32 = 0x100;
             W_STREAM: u32 = 0x101;
             W_CAPABILITY: u32 = 0x102;
-            W_MAX_TOKENS: u32 = 0x103;
+        /// 0x103 was W_MAX_TOKENS: retired (nothing read it). A request cap is a projection field the plane states under
+        /// its own name (`PROJECT_FIELD`); the number is never reused and core reads no want of it.
+            RETIRED_VALUES: &[(&str, u32)] = &[("W_MAX_TOKENS", 0x103)];
             W_UPSTREAM: u32 = 0x104;
             W_AFFINITY: u32 = 0x105;
         /// protocol facts. 0x201..=0x205 and 0x20A (round 2's token counts and F_REQUESTS) are retired: usage is

@@ -1242,3 +1242,17 @@ async fn every_hook_call_is_counted_and_timed_and_a_failure_is_named() {
         1
     );
 }
+
+/// 0x16 was the client output cap (`PJ_MAX_TOKENS`): retired. A plane answering it states a fact core
+/// copies nowhere; the plane states the cap under its own `PROJECT_FIELD` name.
+#[test]
+fn a_retired_projection_key_is_not_absorbed() {
+    use busbar_plugin_abi::fail::fact::*;
+    let (_, retired) = RETIRED_VALUES[0];
+    let mut projected = projection();
+    let mut answer = Answer::default();
+    answer.facts = vec![(retired, FactVal::U(64)), (PJ_TOTAL_CHARS, FactVal::U(3))];
+    projected.absorb(&answer);
+    assert!(projected.facts.contains(&(PJ_TOTAL_CHARS, FactVal::U(3))));
+    assert!(!projected.facts.iter().any(|(key, _)| *key == retired));
+}
