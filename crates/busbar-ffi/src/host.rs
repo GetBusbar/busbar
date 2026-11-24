@@ -199,6 +199,38 @@ mod grow_class_tests {
         assert_eq!((buf.len(), len), (64 << 10, 63 * CHUNK));
     }
 
+    /// A grown block goes back to the pool, so what `grow` exposed past the stated length leaves it zeroed: a
+    /// plugin that grew by 8 KiB, wrote there and stated 3 bytes hands back a block holding only those 3.
+    #[test]
+    fn what_a_grow_exposed_past_the_answer_is_zeroed_before_the_block_leaves() {
+        let mut lease = OutLease::new(vec![0u8; 4 << 10], 64 << 20).expect("a lease");
+        {
+            let mut out = Out::new(lease.arm(), &HOST);
+            assert!(out.room(8 << 10));
+            assert!(out.append(b"abc"));
+        }
+        let serial = lease.serial;
+        ACTIVE.with_borrow_mut(|stack| {
+            let at = stack.index_of(serial).expect("the lease");
+            let Some(Active {
+                buf: ActiveBuffer::Owned(buf),
+                ..
+            }) = stack.entries[at].as_mut()
+            else {
+                panic!("an owned block");
+            };
+            // A raw write past the stated length, inside what the grow granted.
+            buf[3..(8 << 10)].fill(0xEE);
+        });
+        let (buf, len) = lease.into_buf();
+        assert_eq!(len, 3);
+        assert_eq!(&buf[..3], b"abc");
+        assert!(
+            buf[3..].iter().all(|&byte| byte == 0),
+            "the exposed bytes are zero"
+        );
+    }
+
     /// A grow is clamped to `max_out` even when the class above is larger, and refused past it.
     #[test]
     fn a_grow_never_passes_max_out() {
@@ -295,6 +327,9 @@ struct Active {
     serial: u64,
     identity: usize,
     max_out: usize,
+    /// The furthest byte `grow` granted this entry (`len + need`): what it exposed of an owned block, which
+    /// `OutLease::into_buf` wipes past the stated length (HOT-3 B: a grown block goes back to the pool).
+    exposed: usize,
     buf: ActiveBuffer,
 }
 
@@ -351,14 +386,14 @@ impl ActiveStack {
         self.entries.get(self.index_of(serial)?)?.as_ref()
     }
 
-    fn remove(&mut self, serial: u64) -> Option<ActiveBuffer> {
+    fn remove(&mut self, serial: u64) -> Option<Active> {
         let at = self.index_of(serial)?;
         let removed = self.entries[at].take()?;
         for index in at..self.len - 1 {
             self.entries[index] = self.entries[index + 1].take();
         }
         self.len -= 1;
-        Some(removed.buf)
+        Some(removed)
     }
 }
 
@@ -395,7 +430,8 @@ impl OutLease<'static> {
     /// Custody, plainly. The host guarantees: every block starts all zero; after each entry it wipes, in one
     /// block, every byte the entry wrote as far as the length the entry stated (and every byte `grow` exposed)
     /// before the block is lent again; it reads only `[0, len)` of an answer; a block grown for a large answer is
-    /// wiped and freed, not kept. It relies on the plugin for one thing: writing only within the length it
+    /// wiped over what was written before it goes back to the pool (a class size) or is freed; the block it
+    /// outgrew is wiped whole at the grow. It relies on the plugin for one thing: writing only within the length it
     /// states. The SDK's `Out` can do nothing else (it appends, and zeroes what it cuts). A native plugin that
     /// writes through the raw pointer past its stated length leaves those bytes for the next entry lent the
     /// block on that thread; such a plugin shares the process's memory anyway, so a wipe of the whole block
@@ -412,6 +448,7 @@ impl OutLease<'static> {
                 serial,
                 identity: 0,
                 max_out,
+                exposed: 0,
                 buf: ActiveBuffer::Owned(buf),
             })
         });
@@ -446,6 +483,7 @@ impl OutLease<'static> {
                 serial,
                 identity: 0,
                 max_out: buf.len(),
+                exposed: 0,
                 buf: ActiveBuffer::Fixed,
             })
         });
@@ -529,15 +567,31 @@ impl OutLease<'_> {
     pub fn into_buf(self) -> (Vec<u8>, usize) {
         let len = self.raw.len();
         let (buf, len) = match take_lease(self.serial) {
-            Some(ActiveBuffer::Owned(buf)) => (buf, len),
-            Some(ActiveBuffer::Fixed) | None => (Vec::new(), 0),
+            Some(Active {
+                buf: ActiveBuffer::Owned(mut buf),
+                exposed,
+                ..
+            }) => {
+                // What `grow` exposed past the stated length: zero before the block leaves (the store wipes
+                // `[0, len)`; a plugin that grew and wrote less leaves nothing past it in a pooled block).
+                if let Some(tail) = buf.get_mut(len..exposed.min(buf.len())) {
+                    tail.fill(0);
+                    core::hint::black_box(&*tail);
+                }
+                (buf, len)
+            }
+            Some(Active {
+                buf: ActiveBuffer::Fixed,
+                ..
+            })
+            | None => (Vec::new(), 0),
         };
         core::mem::forget(self);
         (buf, len)
     }
 }
 
-fn take_lease(serial: u64) -> Option<ActiveBuffer> {
+fn take_lease(serial: u64) -> Option<Active> {
     ACTIVE
         .try_with(|stack| {
             let mut stack = stack.borrow_mut();
@@ -549,7 +603,11 @@ fn take_lease(serial: u64) -> Option<ActiveBuffer> {
 
 impl Drop for OutLease<'_> {
     fn drop(&mut self) {
-        if let Some(ActiveBuffer::Owned(mut buf)) = take_lease(self.serial) {
+        if let Some(Active {
+            buf: ActiveBuffer::Owned(mut buf),
+            ..
+        }) = take_lease(self.serial)
+        {
             buf.fill(0);
             core::hint::black_box(&buf);
         }
@@ -582,7 +640,9 @@ pub fn answer(raw: &mut RawOut, bytes: &[u8]) -> bool {
 
 /// The host side of `Host::grow`: grow this thread's ACTIVE buffer by `need` (I10, §10.1). False if
 /// there is no ACTIVE buffer, if `raw` is not the top one, if `len + need` overflows or passes max_out.
-/// The old block is zeroed before release (I11), and `ptr`/`cap` are written through `raw`.
+/// The old block is zeroed before release (I11), and `ptr`/`cap` are written through `raw`. The new block is the
+/// smallest buffer-store class that holds `len + need` (HOT-3 B), clamped to max_out: the store keeps a block of a
+/// class size when it comes back, so a grown answer block returns to its pool instead of being freed.
 pub fn grow(raw: &mut RawOut, need: usize) -> bool {
     ACTIVE.with_borrow_mut(|stack| {
         let Some(top) = stack.last_mut() else {
@@ -602,10 +662,11 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
             // The lender's pointer and capacity stay unchanged for the complete entry.
             return true;
         };
+        top.exposed = top.exposed.max(want);
         if want <= buf.len() {
             return true;
         }
-        let cap = want.max(buf.len().saturating_mul(2)).min(top.max_out);
+        let cap = grown_cap(want, buf.len()).min(top.max_out);
         let mut next = vec![0u8; cap];
         GROWN.set(GROWN.get().wrapping_add(1));
         if let (Some(dst), Some(src)) = (next.get_mut(..len), buf.get(..len)) {
@@ -617,6 +678,20 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
         *buf = next;
         true
     })
+}
+
+/// The buffer store's class sizes (busbar-plugin-abi `out_bufs::CLASSES`, IF §10.1: 4 KiB, 64 KiB, 1 MiB, 16 MiB),
+/// the sizes [`grow`] grows to. busbar-plugin-abi pins its own classes equal to these in a test.
+pub const CLASSES: [usize; 4] = [4 << 10, 64 << 10, 1 << 20, 16 << 20];
+
+/// The block `grow` makes for `want` bytes out of one of `had`: the smallest class that holds `want`; past the
+/// largest class, double (as before HOT-3 B), so an answer over 16 MiB written in pieces is not copied per piece.
+fn grown_cap(want: usize, had: usize) -> usize {
+    CLASSES
+        .iter()
+        .copied()
+        .find(|&class| class >= want)
+        .unwrap_or_else(|| want.max(had.saturating_mul(2)))
 }
 
 /// How many blocks [`grow`] allocated on this thread so far (a local counter: the steady-state checks read it
