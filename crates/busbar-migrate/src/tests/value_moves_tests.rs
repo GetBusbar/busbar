@@ -310,3 +310,77 @@ fn a_1_5_5_config_upgrades_to_the_new_names_with_its_comments_and_a_second_run_i
     assert_eq!(twice, once);
     assert!(again.is_empty(), "{again:?}");
 }
+
+#[test]
+fn the_removed_signal_names_each_hook_that_subscribed_and_says_the_operator_must_act() {
+    let text = "\
+hooks:
+  audit: {kind: tap, signals: [request_tool_count, latency_ms]}
+  budget: {kind: tap, signals: [requested_model, request_tool_count]}
+  quiet: {kind: tap, signals: [latency_ms]}
+";
+    let (once, report) = upgrade(text);
+    for hook in ["audit", "budget"] {
+        let line = report
+            .iter()
+            .find(|line| {
+                line.contains(&format!("hooks.{hook}.signals"))
+                    && line.contains("request_tool_count")
+            })
+            .unwrap_or_else(|| panic!("a line for hook {hook}: {report:?}"));
+        assert!(line.contains("removed"), "{line}");
+        assert!(line.contains("policy input is GONE"), "{line}");
+        assert!(line.contains("operator must act"), "{line}");
+    }
+    assert!(
+        !report.iter().any(|line| line.contains("hooks.quiet")),
+        "{report:?}"
+    );
+    assert!(!once.contains("request_tool_count"), "{once}");
+}
+
+#[test]
+fn an_unmigrated_1_6_0_document_with_an_old_word_is_listed_naming_the_new_word() {
+    let rows = shipped().expect("parses");
+    let doc = yaml::from_str(
+        "\
+hooks:
+  a: {signals: [requested_model, request_tool_count, latency_ms]}
+export:
+  logs: {streams: [decisions], fields: [tokens_in, cost]}
+auth:
+  x: {style: oauth-token-exchange}
+  y: {style: bearer}
+",
+    )
+    .expect("parses");
+    let hits = stale_words(doc.as_mapping().expect("a mapping"), rows);
+    let has = |at: &str, old: &str, new: &str| {
+        hits.iter()
+            .any(|h| h.contains(at) && h.contains(old) && h.contains(new))
+    };
+    assert!(
+        has("hooks.a.signals", "requested_model", "requested_member"),
+        "{hits:?}"
+    );
+    assert!(
+        has("hooks.a.signals", "request_tool_count", "Remove it"),
+        "{hits:?}"
+    );
+    assert!(
+        has("export.logs.streams", "decisions", "routing"),
+        "{hits:?}"
+    );
+    assert!(
+        has("export.logs.fields", "tokens_in", "units_in"),
+        "{hits:?}"
+    );
+    assert!(
+        has("auth.x.style", "oauth-token-exchange", "token-exchange"),
+        "{hits:?}"
+    );
+    assert_eq!(hits.len(), 5, "{hits:?}");
+
+    let migrated = yaml::from_str(CONFIG_1_6_0).expect("parses");
+    assert!(stale_words(migrated.as_mapping().expect("a mapping"), rows).is_empty());
+}
