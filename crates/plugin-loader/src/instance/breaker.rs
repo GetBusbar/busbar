@@ -121,7 +121,9 @@ impl BreakerView {
 }
 
 /// Whether a FAULT is integrity evidence (an answer outside its buffer, a forged or foreign token, a stale
-/// handle) rather than a malformed answer or a panic. Integrity evidence is not a statistic: it latches the
+/// handle) rather than a malformed answer or a panic. An answer outside its buffer is the lease reporting more
+/// bytes than the block it was lent: the shims charge it `BadInstance` (call::on_fixed, the abi's
+/// proxy::sync_fixed). An answer too long or malformed inside its buffer (`BadRecords`) is Transient. Integrity evidence is not a statistic: it latches the
 /// instance STOPPED. Everything else is a `Transient` failure of the one call that met it.
 pub(crate) fn integrity(reason: FaultReason) -> bool {
     matches!(
