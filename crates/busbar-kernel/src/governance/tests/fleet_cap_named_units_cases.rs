@@ -737,6 +737,94 @@ async fn a_replaced_first_unit_cap_starts_from_its_own_count() {
     );
 }
 
+/// FC (designer 1A, change 1): a lease restarted by a LOWERED cap keeps what its node consumed,
+/// never the unspent credit granted under the higher cap. Under a widgets cap of 100 node A works
+/// four units (its lease renews ahead and holds credit it has not spent) and node B three: the
+/// fleet has spent seven. The operator lowers the cap to six inside the window. The fleet is past
+/// the new cap already, so it admits no more widgets work; with the old grant kept whole, A spends
+/// its leftover credit (its own count is still under six) and the fleet goes further past the cap.
+#[tokio::test]
+async fn a_cap_lowered_in_the_window_never_admits_past_the_new_cap() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let k = key("vk_bfleet_cap_lowered");
+    const LOWERED: u64 = 6;
+    let high = rates(vec![limit(LimitMetric::Unit(WIDGET_POINTS), 100, None)]);
+    for n in 1..=4 {
+        assert!(
+            work_of(&a, &high, &k, "widgets").await,
+            "unit of work {n} on node A is admitted under the cap of 100"
+        );
+    }
+    for n in 1..=3 {
+        assert!(
+            work_of(&b, &high, &k, "widgets").await,
+            "unit of work {n} on node B is admitted under the cap of 100"
+        );
+    }
+
+    // Mid-window the operator lowers the cap below what the fleet has spent.
+    let lowered = rates(vec![limit(LimitMetric::Unit(WIDGET_POINTS), LOWERED, None)]);
+    let after = split_work_of([&a, &b], &lowered, &k, "widgets", 4 * LOWERED).await;
+    assert_eq!(
+        after, 0,
+        "the fleet spent 7 widgets before the cap was lowered to {LOWERED}, yet admitted {after} \
+         more units of widgets work in the window"
+    );
+}
+
+/// FC (designer 1A, answer): a cap REMOVED and RESTORED inside one window keeps the carry. Two
+/// nodes spend widgets to their cap of five under (widgets, gadgets); the operator lists gadgets
+/// alone (widgets uncapped, the nodes keep working gadgets), then restores the widgets cap. The
+/// widgets cap stays spent: with the carry dropped at the uncapped step, each node restarts its
+/// widgets figure at its count now and crosses the spent cap once more.
+#[tokio::test]
+async fn a_cap_removed_and_restored_in_one_window_keeps_its_carry() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let k = key("vk_bfleet_removed_restored");
+    let widgets_first = rates(vec![
+        limit(LimitMetric::Unit(WIDGET_POINTS), CAP, None),
+        limit(LimitMetric::Unit(GADGET_POINTS), 1_000_000, None),
+    ]);
+    let mut widgets = split_work_of([&a, &b], &widgets_first, &k, "widgets", 4 * CAP).await;
+    assert!(
+        (CAP..=CAP + 1).contains(&widgets),
+        "the fleet spends widgets to its cap of {CAP}: {widgets}"
+    );
+
+    // Mid-window the widgets cap is removed: both nodes work gadgets under gadgets alone.
+    let gadgets_only = rates(vec![limit(
+        LimitMetric::Unit(GADGET_POINTS),
+        1_000_000,
+        None,
+    )]);
+    assert_eq!(cap_order(&gadgets_only), [GADGET_POINTS]);
+    let gadgets = split_work_of([&a, &b], &gadgets_only, &k, "gadgets", 4).await;
+    assert_eq!(
+        gadgets, 4,
+        "gadgets work is admitted while widgets are uncapped"
+    );
+
+    // Then the widgets cap is restored, as it was.
+    widgets += split_work_of([&a, &b], &widgets_first, &k, "widgets", 4 * CAP).await;
+    assert!(
+        widgets <= CAP + 1,
+        "the widgets cap of {CAP} was spent before it was removed, yet once restored the fleet \
+         admitted {widgets} units of widgets work in the window"
+    );
+    for n in [&a, &b] {
+        n.prepare_fleet_caps(&widgets_first, &k, "", NOW).await;
+        assert_eq!(
+            metric_of(&n.try_admit(&widgets_first, &k, "", NOW).unwrap_err()),
+            WIDGET_POINTS,
+            "the refusal names widgets, the unit the fleet spent"
+        );
+    }
+}
+
 /// The log lines emitted on this thread while `future` runs, as the fmt layer prints them.
 async fn captured_log<T>(future: impl std::future::Future<Output = T>) -> (T, String) {
     #[derive(Clone, Default)]
