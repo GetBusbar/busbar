@@ -1921,7 +1921,7 @@ impl GovState {
         buckets.extend(
             chain
                 .iter()
-                .filter(|b| b.applies_to_pool(pool) && !b.unit_budgets.is_empty()),
+                .filter(|b| b.applies_to_set(pool) && !b.unit_budgets.is_empty()),
         );
         // The distinct shards in ascending index order (admission's canonical lock order).
         let pending_shards = buckets.iter().fold(0u64, |mask, bucket| {
@@ -2031,7 +2031,7 @@ impl GovState {
         };
         let shards = chain
             .iter()
-            .filter(|b| b.applies_to_pool(pool) && !b.unit_budgets.is_empty())
+            .filter(|b| b.applies_to_set(pool) && !b.unit_budgets.is_empty())
             .fold(0u64, |mask, bucket| {
                 mask | (1u64 << self.budget.shard_index(bucket.bucket_id))
             });
