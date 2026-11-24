@@ -158,7 +158,7 @@ content by `S_CONTENT_TYPE` only; `S_INGRESS_PROTOCOL` retires with no replaceme
 ### Superseded hook items
 
 Retired tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRESS_PROTOCOL` 0x110, `S_STAGE_MODEL` 0x115,
-`C_HAS_CONTEXT_MAX` 8, `C_HAS_COST` 16, `USES_CONVERSATION`. Retired (never reused): `REQUEST_HAS_MAX_TOKENS` (RequestView.flags bit 0, now `REQUEST_RETIRED_FLAGS`) and the `RequestView.max_tokens` member (the view keeps its size: `_reserved` follows `flags`); `PJ_MAX_TOKENS` 0x16 (on `fail::fact::RETIRED_VALUES`). Generic `CONVERSATION` (records 0x0030, vocab
+`C_HAS_CONTEXT_MAX` 8, `C_HAS_COST` 16, `USES_CONVERSATION`. Retired (never reused): `REQUEST_HAS_MAX_TOKENS` (RequestView.flags bit 0) and the `RequestView.max_tokens` member, with the C `RequestView` itself, which the 1.6.0 interface no longer carries (a hook reads the request through the hook kind's records and `S_*` signals); `PJ_MAX_TOKENS` 0x16 (on `fail::fact::RETIRED_VALUES`). Generic `CONVERSATION` (records 0x0030, vocab
 `conversation1`) and the PJ_* chat keys leave the interface.
 
 ---
