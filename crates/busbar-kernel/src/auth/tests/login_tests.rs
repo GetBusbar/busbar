@@ -118,6 +118,8 @@ enum Script {
     Failed(Option<u64>),
     Fault,
     Panic,
+    /// Never answers (a wedged plugin: a directory bind or an IdP round-trip that hangs).
+    Hang,
 }
 
 /// A fake native auth image: it records every LoginIn it is handed and answers the script.
@@ -229,6 +231,7 @@ impl AuthPort for RecordingPort {
                 }),
                 Script::Fault => Err(PortError::Call(CallError::Fault(FaultReason::Panic))),
                 Script::Panic => panic!("the fake login plugin panicked"),
+                Script::Hang => std::future::pending().await,
             }
         })
     }
@@ -793,4 +796,70 @@ fn a_signed_in_identity_is_its_stable_subject_and_no_role_binding_mints_no_key()
         ),
         "an identity with no role at all is refused a key"
     );
+}
+
+// ---- FINISH-g4-plugin-login point 12: a hung plugin cannot hold a login permit ----------------
+
+/// A login plugin that never answers holds its offload permit only until core's step deadline
+/// (`LOGIN_STEP_DEADLINE`): every one of the node's `LOGIN_OFFLOAD_MAX_INFLIGHT` permits held by a
+/// wedged credential bind is released when the deadline passes, each wedged caller gets the fixed
+/// outage refusal (`Outage` with no stated delay: 503, retryable; the limiter keeps the attempt,
+/// since the bind may have been sent), and the next sign-in after the deadline gets a permit and
+/// proceeds to its plugin.
+#[test]
+fn a_plugin_that_never_answers_releases_its_permit_at_the_deadline_and_the_next_login_proceeds() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime")
+        .block_on(async {
+            let credential = || {
+                vec![
+                    ("username".to_owned(), Secret::new("alice".to_owned())),
+                    ("password".to_owned(), Secret::new("pw".to_owned())),
+                ]
+            };
+            let wedged = RecordingPort::new(FB_LOGIN_CREDENTIAL);
+            wedged.answer(Script::Hang);
+            let wedged_app = Arc::new(bound_app(wedged.clone()));
+            let hung: Vec<_> = (0..LOGIN_OFFLOAD_MAX_INFLIGHT)
+                .map(|_| {
+                    let app = Arc::clone(&wedged_app);
+                    let submitted = credential();
+                    tokio::spawn(
+                        async move { complete_credential(&app, METHOD, &submitted).await.0 },
+                    )
+                })
+                .collect();
+            // Let every wedged call enter the plugin (and take its permit).
+            while wedged.seen().len() < LOGIN_OFFLOAD_MAX_INFLIGHT {
+                tokio::task::yield_now().await;
+            }
+
+            tokio::time::sleep(LOGIN_STEP_DEADLINE + Duration::from_secs(1)).await;
+
+            let healthy = RecordingPort::new(FB_LOGIN_CREDENTIAL);
+            healthy.answer(Script::Identity);
+            let healthy_app = bound_app(healthy.clone());
+            let (next, _) = complete_credential(&healthy_app, METHOD, &credential()).await;
+            assert_eq!(
+                healthy.seen().len(),
+                1,
+                "after the deadline the next sign-in gets a permit and reaches its plugin"
+            );
+            assert!(
+                matches!(next, LoginJudged::Plugin(LoginOutcome::Identify(_))),
+                "and signs in: {next:?}"
+            );
+            for call in hung {
+                assert_eq!(
+                    call.await.expect("a wedged call ends"),
+                    LoginJudged::Plugin(LoginOutcome::Outage {
+                        retry_after_secs: None
+                    }),
+                    "a wedged plugin's caller gets the fixed outage refusal at the deadline"
+                );
+            }
+        });
 }
