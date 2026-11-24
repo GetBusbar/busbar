@@ -18,11 +18,24 @@ pub(crate) async fn core_over(
         true,
     )
     .expect("valid native test storage authority");
+    // A `Pending` is transient on the shared fixture dataset (a live first-start owner not yet
+    // published, or a busy store). Wait it out up to the kernel's own takeover window
+    // (`FIRST_START_STALL`) plus slack, then fail loudly.
+    let bound =
+        busbar_kernel::persistence::startup::FIRST_START_STALL + std::time::Duration::from_secs(10);
+    let began = std::time::Instant::now();
     loop {
         use busbar_kernel::persistence::startup::Progress;
         match startup.advance().await.expect("native storage startup") {
             Progress::Advanced => {}
             Progress::Admitted => break,
+            Progress::Pending if began.elapsed() < bound => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            Progress::Pending => panic!(
+                "test startup did not admit: Pending after {:?}",
+                began.elapsed()
+            ),
             other => panic!("test startup did not admit: {other:?}"),
         }
     }
