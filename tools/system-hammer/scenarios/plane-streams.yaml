@@ -25,7 +25,8 @@ config: |
   models:
     m-openai: { provider: openai }
   streams:
-    media: { listen: "127.0.0.1:{FREE_PORT_A}" }
+    routes:
+      "2": { media: { listen: "127.0.0.1" } }
     session:
       model: m-openai
 providers: |
