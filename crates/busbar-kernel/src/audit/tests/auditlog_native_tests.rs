@@ -291,17 +291,17 @@ async fn two_nodes_on_one_store_both_keep_durable_audit_and_each_chain_verifies(
     // B boots before A writes anything: it holds no head A could have moved.
     let (b, b_log, _) = node(&backend, "node_000000000000000b").await;
     let (queue_a, queue_b) = (PendingAuditQueue::new(4), PendingAuditQueue::new(4));
-    queue_a.enqueue(event(11, "a.first"));
+    queue_a.push_test(event(11, "a.first"));
     drain_native(&queue_a, &a_log, a.clone()).await.unwrap();
-    queue_b.enqueue(event(12, "b.first"));
+    queue_b.push_test(event(12, "b.first"));
     drain_native(&queue_b, &b_log, b.clone())
         .await
         .expect("a node's audit write never waits on another node's");
-    queue_a.enqueue(event(13, "a.second"));
+    queue_a.push_test(event(13, "a.second"));
     drain_native(&queue_a, &a_log, a.clone())
         .await
         .expect("node A keeps writing after node B wrote");
-    queue_b.enqueue(event(14, "b.second"));
+    queue_b.push_test(event(14, "b.second"));
     drain_native(&queue_b, &b_log, b.clone())
         .await
         .expect("node B keeps writing after node A wrote");
