@@ -1025,3 +1025,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/fleet_cap_named_units_cases.rs"]
 mod named_units_cases;
+
+#[cfg(test)]
+#[path = "tests/fleet_cap_renewal_retry_cases.rs"]
+mod renewal_retry_cases;
