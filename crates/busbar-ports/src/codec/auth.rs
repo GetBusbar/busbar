@@ -318,8 +318,18 @@ pub fn decode_authorization_statement<'o>(a: &Answer<'o>) -> Result<Option<&'o s
 
 /// [`decode_authorization_statement`] over the answer's records.
 fn authorization_statement(records: Records<'_>) -> Result<Option<&str>, RecErr> {
-    let _ = records;
-    Ok(None)
+    let mut found: Option<&str> = None;
+    for rec in records {
+        let rec = rec?;
+        // The statement is the answer's last record: anything after it, a second one included, is out of place.
+        if found.is_some() {
+            return Err(RecErr::Size);
+        }
+        if rec.tag == t::AUTHORIZATION_ENDPOINT {
+            found = Some(rec.text()?);
+        }
+    }
+    Ok(found)
 }
 
 #[cfg(test)]
