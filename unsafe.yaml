@@ -64,7 +64,7 @@ interim:
   crates/busbar-contract/src/tests/allocation_observer_tests.rs: { tokens: 4, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
   crates/busbar-contract/src/tests/allocation_observer.rs: { tokens: 18, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
   crates/busbar-contract/src/tests/wipe_support.rs: { tokens: 4, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
-  crates/busbar-core-connector/src/child_job.rs: { tokens: 17, by: "W1-C1C, then PLATFORMS OQ-5" }
+  crates/busbar-core-connector/src/child_job.rs: { tokens: 16, by: "W1-C1C, then PLATFORMS OQ-5" }
   crates/busbar-core-connector/src/conns.rs: { tokens: 2, by: "W1-U1 (counting swap, Q24)" }
   crates/busbar-core-connector/src/tests/support_lib.rs: { tokens: 6, by: "W1-U1 (counting swap, Q24)" }
   crates/busbar-kernel/src/plane_driver/tests/far_end_tests.rs: { tokens: 1, by: "W3-D-BINARY" }
@@ -74,10 +74,9 @@ interim:
   crates/busbar/src/root/serve.rs: { tokens: 1, by: "W3-D-BINARY (linked tables, generated code)" }
   crates/busbar/src/root/tests/test_plugins.rs: { tokens: 1, by: "W3-D-BINARY (linked tables, generated code)" }
   crates/busbar/src/tests/generated_escapes.rs: { tokens: 1, by: "W3-D-BINARY (linked tables, generated code)" }
-  crates/plugin-loader/src/durable_documents.rs: { tokens: 25, by: "PLATFORMS P6 (OQ-5, OQ-6)" }
+  crates/plugin-loader/src/durable_documents.rs: { tokens: 16, by: "PLATFORMS P6 (OQ-5, OQ-6)" }
   crates/plugin-loader/src/ffi_thread.rs: { tokens: 5, by: "W1-L1 / W1-L2" }
-  crates/plugin-loader/src/migration_secrets.rs: { tokens: 2, by: "PLATFORMS P6 (OQ-5, OQ-6)" }
-  crates/plugin-loader/src/stage.rs: { tokens: 8, by: "W1-L1 / W1-L2" }
+  crates/plugin-loader/src/stage.rs: { tokens: 1, by: "W1-L1 / W1-L2" }
   crates/plugin-loader/src/tests/stage_tests.rs: { tokens: 0, by: "W2 / W3 (old dispatch and doors)" }
   dist/default/tests/product/money_one_function_equivalence.rs: { tokens: 1, by: "W3-D-BINARY" }
   tools/plugin-bench/src/alloc.rs: { tokens: 9, by: "W3-D-CONTRACT (deleted)" }

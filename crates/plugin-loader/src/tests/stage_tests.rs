@@ -263,6 +263,25 @@ fn pid_liveness() {
     assert!(!pid_alive(4_294_967_294));
 }
 
+/// The sweep deletes a staging directory only when its pid names no process, so the probe reads
+/// only "no such process" as dead. Pid 1 is a process an unprivileged test may not signal (EPERM;
+/// root may, and it is alive either way): alive, never swept. A child that has ended and been
+/// reaped names no process: dead. Pid 0 names no single process (the probe would ask about this
+/// process's own group): never read as dead.
+#[cfg(unix)]
+#[test]
+fn pid_alive_holds_an_unsignalable_pid_alive_and_a_reaped_pid_dead() {
+    assert!(pid_alive(1), "pid 1 (EPERM unless root) is alive");
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .expect("spawn a short child");
+    let pid = child.id();
+    child.wait().expect("reap the child");
+    assert!(!pid_alive(pid), "a reaped child's pid names no process");
+    assert!(pid_alive(0), "pid 0 is never read as a dead owner");
+}
+
 /// A file that is not a shared object: the dynamic loader refuses it with its own reason.
 #[cfg(unix)]
 const NOT_A_LIBRARY: &[u8] = b"this is not an ELF image, only text";
