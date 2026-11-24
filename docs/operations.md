@@ -522,8 +522,11 @@ A deployment is recoverable only from a complete, consistent set. Back up, in th
    not a backup. The Memory Store holds nothing across a restart and cannot be backed up.
 3. **Signing material and at-rest keys**, by reference: record which secret source and key versions
    the configuration names; each secret source backs up its own keys.
-4. **The exported audit stream.** Keep the audit export's retention covering the Store backup point.
-   It is the only record of what changed in the Store after the backup.
+4. **The exported audit stream.** No shipped `export:` plugin carries audit rows: the copy outside
+   the Store is the one you capture yourself from the admin API (`GET /audit/stream`, or
+   `GET /audit` and `GET /audit/range` read on a schedule) into storage you keep. Keep that copy's
+   retention covering the Store backup point. It is the only record of what changed in the Store
+   after the backup.
 5. **Plugin packages and the release keys document** the deployment runs.
 
 The restore witness (`BUSBAR_RESTORE_WITNESS`, see [restore detection](#restore-detection)) is not

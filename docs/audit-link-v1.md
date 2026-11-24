@@ -11,7 +11,8 @@ is needed. A line that carries selected billing evidence is sealed under
 `busbar.audit.link.v2` (journal tag `audit.v9`) instead; its fields are on
 [audit-link-v2.md](audit-link-v2.md), and it is vouched for by the page stamps on this page.
 
-The link line (journal tag `audit.v8`) is the audit line every unit seals. It is linked to its
+The link line (journal tag `audit.v8`) is the audit line every unit seals on a node that has a
+`store:` (with no store there is no audit book and no line is written). It is linked to its
 predecessor by a fingerprint and carries no signature of its own. Authorship is proven for a whole
 page of lines at once by a page stamp (`audit.stamp.v1`) over the newest line's fingerprint: a
 stamp over line M, together with the digest-and-link walk from a line up to M, vouches for every
