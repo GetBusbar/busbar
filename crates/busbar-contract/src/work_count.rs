@@ -53,6 +53,7 @@ static STORE_ROUND_TRIPS: AtomicU64 = AtomicU64::new(0);
 static CLOCK_READS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static SHARED_LOCKS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "test-support")]
 static PLANE_ANSWERS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static PLANE_ANSWER_WALKS: AtomicU64 = AtomicU64::new(0);
