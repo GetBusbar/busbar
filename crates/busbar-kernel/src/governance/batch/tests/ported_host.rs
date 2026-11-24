@@ -121,16 +121,23 @@ async fn a_cancelled_measurement_bills_its_last_snapshot_to_its_user_once_across
             target.bucket
         );
     }
-    let mut first = Node::fresh(&r.store, 51);
+    // THE REAL WRITER commits it; a real restart (a new Store over the same backend, a fresh
+    // node) commits nothing again.
+    let (store, faults) = fault_store().await;
+    let mut first = Node::fresh(&store, 51).await;
     assert_eq!(
         first.flush(std::slice::from_ref(&money)).await.unwrap(),
         Flushed::Applied
     );
     drop(first);
-    let mut restarted = Node::fresh(&r.store, 52);
+    drop(store);
+    let store = restart(&faults).await;
+    let mut restarted = Node::fresh(&store, 52).await;
+    let from = faults.sends().len();
     assert_eq!(restarted.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(faults.sends().len(), from, "the restart resends nothing");
     for target in &targets {
-        let held = stored_at(&r.store, &target.bucket, target.window).await;
+        let held = stored_at(&store, &target.bucket, target.window).await;
         let widgets: i128 = held
             .iter()
             .filter(|(cell, _)| {
@@ -179,17 +186,17 @@ async fn a_measurement_whose_commit_reply_is_lost_bills_once() {
     let r = rig().await;
     let (money, targets) = cancelled_measurement(&r).await;
     let (store, faults) = fault_store().await;
-    let mut node = Node::fresh(&store, 53);
+    let mut node = Node::fresh(&store, 53).await;
     faults.script([Reply::Lost]);
     assert_eq!(
         node.flush(std::slice::from_ref(&money)).await.unwrap(),
-        Flushed::Unknown
+        Flushed::Uncertain
     );
-    let decided = node.flush(&[]).await.unwrap();
-    assert!(matches!(
-        decided,
-        Flushed::Applied | Flushed::AppliedByHeadRead
-    ));
+    // THE REAL WRITER re-drives the identical retained attempt; the store's answer adds nothing.
+    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+    let sends = faults.sends();
+    assert_eq!(sends.len(), 2, "{sends:?}");
+    assert_eq!(sends[0], sends[1], "the identical attempt");
     for target in &targets {
         assert_eq!(
             stored_at(&store, &target.bucket, target.window).await,

@@ -92,7 +92,7 @@ async fn a_laneless_failed_unit_writes_no_unnamed_lane_row_and_the_group_keeps_s
     );
 
     // Written as this node's own rows, read back from the Store.
-    let mut node = Node::fresh(&r.store, 1);
+    let mut node = Node::fresh(&r.store, 1).await;
     assert_eq!(node.flush(&tails).await.expect("rows"), Flushed::Applied);
     for (bucket, window) in &buckets {
         let held = stored_at(&r.store, bucket, *window).await;
@@ -186,24 +186,32 @@ fn ended_unit() -> MoneyTail {
     ])
 }
 
+/// THE REAL WRITER across real restarts (a new `CoreStore` over the same backend each time, a
+/// fresh node id): the committed prefix is charged once; a dead node's id is never reopened.
 #[tokio::test]
 async fn a_restart_charges_the_committed_prefix_exactly_once_as_a_fresh_node() {
-    let store = crate::real_store::core().await;
+    let (store, faults) = fault_store().await;
     let once = expected(&[ended_unit()]);
 
     // The first process: one unit ended and committed; a second unit's money is still in memory
     // (its tail never reached a committed batch) when the process dies.
-    let mut first = Node::fresh(&store, 1);
+    let mut first = Node::fresh(&store, 1).await;
     assert_eq!(
         first.flush(&[ended_unit()]).await.unwrap(),
         Flushed::Applied
     );
     assert_eq!(stored(&store, BUCKET).await, once, "charged once");
     drop(first);
+    drop(store);
 
     // The restart is a FRESH node: it never resends the first process's batch, and its own rows
     // never overwrite the first process's rows.
-    let mut second = Node::fresh(&store, 2);
+    let store = restart(&faults).await;
+    assert!(
+        Node::open(&store, 1).await.is_err(),
+        "a restart never reopens the dead node's id"
+    );
+    let mut second = Node::fresh(&store, 2).await;
     for pass in 0..3 {
         assert_eq!(second.flush(&[]).await.unwrap(), Flushed::Applied);
         assert_eq!(
@@ -225,33 +233,48 @@ async fn a_restart_charges_the_committed_prefix_exactly_once_as_a_fresh_node() {
     drop(second);
 
     // A third process over the same Store finds the same charges and adds nothing.
-    let mut third = Node::fresh(&store, 3);
+    drop(store);
+    let store = restart(&faults).await;
+    let mut third = Node::fresh(&store, 3).await;
+    let from = faults.sends().len();
     assert_eq!(third.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(
+        faults.sends().len(),
+        from,
+        "the third process resends nothing"
+    );
     assert_eq!(stored(&store, BUCKET).await, twice);
 }
 
+/// R0 test 3 (a tick and a drain pass over one pulled range), against THE REAL WRITER: a node has
+/// ONE money writer, so a second pass cannot open the node again (the fresh-node take refuses
+/// it), and the batch the tick sent, handed to the Store again, moves nothing: each unit is
+/// billed once.
 #[tokio::test]
 async fn two_passes_over_one_pulled_range_bill_it_once() {
-    let store = crate::real_store::core().await;
-    let node = Node::fresh(&store, 4);
+    let (store, faults) = fault_store().await;
+    let mut node = Node::fresh(&store, 4).await;
     let range: Vec<MoneyTail> = (0..4).map(|_| ended_unit()).collect();
-
-    // The tick and a drain pass built the same batch from the same committed head.
-    let tick = node.prepare(&range).expect("rows");
-    let drain = node.prepare(&range).expect("rows");
-    let (a, b) = tokio::join!(node.submit(&tick), node.submit(&drain));
-    let mut decided = [a, b];
-    decided.sort();
-    assert_eq!(
-        decided,
-        [Some(false), Some(true)],
-        "exactly one pass applies; the other's head predicate fails"
+    assert!(
+        Node::open(&store, 4).await.is_err(),
+        "a second pass cannot open the node's writer twice"
     );
+    assert_eq!(node.flush(&range).await.unwrap(), Flushed::Applied);
+    assert_eq!(node.chunks(), 1, "one batch for the whole range");
+    let head = node.stored_head().await;
+    let sent = faults.sent();
+    assert_eq!(sent.len(), 1);
+    // The drain pass's copy of the same batch reaches the Store again.
+    let _ = store.submit_traced(sent[0].clone()).await;
     assert_eq!(
         stored(&store, BUCKET).await,
         expected(&range),
         "each unit billed exactly once"
     );
+    assert_eq!(node.stored_head().await, head, "the watermark did not move");
+    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(node.chunks(), 0, "nothing left to send");
+    assert_eq!(stored(&store, BUCKET).await, expected(&range));
 }
 
 /// The admitted requests the in-memory cell of (bucket, window) holds, if it is loaded.
@@ -284,7 +307,7 @@ async fn a_restarted_process_reloads_the_committed_cells_into_memory_once() {
         }
     }
     drop(capture);
-    let mut node = Node::fresh(&r.store, 41);
+    let mut node = Node::fresh(&r.store, 41).await;
     assert_eq!(node.flush(&tails).await.unwrap(), Flushed::Applied);
     drop(node);
     for incarnation in [42u64, 43] {
