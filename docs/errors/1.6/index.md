@@ -342,6 +342,7 @@ The thousands digit is the area.
 | [BUSBAR-8033](/docs/1.6/errors/BUSBAR-8033/) | A ledger total read below zero — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8034](/docs/1.6/errors/BUSBAR-8034/) | A money step at a unit's end was refused and its money was not carried | 1.6.0 |
 | [BUSBAR-8036](/docs/1.6/errors/BUSBAR-8036/) | One unit's money tail was refused and its money was not billed | 1.6.0 |
+| [BUSBAR-8037](/docs/1.6/errors/BUSBAR-8037/) | A ledger segment total read below zero and was read as zero | 1.6.0 |
 | [BUSBAR-8101](/docs/1.6/errors/BUSBAR-8101/) | The admin resource named in the request does not exist | 1.6.0 |
 | [BUSBAR-8102](/docs/1.6/errors/BUSBAR-8102/) | The admin request carries no valid admin credential | 1.6.0 |
 | [BUSBAR-8103](/docs/1.6/errors/BUSBAR-8103/) | The admin path does not take this HTTP method | 1.6.0 |
