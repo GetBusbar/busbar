@@ -921,29 +921,46 @@ pub fn check_member_set_breaker(
     }
 }
 
-/// A plugin instance's `breaker:` block: the member-set block's type, validated by
-/// [`check_member_set_breaker`] in the same words (naming `<kind> plugin '<instance>'`), under the
-/// same code. One refusal more: the trip must be `consecutive`. A plugin's healthy call records
-/// nothing, so an error rate would have nothing to divide by and would never trip; a `trip:` that
-/// names no mode is `error_rate` by that block's default, so it is refused too.
-pub fn check_plugin_instance_breaker(
-    kind: busbar_contract::plugin::Kind,
-    instance: &str,
-    breaker: &crate::config::BreakerCfg,
+/// Every `plugins.breakers.<instance>` block (PLUGIN-FAULT-POLICY N3): it must name a configured
+/// plugin instance (`instances`, by name, with its kind), and its value MERGED over that kind's
+/// default ([`crate::config::sets::plugin_breaker_cfg`]) is judged by [`check_member_set_breaker`]
+/// in the member-set words (naming `<kind> plugin '<instance>'`), under the same code. A key the
+/// block does not take was already refused by its parse.
+pub fn check_plugin_breakers(
+    breakers: &std::collections::BTreeMap<String, crate::config::PluginBreakerCfg>,
+    instances: &std::collections::BTreeMap<&str, busbar_contract::plugin::Kind>,
     errors: &mut Vec<String>,
 ) {
-    let noun = format!("{kind} plugin");
-    check_member_set_breaker(&noun, instance, breaker, errors);
-    if let Some(trip) = &breaker.trip {
-        if trip.mode == crate::config::BreakerTripMode::ErrorRate {
+    for (instance, block) in breakers {
+        let Some(&kind) = instances.get(instance.as_str()) else {
+            let configured = if instances.is_empty() {
+                "none is configured".to_owned()
+            } else {
+                let names: Vec<String> = instances.keys().map(|name| format!("`{name}`")).collect();
+                format!("the configured instances are {}", names.join(", "))
+            };
             errors.push(
                 coded::member_set_breaker_invalid(format!(
-                    "{noun} '{instance}' breaker trip.mode must be `consecutive` (got error_rate): \
-                     a plugin call that succeeds is not counted, so an error rate cannot be measured"
+                    "plugins.breakers.{instance}: no plugin instance is configured under that \
+                     name; {configured}"
                 ))
                 .into(),
             );
-        }
+            continue;
+        };
+        let merged = crate::config::sets::plugin_breaker_cfg(kind, Some(block));
+        let judged = crate::config::BreakerCfg {
+            base_cooldown_secs: merged.base_cooldown_secs,
+            max_cooldown_secs: merged.max_cooldown_secs,
+            trip: Some(crate::config::BreakerTripConfig {
+                mode: crate::config::BreakerTripMode::Consecutive,
+                window_secs: merged.trip.window_s,
+                threshold: merged.trip.threshold,
+                min_requests: merged.trip.min_requests,
+                consecutive_n: merged.trip.consecutive_n,
+            }),
+        };
+        check_member_set_breaker(&format!("{kind} plugin"), instance, &judged, errors);
     }
 }
 

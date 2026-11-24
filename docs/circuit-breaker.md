@@ -348,11 +348,13 @@ Where the target is a member of a pool the operator declared, the refusal above 
 
 ## Plugin instances
 
-A plugin instance is guarded by the same breaker, not a second one: one cell per instance, with the same Closed, Open and HalfOpen states, the same cooldown ladder (`base_cooldown_secs × 2^streak`, clamped to `max_cooldown_secs`, with the jitter above) and the same single-flight recovery probe. A malformed answer or a panic caught at the plugin boundary is a transient fault; `consecutive_n` of them in a row open the cell. When the cooldown passes, one call is the probe: its success closes the cell, and its failure reopens it with the next, longer cooldown. A slow call that returns is not a fault.
+A plugin instance is guarded by the same breaker, not a second one: one cell per instance, with the same Closed, Open and HalfOpen states, the same jitter and ceiling and the same single-flight recovery probe. A malformed answer or a panic caught at the plugin boundary is a transient fault; `consecutive_n` of them in a row open the cell. When the cooldown passes, one call is the probe: its success closes the cell, and its failure reopens it with the next, longer cooldown. A slow call that returns is not a fault.
 
-Two things differ from an upstream cell. A plugin's healthy call records nothing, so its trip is always `consecutive` (never `error_rate`). And an instance has no sibling to shed a caller to, so a fault below the trip count benches nothing. The hard-down class is not used: integrity evidence stops an instance outright until an operator reopens it, which is not the breaker.
+The ladder counts failed probes, not the faults that caused the trip. A trip arms `base_cooldown_secs`; each probe that fails in a row doubles it, clamped to `max_cooldown_secs`; a recovery resets it, so the next trip arms the base again. An auth or store instance (base 2 s) that trips retries after about 2 s, then 4, 8, 16 and so on to the 120 s ceiling. The cell is built with this rule (it escalates on reopen); an upstream member's cell keeps the `base_cooldown_secs × 2^streak` ladder above.
 
-Because the streak at the trip is `consecutive_n`, the first cooldown is `base_cooldown_secs × 2^consecutive_n` (about 16 s for an auth or store instance, whose base is 2 s; the 120 s ceiling for the other kinds, whose base is 15 s). The defaults per kind and the block that changes them are in **[Configuration → `breaker`](/docs/configuration/#breaker)**.
+Two more things differ from an upstream cell. A plugin's healthy call records nothing, so its trip is always `consecutive` (never `error_rate`). And an instance has no sibling to shed a caller to, so a fault below the trip count benches nothing. The hard-down class is not used: integrity evidence stops an instance outright until an operator reopens it, which is not the breaker.
+
+The defaults per kind and the one block that changes them, `plugins.breakers.<instance>`, are in **[Configuration → `plugins.breakers`](/docs/configuration/#pluginsbreakers)**.
 
 ---
 

@@ -269,6 +269,7 @@ fn walk_secret_refs_with_boot_token<'a>(
         plane_defs,
 
         min3: _,
+        plugin_breakers: _,
     } = cfg;
 
     let mut refs: Vec<(String, &crate::config::SecretRef)> = Vec::new();

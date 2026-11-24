@@ -4,7 +4,13 @@
 //! The per-(member set, destination) circuit-breaker state machine.
 //!
 //! A [`BreakerCell`] stands alone: the unit keeps one per (member set, destination), and a plugin
-//! instance keeps exactly one, configured by [`crate::cfg::plugin_cell_cfg`] or its own block.
+//! instance keeps exactly one, built [`BreakerCell::escalating_on_reopen`] and configured by
+//! [`crate::cfg::plugin_cell_cfg`] merged with its `plugins.breakers.<instance>` block.
+//!
+//! Which count escalates a cell's cooldown is a property of the cell, stated when it is built
+//! ([`Escalation`]): a [`BreakerCell::new`] cell shifts its base by the failure streak; an
+//! [`BreakerCell::escalating_on_reopen`] cell arms the base on a trip and doubles it for each
+//! recovery probe that fails in a row.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -184,8 +190,25 @@ impl ProbeOwner {
     }
 }
 
+/// Which count shifts a cell's base cooldown. Fixed when the cell is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Escalation {
+    /// `base << streak`: the consecutive-failure streak, so a `Consecutive` trip arms
+    /// `base << consecutive_n` at once. A member cell's rule ([`BreakerCell::new`]).
+    Streak,
+    /// `base << reopens`: the recovery probes that failed in a row since the trip, so a trip arms
+    /// the base, each failed probe doubles it to the ceiling, and a recovery resets it
+    /// ([`BreakerCell::escalating_on_reopen`]).
+    Reopen,
+}
+
 /// One breaker cell: the FSM state for a single `(member set, destination)` pair.
 pub struct BreakerCell {
+    /// The count the escalating cooldown shifts by. Never changes after construction.
+    escalation: Escalation,
+    /// Failed recovery probes in a row since the last trip (read under [`Escalation::Reopen`]):
+    /// zeroed by a trip and by a recovery, bumped by a reopen. Written under `transition_lock`.
+    reopens: AtomicU32,
     breaker_state: AtomicU64,
     // Publishes the cooldown deadline together with the fact that the cell is Closed.
     // MAX directs readers to the transition lock. It also covers an actual MAX deadline.
@@ -227,9 +250,23 @@ impl Default for BreakerCell {
 }
 
 impl BreakerCell {
-    /// A fresh, Closed cell with an empty outcome window.
+    /// A fresh, Closed cell with an empty outcome window, escalating by its failure streak
+    /// ([`Escalation::Streak`]).
     pub fn new() -> Self {
+        Self::with_escalation(Escalation::Streak)
+    }
+
+    /// A fresh, Closed cell that escalates on reopen ([`Escalation::Reopen`]): its first cooldown
+    /// after a trip is the base, and each recovery probe that fails in a row doubles it.
+    pub fn escalating_on_reopen() -> Self {
+        Self::with_escalation(Escalation::Reopen)
+    }
+
+    /// A fresh, Closed cell escalating by `escalation`.
+    fn with_escalation(escalation: Escalation) -> Self {
         Self {
+            escalation,
+            reopens: AtomicU32::new(0),
             breaker_state: AtomicU64::new(ST_CLOSED),
             published_closed_deadline: AtomicU64::new(0),
             streak: AtomicU32::new(0),
@@ -264,7 +301,7 @@ impl BreakerCell {
         increment_lifetime_count(&self.ok);
     }
 
-    /// The consecutive-failure streak the escalating cooldown reads.
+    /// The consecutive-failure streak (the escalating cooldown's shift under [`Escalation::Streak`]).
     pub fn streak(&self) -> u32 {
         self.streak.load(Ordering::Relaxed)
     }
@@ -412,6 +449,8 @@ impl BreakerCell {
         self.breaker_state.store(state, Ordering::Release);
         self.probe_in_flight.store(false, Ordering::Release);
         self.streak.store(snap.streak, Ordering::Relaxed);
+        // A snapshot carries no reopen count: a restored cell's next failed probe is its first.
+        self.reopens.store(0, Ordering::Relaxed);
         self.err.store(snap.err, Ordering::Relaxed);
         self.ok.store(snap.ok, Ordering::Relaxed);
         if state == ST_CLOSED {
@@ -653,8 +692,14 @@ impl BreakerCell {
         retry_after: Option<u64>,
         max_honored_retry_after_secs: u64,
     ) -> u64 {
+        // The ladder rung this cell escalates by: the fault streak (member cells) or the failed
+        // recovery probes since the trip (plugin cells, `Escalation::Reopen`), fixed at build.
+        let escalated_by = match self.escalation {
+            Escalation::Streak => self.streak.load(Ordering::Relaxed),
+            Escalation::Reopen => self.reopens.load(Ordering::Relaxed),
+        };
         self.cooldown_for(
-            self.streak.load(Ordering::Relaxed),
+            escalated_by,
             now_time,
             cfg,
             retry_after,
@@ -662,8 +707,8 @@ impl BreakerCell {
         )
     }
 
-    /// The escalating cooldown for `streak` suppressions in a row: the fault streak on a fault, the
-    /// hold's own count on a not-trusted hold.
+    /// The escalating cooldown for `streak` suppressions in a row: the fault ladder rung on a fault,
+    /// the hold's own count on a not-trusted hold.
     fn cooldown_for(
         &self,
         streak: u32,
@@ -762,6 +807,7 @@ impl BreakerCell {
         self.held_untrusted.store(false, Ordering::Release);
         self.holds.store(0, Ordering::Relaxed);
         self.streak.store(0, Ordering::Release);
+        self.reopens.store(0, Ordering::Relaxed);
 
         lock_recover(&self.outcome_window).clear();
         self.cooldown_until.store(until, Ordering::Release);
@@ -902,6 +948,8 @@ impl BreakerCell {
             ST_CLOSED => {
                 self.increment_streak_locked();
                 if self.should_trip(now_time, cfg) {
+                    // A trip starts a new ladder: under `Escalation::Reopen` it arms the base.
+                    self.reopens.store(0, Ordering::Relaxed);
                     self.open_locked(now_time, cfg, retry_after, max_honored_retry_after_secs);
                     FailureEffect::Tripped
                 } else if !cfg.bench_below_trip_threshold {
@@ -922,6 +970,10 @@ impl BreakerCell {
 
             ST_HALF_OPEN if can_resolve => {
                 self.increment_streak_locked();
+                // A failed probe climbs one rung of the ladder `Escalation::Reopen` reads.
+                let reopens = self.reopens.load(Ordering::Relaxed);
+                self.reopens
+                    .store(reopens.saturating_add(1), Ordering::Relaxed);
                 self.open_locked(now_time, cfg, retry_after, max_honored_retry_after_secs);
                 FailureEffect::Reopened
             }

@@ -16,6 +16,7 @@ fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
         plane_sections: Default::default(),
         grammar: crate::config::GrammarField::bound(crate::config::Grammar::empty()),
         min3: Default::default(),
+        plugin_breakers: Default::default(),
         listen: crate::config::DEFAULT_LISTEN_ADDR.into(),
         listen_explicit: false,
 

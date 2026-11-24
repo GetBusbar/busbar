@@ -100,7 +100,7 @@ pub const fn plugin_base_cooldown_secs(kind: busbar_contract::plugin::Kind) -> u
     }
 }
 
-/// The cell configuration of a plugin instance of `kind` with no `breaker:` block of its own:
+/// The cell configuration of a plugin instance of `kind` with no `plugins.breakers` entry of its own:
 /// one [`BreakerCell`](crate::cell::BreakerCell) per instance, standing alone (no unit around it).
 /// Its trip is [`TripMode::Consecutive`] after [`PLUGIN_CONSECUTIVE_N`] faults; its cooldown
 /// starts at the kind's base and doubles to [`PLUGIN_MAX_COOLDOWN_SECS`]; a stated wait is
