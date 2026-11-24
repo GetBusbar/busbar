@@ -299,7 +299,20 @@ fn unequal_forks_keep_store_order_and_scoped_cursor_order() {
             ..query
         })
         .unwrap();
-    assert!(actions(&fleet).contains(&"a.middle"), "fleet time moved");
+    // The fleet cursor is at-least-once and never skips: the re-placed cursor row may repeat, and
+    // b.first, placed between the cursor's instant and the re-placed rows, is not passed over.
+    assert_eq!(
+        actions(&fleet),
+        [
+            "b.first",
+            "a.earlier",
+            "a.middle",
+            "a.second",
+            "a.later",
+            "a.next"
+        ],
+        "fleet time moved: every row placed after the cursor's instant is served"
+    );
     let scoped = log
         .list_after(&AuditQuery {
             chain: Some("node_a"),
