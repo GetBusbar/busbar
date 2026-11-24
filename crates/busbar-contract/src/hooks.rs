@@ -153,9 +153,9 @@ pub struct Candidate<'a> {
     /// store).
     pub budget_remaining: Option<i64>,
     /// Rate-limit HEADROOM as a fraction in `[0.0, 1.0]`: how much of the request's governance
-    /// rate budget (the tighter of the caller key's RPM / TPM limit) is still available this window —
+    /// rate budget (the tighter of the caller key's request and unit rate limits) is still left —
     /// `1.0` is fully-unused, `0.0` is at the cap. `None` when no rate limit applies (governance
-    /// disabled, or the key has neither RPM nor TPM set). Rate limits are per-KEY in busbar today,
+    /// disabled, or the key sets no rate limit). Rate limits are per-KEY in busbar today,
     /// so this value is currently the same across a request's candidates, but the field is
     /// per-candidate so a future per-lane rate signal drops in without a contract change.
     pub rate_headroom: Option<f64>,

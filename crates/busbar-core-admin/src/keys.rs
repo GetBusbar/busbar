@@ -32,9 +32,9 @@ use busbar_kernel::diagnostics::{
 use busbar_kernel::governance::{NewKeySpec, VirtualKey};
 
 /// `POST /keys` body (1.5.0 signed-token keys): PURE AUTH + a signed expiring token. A minted
-/// key is a busbar-signed `{sub, exp, kid}` token, returned ONCE. No rpm/tpm/budget on a key - all
+/// key is a busbar-signed `{sub, exp, kid}` token, returned ONCE. No rate/budget cap on a key: all
 /// enforcement flows through the bound `group`. `#[serde(deny_unknown_fields)]` so the removed
-/// 1.4.x fields (max_budget_cents/rpm_limit/tpm_limit/budget_period) fail loudly.
+/// 1.4.x fields (per-key budget, rate caps, budget_period) fail loudly.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
@@ -1697,7 +1697,7 @@ async fn create_key_owned(
 ///
 /// A single `Option<T>` could not tell absent from present-null, so a binding could never be
 /// cleared once set. `enabled` is a plain `Option<bool>` (a bool has no clear state). The 1.4.x
-/// cap fields (`rpm_limit`/`tpm_limit`/`max_budget_cents`) are GONE: limits live on the group.
+/// per-key budget and rate cap fields are GONE: limits live on the group.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]

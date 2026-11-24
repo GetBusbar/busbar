@@ -191,7 +191,7 @@ impl GovState {
         self.apply_observation_liability(&mut budgets);
         let session = self.session_remaining(request.cost(), &budgets, buckets());
         let rate_headroom = self.rate_headroom_on(buckets(), request.arrived());
-        // A record can be retired during a synchronous cache read; do not publish its view then.
+        // A record can be retired during a synchronous lookup; do not publish its view then.
         if !request.is_live() {
             return Err(AdmissionViewUnavailable::Stale);
         }
