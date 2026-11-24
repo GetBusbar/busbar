@@ -183,7 +183,7 @@ impl KernelServices {
         unit: Option<u64>,
         record: &[u8],
     ) -> Result<Option<crate::host_work::RecoveryBinding>, &'static str> {
-        if busbar_contract::abi::sdk::recovery::poll_target(record)?.is_none() {
+        if busbar_contract::host_records::poll_target(record)?.is_none() {
             return Ok(None);
         }
         if !self.supports_work_recovery() || self.facts(caller).is_none() {
