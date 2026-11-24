@@ -3391,7 +3391,7 @@ fn a_correction_body() -> Vec<u8> {
 #[tokio::test]
 async fn amend_rate_history_reports_a_durable_base_change_as_conflict() {
     use busbar_kernel::{
-        config::{card::RateCardFields, RateEntryCfg},
+        config::{rate_card::RateCardFields, RateEntryCfg},
         governance::persistence::prices::{EntryAuthor, Outcome},
     };
     use busbar_kernel_ledger::cost::EntryKey;
@@ -3425,7 +3425,7 @@ async fn amend_rate_history_reports_a_durable_base_change_as_conflict() {
     peer.base = Some(base);
     peer.writer = 8;
     peer.set_fields = vec!["per_request_fee".into()];
-    peer.card.per_request_fee = 8;
+    peer.rate_card.per_request_fee = 8;
     let prices = core.prices();
     let mut plan = prices.prepare(peer, false).await.unwrap();
     assert_eq!(prices.submit(&mut plan).await.unwrap(), Outcome::Applied);

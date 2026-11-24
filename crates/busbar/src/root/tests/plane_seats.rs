@@ -2489,8 +2489,8 @@ mod breaker_across_applies {
         let retained = RetainedBreaker::new();
         let (capped, fast, slow) = catalog_with_cap(false, false, 1).await;
         let pool = seat(&upstreams(), Some(&capped));
-        let fast_dest = pool.pools[fast.as_str()].members[0].destination;
-        let slow_dest = pool.pools[slow.as_str()].members[0].destination;
+        let fast_dest = pool.member_sets[fast.as_str()].members[0].destination;
+        let slow_dest = pool.member_sets[slow.as_str()].members[0].destination;
         let capped_walk = (generation(&pool, Some(&capped), &retained).breaker)();
         assert!(capped_walk.spend_budget(fast_dest));
         assert!(
