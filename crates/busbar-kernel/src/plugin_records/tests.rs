@@ -255,6 +255,157 @@ async fn instances_and_scopes_never_share_a_record() {
     );
 }
 
+/// HOST-DEL-RECORDS: the one rule of the old host-service records surface (KernelServices
+/// records_get / records_list / record_write) that must hold on the live path. A plane states only
+/// keys, prefixes, chain names and the REC_CALLER flag; core states who it is (stamp name and
+/// configured instance name; the runtime id is the same 7 for every caller here and is not part of
+/// the namespace). No key it can state reads, lists, predicates on, claims, overwrites, deletes or
+/// appends to another instance's records: not the same key, not a key spelled like the owner's
+/// namespace label or like a scoped key, and not from an instance whose (stamp, name) pair would
+/// collide with the owner's if the two were joined without framing.
+#[tokio::test]
+async fn no_key_an_instance_can_state_reaches_another_instances_records() {
+    let r = records().await;
+    let owner = caller("p", "q/r");
+    let others = [
+        caller("p", "q"),
+        caller("p/q", "r"),
+        caller("p", "q/r/"),
+        caller("q", "q/r"),
+        caller("p:q", "r"),
+    ];
+    let own = label(&owner);
+    let mut scoped_default = vec![0u8];
+    scoped_default.extend_from_slice(b"k");
+    let mut scoped_subject = vec![1u8];
+    scoped_subject.extend_from_slice(&[1u8; 32]);
+    scoped_subject.extend_from_slice(b"k");
+    let keys: Vec<Vec<u8>> = vec![
+        b"k".to_vec(),
+        own.clone().into_bytes(),
+        format!("{own}/k").into_bytes(),
+        format!("{own}\0k").into_bytes(),
+        scoped_default,
+        scoped_subject,
+        b"../q/r/k".to_vec(),
+        vec![b'k'; MAX_KEY],
+    ];
+    let chains: Vec<Vec<u8>> = vec![
+        b"k".to_vec(),
+        own.clone().into_bytes(),
+        format!("{own}/k").into_bytes(),
+    ];
+    let s = Scope::default();
+    for key in &keys {
+        r.put(&owner, s, key, b"owner", 0).await.expect("owner put");
+        r.put(&owner, subject(1), key, b"owner-1", 0)
+            .await
+            .expect("owner caller put");
+    }
+    for name in &chains {
+        assert_eq!(r.append(&owner, s, name, b"owner").await, Ok(1));
+    }
+
+    for other in &others {
+        assert_ne!(label(other), own, "distinct pairs are distinct namespaces");
+        assert!(
+            list(&r, other, s, b"", 1000).await.is_empty(),
+            "{other:?} lists nothing of the owner's"
+        );
+        assert!(list(&r, other, subject(1), b"", 1000).await.is_empty());
+        for key in &keys {
+            assert_eq!(
+                get(&r, other, s, key).await,
+                None,
+                "{other:?} reads {key:?}"
+            );
+            assert_eq!(get(&r, other, subject(1), key).await, None);
+            assert!(list(&r, other, s, key, 1000).await.is_empty());
+            for (scope, caller_bound) in [(s, false), (subject(1), true)] {
+                assert_eq!(
+                    r.commit(
+                        other,
+                        scope,
+                        &[CommitOp::Present {
+                            key,
+                            caller: caller_bound
+                        }]
+                    )
+                    .await,
+                    Ok(CommitOutcome::Conflict { failed: 0 }),
+                    "a predicate of {other:?} never sees the owner's {key:?}"
+                );
+                assert_eq!(
+                    r.commit(
+                        other,
+                        scope,
+                        &[CommitOp::Equals {
+                            key,
+                            value: if caller_bound {
+                                &b"owner-1"[..]
+                            } else {
+                                &b"owner"[..]
+                            },
+                            caller: caller_bound
+                        }]
+                    )
+                    .await,
+                    Ok(CommitOutcome::Conflict { failed: 0 })
+                );
+            }
+            assert_eq!(
+                r.claim(other, s, key, b"other", 60).await,
+                Ok(true),
+                "{other:?} wins its own claim: the owner's live record is not in its namespace"
+            );
+            r.put(other, subject(1), key, b"other-1", 0)
+                .await
+                .expect("other put");
+            assert_eq!(
+                r.commit(other, s, &[CommitOp::Del { key, caller: false }])
+                    .await,
+                Ok(CommitOutcome::Applied)
+            );
+            r.del(other, subject(1), key).await.expect("other del");
+            r.del(other, s, key).await.expect("other del of nothing");
+        }
+        for name in &chains {
+            let (read, hits) = read_chain(&r, other, s, name, 0, 10).await;
+            assert_eq!(read, ChainRead::default(), "{other:?} reads no owner chain");
+            assert!(hits.is_empty());
+            assert_eq!(
+                r.append(other, s, name, b"other").await,
+                Ok(1),
+                "{other:?} starts its own chain"
+            );
+        }
+    }
+
+    for key in &keys {
+        assert_eq!(
+            get(&r, &owner, s, key).await.as_deref(),
+            Some(&b"owner"[..]),
+            "no other instance overwrote or deleted {key:?}"
+        );
+        assert_eq!(
+            get(&r, &owner, subject(1), key).await.as_deref(),
+            Some(&b"owner-1"[..])
+        );
+    }
+    let listed = list(&r, &owner, s, b"", 1000).await;
+    assert_eq!(
+        listed.len(),
+        keys.len(),
+        "the owner's records, no more, no fewer"
+    );
+    assert!(listed.iter().all(|(_, value)| value.as_slice() == b"owner"));
+    for name in &chains {
+        let (read, hits) = read_chain(&r, &owner, s, name, 0, 10).await;
+        assert_eq!((read.len, read.broken_at), (1, 0), "no other append joined");
+        assert_eq!(hits, vec![(1, b"owner".to_vec())]);
+    }
+}
+
 #[tokio::test]
 async fn list_answers_live_records_in_key_order_up_to_the_limit() {
     let r = records().await;
