@@ -16,16 +16,25 @@ use busbar_plugin_abi::vocab::route1;
 const POST: u32 = 1 << 2;
 const BAD: DescribeInvalid = DescribeInvalid("describe.route_charges");
 
-/// One declared data route (id `route`) with its admission: scope walk, `money`, shared callers.
+/// One declared data route (id `route`, caller class HOLDER) with its admission: scope walk, `money`,
+/// shared callers.
 fn route(r: &mut Reply, route: u32, money: u32) {
     let rec = p::RouteRec {
         route,
         methods: POST,
         flags: 0,
-        auth: p::AUTH_PRINCIPAL,
+        auth: 0,
     };
     r.put_pod_tail(t::D_ROUTE, &rec, format!("/v1/r{route}").as_bytes())
         .unwrap();
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route,
+            class: p::CALLER_HOLDER,
+        },
+    )
+    .unwrap();
     let mut admission = Vec::new();
     for word in [route, route1::SCOPE_WALK, money, route1::CALLERS_SHARED] {
         admission.extend_from_slice(&word.to_le_bytes());

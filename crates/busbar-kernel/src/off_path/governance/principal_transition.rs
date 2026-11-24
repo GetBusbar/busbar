@@ -520,13 +520,13 @@ fn witness_address(
     )
 }
 
-/// Enumerate only actual enforcement cells from the resolved cost model; shared ancestors stay put.
+/// Enumerate only actual enforcement cells from the resolved cost scheme; shared ancestors stay put.
 pub fn addresses(
     spec: &Specification,
     groups: &BTreeMap<String, GroupCfg>,
     now: u64,
 ) -> Result<Vec<(String, String, u64, String)>, String> {
-    let cost = crate::cost::CostModel::resolve_parts(None, 0, groups);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, groups);
     let mut cells = BTreeMap::new();
     for b in &spec.bindings {
         let old = group(&b.old_principal);
@@ -2057,7 +2057,7 @@ pub struct NativeAuthImage {
     pub alias: String,
     /// The image's settings schema (D_SCHEMA), as admitted.
     pub settings_schema: Option<String>,
-    /// The digest of the archive a dropped-in image arrived in; `None` for a linked image, which
+    /// The digest of the archive the image was admitted from; `None` when it has none, which
     /// is bound to the running executable.
     pub archive_sha256: Option<String>,
 }
@@ -2073,7 +2073,7 @@ pub fn install_native_auth_images(images: Vec<NativeAuthImage>) -> Result<(), St
 }
 
 /// Read a generic annotation from the admitted auth schema, never provider protocol fields.
-/// Linked auth code is bound to the complete running executable; dropped code to its archive.
+/// Auth code with an admitted archive is bound to it; native code without one to the executable.
 pub fn requirements(
     cfg: &crate::config::RootCfg,
     registry: &dyn busbar_contract::plugin_rows::PluginRows,
@@ -2127,13 +2127,7 @@ pub fn requirements_of(
         let product_sha256 = if format.is_empty() {
             String::new()
         } else {
-            match image.archive_sha256 {
-                Some(hash) => hash,
-                None if image.linked => executable_sha256()?,
-                None => {
-                    return Err("auth principal provenance has no admitted artifact digest".into());
-                }
-            }
+            image.artifact.sha256()?
         };
         requirements.push(Requirement {
             provider: provider.clone(),
@@ -2152,8 +2146,31 @@ pub fn requirements_of(
 struct AdmittedAuthImage {
     name: String,
     settings_schema: Option<String>,
-    archive_sha256: Option<String>,
-    linked: bool,
+    artifact: Artifact,
+}
+
+/// Where an admitted auth image's product digest comes from, as its admission stated it.
+enum Artifact {
+    /// The digest of the archive the image was admitted from.
+    Archive(String),
+    /// A native image that states no archive is part of the running executable, whose digest
+    /// stands for it.
+    RunningExecutable,
+    /// A plugin row that states no archive digest: its provenance has no admitted artifact.
+    Unstated,
+}
+
+impl Artifact {
+    /// The product digest a marked requirement binds.
+    fn sha256(self) -> Result<String, String> {
+        match self {
+            Self::Archive(hash) => Ok(hash),
+            Self::RunningExecutable => executable_sha256(),
+            Self::Unstated => {
+                Err("auth principal provenance has no admitted artifact digest".into())
+            }
+        }
+    }
 }
 
 /// The admitted auth image `module` names (its name, alias or identity): a plugin row of kind
@@ -2165,10 +2182,11 @@ fn admitted_auth_image(
 ) -> Option<AdmittedAuthImage> {
     if let Some(row) = registry.resolve(module) {
         return (row.kind == "auth").then(|| AdmittedAuthImage {
-            archive_sha256: registry.archive_sha256(module),
+            artifact: registry
+                .archive_sha256(module)
+                .map_or(Artifact::Unstated, Artifact::Archive),
             name: row.name,
             settings_schema: row.settings_schema,
-            linked: row.linked,
         });
     }
     native
@@ -2177,8 +2195,10 @@ fn admitted_auth_image(
         .map(|image| AdmittedAuthImage {
             name: image.identity.clone(),
             settings_schema: image.settings_schema.clone(),
-            archive_sha256: image.archive_sha256.clone(),
-            linked: image.archive_sha256.is_none(),
+            artifact: image
+                .archive_sha256
+                .clone()
+                .map_or(Artifact::RunningExecutable, Artifact::Archive),
         })
 }
 

@@ -41,9 +41,10 @@ fn enforcement_groups() -> BTreeMap<String, busbar_kernel::config::GroupCfg> {
     .expect("the actual day enforcement group parses")
 }
 
-fn current_cost() -> busbar_kernel::cost::CostModel {
+fn current_cost() -> busbar_kernel::cost::CostBasis {
+    // ROOT-TERM-CUT: the lane is the plane's own, keyed as the served path keys it.
     let rates = std::collections::BTreeMap::from([(
-        LANE.to_string(),
+        super::admin_usage_history::llm_lane(LANE),
         busbar_kernel::config::RateEntryCfg {
             input_utok: RATE_CURRENT,
             output_utok: 0.0,
@@ -52,7 +53,7 @@ fn current_cost() -> busbar_kernel::cost::CostModel {
             ..Default::default()
         },
     )]);
-    busbar_kernel::cost::CostModel::resolve_parts(Some(&rates), 0, &enforcement_groups())
+    busbar_kernel::cost::CostBasis::resolve_parts(Some(&rates), 0, &enforcement_groups())
 }
 
 fn history(edit_ms: u64) -> History {
@@ -179,8 +180,8 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
             |_| {},
         )
         .await;
-    // ROOT-TERM-CUT: the card is the LLM plane's own, so the amendment states the plane's card.
-    let historical = busbar_kernel::config::card::CardFields {
+    // ROOT-TERM-CUT: the card is the plane's own, so the amendment states the plane's card.
+    let historical = busbar_kernel::config::card::RateCardFields {
         plane_rate_cards: BTreeMap::from([(
             super::admin_usage_history::LLM.to_string(),
             BTreeMap::from([(
@@ -222,15 +223,11 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
             .add_metering(&busbar_contract::records::MeteringDelta {
                 pricing: None,
                 scale: 0,
-                usage_units: Default::default(),
+                usage_units: BTreeMap::from([("input".to_string(), i128::from(TOKENS))]),
                 key_id: KEY.into(),
                 bucket,
                 model: super::admin_usage_history::llm_lane(LANE),
                 provider: PROVIDER.into(),
-                tokens_input: i128::from(TOKENS),
-                tokens_output: 0,
-                tokens_cache_read: 0,
-                tokens_cache_write: 0,
                 requests: 1,
                 billable_requests: 1,
                 key_group_at_use: String::new(),
@@ -243,12 +240,19 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     gov.refresh_async().await.expect("the actual keys refresh");
 
     let key = enforcement_key();
+    // The serving path records a unit under its plane lane (`<plane><SEP>model`), as the metering rows
+    // above are: since ROOT-TERM-CUT the node's card prices the lane on the plane's own card,
+    // and a bare lane resolves to the absent root card, which prices every class at zero.
+    let lane = super::admin_usage_history::llm_lane(LANE);
     let units = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), TOKENS)]);
     for _ in 0..2 {
+        // The actual Store enforces caps across the fleet: as the serving path does, the node
+        // tops up its lease on the key's capped buckets before the synchronous admission.
+        gov.prepare_fleet_caps(&cost, &key, "", now).await;
         let _admitted = gov
             .try_admit(&cost, &key, "", now)
             .expect("the actual enforcement book admits the posting");
-        gov.record_usage_served(&cost, &key, "", LANE, Some(PROVIDER), &units, now);
+        gov.record_usage_served(&cost, &key, "", &lane, Some(PROVIDER), &units, now);
     }
     gov.flush_budgets().await;
     let group_bucket = &cost
@@ -274,7 +278,7 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
         assert_eq!(ledger.requests, 2);
         assert_eq!(ledger.billable_requests, 2);
         assert_eq!(
-            ledger.tokens_for(LANE),
+            ledger.tokens_for(&lane),
             Some(i128::from(TOKENS) * 2 * 10_i128.pow(busbar_contract::count::COUNT_SCALE))
         );
     }

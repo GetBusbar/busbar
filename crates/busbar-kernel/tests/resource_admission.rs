@@ -18,7 +18,8 @@ use busbar_kernel::resource_admission::{
 };
 use busbar_kernel::state::InvocationId;
 use busbar_kernel::upstreams::{ConfiguredUpstreams, UpstreamDef, UpstreamTls, Upstreams};
-use busbar_plugin_abi::plane::{CARRIER_HTTP, OUTBOUND_DEFAULT};
+use busbar_plugin_abi::plane::OUTBOUND_DEFAULT;
+use busbar_ports::plane::{core_carrier, route_who};
 
 fn caller() -> Caller {
     Caller::issue(
@@ -106,10 +107,9 @@ fn select(
         route: 3,
         methods: 4,
         flags: 0,
-        auth: busbar_plugin_abi::plane::AUTH_PRINCIPAL,
-        effective: busbar_plugin_abi::plane::AUTH_PRINCIPAL,
+        auth: route_who::PRINCIPAL,
+        effective: route_who::PRINCIPAL,
         pattern: "/requests".into(),
-        cred_header: None,
         catalog: false,
         resource_kinds: vec![Box::<str>::from("pool")].into(),
     };
@@ -149,7 +149,7 @@ fn echo(
 
 fn exchange() -> UpExchange {
     UpExchange {
-        carrier: CARRIER_HTTP,
+        carrier: core_carrier::HTTP,
         outbound: OUTBOUND_DEFAULT,
         method: Some("POST".into()),
         path: Some("/generate".into()),
@@ -219,7 +219,6 @@ fn selection_is_bound_to_actual_mounted_route_kinds_and_frozen_body() {
         auth: 1,
         effective: 1,
         pattern: "/requests".into(),
-        cred_header: None,
         catalog: false,
         resource_kinds: vec![Box::<str>::from("agent")].into(),
     };
@@ -464,6 +463,45 @@ fn exact_pool_member_projection_refuses_unknown_or_model_like_resource_facts() {
         ),
         Err(ResourceError::Unsupported)
     ));
+}
+
+#[test]
+fn a_registration_descriptor_must_match_the_configured_backend_protocol() {
+    use busbar_kernel::plane_driver::port_upstream::TargetIdentity;
+
+    let upstreams: Arc<dyn Upstreams> = Arc::new(ConfiguredUpstreams::from_definitions(
+        BTreeMap::from([("shared".into(), upstream())]),
+    ));
+    let targets: Targets = Arc::new(|_, _| {
+        Some(MemberTarget {
+            identity: TargetIdentity::RegistrationDialect("ag-ui".into()),
+            registered_upstream: Some("shared".into()),
+            ..MemberTarget::bare()
+        })
+    });
+    let inventory = |protocol: &str| {
+        let mut registration = fact("chat", 1);
+        registration.forwards[0].wire_format = protocol.into();
+        ResourceInventory::build(
+            &caller(),
+            7,
+            vec!["pool".into()],
+            vec![registration],
+            Arc::clone(&upstreams),
+            Arc::clone(&targets),
+            1 << 20,
+        )
+    };
+    assert!(matches!(inventory("alpha"), Err(ResourceError::Upstream)));
+    let admitted = inventory("ag-ui").expect("matching backend");
+    admitted
+        .descriptor(1)
+        .unwrap()
+        .candidate()
+        .with_target(1, "alpha", "agent", |target| {
+            assert_eq!(target.dialect, "ag-ui");
+            assert_eq!(target.model, "agent");
+        });
 }
 
 #[test]

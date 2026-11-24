@@ -570,9 +570,12 @@ async fn the_mtls_wrap_charges_the_client_certificate_before_holding_it() {
         gen_ca_and_leaf(vec!["busbar-client".into()]);
     let tls = tls_cfg_from(&server_cert_pem, &server_key_pem, Some(&client_ca_pem));
     let config = build_server_config(&tls, &fixture_resolver(&tls)).unwrap();
-    let plan = busbar_contract::crypto::tls::write_progress::server_plan(&config)
-        .unwrap()
-        .requested_bytes();
+    let quote = busbar_contract::crypto::tls::write_progress::server_plan(&config).unwrap();
+    let plan = quote.requested_bytes();
+    // The output part is held from before the handshake until it completes, then returned: an
+    // accepted connection rests holding only the fixed part and its facts.
+    let output =
+        busbar_contract::crypto::tls::write_progress::output_backing_bytes(&quote).unwrap();
     let security: Arc<Security<Duplex>> = Arc::new(Tls::new(config));
     let client = mtls_client(&server_ca_pem, &client_leaf_pem, &client_key_pem);
     let leaf = leaf_der(&client_leaf_pem);
@@ -582,11 +585,13 @@ async fn the_mtls_wrap_charges_the_client_certificate_before_holding_it() {
         .await
         .expect("an account with room serves the accept");
     assert_eq!(held.certificate, leaf, "the leaf the handshake verified");
+    // At the handshake's end the whole plan and the facts are held at once: the room it needs.
     let expected = plan + held.alpn + held.sni + leaf.len();
     assert_eq!(
         held.charged,
-        expected,
-        "charged while held: output plan {plan} + ALPN {} + SNI {} + certificate {}",
+        expected - output,
+        "charged while held: output plan {plan} less its output part {output} + ALPN {} + SNI {} \
+         + certificate {}",
         held.alpn,
         held.sni,
         leaf.len()

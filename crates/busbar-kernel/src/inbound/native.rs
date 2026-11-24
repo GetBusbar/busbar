@@ -296,6 +296,7 @@ impl PhysicalListener {
 
 /// Root-owned socket facts, frozen before the framer receives any application bytes.
 pub struct AcceptedConnection {
+    tls: bool,
     peer: String,
     local: String,
     alpn: String,
@@ -360,6 +361,7 @@ impl AcceptedConnection {
         let alpn = accepted_text(alpn)?;
         let sni = accepted_text(sni)?;
         Ok(Self {
+            tls: tls_sni.is_some(),
             peer,
             local,
             alpn,
@@ -367,6 +369,18 @@ impl AcceptedConnection {
             peer_certificate,
             _credit: credit,
         })
+    }
+    /// Whether a caller-facing bearer can be returned on this accepted socket.
+    pub(crate) fn permits_credential(&self) -> bool {
+        self.tls
+            || self
+                .peer
+                .parse::<std::net::SocketAddr>()
+                .is_ok_and(|addr| addr.ip().is_loopback())
+            || self
+                .peer
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
     }
     pub fn peer(&self) -> &str {
         &self.peer
@@ -754,8 +768,15 @@ impl RequestBinding {
         // Native core execution bypasses the legacy common layers. Keep the handler's unwind
         // inside this router, while the caller still holds its physical execution authority.
         let router = (self.prepared.dispatch_layer)(self.prepared.router.clone())
-            .with_state(self.handle.clone())
-            .layer(crate::router::CatchPanicLayer::new(self.handle.clone()));
+            .with_state(self.handle.clone());
+        // `Server-Timing` on a core answer (`/healthz`, `/stats`, a plugin's route) as the common
+        // layers stamp it, when the setting is on; a plane's answer is stamped by its listener.
+        let router = if crate::router::server_timing_on() {
+            router.layer(axum::middleware::from_fn(crate::router::server_timing))
+        } else {
+            router
+        };
+        let router = router.layer(crate::router::CatchPanicLayer::new(self.handle.clone()));
         self.bound.store(Some(Arc::new(BoundRouter {
             prepared: Arc::downgrade(&self.prepared),
             handle: Arc::downgrade(&self.handle),

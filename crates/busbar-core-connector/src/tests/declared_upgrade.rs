@@ -107,7 +107,7 @@ fn declared() -> NativeCarrier {
     NativeCarrier {
         instance: Arc::from("x-proto"),
         port: Arc::new(Declared),
-        carrier: busbar_plugin_abi::plane::CARRIER_HTTP,
+        carrier: busbar_ports::plane::core_carrier::HTTP,
         stall_ms: None,
         messages: true,
         owned_head: Arc::from(OWNED.map(Box::from)),

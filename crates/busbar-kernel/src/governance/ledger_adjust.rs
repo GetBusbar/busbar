@@ -50,14 +50,10 @@ pub struct UsageAdjustment<T = i128> {
     pub delta: BTreeMap<String, T>,
 }
 
+/// The stored count of `class` on `row`: the row's `usage_units` entry, zero when absent. Every
+/// class is read the same way, never refused.
 pub(crate) fn metered_count(row: &MeteringRow, class: &str) -> RecordStoreResult<Count> {
-    let raw = match class {
-        busbar_contract::records::UNIT_INPUT => row.tokens_input,
-        busbar_contract::records::UNIT_OUTPUT => row.tokens_output,
-        busbar_contract::records::UNIT_CACHE_READ => row.tokens_cache_read,
-        busbar_contract::records::UNIT_CACHE_WRITE => row.tokens_cache_write,
-        other => row.usage_units.get(other).copied().unwrap_or(0),
-    };
+    let raw = row.usage_units.get(class).copied().unwrap_or(0);
     Count::from_stored(raw, row.scale).map_err(crate::governance::store_error)
 }
 
@@ -131,7 +127,7 @@ pub enum AdjustRefused {
         delta: Count,
     },
     /// No rate-card entry covers the corrected unit's epoch: its rate card cannot be resolved.
-    NoCardInForce {
+    NoRateCardInForce {
         /// The epoch, unix milliseconds.
         at: u64,
     },
@@ -186,7 +182,7 @@ impl std::fmt::Display for AdjustRefused {
                 "bucket `{bucket}` holds {count} `{class}` in that segment, and {delta} would take \
                  it out of range"
             ),
-            AdjustRefused::NoCardInForce { at } => write!(
+            AdjustRefused::NoRateCardInForce { at } => write!(
                 f,
                 "the corrected unit's rate card cannot be resolved: {}",
                 MoneyError::NoRateCardInForce { at: *at }
@@ -234,7 +230,7 @@ fn billable_request_count(cell: &BudgetCell) -> Result<u64, busbar_contract::cou
 impl GovState {
     pub async fn priced_bucket_async(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         bucket_id: &str,
         budget_period: &str,
         now: u64,
@@ -252,7 +248,7 @@ impl GovState {
 
     pub async fn adjust_usage_exact_async(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         adj: &Adjustment<'_, Count>,
     ) -> RecordStoreResult<Result<(), AdjustRefused>> {
         self.adjust_usage_exact_action_async(cost, adj, None).await
@@ -262,7 +258,7 @@ impl GovState {
     /// to the raw conditional operation without changing the Store request ABI.
     pub async fn adjust_usage_exact_action_async(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         adj: &Adjustment<'_, Count>,
         action_id: Option<&str>,
     ) -> RecordStoreResult<Result<(), AdjustRefused>> {
@@ -289,7 +285,7 @@ impl GovState {
         let at = adj.rate_card_epoch_ms;
         if let Some(history) = crate::rate_apply::dated_history() {
             if history.current().entry_at(at).is_none() {
-                return Ok(Err(AdjustRefused::NoCardInForce { at }));
+                return Ok(Err(AdjustRefused::NoRateCardInForce { at }));
             }
         }
 
@@ -354,12 +350,12 @@ mod epoch_tests;
 /// The exact day/entry that was served. Timestamp-only historical balances retain the
 /// old latest-entry-at-or-before-the-epoch lookup among their undated segments.
 pub(crate) fn correction_segments<'a>(
-    models: &'a [ModelCell],
+    models: &'a [LaneCell],
     lane: &str,
     raw: RawRateEra,
     at_ms: u64,
     day: u64,
-) -> (Option<&'a ModelCell>, Option<&'a ModelCell>) {
+) -> (Option<&'a LaneCell>, Option<&'a LaneCell>) {
     let lane_models = models.iter().filter(|m| &*m.model == lane);
     let dated = lane_models
         .clone()

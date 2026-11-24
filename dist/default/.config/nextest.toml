@@ -1,3 +1,42 @@
+# D-PERF-TESTS-GATE + owner decision 3a: the perf-cap tests (ci/perf-cap-tests.txt, and only those)
+# never run in a gating test job. Every gating profile excludes them (the default profile's
+# `default-filter`; CI's `loop` profile inherits it), and the `perf` profile runs exactly them (CI's
+# non-gating `perf-caps` job, `--profile perf`). There they run one at a time in the `perf-cap`
+# group and are retried twice: a wall-clock or memory cap measured on a shared Spot runner that
+# passes on a retry passes, and nextest reports it FLAKY. All three filters below are generated from
+# the list, one `(binary_id & test)` pair per line, no wildcard; busbar-ci-checks
+# `perf_cap_tests_tests` fails if any of them and the list differ.
+[profile.default]
+default-filter = '''
+not (
+(binary_id(=busbar-default::cap_perf_streams_2000) & test(=cap_perf_streams_2000))
+| (binary_id(=busbar-default::e2e_idle_connection_memory) & test(=e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
+| (binary_id(=busbar-default::bin/busbar) & test(=native_retained_memory::a_served_priced_call_leaves_no_memory_behind))
+| (binary_id(=busbar-default::bin/busbar) & test(=native_listener_fixture::native_listener_fixture_gives_back_every_finished_calls_admission_promptly))
+)
+'''
+
+[profile.perf]
+default-filter = '''
+(binary_id(=busbar-default::cap_perf_streams_2000) & test(=cap_perf_streams_2000))
+| (binary_id(=busbar-default::e2e_idle_connection_memory) & test(=e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
+| (binary_id(=busbar-default::bin/busbar) & test(=native_retained_memory::a_served_priced_call_leaves_no_memory_behind))
+| (binary_id(=busbar-default::bin/busbar) & test(=native_listener_fixture::native_listener_fixture_gives_back_every_finished_calls_admission_promptly))
+'''
+
+[test-groups]
+"perf-cap" = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = '''
+(binary_id(=busbar-default::cap_perf_streams_2000) & test(=cap_perf_streams_2000))
+| (binary_id(=busbar-default::e2e_idle_connection_memory) & test(=e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
+| (binary_id(=busbar-default::bin/busbar) & test(=native_retained_memory::a_served_priced_call_leaves_no_memory_behind))
+| (binary_id(=busbar-default::bin/busbar) & test(=native_listener_fixture::native_listener_fixture_gives_back_every_finished_calls_admission_promptly))
+'''
+test-group = "perf-cap"
+retries = 2
+
 # The per-request work-budget gate prints its counts (`WORK-COUNT section=<s> <item>=<n>`) for
 # perf/work-budget.toml; show them in the log when it passes, not only when it fails.
 [[profile.default.overrides]]
@@ -9,3 +48,12 @@ success-output = "immediate"
 [[profile.default.overrides]]
 filter = 'binary(cap_perf_streams_2000)'
 threads-required = "num-test-threads"
+
+# The gating load smoke (PROD-READINESS, tests/e2e_load_smoke.rs) runs about 95 s by design (boot,
+# warm, 60 s of load at c=8, a 30 s memory watch). It is not a perf cap (not in ci/perf-cap-tests.txt):
+# it gates. Its clients and the node take four threads' worth of the runner, and it is given a stated
+# limit instead of whatever slow-timeout a profile sets: marked slow at 120 s, stopped at 240 s.
+[[profile.default.overrides]]
+filter = 'binary(e2e_load_smoke)'
+threads-required = 4
+slow-timeout = { period = "120s", terminate-after = 2 }

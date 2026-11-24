@@ -11,7 +11,7 @@ use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::records::{tag, Full, RecErr, Records, U32Rec, Writer};
 
 use crate::auth::{
-    FrameIn, FrameOut, IssuedShape, Lines as _, LoginIn, ServeIn, ServeOut, UpstreamIn,
+    AuthIn, FrameIn, FrameOut, IssuedShape, Lines as _, LoginIn, ServeIn, ServeOut, UpstreamIn,
 };
 
 /// The longest id prefix a shape may carry, the id length ceiling and the secret length range (IF §8.3).
@@ -100,8 +100,32 @@ pub fn decode_issued_shape(
     }
 }
 
-/// login. BEGIN: L_RETURN_TO, L_REDIRECT_URI, L_STATE_KEY, L_CODE_CHALLENGE, L_NONCE, L_CONNECT?, L_SCOPE?.
-/// COMPLETE: L_CALLBACK_QUERY, L_STATE, L_REDIRECT_URI, L_CODE_VERIFIER, L_NONCE, L_CONNECT?.
+/// verify_io: Q_METHOD, Q_PATH, Q_QUERY, Q_AUTHORITY, PAIR* (headers), Q_PEER, Q_TLS_CERT, Q_BODY, Q_ISSUED?
+/// (only after a lookup), then FACT(F_NOW_S): `AuthReq`'s fields in order (D-AUTH-VERIFY-IO).
+pub fn encode_verify_io(
+    w: &mut impl Writer,
+    r: &AuthIn<'_>,
+    issued: Option<&[u8]>,
+) -> Result<(), Full> {
+    w.put_text(t::Q_METHOD, r.method)?;
+    w.put_text(t::Q_PATH, r.path)?;
+    w.put_text(t::Q_QUERY, r.query)?;
+    w.put_text(t::Q_AUTHORITY, r.authority)?;
+    for h in r.headers {
+        w.put_pair(tag::PAIR, h.name.get(), h.value.get())?;
+    }
+    w.put_text(t::Q_PEER, r.peer)?;
+    w.put(t::Q_TLS_CERT, r.tls_peer_cert)?;
+    w.put(t::Q_BODY, r.body)?;
+    if let Some(id) = issued {
+        w.put(t::Q_ISSUED, id)?;
+    }
+    w.put_fact(abi::F_NOW_S, r.now_s)
+}
+
+/// login. BEGIN: L_RETURN_TO, L_REDIRECT_URI, L_STATE_KEY, L_NONCE, L_CONNECT?, L_SCOPE?.
+/// COMPLETE: L_CALLBACK_QUERY, L_STATE, L_REDIRECT_URI, L_NONCE, L_CONNECT?. Core sends no PKCE value: a plugin
+/// that needs one mints its own and keeps it in its sealed STATE.
 /// CREDENTIAL: L_USERNAME, L_PASSWORD.
 pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
     match *l {
@@ -109,7 +133,6 @@ pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
             return_to,
             redirect_uri,
             state_key,
-            code_challenge,
             nonce,
             connect,
             scope,
@@ -117,7 +140,6 @@ pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
             w.put_text(t::L_RETURN_TO, return_to)?;
             w.put_text(t::L_REDIRECT_URI, redirect_uri)?;
             w.put_text(t::L_STATE_KEY, state_key)?;
-            w.put_text(t::L_CODE_CHALLENGE, code_challenge)?;
             w.put_text(t::L_NONCE, nonce)?;
             if let Some(c) = connect {
                 w.put_text(t::L_CONNECT, c)?;
@@ -131,14 +153,12 @@ pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
             callback_query,
             state,
             redirect_uri,
-            code_verifier,
             nonce,
             connect,
         } => {
             w.put_text(t::L_CALLBACK_QUERY, callback_query)?;
             w.put(t::L_STATE, state)?;
             w.put_text(t::L_REDIRECT_URI, redirect_uri)?;
-            w.put_text(t::L_CODE_VERIFIER, code_verifier)?;
             w.put_text(t::L_NONCE, nonce)?;
             if let Some(c) = connect {
                 w.put_text(t::L_CONNECT, c)?;
@@ -293,6 +313,7 @@ mod tests {
     use super::*;
     use busbar_plugin_abi::auth::{self as abi, tag as t, IssuedShapeRec};
     use busbar_plugin_abi::records::{tag, Reply, U32Rec};
+    use busbar_plugin_abi::types::{Bytes, Pair, Str};
 
     fn recs(r: &Reply) -> Vec<(u16, Vec<u8>)> {
         Records::new(r.as_bytes())
@@ -315,13 +336,76 @@ mod tests {
         b
     }
 
+    fn auth_in<'a>(headers: &'a [Pair<'a>]) -> AuthIn<'a> {
+        AuthIn {
+            method: "POST",
+            path: "/v1/x",
+            query: "a=1",
+            authority: "gw.example",
+            headers,
+            peer: "10.0.0.1:443",
+            tls_peer_cert: b"cert",
+            body: b"{}",
+            now_s: 1_700_000_000,
+        }
+    }
+
+    #[test]
+    fn verify_io_writes_the_request_fields_in_order() {
+        let mut w = Reply::new();
+        encode_verify_io(&mut w, &auth_in(&[]), None).unwrap();
+        assert_eq!(
+            recs(&w),
+            vec![
+                (t::Q_METHOD, b"POST".to_vec()),
+                (t::Q_PATH, b"/v1/x".to_vec()),
+                (t::Q_QUERY, b"a=1".to_vec()),
+                (t::Q_AUTHORITY, b"gw.example".to_vec()),
+                (t::Q_PEER, b"10.0.0.1:443".to_vec()),
+                (t::Q_TLS_CERT, b"cert".to_vec()),
+                (t::Q_BODY, b"{}".to_vec()),
+                (tag::FACT, fact(abi::F_NOW_S, 1_700_000_000)),
+            ]
+        );
+    }
+
+    #[test]
+    fn verify_io_adds_q_issued_before_the_clock_only_after_a_lookup() {
+        let mut w = Reply::new();
+        encode_verify_io(&mut w, &auth_in(&[]), Some(b"AKIAEXAMPLE")).unwrap();
+        let got = recs(&w);
+        assert_eq!(got[7], (t::Q_ISSUED, b"AKIAEXAMPLE".to_vec()));
+        assert_eq!(got[8].0, tag::FACT);
+        assert_eq!(got.len(), 9);
+    }
+
+    #[test]
+    fn verify_io_writes_each_header_as_a_pair_between_authority_and_peer() {
+        let headers = [Pair {
+            name: Str::new("authorization"),
+            value: Bytes::new(b"Bearer x"),
+        }];
+        let mut w = Reply::new();
+        encode_verify_io(&mut w, &auth_in(&headers), None).unwrap();
+        assert_eq!(
+            tags(&w)[..6],
+            [
+                t::Q_METHOD,
+                t::Q_PATH,
+                t::Q_QUERY,
+                t::Q_AUTHORITY,
+                tag::PAIR,
+                t::Q_PEER
+            ]
+        );
+    }
+
     #[test]
     fn login_begin_writes_the_core_minted_inputs_and_the_optional_pair() {
         let begin = |connect, scope| LoginIn::Begin {
             return_to: "/after",
             redirect_uri: "https://gw/cb",
             state_key: "sk",
-            code_challenge: "ch",
             nonce: "n",
             connect,
             scope,
@@ -334,15 +418,14 @@ mod tests {
                 t::L_RETURN_TO,
                 t::L_REDIRECT_URI,
                 t::L_STATE_KEY,
-                t::L_CODE_CHALLENGE,
                 t::L_NONCE
             ]
         );
         let mut w = Reply::new();
         encode_login(&mut w, &begin(Some("up"), Some("a b"))).unwrap();
         let got = recs(&w);
-        assert_eq!(got[5], (t::L_CONNECT, b"up".to_vec()));
-        assert_eq!(got[6], (t::L_SCOPE, b"a b".to_vec()));
+        assert_eq!(got[4], (t::L_CONNECT, b"up".to_vec()));
+        assert_eq!(got[5], (t::L_SCOPE, b"a b".to_vec()));
     }
 
     #[test]
@@ -354,7 +437,6 @@ mod tests {
                 callback_query: "code=1&state=2",
                 state: b"\x00\x01",
                 redirect_uri: "https://gw/cb",
-                code_verifier: "v",
                 nonce: "n",
                 connect: None,
             },
@@ -366,7 +448,6 @@ mod tests {
                 (t::L_CALLBACK_QUERY, b"code=1&state=2".to_vec()),
                 (t::L_STATE, vec![0, 1]),
                 (t::L_REDIRECT_URI, b"https://gw/cb".to_vec()),
-                (t::L_CODE_VERIFIER, b"v".to_vec()),
                 (t::L_NONCE, b"n".to_vec()),
             ]
         );

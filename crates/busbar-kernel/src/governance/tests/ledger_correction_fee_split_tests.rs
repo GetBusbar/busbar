@@ -110,7 +110,7 @@ fn a_custody_fee_split_reads_back_in_its_stored_order() {
 #[test]
 fn a_custody_cell_naming_one_model_era_twice_is_refused() {
     let counted = |era: BudgetEra| {
-        ModelCell::in_cohort(
+        LaneCell::in_cohort(
             "m".into(),
             era,
             BTreeMap::from([("input".to_owned(), Count::from_integer(1).unwrap())]),
@@ -179,7 +179,7 @@ fn correction_custody_transfers_model_and_fee_debt_only_within_the_same_day() {
                 Count::from_integer(i128::from(count)).unwrap(),
             )]);
             cell.models.push(
-                ModelCell::in_cohort("m".into(), cohort, units, BTreeMap::new(), BTreeMap::new())
+                LaneCell::in_cohort("m".into(), cohort, units, BTreeMap::new(), BTreeMap::new())
                     .unwrap(),
             );
             for _ in 0..count {

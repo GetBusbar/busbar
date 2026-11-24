@@ -5,8 +5,6 @@ use busbar_contract::json::JsonValueTrait as _;
 
 use busbar_contract::json;
 
-use crate::test_common as common;
-
 const AUDIENCE: &str = "api://admin-cache-flush";
 /// The omitted instance's own issuer: a token it verifies is not the first position's (another
 /// issuer is `NOT_MINE` there), so the admin walk reaches it.
@@ -30,10 +28,7 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
 
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
@@ -44,8 +39,6 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
     );
     let mut document = json::json!({
         "providers": {},
-        // The identity providers' key set is a loopback JWKS (docs/configuration.md
-        // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
@@ -56,14 +49,15 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["identity-providers"]["test-scope-module"] = json::json!({
-        "module": oidc_module,
-        "settings": common::credentials::settings(AUDIENCE),
+        "module": verifier_module,
+        "settings": crate::distribution::fixture_verifier::settings(AUDIENCE),
         "max_admin_scope": "full",
     });
-    let mut omitted_settings = common::credentials::settings("api://omitted-cache");
+    let mut omitted_settings =
+        crate::distribution::fixture_verifier::settings("api://omitted-cache");
     omitted_settings.insert("issuer".into(), serde_json::json!(OMITTED_ISSUER));
     document["identity-providers"]["omitted"] = json::json!({
-        "module": oidc_module,
+        "module": verifier_module,
         "settings": omitted_settings,
         "max_admin_scope": "full",
     });
@@ -81,14 +75,19 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
     )
     .await;
 
-    let target_token = common::credentials::token_for("cache-target", &["admins"], AUDIENCE);
-    let omitted_token = common::credentials::token_with_claims(
+    let target_token =
+        crate::distribution::fixture_verifier::token_for("cache-target", &["admins"], AUDIENCE);
+    let omitted_token = crate::distribution::fixture_verifier::token_with_claims(
         "cache-omitted",
         &["admins"],
         "api://omitted-cache",
-        serde_json::json!({ "iss": OMITTED_ISSUER }),
+        json::parse_foreign(
+            &json::to_vec(&json::json!({ "iss": OMITTED_ISSUER })).expect("the claims are JSON"),
+        )
+        .expect("the claims read as the signer's"),
     );
-    let viewer = common::credentials::token_for("cache-viewer", &["viewers"], AUDIENCE);
+    let viewer =
+        crate::distribution::fixture_verifier::token_for("cache-viewer", &["viewers"], AUDIENCE);
 
     let served = prepared.serve(app).await;
     let (addr, serving, _book) = served.into_parts();

@@ -4,31 +4,24 @@
 //! Hosted login over the native `kind: auth` image (MIN-3): the kernel serves no native hosted
 //! login, so a `browser_login:` ask on that image is refused at boot and a verifier-only provider
 //! is no login method. The login pages, cookie and callback rules themselves are proven where they
-//! live, in `busbar-core-oauth2` (`tests/hosted_login_tests.rs`).
+//! live, in `busbar-core-oauth2` (`tests/hosted_login_tests.rs`). The native image is the neutral
+//! fixture verifier (`crate::distribution::fixture_verifier`): the refusal is core's, whatever
+//! image answers the module word.
 
-use super::{application_with_auth_plugin, issuer, plugins, try_application_with_auth_plugin};
+use super::{application_with_auth_plugin, try_application_with_auth_plugin};
+use crate::distribution::fixture_verifier;
 use busbar_contract::json::{self, JsonValueTrait as _};
 
-/// The deployment document: each `(name, button)` is a provider over the pinned OIDC image; a
+/// The deployment document: each `(name, button)` is a provider over the fixture verifier image; a
 /// button carries the empty `browser_login` block that asks for hosted login.
 fn deployment(methods: &[(&str, bool)], library: &std::path::Path) -> serde_json::Value {
     let module = crate::root::test_plugins::native_image(library).name;
-    let secrets = plugins::scratch(&format!(
-        "oauth-hosted-provider-{}",
-        busbar_kernel::door::op_id().counter()
-    ));
-    let secret = secrets.join("client-secret");
-    std::fs::write(&secret, "oauth-hosted-test-client-secret")
-        .expect("write confidential-client input");
-    let settings = issuer::settings("oauth-hosted");
+    let settings = fixture_verifier::settings("oauth-hosted");
     let mut definitions = serde_json::Map::new();
     for (name, button) in methods {
         let mut provider = serde_json::json!({"module":module,"settings":settings});
         if *button {
-            // KR-I9: the login client's credentials are the instance's settings; the empty
-            // `browser_login` block is the button.
-            provider["settings"]["client_id"] = serde_json::json!("oauth-hosted");
-            provider["settings"]["client_secret"] = serde_json::json!({"file": secret});
+            // The empty `browser_login` block is the button.
             provider["browser_login"] = serde_json::json!({});
         }
         definitions.insert((*name).into(), provider);
@@ -42,8 +35,7 @@ fn deployment(methods: &[(&str, bool)], library: &std::path::Path) -> serde_json
 
 async fn hosted(methods: &[(&str, bool)]) -> (String, tokio::task::JoinHandle<()>) {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let library =
-        plugins::token_verifier_cdylib_path().expect("build the actual pinned OIDC plugin");
+    let library = fixture_verifier::cdylib_path();
     let app = application_with_auth_plugin(deployment(methods, &library), &library).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -57,8 +49,7 @@ async fn hosted(methods: &[(&str, bool)]) -> (String, tokio::task::JoinHandle<()
 /// The refusal the product build gives a deployment that asks the native image for hosted login.
 async fn refused(methods: &[(&str, bool)]) -> String {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let library =
-        plugins::token_verifier_cdylib_path().expect("build the actual pinned OIDC plugin");
+    let library = fixture_verifier::cdylib_path();
     match try_application_with_auth_plugin(deployment(methods, &library), &library).await {
         Ok(_) => panic!("a native image's browser_login ask built with no hosted login served"),
         Err(refusal) => refusal,
@@ -110,19 +101,19 @@ async fn chooser_renders_0_1_n_buttons() {
             h0.abort();
         }
         "1" => {
-            let refusal = refused(&[("microsoft", true)]).await;
+            let refusal = refused(&[("corp-sso", true)]).await;
             assert!(
                 refusal.contains(
-                    "identity-providers.microsoft.browser_login: hosted login is not served for \
+                    "identity-providers.corp-sso.browser_login: hosted login is not served for \
                      the native `kind: auth` image '"
                 ) && refusal
-                    .contains("'; remove `browser_login` to use 'microsoft' as a verifier only"),
+                    .contains("'; remove `browser_login` to use 'corp-sso' as a verifier only"),
                 "the one browser_login method is refused, not served as a button: {refusal}"
             );
         }
         "n" => {
             let refusal = refused(&[
-                ("microsoft", true),
+                ("corp-sso", true),
                 ("second-sso", true),
                 ("headless-only", false),
             ])
@@ -154,7 +145,7 @@ async fn gui_off_method_still_works_via_post() {
 
 #[tokio::test]
 async fn api_json_path_stays_json_not_html() {
-    let (base, handle) = hosted(&[("microsoft", false)]).await;
+    let (base, handle) = hosted(&[("corp-sso", false)]).await;
     let client = reqwest::Client::new();
     let r = client
         .post(format!("{base}/auth/token"))

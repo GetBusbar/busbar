@@ -461,17 +461,17 @@ fn the_engines_own_versions_agree_and_are_remembered() {
     assert!(!agreed.knows_core(CORE_CONTRACT.speaks.second + 1));
 }
 
-/// The pre-capability stamp on the 602236ffc0 development line still passes real admission.
+/// The d72b7282 development line predates the optional binding facts on this wire.
 #[test]
 fn the_plane_stamp_predating_structured_binding_facts_still_agrees() {
     let mut stamp = own_stamp();
     stamp.kind = KindCode::Plane as u32;
     stamp.core_abi = 2;
     stamp.core_minor = 0;
-    stamp.core_layout = 0x5cac_6883_2d92_579f;
+    stamp.core_layout = 0x4e55_7875_4a73_faf0;
     stamp.kind_abi = 1;
     stamp.kind_minor = 0;
-    stamp.layout = 0x4889_d548_f615_1d62;
+    stamp.layout = 0x9125_70f2_4e5e_734b;
     let accepted = agreed(&stamp, &CryptoFacts::FACADE).expect("the pre-capability plane stamp");
     assert_eq!(accepted.kind, KindCode::Plane);
     assert_eq!((accepted.core_second, accepted.kind_second), (0, 0));

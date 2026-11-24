@@ -15,7 +15,7 @@ const DAY: u64 = busbar_kernel::governance::METERING_BUCKET_SECS;
 const D1: u64 = 19_723 * DAY;
 const D2: u64 = D1 + DAY;
 
-fn cost() -> Arc<busbar_kernel::cost::CostModel> {
+fn cost() -> Arc<busbar_kernel::cost::CostBasis> {
     let rates = std::collections::BTreeMap::from([(
         LANE.to_string(),
         busbar_kernel::config::RateEntryCfg {
@@ -26,7 +26,7 @@ fn cost() -> Arc<busbar_kernel::cost::CostModel> {
             ..Default::default()
         },
     )]);
-    Arc::new(busbar_kernel::cost::CostModel::resolve_parts(
+    Arc::new(busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&rates),
         0,
         &std::collections::BTreeMap::new(),
@@ -44,14 +44,10 @@ fn row(
     MeteringRow {
         pricing: None,
         scale: 0,
-        usage_units: Default::default(),
+        usage_units: std::collections::BTreeMap::from([("input".to_string(), tokens)]),
         key_id: key.into(),
         model: model.into(),
         provider: provider.into(),
-        tokens_input: tokens,
-        tokens_output: 0,
-        tokens_cache_read: 0,
-        tokens_cache_write: 0,
         requests,
         billable_requests: requests,
         key_group_at_use: group.into(),
@@ -261,6 +257,10 @@ static SERIES_PLANE: busbar_kernel::plane_driver::registry::PlaneDecl =
             record_attributes: &[],
             caller_credential_refusal: None,
             metric_labels: &[],
+            member_paths: &[],
+            member_set_paths: &[],
+            words: busbar_contract::member_set::MemberSetWords::CORE,
+            want_keys: &[],
         },
         wire_format_names: |_| &[],
         provider_dialects: |_| &[],

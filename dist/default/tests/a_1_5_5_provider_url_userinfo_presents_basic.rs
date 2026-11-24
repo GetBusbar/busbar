@@ -46,7 +46,7 @@ fn upstream() -> (u16, Arc<Mutex<Vec<String>>>) {
     let port = listener.local_addr().expect("its address").port();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let kept = seen.clone();
-    let body = serde_json::json!({
+    let body = json::json!({
         "id": "chatcmpl-userinfo", "object": "chat.completion", "created": 1,
         "model": "test-model",
         "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},

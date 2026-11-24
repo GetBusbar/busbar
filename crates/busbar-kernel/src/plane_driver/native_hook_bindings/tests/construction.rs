@@ -262,7 +262,7 @@ fn fixture_tables(
     calls: &Calls<'_>,
     global: &[String],
     section: &[String],
-    pool: Option<&crate::config::PoolCfg>,
+    pool: Option<&crate::config::member_sets::MemberSetCfg>,
 ) -> Result<WalkTables, String> {
     let walks = pool
         .map(|config| WalkBinding::Registration {
@@ -309,7 +309,7 @@ fn scope_priority_and_group_selection_are_frozen_without_candidate_scope_guessin
         .map(|name| (name.clone(), opened(1 << POINT_ROUTE, 0, &[])))
         .collect();
     let words = BTreeMap::new();
-    let pool = crate::config::PoolCfg {
+    let pool = crate::config::member_sets::MemberSetCfg {
         gates: vec!["pool".into()],
         ..Default::default()
     };
@@ -387,7 +387,7 @@ fn rewrites_keep_scope_order_and_taps_keep_declared_phases() {
         })
         .collect();
     let words = BTreeMap::new();
-    let pool = crate::config::PoolCfg {
+    let pool = crate::config::member_sets::MemberSetCfg {
         gates: vec!["pool".into()],
         ..Default::default()
     };
@@ -529,7 +529,7 @@ fn configured_strategy_disambiguates_by_admitted_identity_and_default_does_not_o
         calls.strategy("rank").unwrap().strategy.as_deref(),
         Some("rank")
     );
-    let pool = crate::config::PoolCfg::default();
+    let pool = crate::config::member_sets::MemberSetCfg::default();
     assert_eq!(
         fixture_tables(&calls, &[], &[], Some(&pool))
             .unwrap()
@@ -539,7 +539,7 @@ fn configured_strategy_disambiguates_by_admitted_identity_and_default_does_not_o
             .strategy,
         None
     );
-    let pool = crate::config::PoolCfg {
+    let pool = crate::config::member_sets::MemberSetCfg {
         base_named: true,
         ..pool
     };
@@ -561,8 +561,8 @@ fn implicit_strategy_plan_deduplicates_pool_and_fallback_words_before_any_open()
     let words = [("rank-image".into(), vec![Box::from("rank")])]
         .into_iter()
         .collect();
-    let pool = crate::config::PoolCfg {
-        policy: crate::config::PoolPolicy::Named("rank".into()),
+    let pool = crate::config::member_sets::MemberSetCfg {
+        policy: crate::config::MemberSetPolicy::Named("rank".into()),
         base_named: true,
         gates: vec!["guard".into()],
         ..Default::default()
@@ -583,8 +583,8 @@ fn implicit_strategy_plan_deduplicates_pool_and_fallback_words_before_any_open()
 
 #[test]
 fn implicit_strategy_plan_checks_all_images_and_respects_named_instance_identity() {
-    let pool = crate::config::PoolCfg {
-        policy: crate::config::PoolPolicy::Named("rank".into()),
+    let pool = crate::config::member_sets::MemberSetCfg {
+        policy: crate::config::MemberSetPolicy::Named("rank".into()),
         base_named: true,
         ..Default::default()
     };
@@ -630,8 +630,8 @@ fn inherited_default_suppresses_unused_strategy_but_keeps_its_live_fallback() {
     let words = [("fallback-image".into(), vec![Box::from("fallback-rank")])]
         .into_iter()
         .collect();
-    let mut pool = crate::config::PoolCfg {
-        policy: crate::config::PoolPolicy::Named("unused-unknown".into()),
+    let mut pool = crate::config::member_sets::MemberSetCfg {
+        policy: crate::config::MemberSetPolicy::Named("unused-unknown".into()),
         ..Default::default()
     };
     assert_eq!(
@@ -658,7 +658,7 @@ fn typed_walk_tables_keep_named_pools_direct_models_and_registration_distinct() 
         .keys()
         .map(|name| (name.clone(), opened(1 << POINT_ROUTE, 0, &[])))
         .collect();
-    let pool = |gate: &str| crate::config::PoolCfg {
+    let pool = |gate: &str| crate::config::member_sets::MemberSetCfg {
         gates: vec![gate.into()],
         ..Default::default()
     };
@@ -740,7 +740,7 @@ fn pool_only_enforcement_and_ports_stay_in_their_instance_generation() {
         Vec::new(),
         vec![WalkBinding::NamedMemberSet {
             name: "pool".into(),
-            config: crate::config::PoolCfg {
+            config: crate::config::member_sets::MemberSetCfg {
                 gates: vec!["guard".into()],
                 ..Default::default()
             },
@@ -807,8 +807,8 @@ fn one_frozen_plan_opens_and_selects_each_pools_own_strategy_port() {
             .into_iter()
             .map(|name| WalkBinding::NamedMemberSet {
                 name: name.into(),
-                config: crate::config::PoolCfg {
-                    policy: crate::config::PoolPolicy::Named(name.into()),
+                config: crate::config::member_sets::MemberSetCfg {
+                    policy: crate::config::MemberSetPolicy::Named(name.into()),
                     base_named: true,
                     ..Default::default()
                 },
@@ -886,11 +886,12 @@ fn registration_catalog() -> crate::plane_driver::provider_catalog::CatalogPlan 
     CatalogPlan {
         instance: "seat".into(),
         image: "plane-image".into(),
+        words: busbar_contract::member_set::MemberSetWords::CORE,
         member_sets: BTreeMap::from([(
             "walk:pool:seat".to_owned(),
             CatalogMemberSet {
                 kind: RouteKind::NamedMemberSet("seat".into()),
-                config: crate::config::PoolCfg {
+                config: crate::config::member_sets::MemberSetCfg {
                     gates: vec!["guard".into()],
                     ..Default::default()
                 },
@@ -924,7 +925,7 @@ async fn owned_capture_survives_consumed_config_and_binds_only_late_candidate_se
             .await
             .unwrap(),
     );
-    let cost = Arc::new(CostModel::resolve_parts(None, 0, &BTreeMap::new()));
+    let cost = Arc::new(CostBasis::resolve_parts(None, 0, &BTreeMap::new()));
     let amendments = Arc::new(NodeAmendments::new());
     let ports = [("guard".into(), opened(1 << POINT_ROUTE, 0, &[]))]
         .into_iter()
@@ -981,12 +982,13 @@ fn seat_catalog(instance: &str) -> crate::plane_driver::provider_catalog::Catalo
     CatalogPlan {
         instance: instance.into(),
         image: "plane-image".into(),
+        words: busbar_contract::member_set::MemberSetWords::CORE,
         member_sets: BTreeMap::from([
             (
                 "walk:pool:e2e".to_owned(),
                 CatalogMemberSet {
                     kind: RouteKind::NamedMemberSet("e2e".into()),
-                    config: crate::config::PoolCfg {
+                    config: crate::config::member_sets::MemberSetCfg {
                         gates: vec!["own".into()],
                         ..Default::default()
                     },
@@ -1052,7 +1054,7 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
             &ports,
             &BTreeMap::new(),
             governance,
-            Arc::new(CostModel::resolve_parts(None, 0, &BTreeMap::new())),
+            Arc::new(CostBasis::resolve_parts(None, 0, &BTreeMap::new())),
             Arc::new(NodeAmendments::new()),
         )
         .unwrap();
@@ -1061,7 +1063,7 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
             route: 17,
             member_set: pool,
             container: "",
-            dialect: "openai",
+            dialect: "alpha",
             principal: None,
             key: None,
             request_id: 1,
@@ -1087,7 +1089,7 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
     );
 }
 
-/// DES-a2a-rq C1 (PRD-5): a `prompt: rw` hook that names no `on_error` fails closed; every other grant keeps
+/// DES-plane-rq C1 (PRD-5): a `prompt: rw` hook that names no `on_error` fails closed; every other grant keeps
 /// `nothing`, and an explicit `on_error` always wins.
 #[test]
 fn a_prompt_rw_hook_without_on_error_fails_closed() {
@@ -1145,7 +1147,7 @@ fn an_output_gate_attached_where_no_plane_states_output_is_refused() {
         opened: &ports,
         words: &words,
     };
-    let pool = crate::config::PoolCfg {
+    let pool = crate::config::member_sets::MemberSetCfg {
         gates: vec!["screen".into()],
         ..Default::default()
     };
@@ -1181,22 +1183,23 @@ fn an_output_gate_binds_where_the_plane_states_output_and_costs_nothing_elsewher
         .map(|name| (name.clone(), opened(1 << POINT_ROUTE, FB_WANTS_PROMPT, &[])))
         .collect::<BTreeMap<_, _>>();
     let words = BTreeMap::new();
-    let pool = crate::config::PoolCfg {
+    let pool = crate::config::member_sets::MemberSetCfg {
         gates: vec!["screen".into()],
         ..Default::default()
     };
-    let bind = |global: Vec<String>, pool: Option<&crate::config::PoolCfg>, output| {
-        let walks = pool
-            .map(|config| WalkBinding::Registration {
-                member_set: "fixture-pool".into(),
-                config: config.clone(),
-            })
-            .into_iter()
-            .collect();
-        WalkPlan::new(global, vec!["guard".into()], walks)
-            .unwrap()
-            .bind(&hooks, &ports, &words, output)
-    };
+    let bind =
+        |global: Vec<String>, pool: Option<&crate::config::member_sets::MemberSetCfg>, output| {
+            let walks = pool
+                .map(|config| WalkBinding::Registration {
+                    member_set: "fixture-pool".into(),
+                    config: config.clone(),
+                })
+                .into_iter()
+                .collect();
+            WalkPlan::new(global, vec!["guard".into()], walks)
+                .unwrap()
+                .bind(&hooks, &ports, &words, output)
+        };
     let groups = BTreeMap::new();
     for (global, pool, scope) in [
         (vec!["screen".into()], None, ""),

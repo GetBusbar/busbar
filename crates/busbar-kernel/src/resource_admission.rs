@@ -13,7 +13,8 @@ use std::sync::Arc;
 use busbar_contract::records::{ScopeRef, VirtualKey};
 use busbar_contract::secure::SecureVec;
 use busbar_contract::services::{Caller, Incarnation};
-use busbar_plugin_abi::plane::{CARRIER_DEFAULT, CARRIER_HTTP, OUTBOUND_DEFAULT};
+use busbar_plugin_abi::plane::{CARRIER_DEFAULT, OUTBOUND_DEFAULT};
+use busbar_ports::plane::{core_carrier, route_who};
 
 use crate::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotError};
 use crate::plane_driver::port_egress::Targets;
@@ -166,11 +167,11 @@ impl ResourceInventory {
                     .into_iter()
                     .map(|f| ForwardFact {
                         descriptor: f.descriptor,
-                        member_set: f.pool.into(),
+                        member_set: f.group.into(),
                         member: f.member.into(),
                         upstream: f.upstream.into(),
-                        wire_format: f.dialect.into(),
-                        wire_name: f.model.into(),
+                        wire_format: f.protocol.into(),
+                        wire_name: f.upstream_name.into(),
                         method: f.method.into(),
                         target: f.target.into(),
                     })
@@ -259,8 +260,12 @@ impl ResourceInventory {
                 // actual configured destination association; no name/URL inference.
                 let projected =
                     targets(&forward.member_set, &forward.member).ok_or(ResourceError::Upstream)?;
-                if projected.identity != TargetIdentity::Registration {
-                    return Err(ResourceError::Unsupported);
+                match &projected.identity {
+                    TargetIdentity::Catalog { .. } => return Err(ResourceError::Unsupported),
+                    TargetIdentity::RegistrationDialect(word) if word != &forward.wire_format => {
+                        return Err(ResourceError::Upstream);
+                    }
+                    TargetIdentity::Registration | TargetIdentity::RegistrationDialect(_) => {}
                 }
                 for value in [&*forward.wire_format, &*forward.wire_name] {
                     if value.len() > MAX_VALUE || value.chars().any(char::is_control) {
@@ -358,8 +363,8 @@ impl ResourceInventory {
             || mounted.resource_kinds.is_empty()
             || mounted.resource_kinds.len() > MAX_KINDS
             || mounted.flags != 0
-            || mounted.auth != busbar_plugin_abi::plane::AUTH_PRINCIPAL
-            || mounted.effective != busbar_plugin_abi::plane::AUTH_PRINCIPAL
+            || mounted.auth != route_who::PRINCIPAL
+            || mounted.effective != route_who::PRINCIPAL
         {
             return Err(ResourceError::Binding);
         }
@@ -646,6 +651,13 @@ impl SelectedResources {
                 .iter()
                 .all(|(kind, value)| grants.permits(kind, value))
     }
+    /// Every selected `(kind, value)` tuple, as opaque text: what a credential core issued for one
+    /// resource is judged against (`auth::native_ticket::issued_selection_admits`).
+    pub fn scopes(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.scopes
+            .iter()
+            .map(|(kind, value)| (kind.as_str(), value.as_str()))
+    }
     /// The admitted descriptors of the selected tuples only.
     fn selected_descriptors(&self) -> impl Iterator<Item = &AdmittedForwardDescriptor> {
         self.inventory
@@ -798,7 +810,7 @@ impl BoundForward {
             || wire_format != self.descriptor.wire_format.as_ref()
             || wire_name != self.descriptor.wire_name.as_ref()
             || exchange.id != 0
-            || !matches!(exchange.carrier, CARRIER_DEFAULT | CARRIER_HTTP)
+            || !matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP)
             || exchange.outbound != OUTBOUND_DEFAULT
             || exchange.scope.is_some()
             || !exchange.msgs.is_empty()

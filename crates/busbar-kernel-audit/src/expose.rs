@@ -432,7 +432,7 @@ pub fn notary_key_json(node_seq: u64, record: &NotaryKeyRecord) -> String {
     out.push(',');
     push_json_string(&mut out, "linked_ms");
     out.push(':');
-    push_json_fmt(&mut out, format_args!("{}", record.linked_ms));
+    push_json_fmt(&mut out, format_args!("{}", record.chained_ms));
     out.push(',');
     member_str(&mut out, "prev_hash", &prev);
     out.push(',');

@@ -29,6 +29,7 @@ fn keyset() -> DelegateKeyset {
 
 fn delegated() -> DelegatedMintPolicy {
     DelegatedMintPolicy {
+        instances: Default::default(),
         principals: DelegatedPrincipalsCfg {
             labels: std::collections::BTreeMap::from([(LABEL.0.into(), LABEL.1.into())]),
             ..Default::default()

@@ -11,6 +11,37 @@ boot: no plugin route may claim `/auth/delegate` or any path under it. They appl
 transport rule as `/auth/token`: there is no extra plaintext-leg refusal on these routes, so a
 deployment that terminates TLS in front of Busbar works unchanged.
 
+## One token for one job
+
+For a support assistant, keep the root key on the application backend. Give the root key the `delegator: support` label and grant it the support pool. On a deployment with a signing key, the following auth policy fragment permits that backend to issue short-lived delegates:
+
+```yaml
+auth:
+  chain: [keys]
+  signing_key: { file: /run/secrets/busbar-signing-key }
+  policy:
+    delegated_mint:
+      enabled: true
+      principals: { labels: { delegator: support } }
+      max_ttl: 15m
+groups:
+  support-run-42:
+    limits:
+      - { budget: 250, per: total }
+```
+
+For one run, the backend sends `POST /auth/delegate` with its own bearer credential and this JSON body. The models plane's scope kind is `pool`. The root must already hold the named pool.
+
+```json
+{"scopes":{"pool":["support"]},"ttl_secs":300}
+```
+
+Hand only the returned `token` to the browser or sub-agent. It can use the support pool for up to five minutes. For a per-run budget, assign a dedicated root key to the run's group (here, `support-run-42`) and configure rates for the work. Its delegates spend against that group's total budget of 250 minor units. Delegates of a shared root share its limits. A separate spend ceiling on the sub-agent token itself is unavailable: any mint requesting `spend_ceiling_micros`, or any mint under `require_ceiling: true`, returns `403 BUSBAR-4055`.
+
+See [budget enforcement by unit](configuration.md#groups) for what happens to admitted work as usage arrives.
+
+Mint a separate token for a partner job and retain its returned `id` on the backend. End that job with `DELETE /auth/delegate/{id}`. Revoking a delegate also invalidates tokens descended from it. A delegate can revoke itself or a child it minted directly. A root key can revoke any of its delegates. This lets you end one partner's access while other jobs continue.
+
 ## Who may call
 
 The caller presents a stored key (`bbk_...`) or a delegate (`bbd_...`) as a bearer credential,
@@ -28,7 +59,7 @@ Request body (JSON, unknown fields refused):
 | `scopes` | object | yes | Per scope kind (a kind a loaded plane declares), the explicit, non-empty list of items asked for. Never `*`. Every item must be one the caller holds. |
 | `ttl_secs` | integer | yes | Lifetime in seconds: above zero and at most the smaller of `delegated_mint.max_ttl` and `auth.policy.max_ttl`. The expiry is also clamped to the caller's own. |
 | `audience` | string | no | When stated, must be the caller's own audience: a delegate keeps its caller's audience. |
-| `spend_ceiling_micros` | integer | no | A spend ceiling for the delegate, in micros of the bucket currency. |
+| `spend_ceiling_micros` | integer | no | Reserved for a token-specific ceiling. Omit it in this build. Any supplied amount is refused. |
 
 There is no `labels` field: a delegate's labels are its root key's.
 
@@ -68,7 +99,7 @@ carry no code.
 | `403` | `BUSBAR-4052` | mint | `audience` differs from the caller's own. |
 | `403` | `BUSBAR-4053` | mint | `ttl_secs` is zero or above the cap, or the caller has no time left. |
 | `403` | `BUSBAR-4054` | mint | The chain would exceed `delegated_mint.max_depth`. |
-| `403` | `BUSBAR-4055` | mint | The spend ceiling is refused (zero, above `max_ceiling_micros`, or required and absent). |
+| `403` | `BUSBAR-4055` | mint | The request asks for a spend ceiling or the policy requires one. The verifier cannot enforce a token-specific ceiling. |
 | `404` | none | revoke | The id is not a delegate of the caller's root key. |
 | `413` | `BUSBAR-4057` | mint | The encoded token would exceed 4096 bytes. |
 | `429` | `BUSBAR-4056` | both | The root key's per-node rate (`delegated_mint.rate`) is spent. |

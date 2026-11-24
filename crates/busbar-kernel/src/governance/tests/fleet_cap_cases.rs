@@ -19,7 +19,7 @@ async fn node(store: &Arc<CoreStore>) -> GovState {
 
 /// One admission on `node`, as a node's data path makes it: the fleet credit top-up
 /// (`RequestAllocation::prepare_fleet_caps`), then the synchronous admission.
-async fn admit_on(node: &GovState, cm: &CostModel, key: &VirtualKey, now: u64) -> bool {
+async fn admit_on(node: &GovState, cm: &CostBasis, key: &VirtualKey, now: u64) -> bool {
     node.prepare_fleet_caps(cm, key, "", now).await;
     node.try_admit(cm, key, "", now).is_ok()
 }
@@ -27,7 +27,7 @@ async fn admit_on(node: &GovState, cm: &CostModel, key: &VirtualKey, now: u64) -
 /// Alternate `attempts` admissions over the two nodes; the number the fleet admitted.
 async fn split_traffic(
     nodes: [&GovState; 2],
-    cm: &CostModel,
+    cm: &CostBasis,
     key: &VirtualKey,
     now: u64,
     attempts: usize,

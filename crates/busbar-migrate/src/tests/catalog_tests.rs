@@ -7,6 +7,7 @@
 //! ignored is dropped with one report line; an unchanged catalog plans no file.
 
 use std::cell::RefCell;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use crate::scratch::{facts, Scratch};
@@ -14,17 +15,17 @@ use crate::{plan, write, Facts, Inputs, Written};
 
 const CATALOG: &str = "\
 # upstreams
-anthropic:
-  protocol: anthropic
-  base_url: https://api.anthropic.com
+example:
+  protocol: alpha
+  base_url: https://api.example.com
   notes: billed monthly   # 1.5.5 ignored this
 ";
 
 const CATALOG_1_6: &str = "\
 # upstreams
-anthropic:
-  protocol: anthropic
-  base_url: https://api.anthropic.com
+example:
+  protocol: alpha
+  base_url: https://api.example.com
 ";
 
 #[test]
@@ -62,6 +63,7 @@ fn upgrade(scratch: &Scratch, config: &str, facts: &Facts) -> (Vec<String>, Opti
 fn a_catalog_key_1_5_5_ignored_is_dropped_into_a_new_catalog() {
     let scratch = Scratch::new();
     let source = scratch.file("providers.yaml", CATALOG);
+    #[cfg(unix)]
     std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
     let (report, handed) = upgrade(&scratch, "listen: x\nstore: {module: sqlite}\n", &facts());
     assert_eq!(
@@ -71,6 +73,8 @@ fn a_catalog_key_1_5_5_ignored_is_dropped_into_a_new_catalog() {
     );
     let written = scratch.dir().join("providers.busbar-1.6.yaml");
     assert_eq!(std::fs::read_to_string(&written).unwrap(), CATALOG_1_6);
+    // Windows has no mode bits: the new catalog takes the directory's inheritable ACEs.
+    #[cfg(unix)]
     assert_eq!(
         std::fs::metadata(&written).unwrap().permissions().mode() & 0o7777,
         0o600,
@@ -92,7 +96,7 @@ fn a_catalog_key_1_5_5_ignored_is_dropped_into_a_new_catalog() {
     assert_eq!(
         report
             .iter()
-            .filter(|line| line.contains("anthropic.notes: removed (1.5.5 ignored this catalog key"))
+            .filter(|line| line.contains("example.notes: removed (1.5.5 ignored this catalog key"))
             .count(),
         1,
         "{report:?}"

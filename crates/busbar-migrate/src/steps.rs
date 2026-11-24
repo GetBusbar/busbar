@@ -173,7 +173,7 @@ pub(crate) const STEPS: [Step; 1] = [Step {
 /// [`crate::version::detect`]); 1b and 1c fold the 1.5.5 overlay 1b read into the operator's text (itself a patch
 /// edit, checked by proof one), so core's passes read the folded document as template and
 /// interpolation alike; 1d runs core's own passes, the boundary moves the installed plugins declare
-/// ([`crate::moves`]), writes the store 1.5.5 implied, reports a missing `auth:` block without
+/// ([`crate::moves`]), core's own key renames from data ([`crate::key_moves`]), writes the store 1.5.5 implied, reports a missing `auth:` block without
 /// writing one (#358) and writes the acceptance of each listener 1.5.5 served to the network in
 /// plaintext ([`crate::carry_plaintext_listeners`], UD-22); 1k plans the providers catalog. The result is
 /// the patch writer's, over the operator's text, checked by proof one (in the writer) and proof two
@@ -202,14 +202,11 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
     };
     migrate_1_6::run(root, template.resolved(), work.facts, work.report)?;
     crate::moves::run(root, &work.facts.moves, work.report)?;
+    // Core's own former key spellings, from data (formats/1.5.5/key-moves.tsv), after the planes'
+    // moves: a plane's declared 1.5.5 path is matched as 1.5.5 wrote it.
+    crate::key_moves::run_shipped(root, work.report)?;
     catalog::carry_empty_library(root, &work.facts.moves, work.report);
     crate::body_cap::copy_body_cap(root, work.facts.moves.legacy.as_ref(), work.report)?;
-    crate::signed_routes::bind_signed_route(
-        root,
-        template.resolved(),
-        &work.facts.moves.signed_routes,
-        work.report,
-    )?;
     crate::secret_instances::name_modules(root, work.report)?;
     crate::operator_token::report_operator_tokens(
         template.resolved(),

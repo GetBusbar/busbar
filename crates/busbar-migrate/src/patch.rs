@@ -818,7 +818,11 @@ impl Writer<'_> {
         if let Some(path) = &self.unclaimed {
             return Err(unclaimed_refusal(self.shown, path));
         }
-        self.edits.sort_by_key(|edit| edit.at.start);
+        // At one offset an insertion goes before a replacement that starts there: a key added after
+        // its anchor lands where the next entry's lines start, so it precedes that entry even when
+        // the entry is re-emitted in place (a null `store:` that becomes a mapping).
+        self.edits
+            .sort_by_key(|edit| (edit.at.start, !edit.at.is_empty()));
         let mut out = String::with_capacity(self.text.len() + 256);
         let mut pos = 0;
         let mut last_start = 0;

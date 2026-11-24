@@ -11,10 +11,13 @@ use super::{core_field_paths, core_secret_paths, declared, Upstreams};
 fn consumed_core_prefixes_exclude_plugin_lift_authority() {
     let config = json!({"a/b": {"s": {"auth": {"bearer": "literal"}, "custom": "literal"}}});
     let paths = core_field_paths(&config, &["/a~1b/*"]).unwrap();
-    assert_eq!(paths.len(), 9);
+    // Every core-owned registration key, `base_url` (the library grammar's second spelling of `url`) among them:
+    // core reads it as the connection's url, so a plugin may not lift it any more than `url`.
+    assert_eq!(paths.len(), 10);
     for key in [
         "provider",
         "url",
+        "base_url",
         "command",
         "tls",
         "auth",
@@ -389,6 +392,7 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
     };
     let admitted = [plane];
     let referrer = crate::config::providers::Referrer {
+        registration_default: None,
         plane,
         admitted: &admitted,
     };
@@ -472,4 +476,69 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
 
     // Without a library, a reference names nothing configured: refused, never served.
     assert!(declared("p", &plain, &["/servers/*"], &anchor).is_err());
+}
+
+#[test]
+fn registrations_lend_the_backend_protocol_and_keep_its_authored_source() {
+    use crate::config::providers::{Library, LibraryPlane, Referrer};
+    use busbar_contract::json::JsonContainerTrait as _;
+
+    let shipped = json!({
+        "remote": {"protocol": "ag-ui", "url": "https://agent.test"},
+        "peer": {"protocol": "beta", "url": "https://agent.test"}
+    });
+    let deployed = json!({"remote": {}, "peer": {}});
+    let library = Library {
+        shipped: shipped.as_object().unwrap(),
+        deployed: deployed.as_object().unwrap(),
+    };
+    let plane = LibraryPlane {
+        block: "agents",
+        dialects: &["ag-ui", "beta"],
+        schema: None,
+    };
+    let admitted = [plane];
+    let referrer = Referrer {
+        plane,
+        admitted: &admitted,
+        registration_default: Some("beta"),
+    };
+    let config = json!({"agents": {
+        "one": {"provider": "remote"},
+        "two": {"provider": "peer"},
+        "legacy": {"url": "https://agent.test"},
+        "explicit": {"url": "https://agent.test", "protocol": "ag-ui"}
+    }});
+    let mut split = super::declared_with_library(
+        "agents",
+        &config,
+        &["/agents/*"],
+        &library,
+        Some(&referrer),
+        &busbar_contract::secret_ref::Sugars::default(),
+        &anchor,
+    )
+    .expect("resolve the registrations");
+    split
+        .resolve_bindings(&[], &[], &|_, _| 0)
+        .expect("bind the generation's definitions");
+    let targets = crate::plane_driver::port_egress::upstream_targets(
+        "agents",
+        Arc::new(split.definitions.clone()),
+    );
+    for (name, word) in [
+        ("one", "ag-ui"),
+        ("two", "beta"),
+        ("legacy", "beta"),
+        ("explicit", "ag-ui"),
+    ] {
+        assert_eq!(split.visible_bag["agents"][name], json!({"protocol": word}));
+        let qualified = format!("agents{}{name}", crate::governance::PLANE_LANE_SEP);
+        let target = targets("agents", &qualified).expect("a registered target");
+        assert_eq!(
+            target.identity,
+            crate::plane_driver::port_upstream::TargetIdentity::RegistrationDialect(word.into())
+        );
+    }
+    assert_eq!(split.reattach(&split.visible_bag).unwrap(), config);
 }

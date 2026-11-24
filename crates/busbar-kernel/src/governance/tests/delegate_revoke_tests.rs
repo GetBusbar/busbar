@@ -179,9 +179,12 @@ async fn a_stranger_root_and_a_forged_id_get_not_found_and_write_nothing() {
     let d = delegate(&key, &[], now, now + TTL);
     let owner = verify(&gov, &root_token, now).expect("root admitted");
     let stranger = verify(&gov, &stranger_token, now).expect("stranger admitted");
-    let mut forged = d.id.clone();
-    let last = forged.pop().expect("an id");
-    forged.push(if last == 'A' { 'B' } else { 'A' });
+    // One character of the MAC-covered body (expiry and random part) changed: the id's tail is the
+    // lineage tag, which the root check does not cover, so a change there would not forge it.
+    let mut forged: Vec<char> = d.id.chars().collect();
+    let at = crate::governance::delegate_token::DELEGATE_ID_PREFIX.len() + 16;
+    forged[at] = if forged[at] == 'A' { 'B' } else { 'A' };
+    let forged: String = forged.into_iter().collect();
     let before = revision(&gov).await;
 
     assert!(matches!(

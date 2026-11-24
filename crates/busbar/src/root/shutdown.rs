@@ -624,6 +624,15 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
 
     // [1] Requests, all under C1: every request-serving join, then plane cleanup.
     drain.enter(Phase::Requests);
+    // The process upkeep's native sweep (`LeaseTick`) ends at the listeners' stop, and every
+    // installed native entry holds its request's governed admission until a drive retires it.
+    // From here the drain drives them itself, through requests and settle, so a call that
+    // finishes during the drain gives its admission back and the settle wait for no live
+    // admission can be met; it stops before the audit phase's own custody drive below.
+    let (native_stop, native_stopped) = tokio::sync::watch::channel(false);
+    // Spawned by the node and adopted, like the other early-started joins: the join below is
+    // the one wait, bounded by `drain.bounded` under the seal cut.
+    let native_upkeep = DrainHandle::adopt(drain.node().spawn_native_upkeep(native_stopped));
     match drain.wait_requests(generation_workers.stop()).await {
         Outcome::Done(Ok(())) => {}
         Outcome::Done(Err(error)) => {
@@ -762,6 +771,12 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
             .await,
     ) {
         failures.push(error);
+    }
+    // The drain's own native upkeep ends at its next pass boundary, so the custody drive below
+    // is the only driver of the installed entries.
+    let _ = native_stop.send(true);
+    if let Joined::Done(Err(error)) = drain.bounded(Phase::Audit, native_upkeep, Cut::Seal).await {
+        failures.push(format!("native DATA upkeep failed: {error}"));
     }
     // Native DATA audit r2: Node drives its own installed native entries before the journal
     // and notary close. An entry still unresolved at the cut stays installed and is reported.

@@ -13,7 +13,7 @@ fn pinned(
             effective_from,
             effective_until: None,
             rate_card: crate::root::kernel::rate_card_from_config(
-                std::iter::empty::<(&str, busbar_contract::billing::RawTierRates)>(),
+                std::iter::empty::<(&str, busbar_contract::billing::ClassRates)>(),
                 0,
                 false,
             ),
@@ -32,7 +32,7 @@ fn configured(policy_epoch: u64) -> busbar_kernel_ledger::cost::Author {
 fn audit_rate_card_provenance_keeps_the_actual_key_across_peer_insertion() {
     use busbar_kernel_ledger::cost::{Author, EntryKey, History, PriceEntryDraft};
     let card = crate::root::kernel::rate_card_from_config(
-        std::iter::empty::<(&str, busbar_contract::billing::RawTierRates)>(),
+        std::iter::empty::<(&str, busbar_contract::billing::ClassRates)>(),
         0,
         false,
     );

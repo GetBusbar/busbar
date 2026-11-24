@@ -48,7 +48,7 @@ const ADMIN_TOKEN_SHA256: &str = "d321b271cf1b9bdf54eb40c5011b7168a5e8ccb42cb18a
 /// the node also registers `other`, not granted). The two plane kinds are stated by the a2a and
 /// mcp images' routes (`agent`, `mcp_server`).
 const BINDING: &str =
-    "{ allowed_pools: [e2e], allowed_agents: [conformance-agent], allowed_tools: [probe, probe_ping], allowed_decisions: [\"*\"], allowed_streams: [\"*\"] }";
+    "{ allowed_pools: [e2e], allowed_agents: [conformance-agent], allowed_tools: [probe, probe_ping], allowed_decisions: [e2e], allowed_streams: [\"*\"] }";
 
 /// The MCP session revision the tests open, and the tool both registrations serve.
 const REVISION: &str = "2025-06-18";
@@ -384,7 +384,8 @@ fn write_config(
         String::new()
     };
     // The streaming plane's own provider `rt` beside the llm plane's `mock`: its member is on a provider
-    // speaking its own word (a mint dials neither).
+    // speaking its own word. An anonymous caller's mint is refused before it dials it (PM
+    // plane-pin-streaming-anon-mint (a)), granted or not.
     let (realtime_entry, realtime_keyed) = realtime_entries(&upstream.url(""));
     std::fs::write(
         dir.join("providers.yaml"),
@@ -440,7 +441,10 @@ decisions:
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 {streams}{extra}"#,
             // `voice-model`: `test-model` is the llm block's (on `mock`), and one model name is one lane.
-            streams = streams_section(&["voice-model"], ""),
+            streams = streams_section(
+                &["voice-model"],
+                "  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n",
+            ),
         ),
     )
     .expect("write config.yaml");
@@ -455,9 +459,11 @@ fn busbar(config: &Path, args: &[&str]) -> Command {
         .env_remove("BUSBAR_PROVIDERS")
         .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
         .env("MOCK_KEY", "k")
+        // A fixed loopback-test ed25519 secret, 64 hex characters (32 bytes): `auth.signing_key` must
+        // resolve to a 32-byte key (raw or hex), or the node refuses to boot.
         .env(
             "ANONYMOUS_SIGNING_KEY",
-            "anonymous-profile-signing-key-for-loopback-tests",
+            "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
         )
         .env("RUST_LOG", "info");
     command
@@ -572,6 +578,15 @@ fn boot_with(
     node
 }
 
+/// An anonymous realtime client-secret mint is refused: at admission (outside the grant), or by
+/// the host's ticket mint, which issues tickets only to a key (`mint_failed`, never a secret).
+fn secret_refused(reply: &Reply) -> bool {
+    refused(reply)
+        || (!(200..300).contains(&reply.status)
+            && reply.text().contains("mint_failed")
+            && !reply.text().contains("\"ek_"))
+}
+
 fn refused(reply: &Reply) -> bool {
     // A plane can answer an admitted request at an admission status too (for example,
     // A2A's TASK_NOT_FOUND and METHOD_NOT_FOUND are 404). Both JSON-RPC planes render
@@ -659,14 +674,12 @@ fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_i
         json!({ "model": pool, "messages": [{ "role": "user", "content": "hi" }] }).to_string()
     };
     let decide = |pool: &str| json!({ "model": pool, "state": { "amount": 7 } }).to_string();
-    let realtime =
-        |pool: &str| json!({ "session": { "type": "realtime", "model": pool } }).to_string();
     let a2a = json!({ "jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
         "message": { "role": "user", "parts": [{ "kind": "text", "text": "hi" }], "messageId": "m1" },
     } })
     .to_string();
     // (plane, path, within the grant, outside it): the same request, granted and not.
-    let planes: [(&str, String, String, String, String); 4] = [
+    let planes: [(&str, String, String, String, String); 3] = [
         (
             "llm",
             "/v1/chat/completions".into(),
@@ -680,13 +693,6 @@ fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_i
             decide("e2e"),
             "/v1/systemone".into(),
             decide("other"),
-        ),
-        (
-            "streaming",
-            "/v1/realtime/client_secrets".into(),
-            realtime("e2e"),
-            "/v1/realtime/client_secrets".into(),
-            realtime("other"),
         ),
         (
             "a2a",
@@ -714,6 +720,27 @@ fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_i
                 other.text()
             ));
         }
+    }
+    // Streaming: a realtime client secret is a ticket held by a key, and a caller with no
+    // credential has none, so the mint is refused whatever the binding grants (by design, PM
+    // D-ENGINE-OWNER-Q 4a). The mint names the node's own streams member: the mint selects the
+    // session's model from its body (D9105), and a name the plane does not serve is no mint at all.
+    let body = json!({ "session": { "type": "realtime", "model": "voice-model" } }).to_string();
+    let minted = post(node.data, "/v1/realtime/client_secrets", &[], &body);
+    if !secret_refused(&minted) {
+        failures.push(format!(
+            "streaming: an anonymous realtime client secret is not refused: {} {}",
+            minted.status,
+            minted.text()
+        ));
+    }
+    // Refused before anything dials the provider (PM plane-pin-streaming-anon-mint (a)): no
+    // outbound mint, no provider-side session, no cost.
+    let dials = upstream.posts("/v1/realtime/client_secrets");
+    if dials != 0 {
+        failures.push(format!(
+            "streaming: an anonymous mint dialled the provider {dials} time(s), want none"
+        ));
     }
     // MCP: the session revision, within the grant (`probe`) and outside it (`other`).
     let session = mcp_open(node.data);
@@ -799,7 +826,8 @@ const UNGRANTED: &str = "{ allowed_pools: [other], allowed_tools: [other] }";
 /// ANON-MATRIX: one request per linked plane (llm, mcp, a2a, decisions, streaming) from a caller
 /// that presents no credential, on the node whose `role_bindings.anonymous` grants it and on the
 /// node whose binding grants nothing the request names. Every plane answers the granted caller
-/// exactly 200 (served by its own plane, not merely "not refused": a 5xx is a failure) and the
+/// exactly 200 (served by its own plane, not merely "not refused": a 5xx is a failure), except
+/// the streaming plane's client-secret mint, which no caller without a key is ever granted, and the
 /// ungranted caller exactly 403 (refusal row 10, one core path), and nothing the ungranted caller
 /// sent reaches an upstream. Every plane is judged before the test fails, so one run names every
 /// plane that departs.
@@ -828,14 +856,25 @@ fn anonymous_matrix_every_plane_serves_the_granted_caller_and_refuses_the_ungran
         (
             "streaming",
             "/v1/realtime/client_secrets",
-            json!({ "session": { "type": "realtime", "model": "e2e" } }).to_string(),
+            // The node's own streams member: the mint selects the session's model from its body.
+            json!({ "session": { "type": "realtime", "model": "voice-model" } }).to_string(),
         ),
         ("a2a", "/a2a/agents/conformance-agent", a2a),
     ];
     let mut failures = Vec::new();
     for (plane, path, body) in &planes {
         let served = post(granted.data, path, &[], body);
-        if served.status != 200 {
+        if *plane == "streaming" {
+            // A realtime client secret is a ticket held by a key: even granted, a caller with
+            // no credential is refused it (by design, PM D-ENGINE-OWNER-Q 4a).
+            if !secret_refused(&served) {
+                failures.push(format!(
+                    "streaming: the granted anonymous caller is minted a client secret: {} {}",
+                    served.status,
+                    served.text()
+                ));
+            }
+        } else if served.status != 200 {
             failures.push(format!(
                 "{plane}: the granted anonymous caller is answered {} (want 200): {}",
                 served.status,
@@ -850,6 +889,14 @@ fn anonymous_matrix_every_plane_serves_the_granted_caller_and_refuses_the_ungran
                 denied.text()
             ));
         }
+    }
+    // Neither anonymous caller, granted or not, made the provider mint anything (PM
+    // plane-pin-streaming-anon-mint (a)): the refusal comes before any dial.
+    let dials = upstream.posts("/v1/realtime/client_secrets");
+    if dials != 0 {
+        failures.push(format!(
+            "streaming: an anonymous mint dialled the provider {dials} time(s), want none"
+        ));
     }
     // MCP: a session opens for either caller; the tool call is served under the grant and refused
     // without it, and only the served one reaches the upstream.

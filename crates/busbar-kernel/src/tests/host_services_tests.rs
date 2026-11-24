@@ -1082,7 +1082,7 @@ fn pooled(
     backend: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
 ) -> KernelServices {
     let mut host =
-        KernelServices::new().with_pool(Arc::new(BlockingPool::new(rt.handle().clone(), 64)));
+        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(rt.handle().clone(), 64)));
     host = host.with_persistence(attach_backend(backend));
     host.admit_sync(
         "inst",
@@ -1142,7 +1142,7 @@ fn a_store_call_the_pool_refuses_answers_failed_and_never_runs_inline() {
     let answered = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
     assert_eq!(
         (answered.outcome, answered.error),
-        (Outcome::Failed, POOL_REFUSED)
+        (Outcome::Failed, WORKERS_REFUSED)
     );
     assert_eq!(gauge.most.load(Ordering::SeqCst), 0);
 }
@@ -1244,7 +1244,7 @@ fn a_durable_record_with_no_pool_judges_nothing() {
     let s = KernelServices::new().with_demotions(Arc::clone(&d.record), SECTION_KEY);
     s.admit_sync("inst", trusting(Some("fp"))).unwrap();
     let a = run(|l| s.trust_sight(&caller("inst"), "cp", "moved", l));
-    assert_eq!((a.outcome, a.error), (Outcome::Refused, NO_POOL));
+    assert_eq!((a.outcome, a.error), (Outcome::Refused, NO_WORKERS));
 }
 
 #[test]
@@ -1349,7 +1349,7 @@ fn a_flush_the_pool_refuses_leaves_the_writes_readable_and_queued_for_the_next()
         .unwrap();
     let store = native_store();
     let mut s =
-        KernelServices::new().with_pool(Arc::new(BlockingPool::new(rt.handle().clone(), 64)));
+        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(rt.handle().clone(), 64)));
     s = s.with_persistence(store);
     s.admit_sync(
         "inst",
@@ -1497,7 +1497,7 @@ fn a_call_past_the_pools_bound_answers_failed_at_once() {
         .unwrap();
     let gate = Arc::new(Gate::default());
     let mut s =
-        KernelServices::new().with_pool(Arc::new(BlockingPool::new(rt.handle().clone(), 2)));
+        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(rt.handle().clone(), 2)));
     s = s.with_persistence(attach_backend(gate.clone()));
     s.admit_sync(
         "inst",
@@ -1521,7 +1521,7 @@ fn a_call_past_the_pools_bound_answers_failed_at_once() {
 
     for _ in 0..3 {
         let a = rx.recv_timeout(std::time::Duration::from_secs(10));
-        assert_eq!(a, Ok((Outcome::Failed, POOL_REFUSED)));
+        assert_eq!(a, Ok((Outcome::Failed, WORKERS_REFUSED)));
     }
     gate.open();
     for _ in 0..2 {
@@ -1670,7 +1670,7 @@ fn every_answered_write_is_durable_once_across_a_graceful_restart() {
         .max_blocking_threads(2)
         .build()
         .unwrap();
-    let pool = || -> Arc<dyn Offload> { Arc::new(BlockingPool::new(rt.handle().clone(), 64)) };
+    let pool = || -> Arc<dyn Offload> { Arc::new(OffloadWorkers::new(rt.handle().clone(), 64)) };
     let backing = native_store();
     let s = writer(&backing, pool());
     let me = caller("inst");
@@ -2810,13 +2810,14 @@ async fn a_unit_admitted_on_a_delegated_token_is_refused_a_ticket() {
         })
         .expect("delegate")
         .token;
-    let authority = match crate::auth::keys_arm_verdict(Some(&gov), Some(&token), 1_000, None) {
-        crate::auth::ChainVerdict::Identified {
-            signed_authority: Some(authority),
-            ..
-        } => authority,
-        _ => panic!("the delegate verifies on the data plane"),
-    };
+    let authority =
+        match crate::auth::keys_arm_verdict(Some(&gov), Some(token.as_str()), 1_000, None) {
+            crate::auth::ChainVerdict::Identified {
+                signed_authority: Some(authority),
+                ..
+            } => authority,
+            _ => panic!("the delegate verifies on the data plane"),
+        };
     let mut r = rig();
     r.s.admit(
         &"minter".into(),
@@ -3061,13 +3062,14 @@ async fn a_delegated_unit_is_judged_as_its_effective_key_never_the_root_row() {
         })
         .expect("delegate")
         .token;
-    let authority = match crate::auth::keys_arm_verdict(Some(&*gov), Some(&token), now, None) {
-        crate::auth::ChainVerdict::Identified {
-            signed_authority: Some(authority),
-            ..
-        } => authority,
-        _ => panic!("the delegate verifies on the data plane"),
-    };
+    let authority =
+        match crate::auth::keys_arm_verdict(Some(&*gov), Some(token.as_str()), now, None) {
+            crate::auth::ChainVerdict::Identified {
+                signed_authority: Some(authority),
+                ..
+            } => authority,
+            _ => panic!("the delegate verifies on the data plane"),
+        };
     assert!(r
         .s
         .units()

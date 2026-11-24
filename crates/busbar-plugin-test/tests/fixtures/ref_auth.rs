@@ -35,7 +35,7 @@ use busbar_plugin_abi::Auth;
 
 /// The header that carries the signed id.
 pub const ID_HEADER: &str = "x-ref-id";
-/// The header that carries the signature (the credential header this plugin declares).
+/// The header that carries the signature (the D_CARRIER this plugin declares).
 pub const SIGNATURE_HEADER: &str = "x-ref-signature";
 /// The outbound frame style (A1, test only) and the header its `outbound` presents the chain seed in (hex).
 const FRAME_STYLE: &str = "hmac-chain";
@@ -55,6 +55,9 @@ fn read(config: &[u8]) -> Result<(Vec<u8>, String), Fail> {
                 "config must be {\"key\": text, \"subject\": text}",
             )
         })?;
+    if bag.remove("style").is_some_and(|s| s != FRAME_STYLE) {
+        return Err(Fail::refused_because(R_CONFIG, "unknown outbound style"));
+    }
     match (bag.remove("key"), bag.remove("subject")) {
         (Some(key), Some(subject)) if !key.is_empty() && !subject.is_empty() && bag.is_empty() => {
             Ok((key.into_bytes(), subject))
@@ -95,11 +98,18 @@ impl Open for RefAuth {
 
     fn describe(d: &mut Describe<'_>) {
         d.schema(
-            r#"{"type":"object","required":["key","subject"],"additionalProperties":false,"properties":{"key":{"type":"string","minLength":1},"subject":{"type":"string","minLength":1}}}"#,
+            r#"{"type":"object","required":["key","subject"],"additionalProperties":false,"properties":{"key":{"type":"string","minLength":1},"subject":{"type":"string","minLength":1},"style":{"enum":["hmac-chain"]}}}"#,
         );
         d.methods(auth::M_VERIFY | auth::M_OUTBOUND | auth::M_FRAME);
         d.facts(auth::FB_NEEDS_BODY);
-        d.item_text(auth::tag::D_CRED_HEADER, SIGNATURE_HEADER);
+        d.item_pod_nested(
+            auth::tag::D_CARRIER,
+            &auth::CarrierRec {
+                place: auth::CF_HEADER,
+                flags: 0,
+            },
+            |nested| nested.put_text(auth::tag::DC_FIELD, SIGNATURE_HEADER),
+        );
         d.item_text(auth::tag::D_OUTBOUND_STYLE, FRAME_STYLE);
         let flags = auth::STYLE_FRAME | auth::STYLE_PER_REQUEST;
         d.item_parts(
@@ -201,4 +211,4 @@ impl Auth for RefAuth {
 /// Lowercase hex digits, for the seed header.
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
-busbar_plugin_abi::plugin!(Auth, RefAuth, name: "reference-auth");
+busbar_plugin_abi::plugin!(Auth, RefAuth, former_names: "ref-auth", name: "reference-auth");

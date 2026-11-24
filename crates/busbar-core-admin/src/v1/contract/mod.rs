@@ -3,6 +3,28 @@
 
 use serde::Serialize;
 
+// The schema of an opaque JSON member (`HookView.status`, `EffectiveConfigView.planes`): any value,
+// inlined under the name `AnyValue`, the boolean schema `true`. The member is a
+// `busbar_contract::json::Value`, which has no schema of its own; this stands in for it, so the
+// document states exactly what it stated for an opaque member before.
+#[cfg(feature = "openapi-schema")]
+struct AnyJson;
+
+#[cfg(feature = "openapi-schema")]
+impl schemars::JsonSchema for AnyJson {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "AnyValue".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::Schema::from(true)
+    }
+}
+
 pub mod taxonomy;
 pub use super::plugin_configuration::{PluginConfiguration, PluginConfigurationSection};
 
@@ -277,7 +299,7 @@ impl From<busbar_kernel::config::transaction::TxnError> for AdminError {
 /// at revision N reads `api_revision >= N`, and an engine that reports no `api_revision` predates
 /// revision 1. Prose changes (descriptions, summaries, examples, titles) do not move it. The test
 /// `api_revision_moves_with_the_document_shape` pins it to a digest of the document's structure.
-pub const ADMIN_API_REVISION: u32 = 19;
+pub const ADMIN_API_REVISION: u32 = 22;
 
 /// `GET /api/v1/admin/info`: this node's identity (ADMIN-API-1.6-ONE-MODEL §10.1), the admin API
 /// revision it serves and the compiled-in build proof. Every admin credential reads it, so it names
@@ -667,7 +689,8 @@ pub struct HookView {
     pub attachments: Vec<HookAttachment>,
     /// `GET /hooks?include=status`: this hook's `GET /hooks/{name}/status` body. Absent unless asked.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<serde_json::Value>,
+    #[cfg_attr(feature = "openapi-schema", schemars(with = "Option<AnyJson>"))]
+    pub status: Option<busbar_contract::json::Value>,
     /// `GET /hooks?include=health`: this hook's `GET /hooks/{name}/health` body. Absent unless asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub health: Option<HookHealthView>,
@@ -755,10 +778,15 @@ pub struct LimitView {
     pub per_key: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enforcement: Option<&'static str>,
-    /// One of `requests` | `tokens` | `budget` | `concurrent`.
+    /// `requests`, the name of a unit of the one list of units, `budget` or `concurrent`.
     pub metric: &'static str,
-    /// The cap amount (requests, tokens, minor units of the cost unit for `budget`, or the
-    /// in-flight gauge for `concurrent`).
+    /// The unit a `budget` counts, as the one list of units names it: present only beside
+    /// `budget`, on a budget of a unit. Absent on a money budget and on every other metric.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<&'static str>,
+    /// The cap amount (requests, the named unit's count, minor units of the cost unit for a money
+    /// `budget`, whole units of `of` for a budget of a unit, or the in-flight gauge for
+    /// `concurrent`).
     pub amount: u64,
     /// The accounting window: `minute` | `hour` | `day` | `month` | `total`. Absent for `concurrent`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -787,6 +815,7 @@ impl LimitView {
             per_key: l.selected.as_ref().map(|_| true),
             enforcement: l.selected.as_ref().map(|_| "process"),
             metric: l.metric.as_str(),
+            of: l.of,
             amount: l.amount,
             per: l.per.map(|w| w.as_str()),
             scope: l.scope.as_ref().map(|s| s.value.clone()),
@@ -1166,7 +1195,7 @@ impl<T> Page<T> {
 /// Composed from the same REDACTED reads as the individual endpoints (auth chain names, provider
 /// library, hook definitions, global-hook wiring, each plane's own section), so it carries NO
 /// secret: no client tokens, no provider keys, no hook payloads. Core speaks the seven kinds only:
-/// what a plane configures (an LLM plane's pools and models, say) rides opaque under `planes`.
+/// what a plane configures (a plane's own pools and models, say) rides opaque under `planes`.
 /// Additive-only; the source-layer annotation (base vs overlay) lands with the config overlay
 /// substrate.
 #[derive(Debug, Clone, Serialize)]
@@ -1192,7 +1221,11 @@ pub struct EffectiveConfigView {
     /// Each configured plane's own configuration, keyed by its instance id: exactly the `config`
     /// `GET /kinds/{kind}/instances/{id}` serves for that plane (its declared root section and the
     /// sections it owns, under the secret rule). Core does not read inside it.
-    pub planes: std::collections::BTreeMap<String, serde_json::Value>,
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(with = "std::collections::BTreeMap<String, AnyJson>")
+    )]
+    pub planes: std::collections::BTreeMap<String, busbar_contract::json::Value>,
     pub providers: Vec<ProviderView>,
     /// The effective connection library, one row per entry, by name: the deployed entries and the
     /// shipped-only catalog entries. Empty when the generation captured no configured view.

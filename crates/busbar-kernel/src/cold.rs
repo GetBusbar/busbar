@@ -91,10 +91,10 @@ pub(crate) fn runtime_slot_key_first(plane_key: &str) -> &'static str {
 #[cold]
 pub(crate) fn first_queued_depth(
     queued: &mut foldhash::HashMap<String, u64>,
-    pool: &str,
+    set: &str,
     depth: u64,
 ) {
-    queued.insert(pool.to_owned(), depth);
+    queued.insert(set.to_owned(), depth);
 }
 
 // --- plane_driver ---

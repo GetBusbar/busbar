@@ -10,7 +10,7 @@
 //! This test plays core's side of the port (the description core's datagram rendezvous returns and the message
 //! pieces its bridge delivers). Core's own end of that path, a datagram carrier over the admitted datagram
 //! transport installed as the plane seats' RENDEZVOUS service, is not built at boot yet (`min3_boot`
-//! `plane_services`: media none); that is a NEEDS row of card R35, and transport-webrtc's conformance drives the
+//! `plane_services`: media none); that is a NEEDS row of card R35, and a message transport plugin's conformance drives the
 //! whole path through the built binary with this image once it is.
 #![forbid(unsafe_code)]
 
@@ -97,7 +97,7 @@ fn request(port: &dyn PlanePort, offer: &str) -> (Result<PlaneSession, PortError
     let req = PlaneIn {
         route: ref_plane::ROUTE,
         flags: 0,
-        auth: p::AUTH_PRINCIPAL,
+        auth: p::CALLER_HOLDER,
         method: "POST",
         path: ref_plane::PATH,
         query: "",

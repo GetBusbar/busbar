@@ -99,20 +99,40 @@ fn a2a_card_is_served_at_the_well_known_path_with_the_configured_public_url() {
 fn a2a_card_of_an_unregistered_agent_and_an_unclaimed_path_are_still_404() {
     let node = boot("a2a-card-404", closed_port());
 
-    // The per-agent card route is public: the plane answers it, and never with a card for a name
-    // the deployment does not register (nor an agent's own card, relayed).
-    let reply = send(
+    // The per-agent card route is keyed (D311, inbound_table N06b: a `walk:agent` read of the
+    // fronted agent's card rewritten to busbar, plane-a2a e36698d ARCH-X03/C15): an unverified
+    // caller is told only that it is unverified, for a name the deployment does not register
+    // exactly as for one it does, so the route never reveals which names are registered (nor
+    // relays an agent's own card).
+    let unregistered = send(
         node.data,
         "GET",
         "/a2a/agents/nobody/.well-known/agent-card.json",
         &[],
         &[],
     );
+    assert!(
+        unregistered.is_the_unverified_answer(),
+        "an unregistered agent's card, unverified: {} {}",
+        unregistered.status,
+        unregistered.text()
+    );
+    let registered = send(
+        node.data,
+        "GET",
+        &format!("/a2a/agents/{AGENT}/.well-known/agent-card.json"),
+        &[],
+        &[],
+    );
+    assert!(
+        registered.is_the_unverified_answer(),
+        "a registered agent's card, unverified: {} {}",
+        registered.status,
+        registered.text()
+    );
     assert_eq!(
-        reply.status,
-        404,
-        "an unregistered agent's card: {}",
-        reply.text()
+        unregistered.body, registered.body,
+        "an unverified caller cannot tell a registered name from an unregistered one"
     );
 
     // A path nobody claims is not found for a verified caller (an unverified one is told only

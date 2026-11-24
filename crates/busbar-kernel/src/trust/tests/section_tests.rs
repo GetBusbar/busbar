@@ -329,12 +329,12 @@ fn legacy_root_pin_key_text_is_not_judged_at_load() {
             ..*k
         })
         .collect();
-    let e = entry("anchor: { mechanism: local_program, key: /usr/local/bin/mcp-server }");
+    let e = entry("anchor: { mechanism: local_program, key: /usr/local/bin/tool-server }");
     let parsed =
         parse_entry("`bays.dock`", &e, &keys).expect("a command path is a legacy root key");
     assert_eq!(
         parsed.pin.and_then(|p| p.key).as_deref(),
-        Some("/usr/local/bin/mcp-server")
+        Some("/usr/local/bin/tool-server")
     );
     assert_eq!(judge_entry("`bays.dock`", &e, &keys), Ok(()));
 }

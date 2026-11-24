@@ -103,7 +103,7 @@ fn bad_d_streams_bodies_are_describe_invalid() {
 #[test]
 fn stream_routing_and_refusals() {
     use crate::export_door::{next, open, send, Disk, Double};
-    use busbar_contract::export_calls::{Delivered as Queued, ExportCalls};
+    use busbar_contract::export_calls::Delivered as Queued;
     use std::sync::Arc;
     use std::time::Duration;
 

@@ -80,7 +80,7 @@ fn a_network_upstream_types_its_url_pins_identity_and_trust() {
     let def = typed(
         "planner",
         json!({
-            "url": "https://agent.example/a2a",
+            "url": "https://agent.example/rpc",
             "tls": {
                 "pin_spki": [format!("sha256:{PIN_HEX}"), PIN_HEX],
                 "client_identity": secret("/run/id.pem"),
@@ -90,7 +90,7 @@ fn a_network_upstream_types_its_url_pins_identity_and_trust() {
     )
     .expect("a complete network upstream is accepted");
     assert_eq!(&*def.name, "planner");
-    assert_eq!(def.url.as_deref(), Some("https://agent.example/a2a"));
+    assert_eq!(def.url.as_deref(), Some("https://agent.example/rpc"));
     assert!(def.command.is_none());
     assert_eq!(
         def.tls.pin_spki,
@@ -107,7 +107,7 @@ fn a_network_upstream_types_its_url_pins_identity_and_trust() {
 
 /// R34 (NEEDS 960): the documented key pin spelling (`sha256/<base64>`, as
 /// `busbar_contract::transport::trust::key_pin` writes it, and its plain base64 alias) is the same pin as
-/// the hex spelling; a 1.5.5 `mcp:` pin written that way must not refuse the upgrade.
+/// the hex spelling; a 1.5.5 tool-server pin written that way must not refuse the upgrade.
 #[test]
 fn a_pin_written_sha256_slash_base64_or_bare_base64_is_the_same_pin() {
     use base64::Engine as _;
@@ -115,7 +115,7 @@ fn a_pin_written_sha256_slash_base64_or_bare_base64_is_the_same_pin() {
     let def = typed(
         "planner",
         json!({
-            "url": "https://agent.example/a2a",
+            "url": "https://agent.example/rpc",
             "tls": { "pin_spki": [format!("sha256/{encoded}"), encoded, PIN_HEX] },
         }),
     )
@@ -143,9 +143,9 @@ fn a_stdio_upstream_types_argv_env_and_cwd_and_defaults_idle_and_pin() {
     let def = typed(
         "files",
         json!({"command": {
-            "argv": ["/opt/mcp/files", "--root", "/srv"],
+            "argv": ["/opt/tool/files", "--root", "/srv"],
             "env": {"API_KEY": secret("/run/key"), "MODE": "none"},
-            "cwd": "/srv/mcp",
+            "cwd": "/srv/tool",
         }}),
     )
     .expect("a stdio upstream is accepted");
@@ -153,9 +153,9 @@ fn a_stdio_upstream_types_argv_env_and_cwd_and_defaults_idle_and_pin() {
     let command = def.command.expect("the command is kept");
     assert_eq!(
         command.argv.iter().map(|a| &**a).collect::<Vec<_>>(),
-        ["/opt/mcp/files", "--root", "/srv"]
+        ["/opt/tool/files", "--root", "/srv"]
     );
-    assert_eq!(command.cwd.as_deref(), Some("/srv/mcp"));
+    assert_eq!(command.cwd.as_deref(), Some("/srv/tool"));
     assert_eq!(command.pin, ProgramPin::Unpinned);
     assert_eq!(command.idle_s, DEFAULT_IDLE_S);
     let env: BTreeMap<&str, &SecretRef> = command.env.iter().map(|(k, v)| (&**k, v)).collect();
@@ -180,25 +180,25 @@ fn local_program_needs_its_key_to_be_argv0_and_an_explicit_absolute_cwd() {
     let pinned = typed(
         "local",
         json!({"command": {
-            "argv": ["/opt/mcp/files"],
-            "cwd": "/srv/mcp",
-            "pin": {"mechanism": "local_program", "key": "/opt/mcp/files"},
+            "argv": ["/opt/tool/files"],
+            "cwd": "/srv/tool",
+            "pin": {"mechanism": "local_program", "key": "/opt/tool/files"},
         }}),
     )
     .expect("a matching local_program pin is accepted");
     assert_eq!(
         pinned.command.expect("command").pin,
         ProgramPin::LocalProgram {
-            key: "/opt/mcp/files".into()
+            key: "/opt/tool/files".into()
         }
     );
 
     let other_key = refusals(
         "local",
         json!({"command": {
-            "argv": ["/opt/mcp/files"],
-            "cwd": "/srv/mcp",
-            "pin": {"mechanism": "local_program", "key": "/opt/mcp/other"},
+            "argv": ["/opt/tool/files"],
+            "cwd": "/srv/tool",
+            "pin": {"mechanism": "local_program", "key": "/opt/tool/other"},
         }}),
     );
     assert!(
@@ -209,8 +209,8 @@ fn local_program_needs_its_key_to_be_argv0_and_an_explicit_absolute_cwd() {
     let no_cwd = refusals(
         "local",
         json!({"command": {
-            "argv": ["/opt/mcp/files"],
-            "pin": {"mechanism": "local_program", "key": "/opt/mcp/files"},
+            "argv": ["/opt/tool/files"],
+            "pin": {"mechanism": "local_program", "key": "/opt/tool/files"},
         }}),
     );
     assert!(
@@ -220,20 +220,20 @@ fn local_program_needs_its_key_to_be_argv0_and_an_explicit_absolute_cwd() {
 
     let tls_pin = refusals(
         "local",
-        json!({"command": {"argv": ["/opt/mcp/files"], "pin": {"mechanism": "cert_spki"}}}),
+        json!({"command": {"argv": ["/opt/tool/files"], "pin": {"mechanism": "cert_spki"}}}),
     );
     assert!(tls_pin.contains("a stdio program has none"), "{tls_pin}");
 
     let keyed_unpinned = refusals(
         "local",
-        json!({"command": {"argv": ["/opt/mcp/files"], "pin": {"mechanism": "unpinned", "key": "/x"}}}),
+        json!({"command": {"argv": ["/opt/tool/files"], "pin": {"mechanism": "unpinned", "key": "/x"}}}),
     );
     assert!(keyed_unpinned.contains("no meaning"), "{keyed_unpinned}");
 }
 
 #[test]
 fn a_stdio_upstream_refuses_auth_upstream_credentials_and_tls() {
-    let entry = json!({"command": {"argv": ["/opt/mcp/files"]}, "auth": {"bearer": "none"}});
+    let entry = json!({"command": {"argv": ["/opt/tool/files"]}, "auth": {"bearer": "none"}});
     let why = typed_with("files", entry, &bearer())
         .err()
         .expect("auth on stdio is refused")
@@ -251,7 +251,7 @@ fn a_stdio_upstream_refuses_auth_upstream_credentials_and_tls() {
     };
     let why = typed_with(
         "files",
-        json!({"command": {"argv": ["/opt/mcp/files"]}, "upstream_credentials": "own"}),
+        json!({"command": {"argv": ["/opt/tool/files"]}, "upstream_credentials": "own"}),
         &creds,
     )
     .err()
@@ -261,7 +261,7 @@ fn a_stdio_upstream_refuses_auth_upstream_credentials_and_tls() {
 
     let why = refusals(
         "files",
-        json!({"command": {"argv": ["/opt/mcp/files"]}, "tls": {"pin_spki": [PIN_HEX]}}),
+        json!({"command": {"argv": ["/opt/tool/files"]}, "tls": {"pin_spki": [PIN_HEX]}}),
     );
     assert!(why.contains("no TLS handshake"), "{why}");
 }
@@ -269,9 +269,12 @@ fn a_stdio_upstream_refuses_auth_upstream_credentials_and_tls() {
 #[test]
 fn paths_env_names_and_idle_are_held_to_the_launch_rules() {
     for (entry, needle) in [
-        (json!({"command": {"argv": ["mcp-files"]}}), "ABSOLUTE path"),
         (
-            json!({"command": {"argv": [" /opt/mcp/files"]}}),
+            json!({"command": {"argv": ["tool-files"]}}),
+            "ABSOLUTE path",
+        ),
+        (
+            json!({"command": {"argv": [" /opt/tool/files"]}}),
             "whitespace",
         ),
         (json!({"command": {"argv": []}}), "must list the program"),
@@ -394,6 +397,7 @@ fn the_binding_names_the_operator_instance_or_the_implicit_one() {
             caller: false,
             scoped: false,
             per_request: false,
+            framed: false,
         }
     );
 
@@ -415,7 +419,7 @@ fn the_binding_names_the_operator_instance_or_the_implicit_one() {
             &UpstreamAuthCfg {
                 form: UpstreamAuthForm::Connection {
                     issuer: "https://idp.example".into(),
-                    resource: "https://docs.example/mcp".into(),
+                    resource: "https://docs.example/rpc".into(),
                     client_id: "busbar".into(),
                     redirect_uri: redirect_uri.into(),
                     authorization_endpoint: "https://idp.example/authorize".into(),
@@ -459,7 +463,7 @@ fn the_binding_names_the_operator_instance_or_the_implicit_one() {
 fn the_table_answers_by_name_and_collects_every_refusal() {
     let section = json!({
         "planner": {"url": "https://a.example"},
-        "files": {"command": {"argv": ["/opt/mcp/files"]}},
+        "files": {"command": {"argv": ["/opt/tool/files"]}},
     });
     let section = section.as_object().expect("map");
     let table = ConfiguredUpstreams::from_config(section, &BTreeMap::new(), &anchor)

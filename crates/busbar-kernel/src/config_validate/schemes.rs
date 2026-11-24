@@ -346,7 +346,7 @@ fn table() -> &'static SchemeTable {
 /// The phase-1 bridge rows (see [`table`]): the http carrier declares `http` and `https`, the upgraded message
 /// carrier `ws` and `wss`, and the stream-riding carrier none.
 fn bridge() -> SchemeTable {
-    use busbar_plugin_abi::plane::{CARRIER_GRPC, CARRIER_HTTP, CARRIER_WEBSOCKET};
+    use busbar_ports::plane::core_carrier;
     let row = |scheme: &str, secured: bool, default_port: u16| DeclaredScheme {
         scheme: Box::from(scheme),
         secured,
@@ -356,19 +356,19 @@ fn bridge() -> SchemeTable {
     let messages = [row("ws", false, 80), row("wss", true, 443)];
     let declared = [
         DeclaredCarrier {
-            carrier: CARRIER_HTTP,
+            carrier: core_carrier::HTTP,
             schemes: &stream,
             rides_streams: false,
             messages: false,
         },
         DeclaredCarrier {
-            carrier: CARRIER_GRPC,
+            carrier: core_carrier::GRPC,
             schemes: &[],
             rides_streams: true,
             messages: false,
         },
         DeclaredCarrier {
-            carrier: CARRIER_WEBSOCKET,
+            carrier: core_carrier::WEBSOCKET,
             schemes: &messages,
             rides_streams: false,
             messages: true,
@@ -405,11 +405,11 @@ pub fn carrier_of_protocol(word: &str) -> u32 {
     table().carrier_of_protocol(word).unwrap_or(UNCARRIED)
 }
 
-/// The same destination spelled for the plane interface's message carrier (phase 1: `CARRIER_WEBSOCKET`, which
+/// The same destination spelled for the plane interface's message carrier (phase 1: the framed carrier, which
 /// a plane's `T_PROTOCOL` replaces in phase 2), by the process table ([`SchemeTable::spelled_for`]).
 #[must_use]
 pub fn websocket_spelling(url: &str) -> Option<String> {
-    table().spelled_for(url, busbar_plugin_abi::plane::CARRIER_WEBSOCKET)
+    table().spelled_for(url, busbar_ports::plane::core_carrier::WEBSOCKET)
 }
 
 #[cfg(test)]

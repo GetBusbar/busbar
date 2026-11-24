@@ -107,15 +107,24 @@ pub struct DescribedPlane<'a> {
     /// Its record attributes: each fact key it declared for core to fill (`D_FACT_KEY` with
     /// `FK_CORE_SERVED` or `FK_CORE_NAMED`), by its declared name, in declared order.
     pub record_attributes: &'a [(&'a str, busbar_contract::plane::AttributeSource)],
-    /// The upstream dialect words it declares (`D_DIALECT`), in declared order: the words a
+    /// The upstream dialect words it declares (`D_PROVIDER_PROTOCOL`), in declared order: the words a
     /// provider entry's `protocol` names this plane by ([`DialectWords`]).
     pub dialects: &'a [&'a str],
     /// The metric words it states on core's series (`D_METRIC_LABEL`): `(slot, word)`, in declared
     /// order, each slot once (`busbar_contract::plane::metric_labels`): its row's `metric_labels`.
     pub metric_labels: &'a [(&'a str, &'a str)],
+    /// Where its members sit in its block (`D_UPSTREAM_PATH`), in declared order, whatever else
+    /// it states: its row's `member_paths`.
+    pub member_paths: &'a [&'a str],
+    /// Where its member sets sit in its block (`D_GROUP_PATH`), in declared order: its row's
+    /// `member_set_paths`.
+    pub set_paths: &'a [&'a str],
+    /// The capacity names a request may need on it (`D_WANT_KEY`), in declared order: its row's
+    /// `want_keys`.
+    pub want_keys: &'a [&'a str],
 }
 
-/// THE DIALECT WORDS THE ADMITTED PLANE IMAGES DECLARE (`D_DIALECT`), each with the one image that
+/// THE DIALECT WORDS THE ADMITTED PLANE IMAGES DECLARE (`D_PROVIDER_PROTOCOL`), each with the one image that
 /// declares it. A provider entry's `protocol` names exactly one plane (the entry has no type or
 /// plane field), so a dialect word is declared by one admitted plane only: the same class as two
 /// planes claiming one root term. Core lists no word and reads none; it compares the images' own
@@ -279,6 +288,33 @@ pub fn scope_kind_index(kind: &str) -> Option<u32> {
     distinct_scope_kinds()
         .position(|k| k == kind)
         .map(|i| i as u32)
+}
+
+/// Every admitted plane's member-set facts ([`crate::config::member_sets::MemberSetDecl`]), one per
+/// plane instance, in plane order: what the one member-set reader is handed.
+#[must_use]
+pub fn member_set_decls() -> Vec<crate::config::member_sets::MemberSetDecl<'static>> {
+    plane_decls()
+        .iter()
+        .map(|decl| crate::config::member_sets::MemberSetDecl::of(&decl.declaration))
+        .collect()
+}
+
+/// Every scope kind the admitted planes declare, in plane order then each plane's declared order,
+/// with repeats: the kinds a grant or a limit may be scoped by, none of them core's own word.
+pub fn declared_scope_kinds() -> impl Iterator<Item = &'static str> {
+    plane_decls()
+        .iter()
+        .flat_map(|decl| decl.scope_kinds.iter().copied())
+}
+
+/// The words an operator reads for plane `instance`'s member sets and members: its row's, or
+/// core's own when no admitted plane is `instance`.
+#[must_use]
+pub fn words_of(instance: &str) -> busbar_contract::member_set::MemberSetWords {
+    plane_decl_for(instance).map_or(busbar_contract::member_set::MemberSetWords::CORE, |decl| {
+        decl.words
+    })
 }
 
 pub fn plane_decl_for(key: &str) -> Option<&'static PlaneDecl> {
@@ -465,7 +501,7 @@ plane_behaviour! {
     /// is checked. A plane that answers on a path it does NOT return here has left a confused-deputy
     /// hole: the door where any resource's token is admitted. So the invariant this list upholds is:
     /// every path a plane answers on is a path it claims here. A plane may return several claims
-    /// (an HTTP path and a gRPC service path a client derives from its `.proto` and cannot be
+    /// (an HTTP path and an RPC service path a client derives from its own interface definition and cannot be
     /// pointed elsewhere).
     ///
     /// Returns the empty vec when the plane mounts nothing (an outbound-only deployment, or a

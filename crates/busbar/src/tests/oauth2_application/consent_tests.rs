@@ -115,7 +115,7 @@ async fn a_multi_scope_or_default_scope_request_is_approved_on_its_first_consent
     let client = super::Client::plain();
 
     for scope in ["&scope=write%20read", "&scope=read%20read%20write", ""] {
-        let mut jar = Jar::new(false);
+        let mut jar = Jar::operator(false, OPERATOR);
         let authorize = format!(
             "{origin}/authorize?response_type=code&client_id={multi}\
              &redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fcb&state=s1{scope}\
@@ -162,7 +162,7 @@ async fn the_consent_screen_names_the_client_and_the_redirect_host() {
     let (origin, _app) = serve(&[SCOPE]).await;
     let offsite_client_id = register_client(&origin, OFFSITE_REDIRECT_URI, SCOPE).await;
     let client = super::Client::plain();
-    let mut jar = Jar::new(false);
+    let mut jar = Jar::operator(false, OPERATOR);
 
     let authorize = format!(
         "{origin}/authorize?response_type=code&client_id={offsite_client_id}\
@@ -253,7 +253,7 @@ async fn a_return_target_a_browser_reads_as_off_site_is_refused_on_approve_and_d
     let (origin, _app) = serve(&[SCOPE]).await;
     let client_id = register_client(&origin, REDIRECT_URI, SCOPE).await;
     let client = super::Client::plain();
-    let mut jar = Jar::new(false);
+    let mut jar = Jar::operator(false, OPERATOR);
     let authorize = format!(
         "{origin}/authorize?response_type=code&client_id={client_id}\
          &redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fcb&state=s1&scope={SCOPE}\

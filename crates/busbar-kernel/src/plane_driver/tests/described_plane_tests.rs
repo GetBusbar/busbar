@@ -24,6 +24,9 @@ fn a_described_plane_s_row_is_built_from_its_describe_alone() {
         record_attributes: &[("member", Served), ("group", Named)],
         dialects: &[],
         metric_labels: &[],
+        member_paths: &[],
+        set_paths: &[],
+        want_keys: &[],
     });
     assert_eq!(decl.key, "probe-instance");
     assert_eq!(decl.config_section, "widgets");
@@ -92,6 +95,9 @@ fn the_plane_declaring_legacy_names_is_the_fallback_and_a_kindless_one_is_named_
         record_attributes: &[],
         dialects: &[],
         metric_labels: &[],
+        member_paths: &[],
+        set_paths: &[],
+        want_keys: &[],
     });
     assert!(decl.fallback);
     assert!(decl.required_config_sections.is_empty());
@@ -114,9 +120,71 @@ fn a_described_plane_keeps_the_metric_words_it_states() {
         record_attributes: &[],
         dialects: &[],
         metric_labels: &[(MEMBER_SET_LABEL, "set"), (PRODUCER_DRIVE, "WidgetDrive")],
+        member_paths: &[],
+        set_paths: &[],
+        want_keys: &[],
     });
     assert_eq!(
         decl.metric_labels,
         [(MEMBER_SET_LABEL, "set"), (PRODUCER_DRIVE, "WidgetDrive")]
     );
+}
+
+/// The member-set facts an image states (`D_UPSTREAM_PATH`, `D_GROUP_PATH`, `D_WANT_KEY`, the
+/// `noun.*` metric slots) are its row's; a plane that states a label word but no noun is read by
+/// that word, and one that states neither by core's own words.
+#[test]
+fn a_described_plane_keeps_its_member_set_facts_and_words() {
+    use busbar_contract::member_set::MemberSetWords;
+    use busbar_contract::plane::metric_labels::{
+        MEMBER_LABEL, MEMBER_SET_LABEL, NOUN_MEMBER_SET, NOUN_MEMBER_SETS,
+    };
+    let decl = described_plane(&DescribedPlane {
+        instance: "probe-convoys",
+        section: "fleet",
+        kinds: &["convoy"],
+        classes: &[],
+        legacy: false,
+        required_sections: &[],
+        record_attributes: &[],
+        dialects: &[],
+        metric_labels: &[
+            (MEMBER_SET_LABEL, "convoy_label"),
+            (MEMBER_LABEL, "truck"),
+            (NOUN_MEMBER_SET, "convoy"),
+            (NOUN_MEMBER_SETS, "convoys"),
+        ],
+        member_paths: &["/trucks/*"],
+        set_paths: &["/convoys/*"],
+        want_keys: &["payload_max"],
+    });
+    assert_eq!(decl.member_paths, ["/trucks/*"]);
+    assert_eq!(decl.member_set_paths, ["/convoys/*"]);
+    assert_eq!(decl.want_keys, ["payload_max"]);
+    assert_eq!(
+        decl.words,
+        MemberSetWords {
+            set: "convoy",
+            sets: "convoys",
+            member: "truck",
+            members: "trucks",
+        },
+        "a noun slot wins over the label word; a label word's plural takes an `s`"
+    );
+    let plain = described_plane(&DescribedPlane {
+        instance: "probe-plain",
+        section: "probe-plain",
+        kinds: &[],
+        classes: &[],
+        legacy: false,
+        required_sections: &[],
+        record_attributes: &[],
+        dialects: &[],
+        metric_labels: &[],
+        member_paths: &[],
+        set_paths: &[],
+        want_keys: &[],
+    });
+    assert_eq!(plain.words, MemberSetWords::CORE);
+    assert!(plain.member_paths.is_empty() && plain.member_set_paths.is_empty());
 }

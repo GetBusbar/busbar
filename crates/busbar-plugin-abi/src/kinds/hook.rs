@@ -124,7 +124,7 @@ crate::kind! {
             S_STATUS: u32 = 0x10D;
             S_ROUTING_POLICY: u32 = 0x10E;
         /// round 6 (FACT_TEXT): the request's pool (operator name), its ingress protocol (the plane dialect
-        /// text, e.g. "openai-chat"), and the calling API key's id and name (operator vocabulary; absent for
+        /// text, e.g. "alpha"), and the calling API key's id and name (operator vocabulary; absent for
         /// unkeyed callers). S_REMAINING_CANDIDATES (FACT): candidates left after this attempt.
             S_POOL: u32 = 0x10F;
             S_INGRESS_PROTOCOL: u32 = 0x110;

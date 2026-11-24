@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE CROSS-DIALECT TABLE READERS (DESIGN-REFINE §24.3, card XD-1): the pinned-document readers and
+//! THE CROSS-FORMAT TABLE READERS (DESIGN-REFINE §24.3, item XD-1): the pinned-document readers and
 //! the readers of a plane's translation table. OUR OWN TEST, never called conformance: a third-party
 //! suite judges one side of one dialect; this table holds both sides of every translated pair.
 //!
@@ -16,7 +16,7 @@
 //! header, exactly `caller upstream op mode case expect refusal audit`:
 //!
 //! - `caller`, `upstream`: dialect names, as the plane declares them;
-//! - `op`: the operation (`chat`, `embeddings`, ...); it is the case's `op`;
+//! - `op`: the operation (a generation op, an encoding op, ...); it is the case's `op`;
 //! - `mode`: `whole` or `stream`;
 //! - `case`: the case file's id (`cases/<case>.json`);
 //! - `expect`: `served` or `refused`;
@@ -36,13 +36,18 @@
 //! - `schema`: a JSON Schema document (the pointer enters it: `#/definitions/X`, `#/$defs/X`, or
 //!   empty for the whole document) or an OpenAPI document (the pointer names a schema in it:
 //!   `#/components/schemas/X`, or under `#/paths/...`). OpenAPI 3.0 is read under JSON Schema draft 4
-//!   with its `nullable` keyword spelled as a `null` type; 3.1 under 2020-12. Offline: a `$ref` that
-//!   leaves the document is refused when the shape is compiled.
+//!   with its `nullable` keyword spelled as a `null` type; 3.1 under 2020-12. In both, a `oneOf` with a
+//!   `discriminator` is read as `anyOf` (the discriminator, not exclusion, picks the member). Offline: a
+//!   `$ref` that leaves the document is refused when the shape is compiled.
 //! - `members`: a prose document's field tables and lists. The pointer is the heading of the
 //!   section that documents the message (`Start message`), then any number of `; <path>=<heading>`
 //!   (the members under `<path>` are those of another section) or `; <path>=*` (the document leaves
 //!   the members under `<path>` to the sender). A member is a name in backticks opening a table row
 //!   (`` | `start.streamSid` | ``) or a list item (`` * `model` ``); a dotted name is a path.
+//!   A link `; <member>=<root heading>` from a top-level member the root section does not document
+//!   names the member that WRAPS the message (a union whose wrapper the document names nowhere: Live's
+//!   client message is `{"setup": {...}}`, its members the `BidiGenerateContentSetup` section's): the
+//!   message is then that one member and nothing else, and paths under it start with its name.
 //! - `discovery`: Google's discovery schemas, entered at `#/schemas/<Name>`. A pointer
 //!   `<member>=#/schemas/<Name>` wraps the message in an AIP-193 HTTP error envelope.
 //! - `smithy`: botocore rest-json models, entered at `#/shapes/<Name>`. Only body members
@@ -62,7 +67,7 @@
 //!
 //! ```json
 //! { "id": "<id>", "op": "<op>",
-//!   "caller":   { "<dialect>": { "transport": "http|sigv4|ws|grpc", "whole": {...}, "stream": {...} } },
+//!   "caller":   { "<dialect>": { "transport": "http|signed|ws|rpc", "whole": {...}, "stream": {...} } },
 //!   "upstream": { "<dialect>": { "transport": "http|ws",             "whole": {...}, "stream": {...} } },
 //!   "facts":   [ { "id": "prompt", "on": "request|answer", "at": { "<dialect>": "<pointer>" },
 //!                  "value": { "<dialect>": <value> } } ],
@@ -78,7 +83,7 @@
 //! A fact's pointer is into an ENVELOPE: a request is `{"route": {<path parameters>}, "query":
 //! {<query parameters>}, "body": <JSON body>}` (a session's `"frames": [...]` in place of `body`),
 //! an answer `{"body": <JSON body>}` (a session's `{"frames": [...]}`). The pointer `@route` says the
-//! fact is carried by the route itself (`:streamGenerateContent` is the stream fact on Gemini). A
+//! fact is carried by the route itself (`:streamGenerateContent` is the stream fact on one vendor). A
 //! fact with no `value` for a dialect has the same value on both sides.
 //!
 //! ## `deploy.yaml`
@@ -284,9 +289,13 @@ pub fn schema(name: &str, bytes: &[u8], pointer: &str) -> Result<SchemaShape, Sp
         }
         Some(version) if version.starts_with("3.0") => {
             nullable_as_type(&mut root);
+            discriminated_one_of_as_any_of(&mut root);
             Some(DRAFT_4)
         }
-        Some(_) => Some(DRAFT_2020_12),
+        Some(_) => {
+            discriminated_one_of_as_any_of(&mut root);
+            Some(DRAFT_2020_12)
+        }
         None => None,
     };
     if at != "#" || draft.is_some() {
@@ -313,6 +322,32 @@ pub fn schema(name: &str, bytes: &[u8], pointer: &str) -> Result<SchemaShape, Sp
         label: format!("{name}{at}"),
         check,
     })
+}
+
+/// OpenAPI's `oneOf` with a `discriminator`, said in JSON Schema: the discriminator names the member a
+/// payload is read as, so the members need not exclude one another, and a vendor document whose
+/// members overlap (a vendor's `InputItem`: `EasyInputMessage` and `Item`'s `InputMessage` both admit a
+/// message with no `type`) still admits its own documented payload. JSON Schema has no discriminator:
+/// its `oneOf` refuses a payload two members admit. Read as `anyOf`: the payload is still one some
+/// member admits; a `oneOf` with no discriminator keeps its exclusive meaning.
+fn discriminated_one_of_as_any_of(value: &mut Value) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items.as_mut_slice() {
+            discriminated_one_of_as_any_of(item);
+        }
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for (_, member) in object.iter_mut() {
+        discriminated_one_of_as_any_of(member);
+    }
+    if object.get(&"discriminator").is_some() && object.get(&"anyOf").is_none() {
+        if let Some(members) = object.remove(&"oneOf") {
+            object.insert("anyOf", members);
+        }
+    }
 }
 
 /// OpenAPI 3.0's `nullable: true`, said in JSON Schema: a `null` type beside the stated one (and
@@ -373,6 +408,8 @@ pub struct MembersShape {
     sections: BTreeMap<String, BTreeSet<String>>,
     /// Instance path (dotted, arrays transparent) -> the heading defining its members, or `*`.
     links: BTreeMap<String, String>,
+    /// The member that wraps the message (`; <member>=<root heading>`), if the row names one.
+    wrapper: Option<String>,
 }
 
 /// A heading line's level and text (`{% ... %}` attributes and closing `#`s dropped).
@@ -466,6 +503,25 @@ pub fn members(name: &str, bytes: &[u8], pointer: &str) -> Result<MembersShape, 
         }
         links.insert(path.to_owned(), target.to_owned());
     }
+    // A top-level member the root section does not document, linked to the root itself, wraps the
+    // message the root documents.
+    let mut wrappers = links
+        .iter()
+        .filter(|(path, target)| {
+            !path.contains('.')
+                && target.as_str() == root
+                && !all
+                    .get(root)
+                    .is_some_and(|names| names.contains(path.as_str()))
+        })
+        .map(|(path, _)| path.clone());
+    let wrapper = wrappers.next();
+    if let Some(second) = wrappers.next() {
+        return Err(SpecError::new(format!(
+            "{name}: `{pointer}` wraps the message in two members (`{}` and `{second}`)",
+            wrapper.unwrap_or_default()
+        )));
+    }
     let sections = all
         .into_iter()
         .filter(|(title, _)| used.contains(title))
@@ -475,6 +531,7 @@ pub fn members(name: &str, bytes: &[u8], pointer: &str) -> Result<MembersShape, 
         root: root.to_owned(),
         sections,
         links,
+        wrapper,
     })
 }
 
@@ -501,7 +558,27 @@ impl MembersShape {
             return Err(format!("{}: a message is a JSON object", self.label));
         }
         let mut out = Vec::new();
-        self.walk(instance, "", &self.root, "", &mut out);
+        match &self.wrapper {
+            None => self.walk(instance, "", &self.root, "", &mut out),
+            Some(wrapper) => match instance.as_object() {
+                Some(object) if object.get(&wrapper.as_str()).is_some() => {
+                    for (key, member) in object.iter() {
+                        if key == wrapper.as_str() {
+                            self.walk(member, wrapper, &self.root, "", &mut out);
+                        } else {
+                            out.push(format!(
+                                "`{key}` is not `{wrapper}`, the one member that wraps `{}`",
+                                self.root
+                            ));
+                        }
+                    }
+                }
+                _ => out.push(format!(
+                    "the message is not wrapped in `{wrapper}`, the member that wraps `{}`",
+                    self.root
+                )),
+            },
+        }
         if out.is_empty() {
             Ok(())
         } else {
@@ -601,7 +678,7 @@ impl ProtoEnvelope {
             return Err("JSON-RPC: jsonrpc must be 2.0".to_owned());
         }
         let id = object
-            .get("id")
+            .get(&"id")
             .ok_or_else(|| "JSON-RPC: missing id".to_owned())?;
         if !(id.as_str().is_some()
             || id.is_null()
@@ -624,7 +701,7 @@ impl ProtoEnvelope {
             }
         }
         object
-            .get(member)
+            .get(&member)
             .ok_or_else(|| format!("JSON-RPC: missing {member}"))
     }
 }
@@ -1478,7 +1555,7 @@ fn proto_take<'a>(input: &mut &'a [u8], count: usize) -> Result<&'a [u8], String
 
 impl ProtoShape {
     /// Encode a checked ProtoJSON message using this document's field and enum numbers.
-    /// JSON-RPC envelope shapes must first be read as plain message shapes for gRPC.
+    /// JSON-RPC envelope shapes must first be read as plain message shapes for a framed RPC transport.
     ///
     /// # Errors
     /// Invalid ProtoJSON, a JSON-RPC shape, or a number not representable as a Value double.
@@ -1576,7 +1653,7 @@ impl ProtoShape {
             }
             _ => {
                 let n = match self.types.get(ty) {
-                    Some(ProtoType::Enum(names)) if value.is_string() => i128::from(
+                    Some(ProtoType::Enum(names)) if value.is_str() => i128::from(
                         *names
                             .get(value.as_str().ok_or("expected enum")?)
                             .ok_or("unknown enum")?,
@@ -1675,7 +1752,7 @@ impl ProtoShape {
                         } else if n == f64::NEG_INFINITY {
                             Value::from("-Infinity")
                         } else {
-                            Value::from(n)
+                            Value::new_f64(n).ok_or("double is not finite")?
                         }
                     }
                     "sfixed32" => Value::from(n as i32),
@@ -1765,13 +1842,13 @@ impl ProtoShape {
                     .remove(&field.json_name)
                     .unwrap_or_else(|| Value::from(Map::new()));
                 map.as_object_mut().ok_or("expected map")?.insert(
-                    key,
+                    &key,
                     match value {
                         Some(value) => value,
                         None => self.wire_default(&field.ty)?,
                     },
                 );
-                object.insert(field.json_name.clone(), map);
+                object.insert(&field.json_name, map);
             } else {
                 if field.repeated {
                     let mut entries = object
@@ -1792,7 +1869,7 @@ impl ProtoShape {
                     } else {
                         array.push(self.decode_field(&field.ty, kind, &mut input)?);
                     }
-                    object.insert(field.json_name.clone(), entries);
+                    object.insert(&field.json_name, entries);
                 } else {
                     if let Some(group) = &field.oneof {
                         for other in fields.iter().filter(|other| {
@@ -1815,7 +1892,7 @@ impl ProtoShape {
                         continue;
                     }
                     let value = self.decode_field(&field.ty, kind, &mut input)?;
-                    object.insert(field.json_name.clone(), value);
+                    object.insert(&field.json_name, value);
                 }
             }
         }
@@ -1826,7 +1903,7 @@ impl ProtoShape {
             } else {
                 self.decode_message(&field.ty, &parts.concat())?
             };
-            object.insert(field.json_name.clone(), value);
+            object.insert(&field.json_name, value);
         }
         Ok(Value::from(object))
     }
@@ -1863,7 +1940,7 @@ impl ProtoShape {
                 } else {
                     self.wire_default(&field.ty)?
                 };
-                object.insert(field.json_name.clone(), default);
+                object.insert(&field.json_name, default);
             }
         }
         Ok(())
@@ -1894,8 +1971,13 @@ impl ProtoShape {
                         .as_f64()
                         .filter(|n| n.is_finite())
                         .ok_or("Value number is not finite")?;
-                    self.encode_field(2, "double", &Value::from(number), out)?;
-                } else if value.is_string() {
+                    self.encode_field(
+                        2,
+                        "double",
+                        &Value::new_f64(number).ok_or("Value number is not finite")?,
+                        out,
+                    )?;
+                } else if value.is_str() {
                     self.encode_field(3, "string", value, out)?;
                 } else if value.as_bool().is_some() {
                     self.encode_field(4, "bool", value, out)?;
@@ -1949,7 +2031,7 @@ impl ProtoShape {
                             _ => return Err("undocumented Struct map entry field".into()),
                         }
                     }
-                    object.insert(key.as_str().ok_or("expected Struct key")?.to_owned(), value);
+                    object.insert(key.as_str().ok_or("expected Struct key")?, value);
                 }
                 Ok(Value::from(object))
             }
@@ -1982,7 +2064,7 @@ impl ProtoShape {
                                     previous
                                         .as_object_mut()
                                         .ok_or("expected Struct")?
-                                        .insert(key.to_owned(), entry.take());
+                                        .insert(key, entry.take());
                                 }
                                 previous
                             } else {
@@ -2045,7 +2127,7 @@ impl ProtoShape {
                 "string" | "bytes" => Value::from(""),
                 "bool" => Value::from(false),
                 "int64" | "uint64" | "sint64" | "fixed64" | "sfixed64" => Value::from("0"),
-                "double" | "float" => Value::from(0.0),
+                "double" | "float" => Value::new_f64(0.0).ok_or("no wire default for a float")?,
                 "int32" | "uint32" | "sint32" | "fixed32" | "sfixed32" => Value::from(0),
                 _ => return Err(format!("no wire default for {ty}")),
             },
@@ -2969,13 +3051,18 @@ impl Table {
                 ("caller", &cell.caller, &case.caller),
                 ("upstream", &cell.upstream, &case.upstream),
             ] {
+                // A refused row never reaches its upstream: the plane refuses it before any egress,
+                // so its case need not spell that upstream at all (as it need not spell its mode).
+                let refused_upstream =
+                    side == "upstream" && matches!(cell.expect, Expect::Refused(_));
                 match spellings.get(dialect) {
+                    None if refused_upstream => {}
                     None => problems.push(format!(
                         "{at}: case `{}` has no {side} spelling for {dialect}",
                         case.id
                     )),
                     Some(spelling) if spelling[cell.mode.word()].is_null() => {
-                        if !(side == "upstream" && matches!(cell.expect, Expect::Refused(_))) {
+                        if !refused_upstream {
                             problems.push(format!(
                                 "{at}: case `{}` spells no {} {side} side for {dialect}",
                                 case.id,
@@ -3085,6 +3172,31 @@ mod tests {
         assert!(schema("o.json", OPENAPI_30.as_bytes(), "").is_err());
     }
 
+    /// Two members that both admit a payload with no `type`: A vendor's `InputItem` shape.
+    const OPENAPI_31_OVERLAP: &str = r##"{"openapi":"3.1.0","components":{"schemas":{
+        "M":{"type":"object","required":["role"],"properties":{"role":{"type":"string"},"type":{"type":"string","enum":["message"]}}},
+        "Picked":{"oneOf":[{"$ref":"#/components/schemas/M"},{"$ref":"#/components/schemas/M"}],"discriminator":{"propertyName":"type"}},
+        "Exclusive":{"oneOf":[{"$ref":"#/components/schemas/M"},{"$ref":"#/components/schemas/M"}]}}}}"##;
+
+    #[test]
+    fn schema_reader_reads_a_discriminated_one_of_as_any_of_and_keeps_a_plain_one_exclusive() {
+        let picked = schema(
+            "o.json",
+            OPENAPI_31_OVERLAP.as_bytes(),
+            "#/components/schemas/Picked",
+        )
+        .expect("Picked");
+        assert!(picked.check(&tree_of(r#"{"role":"user"}"#)).is_ok());
+        assert!(picked.check(&tree_of(r#"{"type":"message"}"#)).is_err());
+        let exclusive = schema(
+            "o.json",
+            OPENAPI_31_OVERLAP.as_bytes(),
+            "#/components/schemas/Exclusive",
+        )
+        .expect("Exclusive");
+        assert!(exclusive.check(&tree_of(r#"{"role":"user"}"#)).is_err());
+    }
+
     #[test]
     fn members_reader_holds_documented_members_and_refuses_the_rest() {
         let start = members(
@@ -3106,6 +3218,40 @@ mod tests {
         let refused = members("t.md", PROSE.as_bytes(), "Stop message").expect_err("no section");
         assert!(refused.why().contains("no section"), "{refused}");
         assert!(members("t.md", PROSE.as_bytes(), "Start message; nolink").is_err());
+    }
+
+    /// A row may name the member that wraps the message (Live's client messages): the message is
+    /// that one member, holding what the root section documents, and nothing else.
+    #[test]
+    fn members_reader_holds_a_named_wrapper_and_only_it() {
+        let media = members("t.md", PROSE.as_bytes(), "Media; media=Media").expect("the wrapper");
+        assert!(media
+            .check(&tree_of(r#"{"media":{"payload":"x"}}"#))
+            .is_ok());
+        let unwrapped = media
+            .check(&tree_of(r#"{"payload":"x"}"#))
+            .expect_err("the root's own member, unwrapped");
+        assert!(unwrapped.contains("not wrapped in `media`"), "{unwrapped}");
+        let beside = media
+            .check(&tree_of(r#"{"media":{"payload":"x"},"start":{}}"#))
+            .expect_err("a member beside the wrapper");
+        assert!(beside.contains("`start` is not `media`"), "{beside}");
+        let inside = media
+            .check(&tree_of(r#"{"media":{"track":"inbound"}}"#))
+            .expect_err("a member the root does not document");
+        assert!(inside.contains("media.track"), "{inside}");
+        // A link to the root from a member the root documents is a link, not a wrapper.
+        let start = members(
+            "t.md",
+            PROSE.as_bytes(),
+            "Start message; event=Start message",
+        )
+        .expect("a documented member");
+        assert!(start.check(&tree_of(r#"{"event":{}}"#)).is_ok());
+        assert!(
+            members("t.md", PROSE.as_bytes(), "Media; a=Media; b=Media").is_err(),
+            "two wrappers"
+        );
     }
 
     #[test]
@@ -3439,7 +3585,7 @@ mod tests {
     fn proto_wire_timestamp_normalizes_offsets_and_checks_bounds() {
         let shape = proto(
             "time.proto",
-            br#"message Wire { google.protobuf.Timestamp time = 1; }"#,
+            br#"syntax = "proto3"; message Wire { google.protobuf.Timestamp time = 1; }"#,
             "Wire",
         )
         .expect("shape");

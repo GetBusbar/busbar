@@ -89,7 +89,11 @@ pub(crate) async fn list_hooks(
         let as_of = busbar_kernel::store::now();
         for row in &mut page.items {
             if let Some(hook) = current.hook_registry.get(&row.name).filter(|_| status) {
-                row.status = Some(hook_status_body(&row.name, hook, version, &families, as_of));
+                let body = hook_status_body(&row.name, hook, version, &families, as_of);
+                row.status = match status_member(&body) {
+                    Ok(tree) => Some(tree),
+                    Err(e) => return err_json(&e),
+                };
             }
             if health {
                 row.health = match service.hook_health(&row.name).await {
@@ -99,7 +103,14 @@ pub(crate) async fn list_hooks(
             }
         }
     }
-    with_config_etag(respond(StatusCode::OK, listed), version)
+    with_config_etag(respond_exact(StatusCode::OK, listed), version)
+}
+
+/// A `GET /hooks/{name}/status` body as the `status` member of a `GET /hooks?include=status` row:
+/// the same text, read back with every number kept as its lexeme, so the row writes it byte for byte.
+fn status_member(body: &serde_json::Value) -> Result<busbar_contract::json::Value, AdminError> {
+    let text = serde_json::to_vec(body).map_err(|_| AdminError::Internal)?;
+    busbar_contract::json::parse_value(&text).map_err(|_| AdminError::Internal)
 }
 
 pub(crate) async fn get_hook(
@@ -845,7 +856,7 @@ pub(crate) async fn get_config(State(handle): State<Arc<AppHandle>>) -> Response
     let current = response_snapshot(handle.load()).await;
     let version = current.config_version;
     with_config_etag(
-        respond(
+        respond_exact(
             StatusCode::OK,
             AdminService::new(current).get_config().await,
         ),
@@ -3279,18 +3290,28 @@ pub(crate) async fn put_config_settings(
     let rate_card_origin = format!("config/settings by {actor}");
     let expected = ok_or_respond!(if_match_version(&headers));
     let raw: serde_json::Value = ok_or_respond!(boxed json_body(&body, "config settings"));
-    // ROOT-TERM-CUT: the rate card and the request fee are the fallback plane's own. A stored
+    // ROOT-TERM-CUT: the rate card and the request fee are the owning plane's own. A stored
     // overlay may still hold the 1.5.x root keys (read, and applied to that plane), but none is
     // written again.
     if let Some(key) = ["rate_card", "per_request_fee"]
         .into_iter()
         .find(|key| raw.get(key).is_some())
     {
-        return err_json(&AdminError::Validation(format!(
-            "`{key}` is no root setting: the rate card and the request fee are the llm plane's \
-             own (`pools.rate_card`, `pools.fees.per_request`); edit them through the \
-             configuration document (`document_patch` on `/pools/rate_card` or `/pools/fees`)"
-        )));
+        return err_json(&AdminError::Validation(match fallback_plane() {
+            Some(plane) => format!(
+                "`{key}` is no root setting: the rate card and the request fee are the {name} \
+                 plane's own (`{root}.rate_card`, `{root}.fees.per_request`); edit them through \
+                 the configuration document (`document_patch` on `/{root}/rate_card` or \
+                 `/{root}/fees`)",
+                name = plane.key,
+                root = plane.config_section,
+            ),
+            None => format!(
+                "`{key}` is no root setting: the rate card and the request fee are a plane's \
+                 own; edit them through the configuration document (`document_patch` on that \
+                 plane's block)"
+            ),
+        }));
     }
     // The admin chain has one writer, `PUT /admin-auth`: its module check and its lock-out guard
     // judge every chain the overlay stores.
@@ -3472,9 +3493,9 @@ pub(crate) async fn put_config_settings(
             let (configuration, reload_to_apply) =
                 super::config_document::configuration_and_restart(&installed);
             let note = if reload_to_apply.is_empty() {
-                "stored and installed as configuration; plane_refresh observes only synchronous ordinary door callbacks, not listener, model, credential, fallback, transport, or asynchronous plugin activation".to_string()
+                format!("stored and installed as configuration; plane_refresh observes only synchronous ordinary door callbacks, not listener, {member}, credential, fallback, transport, or asynchronous plugin activation", member = fallback_words().member)
             } else {
-                format!("stored and installed as configuration; reload_to_apply paths {} require a process restart. plane_refresh observes only synchronous ordinary door callbacks, not listener, model, credential, fallback, transport, or asynchronous plugin activation", reload_to_apply.join(", "))
+                format!("stored and installed as configuration; reload_to_apply paths {} require a process restart. plane_refresh observes only synchronous ordinary door callbacks, not listener, {}, credential, fallback, transport, or asynchronous plugin activation", reload_to_apply.join(", "), fallback_words().member)
             };
 
             let settings = crate::v1::service::redact_settings_bags(
@@ -3689,10 +3710,9 @@ pub(crate) async fn plugin_schema(
                     Cond::InvalidQueryValue,
                 );
             }
-            return match cached_linked_plugin_schema(&handle.load(), &name) {
-                Some(view) => ok_json(StatusCode::OK, &view),
-                None => err_json(&AdminError::not_found(format!("linked plugin `{name}`"))),
-            };
+            // No admitted image is held in a startup statement cache: every image, however it
+            // arrived, is read from the registry below. This explicit lookup finds nothing.
+            return err_json(&AdminError::not_found(format!("linked plugin `{name}`")));
         }
         if source != "installed_archive" {
             return err_json_cond(
@@ -3763,9 +3783,6 @@ pub(crate) async fn plugin_schema(
         return ok_json(StatusCode::OK, &selection);
     }
     let Some(loadable) = current.plugin_registry.resolve(&name) else {
-        if let Some(view) = cached_linked_plugin_schema(&current, &name) {
-            return ok_json(StatusCode::OK, &view);
-        }
         return err_json(&AdminError::not_found(format!("plugin `{name}`")));
     };
     let trust = loaded_image_trust(&current, &loadable);
@@ -3783,32 +3800,6 @@ pub(crate) async fn plugin_schema(
             "restart_required_default": kind_restart_default(&current, &loadable.kind),
         }),
     )
-}
-
-fn cached_linked_plugin_schema(
-    app: &busbar_kernel::state::App,
-    name: &str,
-) -> Option<serde_json::Value> {
-    let stated = app
-        .plugin_admission?
-        .linked_configuration()
-        .into_iter()
-        .find(|row| row.name == name || row.alias == name)?;
-    let configuration = crate::v1::plugin_configuration::configuration(
-        &stated.kind,
-        stated.configuration.as_ref(),
-        "linked_statement",
-        true,
-    );
-    let publisher = stated.publisher.clone();
-    let mut view = crate::v1::service::inspect_plugin_view(
-        stated,
-        busbar_kernel::admission::Judged::Trusted { publisher },
-        |kind| kind_restart_default(app, kind),
-    );
-    view["source"] = json!("statement");
-    view["configuration"] = json!(configuration);
-    Some(view)
 }
 
 fn loaded_plugin_configuration(
@@ -5795,15 +5786,57 @@ fn capitalize(s: &str) -> String {
     }
 }
 
-static OPENAPI_JSON_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openapi.json.gz"));
+/// The gzip-compressed bytes of the document `GET /openapi.json` serves, installed once by the
+/// composition that owns the document ([`install_openapi_document_gz`]).
+static INSTALLED_OPENAPI_GZ: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
 
+/// Installs `gz` (the gzip-compressed bytes of one OpenAPI document) as the document this process
+/// serves. Set once: `true` when `gz` is now the served document (this call installed it, or the
+/// same bytes were installed before), `false` when `gz` is empty or a different document is already
+/// installed (that one stays).
+pub(crate) fn install_openapi_document_gz(gz: &'static [u8]) -> bool {
+    if gz.is_empty() {
+        return false;
+    }
+    let installed = INSTALLED_OPENAPI_GZ.get_or_init(|| gz);
+    std::ptr::eq(installed.as_ptr(), gz.as_ptr()) || *installed == gz
+}
+
+/// Whether a composition installed the served document.
+pub(crate) fn openapi_installed() -> bool {
+    INSTALLED_OPENAPI_GZ.get().is_some()
+}
+
+/// The document `GET /openapi.json` serves before any seated fragment is folded in: the installed
+/// one, inflated byte for byte; with none installed, the kind-level document
+/// ([`kind_level_openapi_json`]).
 pub(crate) fn openapi_json() -> String {
     use std::io::Read;
+    let Some(gz) = INSTALLED_OPENAPI_GZ.get() else {
+        return kind_level_openapi_json();
+    };
     let mut out = String::new();
-    flate2::read::GzDecoder::new(OPENAPI_JSON_GZ)
+    flate2::read::GzDecoder::new(*gz)
         .read_to_string(&mut out)
-        .expect("embedded openapi.json.gz inflates (pinned by the drift tests)");
+        .expect("the installed openapi.json.gz inflates (embedded by the build that installs it)");
     out
+}
+
+/// The document core-admin answers by itself, when no composition installed one: a valid OpenAPI
+/// 3.1 document stating only core's own `info` block, with no operation and no schema of its own. A
+/// seated fragment's paths and schemas are still folded into it ([`openapi_json_for`]). It needs no
+/// generated golden: it names nothing a composition adds.
+fn kind_level_openapi_json() -> String {
+    json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "Busbar Admin API",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+        "paths": {},
+        "components": {"schemas": {}},
+    })
+    .to_string()
 }
 
 /// The OpenAPI extension on each operation a seated plane's D_ADMIN_OPENAPI fragment adds to the
@@ -6099,4 +6132,21 @@ fn loaded_image_trust(
             .verification(&row.name)
             .unwrap_or_default(),
     )
+}
+
+/// The admitted plane that declares itself the fallback (the one an unqualified 1.5.5 lane and
+/// the 1.5.x root rate card belong to), if any.
+fn fallback_plane() -> Option<&'static busbar_kernel::plane_driver::registry::PlaneDecl> {
+    busbar_kernel::plane_driver::registry::plane_decls()
+        .iter()
+        .copied()
+        .find(|decl| decl.fallback)
+}
+
+/// The words (member set, member) an operator reads on the fallback plane, as that plane declares
+/// them; core's own when no admitted plane is the fallback.
+pub(super) fn fallback_words() -> busbar_contract::member_set::MemberSetWords {
+    fallback_plane().map_or(busbar_contract::member_set::MemberSetWords::CORE, |decl| {
+        decl.words
+    })
 }

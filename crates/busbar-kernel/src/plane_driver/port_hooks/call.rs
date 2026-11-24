@@ -128,7 +128,7 @@ fn ppm(value: f64) -> u32 {
 /// Whether one call is shown the caller (the subject, the key's id and name, the end user the
 /// plane projected): the operator's `user` grant for that hook, and nothing else. This is
 /// v1.5.5's rule. Hook 3.0 has no fact bit by which an image asks for the caller
-/// (`FB_WANTS_IDENTITY` is retired: no shipped hook declared it, and `hook-webrequest`, which
+/// (`FB_WANTS_IDENTITY` is retired: no shipped hook declared it, and the outbound-fetch hook, which
 /// forwards the caller, never did), so an image's declaration can neither widen nor narrow the
 /// operator's grant.
 pub(super) fn lends_caller(call: &Call) -> bool {
@@ -500,7 +500,7 @@ async fn invoke(
 
 /// The record of one call's answer. A REWRITE is only a request until the plane applies it, so it
 /// is recorded `pass` here; `stage::enforce` marks it `modify` once the plane has applied it, and
-/// failed when the plane could not (DES-a2a-rq C2).
+/// failed when the plane could not.
 pub(super) fn record(call: &Call, answer: Option<&HookAnswer>) -> HookApplied {
     let head = match answer.map(|answer| answer.verb) {
         Some(abi::VERB_REJECT) => HookHead::Veto,

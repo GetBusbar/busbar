@@ -5,6 +5,28 @@ use super::*;
 use busbar_contract::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Bind a plane declaring the scope kind `pool` (the llm plane's, as its image declares it; test code
+/// may spell it), so the correction's `pool` key is a declared scope kind. Not the fallback plane:
+/// nothing but the kind is read.
+pub(super) fn bind_pool_kind() {
+    busbar_kernel::test_hooks::member_sets::bind(&[
+        busbar_kernel::test_hooks::member_sets::Described {
+            key: "adjust-pool-kind",
+            fallback: false,
+            root_term: "pools",
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            scope_kinds: &["pool"],
+            member_paths: &["/models/*"],
+            member_set_paths: &["/*"],
+        },
+    ]);
+}
+
 fn request(action: &str) -> super::super::super::AdminRequest {
     super::super::super::AdminRequest::test_fixture(crate::root::units_admin::TestAdminRequest { method: "POST".into(), path: "/api/v1/admin/adjust".into(), credential: None,
         headers: vec![("idempotency-key".into(), action.into())],
@@ -18,6 +40,7 @@ fn request(action: &str) -> super::super::super::AdminRequest {
 
 #[tokio::test]
 async fn adjustment_lost_response_replays_durable_action_without_second_delta() {
+    bind_pool_kind();
     let store = crate::root::real_store::admin_scoped().await;
     let replay_store: super::super::super::bound::ReplayStore = {
         let store = store.clone();
@@ -83,6 +106,7 @@ async fn adjustment_lost_response_replays_durable_action_without_second_delta() 
 
 #[tokio::test]
 async fn adjustment_unknown_effect_remains_in_custody_without_reapplying() {
+    bind_pool_kind();
     let store = crate::root::real_store::admin_scoped().await;
     let replay_store: super::super::super::bound::ReplayStore =
         Arc::new(move || Some(store.clone()));
@@ -128,6 +152,7 @@ async fn adjustment_unknown_effect_remains_in_custody_without_reapplying() {
 
 #[test]
 fn exact_adjustment_rejects_excess_precision_and_blank_reason_before_effect() {
+    bind_pool_kind();
     let unit = request("precision");
     let mut body: json::Value = json::parse_value(unit.body()).unwrap();
     body["delta"]["input"] = json::json!("0.0000001");

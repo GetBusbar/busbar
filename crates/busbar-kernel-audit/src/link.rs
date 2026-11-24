@@ -126,8 +126,8 @@ impl FieldSink for LinkSink {
 
 /// THE LINK TRAILER, absorbed after the content: the date the line was linked, its position, and
 /// its predecessor's 32 raw bytes (zeros at genesis).
-pub(crate) fn visit_trailer(linked_ms: u64, seq: u64, prev_hash: &str, f: &mut impl FieldSink) {
-    f.num("linked_ms", linked_ms);
+pub(crate) fn visit_trailer(chained_ms: u64, seq: u64, prev_hash: &str, f: &mut impl FieldSink) {
+    f.num("linked_ms", chained_ms);
     f.num("seq", seq);
     match Fingerprint::from_hex(prev_hash) {
         Some(prev) => f.bytes32("prev_hash", &prev.0),
@@ -193,7 +193,7 @@ impl Linked {
     #[must_use]
     pub fn unlink(self) -> Prepared {
         let mut record = self.record;
-        record.linked_ms = 0;
+        record.chained_ms = 0;
         record.seq = 0;
         record.prev_hash.clear();
         record.hash.clear();
@@ -231,7 +231,7 @@ impl AuditChain {
                 .as_deref()
                 .map(|label| crate::digest::sha256_hex(label.as_bytes())),
             unit: inputs.unit,
-            linked_ms: 0,
+            chained_ms: 0,
             seq: 0,
             prev_hash: String::new(),
             recipe,
@@ -244,22 +244,22 @@ impl AuditChain {
         Prepared { record, sink }
     }
 
-    /// PLACE A PREPARED LINE at this chain's next position over its tail, dated `linked_ms` (the
+    /// PLACE A PREPARED LINE at this chain's next position over its tail, dated `chained_ms` (the
     /// caller reads the wall clock under its lock just before this call; this crate reads no clock).
     /// Finishes the hash with the date, the position and the predecessor. Signs nothing, and does
     /// not move the chain: a line whose stage is refused is dropped and the next one takes the same
     /// position.
     #[must_use]
-    pub fn link(&self, prepared: Prepared, linked_ms: u64, _token: &Pass<AuditStep>) -> Linked {
+    pub fn link(&self, prepared: Prepared, chained_ms: u64, _token: &Pass<AuditStep>) -> Linked {
         let Prepared {
             mut record,
             mut sink,
         } = prepared;
         debug_assert_eq!(record.node, self.node(), "a line names its chain's node");
-        record.linked_ms = linked_ms;
+        record.chained_ms = chained_ms;
         record.seq = self.next_seq;
         record.prev_hash.clone_from(&self.tail_hash);
-        visit_trailer(linked_ms, record.seq, &record.prev_hash, &mut sink);
+        visit_trailer(chained_ms, record.seq, &record.prev_hash, &mut sink);
         let fp = sink.finish();
         record.hash = hex::encode(fp.0);
         // The legacy-signing chain of test builds (SEALING-FIX §3.2): its fixtures keep a per-line

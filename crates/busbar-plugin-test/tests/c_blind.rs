@@ -141,7 +141,7 @@ fn no_stamp_name_reaches_a_config_view_or_need_result() {
 /// hold only what core projected, never an image's stamp name or former name, nor the instance label.
 #[test]
 fn no_stamp_name_reaches_a_deliver_batch_or_render_snapshot() {
-    use busbar_contract::export_calls::{ExportCalls, Family, Sample};
+    use busbar_contract::export_calls::{Family, Sample};
     use busbar_plugin_abi::kinds::export::export as x;
     use std::sync::Arc;
 

@@ -26,9 +26,9 @@ use busbar_contract::transport::fields::lines;
 use busbar_kernel_egress::ports::Outcome;
 use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
 use busbar_plugin_abi::plane::{
-    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_RETRY_ELSEWHERE, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK,
-    P_BODY, P_END, P_ERROR, P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY,
-    W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
+    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
+    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER,
+    W_MODEL, W_NEEDS, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
@@ -233,6 +233,8 @@ impl Need {
 pub enum TargetIdentity {
     /// A declared registration uses the requesting plane's wire format and the request's own wire name.
     Registration,
+    /// A registration with a resolved backend dialect keeps the request's wire name.
+    RegistrationDialect(Box<str>),
     /// A catalogued upstream always uses the wire format and wire name resolved in this generation's catalog.
     Catalog {
         wire_format: Box<str>,
@@ -304,6 +306,7 @@ impl Candidate {
     ) -> R {
         let (dialect, wire_name) = match &self.identity {
             TargetIdentity::Registration => (dialect, wire_name),
+            TargetIdentity::RegistrationDialect(word) => (word.as_ref(), wire_name),
             TargetIdentity::Catalog {
                 wire_format,
                 wire_name,
@@ -443,7 +446,7 @@ pub trait UpChunks: Send {
     /// deadline). Awaited on the session's task.
     fn next(&mut self) -> impl Future<Output = Result<Option<Chunk>, SendFailed>> + Send;
 
-    /// The next message piece of a far end that answered a WebSocket handshake with 101 (the relay's read,
+    /// The next message piece of a far end that answered a framed handshake with 101 (the relay's read,
     /// [`super::port_duplex`]); `Ok(None)` = the far end closed. Cancel-safe: dropped while it waits, it has
     /// taken nothing. A carrier with no messages (the default) hands each body chunk up as one binary message.
     fn next_message(
@@ -588,6 +591,9 @@ pub enum Attempted {
         member: Box<str>,
         attempts: u32,
         attempt: Option<AttemptItem>,
+        /// The member that served, as the walk picked it: a held session sends the exchanges its plane opens
+        /// after the walk to it ([`super::port_carrier::Follow`]).
+        target: Box<Candidate>,
     },
     /// No member is left.
     Exhausted { attempts: u32, local_quota: bool },
@@ -611,7 +617,7 @@ pub enum Attempted {
 }
 
 /// The reply's head as the piece it is fed in: H_STATUS, PAIR*.
-fn head_piece(status: u16, headers: &HeadFields) -> Result<Reply, SessionError> {
+pub(super) fn head_piece(status: u16, headers: &HeadFields) -> Result<Reply, SessionError> {
     let mut head = Reply::new();
     encode_upstream_head(&mut head, status, &[], None, None).map_err(|_| SessionError::Encode)?;
     for (name, value) in headers.iter() {
@@ -624,7 +630,7 @@ fn head_piece(status: u16, headers: &HeadFields) -> Result<Reply, SessionError> 
 }
 
 /// The far end's trailing fields as the PAIR* a TRAILERS piece carries.
-fn trailer_piece(block: &[u8]) -> Result<Reply, SessionError> {
+pub(super) fn trailer_piece(block: &[u8]) -> Result<Reply, SessionError> {
     let mut out = Reply::new();
     for (name, value) in lines(block) {
         if let Some(name) = std::str::from_utf8(name).ok().filter(|n| !n.is_empty()) {
@@ -651,7 +657,7 @@ struct Fed {
     /// What the answers asked of a message exchange (an upgrade session's; empty for every other).
     asked: super::port_duplex::Asked,
     /// The needs the answers stated beside their verdict (W_NEEDS): raised for the later members when the
-    /// attempt failed FC_RETRY_ELSEWHERE.
+    /// attempt failed in a way that continues the walk (ATT_RETRY or ATT_HARD, whatever its class).
     needs: Vec<Need>,
     /// The exchange the replies being fed answer (0 for the attempt's first).
     on: u32,
@@ -771,6 +777,11 @@ async fn screen<K: Calls + ?Sized>(
         Err(SessionError::HookRefused(refusal)) => refusal,
         Err(error) => return Err(error),
     };
+    // The held END goes with the dropped items: the client never had it, so the plane's rendering
+    // below ends the response.
+    if fed.client.iter().any(|item| matches!(item, ToClient::End)) {
+        task.end_withheld();
+    }
     fed.client.clear();
     fed.window.ended = true;
     fed.window.refused = true;
@@ -849,6 +860,21 @@ async fn step<K: Calls + ?Sized>(
 }
 
 /// Feeds the reply to exchange 0 as `piece(FROM_UPSTREAM)`: HEAD, then BODY and TRAILERS as they arrive, END.
+/// DIAGNOSTIC (e2e_session_drain, the in-flight half): which exit of [`feed_on`] ended an upstream
+/// reply after the client's response began (its head handed out), so a body that ends with no END
+/// names the branch that let the far end go.
+fn diag_after_head(fed: &Fed, exit: &'static str) {
+    if fed.began {
+        tracing::warn!(
+            exit,
+            gone = fed.gone,
+            failing = failing(fed.attempt.as_ref()),
+            held = fed.client.len(),
+            "DIAG an upstream reply ended after the client's head"
+        );
+    }
+}
+
 /// Stops at the first failing verdict. A reply cut after the client's response began is `P_ERROR` (one REFUSAL
 /// to render in-stream); cut before, the member fails over.
 async fn feed<K: Calls + ?Sized, R: UpChunks>(
@@ -877,8 +903,6 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
         // away as its 101 was handed over. Nothing was relayed; the far end is closed by its drop.
         return Ok(fed);
     }
-    // The unit reached its spend ceiling with the HEAD piece: nothing more is relayed or fed.
-    within_budget(effects)?;
     if let (Some(caller), true) = (caller, fed.asked.switched) {
         // The caller has its 101 (handed out by the step above): the rest of this attempt is the session.
         let asked = std::mem::take(&mut fed.asked);
@@ -888,6 +912,8 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
         fed.gone = relayed.gone;
         return Ok(fed);
     }
+    // A committed upgrade handles the cut in the relay, where its last message can be written.
+    within_budget(effects)?;
     // The client side's core-decided end (its key revoked, disabled, rotated or expired, a drain):
     // a far end that holds its reply open is let go at the cut, as for a client gone, and not only
     // when it next speaks; the unit then settles once, billed what its plane stated before it.
@@ -907,6 +933,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                         hand_out(effects, &mut fed.client).await;
                     }
                 }
+                diag_after_head(&fed, "core ending");
                 fed.gone = true;
                 return Ok(fed);
             }
@@ -916,6 +943,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                     None => std::future::pending().await,
                 }
             } => {
+                diag_after_head(&fed, "the request's cut fired");
                 fed.gone = true;
                 return Ok(fed);
             }
@@ -926,6 +954,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                 if !bytes.is_empty()
                     && !step(task, &mut fed, P_BODY, &bytes, resolver, effects).await?
                 {
+                    diag_after_head(&fed, "a body piece stopped the reading");
                     return Ok(fed);
                 }
                 within_budget(effects)?;
@@ -942,6 +971,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                 )
                 .await?
                 {
+                    diag_after_head(&fed, "the trailers stopped the reading");
                     return Ok(fed);
                 }
                 within_budget(effects)?;
@@ -951,6 +981,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                 return Ok(fed);
             }
             Err(SendFailed) => {
+                diag_after_head(&fed, "the upstream reply failed");
                 if fed.began {
                     let mut refusal = Reply::new();
                     encode_refusal(
@@ -1062,7 +1093,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     }
     let mut attempts = 0_u32;
     let mut local_quota = false;
-    // The wants the later members are walked under, once an FC_RETRY_ELSEWHERE failure raised a need.
+    // The wants the later members are walked under, once a walk-continuing failure raised a need.
     let mut raised: Option<Wants> = None;
     routed(effects, None);
     loop {
@@ -1175,8 +1206,27 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 {
                     break;
                 }
-                // OUTPUT-GATE: the reply to a follow exchange is content of the same answer: the END that
-                // closed the reply in hand closed its window, not the unit's screening, so it opens a new one.
+                // OUTPUT-GATE (a window per exchange): what the reply in hand left held is screened as its
+                // own window and handed on before the further exchange opens, so the follow reply's content
+                // never rides a window whose OUTPUT was stated for the reply before it.
+                if fed.client.iter().any(super::port_session::content) {
+                    let screening = screen(task, &mut fed, Some(resolver), effects, true).await?;
+                    if screening == Screen::Blocked {
+                        break;
+                    }
+                    let releasing = effects.client().is_some() && !fed.client.is_empty();
+                    if !hand_out(effects, &mut fed.client).await {
+                        fed.gone = true;
+                        break;
+                    }
+                    fed.window.released |= releasing;
+                    fed.window.handed(&fed.client);
+                    if screening == Screen::Ended {
+                        break;
+                    }
+                }
+                // The reply to a follow exchange is content of the same answer: the END that closed the
+                // reply in hand closed its window, not the unit's screening, so it opens a new one.
                 fed.window.ended = false;
                 effects.dialled();
                 fed.on = next.id;
@@ -1210,9 +1260,12 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 },
                 &a.reason,
             );
-            // This member cannot serve the request and another may: the need it stated is the one the
-            // later members must meet. A need beside any other failure raises nothing.
-            if a.class == FC_RETRY_ELSEWHERE && !fed.needs.is_empty() {
+            // An attempt answer that continues the walk may raise needs: this member failed the request and
+            // the walk goes on, so the need its answer stated is the one the later members must meet, whatever
+            // the failure class. Core reads no class for it; the need is still an upstream reply's answer's
+            // alone (port_session) and still names a declared want key (the loader). A served answer raises
+            // nothing.
+            if !fed.needs.is_empty() {
                 let later = raised.get_or_insert_with(|| wants.clone());
                 for need in std::mem::take(&mut fed.needs) {
                     later.raise(need);
@@ -1238,6 +1291,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             member: member.upstream.clone(),
             attempts,
             attempt: fed.attempt,
+            target: Box::new(member.clone()),
         });
     }
 }

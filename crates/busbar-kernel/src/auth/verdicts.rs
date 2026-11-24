@@ -35,8 +35,9 @@ pub(crate) const MAX_LEADS: usize = 4_096;
 const LEADS_PER_SHARD: usize = MAX_LEADS / SHARDS;
 
 /// The credential a verify read, by hash only (the credential itself is never stored). `credential` = SHA-256
-/// (through the facade) over, for each of the instance's D_CRED_HEADER names in declared order, the u32 LE name
-/// length, the name, the u32 LE count of that header's values on the request and each value with its u32 LE length.
+/// (through the facade) over, for each of the instance's D_CARRIER `CF_HEADER` field names in declared order, the
+/// u32 LE name length, the name, the u32 LE count of that header's values on the request and each value with its
+/// u32 LE length.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct VerdictKey {
     pub auth_instance: u64,
@@ -140,8 +141,8 @@ pub fn ttl(
     Some(ttl)
 }
 
-/// Rule 1: an instance whose image declares at least one D_CRED_HEADER and neither FB_NEEDS_BODY nor
-/// FB_NEEDS_BODY_HASH. The auth chain asks this once per instance from the port (`cred_headers().len()`,
+/// Rule 1: an instance whose image declares at least one D_CARRIER `CF_HEADER` field and neither FB_NEEDS_BODY
+/// nor FB_NEEDS_BODY_HASH. The auth chain asks this once per instance from the port (`cred_headers().len()`,
 /// `facts()`) and treats every other instance as `Bypass` without calling `begin` (so without a lock).
 pub fn eligible(cred_headers: usize, facts: u64) -> bool {
     cred_headers > 0 && facts & (FB_NEEDS_BODY | FB_NEEDS_BODY_HASH) == 0
@@ -214,9 +215,9 @@ impl<V, O> Drop for VerdictLead<'_, V, O> {
 }
 
 /// Rules, normative:
-/// 1. **Eligible instances**: an instance whose image declares ≥ 1 D_CRED_HEADER and neither FB_NEEDS_BODY nor
-///    FB_NEEDS_BODY_HASH (a body-bound or per-request signature is never a reusable credential). Others get
-///    `Bypass` with no lock taken.
+/// 1. **Eligible instances**: an instance whose image declares ≥ 1 D_CARRIER `CF_HEADER` field and neither
+///    FB_NEEDS_BODY nor FB_NEEDS_BODY_HASH (a body-bound or per-request signature is never a reusable credential).
+///    Others get `Bypass` with no lock taken.
 /// 2. **Eligible answers**: only `Verdict::Identity` from `verify`/`verify_io` with no REPLAY, not reached through
 ///    ISSUED_WANTED (an issued credential's revocation is immediate, §12.8), with `F_CACHE_S` ≠ 0 (0 = never) and
 ///    `identity_records().len()` ≤ `max_identity_bytes`. NotMine, Rejected, KEYS_STALE and every `PortError`

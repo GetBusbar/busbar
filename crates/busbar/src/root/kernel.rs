@@ -98,7 +98,7 @@ impl PinnedHistory {
 /// and reload; the root answers by APPENDING a dated entry that prices what happens after it. The
 /// entry before it is not touched, not closed and not deleted — which is the whole design: a
 /// booked line is never rewritten, so a posting that already happened goes on resolving to the rate
-/// card it was earned under however many times an operator edits a price. Replacing the rate card,
+/// rate card it was earned under however many times an operator edits a price. Replacing the rate card,
 /// as this holder did before, silently re-priced every past posting on the next read.
 ///
 /// PINNED BY THE READER, not read twice. A unit takes its [`PinnedHistory`] at ADMISSION and prices
@@ -132,7 +132,7 @@ pub struct RootHistory {
     store: std::sync::OnceLock<Arc<crate::root::rate_card_history::PriceTableStore>>,
     /// The card the boot's configuration resolved: the history's opening entry, or the boot's own
     /// change, once the history is loaded.
-    boot_rate_card: Mutex<Option<busbar_kernel::config::card::CardFields>>,
+    boot_rate_card: Mutex<Option<busbar_kernel::config::card::RateCardFields>>,
 }
 
 /// Why the boot's rebuild of the dated history refused the boot.
@@ -228,7 +228,7 @@ impl RootHistory {
 
     pub(crate) fn rate_card_applied(
         &self,
-        rate_card: &busbar_kernel::config::card::CardFields,
+        rate_card: &busbar_kernel::config::card::RateCardFields,
         origin: &str,
     ) {
         match self.rate_card_store() {
@@ -561,14 +561,19 @@ impl RootHistory {
 
 pub static ROOT_RATE_CARD: LazyLock<RootHistory> = LazyLock::new(RootHistory::default);
 
-pub(crate) fn rate_card_from_config<'r>(
-    rates: impl IntoIterator<Item = (&'r str, busbar_contract::billing::RawTierRates)>,
+/// The rate card of `(lane, every unit the lane prices)`: each unit at its own rate, a rate the card
+/// cannot hold placed UNPRICED (a hit refuses), a unit the lane leaves out unpriced. Absent when
+/// `present` is false.
+pub(crate) fn rate_card_from_config<'r, U, C>(
+    rates: impl IntoIterator<Item = (&'r str, U)>,
     flat_minor: i64,
     present: bool,
-) -> busbar_kernel_ledger::cost::RateCard {
-    let lanes = present.then(|| rates.into_iter().map(|(lane, raw)| (lane, raw.units())));
-
-    busbar_kernel_ledger::cost::RateCard::from_config(lanes, flat_minor)
+) -> busbar_kernel_ledger::cost::RateCard
+where
+    U: IntoIterator<Item = (C, Option<u64>)>,
+    C: Into<String>,
+{
+    busbar_kernel_ledger::cost::RateCard::from_config(present.then_some(rates), flat_minor)
 }
 
 /// The root, answering the engine's rate-apply seam.
@@ -587,7 +592,7 @@ pub struct PriceTableRepricer;
 impl busbar_kernel::rate_apply::RateApply for PriceTableRepricer {
     fn prepare_recovery<'a>(
         &'a self,
-        rate_card: &'a busbar_kernel::config::card::CardFields,
+        rate_card: &'a busbar_kernel::config::card::RateCardFields,
         rates: &'a busbar_kernel::rate_apply::RawRates<'_>,
         origin: &'a str,
     ) -> busbar_kernel::rate_apply::RateFuture<
@@ -603,7 +608,7 @@ impl busbar_kernel::rate_apply::RateApply for PriceTableRepricer {
     }
     fn prepare<'a>(
         &'a self,
-        rate_card: &'a busbar_kernel::config::card::CardFields,
+        rate_card: &'a busbar_kernel::config::card::RateCardFields,
         rates: &'a busbar_kernel::rate_apply::RawRates<'_>,
         origin: &'a str,
     ) -> busbar_kernel::rate_apply::RateFuture<
@@ -621,14 +626,18 @@ impl busbar_kernel::rate_apply::RateApply for PriceTableRepricer {
             ),
         }
     }
-    fn card_applied(&self, rate_card: &busbar_kernel::config::card::CardFields, origin: &str) {
+    fn rate_card_was_applied(
+        &self,
+        rate_card: &busbar_kernel::config::card::RateCardFields,
+        origin: &str,
+    ) {
         ROOT_RATE_CARD.rate_card_applied(rate_card, origin);
     }
 }
 impl busbar_kernel::rate_apply::RateApply for RootHistory {
     fn prepare_recovery<'a>(
         &'a self,
-        rate_card: &'a busbar_kernel::config::card::CardFields,
+        rate_card: &'a busbar_kernel::config::card::RateCardFields,
         _rates: &'a busbar_kernel::rate_apply::RawRates<'_>,
         origin: &'a str,
     ) -> busbar_kernel::rate_apply::RateFuture<
@@ -650,7 +659,7 @@ impl busbar_kernel::rate_apply::RateApply for RootHistory {
     }
     fn prepare<'a>(
         &'a self,
-        rate_card: &'a busbar_kernel::config::card::CardFields,
+        rate_card: &'a busbar_kernel::config::card::RateCardFields,
         _rates: &'a busbar_kernel::rate_apply::RawRates<'_>,
         origin: &'a str,
     ) -> busbar_kernel::rate_apply::RateFuture<
@@ -675,7 +684,11 @@ impl busbar_kernel::rate_apply::RateApply for RootHistory {
             );
         }
     }
-    fn card_applied(&self, rate_card: &busbar_kernel::config::card::CardFields, origin: &str) {
+    fn rate_card_was_applied(
+        &self,
+        rate_card: &busbar_kernel::config::card::RateCardFields,
+        origin: &str,
+    ) {
         RootHistory::rate_card_applied(self, rate_card, origin);
     }
 }
@@ -683,7 +696,10 @@ pub(crate) fn rate_card_from_raw(
     rates: &busbar_kernel::rate_apply::RawRates<'_>,
 ) -> busbar_kernel_ledger::cost::RateCard {
     rate_card_from_config(
-        rates.lanes.iter().map(|(lane, r)| (lane.as_str(), *r)),
+        rates
+            .lanes
+            .iter()
+            .map(|(lane, units)| (lane.as_str(), units.iter())),
         rates.flat_minor,
         rates.present,
     )
@@ -698,8 +714,10 @@ pub(crate) fn rate_card_from_raw(
 
 pub(crate) fn register_classes(rates: &busbar_kernel::rate_apply::RawRates<'_>) {
     let mut registration = new_registration();
-    for class in busbar_contract::records::RESERVED_UNITS {
-        let _ = registration.key(class);
+    for (_lane, units) in rates.lanes {
+        for (class, _) in units.iter() {
+            let _ = registration.key(class);
+        }
     }
 
     for decl in busbar_kernel::plane_driver::registry::plane_decls() {
@@ -716,10 +734,7 @@ pub(crate) fn register_classes(rates: &busbar_kernel::rate_apply::RawRates<'_>) 
 }
 
 #[cfg(test)]
-pub(crate) const CARD_APPLIED_TAG: &str = "busbar/rate-card-applied/v1";
-
-#[cfg(test)]
-const RESERVED_CLASSES: [&str; 4] = busbar_contract::records::RESERVED_UNITS;
+pub(crate) const RATE_CARD_APPLIED_TAG: &str = "busbar/rate-card-applied/v1";
 
 #[cfg(test)]
 /// **ONE APPLIED CARD, IN INTEGERS** — what the card priced, read off the card the apply built, so a
@@ -737,10 +752,10 @@ pub(crate) struct PriceTableForm {
     flat: u64,
     /// Every configured lane key, in the deployment's order.
     lanes: Vec<String>,
-    /// `(lane, reserved class, nano-units per unit)` for each configured lane's four reserved
-    /// classes, as the card holds them; `None` is a cell the card could not represent (UNPRICED).
+    /// `(lane, unit, nano-units per unit)` for every unit each configured lane prices, as the card
+    /// holds them; `None` is a cell the card could not represent (UNPRICED).
     cells: Vec<(String, String, Option<u64>)>,
-    /// `(lane, open class, nano-units per unit)`, as configured.
+    /// `(lane, unit, nano-units per unit)` cells set over the lanes, as configured.
     units: Vec<(String, String, u64)>,
     /// `(plane, per request, per session)`, clamped as the card holds them.
     planes: Vec<(String, u64, u64)>,
@@ -756,20 +771,21 @@ impl PriceTableForm {
     ) -> Self {
         let lanes: Vec<String> = rates.lanes.iter().map(|(lane, _)| lane.clone()).collect();
         let cells = if rates.present {
-            lanes
+            rates
+                .lanes
                 .iter()
-                .filter(|key| {
+                .filter(|(key, _)| {
                     !busbar_kernel_ledger::cost::split_plane_lane(key)
                         .1
                         .is_empty()
                 })
-                .flat_map(|key| {
-                    RESERVED_CLASSES.iter().map(move |class| {
+                .flat_map(|(key, units)| {
+                    units.iter().map(move |(class, _)| {
                         let nanos = card
                             .lane_rates(key)
                             .filter(|rates| rates.class_priced(class))
                             .map(|rates| rates.nanos_per_unit(class));
-                        (key.clone(), (*class).to_string(), nanos)
+                        (key.clone(), class.to_string(), nanos)
                     })
                 })
                 .collect()
@@ -811,12 +827,12 @@ impl PriceTableForm {
         let figure = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
         let base = if self.present {
             RateCard::from_config(
-                Some(self.lanes.iter().filter(|lane| kept(lane)).map(|lane| {
-                    (
-                        lane.as_str(),
-                        busbar_contract::billing::RawTierRates::default().units(),
-                    )
-                })),
+                Some(
+                    self.lanes
+                        .iter()
+                        .filter(|lane| kept(lane))
+                        .map(|lane| (lane.as_str(), std::iter::empty::<(&str, Option<u64>)>())),
+                ),
                 figure(self.flat),
             )
         } else {
@@ -846,7 +862,7 @@ impl PriceTableForm {
 impl PriceTableForm {
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn to_fields(&self) -> busbar_kernel::config::card::CardFields {
+    pub(crate) fn to_fields(&self) -> busbar_kernel::config::card::RateCardFields {
         let unpriced: std::collections::BTreeSet<&str> = self
             .cells
             .iter()
@@ -860,7 +876,7 @@ impl PriceTableForm {
                 composed.entry(lane.clone()).or_default();
             }
         }
-        let mut fields = busbar_kernel::config::card::CardFields::from_composed(
+        let mut fields = busbar_kernel::config::card::RateCardFields::from_composed(
             self.present.then_some(&composed),
             i64::try_from(self.flat).unwrap_or(i64::MAX),
             self.planes
@@ -890,7 +906,7 @@ impl PriceTableForm {
 
 /// Materialize amendments in the existing stored-card format wherever it can hold them.
 pub(crate) fn cells_onto(
-    card: &mut busbar_kernel::config::card::CardFields,
+    card: &mut busbar_kernel::config::card::RateCardFields,
     cells: &[(busbar_kernel_ledger::cost::LaneClass, u64)],
 ) {
     use busbar_contract::records::RESERVED_UNITS;
@@ -981,14 +997,19 @@ fn set_legacy_cell(entry: &mut busbar_kernel::config::RateEntryCfg, class: &str,
 #[cfg(test)]
 #[must_use]
 pub(crate) fn legacy_cells_onto(
-    base: &busbar_kernel::config::card::CardFields,
+    base: &busbar_kernel::config::card::RateCardFields,
     cells: &[(String, String, u64)],
     fee: Option<i64>,
-) -> busbar_kernel::config::card::CardFields {
+) -> busbar_kernel::config::card::RateCardFields {
     let mut composed = base.composed().unwrap_or_default();
     for (lane, class, nanos) in cells {
         let entry = composed.entry(lane.clone()).or_default();
-        if busbar_kernel_ledger::cost::split_measurement_lane(lane).is_some() {
+        // A unit lands where the lane prices it: a measurement lane, and a lane that prices its
+        // classes under `units` (`RateEntryCfg::class_rates` reads nothing else there), take the
+        // exact rate under `units`.
+        if busbar_kernel_ledger::cost::split_measurement_lane(lane).is_some()
+            || entry.prices_tokens_by_units()
+        {
             entry.units.insert(
                 class.clone(),
                 busbar_kernel_ledger::cost::UnitRate::from_nanos(*nanos),
@@ -1001,7 +1022,7 @@ pub(crate) fn legacy_cells_onto(
         || !base.plane_rate_cards.is_empty()
         || !base.plugin_rate_cards.is_empty()
         || !cells.is_empty();
-    busbar_kernel::config::card::CardFields::from_composed(
+    busbar_kernel::config::card::RateCardFields::from_composed(
         present.then_some(&composed),
         fee.unwrap_or(base.per_request_fee),
         base.plane_fees.clone(),
@@ -1043,7 +1064,7 @@ impl PriceTableApplied {
     pub fn body(&self) -> Vec<u8> {
         let form = &self.form;
         let mut body = busbar_kernel_wal::BodyWriter::new();
-        body.text(CARD_APPLIED_TAG)
+        body.text(RATE_CARD_APPLIED_TAG)
             .num(self.effective_from)
             .num(self.appended_at)
             .num(self.policy_epoch)
@@ -1075,7 +1096,7 @@ impl PriceTableApplied {
     #[must_use]
     pub(crate) fn from_body(bytes: &[u8]) -> Option<PriceTableApplied> {
         let mut body = busbar_kernel_wal::BodyReader::new(bytes);
-        if body.text()? != CARD_APPLIED_TAG {
+        if body.text()? != RATE_CARD_APPLIED_TAG {
             return None;
         }
         let effective_from = body.num()?;
@@ -1251,7 +1272,7 @@ impl Correction {
         }
         self.draft_over(view)
             .map(|(_, draft)| draft)
-            .ok_or(BaseMismatch::NoCardForCells)
+            .ok_or(BaseMismatch::NoRateCardForCells)
     }
 
     #[cfg(test)]
@@ -1330,7 +1351,7 @@ impl std::fmt::Display for CorrectionBase {
 /// **A JOURNALLED SIGNED CORRECTION THE REBUILD REFUSED** (#79): the history a restart rebuilt does
 /// not hold, at the correction's place on the chain, the entry the correction was sealed over.
 /// Rebuilding it over whatever rate card prices its window now would reprice the window at a rate
-/// card no operator signed, so it is not rebuilt. The refusal is a named restart finding
+/// rate card no operator signed, so it is not rebuilt. The refusal is a named restart finding
 /// ([`crate::root::durability::JournalDisagreement::CorrectionRefused`]), as a set-aside amendment
 /// record or a quarantined segment is, and never only a log line.
 #[cfg(test)]
@@ -1360,7 +1381,7 @@ pub enum BaseMismatch {
     /// The base entry is there, and holds a card other than the one the correction was sealed over.
     BaseDigest,
     /// The base matches, and a named cell still has no present card to land on.
-    NoCardForCells,
+    NoRateCardForCells,
 }
 
 #[cfg(test)]
@@ -1393,7 +1414,7 @@ impl std::fmt::Display for CorrectionRefused {
                 f,
                 "entry {base} holds a card other than the one it was sealed over"
             ),
-            BaseMismatch::NoCardForCells => write!(
+            BaseMismatch::NoRateCardForCells => write!(
                 f,
                 "a cell it names has no present card to land on over entry {base}"
             ),
@@ -1413,7 +1434,7 @@ pub enum AmendRefused<E> {
     StaleBase,
     /// The fee it names is no fee the rate card over its window holds (ROOT-TERM-CUT): a flat fee
     /// on a rate card whose request fees are its planes' (name the `plane`), or a plane the rate
-    /// card holds nothing for.
+    /// rate card holds nothing for.
     Fee(busbar_kernel_ledger::cost::FeeRefused),
     /// The boundary that would cut inside a metering row (#32,
     /// [`busbar_kernel_ledger::cost::HistoryView::correction_cut`]).
@@ -1435,7 +1456,7 @@ pub(crate) struct RestoredHistory {
 }
 
 #[cfg(test)]
-pub(crate) fn journalled_cards(
+pub(crate) fn journalled_rate_cards(
     records: &[busbar_kernel_wal::JournalRecord],
 ) -> Vec<JournalledPriceTable> {
     records
@@ -1450,7 +1471,7 @@ pub(crate) fn journalled_cards(
 }
 
 #[cfg(test)]
-pub(crate) fn journalled_cards_at(
+pub(crate) fn journalled_rate_cards_at(
     records: &[busbar_kernel_wal::JournalRecord],
 ) -> Vec<(u64, Vec<u8>, JournalledPriceTable)> {
     records

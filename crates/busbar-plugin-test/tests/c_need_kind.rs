@@ -75,6 +75,13 @@ fn the_rows_are_the_kind_table() {
         "SECRET in `open` only"
     );
     let provisioning = NeedRow::of(Auth, false).with_directory();
+    assert_eq!(op::CREDENTIAL, 12);
+    for kind in KindCode::ALL {
+        assert_eq!(
+            NeedRow::of(kind, false).allows(op::CREDENTIAL),
+            kind == Plane
+        );
+    }
     assert!(
         provisioning.allows(op::DIRECTORY),
         "auth serve/refresh of an FB_PROVISION image"

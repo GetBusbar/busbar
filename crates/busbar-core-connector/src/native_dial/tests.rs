@@ -6,7 +6,7 @@
 //! image (`dist/default/tests/default_distribution_serves_from_min3_images.rs`).
 
 use super::*;
-use busbar_plugin_abi::plane::{CARRIER_HTTP, CARRIER_WEBSOCKET};
+use busbar_ports::plane::core_carrier::{HTTP as CARRIER_HTTP, WEBSOCKET as CARRIER_WEBSOCKET};
 
 #[test]
 fn every_row_of_the_scheme_table_and_its_default_port() {
@@ -516,7 +516,7 @@ mod driven {
             NativeCarrier {
                 instance: Arc::from("stated"),
                 port: Arc::new(port),
-                carrier: busbar_plugin_abi::plane::CARRIER_HTTP,
+                carrier: busbar_ports::plane::core_carrier::HTTP,
                 stall_ms: None,
                 messages: false,
                 owned_head: Arc::from([]),
@@ -1517,7 +1517,7 @@ mod driven {
     /// request with a deadline and a fixed body ends in core's H_BUDGET_NS, then H_BODY_LEN, the budget
     /// being what remains of the request's deadline when the head goes (never above it, at least 1 ns) and
     /// the length the body's; a request with no deadline and a streamed body states neither record. The
-    /// `grpc-timeout` the framer derives from it is transport-grpc's P arm.
+    /// timeout header the framer derives from it is the transport plugin's P arm.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_client_head_ends_in_the_budget_then_the_body_length() {
         let within = Duration::from_secs(5);

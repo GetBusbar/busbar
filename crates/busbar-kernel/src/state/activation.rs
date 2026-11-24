@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Observations belong to a configuration generation, never to shared live runtime state.
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,8 +50,10 @@ impl RefreshSnapshot {
     }
 }
 
+/// One generation's observation. A clone is a new generation and starts unobserved; the one copy
+/// that publishes the same generation (the selected-policy candidate) shares it via [`Self::share`].
 #[derive(Debug, Default)]
-pub struct PlaneRefreshReport(Mutex<RefreshSnapshot>);
+pub struct PlaneRefreshReport(Arc<Mutex<RefreshSnapshot>>);
 
 impl Clone for PlaneRefreshReport {
     fn clone(&self) -> Self {
@@ -60,6 +62,11 @@ impl Clone for PlaneRefreshReport {
 }
 
 impl PlaneRefreshReport {
+    /// The same generation's report: what the published copy observes, the caller's copy reads.
+    pub(crate) fn share(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+
     pub fn snapshot(&self) -> RefreshSnapshot {
         self.0
             .lock()

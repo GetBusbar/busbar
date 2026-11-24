@@ -27,7 +27,8 @@ use std::path::{Path, PathBuf};
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
 
-const ADMIN_DOCUMENT: &str = include_str!("../../../busbar-core-admin/src/v1/json/openapi.json");
+/// The admin API document the default distribution publishes (dist/default/openapi.json).
+const ADMIN_DOCUMENT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/openapi.json"));
 const PLUGINS_YAML: &str = include_str!("../../../../plugins.yaml");
 const SHIPPED_CONFIG: &str = include_str!("../../../../config.yaml");
 const OWED: &str = include_str!("docs_terms_owed.tsv");
@@ -461,7 +462,7 @@ fn admin_path_known(vocab: &Vocab, path: &str) -> bool {
 }
 
 /// Every first-party-shaped plugin name (`busbar-<kind>-<name>`) in `text`, a trailing version
-/// (`busbar-store-mysql-1.6.0`) dropped.
+/// (`busbar-store-example-1.6.0`) dropped.
 fn plugin_names(text: &str) -> Vec<String> {
     const PREFIX: &str = "busbar-";
     let bytes = text.as_bytes();
@@ -976,7 +977,7 @@ fn the_hedge_guard_catches_a_planted_hedge_and_spares_plain_copy() {
         "A pre-release config that wrote it separately keeps working.",
         "tokens issued but not yet used, per API key",
         "For a planned replacement, create a new token.",
-        "https://img.shields.io/github/v/release/x?include_prereleases",
+        "https://img.example.com/beta/v/release/x?include_prereleases",
     ] {
         assert!(hedges_in(plain).is_empty(), "wrongly caught: {plain}");
     }

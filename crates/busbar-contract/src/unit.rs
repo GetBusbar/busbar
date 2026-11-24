@@ -70,7 +70,7 @@ pub enum RefusalReason {
     DecodeFailed,
     /// A challenge-response exchange ran past its round or byte bound.
     ChallengeExhausted,
-    /// The principal may not reach the pool it named at all. Answered before pricing, and distinct
+    /// The principal may not reach the member set it named at all. Answered before pricing, and distinct
     /// from a plain scope denial, so the two do not become one refusal in the record.
     PoolNotPermitted,
     /// The name the caller supplied has no configured rate: nothing is wrong with the caller's

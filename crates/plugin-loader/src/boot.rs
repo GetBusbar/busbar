@@ -380,11 +380,7 @@ pub fn claim_conflict(
         return line;
     }
     let named = |identity: &str, signer: &crate::admit::Signer| {
-        let origin = match signer {
-            crate::admit::Signer::Linked => Some("linked".to_owned()),
-            crate::admit::Signer::Dropped { .. } => file_of(identity),
-        };
-        origin.map_or_else(
+        signer.origin(identity, file_of).map_or_else(
             || format!("'{identity}'"),
             |origin| format!("'{identity}' from {origin}"),
         )
@@ -524,8 +520,6 @@ pub fn registry(
     }
     Ok(registry)
 }
-
-pub use busbar_contract::conn::inbound::DEFAULT_MAX_CONNS;
 
 /// Whose listener a bind is.
 #[derive(Debug, Clone, PartialEq)]

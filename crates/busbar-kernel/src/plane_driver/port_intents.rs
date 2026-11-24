@@ -14,7 +14,7 @@
 //! session stated (HANDLE, [`handle_scope`]). Without one core answers the refusal itself and the host is never
 //! asked (it would otherwise answer from the shared namespace).
 //!
-//! The grant, trust, media and custody intents (`Entitle`, `Judge`, `Mint`, `Sign`, `Connect`, `Sight`, `Trust*`,
+//! The grant, trust, media and custody intents (`Entitle`, `Judge`, `Issue`, `Sign`, `Sight`, `Trust*`,
 //! `Rendezvous`, `Obs*`) are driven the same way, each onto its kernel service (`port_services::Services`); a service
 //! not installed answers its fail-closed value. WORK is decided by [`DurableDecider`] over [`DurableWork`]; with no
 //! decider installed [`NoWork`] answers `R_UNSUPPORTED`, the fail-closed answer the IF defines, so a plane refuses
@@ -29,21 +29,18 @@ use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_RATE_LIMITED, R_UNSUPPORTED};
 use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
 use busbar_plugin_abi::plane::{
-    CONNECT_BEGIN, CONNECT_REVOKE, CONNECT_STATUS, CONN_NONE, CONN_PENDING, CONN_REFUSED,
     DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, ISSUE_ONCE, LK_CALLER, LK_CHAIN, LK_PREFIX,
-    LK_RETAIN, MINT_ONCE, OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_CONNECT, P_ENTITLE, P_ERROR,
-    P_ISSUED, P_JUDGED, P_LOOKUP, P_MINTED, P_OBSERVED, P_POOL, P_RENDEZVOUS, P_RV_FAILED,
-    P_SIGNAL, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE,
-    SIGNED_MALFORMED_ROOT, SIGN_JWS_DETACHED, TRUST_SERVES, TRUST_STATE, WORK_FIND, WORK_LIVE,
-    WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
+    LK_RETAIN, OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_ENTITLE, P_ERROR, P_ISSUED, P_JUDGED,
+    P_LOOKUP, P_OBSERVED, P_POOL, P_RENDEZVOUS, P_RV_FAILED, P_SIGNAL, P_SIGNED, P_STORE_FAILED,
+    P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_MALFORMED_ROOT, SIGN_JWS_DETACHED, TRUST_SERVES,
+    TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
 };
 use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, Records, Reply};
 use busbar_plugin_abi::types::KindCode;
 use busbar_ports::codec::plane::{
-    encode_chain_state, encode_chan_attach, encode_committed, encode_connect_answers,
-    encode_entitle_answers, encode_issued, encode_judged, encode_lookup_hits, encode_minted,
-    encode_observed, encode_pool_answers, encode_refusal, encode_signed, encode_trust_answers,
-    encode_work_answers, SignedAnswer,
+    encode_chain_state, encode_chan_attach, encode_committed, encode_entitle_answers,
+    encode_issued, encode_judged, encode_lookup_hits, encode_observed, encode_pool_answers,
+    encode_refusal, encode_signed, encode_trust_answers, encode_work_answers, SignedAnswer,
 };
 use busbar_ports::plane::{ObservedAnswer, PoolAnswer, TrustAnswer, TrustItem, WorkAnswer};
 
@@ -192,20 +189,15 @@ pub enum Intent {
         flags: u32,
         dest: Span,
     },
-    /// POOL_HEALTH: the live health of `pool`, a pool of the instance's own block, for its admin views.
+    Credential {
+        check: u32,
+        flags: u32,
+        argument: Span,
+    },
+    /// POOL_HEALTH: the live health of `pool`, a member set of the instance's own block, for its admin views.
     PoolHealth {
         check: u32,
         pool: Span,
-    },
-    /// MINT: seal a ticket for the verified subject (§12.11); `flags` = MINT_ONCE?.
-    Mint {
-        check: u32,
-        flags: u32,
-        ttl_s: u64,
-        scope: Option<Span>,
-        audience: Option<Span>,
-        prefix: Option<Span>,
-        record: Option<Span>,
     },
     /// I_ISSUE_FOR_RESOURCE: issue a credential for the verified caller, good only for `resource`
     /// (`<kind>:<value>`); `flags` = ISSUE_ONCE?, `record` = IR_RECORD. Answered by I_ISSUED (P_ISSUED).
@@ -221,13 +213,6 @@ pub enum Intent {
         check: u32,
         flags: u32,
         payload: Span,
-    },
-    /// CONNECT: a caller connection to a configured upstream (§12.12); `op` = CONNECT_BEGIN, _STATUS or _REVOKE.
-    Connect {
-        check: u32,
-        op: u32,
-        upstream: Span,
-        return_to: Option<Span>,
     },
     /// RENDEZVOUS: `flags` = RV_ACCEPT (a client's offer, accepted as client exchange `exchange`) or RV_REMOTE
     /// (the far end's answer for upstream exchange `exchange`); `description` = the session description (§12.13).
@@ -437,14 +422,14 @@ pub struct WorkIntent<'a> {
     pub identity: &'a [u8],
 }
 
-/// What POOL_HEALTH reads of one pool from core's lane state, at one clock reading.
+/// What POOL_HEALTH reads of one member set from core's lane state, at one clock reading.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PoolHealth {
-    /// Any member of the pool can take a call now.
+    /// Any member of the set can take a call now.
     pub usable: bool,
-    /// The calls now running on the pool's members (sum).
+    /// The calls now running on the set's members (sum).
     pub inflight: u64,
-    /// The pool's members' breaker trips (sum).
+    /// The set's members' breaker trips (sum).
     pub trip_count: u64,
 }
 
@@ -558,15 +543,20 @@ pub trait IntentHost: Send + Sync {
         Box::pin(std::future::ready(DEST_INTERNAL))
     }
     /// POOL_HEALTH: the live health of `pool` for the plane's admin view on `route`, or the generic REFUSED code
-    /// (`R_NOT_FOUND`: no such pool of this instance; `R_DENIED`: `route` is not an operator's admin route). The
+    /// (`R_NOT_FOUND`: no such member set of this instance; `R_DENIED`: `route` is not an operator's admin route). The
     /// default is the fail-closed `R_UNSUPPORTED`: no member reported usable, no count.
-    fn pool_health(&self, _route: u32, _pool: &str) -> Result<PoolHealth, u32> {
+    fn pool_health(&self, _route: u32, _set: &str) -> Result<PoolHealth, u32> {
         Err(R_UNSUPPORTED)
     }
-    /// MINT for the verified `m.subject`: the client-facing ticket text and its expiry (epoch seconds), or the
-    /// generic REFUSED code. The default is `R_UNSUPPORTED`.
+    /// Seal a ticket for the verified `m.subject` (I_ISSUE_FOR_RESOURCE): the client-facing ticket text and
+    /// its expiry (epoch seconds), or the generic REFUSED code. The default is `R_UNSUPPORTED`.
     fn mint<'a>(&'a self, _m: TicketMint<'a>) -> BoxFut<'a, Result<(Box<str>, u64), u32>> {
         Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
+    }
+    /// Record one I_ISSUE_FOR_RESOURCE outcome, issued or refused: its audit row and its count
+    /// ([`record_issue`]). The default writes the row to the kernel's own audit chain.
+    fn issue_recorded(&self, issue: &IssueRecord<'_>) {
+        record_issue(&super::CoreAudit, issue);
     }
     /// SIGN `payload` with the host key as a JWS, or the generic REFUSED code. The default is `R_UNSUPPORTED`.
     fn sign<'a>(
@@ -637,17 +627,6 @@ pub trait IntentHost: Send + Sync {
     ) -> BoxFut<'a, (u32, Vec<u8>)> {
         Box::pin(std::future::ready((OBS_REFUSED, Vec::new())))
     }
-    /// CONNECT as the verified `subject`: the `CONN_*` state and, for a BEGIN, the URL to send the caller to.
-    /// The default is `CONN_REFUSED`.
-    fn connect<'a>(
-        &'a self,
-        _op: u32,
-        _subject: &'a str,
-        _upstream: &'a str,
-        _return_to: Option<&'a str>,
-    ) -> BoxFut<'a, (u32, Option<Box<str>>)> {
-        Box::pin(std::future::ready((CONN_REFUSED, None)))
-    }
 }
 
 /// The request's subject scope: SHA-256 of its ID_SUBJECT text (IF §12.5).
@@ -717,9 +696,52 @@ fn signal_admitted(
     }
 }
 
+/// One I_ISSUE_FOR_RESOURCE outcome as it is recorded: never the credential text.
+#[derive(Debug, Clone, Copy)]
+pub struct IssueRecord<'a> {
+    /// The resource (`<kind>:<value>`) the credential was asked for.
+    pub resource: &'a str,
+    /// The verified subject it was asked for (empty when there is none).
+    pub principal: &'a str,
+    /// `issued`, `denied` (core's own judgement) or `not_trusted` (a DATA unit's issue outside its rule).
+    pub outcome: &'static str,
+    /// Why, as a closed word.
+    pub reason: &'static str,
+}
+
+/// The audit action of an I_ISSUE_FOR_RESOURCE outcome ([`record_issue`]).
+pub const ISSUE_AUDIT_ACTION: &str = "credential.issue";
+/// [`IssueRecord::outcome`]: core issued the credential.
+pub const ISSUE_ISSUED: &str = "issued";
+/// [`IssueRecord::outcome`]: core refused it on its own judgement (no verified caller holding its own
+/// seat, the resource not granted, the ticket store refused).
+pub const ISSUE_DENIED: &str = "denied";
+/// [`IssueRecord::outcome`]: a DATA unit's issue outside its narrow rule
+/// (`port_session::Once::data_issue`), answered with core's not-trusted refusal.
+pub const ISSUE_NOT_TRUSTED: &str = "not_trusted";
+
+/// Writes `issue`'s audit row to `audit` (action [`ISSUE_AUDIT_ACTION`], the resource, the outcome,
+/// the subject) and counts it on `busbar_credential_issues_total` by outcome and reason: the
+/// credential issued and every refusal, on every path. Never the credential text.
+pub fn record_issue(audit: &dyn super::AuditSink, issue: &IssueRecord<'_>) {
+    audit.record(
+        ISSUE_AUDIT_ACTION,
+        issue.resource,
+        issue.outcome,
+        issue.principal,
+    );
+    metrics::counter!(
+        crate::snapshot::CREDENTIAL_ISSUES_TOTAL,
+        "outcome" => issue.outcome,
+        "reason" => issue.reason
+    )
+    .increment(1);
+}
+
 /// Resolves intents against the same admitted request throughout the session.
 pub struct Resolver<'h> {
     host: &'h dyn IntentHost,
+    credential: Option<super::port_credential::BoundCredential<'h>>,
     subject: Option<[u8; 32]>,
     channels: Option<&'h dyn ChannelHost>,
     principal: Option<Principal<'h>>,
@@ -729,6 +751,9 @@ pub struct Resolver<'h> {
     /// The principal was admitted on a delegated `bbd_` token: its subject names the root key, whose
     /// stored row a recovery binding is captured from and restored as, so it opens no WORK.
     delegated: bool,
+    /// The request holds its own seat at its plane instance's ticket desk ([`Self::with_own_seat`]):
+    /// without it no credential is issued for it, whoever else of its subject is served.
+    own_seat: bool,
     route: u32,
     pending: Option<&'h super::port_admission::Pending>,
     deadline: Option<Instant>,
@@ -775,17 +800,28 @@ impl<'h> Resolver<'h> {
     pub fn new(host: &'h dyn IntentHost, subject: Option<[u8; 32]>) -> Self {
         Self {
             host,
+            credential: None,
             subject,
             channels: None,
             principal: None,
             admitted: None,
             delegated: false,
+            own_seat: false,
             route: 0,
             pending: None,
             deadline: None,
             anonymous: false,
             handle: std::sync::Mutex::new(Handle::Unset),
         }
+    }
+
+    pub(super) fn with_credential(
+        mut self,
+        data: Option<&'h crate::auth::native_data::NativeDataPending>,
+        port: &'h dyn busbar_ports::plane::PlanePort,
+    ) -> Self {
+        self.credential = data.map(|data| super::port_credential::BoundCredential { data, port });
+        self
     }
 
     /// The request's caller scope: SHA-256 of its ID_SUBJECT for a verified principal; for the anonymous
@@ -844,16 +880,16 @@ impl<'h> Resolver<'h> {
     }
 
     /// The request's verified principal: its ID_SUBJECT text and the identity records it was admitted with. It sets
-    /// the subject scope as [`subject_scope`] does, and is what ENTITLE, MINT and CONNECT run as; without one they
-    /// are refused here and the host is never asked.
+    /// the subject scope as [`subject_scope`] does, and is what ENTITLE and I_ISSUE_FOR_RESOURCE run as; without
+    /// one they are refused here and the host is never asked.
     ///
     /// The anonymous principal (`native_chain::ANONYMOUS`) is the one subject every caller of an open chain
     /// shares, so its subject is no caller reference. Its grants are its binding's (`role_bindings.anonymous`),
-    /// so ENTITLE and MINT run as it, exactly as on every plane. Its caller scope is the session's handle
-    /// (a HANDLE intent, [`handle_scope`]): a record one anonymous caller made is reached only by presenting
-    /// that handle, and without one every caller-scoped intent is refused (one anonymous caller never reads
-    /// another's records). CONNECT and WORK, which bind to the subject itself (a consented upstream
-    /// connection, a durable work row), stay refused for it. Matched by subject text, fail-closed.
+    /// so ENTITLE runs as it, exactly as on every plane (I_ISSUE_FOR_RESOURCE refuses it). Its caller scope is
+    /// the session's handle (a HANDLE intent, [`handle_scope`]): a record one anonymous caller made is reached
+    /// only by presenting that handle, and without one every caller-scoped intent is refused (one anonymous
+    /// caller never reads another's records). WORK, which binds to the subject itself (a durable work row),
+    /// stays refused for it. Matched by subject text, fail-closed.
     #[must_use]
     pub fn with_principal(mut self, subject: &'h str, identity: &'h [u8]) -> Self {
         self.principal = Some(Principal { subject, identity });
@@ -890,6 +926,18 @@ impl<'h> Resolver<'h> {
     #[must_use]
     pub fn with_delegated(mut self, delegated: bool) -> Self {
         self.delegated = delegated;
+        self
+    }
+
+    /// Whether the request holds its own seat at its plane instance's ticket desk
+    /// (`DataAuthorization::issues_as_itself`, `NativeDataPending::issues_as_itself`): its identity is one
+    /// its route's chain verified, not anonymous, not admitted on a ticket, not delegated. An
+    /// I_ISSUE_FOR_RESOURCE is issued only for a request that does: the desk's seat is keyed by
+    /// subject, so a request a ticket admitted would otherwise be issued one whenever another request
+    /// of its subject is served (a ticket would mint the next one). Default: it does not.
+    #[must_use]
+    pub fn with_own_seat(mut self, seated: bool) -> Self {
+        self.own_seat = seated;
         self
     }
 
@@ -1058,11 +1106,10 @@ impl<'h> Resolver<'h> {
                 | Intent::Work { .. }
                 | Intent::Entitle { .. }
                 | Intent::Judge { .. }
+                | Intent::Credential { .. }
                 | Intent::PoolHealth { .. }
-                | Intent::Mint { .. }
                 | Intent::Issue { .. }
                 | Intent::Sign { .. }
-                | Intent::Connect { .. }
                 | Intent::Handle { .. } => {}
             }
         }
@@ -1076,15 +1123,17 @@ impl<'h> Resolver<'h> {
             records_piece(P_WORK, self.works(intents, lent).await),
             records_piece(P_ENTITLE, self.entitles(intents, lent)),
             records_piece(P_JUDGED, self.judges(intents, lent).await),
-            records_piece(P_POOL, self.pools(intents, lent)),
+            records_piece(P_POOL, self.set_health_answers(intents, lent)),
+            records_piece(
+                busbar_plugin_abi::plane::P_CREDENTIAL,
+                super::port_credential::answers(self.credential.as_ref(), intents, lent).await,
+            ),
             records_piece(
                 P_TRUST,
                 self.trusts(intents, lent, &mut reads.trust_items, &mut reads.named),
             ),
-            records_piece(P_MINTED, self.mints(intents, lent).await),
             records_piece(P_ISSUED, self.issues(intents, lent).await),
             records_piece(P_SIGNED, self.signs(intents, lent).await),
-            records_piece(P_CONNECT, self.connects(intents, lent).await),
         ];
         pieces.extend(kinds.into_iter().flatten());
         pieces.extend(channel_pieces);
@@ -1283,7 +1332,7 @@ impl<'h> Resolver<'h> {
     }
 
     /// The POOL_HEALTH_ANS of every POOL_HEALTH of the answer, in intent order; `None` when it has none.
-    fn pools(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
+    fn set_health_answers(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
         let mut reply: Option<Reply> = None;
         for intent in intents {
             let Intent::PoolHealth { check, pool } = intent else {
@@ -1483,61 +1532,16 @@ impl<'h> Resolver<'h> {
         reply
     }
 
-    /// The MINTED of every MINT of the answer, in intent order; `None` when it has none. A ticket binds the
-    /// verified subject: without one the answer is `R_DENIED` and the host is not asked.
-    async fn mints(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
-        let mut reply: Option<Reply> = None;
-        for intent in intents {
-            let Intent::Mint {
-                check,
-                flags,
-                ttl_s,
-                scope,
-                audience,
-                prefix,
-                record,
-            } = intent
-            else {
-                continue;
-            };
-            let minted = match self.principal {
-                None => Err(R_DENIED),
-                Some(p) => {
-                    self.host
-                        .mint(TicketMint {
-                            subject: p.subject,
-                            scope: scope.map_or("", |s| lent.text(s)),
-                            // Stated by the plane, else the door every ticket route redeems at.
-                            audience: audience
-                                .map_or(crate::auth::native_ticket::TICKET_DOOR, |s| lent.text(s)),
-                            ttl_s: *ttl_s,
-                            once: flags & MINT_ONCE != 0,
-                            prefix: prefix.map_or("", |s| lent.text(s)),
-                            record: record.map_or(&[][..], |r| lent.bytes(r)),
-                        })
-                        .await
-                }
-            };
-            let reply = reply.get_or_insert_with(Reply::new);
-            let put = match &minted {
-                Ok((ticket, expires_at_s)) => {
-                    encode_minted(reply, &[(*check, 0, *expires_at_s, &**ticket)])
-                }
-                Err(status) => encode_minted(reply, &[(*check, *status, 0, "")]),
-            };
-            debug_assert!(put.is_ok(), "MINTED records fit a Reply");
-        }
-        reply
-    }
-
     /// The I_ISSUED of every I_ISSUE_FOR_RESOURCE of the answer, in intent order; `None` when it has none.
     ///
-    /// Core issues only to a verified caller that is not the anonymous principal and that holds the grant of the
+    /// Core issues only to a verified caller that is not the anonymous principal, that holds its own seat at its
+    /// instance's ticket desk ([`Self::with_own_seat`]: never a request a ticket admitted) and that holds the grant of the
     /// very resource the credential is good for: the ENTITLE judgement, asked here by core whatever the plane
     /// asked before, so a plane can never obtain a credential for a resource its caller is not granted. Anything
     /// else is `R_DENIED` and the ticket store is never asked (deny by default). The credential is sealed to the
     /// caller as its subject and the resource as its scope, for the ticket door; it is handed to the plane in
-    /// I_ISSUED and nowhere else: the audit line names the route, the resource and the outcome, never the text.
+    /// I_ISSUED and nowhere else: every outcome is recorded ([`IntentHost::issue_recorded`]: the resource, the
+    /// subject, the outcome and why), never the text.
     async fn issues(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
         let mut reply: Option<Reply> = None;
         for intent in intents {
@@ -1552,17 +1556,23 @@ impl<'h> Resolver<'h> {
                 continue;
             };
             let resource = lent.text(*resource);
-            let granted = match self.principal {
+            // The request's own seat is asked before the grant: the seat book is keyed by subject,
+            // so a request holding none (a ticket admitted it) is never issued for on another
+            // request's seat of its subject.
+            let judged = match self.principal {
+                None => Err("no_principal"),
+                Some(_) if self.anonymous => Err("anonymous"),
+                Some(_) if !self.own_seat => Err("no_own_seat"),
                 Some(p)
-                    if !self.anonymous
-                        && self
-                            .host
-                            .entitle_admitted(p.identity, self.admitted, resource) =>
+                    if self
+                        .host
+                        .entitle_admitted(p.identity, self.admitted, resource) =>
                 {
-                    Some(p)
+                    Ok(p)
                 }
-                _ => None,
+                Some(_) => Err("not_granted"),
             };
+            let granted = judged.ok();
             let issued = match granted {
                 None => Err(R_DENIED),
                 Some(p) => {
@@ -1596,6 +1606,20 @@ impl<'h> Resolver<'h> {
                     "a credential was not issued"
                 ),
             }
+            self.host.issue_recorded(&IssueRecord {
+                resource,
+                principal: self.principal.map_or("", |p| p.subject),
+                outcome: if issued.is_ok() {
+                    ISSUE_ISSUED
+                } else {
+                    ISSUE_DENIED
+                },
+                reason: match (&issued, judged) {
+                    (Ok(_), _) => ISSUE_ISSUED,
+                    (Err(_), Ok(_)) => "store_refused",
+                    (Err(_), Err(reason)) => reason,
+                },
+            });
             let reply = reply.get_or_insert_with(Reply::new);
             let put = match &issued {
                 Ok((credential, expires_at_s)) => {
@@ -1646,45 +1670,6 @@ impl<'h> Resolver<'h> {
             };
             let put = encode_signed(reply.get_or_insert_with(Reply::new), &[answer]);
             debug_assert!(put.is_ok(), "SIGNED records fit a Reply");
-        }
-        reply
-    }
-
-    /// The CONNECT_ANS of every CONNECT of the answer, in intent order; `None` when it has none. A connection
-    /// is the verified subject's: without one (or for the anonymous subject every open-chain caller shares) the
-    /// state is `CONN_REFUSED` and the host is not asked.
-    async fn connects(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
-        let mut reply: Option<Reply> = None;
-        for intent in intents {
-            let Intent::Connect {
-                check,
-                op,
-                upstream,
-                return_to,
-            } = intent
-            else {
-                continue;
-            };
-            let (state, url) = match self.principal.filter(|_| !self.anonymous) {
-                None => (CONN_REFUSED, None),
-                Some(p) => {
-                    self.host
-                        .connect(
-                            *op,
-                            p.subject,
-                            lent.text(*upstream),
-                            return_to.map(|r| lent.text(r)),
-                        )
-                        .await
-                }
-            };
-            // Only a BEGIN carries a URL.
-            let url = url.filter(|_| *op == CONNECT_BEGIN);
-            let put = encode_connect_answers(
-                reply.get_or_insert_with(Reply::new),
-                &[(*check, state, url.as_deref())],
-            );
-            debug_assert!(put.is_ok(), "CONNECT_ANS records fit a Reply");
         }
         reply
     }
@@ -1842,7 +1827,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     /// write the plane awaits before it says anything more (a record it redeems, then answers) is
     /// held too, since no hook waits between the walk and the money to be shown the request. A read
     /// beside a held write is answered ahead of it only when it cannot see it ([`HeldWrites`]): an
-    /// MCP session request renews its session record beside the grants and records it reads. The
+    /// plane session request renews its session record beside the grants and records it reads. The
     /// walk is then resolved from what the plane stated: no FORWARD is a local admission, and a
     /// local admission never acquires a route later.
     pub async fn resolve_before_admission(
@@ -1986,16 +1971,23 @@ impl<K: Calls + ?Sized> Task<'_, K> {
 }
 
 /// Whether a write or wake is bound to the verified caller by its own flags: a STORE or DELETE in the
-/// caller's scope (`LK_CALLER`, never the instance-wide host chain `LK_CHAIN`), a SIGNAL that wakes
-/// only the caller's own held stream (`LK_CALLER`), a COMMIT whose every record is the caller's
-/// (`REC_CALLER`). A DATA unit drives no other write: its records are the caller's by the kernel's
-/// rule, not by the plane's choice. `None` for an intent that is no record write or caller wake.
+/// caller's scope (`LK_CALLER`, never the instance-wide host chain `LK_CHAIN` alone), an append to
+/// the caller's own host chain (a STORE whose flags are exactly `LK_CALLER | LK_CHAIN`: a plane's
+/// per-caller event chain; the resolver keys it by the verified caller's scope as it keys the
+/// caller's records, `Resolver::scope`, so a plane can never name another caller's chain), a SIGNAL
+/// that wakes only the caller's own held stream (`LK_CALLER`), a COMMIT whose every record is the
+/// caller's (`REC_CALLER`). A DATA unit drives no other write: its records are the caller's by the
+/// kernel's rule, not by the plane's choice. A chain DELETE, and a chain STORE with any further flag,
+/// stay refused. `None` for an intent that is no record write or caller wake. The caller chain append
+/// is judged here by its shape alone; it is the caller's own only for a verified subject, which the
+/// DATA guard checks beside this ([`caller_chain_append`]).
 pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> {
     match intent {
+        Intent::Store { .. } if caller_chain_append(intent) => Some(true),
         Intent::Store { flags, .. } | Intent::Delete { flags, .. } => {
             Some(flags & LK_CALLER != 0 && flags & LK_CHAIN == 0)
         }
-        // A wake of the caller's own held stream (the MCP 2024-11-05 HTTP+SSE GET): scoped to the
+        // A wake of the caller's own held stream (a long-lived HTTP event-stream GET): scoped to the
         // verified subject, so it can wake only that caller's sessions.
         Intent::Signal { flags, .. } => Some(flags & LK_CALLER != 0),
         Intent::Commit { ops, .. } => {
@@ -2017,6 +2009,14 @@ pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> 
         }
         _ => None,
     }
+}
+
+/// Whether `intent` appends to the caller's own chain: a STORE whose flags are exactly
+/// `LK_CALLER | LK_CHAIN`. A DATA unit drives it only for a verified subject: the anonymous caller's
+/// scope is a session handle that whoever presents it shares, so it keeps no caller chain
+/// (`SessionError::UnverifiedCallerChain`).
+pub(crate) fn caller_chain_append(intent: &Intent) -> bool {
+    matches!(intent, Intent::Store { flags, .. } if *flags == LK_CALLER | LK_CHAIN)
 }
 
 /// Which screen a stage of a session's intents runs under.
@@ -2622,7 +2622,7 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         book.verify(&self.who.caller(), party, payload, signatures, named)
     }
 
-    fn pool_health(&self, route: u32, pool: &str) -> Result<PoolHealth, u32> {
+    fn pool_health(&self, route: u32, set: &str) -> Result<PoolHealth, u32> {
         if !self.admin_routes.contains(&route) {
             return Err(R_DENIED);
         }
@@ -2630,7 +2630,7 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             .pools
             .as_ref()
             .ok_or(R_UNSUPPORTED)?
-            .pool_health(pool)
+            .pool_health(set)
     }
 
     fn rendezvous_accept<'a>(
@@ -2677,36 +2677,6 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             let who = self.who.caller();
             let (status, receipt) = custody.observe(&who, identity, o).await;
             (status, receipt.into_vec())
-        })
-    }
-
-    fn connect<'a>(
-        &'a self,
-        op: u32,
-        subject: &'a str,
-        upstream: &'a str,
-        return_to: Option<&'a str>,
-    ) -> BoxFut<'a, (u32, Option<Box<str>>)> {
-        Box::pin(async move {
-            let Some(connections) = self.services.connections.as_ref() else {
-                return (CONN_REFUSED, None);
-            };
-            let who = self.who.caller();
-            match op {
-                // The caller is sent to the URL to consent: pending until the callback stores the grant.
-                CONNECT_BEGIN => {
-                    match connections.begin(&who, subject, upstream, return_to).await {
-                        Ok(url) => (CONN_PENDING, Some(url)),
-                        Err(_) => (CONN_REFUSED, None),
-                    }
-                }
-                CONNECT_STATUS => (connections.status(&who, subject, upstream).await, None),
-                CONNECT_REVOKE => match connections.revoke(&who, subject, upstream).await {
-                    Ok(()) => (CONN_NONE, None),
-                    Err(_) => (CONN_REFUSED, None),
-                },
-                _ => (CONN_REFUSED, None),
-            }
         })
     }
 }

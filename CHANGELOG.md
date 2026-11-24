@@ -7,6 +7,8 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- The [1.6 plane guide](docs/whats-new-1.6.md) covers connections for all five planes, scoped delegates, nested route isolation, response screening and deploy-time session closure.
+
 - **A budget is a hard ceiling for a live session or stream; `on_exhaustion: finish` opts a limit out.**
   1.6.0 Added: a session or stream unit (realtime voice, a WebSocket session, a held stream; 1.5.5
   had none) is cut at the usage report whose priced usage dries a budget limit in the key's group
@@ -19,7 +21,7 @@ All notable changes to Busbar are documented here. The format is based on
   limit that sets it, and the admin config form's budget limit accepts it.
 
 - **Planes are named by their noun: `models`, `tools`, `agents`, `streams`, `decisions`.**
-  1.6.0 Changed: the plane keys (and aliases) `llm`, `mcp`, `a2a`, `streaming` and `decision` are now `models`, `tools`, `agents`, `streams` and `decisions`, and the plane repositories and crates follow (`busbar-plane-models`, `busbar-plane-tools`, `busbar-plane-agents`, `busbar-plane-streams`). The key is the value of the `plane` label on `busbar_plane_requests_total` / `busbar_plane_request_duration_seconds`. Unchanged: every config section (`pools:` and `models:` stay the models plane's, `tools:`, `mcp:`, `agents:`, `agent_push:`, `streams:`, `decisions:`), the dialect labels (`mcp`, `a2a`, `ag-ui`, `openai_realtime`), the mount paths (`/mcp`, `/a2a`, `/v1/realtime`) and the diagnostic codes. **Upgrading from 1.5.5 needs nothing:** 1.5.5 had only the models plane, and its lanes and metering rows never carried the plane key. **1.6.0-dev testers wipe their stores:** the tools, agents, streams and decisions planes' lanes, fee lanes, plane rate cards, metering rows and plane-owned records carry the plane key, so a store written by an earlier 1.6.0-dev build holds them under the old key; there is no migration for 1.6.0-dev data.
+  1.6.0 Changed: the plane keys (and aliases) `llm`, `mcp`, `a2a`, `streaming` and `decision` are now `models`, `tools`, `agents`, `streams` and `decisions`, and the plane repositories and crates follow (`busbar-plane-models`, `busbar-plane-tools`, `busbar-plane-agents`, `busbar-plane-streams`). The key is the value of the `plane` label on `busbar_plane_requests_total` / `busbar_plane_request_duration_seconds`. Unchanged: every config section (`pools:` and `models:` stay the models plane's, `tools:`, `mcp:`, `agents:`, `agent_push:`, `streams:`, `decisions:`), the dialect labels (`mcp`, `a2a`, `openai_realtime`), the mount paths (`/mcp`, `/a2a`, `/v1/realtime`) and diagnostic numbers. See the [migration guide](docs/migration-1.6.md#plane-names-in-integrations) for plugin-specific prefixes and the stdio credential variable. **Upgrading from 1.5.5 needs nothing:** 1.5.5 had only the models plane, and its lanes and metering rows never carried the plane key. **1.6.0-dev testers wipe their stores:** the tools, agents, streams and decisions planes' lanes, fee lanes, plane rate cards, metering rows and plane-owned records carry the plane key, so a store written by an earlier 1.6.0-dev build holds them under the old key; there is no migration for 1.6.0-dev data.
 
 - **busbar-crypto-backend API 4 also lets a backend own one root config section (CONFIG_SECTION, accept_section).**
   1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `CONFIG_SECTION` (`None`, or the one top-level key it owns) and `accept_section`, which judges that block before any listener binds, on `--validate` and on reload; a refusal is `Error::SelfTest(code)`, shown verbatim. The software backend owns no section, so the default build's config schema is unchanged and an unknown top-level key is refused as before. The unreleased `backend 4` line of `ci/crypto-api.pin` is re-pinned.
@@ -513,8 +515,8 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
   parse but are not named in it.
 - **Group-limit validation messages keep 1.5.5's metric names and key-list prefix.** The
   no-metric-key sentence and the `expecting` line still name `requests | tokens | budget |
-  concurrent`. The unknown-key list keeps 1.5.5's keys first; it does not name `admission` or
-  `on_exhaustion`, even though a budget limit accepts `on_exhaustion: finish`. Refusal exit codes
+  concurrent`. The unknown-key list keeps 1.5.5's keys first; it names neither the removed
+  `admission` key nor `on_exhaustion`, even though a budget limit accepts `on_exhaustion: finish`. Refusal exit codes
   and HTTP statuses are unchanged.
 - **An inline literal where a secret reference belongs is refused without echoing it.** Every
   secret-bearing key takes a reference — `{ env: VAR }`, `{ file: /path }`, or a secret module —
@@ -1130,19 +1132,23 @@ each dialect translates, field by field, is listed in the generated
   `403 forbidden` a missing scope gets. `admin_scope: read-only | full` stay the 1.5.5 shorthands
   and a binding without `verbs:` behaves exactly as before. A name the table does not declare fails
   `--validate`/boot. See [the configuration reference](docs/configuration.md).
-- **A plugin's inbound listener binds what its settings block states, capped at 1024 connections.**
+- **A plugin's inbound listener binds what its settings block states.**
   A need a plugin declares inbound names a settings block `{listen, tls: {cert, key, client_ca?},
   max_conns?}` (1.5.5's `listen` / `tls` shape; `cert` and `key` are secret references). The listener
-  holds at most `max_conns` connections at once, default 1024 (new in 1.6.0); the one past the cap is
-  accepted and closed without a byte. A TLS handshake is bounded as 1.5.5's was (10 s). Two listeners
-  on one address, or one on the root `listen` or `admin_listen`, are refused at `--validate`.
-- **The root `listen` and `admin_listen` hold at most 1024 connections per listener.**
+  holds at most `max_conns` connections at once, kept as written; unset, the cap the process
+  open-files limit leaves (as for the root `listen`, below). The one past the cap is accepted and
+  closed without a byte. A TLS handshake is bounded as 1.5.5's was (10 s). Two listeners on one
+  address, or one on the root `listen` or `admin_listen`, are refused at `--validate`.
+- **The root `listen` and `admin_listen` cap connections by the process open-files limit.**
   1.6.0 Changed: 1.5.5 capped no connections on its root listeners (only requests, through
-  `limits.max_inbound_concurrent`). 1.6.0 serves `listen` with one listener per data worker and caps
-  each at 1024 connections held at once (`admin_listen`: one listener, the same cap); the cap is not a
-  setting. At the cap later arrivals wait in the accept backlog; a connection accepted past it is
-  closed without a byte, logged as a warning, and the listener backs off (5 ms doubling to 250 ms)
-  before accepting again. See [the configuration reference](docs/configuration.md#listen).
+  `limits.max_inbound_concurrent`) and held 10,000 idle keep-alive connections. 1.6.0 serves `listen`
+  with one listener per data worker; together they hold at most half of what the soft open-files
+  limit (`ulimit -n` / `LimitNOFILE`) leaves past the descriptors open at boot (each connection may
+  hold one upstream socket while proxied; no limit, no cap), and `admin_listen` holds its own such
+  cap; the cap is not a setting (raise the open-files limit). At the cap later arrivals wait in the
+  accept backlog; a connection accepted past it is closed without a byte, counted in
+  `busbar_listener_cap_refusals_total`, logged as a warning, and the listener backs off (5 ms
+  doubling to 250 ms) before accepting again. See [the configuration reference](docs/configuration.md#listen).
 - **`POST /api/v1/admin/adjust` names the pool it corrects.** A count correction now carries a required
   `pool` (a configured pool, else 400 `invalid_request`), sealed on the record, so a pool-scoped group
   budget takes the correction and its `/groups` usage and `/metrics` bucket gauges agree with

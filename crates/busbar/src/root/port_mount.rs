@@ -16,7 +16,7 @@
 //!   names, as the native chain resolved it before the plane saw a byte ([`seen_of`]; the mount runs no chain of
 //!   its own): an anonymous request stays anonymous and a credential nothing resolved is a refusal of the route's
 //!   class.
-//! - AUTH_SIGNED_INGRESS admits nothing here: a signed route is verified only by its bound auth instance on the native
+//! - SIGNED_INGRESS admits nothing here: a signed route is verified only by its bound auth instance on the native
 //!   path (D6), before the plane sees a byte; core keeps no signature scheme of its own.
 //! - ROUTE_ADMIN is served on the admin listener, not here (`port_admin`, installed at boot).
 //!
@@ -52,8 +52,7 @@ use busbar_kernel::plane_driver::{HeadFields, NativeAdmissionError};
 use busbar_kernel::plane_routes::{PlaneReqCtx, PlaneResponse, PlaneRouteFuture, PlaneRouteSpec};
 use busbar_kernel::state::{App, AppHandle};
 use busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL;
-use busbar_plugin_abi::plane::AUTH_PRINCIPAL;
-use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_SIGNED_INGRESS};
+use busbar_ports::plane::route_who;
 use bytes::Bytes;
 use tokio::sync::{mpsc, oneshot};
 
@@ -75,11 +74,11 @@ pub(crate) fn methods_of(mask: u32) -> Vec<RouteMethod> {
     .collect()
 }
 
-/// What the data listener enforces before the handler runs. Only a route that is `AUTH_PRINCIPAL` and nothing else
+/// What the data listener enforces before the handler runs. Only a route that is `route_who::PRINCIPAL` and nothing else
 /// needs the data auth chain's verdict; every other class set is classified per request by core's admission
 /// (§12.11), which the chain must not pre-empt (a ticket is not a client token).
 pub(crate) fn auth_of(effective: u32) -> RouteAuth {
-    if effective == AUTH_PRINCIPAL {
+    if effective == route_who::PRINCIPAL {
         RouteAuth::Key
     } else {
         RouteAuth::None
@@ -189,7 +188,6 @@ pub(crate) fn guest_lines(
                 && other.route.path == line.route.path
                 && other.auth == line.auth
                 && listing.mounted.effective == first.mounted.effective
-                && listing.mounted.cred_header == first.mounted.cred_header
                 && listing.own_chain == first.own_chain;
             if same && !group.iter().any(|k| built[*k].0.claimant == other.claimant) {
                 group.push(j);
@@ -260,7 +258,7 @@ fn plane_lines<'s>(
                     // header): that chain is its signature verifier, bound by the listener plan
                     // as a `NativeSignedRoute`. It never names the data chain: a signed route
                     // with no chain of its own is not mounted at all.
-                    let signed = own_chain && route.effective == AUTH_SIGNED_INGRESS;
+                    let signed = own_chain && route.effective == route_who::SIGNED_INGRESS;
                     let methods = methods_of(route.methods)
                         .into_iter()
                         .fold(0, |mask, method| mask | method_bit(method.as_str()));
@@ -304,20 +302,14 @@ struct Listing<'s> {
     own_chain: Option<Vec<String>>,
 }
 
-/// The credential the request carries: the route's own header when it names one (`D_ROUTE_CRED_HEADER`), else the
-/// `Authorization: Bearer` token.
-pub(crate) fn bearer_of(headers: &HeaderMap, cred_header: Option<&str>) -> Option<String> {
-    let value = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    match cred_header {
-        Some(name) => value(name).map(str::to_owned),
-        None => {
-            let auth = value(header::AUTHORIZATION.as_str())?;
-            let (scheme, token) = auth.split_once(' ')?;
-            scheme
-                .eq_ignore_ascii_case("bearer")
-                .then(|| token.trim().to_owned())
-        }
-    }
+/// The credential the request carries: the `Authorization: Bearer` token. A route has no credential header of its
+/// own (its carriers are its bound auth instances' D_CARRIER).
+pub(crate) fn bearer_of(headers: &HeaderMap) -> Option<String> {
+    let auth = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = auth.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then(|| token.trim().to_owned())
 }
 
 fn with_head(status: u16, fields: HeadFields, body: Body) -> PlaneResponse {
@@ -559,7 +551,8 @@ pub(crate) fn seen_of(
 /// Whether the mount resolves the credential itself: the route is not gated by the data chain (`auth_of`) and its
 /// class set can take a principal (OPTIONAL, or a PRINCIPAL per-request pick beside TICKET or OPTIONAL).
 pub(crate) fn resolves_credential(effective: u32) -> bool {
-    effective != AUTH_PRINCIPAL && effective & (AUTH_PRINCIPAL | AUTH_OPTIONAL) != 0
+    effective != route_who::PRINCIPAL
+        && effective & (route_who::PRINCIPAL | route_who::OPTIONAL) != 0
 }
 
 fn app_of(engine: &Arc<dyn std::any::Any + Send + Sync>) -> Option<Arc<App>> {
@@ -843,7 +836,7 @@ async fn answer(
     mut ctx: PlaneReqCtx,
 ) -> PlaneResponse {
     let now_s = busbar_kernel::store::now();
-    let bearer = bearer_of(&ctx.headers, route.cred_header.as_deref());
+    let bearer = bearer_of(&ctx.headers);
     // The principal, its admitted key and any signed authority are the native chain's, resolved
     // before billing (BA-F-9: the mount runs no chain of its own).
     let resolved = ctx.principal.take().and_then(|p| p.0);
@@ -981,7 +974,7 @@ async fn answer(
     let http = http_in(&mut ctx);
     let request = ctx.request.clone();
     // NEEDS 326 (D6, security): the port mount verifies no signature of its own. A signed route is verified only by
-    // its bound auth instance on the native path, before the plane sees a byte; here an AUTH_SIGNED_INGRESS route
+    // its bound auth instance on the native path, before the plane sees a byte; here a SIGNED_INGRESS route
     // states no verified sighting, so it admits nothing.
     let signed = None;
     let members = if route.catalog {

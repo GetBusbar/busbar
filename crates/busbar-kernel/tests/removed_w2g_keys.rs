@@ -26,23 +26,37 @@ fn pools_grammar() -> Grammar {
     pools_block::with_planes(Grammar::empty(), &[(pools_block::POOLS, LLM)])
 }
 
-/// The member `name` of the models plane's block, read with core's member grammar.
+/// The member `name` of the models plane's block, read by the one member reader in its words (its
+/// schema owns `upstream_model`, `default_max_tokens`, `reasoning` and `prompt_caching`).
 fn pools_model(
     deploy: &busbar_kernel::config::DeployCfg,
     name: &str,
-) -> busbar_kernel::config::ModelCfg {
-    use busbar_contract::yaml::ValueExt as _;
-    let entry = deploy
+) -> busbar_kernel::config::member_sets::MemberCfg {
+    const OWNED: [&str; 4] = [
+        "upstream_model",
+        "default_max_tokens",
+        "reasoning",
+        "prompt_caching",
+    ];
+    let decl = busbar_kernel::config::member_sets::MemberSetDecl {
+        instance: LLM,
+        root_term: pools_block::POOLS,
+        member_paths: &["/models/*"],
+        set_paths: &["/*"],
+        scope_kinds: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &["context_max"],
+    };
+    let block = deploy
         .door_sections()
         .remove(LLM)
-        .and_then(|block| {
-            block
-                .get("models")
-                .and_then(|models| models.get(name))
-                .cloned()
-        })
         .unwrap_or_else(|| panic!("`pools.models.{name}` is written"));
-    busbar_contract::yaml::from_value(entry).expect("core's member grammar reads it")
+    busbar_kernel::config::member_sets::read_members(&block, &decl, &|key: &str| {
+        OWNED.contains(&key)
+    })
+    .expect("the one member reader reads it")
+    .remove(name)
+    .unwrap_or_else(|| panic!("`pools.models.{name}` is written"))
 }
 
 // ROOT-TERM-CUT: the disk loader reads with the binary's own grammar, which links no `pools:` plane, so BASE
@@ -73,14 +87,11 @@ fn plugins_logs_is_refused_as_an_unknown_key() {
 #[test]
 fn models_protocol_is_the_adopted_dialect_override() {
     let deploy = deploy_from_yaml_str(
-        "pools:\n  models:\n    m: { provider: p, protocol: openai }\n",
+        "pools:\n  models:\n    m: { provider: p, protocol: alpha }\n",
         &pools_grammar(),
     )
     .expect("models.<m>.protocol is the member dialect override (IF r34 §8.6 item 2)");
-    assert_eq!(
-        pools_model(&deploy, "m").protocol.as_deref(),
-        Some("openai")
-    );
+    assert_eq!(pools_model(&deploy, "m").protocol.as_deref(), Some("alpha"));
 }
 
 #[test]

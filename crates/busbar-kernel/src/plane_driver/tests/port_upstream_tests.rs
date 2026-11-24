@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use busbar_plugin_abi::plane::{
-    ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_RATE_LIMIT, FC_RETRY_ELSEWHERE, FC_SERVER,
-    FROM_CLIENT, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_HEAD, W_AFFINITY, W_CAPABILITY,
-    W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
+    ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN, FC_RATE_LIMIT,
+    FC_RETRY_ELSEWHERE, FC_SERVER, FROM_CLIENT, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_HEAD,
+    W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_STICKY, W_STREAM,
+    W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{tag as g, Records};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
@@ -603,7 +604,7 @@ fn a_new_exchange_and_its_messages_and_a_cut_are_decoded_in_order() {
         vec![vec![
             It::UpNew(2, 3, 1),
             It::UpMethod("GET"),
-            It::UpPath("/ws"),
+            It::UpPath("/alpha"),
             It::ExMsg(2, 1, 7, b"hi"),
             It::UpCut,
         ]],
@@ -781,8 +782,8 @@ fn needs_are_read_as_a_name_and_a_least_and_one_name_holds_its_stricter_need() {
 }
 
 /// 1.6 growth (plane.rs FC_RETRY_ELSEWHERE): a member that cannot serve this request fails over, and a need
-/// the same answer states raises the one the later members are walked under; a need beside any other failure
-/// raises nothing.
+/// the same answer states raises the one the later members are walked under; a later failure that states no
+/// need raises nothing further.
 #[test]
 fn a_retry_elsewhere_raises_the_need_the_later_members_are_walked_under() {
     let plane = Plane {
@@ -834,6 +835,69 @@ fn a_retry_elsewhere_raises_the_need_the_later_members_are_walked_under() {
         members.needed,
         vec![wants.needs.clone(), raised.clone(), raised]
     );
+}
+
+/// An attempt answer that continues the walk may raise needs: whatever the failure's class or verdict, the
+/// need the failing answer states is the one the later members are walked under. Core reads no class for it.
+#[test]
+fn any_walk_continuing_failure_raises_the_need_its_answer_states() {
+    for (verdict, class) in [
+        (ATT_RETRY, FC_CONTEXT_LENGTH),
+        (ATT_RETRY, FC_SERVER),
+        (ATT_HARD, FC_SERVER),
+        (ATT_HARD, FC_MEMBER_DOWN),
+    ] {
+        let plane = Plane {
+            request: vec![It::Forward],
+            ..Plane::default()
+        };
+        queue(&plane, vec![head("one"), head("two")]);
+        pieces(
+            &plane,
+            vec![
+                vec![It::Attempt(verdict, class, 0), It::Need("axles=6")],
+                vec![],
+                vec![],
+                vec![It::Respond(200), It::End],
+            ],
+        );
+        let mut members = walk(&["a", "b"]);
+        let mut far = far(vec![reply(400, b"x"), reply(200, b"z")]);
+        let mut task = begin(&plane);
+        let wants = Wants {
+            needs: [need("axles", 4), need("depth", 2)].into(),
+            ..Wants::default()
+        };
+        let out = run_attempts(
+            &mut task,
+            &wants,
+            "chat",
+            "m",
+            &mut members,
+            &mut far,
+            &Quiet,
+        )
+        .unwrap();
+        let case = format!("verdict {verdict} class {class}");
+        assert_eq!(
+            members.failed,
+            vec![("a".to_string(), verdict, class, 0)],
+            "{case}"
+        );
+        assert_eq!(members.served, vec!["b"], "{case}");
+        assert!(
+            matches!(out, Attempted::Served { attempts: 2, .. }),
+            "{case}"
+        );
+        assert_eq!(
+            members.needed,
+            vec![
+                wants.needs.clone(),
+                Needs::from([need("axles", 6), need("depth", 2)])
+            ],
+            "{case}"
+        );
+    }
 }
 
 #[test]
@@ -1253,6 +1317,16 @@ impl UpSend for Streamer {
             },
         })
     }
+
+    /// A further exchange (UP_NEW) continues on the same member (`UpSend::follow`, the walk's path
+    /// since 3357b3d823): its reply is the next one queued, as a fresh open's would be.
+    async fn follow<'a>(
+        &'a mut self,
+        member: &'a Candidate,
+        exchange: UpExchange,
+    ) -> Result<UpOpen<Reader>, SendFailed> {
+        self.open(member, exchange).await
+    }
 }
 
 fn streamer(replies: Vec<(u16, Vec<Result<Chunk, SendFailed>>)>) -> (Streamer, Arc<Tap>, Seen) {
@@ -1565,7 +1639,7 @@ mod caller_rig {
     use crate::plane_driver::port_egress::MemberTarget;
     use crate::plane_driver::{fixed_breaker, Egress, UnitRoute};
 
-    /// The production breaker unit on the default ladder (`store::pool_breaker_cfg(None)`), bound as the
+    /// The production breaker unit on the default ladder (`store::set_breaker_cfg(None)`), bound as the
     /// root binds it: a hard-down parks the member for the sticky cooldown.
     struct Production {
         unit: BreakerUnit,
@@ -1687,7 +1761,7 @@ mod caller_rig {
             conns: Arc::clone(&e.conns),
             breaker: fixed_breaker(Arc::new(Production {
                 unit: BreakerUnit::new(),
-                cfg: crate::store::pool_breaker_cfg(None),
+                cfg: crate::store::set_breaker_cfg(None),
             }) as Arc<dyn Breaker>),
             capacity: Arc::clone(&e.capacity),
             clock: e.clock.clone(),
@@ -2337,8 +2411,10 @@ fn gated_unit_follow_exchange_reply_never_reaches_the_client_past_the_gate() {
     assert!(matches!(out, Ok(Attempted::Served { .. })), "{out:?}");
 }
 
-/// An END closes one reply's output window, not screening for the unit: a follow exchange's
-/// reply must get its own gate call before any of its content reaches the client.
+/// The upstream END of one reply closes its output window, not screening for the unit: a follow
+/// exchange's reply gets its own gate call before any of its content reaches the client. The client
+/// END is the response's only one (`Once`), so the plane states it with the follow reply's content;
+/// refused, that END is dropped with it and the plane's in-stream refusal ends the response.
 #[test]
 fn gated_unit_follow_exchange_after_end_screens_its_reply() {
     let plane = forwarding();
@@ -2354,7 +2430,8 @@ fn gated_unit_follow_exchange_after_end_screens_its_reply() {
                 It::UpMethod("POST"),
                 It::UpPath("/more"),
             ],
-            vec![It::End],
+            // The first reply ends upstream; the client response goes on.
+            vec![],
             // Follow exchange HEAD, then its content with no OUTPUT stated.
             vec![],
             vec![It::Body(b"secret"), It::End],
@@ -2385,7 +2462,10 @@ fn gated_unit_follow_exchange_after_end_screens_its_reply() {
     assert_eq!(
         gate.screened(),
         [Some(b"safe".to_vec()), None],
-        "the first END must not bypass screening of the follow reply"
+        "the first END must not bypass screening of the follow reply (pieces fed: {:?}, client got: {:?}, out: {:?})",
+        plane.piece_log.lock().unwrap().iter().map(|(from, exchange, flags, _)| (*from, *exchange, *flags)).collect::<Vec<_>>(),
+        tap.got.lock().unwrap(),
+        &out,
     );
     assert_eq!(
         *tap.got.lock().unwrap(),
@@ -2395,7 +2475,6 @@ fn gated_unit_follow_exchange_after_end_screens_its_reply() {
                 fields: vec![]
             },
             ToClient::Body(b"safe".to_vec()),
-            ToClient::End,
             ToClient::Body(b"event: error\n\n".to_vec()),
             ToClient::End,
         ],

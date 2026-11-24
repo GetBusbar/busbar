@@ -98,7 +98,7 @@ impl PlaneMoney {
         let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
         let mut targets: Vec<_> = chain
             .iter()
-            .filter(|bucket| bucket.applies_to_pool(member_set))
+            .filter(|bucket| bucket.applies_to_set(member_set))
             .map(|bucket| UnitTarget {
                 bucket: bucket.bucket_id.to_owned(),
                 window: crate::governance::budget_window(bucket.window, money.arrived),

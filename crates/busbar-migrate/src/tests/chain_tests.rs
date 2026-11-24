@@ -477,7 +477,7 @@ fn an_unadopted_legacy_root_is_named_with_its_remedy() {
 fn an_adopted_root_card_is_still_priced_by_the_legacy_map() {
     let scratch = Scratch::new();
     let path = scratch.deployment(
-        "listen: 127.0.0.1:8080\nrate_card:\n  gemini:\n    input_utok: 1.25\n    \
+        "listen: 127.0.0.1:8080\nrate_card:\n  example:\n    input_utok: 1.25\n    \
          output_utok: 10\nper_request_fee: 2\nstore:\n  module: memory\n",
     );
     let adopt = |from: &[&str], into: &[&str]| Adopted {
@@ -510,7 +510,7 @@ fn an_adopted_root_card_is_still_priced_by_the_legacy_map() {
     let lane = written
         .get("xyz")
         .and_then(|block| block.get("rate_card"))
-        .and_then(|card| card.get("gemini"))
+        .and_then(|card| card.get("example"))
         .unwrap_or_else(|| panic!("the lane moved:\n{}", planned.planned()));
     assert!(
         lane.get("input_utok").is_none() && lane.get("output_utok").is_none(),
@@ -728,9 +728,9 @@ fn a_1_x_config_no_step_reads_is_refused_in_the_same_words() {
 /// unstamped file is format 0 unless a registered shape finds its markers.
 #[test]
 fn version_detection_names_each_grammar() {
-    let env = facts().env;
+    let boot = facts();
     let grammar = |text: &str, stamped: u64| {
-        crate::version::detect(text, stamped, env)
+        crate::version::detect(text, stamped, &boot)
             .unwrap_or_else(|refusal| panic!("{refusal}"))
             .grammar
     };

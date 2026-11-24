@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::GovState;
 use crate::persistence::host_records::tests::{attach, Backend};
 use crate::persistence::observations::ObservationStore;
@@ -25,7 +25,7 @@ impl Offload for Pool {
         tokio::spawn(job);
     }
 }
-fn cost(rate: u64) -> Arc<CostModel> {
+fn cost(rate: u64) -> Arc<CostBasis> {
     let rates = BTreeMap::from([(
         "serving".to_owned(),
         crate::config::RateEntryCfg {
@@ -48,6 +48,7 @@ fn cost(rate: u64) -> Arc<CostModel> {
             enabled: true,
             limits: vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Budget,
                 amount: 1,
                 per: Some(LimitWindow::Total),
@@ -59,12 +60,12 @@ fn cost(rate: u64) -> Arc<CostModel> {
             ..Default::default()
         },
     )]);
-    Arc::new(CostModel::resolve_parts(Some(&rates), 0, &groups))
+    Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &groups))
 }
 fn admitted(
     money: &PlaneMoney,
     gov: &GovState,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     key: Arc<VirtualKey>,
     unit: u64,
 ) {

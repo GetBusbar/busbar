@@ -38,12 +38,12 @@ use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_core_connector::native_dial::NativeCarrier;
 use busbar_core_connector::reuse::ReusePosture;
 use busbar_core_connector::{Connector, Judged, Verdict};
-use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_abi::records::{tag, Records};
 use busbar_plugin_abi::transport as wire;
 use busbar_plugin_abi::vocab::head1::SealedPairRec;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
+use busbar_ports::plane::core_carrier::HTTP as CARRIER_HTTP;
 use busbar_ports::transport::{
     ConnIn, EmitParts, TransportEvent, TransportOut, TransportPort, TransportSession,
 };

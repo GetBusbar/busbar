@@ -89,7 +89,7 @@ fn kinds() -> [(&'static str, &'static Plugin); 6] {
         ("secrets.vault", fixture::secret::PLUGIN.plugin()),
         ("export.siem", fixture::export::PLUGIN.plugin()),
         ("hooks.web", fixture::hook::PLUGIN.plugin()),
-        ("transports.ws", fixture::transport::PLUGIN.plugin()),
+        ("transports.example", fixture::transport::PLUGIN.plugin()),
     ]
 }
 
@@ -256,7 +256,7 @@ fn transport_setting_validation() {
     use busbar_plugin_abi::host_side::caller::Accept;
     let deploy = |block: &str| {
         let yaml =
-            format!("providers: {{}}\nstore:\n  module: postgres\n  insecure_transport: {block}\n");
+            format!("providers: {{}}\nstore:\n  module: example\n  insecure_transport: {block}\n");
         deploy_from_yaml_str(&yaml, &Grammar::empty())
             .unwrap_or_else(|e| panic!("{block}: `insecure_transport` is config grammar: {e}"))
     };
@@ -551,7 +551,7 @@ fn audit_actions_catalogue() {
     let kernel = busbar_kernel::audit::auditlog::AUDIT_ACTIONS;
     let document = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../busbar-core-admin/src/v1/json/openapi.json"
+        "/../../dist/default/openapi.json"
     ))
     .expect("the committed admin document");
     let document = json::parse_value(&document).expect("the admin document is JSON");
@@ -590,7 +590,7 @@ fn upgrade_from_155_shape_carries_acceptance() {
 }
 
 #[test]
-#[ignore = "owner: W1-C1A. Re-checked 2026-11-21: `check_endpoints` (plugin-loader instance.rs) judges only the ENDPOINT records the plugin's own `check` declared; the transport instance's core-known client endpoints (its `ws://`/h2c upstreams from core config) are listed nowhere at check, and BUSBAR-3161 for the self-signed `wss://` dial is rendered nowhere. The transport fixture (`min3_endpoints::transport`) is ready"]
+#[ignore = "owner: W1-C1A. Re-checked 2026-11-21: `check_endpoints` (plugin-loader instance.rs) judges only the ENDPOINT records the plugin's own `check` declared; the transport instance's core-known client endpoints (its plaintext and TLS upstreams from core config) are listed nowhere at check, and BUSBAR-3161 for the self-signed TLS dial is rendered nowhere. The transport fixture (`min3_endpoints::transport`) is ready"]
 fn transport_instance_client_dial() {
     todo!("owner: W1-C1A (C-TRANSPORT)")
 }

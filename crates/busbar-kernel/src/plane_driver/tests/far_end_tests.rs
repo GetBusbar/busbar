@@ -2250,6 +2250,7 @@ async fn hop_by_hop_host_and_length_are_re_derived() {
 
 #[tokio::test]
 async fn test_metric_pool_label_resolves_model_for_default_cell() {
+    crate::test_hooks::bind_metric_words_plane();
     let mut r = rig(
         &[
             ("a.test", Script::Answer(200, None, vec![b"ok"])),
@@ -2980,7 +2981,7 @@ async fn a_relayed_failures_body_is_capped_and_a_success_is_not() {
 }
 
 #[tokio::test]
-async fn a_context_length_refusal_excludes_only_admissible_smaller_windows() {
+async fn a_context_length_refusal_excludes_only_the_member_that_refused() {
     let mut r = rig(
         &[
             ("a.test", Script::Answer(413, None, vec![b"too long"])),
@@ -2992,13 +2993,10 @@ async fn a_context_length_refusal_excludes_only_admissible_smaller_windows() {
     );
 
     r.book.too_long.lock().unwrap().push(DestinationId::new(1));
-    let pool = r.egress.member_sets.get_mut(POOL).expect("the pool");
-    for (member, window) in pool.members.iter_mut().zip([8_000, 4_000, 16_000]) {
-        member.context_max = Some(window);
-    }
-    pool.set_failover(Failover {
+    let set = r.egress.member_sets.get_mut(POOL).expect("the member set");
+    set.set_failover(Failover {
         exclusions: vec!["m1".into()],
-        ..pool.failover().clone()
+        ..set.failover().clone()
     });
     let t = token();
     let far = r.egress.unit(route());
@@ -3019,7 +3017,7 @@ async fn a_context_length_refusal_excludes_only_admissible_smaller_windows() {
     );
     assert!(
         !w.walk.ctx().is_excluded(DestinationId::new(3)),
-        "a larger window stays in the walk"
+        "core reads no size from the refusal: every other member stays in the walk"
     );
 }
 
@@ -5750,7 +5748,7 @@ async fn an_attempt_moves_its_fields_into_the_head_and_copies_no_value() {
 
 /// A provider's `base_url` is a prefix, not the API root: the far end's URL is `base_url` (less its
 /// trailing `/`s) followed by the plane's own path, which always begins `/v1/<operation>` for an
-/// OpenAI-protocol provider. This is v1.5.5's composition, kept for upgrades; docs/providers.md says
+/// provider of the `/v1`-path protocol kind. This is v1.5.5's composition, kept for upgrades; docs/providers.md says
 /// so and its examples carry no `/v1`.
 #[test]
 fn test_base_url_is_a_prefix_the_plane_appends_its_v1_path_to() {
@@ -5790,3 +5788,30 @@ fn test_base_url_is_a_prefix_the_plane_appends_its_v1_path_to() {
         assert_eq!(url(base, target), want, "{base} + {target}");
     }
 }
+
+/// A target of `/` alone is the configured endpoint itself (a plane dials its server's `url`
+/// with it): the endpoint's path is left as written, never given a trailing `/`, so a server at
+/// `http://h/endpoint` is POSTed at `/endpoint`, not `/endpoint/`. A base with no path is the root.
+#[test]
+fn test_a_slash_target_leaves_the_configured_endpoint_path_unchanged() {
+    let url = |base: &str, target: &str| {
+        let mut out = String::new();
+        join_into(&mut out, base, target.as_bytes());
+        out
+    };
+    for (base, want) in [
+        ("http://h/endpoint", "http://h/endpoint"),
+        ("http://h/endpoint/", "http://h/endpoint/"),
+        ("https://h:8443/a/b", "https://h:8443/a/b"),
+        ("http://h", "http://h/"),
+        ("http://h/", "http://h/"),
+        ("http://h\\endpoint", "http://h/endpoint"),
+    ] {
+        assert_eq!(url(base, "/"), want, "{base} + /");
+    }
+    // Any other target still joins under the base, less its trailing `/`s.
+    assert_eq!(url("http://h/endpoint/", "/x"), "http://h/endpoint/x");
+}
+
+#[path = "frame_auth_tests.rs"]
+mod frame_auth_tests;

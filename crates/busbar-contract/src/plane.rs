@@ -56,7 +56,7 @@ pub struct PlaneDeclaration {
     pub owned_config_sections: &'static [&'static str],
     /// The billable unit classes this plane ledgers, each with the unit family it counts in.
     /// Raw components are pairwise disjoint. `class_parents` derives reporting totals without
-    /// adding priced raw components. When the plane's section carries a rate card, the card must
+    /// adding priced raw components. When the plane's section carries a rate card, the rate card must
     /// configure every class listed here. `&[]` for a plane that bills nothing.
     pub billable_classes: &'static [BillableClass],
     /// Generic derived reporting/cap parent edges; raw counts and prices remain disjoint.
@@ -107,6 +107,19 @@ pub struct PlaneDeclaration {
     /// once. Core reads the fallback plane's and spells none itself; a slot no pair states is a
     /// label core does not emit.
     pub metric_labels: &'static [(&'static str, &'static str)],
+    /// Where this plane's members sit in its block: its `D_UPSTREAM_PATH` pointers (RFC 6901, each
+    /// ending in its only `*`), in declared order. `&[]` for a plane that keeps no member.
+    pub member_paths: &'static [&'static str],
+    /// Where this plane's member sets sit in its block: its `D_GROUP_PATH` pointers (RFC 6901, each
+    /// ending in its only `*`), in declared order. `&[]` for a plane that states none.
+    pub member_set_paths: &'static [&'static str],
+    /// The words an operator reads for this plane's member sets and members (its `noun.*` metric
+    /// slots, else its member-set and member label words, else core's
+    /// [`MemberSetWords::CORE`](crate::member_set::MemberSetWords::CORE)).
+    pub words: crate::member_set::MemberSetWords,
+    /// The capacity names a request may need on this plane (`D_WANT_KEY`): a member key equal to one
+    /// is read as that capacity. `&[]` for a plane that states none.
+    pub want_keys: &'static [&'static str],
 }
 
 /// Which trust-lifecycle fact a [`TrustKeyDecl`] holds.

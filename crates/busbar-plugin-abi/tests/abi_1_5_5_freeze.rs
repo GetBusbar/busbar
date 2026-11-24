@@ -123,7 +123,10 @@ fn the_release_moves_each_abi_version_exactly_once_from_1_5_5() {
     assert_eq!(versions::CORE_MINOR, 0, "core's 1.6.0 line is first.0");
     assert_eq!(versions::CORE_CONTRACT.speaks.first, versions::CORE);
     for (kind, module) in [
-        (abi::store::KIND, abi::store::ABI),
+        (
+            abi::kinds::store::store::KIND,
+            abi::kinds::store::store::ABI,
+        ),
         (abi::secret::KIND, abi::secret::ABI),
         (abi::auth::KIND, abi::auth::ABI),
         (abi::hook::KIND, abi::hook::ABI),

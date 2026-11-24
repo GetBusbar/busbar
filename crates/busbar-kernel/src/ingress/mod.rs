@@ -14,7 +14,7 @@ pub fn member_set_authorized(
     proto: &str,
 ) -> Option<Response> {
     if let Some(key) = &gov.key {
-        if !crate::governance::pool_allowed(key, member_set) {
+        if !crate::governance::set_allowed(key, member_set) {
             tracing::info!(key_id = %key.id, member_set = %member_set, "governance: key not authorized for member set");
             return Some(ingress_error(
                 proto,
@@ -73,6 +73,19 @@ impl std::fmt::Display for LimitScope<'_> {
     }
 }
 
+/// ` of <unit>` when a budget counts a unit of the one list, nothing for money: the money text is
+/// unchanged.
+struct BudgetOf(Option<&'static str>);
+
+impl std::fmt::Display for BudgetOf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(unit) => write!(f, " of {unit}"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// The client-facing text of a limit refusal, written straight into its destination.
 struct RefusalText<'a>(&'a crate::governance::LimitBlocked);
 
@@ -94,11 +107,13 @@ impl std::fmt::Display for RefusalText<'_> {
                 metric: "budget",
                 window,
                 scope: limit_scope,
+                of,
                 ..
             } => write!(
                 f,
-                "You have exceeded your current quota (group '{group}' budget per {}{} \
+                "You have exceeded your current quota (group '{group}' budget{} per {}{} \
                      exhausted). Please check your plan and billing details.",
+                BudgetOf(*of),
                 window.unwrap_or("total"),
                 LimitScope(limit_scope),
             ),

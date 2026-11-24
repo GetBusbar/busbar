@@ -4,17 +4,21 @@
 //! ADMIN-API-1.6 section 8: hook attachments.
 //!
 //! A hook is DEFINED once in the top-level `hooks:` map and ATTACHED by bare name to an ordered
-//! list: `pools.hooks` (every pool), `pools.<pool>.hooks`, a plane section's own `hooks`, or one
-//! plane instance's `hooks`. `PUT|DELETE /hooks/{name}/attachments/{target}` edits exactly one of
-//! those lists, as a whole-list `set` on the document layer, so an edit never depends on a list
-//! index and rides the same Store transaction, source binding, shadow check and restart scoping as
-//! every other document edit. `HookView.attachments` reads the same lists back.
+//! list: core's every-walk list (written under the fallback plane's root term,
+//! `<root term>.hooks`), one member set's list (`<root term>.<set>.hooks`, for a plane whose member
+//! sets sit directly in its block), a plane section's own `hooks`, or one plane instance's `hooks`.
+//! Root terms, set paths and nouns are read off the admitted planes' declarations, never spelled
+//! here. `PUT|DELETE /hooks/{name}/attachments/{target}` edits exactly one of those lists, as a
+//! whole-list `set` on the document layer, so an edit never depends on a list index and rides the
+//! same Store transaction, source binding, shadow check and restart scoping as every other document
+//! edit. `HookView.attachments` reads the same lists back.
 
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use busbar_contract::member_set::MemberSetWords;
 use busbar_kernel::config::document_patch::DocumentPatch;
 use busbar_kernel::state::{App, AppHandle};
 use serde_json::{json, Value};
@@ -27,13 +31,53 @@ use crate::v1::contract::{
 };
 use crate::v1::service::AdminService;
 
+/// The set path of a plane whose member sets are direct children of its block
+/// (`<root term>.<set>`): the only one an attach target `<root term>.<set>` names without also
+/// being the `<section>.<instance>` target of one of that plane's registrations.
+const DIRECT_SET_PATH: &str = "/*";
+
+/// One admitted plane whose member sets sit directly in its block: its root term
+/// (`config_section`), its words, and whether it is the fallback plane.
+struct SetPlane {
+    root: &'static str,
+    words: MemberSetWords,
+    fallback: bool,
+}
+
+/// Every admitted plane that declares its member sets directly in its block, in plane order.
+fn set_planes() -> impl Iterator<Item = SetPlane> {
+    busbar_kernel::plane_driver::registry::plane_decls()
+        .iter()
+        .filter(|decl| {
+            decl.member_set_paths.contains(&DIRECT_SET_PATH) && !decl.config_section.is_empty()
+        })
+        .map(|decl| SetPlane {
+            root: decl.config_section,
+            words: decl.words,
+            fallback: decl.fallback,
+        })
+}
+
+/// The [`SetPlane`] whose root term is `root`, if one is admitted.
+fn set_plane(root: &str) -> Option<SetPlane> {
+    set_planes().find(|plane| plane.root == root)
+}
+
+/// The root term core's ONE every-walk list (`App::global_hooks`) is written under: the fallback
+/// plane's, when that plane is a [`SetPlane`] (the 1.5.5 all-sets `hooks` list sat in its block).
+pub(super) fn global_root() -> Option<&'static str> {
+    set_planes()
+        .find(|plane| plane.fallback)
+        .map(|plane| plane.root)
+}
+
 /// One attach point, parsed from the `{target}` path segment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Point {
-    /// `pools`: fires for every pool.
-    Global,
-    /// `pools.<pool>`.
-    Definition(String),
+    /// The fallback plane's `<root term>`: core's every-walk list.
+    Global(String),
+    /// `<root term>.<set>`: one member set's list.
+    Definition { root: String, name: String },
     /// `<section>`: a plane section's own list.
     Section(String),
     /// `<section>.<instance>`: one plane instance's list.
@@ -43,28 +87,41 @@ pub(super) enum Point {
 impl Point {
     pub(super) fn parse(target: &str) -> Result<Self, AdminError> {
         let bad = || {
+            let mut forms: Vec<String> = global_root()
+                .map(|root| format!("`{root}`"))
+                .into_iter()
+                .chain(set_planes().map(|plane| format!("`{}.<{}>`", plane.root, plane.words.set)))
+                .collect();
+            forms.push("`<section>`".to_owned());
             AdminError::Validation(format!(
-                "invalid attach target `{target}`: expected `pools`, `pools.<pool>`, `<section>` \
-                 or `<section>.<instance>`"
+                "invalid attach target `{target}`: expected {} or `<section>.<instance>`",
+                forms.join(", ")
             ))
         };
         if target.is_empty() {
             return Err(bad());
         }
-        if target == "pools" {
-            return Ok(Self::Global);
+        let (head, rest) = match target.split_once('.') {
+            None => (target, None),
+            Some((head, rest)) => (head, Some(rest)),
+        };
+        if rest.is_none() && global_root() == Some(head) {
+            return Ok(Self::Global(head.to_owned()));
         }
-        if let Some(name) = target.strip_prefix("pools.") {
+        if let (Some(name), Some(_)) = (rest, set_plane(head)) {
             return if name.is_empty() {
                 Err(bad())
             } else {
-                Ok(Self::Definition(name.to_owned()))
+                Ok(Self::Definition {
+                    root: head.to_owned(),
+                    name: name.to_owned(),
+                })
             };
         }
-        match target.split_once('.') {
+        match rest {
             None => Ok(Self::Section(target.to_owned())),
-            Some((section, instance)) if !section.is_empty() && !instance.is_empty() => {
-                Ok(Self::Instance(section.to_owned(), instance.to_owned()))
+            Some(instance) if !head.is_empty() && !instance.is_empty() => {
+                Ok(Self::Instance(head.to_owned(), instance.to_owned()))
             }
             Some(_) => Err(bad()),
         }
@@ -76,8 +133,8 @@ impl Point {
             s.replace('~', "~0").replace('/', "~1")
         }
         match self {
-            Self::Global => "/pools/hooks".into(),
-            Self::Definition(name) => format!("/pools/{}/hooks", seg(name)),
+            Self::Global(root) => format!("/{}/hooks", seg(root)),
+            Self::Definition { root, name } => format!("/{}/{}/hooks", seg(root), seg(name)),
             Self::Section(section) => format!("/{}/hooks", seg(section)),
             Self::Instance(section, instance) => {
                 format!("/{}/{}/hooks", seg(section), seg(instance))
@@ -88,11 +145,16 @@ impl Point {
     /// The error for a point the running configuration does not have.
     fn missing(&self) -> (AdminError, Option<Cond>) {
         match self {
-            Self::Global => (AdminError::Internal, None),
-            Self::Definition(name) => (
-                AdminError::not_found(format!("pool `{name}`")),
-                Some(Cond::UnknownResource),
-            ),
+            Self::Global(_) => (AdminError::Internal, None),
+            Self::Definition { root, name } => {
+                let set = set_plane(root)
+                    .map_or(MemberSetWords::CORE, |plane| plane.words)
+                    .set;
+                (
+                    AdminError::not_found(format!("{set} `{name}`")),
+                    Some(Cond::UnknownResource),
+                )
+            }
             Self::Section(section) => (
                 AdminError::Validation(format!(
                     "no plane section `{section}` is configured; nothing to attach to"
@@ -127,9 +189,9 @@ fn section_of<'a>(app: &'a App, key: &str) -> Option<&'a Value> {
 /// the configuration has no such point.
 pub(super) fn list_at(app: &App, point: &Point) -> Option<Vec<String>> {
     match point {
-        Point::Global => Some(app.global_hooks.clone()),
-        Point::Definition(name) => names(
-            section_of(app, "pools")?
+        Point::Global(_) => Some(app.global_hooks.clone()),
+        Point::Definition { root, name } => names(
+            section_of(app, root)?
                 .get("definitions")?
                 .get(name)?
                 .get("gates"),
@@ -150,12 +212,26 @@ pub(super) fn list_at(app: &App, point: &Point) -> Option<Vec<String>> {
 
 /// Every attach point of the running configuration with its list, in a stable order.
 fn all_points(app: &App) -> Vec<(Point, Vec<String>)> {
-    let mut out = vec![(Point::Global, app.global_hooks.clone())];
-    if let Some(Value::Object(defs)) = section_of(app, "pools").and_then(|p| p.get("definitions")) {
+    let mut out = Vec::new();
+    for plane in set_planes() {
+        if plane.fallback {
+            out.push((
+                Point::Global(plane.root.to_owned()),
+                app.global_hooks.clone(),
+            ));
+        }
+        let Some(Value::Object(defs)) =
+            section_of(app, plane.root).and_then(|p| p.get("definitions"))
+        else {
+            continue;
+        };
         let mut defined: Vec<_> = defs.keys().collect();
         defined.sort();
         for name in defined {
-            let point = Point::Definition(name.clone());
+            let point = Point::Definition {
+                root: plane.root.to_owned(),
+                name: name.clone(),
+            };
             if let Some(list) = list_at(app, &point) {
                 out.push((point, list));
             }
@@ -197,13 +273,10 @@ pub(super) fn attachments_in(points: Vec<(Point, Vec<String>)>, hook: &str) -> V
         .into_iter()
         .filter_map(|(point, list)| {
             let position = list.iter().position(|n| n == hook)?;
-            let (target, instance) = match point {
-                Point::Global => ("pools".to_owned(), None),
-                Point::Definition(name) => (format!("pools.{name}"), None),
-                Point::Section(section) => (section, None),
-                Point::Instance(section, instance) => {
-                    (format!("{section}.{instance}"), Some(instance))
-                }
+            let target = target_of(&point);
+            let instance = match point {
+                Point::Instance(_, instance) => Some(instance),
+                _ => None,
             };
             Some(HookAttachment {
                 target,
@@ -361,8 +434,8 @@ async fn edit(
 
 fn target_of(point: &Point) -> String {
     match point {
-        Point::Global => "pools".into(),
-        Point::Definition(name) => format!("pools.{name}"),
+        Point::Global(root) => root.clone(),
+        Point::Definition { root, name } => format!("{root}.{name}"),
         Point::Section(section) => section.clone(),
         Point::Instance(section, instance) => format!("{section}.{instance}"),
     }

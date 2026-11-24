@@ -32,7 +32,7 @@ fn strip_from_document(
                             map.next_value_seed(Section("tools", "card-plane", &mut lifted))?;
                         self.0.push(section);
                     }
-                    // ROOT-TERM-CUT: the 1.5.5 root fee is the llm plane's, in its `pools:` block.
+                    // ROOT-TERM-CUT: the 1.5.5 root fee belongs to the plane whose `pools:` block carries it.
                     "pools" => {
                         let section = map.next_value_seed(Section(
                             crate::tests::POOLS,
@@ -151,10 +151,10 @@ fn a_plane_sections_fees_are_lifted_off_before_the_plane_sees_them() {
 /// E:131 (MONEY). An admin config apply's body is read by the apply's own reader
 /// (`deploy_from_deserializer` over the JSON `config`, under the read's grammar admitting two plane
 /// instances), resolved, and priced as the applied generation's App prices it
-/// (`CostModel::resolve_parts(..).with_plane_fees(..)`). A body moving one plane's `fees:` moves that
+/// (`CostBasis::resolve_parts(..).with_plane_fees(..)`). A body moving one plane's `fees:` moves that
 /// plane's fee and nothing else: the other plane's fees and the flat fee stay, the card's changed
 /// fields name that plane alone, and the plane's own section never carries its fees. ROOT-TERM-CUT:
-/// the 1.5.5 flat fee is the llm plane's own (`pools.fees.per_request`), one plane fee among them.
+/// the 1.5.5 flat fee belongs to the plane under `pools:` (`pools.fees.per_request`), one plane fee among them.
 #[test]
 fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
     use crate::config::grammar::{Item, ItemKind, Standing};
@@ -191,7 +191,7 @@ fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
             .unwrap_or_else(|e| panic!("the apply body carrying plane sections parses: {e}"));
         let cfg = resolve(&deploy, &HashMap::new()).expect("the applied document resolves");
         // No flat fee is left to hand the card: every fee is a plane's.
-        let cost = crate::cost::CostModel::resolve_parts(cfg.rate_card.as_ref(), 0, &cfg.groups)
+        let cost = crate::cost::CostBasis::resolve_parts(cfg.rate_card.as_ref(), 0, &cfg.groups)
             .with_plane_fees(&cfg.plane_fees);
         (deploy, cfg, cost)
     };
@@ -229,12 +229,12 @@ fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
         assert_eq!(
             cost.request_fee_on(crate::tests::LLM),
             FLAT,
-            "the llm plane's (the 1.5.5 flat) fee does not move"
+            "the pools plane's (the 1.5.5 flat) fee does not move"
         );
     }
     assert_eq!(
-        crate::config::card::CardFields::of_root(&running)
-            .differing_fields(&crate::config::card::CardFields::of_root(&next)),
+        crate::config::card::RateCardFields::of_root(&running)
+            .differing_fields(&crate::config::card::RateCardFields::of_root(&next)),
         [format!("planes.{MOVED}.fees")],
         "the apply's card change names that plane's fees alone"
     );

@@ -15,6 +15,10 @@
 //!
 //! Nothing here is gated: the image is linked into the test, so a missing image fails the build, never skips.
 
+#[path = "fixtures/open_body_tls.rs"]
+mod open_body_tls;
+use open_body_tls::{pki, server_config, Pki};
+
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -24,18 +28,15 @@ use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::{
     ConnError, ConnId, Conns, DeclaredConns, InstanceId, OpenDesc, PieceKind, PollConns,
 };
-use busbar_contract::crypto::testing::rcgen::{
-    BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair,
-};
 use busbar_contract::json::json;
 use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_contract::transport::trust::EgressTrust;
 use busbar_core_connector::native_dial::NativeCarrier;
 use busbar_core_connector::{Connector, Judged, Verdict};
-use busbar_kernel::plane_driver::port_egress::SeatPool;
-use busbar_plugin_abi::plane::CARRIER_HTTP;
+use busbar_kernel::plane_driver::port_egress::SeatMemberSet;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
+use busbar_ports::plane::core_carrier;
 use bytes::Bytes;
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
@@ -54,50 +55,6 @@ impl StorageAccount for Free {
         Ok(())
     }
     fn release(&self, _: usize) {}
-}
-
-/// The far end's CA (PEM, the registration's `tls.trust`) and its `127.0.0.1` leaf (DER) with the leaf's key.
-struct Pki {
-    ca_pem: String,
-    leaf: Vec<u8>,
-    leaf_key: Vec<u8>,
-}
-
-fn pki() -> Pki {
-    let ca_key = KeyPair::generate().expect("a CA key");
-    let mut ca = CertificateParams::new(Vec::<String>::new()).expect("CA parameters");
-    ca.distinguished_name
-        .push(DnType::CommonName, "Open Body Root");
-    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let ca_cert = ca.self_signed(&ca_key).expect("the CA");
-    let ca_pem = ca_cert.pem();
-    let issuer = Issuer::new(ca, ca_key);
-    let key = KeyPair::generate().expect("a leaf key");
-    let mut leaf = CertificateParams::new(vec!["127.0.0.1".to_owned()]).expect("leaf parameters");
-    leaf.distinguished_name
-        .push(DnType::CommonName, "open body far end");
-    leaf.is_ca = IsCa::ExplicitNoCa;
-    let cert = leaf.signed_by(&key, &issuer).expect("the leaf");
-    Pki {
-        ca_pem,
-        leaf: cert.der().to_vec(),
-        leaf_key: key.serialize_der(),
-    }
-}
-
-/// The far end's TLS, agreeing `alpn` (the protocols it serves, in its order).
-fn server_config(pki: &Pki, alpn: &[&[u8]]) -> Arc<rustls::ServerConfig> {
-    let config = busbar_contract::crypto::tls::server_config(|b| {
-        b.with_no_client_auth().with_single_cert(
-            vec![rustls::pki_types::CertificateDer::from(pki.leaf.clone())],
-            rustls::pki_types::PrivateKeyDer::try_from(pki.leaf_key.clone())
-                .expect("the leaf key DER"),
-        )
-    })
-    .expect("the far end's TLS configuration");
-    let mut config = (*config).clone();
-    config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
-    Arc::new(config)
 }
 
 /// When the far end answers 200.
@@ -278,7 +235,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 struct Seat {
     owner: InstanceId,
     connector: Connector,
-    pool: SeatPool,
+    pool: SeatMemberSet,
     _harness: Harness,
 }
 
@@ -293,7 +250,7 @@ fn seat(owner: u64, addr: SocketAddr, pki: &Pki) -> Seat {
     )
     .map_err(|refused| refused.join("\n"))
     .expect("the registration splits");
-    let pool = SeatPool::of(INSTANCE, &split.definitions).expect("the seat composes");
+    let pool = SeatMemberSet::of(INSTANCE, &split.definitions).expect("the seat composes");
     let harness = Harness::admit_linked(&busbar_transport_http::PLUGIN, FakeNeeds::new())
         .expect("the linked http image admits");
     let port = harness
@@ -312,7 +269,7 @@ fn seat(owner: u64, addr: SocketAddr, pki: &Pki) -> Seat {
                 messages: port.messages(),
                 owned_head: Arc::from(port.owned_head()),
                 port,
-                carrier: CARRIER_HTTP,
+                carrier: core_carrier::HTTP,
                 stall_ms: None,
             }],
             StorageSource::new(Arc::new(Free) as Arc<dyn StorageAccount>),
@@ -433,9 +390,13 @@ async fn saw(rx: &mut mpsc::UnboundedReceiver<Saw>) -> Saw {
         .expect("the far end reports the stream")
 }
 
+/// What the far end reads of an open body written as the opening, then `LATER`, then the empty ending write: each
+/// write is one DATA frame, in order, and the ending write (UP_END) is an empty DATA frame carrying END_STREAM (the
+/// last non-empty write cannot carry it: when it left, the body had not ended).
 fn later() -> Vec<Vec<u8>> {
     let mut all = vec![OPENING.to_vec()];
     all.extend(LATER.iter().map(|m| m.to_vec()));
+    all.push(Vec::new());
     all
 }
 

@@ -241,8 +241,8 @@ pub const CORE_HOOK_PHASES: &[HookStage] = &[
 ];
 
 /// The `on_error` a hook that names none runs under. A `prompt: rw` hook fails closed (`reject`): a
-/// rewrite that cannot be applied must not relay the content it was meant to change (issue #460,
-/// DES-a2a-rq C1). Every other grant keeps `nothing`.
+/// rewrite that cannot be applied must not relay the content it was meant to change (issue #460).
+/// Every other grant keeps `nothing`.
 pub fn default_on_error(prompt: PromptAccess) -> &'static str {
     if prompt.can_rewrite() {
         ON_ERROR_REJECT

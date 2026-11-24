@@ -57,7 +57,7 @@ fn captured_targets_compile_with_the_late_cost_generation_and_actual_capability(
     .unwrap();
     let definitions = definitions();
     let pool = SeatMemberSet::of("seat", &definitions).unwrap();
-    let cost = Arc::new(CostModel::resolve_parts(None, 0, &groups));
+    let cost = Arc::new(CostBasis::resolve_parts(None, 0, &groups));
     let captured = |attempt_accounting| CapturedSelectedPolicy {
         groups: groups.clone(),
         targets: registration_targets("seat", &pool, &definitions, attempt_accounting).unwrap(),
@@ -69,7 +69,7 @@ fn captured_targets_compile_with_the_late_cost_generation_and_actual_capability(
         .activate(None, 1, 10)
         .unwrap();
     assert_eq!(policy.cost_generation(), cost.generation());
-    let wrong_cost = Arc::new(CostModel::resolve_parts(None, 0, &BTreeMap::new()));
+    let wrong_cost = Arc::new(CostBasis::resolve_parts(None, 0, &BTreeMap::new()));
     assert!(captured(true).compile(wrong_cost, Some(&policy)).is_err());
 }
 

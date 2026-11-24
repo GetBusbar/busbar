@@ -103,47 +103,48 @@ pub fn live_standing(handle: Arc<crate::state::AppHandle>) -> crate::host_servic
     })
 }
 
-/// POOL_HEALTH's reader over the SERVING generation ([`super::port_services::PoolHealthRead`]). Plane seats are
+/// The member-set health reader over the SERVING generation ([`LiveMemberSets::pool_health`]). Plane seats are
 /// built before the first App is published and outlive the generations an in-place edit derives, so the reader
 /// is bound late, once, to the process's [`AppHandle`](crate::state::AppHandle) and asks it for the current App on
 /// every read: never a generation it was built beside. It holds the handle weakly (the handle's App holds the
 /// seats that hold this reader). Unbound, or once the handle is gone, every read is `R_UNSUPPORTED`.
 #[derive(Default)]
-pub struct LivePools {
+pub struct LiveMemberSets {
     handle: std::sync::OnceLock<std::sync::Weak<crate::state::AppHandle>>,
 }
 
-impl LivePools {
+impl LiveMemberSets {
     /// Bind the reader to the process's handle. A second bind keeps the first handle.
     pub fn bind(&self, handle: &Arc<crate::state::AppHandle>) {
         let _ = self.handle.set(Arc::downgrade(handle));
     }
-}
 
-impl super::port_services::PoolHealthRead for LivePools {
-    fn pool_health(&self, pool: &str) -> Result<super::port_intents::PoolHealth, u32> {
+    /// Member-set health (IF §8.6 round 16): one member set's health as the serving generation's lane store holds it now,
+    /// read at one clock reading. Errors are generic REFUSED codes: `R_NOT_FOUND` when the serving generation
+    /// configures no such member set, `R_UNSUPPORTED` when no generation is serving yet.
+    pub fn pool_health(&self, set: &str) -> Result<super::port_intents::PoolHealth, u32> {
         let handle = self
             .handle
             .get()
             .and_then(std::sync::Weak::upgrade)
             .ok_or(busbar_plugin_abi::fail::refused::R_UNSUPPORTED)?;
-        pool_health_in(&handle.load(), pool)
+        member_set_health_in(&handle.load(), set)
     }
 }
 
-/// `pool`'s health in `app`, as the admin pool listing reads its members (core-admin `pool_detail`): usable when
-/// any member is ready in the pool, the members' inflight calls and breaker trips summed, all at one clock
-/// reading. `R_NOT_FOUND`: `app` configures no such pool.
-fn pool_health_in(app: &App, pool: &str) -> Result<super::port_intents::PoolHealth, u32> {
+/// `set`'s health in `app`, as the admin member-set listing reads its members (core-admin `pool_detail`): usable when
+/// any member is ready in the set, the members' inflight calls and breaker trips summed, all at one clock
+/// reading. `R_NOT_FOUND`: `app` configures no such member set.
+fn member_set_health_in(app: &App, set: &str) -> Result<super::port_intents::PoolHealth, u32> {
     let view = app.engine_tables_view();
-    if !view.member_set_exists(pool) {
+    if !view.member_set_exists(set) {
         return Err(busbar_plugin_abi::fail::refused::R_NOT_FOUND);
     }
     let now = crate::store::now();
     let mut health = super::port_intents::PoolHealth::default();
-    for (idx, _weight) in view.member_set_members(pool) {
+    for (idx, _weight) in view.member_set_members(set) {
         let snap = app.store.snapshot(idx, now);
-        health.usable |= app.store.ready_in(pool, idx, now);
+        health.usable |= app.store.ready_in(set, idx, now);
         health.inflight = health
             .inflight
             .saturating_add(u64::try_from(snap.inflight).unwrap_or(0));

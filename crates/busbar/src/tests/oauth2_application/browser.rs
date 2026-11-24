@@ -35,12 +35,19 @@ impl Jar {
         }
     }
 
-    /// A browser the operator drives: it presents the operator credential to the admin pages.
-    pub(crate) fn operator(secure_connection: bool) -> Self {
+    /// A browser the operator drives: it presents `operator`, the credential the deployment's
+    /// admin chain admits, to the admin pages (`/oauth/..`). 1.6 has no open admin posture, so
+    /// every approval page the operator reaches is reached with it.
+    pub(crate) fn operator(secure_connection: bool, operator: &'static str) -> Self {
         Self {
-            operator: Some(super::consent_tests::OPERATOR),
+            operator: Some(operator),
             ..Self::new(secure_connection)
         }
+    }
+
+    /// The operator credential this browser presents to the admin pages, if it is the operator's.
+    pub(crate) fn operator_bearer(&self) -> Option<&'static str> {
+        self.operator
     }
 
     pub(crate) fn store(&mut self, set_cookie: &str, request_path: &str) {

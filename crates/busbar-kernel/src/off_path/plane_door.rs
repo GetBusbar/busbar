@@ -78,6 +78,10 @@ pub(crate) fn declaration_of(reg: &'static PlaneRegistration) -> PlaneDeclaratio
         trust_keys: reg.trust_keys.as_slice(),
         caller_credential_refusal: reg.caller_credential_refusal,
         metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &[],
         served_op_classes: &[],
         record_attributes: &[],
     }
@@ -97,7 +101,7 @@ pub fn judge_provider(
     table: &crate::config::ProviderTable,
 ) -> Option<Result<(), String>> {
     let wire_format = table
-        .get(busbar_contract::section::MODEL_PROTOCOL_KEYS[0])
+        .get(busbar_contract::member_set::MEMBER_PROTOCOL_KEYS[0])
         .and_then(serde_json::Value::as_str)?;
     let door = (crate::plane_driver::registry::plane_decls().iter())
         .filter_map(|d| d.door)
@@ -306,7 +310,7 @@ impl PlaneCfg for DoorSection {
         self.ledger_lanes_for(&decl.declaration)
     }
 
-    fn model_provider_refs(&self) -> Vec<(String, String)> {
+    fn member_provider_refs(&self) -> Vec<(String, String)> {
         use busbar_contract::section::{MODEL_PROVIDER_KEY, RESERVED_MODELS_KEY};
         self.value
             .get(RESERVED_MODELS_KEY)

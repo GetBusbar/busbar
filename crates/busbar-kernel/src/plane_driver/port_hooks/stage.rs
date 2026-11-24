@@ -12,7 +12,10 @@ use super::{
 };
 use crate::host_services::{HookGrant, InvocationContext};
 use busbar_plugin_abi::kinds::hook::hook as abi;
-use busbar_ports::{plane::PlaneIn, FactVal, PortError};
+use busbar_ports::{
+    plane::{PlaneIn, UsageClass},
+    FactVal, PortError,
+};
 
 pub(crate) use super::super::port_session::Buffered;
 
@@ -233,7 +236,7 @@ impl Stage {
                     crate::diag_debug!(
                         crate::diagnostics::DECISION_GATE_REJECTED,
                         hook = &*called.name,
-                        pool = &*self.scope.member_set,
+                        member_set = &*self.scope.member_set,
                         "an output gate rejected what the upstream answered"
                     );
                     rejecting = true;
@@ -275,6 +278,11 @@ impl Stage {
             return None;
         }
         self.context.hook_grant()
+    }
+    /// The EXPECTs the request's projection holds now: the plane's own, as a rewrite restated
+    /// them. Read before the money is asked, for the unit of work's estimates (design d).
+    pub(crate) fn expects(&self) -> &[crate::plane_driver::port_session::ExpectItem] {
+        &self.projection.expects
     }
     /// The request's hooks allowed it and its money then refused it at `status`: the response
     /// taps, which saw the request, are told how it ended (`failed`). v1.5.5 asked the money
@@ -440,6 +448,9 @@ impl Effects for Observed<'_> {
     }
     fn admission(&self) -> Option<&super::super::port_admission::Pending> {
         self.inner.admission()
+    }
+    fn issued_member(&self) -> Option<&str> {
+        self.inner.issued_member()
     }
     fn invocation(&self) -> Option<&InvocationContext> {
         self.inner.invocation()
@@ -618,7 +629,20 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         early: stage.early.clone(),
         batch: Vec::new(),
     };
+    // The plane-qualified lane a sum of the request's plane is judged on: the request's plane
+    // instance, as its admission qualifies the member set it judges the same estimates on. No
+    // admission: an unqualified lane.
+    let mut lane = String::new();
+    if let Some(pending) = effects.admission() {
+        lane.push_str(&pending.routes().instance);
+        lane.push(busbar_kernel_ledger::cost::PLANE_LANE_SEP);
+    }
     let result = async {
+        // A rewrite is shown the unit facts the request's own answers state; every call after
+        // the rewrites is shown them again with what the rewrites restated.
+        if !stage.selected.rewrites.is_empty() {
+            lend_units(&mut stage, &invocation.classes, answers.as_slice(), &lane);
+        }
         // The stage is rewritten inside the loop, so each rewrite call is held by its own Arc.
         for at in 0..stage.selected.rewrites.len() {
             let rewrite = Arc::clone(&stage.selected.rewrites[at]);
@@ -649,7 +673,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 };
                 let bytes = busbar_contract::secure::SecureVec::from(bytes);
                 // `chain` recorded the answering call last; the plane's answer decides what that
-                // record says, never the hook's request alone (DES-a2a-rq C2).
+                // record says, never the hook's request alone.
                 match task.rewrite(&bytes, effects) {
                     Ok(answer) => {
                         if let Some(row) = records.last_mut() {
@@ -675,7 +699,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                     }
                     // IF 8.6: the rewrite does not fit this request and the plane kept the
                     // original. That is the rewriting hook's failure, so its `on_error` decides
-                    // (issue #460, DES-a2a-rq C1): `reject` refuses the request, so content the
+                    // (issue #460): `reject` refuses the request, so content the
                     // hook was granted to change never goes on unchanged; any other keeps the
                     // original.
                     Err(SessionError::Port(PortError::Refused {
@@ -704,6 +728,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         // takes an empty one of its own, which holds no allocation until it is written).
         let held = Arc::make_mut(&mut stage.quantities);
         super::quantities(&invocation.classes, &stage.projection.expects, &mut held.0)?;
+        lend_units(&mut stage, &invocation.classes, answers.as_slice(), &lane);
         stage.taps(&stage.selected.taps.request, call::StageFacts::new(), None);
         let input = stage.input(None, None);
         let gate_results = futures::future::join_all(stage.selected.gates.iter().map(|gate| {
@@ -730,7 +755,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 crate::diag_debug!(
                     crate::diagnostics::DECISION_GATE_REJECTED,
                     hook = &*called.name,
-                    pool = &*stage.scope.member_set,
+                    member_set = &*stage.scope.member_set,
                     "a decision gate rejected the request"
                 );
                 return Err(rejected(
@@ -878,6 +903,27 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
     Ok(stage)
 }
 
+/// Lend the stage's calls the request's unit facts ([`super::lend_unit_facts`]): the unit of
+/// work's estimates from every EXPECT of `answers` (the request's own and the ones its rewrites
+/// restated), else each declared class's default, exactly as its admission reserves them
+/// (`port_serve`), the sums judged on `lane`; and what is left of each unit's budgets on the
+/// selected chain.
+fn lend_units(stage: &mut Stage, classes: &Arc<[UsageClass]>, answers: &[Answer], lane: &str) {
+    let estimates = super::super::usage::UnitEstimates::of(
+        classes,
+        answers
+            .iter()
+            .flat_map(|answer| answer.expects.iter())
+            .map(|item| (&*item.class, item.amount, item.scale)),
+    );
+    super::lend_unit_facts(
+        &mut stage.projection,
+        &estimates,
+        lane,
+        &stage.selected.budget,
+    );
+}
+
 /// A restricting hook's own tags, as its restrict keeps them: moved out of the answer, each
 /// without surrounding space, the empty ones dropped. A tag is copied only when it has space to
 /// trim off.
@@ -917,8 +963,8 @@ fn unpriced(policy: &super::Call, verb: u32, stage: &Stage) {
                 crate::diag_warn!(
                     crate::diagnostics::ROUTING_POLICY_ABSTAINED_UNPRICED,
                     policy = &**policy.decider(),
-                    pool = &*stage.scope.member_set,
-                    "the pool's routing policy made no choice and no member has a known routing cost; the pool uses weighted round-robin"
+                    member_set = &*stage.scope.member_set,
+                    "the member set's routing policy made no choice and no member has a known routing cost; the member set uses weighted round-robin"
                 );
             }
         }
@@ -945,7 +991,7 @@ fn apply(
             crate::diag_debug!(
                 crate::diagnostics::ROUTING_POLICY_REJECTED,
                 hook = &*call.name,
-                "the pool's routing policy rejected the request"
+                "the member set's routing policy rejected the request"
             );
             return Err(rejected(call, answer, route, refusals, counters));
         }

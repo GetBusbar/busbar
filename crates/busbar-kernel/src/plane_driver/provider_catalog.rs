@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use busbar_contract::config::UpstreamCreds;
+use busbar_contract::member_set::MemberSetWords;
 
-use crate::config::PoolCfg;
+use crate::config::member_sets::MemberSetCfg;
 
 /// Metadata copied from the admitted image of this exact configured instance.
 #[derive(Clone, Debug)]
@@ -24,9 +25,18 @@ pub struct ProviderPlane {
     /// core's member grammar and served by this plane alone (ROOT-TERM-CUT G4). Empty: the plane
     /// keeps none of its own.
     pub member_paths: Vec<String>,
-    /// Where the plane keeps its member groups in its block (D_GROUP_PATH; the block's reserved
-    /// reserved group key when it states none), read with core's group grammar for its own members.
+    /// Where the plane keeps its member sets in its block (D_GROUP_PATH; the walker's transitional
+    /// fallback when it states none), read by the one member-set reader for its own members.
     pub group_paths: Vec<String>,
+    /// The words an operator reads for the plane's member sets and members (its `noun.*` slots):
+    /// every refusal and view of them is written in these.
+    pub words: MemberSetWords,
+    /// The capacities a request may need of one of its members (D_WANT_KEY): a set member key equal
+    /// to one is read as that capacity.
+    pub want_keys: Vec<String>,
+    /// The plane's settings schema (D_SCHEMA), when it states one: which member keys are the
+    /// plane's own ([`crate::config::member_sets::SchemaKeys`]).
+    pub settings_schema: Option<String>,
 }
 
 /// Internal walk identity is separate from the configured scope used by admission/hooks.
@@ -40,7 +50,7 @@ pub enum RouteKind {
 #[derive(Clone, Debug)]
 pub struct CatalogMemberSet {
     pub kind: RouteKind,
-    pub config: PoolCfg,
+    pub config: MemberSetCfg,
 }
 
 /// The source form chooses the binding interpretation; matching a name against a live registry
@@ -90,6 +100,8 @@ pub struct ResolvedMember {
 pub struct CatalogPlan {
     pub instance: String,
     pub image: String,
+    /// The plane's words for its member sets and members ([`ProviderPlane::words`]).
+    pub(crate) words: MemberSetWords,
     pub(crate) member_sets: BTreeMap<String, CatalogMemberSet>,
     pub(crate) selectors: BTreeMap<String, String>,
     pub(crate) targets: BTreeMap<(String, String), ResolvedMember>,
@@ -98,6 +110,11 @@ pub struct CatalogPlan {
 impl CatalogPlan {
     pub fn member_sets(&self) -> &BTreeMap<String, CatalogMemberSet> {
         &self.member_sets
+    }
+
+    /// The words an operator reads for this plane's member sets and members.
+    pub fn words(&self) -> MemberSetWords {
+        self.words
     }
 
     /// Resolve only an authored member set or member name. Unknown/empty input grants no default route.

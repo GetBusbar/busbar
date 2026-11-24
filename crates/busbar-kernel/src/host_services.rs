@@ -283,13 +283,13 @@ pub trait Offload: Send + Sync {
 /// runtime's `max_blocking_threads` bounds the threads under it; a runtime that is shutting down
 /// drops a job unrun too.
 #[derive(Debug, Clone)]
-pub struct BlockingPool {
+pub struct OffloadWorkers {
     handle: tokio::runtime::Handle,
     held: Arc<std::sync::atomic::AtomicUsize>,
     bound: usize,
 }
 
-impl BlockingPool {
+impl OffloadWorkers {
     #[must_use]
     pub fn new(handle: tokio::runtime::Handle, bound: usize) -> Self {
         Self {
@@ -308,7 +308,7 @@ impl Drop for Place {
     }
 }
 
-impl Offload for BlockingPool {
+impl Offload for OffloadWorkers {
     fn run_async(&self, job: AsyncJob) {
         use std::sync::atomic::Ordering;
         if self.held.fetch_add(1, Ordering::AcqRel) >= self.bound {
@@ -351,7 +351,7 @@ impl Owed {
 impl Drop for Owed {
     fn drop(&mut self) {
         if let Some(later) = self.0.take() {
-            later(failed(POOL_REFUSED));
+            later(failed(WORKERS_REFUSED));
         }
     }
 }
@@ -374,7 +374,7 @@ impl Drop for TrustSightOwed {
     fn drop(&mut self) {
         drop(self.permit.take());
         if let Some(later) = self.later.take() {
-            later(failed(POOL_REFUSED));
+            later(failed(WORKERS_REFUSED));
         }
     }
 }
@@ -457,7 +457,7 @@ impl Drop for Unwritten {
             self.book.cancel_settle(self.handle);
         }
         if let Some(later) = self.later.take() {
-            later(failed(POOL_REFUSED));
+            later(failed(WORKERS_REFUSED));
         }
     }
 }
@@ -738,7 +738,7 @@ pub enum AdmitRefused {
         /// The declared record kind: its schema's own name.
         kind: &'static str,
     },
-    /// The store could not be read for the demotions and the operator's trust decisions this
+    /// The store could not be read for the demotions and the operator's trust rulings this
     /// instance's trust stands on.
     TrustUnread(String),
     /// The instance declares a record kind the kernel keeps its own records under
@@ -1010,7 +1010,7 @@ pub(crate) struct TrustDecisionGrant<'a> {
 impl Drop for TrustDecisionGrant<'_> {
     fn drop(&mut self) {
         self.services
-            .trust_decisions
+            .trust_rulings
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.key);
@@ -1030,7 +1030,7 @@ pub struct KernelServices {
     native_invocations: Mutex<
         foldhash::HashMap<busbar_contract::services::Incarnation, busbar_contract::kept::Text>,
     >,
-    pub(crate) trust_decisions: Mutex<HashMap<TrustDecisionKey, GrantedCounterparty>>,
+    pub(crate) trust_rulings: Mutex<HashMap<TrustDecisionKey, GrantedCounterparty>>,
     record_bootstrap: Mutex<Option<crate::host_record_bootstrap::Bootstrap>>,
     pub(crate) native_record_bootstrap:
         Mutex<HashMap<Arc<str>, crate::host_record_bootstrap::Bootstrap>>,
@@ -1071,7 +1071,7 @@ pub struct KernelServices {
 
     tickets: Option<Arc<dyn TicketPress>>,
     /// POOL_HEALTH's reader, bound late to the serving handle ([`Self::plane_pools`]).
-    pools: Arc<crate::plane_driver::LivePools>,
+    pools: Arc<crate::plane_driver::LiveMemberSets>,
 }
 
 /// All policy and I/O dependencies supplied by the S7 composition root.
@@ -1276,7 +1276,7 @@ impl KernelServices {
             mono_ns: None,
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
-            trust_decisions: Mutex::default(),
+            trust_rulings: Mutex::default(),
             record_bootstrap: Mutex::default(),
             native_record_bootstrap: Mutex::default(),
             records: None,
@@ -1323,7 +1323,7 @@ impl KernelServices {
             mono_ns: None,
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
-            trust_decisions: Mutex::default(),
+            trust_rulings: Mutex::default(),
             record_bootstrap: Mutex::default(),
             native_record_bootstrap: Mutex::default(),
             records: None,
@@ -1378,7 +1378,7 @@ impl KernelServices {
             .position(|(name, _)| name == counterparty)?;
         let key = (caller.incarnation().clone(), ticket);
         let mut grants = self
-            .trust_decisions
+            .trust_rulings
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if grants.contains_key(&key) {
@@ -1673,7 +1673,7 @@ impl KernelServices {
             .pool
             .as_ref()
             .cloned()
-            .ok_or_else(|| Stored::refused(NO_POOL))?;
+            .ok_or_else(|| Stored::refused(NO_WORKERS))?;
         Ok(Some(NativeWorkWriter {
             instance: Arc::clone(caller.namespace()),
             store: Arc::clone(store),
@@ -1767,15 +1767,15 @@ impl KernelServices {
     /// This kernel with `serving`'s POOL_HEALTH reader: the one reader the root binds to the serving handle, so a
     /// later generation's seats read the published App as the boot generation's do.
     #[must_use]
-    pub fn sharing_plane_pools(mut self, serving: &KernelServices) -> Self {
+    pub fn sharing_plane_member_sets(mut self, serving: &KernelServices) -> Self {
         self.pools = Arc::clone(&serving.pools);
         self
     }
 
-    /// POOL_HEALTH's reader for the native planes' seats ([`crate::plane_driver::LivePools`]): it answers once the
+    /// POOL_HEALTH's reader for the native planes' seats ([`crate::plane_driver::LiveMemberSets`]): it answers once the
     /// root binds it to the serving handle, and reads the App that handle publishes at each call.
     #[must_use]
-    pub fn plane_pools(&self) -> Arc<crate::plane_driver::LivePools> {
+    pub fn plane_pools(&self) -> Arc<crate::plane_driver::LiveMemberSets> {
         Arc::clone(&self.pools)
     }
 
@@ -2005,7 +2005,7 @@ impl KernelServices {
 
     /// THE NATIVE PLANES' TRUST BOOK (IF §12.14): this kernel's own judge over the same durable decision
     /// record, so a decision made through the admin trust verbs and a plane's SIGHT/TRUST_* read and write one
-    /// book, and the record's re-read ([`Self::trust_resync_tick`]) brings another replica's decisions into it.
+    /// book, and the record's re-read ([`Self::trust_resync_tick`]) brings another replica's rulings into it.
     /// `None` while no Store is attached to the record: no decision could be kept, so no plane is given a book
     /// and every native trust check answers unknown (fail closed).
     #[must_use]
@@ -2224,7 +2224,7 @@ impl KernelServices {
                 .find(|schema| schema.as_str() == kind)
                 .copied()
                 .ok_or(NOT_A_KIND)?;
-            (schema, None, self.pool().ok_or(NO_POOL)?)
+            (schema, None, self.pool().ok_or(NO_WORKERS)?)
         } else {
             let (schema, records, pool) =
                 self.scope(caller, kind).map_err(|stored| stored.error)?;
@@ -2348,7 +2348,7 @@ impl KernelServices {
                 .native_records(caller, schema.as_str())
                 .map_err(|stored| stored.error)?
                 .ok_or(NO_STORE)?;
-            let pool = self.pool().ok_or(NO_POOL)?;
+            let pool = self.pool().ok_or(NO_WORKERS)?;
             let instance = Arc::clone(caller.namespace());
             let owed = LifeObservationOwed(Some(done));
             pool.run_async(Box::pin(async move {
@@ -2360,7 +2360,7 @@ impl KernelServices {
             return Ok(());
         }
         let records = self.records.as_ref().ok_or(NO_STORE)?;
-        let pool = self.pool().ok_or(NO_POOL)?;
+        let pool = self.pool().ok_or(NO_WORKERS)?;
         if !records.reads.supports_record_transaction() {
             return Err("record transactions are unsupported");
         }
@@ -2390,7 +2390,7 @@ impl KernelServices {
         let facts = self.facts(caller).ok_or(NOT_A_KIND)?;
         let native = self.persistence.as_ref();
         let records = self.records.as_ref();
-        let pool = self.pool().ok_or(NO_POOL)?;
+        let pool = self.pool().ok_or(NO_WORKERS)?;
         if native.is_none()
             && !records.is_some_and(|records| records.reads.supports_record_transaction())
         {
@@ -2702,7 +2702,7 @@ impl KernelServices {
                 Err(why) => crate::diagnostics::diag_warn!(
                     crate::diagnostics::REVOCATION_RESYNC_FAILED,
                     error = %why,
-                    "the operator's trust decisions could not be re-read; keeping the decisions \
+                    "the operator's trust rulings could not be re-read; keeping the rulings \
                      already applied (one made through another node may not be in force here \
                      until the next successful re-read)"
                 ),
@@ -2779,7 +2779,7 @@ impl KernelServices {
             .records
             .as_ref()
             .ok_or_else(|| Stored::refused(NO_STORE))?;
-        let pool = self.pool().ok_or_else(|| Stored::refused(NO_POOL))?;
+        let pool = self.pool().ok_or_else(|| Stored::refused(NO_WORKERS))?;
         Ok((schema, records, pool))
     }
 
@@ -2847,9 +2847,9 @@ pub const NO_ROOT_KEY: &str = "the counterparty declares no root key";
 
 pub const SIGNATURES_NOT_JSON: &str = "the signatures are not one JSON document";
 
-pub const NO_POOL: &str = "no pool is bound";
+pub const NO_WORKERS: &str = "no pool is bound";
 
-pub const POOL_REFUSED: &str = "the pool refused the store call";
+pub const WORKERS_REFUSED: &str = "the pool refused the store call";
 
 pub(crate) const STORE_FAILED: &str = "the store did not answer";
 
@@ -3146,7 +3146,7 @@ impl KernelServices {
                     return Ran::Now(native_record_found(value));
                 }
                 let Some(pool) = self.pool() else {
-                    return Ran::Now(Stored::refused(NO_POOL));
+                    return Ran::Now(Stored::refused(NO_WORKERS));
                 };
                 let schema = records.schema.as_str();
                 let key = record_key(caller.namespace(), key);
@@ -3171,7 +3171,7 @@ impl KernelServices {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(records)) => {
                 let Some(pool) = self.pool() else {
-                    return Ran::Now(Stored::refused(NO_POOL));
+                    return Ran::Now(Stored::refused(NO_WORKERS));
                 };
                 let limit = if list.limit == 0 {
                     MAX_SPANS as usize
@@ -3253,7 +3253,7 @@ impl KernelServices {
                 return Ran::Now(Stored::refused(NO_TTL));
             }
             let Some(pool) = self.pool() else {
-                return Ran::Now(failed(NO_POOL));
+                return Ran::Now(failed(NO_WORKERS));
             };
             let wall_ms = (self.wall_ms)();
             let Some(expires_ms) = wall_ms.checked_add(ttl_ms) else {
@@ -3292,7 +3292,7 @@ impl KernelServices {
                         driving: false,
                     });
                 if attempt.driving {
-                    return Ran::Now(failed(POOL_REFUSED));
+                    return Ran::Now(failed(WORKERS_REFUSED));
                 }
                 attempt.driving = true;
                 *attempt
@@ -3414,7 +3414,7 @@ impl KernelServices {
         // The sighting's one reading of the host clock: its judgement and its audit row's.
         let at_ms = (self.wall_ms)();
         let durable = match (self.demotions.as_ref(), self.pool()) {
-            (Some(_), None) => return Ran::Now(Stored::refused(NO_POOL)),
+            (Some(_), None) => return Ran::Now(Stored::refused(NO_WORKERS)),
             (Some(d), Some(pool)) => Some((d, pool)),
             (None, _) => None,
         };
@@ -3618,7 +3618,7 @@ impl KernelServices {
             return Ran::Now(Stored::refused(TICKET_NO_PRESS));
         };
         let Some(pool) = self.pool() else {
-            return Ran::Now(Stored::refused(NO_POOL));
+            return Ran::Now(Stored::refused(NO_WORKERS));
         };
         let caller = caller.clone();
         let record = busbar_contract::Secret::new(record.to_vec());
@@ -3771,7 +3771,7 @@ impl KernelServices {
                     return Ran::Now(Stored::ready(sight_code(sight)));
                 };
                 let Some(pool) = self.pool() else {
-                    return Ran::Now(Stored::refused(NO_POOL));
+                    return Ran::Now(Stored::refused(NO_WORKERS));
                 };
                 let at_ms = (self.wall_ms)();
                 let now = at_ms / 1000;
@@ -4172,7 +4172,7 @@ impl KernelServices {
         // Capture the crossing's owned authorization before moving onto an async task.
         let read = crate::export::scrape::read(scope);
         let Some(pool) = self.pool() else {
-            return Ran::Now(Stored::refused(NO_POOL));
+            return Ran::Now(Stored::refused(NO_WORKERS));
         };
         submit_async(pool, later, async move { read.await.stored() })
     }

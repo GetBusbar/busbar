@@ -274,9 +274,9 @@ fn entry(time: u64, base: Option<EntryKey>) -> StoredEntry {
         base,
         writer: 42,
         set_fields: vec!["per_request_fee".into()],
-        card: CardFields {
+        card: RateCardFields {
             per_request_fee: time as i64,
-            ..CardFields::default()
+            ..RateCardFields::default()
         },
         correction: Some(vec![0, 128, 255, 1]),
     }
@@ -619,7 +619,7 @@ async fn historical_projection_uses_cutover_bounded_amendments_and_node_ownershi
     amendment.effective_until = Some(75);
     applied(&prices, prices.prepare(amendment, false).await.unwrap()).await;
     let snapshot = prices.snapshot().await.unwrap();
-    let convert = |card: &CardFields| RateCard::absent(card.per_request_fee);
+    let convert = |card: &RateCardFields| RateCard::absent(card.per_request_fee);
     let fleet = snapshot.history(convert);
     assert_eq!(fleet.current().entry_at(49).unwrap().key(), key(1));
     assert_eq!(fleet.current().entry_at(50).unwrap().key(), key(3));
@@ -753,16 +753,16 @@ async fn void_is_future_only_and_retains_audit_without_deleting_entry() {
     assert_eq!(history.current().entry_at(200).unwrap().key(), key(1));
 }
 
-fn runtime_rates(card: &CardFields) -> RateCard {
+fn runtime_rates(card: &RateCardFields) -> RateCard {
     RateCard::absent(card.per_request_fee)
 }
 async fn runtime_book(backend: Arc<Backend>) -> (Arc<CoreStore>, Arc<runtime::PriceTableStore>) {
     let store = Arc::new(attach(backend).await);
     let book = runtime::PriceTableStore::new(store.clone(), 42, runtime_rates).unwrap();
     book.boot(
-        &CardFields {
+        &RateCardFields {
             per_request_fee: 1,
-            ..CardFields::default()
+            ..RateCardFields::default()
         },
         "original boot",
         Vec::new(),
@@ -805,9 +805,9 @@ async fn runtime_activation_unknown_and_rescan_cannot_publish_before_generation_
     let backend = Arc::new(Backend::default());
     let (store, book) = runtime_book(backend.clone()).await;
     let original = book.own().unwrap().0;
-    let card = CardFields {
+    let card = RateCardFields {
         per_request_fee: 2,
-        ..CardFields::default()
+        ..RateCardFields::default()
     };
     let prepared = book
         .prepare(&card, "reload by original operator")
@@ -845,9 +845,9 @@ async fn runtime_activation_unknown_and_rescan_cannot_publish_before_generation_
 async fn runtime_uncertain_retirement_finishes_before_superseding_original() {
     let backend = Arc::new(Backend::default());
     let (store, book) = runtime_book(backend.clone()).await;
-    let rejected = CardFields {
+    let rejected = RateCardFields {
         per_request_fee: 2,
-        ..CardFields::default()
+        ..RateCardFields::default()
     };
     drop(
         book.prepare(&rejected, "original inert preparation")
@@ -855,9 +855,9 @@ async fn runtime_uncertain_retirement_finishes_before_superseding_original() {
             .unwrap(),
     );
     let retired = book.pending().unwrap();
-    let replacement = CardFields {
+    let replacement = RateCardFields {
         per_request_fee: 3,
-        ..CardFields::default()
+        ..RateCardFields::default()
     };
     assert!(book.prepare(&replacement, "ordinary apply").await.is_err());
     backend.lose_reply.store(true, Ordering::SeqCst);
@@ -892,9 +892,9 @@ async fn runtime_cancellation_retries_the_exact_native_plan_and_keeps_provenance
     let backend = Arc::new(Backend::default());
     let (_, book) = runtime_book(backend.clone()).await;
     let original = book.own().unwrap().0;
-    let card = CardFields {
+    let card = RateCardFields {
         per_request_fee: 4,
-        ..CardFields::default()
+        ..RateCardFields::default()
     };
     backend.hang.store(true, Ordering::SeqCst);
     assert!(tokio::time::timeout(
@@ -919,9 +919,9 @@ async fn runtime_unknown_final_activation_stays_private_until_its_applied_receip
     let backend = Arc::new(Backend::default());
     let (store, book) = runtime_book(backend.clone()).await;
     let original = book.own().unwrap().0;
-    let card = CardFields {
+    let card = RateCardFields {
         per_request_fee: 5,
-        ..CardFields::default()
+        ..RateCardFields::default()
     };
     let prepared = book
         .prepare(&card, "final activation original")
@@ -1025,7 +1025,7 @@ async fn runtime_boot_keeps_unknown_original_across_an_interrupted_wait() {
     let backend = Arc::new(Backend::default());
     let store = Arc::new(attach(backend.clone()).await);
     let book = runtime::PriceTableStore::new(store, 42, runtime_rates).unwrap();
-    let card = CardFields {
+    let card = RateCardFields {
         per_request_fee: 7,
         ..Default::default()
     };

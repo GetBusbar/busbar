@@ -115,7 +115,7 @@ fn certificate(value: &Value) -> Result<(u64, NotaryKeyRecord)> {
         NotaryKeyRecord {
             node: record_number(value, "node")?,
             seq: record_number(value, "seq")?,
-            linked_ms: record_number(value, "linked_ms")?,
+            chained_ms: record_number(value, "linked_ms")?,
             prev_link: Fingerprint::from_hex(prev).ok_or("invalid certificate predecessor")?,
             fingerprint: Fingerprint::from_hex(hash).ok_or("invalid certificate fingerprint")?,
             certificate: NotaryKeyCertificate {

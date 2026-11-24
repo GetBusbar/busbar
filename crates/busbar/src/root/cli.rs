@@ -4,7 +4,7 @@
 use busbar_kernel::{config, config_validate, diagnostics};
 use busbar_kernel::{DEFAULT_CONFIG_PATH, ENV_CONFIG};
 
-use crate::build_info_line;
+use crate::{build_info_line, distribution_line};
 
 const EXIT_SUCCESS: i32 = 0;
 const EXIT_FAILURE: i32 = 1;
@@ -296,6 +296,7 @@ pub(crate) fn early_cli_flags_of(argv: &Argv) -> Option<i32> {
                 busbar_contract::crypto::module_version()
             );
             println!("build: {}", build_info_line());
+            println!("{}", distribution_line());
             Some(EXIT_SUCCESS)
         }
         Some(OPTION_BUILD_INFO) => {
@@ -444,6 +445,9 @@ pub(crate) struct Validated {
     pub loaded: busbar_kernel::LoadedConfig,
     /// `config_validate::check`'s registry.
     pub registry: std::sync::Arc<dyn busbar_contract::plugin_rows::PluginRows>,
+    /// The warning lines the resolution raised that `--validate` prints itself: it runs before any
+    /// log subscriber exists, so their log lines reach no one.
+    pub said: Vec<String>,
 }
 
 /// Which step of `--validate`'s judgement refused, with the refusal it carried.
@@ -553,7 +557,12 @@ async fn validate_read(
     let base =
         crate::root::boot_app::store_bootstrap(&loaded.deploy).map_err(ValidateRefusal::Resolve)?;
     // Boot requires an admitted Store image before opening its bootstrap instances. Apply the
-    // same admission here so an unknown module is reported even if later policy checks fail.
+    // same admission here so an unknown module is reported even if later policy checks fail. The
+    // plugin preflight's store steps answer first, so the refusal names its precise cause (the
+    // `plugins.enabled` switch, the archive's trust verdict, a plugin of another kind), coded as
+    // the preflight's refusal is (BUSBAR-6009).
+    busbar_kernel::preflight::store_preflight(base.store.as_ref(), &loaded.deploy.plugins)
+        .map_err(|e| ValidateRefusal::Check(config_validate::Refusal::Plugins(e)))?;
     images
         .store_identity(&base)
         .map_err(ValidateRefusal::Load)?;
@@ -577,7 +586,7 @@ async fn validate_read(
         config::overlay::apply_root_to_deploy(&mut loaded.deploy, doc)
             .map_err(ValidateRefusal::Load)?;
     }
-    let resolved = config::resolve(&loaded.deploy, &loaded.defs);
+    let (resolved, said) = config::resolve_saying(&loaded.deploy, &loaded.defs);
     drop(resolving);
     let mut cfg = resolved.map_err(ValidateRefusal::Resolve)?;
 
@@ -645,6 +654,7 @@ async fn validate_read(
         cfg,
         loaded,
         registry,
+        said,
     }))
 }
 
@@ -694,6 +704,7 @@ pub(crate) async fn validate_config_command() -> i32 {
         cfg,
         loaded,
         registry,
+        said,
     } = match validate_judged(&config_path, providers_override.as_deref(), ignore_overlay).await {
         Ok(v) => v,
         Err(refusal) => {
@@ -732,8 +743,12 @@ pub(crate) async fn validate_config_command() -> i32 {
             return EXIT_FAILURE;
         }
     };
-    // Validation runs before any log subscriber exists, so the unpriced-class advisory boot logs
-    // would be lost; a valid config still reports it.
+    // Validation runs before any log subscriber exists, so the warnings boot logs would be lost; a
+    // valid config still reports them: the resolution's own (an inert library entry's), then the
+    // unpriced-class advisory.
+    for line in &said {
+        eprintln!("[warn] {line}");
+    }
     for advisory in config_validate::rate_card_advisories(&cfg) {
         eprintln!(
             "[warn] {}: {advisory}",

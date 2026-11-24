@@ -95,6 +95,14 @@ pub(super) fn definitions() -> Map<String, Value> {
         );
         if deployment {
             properties.insert("api_key".into(), reference("SecretRef"));
+            properties.insert(
+                "allow_private".into(),
+                json!({"type":"boolean","default":false}),
+            );
+            properties.insert(
+                "insecure_transport".into(),
+                nullable(reference("InsecureTransport")),
+            );
         }
         let mut schema = object(
             Value::Object(properties),

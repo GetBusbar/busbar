@@ -40,9 +40,9 @@
 //! "**The exception is the A2A agent-card fetch** [...] this one fetch follows up to three
 //! redirects." PROOF: `e2e_audit_and_egress_promised::c31_a_provider_redirect_is_a_failure_and_its_target_is_never_dialled`,
 //! `e2e_audit_and_egress_promised::c31_a_hook_redirect_is_a_failure_and_its_target_is_never_dialled`. The export delivery: the
-//! one HTTP export sink (`busbar-export-webhook`, a dropped-in image) is open-web, `https://` to a
-//! public address only, so a loopback far end is refused by the guard before any answer is read
-//! (`tests/bind_refusal_audited.rs`); its 3xx rule is proved in its own repository
+//! one HTTP export sink (`busbar-export-webhook`, a dropped-in image) dials in the loopback-allowed
+//! class (a loopback receiver is admitted, 1.5.5 parity), so a private far end is refused by the guard
+//! before any answer is read and the refused dial is audited (`tests/bind_refusal_audited.rs`); its 3xx rule is proved in its own repository
 //! (`export-webhook/src/tests.rs` `the_verdict_table`: a 301 is dropped, never resent), and the host
 //! fetch never follows (`tests/plugins_fetch_download.rs`
 //! `the_plugins_fetch_download_refuses_to_follow_a_redirect`). The card-fetch exception is

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE LANES AS SERVING HOLDS THEM (D228, LANE-HEALTH-FROM-SERVING): every seat's pool members
+//! THE LANES AS SERVING HOLDS THEM (D228, LANE-HEALTH-FROM-SERVING): every seat's member-set members
 //! folded once per read from the breaker serving records into
 //! ([`crate::plane_driver::port_egress::PortUpstream::lane_breakers`]), keyed by the configured
-//! lane (model, provider) and, where asked, by the pool cell too. `/stats` and the scrape gauges
+//! lane (member, provider) and, where asked, by the member-set cell too. `/stats` and the scrape gauges
 //! read a lane's breaker here; a lane no seat walks keeps the lane store's reading.
 
 use busbar_kernel::store::{BreakerState, LaneSnapshot, Unavailable};
@@ -12,7 +12,7 @@ use busbar_kernel::store::{BreakerState, LaneSnapshot, Unavailable};
 use crate::plane_driver::port_egress::LaneBreaker;
 use crate::state::App;
 
-/// One breaker reading of a lane or of one pool's cell of it, folded over every member that
+/// One breaker reading of a lane or of one member set's cell of it, folded over every member that
 /// serves it (best case across members). A lane's member is usable while no cell of it is
 /// suppressed; a cell's while that cell admits a request now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,7 +54,7 @@ impl ServedBreaker {
     }
 }
 
-/// One configured lane as serving holds it, over every seat and pool that walks it.
+/// One configured lane as serving holds it, over every seat and member set that walks it.
 #[derive(Debug, Default)]
 pub struct ServedLane {
     /// The lane's breaker reading.
@@ -93,9 +93,9 @@ impl ServedLane {
 /// with it.
 #[derive(Default)]
 pub struct ServedLanes<'s> {
-    /// By the lane's configured (model, provider).
+    /// By the lane's configured (member, provider).
     lanes: foldhash::HashMap<(&'s str, &'s str), ServedLane>,
-    /// By (pool, model, provider): filled only by [`Self::by_cell`].
+    /// By (set, member, provider): filled only by [`Self::by_cell`].
     cells: foldhash::HashMap<(&'s str, &'s str, &'s str), ServedBreaker>,
 }
 
@@ -106,7 +106,7 @@ impl<'s> ServedLanes<'s> {
         Self::folded(app, now, false)
     }
 
-    /// Every seat of `app` folded by lane and by pool cell at `now` (whole wall seconds).
+    /// Every seat of `app` folded by lane and by member-set cell at `now` (whole wall seconds).
     #[must_use]
     pub fn by_cell(app: &'s App, now: u64) -> Self {
         Self::folded(app, now, true)
@@ -138,26 +138,26 @@ impl<'s> ServedLanes<'s> {
         served
     }
 
-    /// The lane (`model`, `provider`) as serving holds it, taken out of the read: `None` where
+    /// The lane (`member`, `provider`) as serving holds it, taken out of the read: `None` where
     /// no seat walks it.
-    pub fn take(&mut self, model: &'s str, provider: &'s str) -> Option<ServedLane> {
-        self.lanes.remove(&(model, provider))
+    pub fn take(&mut self, member: &'s str, provider: &'s str) -> Option<ServedLane> {
+        self.lanes.remove(&(member, provider))
     }
 
-    /// The breaker reading of `pool`'s cell of the lane (`model`, `provider`): the lane's own
-    /// where no seat walks it in `pool`, `None` where no seat walks it at all.
+    /// The breaker reading of `set`'s cell of the lane (`member`, `provider`): the lane's own
+    /// where no seat walks it in `set`, `None` where no seat walks it at all.
     #[must_use]
-    pub fn cell(&self, pool: &'s str, model: &'s str, provider: &'s str) -> Option<ServedBreaker> {
+    pub fn cell(&self, set: &'s str, member: &'s str, provider: &'s str) -> Option<ServedBreaker> {
         self.cells
-            .get(&(pool, model, provider))
+            .get(&(set, member, provider))
             .copied()
-            .or_else(|| self.lane(model, provider))
+            .or_else(|| self.lane(member, provider))
     }
 
-    /// The breaker reading of the lane (`model`, `provider`) over every pool: `None` where no
+    /// The breaker reading of the lane (`member`, `provider`) over every member set: `None` where no
     /// seat walks it.
     #[must_use]
-    pub fn lane(&self, model: &'s str, provider: &'s str) -> Option<ServedBreaker> {
-        self.lanes.get(&(model, provider)).map(|lane| lane.breaker)
+    pub fn lane(&self, member: &'s str, provider: &'s str) -> Option<ServedBreaker> {
+        self.lanes.get(&(member, provider)).map(|lane| lane.breaker)
     }
 }

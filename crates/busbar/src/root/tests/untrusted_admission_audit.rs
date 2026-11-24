@@ -15,7 +15,11 @@ fn bomb() -> (Vec<u8>, crate::root::loader::sign::Manifest) {
         )
     });
     let lib = std::fs::read(&path).expect("the bomb image reads");
-    let manifest = crate::root::test_plugins::native_manifest("store", &path, "unknown-publisher");
+    let manifest = crate::root::test_plugins::native_manifest_pack_refuses(
+        "store",
+        &path,
+        "unknown-publisher",
+    );
     (lib, manifest)
 }
 

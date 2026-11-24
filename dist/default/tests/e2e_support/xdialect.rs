@@ -71,7 +71,16 @@
 //! URL (`{data_port}` and `{admin_port}` as `Deployment::section` fills them).
 //! `cards` keeps each agent's discovery card available beside its operation script; `trust.approve`
 //! names agents to connect and approve before running cells. `mint` names an audience path under
-//! the deployment's public URL and per-cell `agent:{upstream}` grants.
+//! the deployment's public URL and per-cell `agent:{upstream}` grants, or only the plane's own
+//! grant list (`allowed_streams: ["{upstream}"]`). `twilio: {auth_token_from: webhook-signature}`
+//! configures the auth instance `twilio` (the staged image's Twilio variant) the Twilio door's route
+//! names, and a caller header `{twilio_signature}` is the signature Twilio sends for its request
+//! (that caller presents no key).
+//! `entry: {<door>: {default: <member>, <caller dialect>: <member>}}`: a door the config writes
+//! `{entry:<door>}` admits, per cell, the member its caller dialect names (`{upstream}` is the
+//! cell's upstream dialect) else the default; one node is booted per distinct result, so a Live
+//! caller reaches the member of the cell's upstream. A caller's `{call_id}` in a sent event is the
+//! id of the tool call the member made (a Live `toolCall` or a Realtime function call).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
@@ -91,6 +100,11 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::{Deployment, Key, Node, WAIT};
 use crate::common;
+
+/// The A2A operator's out-of-band root and the cards it signs: an agent the table approves is pinned
+/// to it (`trust.approve`).
+#[path = "signed_card.rs"]
+pub mod signed_card;
 
 // ---------------------------------------------------------------------------------------------
 // Framings
@@ -951,6 +965,9 @@ pub struct Answered {
     /// A session's text frames, in order.
     pub frames: Vec<Vec<u8>>,
     pub grpc_status: Option<String>,
+    /// A session's tool call id: the one the member's own call frame carried, which the caller's
+    /// `{call_id}` was answered with.
+    pub call_id: Option<String>,
 }
 
 impl Answered {
@@ -1046,6 +1063,7 @@ fn parse_answer(raw: &[u8]) -> Result<Answered, String> {
         complete,
         frames: Vec::new(),
         grpc_status: None,
+        call_id: None,
     })
 }
 
@@ -2635,16 +2653,99 @@ fn scripted_proto(
 // The run
 // ---------------------------------------------------------------------------------------------
 
+/// The origin the operator states Twilio requests under (`wss://` as Twilio dials it): what a
+/// `{twilio_signature}` is computed over, before the request's path.
+const TWILIO_ORIGIN: &str = "wss://edge.example.com";
+
+/// The Twilio account auth token: the signing secret both Twilio and the deployment hold.
+const TWILIO_TOKEN: &str = "xdialect-twilio-account-auth-token";
+const TWILIO_TOKEN_ENV: &str = "XDIALECT_TWILIO_AUTH_TOKEN";
+
+/// The group the verified Twilio sender's units are charged to (its role binding names it).
+const TWILIO_GROUP: &str = "telephony";
+
+/// Twilio's `X-Twilio-Signature` for a request to `target` at [`TWILIO_ORIGIN`]: the base64 of the
+/// HMAC-SHA1, keyed by the account auth token, of the full URL followed by each POST parameter
+/// sorted by name (a WebSocket upgrade is a GET and has none).
+fn twilio_signature(token: &str, target: &str) -> String {
+    let url = format!("{TWILIO_ORIGIN}{target}");
+    let mac = busbar_contract::crypto::legacy::hmac_sha1(token.as_bytes(), url.as_bytes())
+        .expect("an HMAC-SHA1 over the URL");
+    base64::engine::general_purpose::STANDARD.encode(mac)
+}
+
 /// The plane's test corpus. A2A's product pin does not publish its XD-5 test artifacts;
 /// the engine owns a complete copy with its independent source revision recorded alongside it.
 fn table_dir(plane: &str) -> PathBuf {
     if plane == "a2a" {
         return Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xdialect/a2a/xdialect");
     }
+    // The llm plane's twin is named for its noun since PLANE-RENAME-NOUNS (busbar-plane-models).
+    let noun = if plane == "llm" { "models" } else { plane };
     common::pinned_planes::resolve(
         Path::new(env!("CARGO_MANIFEST_DIR")),
-        &format!("crates/busbar-plane-{plane}-plugin/tests/vendor_spec/xdialect"),
+        &format!("crates/busbar-plane-{noun}-plugin/tests/vendor_spec/xdialect"),
     )
+}
+
+/// The doors' entries by cell: door key -> (`default`, or a caller dialect) -> member template.
+pub type Entries = BTreeMap<String, BTreeMap<String, String>>;
+
+/// `deploy.yaml`'s `entry`: for each door the config writes as `{entry:<door>}`, the member it
+/// admits by default and, per caller dialect, the member that dialect's cells need it to admit
+/// (`{upstream}` and `{caller}` are the cell's dialects). A door whose entry is fixed for every
+/// cell stays written in the config and is no rule here.
+fn entries(value: &Value) -> Result<Entries, String> {
+    let mut out = Entries::new();
+    if value.is_null() {
+        return Ok(out);
+    }
+    let doors = value
+        .as_object()
+        .ok_or_else(|| "deploy.yaml: `entry` maps door keys to their members".to_owned())?;
+    for (door, rules) in doors.iter() {
+        let rules = rules.as_object().ok_or_else(|| {
+            format!("deploy.yaml: entry.{door} maps `default` and caller dialects to members")
+        })?;
+        let mut members = BTreeMap::new();
+        for (who, member) in rules.iter() {
+            let member = member
+                .as_str()
+                .ok_or_else(|| format!("deploy.yaml: entry.{door}.{who} names a member"))?;
+            members.insert(who.to_owned(), member.to_owned());
+        }
+        if !members.contains_key("default") {
+            return Err(format!(
+                "deploy.yaml: entry.{door} names its `default` member"
+            ));
+        }
+        out.insert(door.to_owned(), members);
+    }
+    Ok(out)
+}
+
+/// The config with each `{entry:<door>}` written as the member this cell's caller needs that door
+/// to admit: the caller dialect's own rule, else the door's `default`. A cell whose caller has no
+/// rule gets the default, so the table's existing cells keep the entry they always had.
+///
+/// # Errors
+/// A placeholder naming a door with no `entry` rule.
+pub fn door_entries(config: &str, entry: &Entries, cell: &Cell) -> Result<String, String> {
+    let mut out = config.to_owned();
+    for (door, members) in entry {
+        let template = members
+            .get(&cell.caller)
+            .or_else(|| members.get("default"))
+            .ok_or_else(|| format!("deploy.yaml: entry.{door} names its `default` member"))?;
+        out = out.replace(&format!("{{entry:{door}}}"), &fill(template, cell));
+    }
+    if let Some(at) = out.find("{entry:") {
+        let name: String = out[at..].chars().take_while(|c| *c != '}').collect();
+        return Err(format!(
+            "deploy.yaml: the config names `{name}}}`, which has no `entry` rule"
+        ));
+    }
+    Ok(out)
 }
 
 /// `deploy.yaml`, read.
@@ -2656,6 +2757,11 @@ struct Deploy {
     cards: BTreeMap<String, Value>,
     approve: Vec<String>,
     mint: Value,
+    /// `twilio.auth_token_from`: the staged auth image the Twilio door's sender is verified by.
+    twilio: Option<String>,
+    /// `entry`: door key -> (`default` or a caller dialect -> member template). A door the config
+    /// writes as `{entry:<door>}` admits, per cell, the member this names.
+    entry: Entries,
 }
 
 fn deploy(text: &str) -> Result<Deploy, String> {
@@ -2724,6 +2830,12 @@ fn deploy(text: &str) -> Result<Deploy, String> {
         cards,
         approve,
         mint: tree["mint"].clone(),
+        entry: entries(&tree["entry"])?,
+        twilio: match tree["twilio"]["auth_token_from"].as_str() {
+            Some(image) => Some(image.to_owned()),
+            None if tree["twilio"].is_null() => None,
+            None => return Err("deploy.yaml: `twilio` names its `auth_token_from`".to_owned()),
+        },
     })
 }
 
@@ -2796,10 +2908,24 @@ struct Matrix<'t> {
     keys: AtomicU64,
     mint: Value,
     public_url: String,
+    /// The Twilio account auth token a caller's `{twilio_signature}` is computed with, when the
+    /// deployment verifies the Twilio door.
+    twilio_token: Option<&'static str>,
     /// (case, caller, upstream) -> the content the whole row's caller read.
     whole_content: BTreeMap<(String, String, String), String>,
     /// case -> every served run's bill.
     bills: BTreeMap<String, Vec<Bill>>,
+    plan: Deploy,
+    /// `deploy.yaml`'s `entry` rules and config template.
+    entry: Entries,
+    config: String,
+    /// The config the current node booted with (its doors' entries written).
+    current: String,
+    /// The nodes the earlier cells needed, by their config, with their `public_url`.
+    parked: BTreeMap<String, (Node, String)>,
+    /// Every unit a run has read the records of: a signed sender's run reads the node's records,
+    /// and a unit an earlier run read is never its.
+    seen: BTreeSet<String>,
 }
 
 impl<'t> Matrix<'t> {
@@ -2815,6 +2941,66 @@ impl<'t> Matrix<'t> {
             .iter()
             .map(|(dialect, transport)| (dialect.clone(), FarEnd::start(*transport, &runtime)))
             .collect();
+        // The first node is the first cell's: each cell runs on the node whose doors admit the
+        // member that cell's caller needs (`deploy.yaml` `entry`); a table with no `entry` rule
+        // boots exactly one node.
+        let first = table
+            .cells
+            .first()
+            .unwrap_or_else(|| panic!("XDIALECT {plane}: the table has no cells"));
+        let current = door_entries(&plan.config, &plan.entry, first)
+            .unwrap_or_else(|why| panic!("XDIALECT {plane}: {why}"));
+        let (node, public_url) = Self::boot_node(plane, table, &plan, &far_ends, &current);
+        Matrix {
+            plane: plane.to_owned(),
+            table,
+            runtime,
+            far_ends,
+            node,
+            keys: AtomicU64::new(0),
+            mint: plan.mint.clone(),
+            twilio_token: plan.twilio.as_ref().map(|_| TWILIO_TOKEN),
+            public_url,
+            whole_content: BTreeMap::new(),
+            bills: BTreeMap::new(),
+            entry: plan.entry.clone(),
+            config: plan.config.clone(),
+            plan,
+            current,
+            parked: BTreeMap::new(),
+            seen: BTreeSet::new(),
+        }
+    }
+
+    /// Make the node whose doors admit what this cell's caller needs the current one, booting it
+    /// the first time a cell needs it; the node it leaves stays up, parked, for its later cells.
+    fn select(&mut self, cell: &Cell) {
+        let wanted = door_entries(&self.config, &self.entry, cell)
+            .unwrap_or_else(|why| panic!("XDIALECT {}: {why}", self.plane));
+        if wanted == self.current {
+            return;
+        }
+        let (node, public_url) = match self.parked.remove(&wanted) {
+            Some(parked) => parked,
+            None => Self::boot_node(&self.plane, self.table, &self.plan, &self.far_ends, &wanted),
+        };
+        let left = std::mem::replace(&mut self.node, node);
+        let left_url = std::mem::replace(&mut self.public_url, public_url);
+        self.parked.insert(
+            std::mem::replace(&mut self.current, wanted),
+            (left, left_url),
+        );
+    }
+
+    /// One node of the deployment, its config (`config`: the plane's section with each door's
+    /// entry written) as the cell needs it; the node and its `public_url`.
+    fn boot_node(
+        plane: &str,
+        table: &Table,
+        plan: &Deploy,
+        far_ends: &BTreeMap<String, FarEnd>,
+        config: &str,
+    ) -> (Node, String) {
         let base = |dialect: &str| {
             far_ends
                 .get(dialect)
@@ -2841,9 +3027,73 @@ impl<'t> Matrix<'t> {
                 deployment.non_llm_keyless_provider(name, protocol, &base(far_end))
             };
         }
-        let mut config = plan.config.clone();
+        if let Some(image) = &plan.twilio {
+            assert!(
+                image == "webhook-signature" && plan.stage.iter().any(|staged| staged == image),
+                "XDIALECT {plane}: deploy.yaml verifies the Twilio door by `{image}`, which this \
+                 harness does not stage"
+            );
+            // The Twilio door's sender is verified by the auth instance its route names
+            // (`twilio`): the staged webhook-signature image's Twilio variant, keyed by the account
+            // auth token. The verified sender is granted the plane's streams (deny by default).
+            // The telephony route bills each signed delivery, so the role names the group its units
+            // are charged to: a billed signed route whose verifier binds no grouped role is not
+            // served (`min3_listener_plan::signed_billed_ungrouped`).
+            deployment = deployment
+                .identity(
+                    "twilio",
+                    &format!(
+                        "{{ module: webhook-signature, settings: {{ variant: twilio, \
+                         origin: \"{TWILIO_ORIGIN}\", signing_secret: {{ env: {TWILIO_TOKEN_ENV} }} }} }}"
+                    ),
+                )
+                .env(TWILIO_TOKEN_ENV, TWILIO_TOKEN)
+                .role_binding(
+                    "twilio",
+                    &format!("{{ group: {TWILIO_GROUP}, allowed_streams: [\"*\"] }}"),
+                )
+                .section(&format!("groups:\n  {TWILIO_GROUP}: {{}}\n"));
+        }
+        let mut config = config.to_owned();
         for dialect in far_ends.keys() {
             config = config.replace(&format!("{{far_end:{dialect}}}"), &base(dialect));
+        }
+        // An agent `trust.approve` names is pinned `jws_issuer_key` to the operator's root: an
+        // `unpinned` agent is never sighted, so never approvable (docs/a2a.md "What Busbar
+        // verifies", plane-a2a connect.rs). The corpus registers its agents `pin: unpinned` and
+        // is kept byte for byte (fixtures/xdialect/a2a/SOURCE.md), so the runner pins each agent
+        // it approves here: its registration's `pin:` names the rooted mechanism, its card is
+        // served signed by that root, and the root is written as its `trust:` entry.
+        let signer = signed_card::key(1);
+        let pinned = plane == "a2a" && !plan.approve.is_empty();
+        if pinned {
+            let mut agent: Option<&str> = None;
+            let mut lines = Vec::new();
+            for line in config.lines() {
+                // An agent entry (`    <name>:`) under `agents.agents`; its members sit deeper.
+                if let Some(name) = line
+                    .strip_prefix("    ")
+                    .filter(|rest| !rest.starts_with(' '))
+                    .and_then(|rest| rest.strip_suffix(':'))
+                {
+                    agent = Some(name);
+                }
+                let approved = agent.is_some_and(|name| plan.approve.iter().any(|a| a == name));
+                if approved && line.trim() == "pin: unpinned" {
+                    lines.push(line.replace("pin: unpinned", "pin: jws_issuer_key"));
+                } else {
+                    lines.push(line.to_owned());
+                }
+            }
+            config = lines.join("\n");
+            config.push('\n');
+            let root = signed_card::root_of(&signer);
+            config.push_str("trust:\n  agents:\n");
+            for agent in &plan.approve {
+                config.push_str(&format!(
+                    "    {agent}:\n      root: {{ mechanism: jws_issuer_key, key: \"{root}\" }}\n"
+                ));
+            }
         }
         for (dialect, card) in &plan.cards {
             let far = far_ends
@@ -2858,9 +3108,30 @@ impl<'t> Matrix<'t> {
                 card = card.replace(&format!("{{far_end:{dialect}}}"), &base(dialect));
             }
             // Validate the expanded JSON before installing the persistent discovery answer.
-            let card = json::parse_value(card.as_bytes()).expect("the expanded agent card is JSON");
+            let mut card: Value =
+                json::parse_value(card.as_bytes()).expect("the expanded agent card is JSON");
+            if pinned && plan.approve.contains(dialect) {
+                card = signed_card::sign_card(card, &signer);
+            }
             *far.card.lock().expect("the far end's card") =
                 Some(json::to_vec(&card).expect("serialize the agent card"));
+        }
+        // A case whose caller signs with SigV4 (`transport: sigv4`) is verified by the linked
+        // `sigv4` auth module reading the key's issued AWS credential: the data chain names it beside
+        // `keys` (as `bedrock_bearer_keys_chain`), or a signed caller is never verified and every
+        // such cell reads the dialect's opaque auth refusal.
+        let signs = table.cases.values().any(|case| {
+            case.caller
+                .values()
+                .any(|spelling| spelling["transport"].as_str() == Some("sigv4"))
+        });
+        if signs {
+            // The verified AccessKeyId names a credential core issued to the minted key: the
+            // caller is admitted as that key (its own grants, and its sealed records, CHECK 6),
+            // exactly like the key's bearer token. No role binding grants a signed caller.
+            deployment = deployment
+                .identity("aws", "{ module: sigv4, issued_kinds: [sigv4] }")
+                .chain("[keys, aws]");
         }
         let public_url = deployment.public_url();
         let node = deployment.section(&config).boot();
@@ -2889,18 +3160,7 @@ impl<'t> Matrix<'t> {
                 approved.text()
             );
         }
-        Matrix {
-            plane: plane.to_owned(),
-            table,
-            runtime,
-            far_ends,
-            node,
-            keys: AtomicU64::new(0),
-            mint: plan.mint,
-            public_url,
-            whole_content: BTreeMap::new(),
-            bills: BTreeMap::new(),
-        }
+        (node, public_url)
     }
 
     /// The key field that grants this plane's resources (`allowed_<root term>`).
@@ -2909,6 +3169,7 @@ impl<'t> Matrix<'t> {
             "llm" => "allowed_pools",
             "decisions" => "allowed_decisions",
             "a2a" => "allowed_agents",
+            "streams" => "allowed_streams",
             other => panic!("XDIALECT {other}: this harness knows no grant field for the plane"),
         }
     }
@@ -2922,15 +3183,28 @@ impl<'t> Matrix<'t> {
                     "deploy.yaml: custom mint fields are not supported for SigV4 keys".to_owned(),
                 );
             }
-            let (key, akid, secret) =
-                super::mint_aws(&self.node, &name, (self.grant_field(), json!(["*"])))?;
+            let (key, akid, secret) = within_mint_budget(|| {
+                super::mint_aws(&self.node, &name, (self.grant_field(), json!(["*"])))
+            })?;
             Ok((key, Some((akid, secret))))
         } else {
             // Key access is deny by default: the key holds every item of the plane under test,
             // unless the plane's deployment mints its own audience and exact agent grants.
             let mut spec = json!({ "name": name });
             spec[self.grant_field()] = json!(["*"]);
-            if !self.mint.is_null() {
+            if !self.mint.is_null() && self.mint["audience"].is_null() {
+                // The plane's own grant spelled directly (`allowed_streams: ["{upstream}"]`): the
+                // key holds exactly the cell's member, and no other mint field is read.
+                let mint = expand(&self.mint, cell);
+                let field = self.grant_field();
+                let fields = mint.as_object().map_or(0, |fields| fields.len());
+                if fields != 1 || mint[field].as_array().is_none() {
+                    return Err(format!(
+                        "deploy.yaml: mint names an audience or exactly the plane's `{field}` list"
+                    ));
+                }
+                spec[field] = mint[field].clone();
+            } else if !self.mint.is_null() {
                 let mint = expand(&self.mint, cell);
                 let audience = mint["audience"]
                     .as_str()
@@ -2955,23 +3229,52 @@ impl<'t> Matrix<'t> {
                     .collect::<Result<Vec<_>, _>>()?;
                 spec["allowed_agents"] = json!(agents);
             }
-            Ok((self.node.mint(&spec), None))
+            let key = within_mint_budget(|| {
+                let reply = self
+                    .node
+                    .operator("POST", "/api/v1/admin/keys", Some(&spec));
+                if reply.status >= 300 {
+                    return Err(format!(
+                        "the operator mints a key: {} {}",
+                        reply.status,
+                        reply.text()
+                    ));
+                }
+                let minted = json::parse_value(&reply.body)
+                    .map_err(|_| "the mint answered non-JSON".to_owned())?;
+                let field = |name: &str| {
+                    minted[name]
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| format!("the mint states no `{name}`: {minted}"))
+                };
+                Ok(Key {
+                    id: field("id")?,
+                    token: field("token")?,
+                })
+            })?;
+            Ok((key, None))
         }
     }
 
     /// The key's sealed records once there is one (or [`WAIT`] has passed): never a panic, so a
-    /// unit that never settles is a cell's fault and the run goes on.
-    fn records(&self, key: &Key, sealed: &BTreeSet<String>) -> Vec<Value> {
+    /// unit that never settles is a cell's fault and the run goes on. A signed sender's request
+    /// (the Twilio door) is no key's: its unit is the verified sender's, charged to its role's
+    /// group, so its records are the node's records no earlier run has read.
+    fn records(&self, key: &Key, sealed: &BTreeSet<String>, signed: bool) -> Vec<Value> {
         let deadline = Instant::now() + WAIT;
         loop {
-            let records: Vec<Value> = self
-                .node
-                .records_of(key)
+            let read = if signed {
+                self.node_records()
+            } else {
+                self.node.records_of(key)
+            };
+            let records: Vec<Value> = read
                 .into_iter()
                 .filter(|record| {
                     record["unit"]
                         .as_str()
-                        .is_none_or(|unit| !sealed.contains(unit))
+                        .is_none_or(|unit| !sealed.contains(unit) && !self.seen.contains(unit))
                 })
                 .collect();
             if !records.is_empty() || Instant::now() >= deadline {
@@ -2979,6 +3282,17 @@ impl<'t> Matrix<'t> {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+
+    /// Every sealed record on the current node, whoever's unit it is.
+    fn node_records(&self) -> Vec<Value> {
+        let reply = self
+            .node
+            .operator("GET", "/api/v1/admin/records?limit=1000", None);
+        json::parse_value(&reply.body)
+            .ok()
+            .and_then(|page| page["items"].as_array().map(|items| items.to_vec()))
+            .unwrap_or_default()
     }
 
     /// The audit rows of these actions (waited for until one names `unit`, or [`WAIT`]).
@@ -3035,7 +3349,19 @@ impl<'t> Matrix<'t> {
         sigv4: &Value,
     ) -> Result<Answered, String> {
         let mut headers = out.headers.clone();
+        // A signed sender (the Twilio door) presents its request signature, never a key.
+        let mut signed = false;
+        for (_, value) in &mut headers {
+            if value.contains("{twilio_signature}") {
+                let token = self.twilio_token.ok_or_else(|| {
+                    "the case signs as Twilio, but deploy.yaml configures no `twilio`".to_owned()
+                })?;
+                *value = value.replace("{twilio_signature}", &twilio_signature(token, &out.target));
+                signed = true;
+            }
+        }
         match (transport, signer) {
+            _ if signed => {}
             (Transport::SigV4, Some((akid, secret))) => {
                 let (path, query) = out
                     .target
@@ -3098,6 +3424,7 @@ impl<'t> Matrix<'t> {
                     complete: answer.trailers,
                     frames: Vec::new(),
                     grpc_status: answer.grpc_status,
+                    call_id: None,
                 }),
             Transport::Ws => self.runtime.block_on(ws_session(
                 self.node.data,
@@ -3110,10 +3437,16 @@ impl<'t> Matrix<'t> {
 
     /// Run one cell; its faults, deduplicated.
     fn cell(&mut self, cell: &Cell) -> Vec<Fault> {
+        self.select(cell);
         let table: &'t Table = self.table;
         let case = &table.cases[&cell.case];
         let caller = expand(&case.caller[&cell.caller], cell);
-        let upstream = expand(&case.upstream[&cell.upstream], cell);
+        // A refused row's case may spell no side for its upstream (the table loader admits it):
+        // nothing is scripted there, as the plane refuses before any egress.
+        let upstream = case
+            .upstream
+            .get(&cell.upstream)
+            .map_or_else(Value::new, |spelling| expand(spelling, cell));
         let runs: Vec<Run> = match (&cell.expect, cell.mode) {
             (Expect::Refused(_), _) => vec![Run::Refused],
             (Expect::Served, Mode::Whole) => vec![Run::Whole],
@@ -3503,6 +3836,11 @@ impl<'t> Matrix<'t> {
         // Call, as a key of this run's own.
         let before = self.counts();
         let answered = self.call(caller_transport, &out, key, signer, &caller["sigv4"]);
+        // The envelope the caller sent: its `{call_id}` is the member's own call id.
+        let caller_env = match answered.as_ref().ok().and_then(|a| a.call_id.as_deref()) {
+            Some(id) => bind_call_id(&out.envelope, id),
+            None => out.envelope.clone(),
+        };
         let mut credentials = vec![key.token.clone()];
         if let Some((akid, secret)) = &signer {
             credentials.push(akid.clone());
@@ -3520,10 +3858,16 @@ impl<'t> Matrix<'t> {
                 elsewhere.push(format!("{dialect} ({} request(s))", got.len()));
             }
         }
-        let records = self.records(key, &context.sealed);
+        // A caller that signs as Twilio presents no key: its unit is the verified sender's.
+        let signed = out
+            .headers
+            .iter()
+            .any(|(_, value)| value.contains("{twilio_signature}"));
+        let records = self.records(key, &context.sealed, signed);
         for record in &records {
             if let Some(unit) = record["unit"].as_str() {
                 context.sealed.insert(unit.to_owned());
+                self.seen.insert(unit.to_owned());
             } else {
                 faults.push(Fault::product(6, "a sealed record has no unit identifier"));
             }
@@ -3759,7 +4103,7 @@ impl<'t> Matrix<'t> {
                 cell,
                 case,
                 &Exchange {
-                    caller_env: &out.envelope,
+                    caller_env: &caller_env,
                     upstream_env: upstream_env.as_ref(),
                     scripted_env: &scripted_env,
                     answer_env: answer_env.as_ref(),
@@ -3827,6 +4171,29 @@ impl<'t> Matrix<'t> {
     }
 }
 
+/// The id of the tool call a member's frame makes: a Gemini Live `toolCall` (its first function
+/// call's `id`) or an OpenAI Realtime function call (`call_id` of `response.function_call_arguments.done`
+/// and of `response.output_item.added`). The caller answers the call with the id the member sent,
+/// whichever member the door's entry reached.
+pub fn tool_call_id(frame: &[u8]) -> Option<String> {
+    let tree = json::parse_value(frame).ok()?;
+    let id = |pointer: &str| {
+        json::pointer(&tree, pointer)
+            .and_then(|value| value.as_str())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    };
+    id("/toolCall/functionCalls/0/id").or_else(|| id("/call_id"))
+}
+
+/// A caller's event with `{call_id}` written as the member's call id.
+pub fn bind_call_id(event: &Value, id: &str) -> Value {
+    bind(
+        event,
+        &BTreeMap::from([("call_id".to_owned(), id.to_owned())]),
+    )
+}
+
 /// A caller's WebSocket session: open, then each step; the frames it read.
 async fn ws_session(
     port: u16,
@@ -3852,6 +4219,20 @@ async fn ws_session(
     for step in plan {
         match step {
             Step::Send(event) => {
+                // A `{call_id}` in the caller's script is the id of the call the member made.
+                let event = if event.to_string().contains("{call_id}") {
+                    let Some(id) = &read.call_id else {
+                        let _ = session.close(None).await;
+                        return Err(
+                            "the caller's script answers a tool call (`{call_id}`) before the \
+                             member made one"
+                                .to_owned(),
+                        );
+                    };
+                    bind_call_id(event, id)
+                } else {
+                    event.clone()
+                };
                 if session
                     .send(Message::text(event.to_string()))
                     .await
@@ -3869,6 +4250,9 @@ async fn ws_session(
                             data: text.as_str().as_bytes().to_vec(),
                         };
                         let hit = frame_matches(rule, &frame);
+                        if let Some(id) = tool_call_id(&frame.data) {
+                            read.call_id = Some(id);
+                        }
                         read.frames.push(frame.data);
                         if hit {
                             break;
@@ -3904,9 +4288,25 @@ pub fn run(plane: &str) {
         .unwrap_or_else(|why| panic!("XDIALECT {plane}: the translation table is refused:\n{why}"));
     let mut matrix = Matrix::boot(plane, &table);
     let mut results: Vec<(&Cell, Vec<Fault>)> = Vec::new();
+    // DIAGNOSTIC: the node's own words for the first failing stream cell, printed once (the test
+    // can end on its time limit, when no panic prints the node's log).
+    let mut stream_log_shown = false;
     for cell in &table.cells {
+        let log_before = matrix.node.log().len();
         let faults = matrix.cell(cell);
         println!("{}", cell_line(plane, cell, &faults));
+        if !stream_log_shown && cell.mode == Mode::Stream && !faults.is_empty() {
+            stream_log_shown = true;
+            let log = matrix.node.log();
+            let during = log.get(log_before..).unwrap_or(&log);
+            println!(
+                "XDIALECT {plane} {} DIAGNOSTIC the node's log during this cell:",
+                cell.label()
+            );
+            for line in during.lines().take(120) {
+                println!("  node| {line}");
+            }
+        }
         results.push((cell, faults));
     }
     // Billing across the pairs of each case.
@@ -3948,4 +4348,21 @@ pub fn run(plane: &str) {
 /// Read a case from its text (the self-test's planted cases).
 pub fn case_of(id: &str, text: &str) -> Case {
     spec::case(&format!("{id}.json"), text.as_bytes()).unwrap_or_else(|why| panic!("{why}"))
+}
+
+/// One key minted the way an operator mints a run of them: the admin API spends at most 60 key
+/// mutations per principal per minute (`ratelimit::MutationClass::Crud`, 1.5.5's budget), and a
+/// table of more cells than that mints past it. A refused mint (429 `rate_limited`) waits the window
+/// out and is asked again, a few times; any other answer is the mint's own.
+fn within_mint_budget<T>(mut mint: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut tries = 0;
+    loop {
+        match mint() {
+            Err(why) if why.contains(": 429") && tries < 3 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_secs(61));
+            }
+            answered => return answered,
+        }
+    }
 }

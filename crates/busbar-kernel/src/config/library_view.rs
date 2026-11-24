@@ -71,7 +71,7 @@ pub struct LibraryEntry {
 /// ([`LibraryView::join`]): the admitted planes and the registrations naming an entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LibraryJoin {
-    /// Each admitted plane: its config block and the dialect words it declares (`D_DIALECT`).
+    /// Each admitted plane: its config block and the protocol words it declares (`D_PROVIDER_PROTOCOL`).
     pub planes: Vec<(String, Vec<String>)>,
     /// Each registration naming a library entry: (its path, the entry's name).
     pub references: Vec<(String, String)>,
@@ -106,7 +106,7 @@ impl LibraryView {
                     allow_private: provider
                         .table
                         .get(ALLOW_PRIVATE_KEY)
-                        .and_then(serde_json::Value::as_bool)
+                        .and_then(|value| value.as_bool())
                         .unwrap_or(false),
                     insecure_transport: None,
                     host: host_of(&provider.base_url),

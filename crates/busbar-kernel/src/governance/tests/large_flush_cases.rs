@@ -259,7 +259,7 @@ async fn setup(id: &str) -> (Arc<ChunkStore>, GovState, VirtualKey, u64) {
 }
 
 async fn dated_input(store: &CoreStore, bucket: &str, window: u64) -> u64 {
-    let dated_model = format!("{HISTORICAL_ERA}{}{}", super::super::ERA_MODEL_SEP, MODEL);
+    let dated_model = format!("{HISTORICAL_ERA}{}{}", super::super::ERA_LANE_SEP, MODEL);
     let row = store
         .ledger()
         .get_usage(&super::super::era_bucket(bucket), window)
@@ -606,7 +606,7 @@ async fn ordinary_large_positive_debt_flushes_all_chunks_with_historical_counts(
         .get_usage(&super::super::era_bucket(&key.id), 0)
         .await
         .unwrap();
-    let dated_model = format!("{HISTORICAL_ERA}{}{}", super::super::ERA_MODEL_SEP, MODEL);
+    let dated_model = format!("{HISTORICAL_ERA}{}{}", super::super::ERA_LANE_SEP, MODEL);
     assert_eq!(
         era.models
             .iter()
@@ -1074,18 +1074,46 @@ async fn final_budget_flush_same_thread_reentry_returns_without_lending_active_b
     assert!(gov.budget_flushes.lock().unwrap().is_empty());
 }
 
+/// `hook`, run at the first key-row write made while `bucket`'s budget deletion hold is in place;
+/// an earlier key-row write re-arms it.
+fn when_deletion_held(
+    gov: Arc<GovState>,
+    store: Arc<ChunkStore>,
+    bucket: String,
+    hook: native_ledger_fixture::Hook,
+) -> native_ledger_fixture::Hook {
+    Box::new(move || {
+        Box::pin(async move {
+            if gov.budget_bucket_deleting(&bucket) {
+                hook().await;
+            } else {
+                let again = when_deletion_held(gov, Arc::clone(&store), bucket, hook);
+                *store.before_delete.lock().unwrap() = Some(again);
+            }
+        })
+    })
+}
+
 #[tokio::test]
 async fn deletion_excludes_new_large_flight_capture_until_the_key_purge_finishes() {
     let (store, gov, key, now) = setup("vk_large_delete_capture_race").await;
     let gov = Arc::new(gov);
     let (writer, written_key, observed) = (gov.clone(), key.clone(), store.clone());
-    *store.before_delete.lock().unwrap() = Some(Box::new(move || {
+    let purge: native_ledger_fixture::Hook = Box::new(move || {
         Box::pin(async move {
             accrue_dated(&writer, &written_key, LARGE_INPUT, now);
             assert_eq!(writer.flush_budgets().await, 0);
             assert!(observed.batches.lock().unwrap().is_empty());
         })
-    }));
+    });
+    // A delete first revokes the key, which writes its key row (cd794ac1ab); the race this test
+    // plants is the key purge's, which runs under the budget deletion hold.
+    *store.before_delete.lock().unwrap() = Some(when_deletion_held(
+        gov.clone(),
+        store.clone(),
+        key.id.clone(),
+        purge,
+    ));
     gov.delete_key(&key.id).await.unwrap();
     assert!(gov.budget_flushes.lock().unwrap().is_empty());
     assert!(!gov.budget.read(&key.id).contains_key(key.id.as_str()));

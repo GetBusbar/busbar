@@ -45,6 +45,7 @@ fn library_plane(deployed: &Value, shipped: &Value) -> Result<Declared, Vec<Stri
     };
     let admitted = [plane];
     let referrer = Referrer {
+        registration_default: None,
         plane,
         admitted: &admitted,
     };

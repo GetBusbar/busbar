@@ -88,6 +88,14 @@ pub mod op {
     /// approval; LIMIT: payload or answer over the grant's bytes, or the spend cap; TIMEOUT; UNAVAILABLE. A
     /// second CHILD in the same parent unit answers the first one's result; the child never runs twice.
     pub const CHILD: u32 = 11;
+    /// The bound plane's credential operation. An asynchronous chain has no bound unit and answers DENIED.
+    pub const CREDENTIAL: u32 = 12;
+}
+pub mod credential {
+    /// Arg0 is the delegate request JSON; every other argument and numeric field is zero.
+    pub const MINT: u32 = 1;
+    /// Arg0 is the delegate id in UTF-8. The result carries no payload.
+    pub const REVOKE: u32 = 2;
 }
 /// Round 29: the DIRECTORY Need (dev's seven `directory.*` host services, busbar-contract abi/host/directory.rs at
 /// f6e2cf05d7, same numbers and caps, as one Need). NeedRec.flags = `op | kind << KIND_SHIFT | apply << APPLY_SHIFT
@@ -232,6 +240,8 @@ pub use busbar_ffi::ChainBytes;
 
 // ---- §6.3 Plugin-side Need API ----
 
+mod credential_intent;
+
 /// A secret position in this instance's config, as core wrote it: `{"$secret": n}` (§12.7). The plugin reads n
 /// with the config parser it already uses (jiter or sonic-rs, AGREED 223; abi has no JSON parser) and never sees
 /// the reference behind it. Core validated the object against SECRET_SCHEMA before `open`.
@@ -322,8 +332,8 @@ pub mod api {
         pub max_body: u64,
         pub trust: TrustHandle,
         pub cert: Option<SecretHandle>,
-        /// Round 7: the stated egress class (`crate::need::egress::*`), e.g. OPEN_WEB for OIDC discovery and
-        /// JWKS, DEFAULT for the token call of the same instance.
+        /// Round 7: the stated egress class (`crate::need::egress::*`), e.g. OPEN_WEB for a login plugin's discovery and
+        /// key-set fetch, DEFAULT for the token call of the same instance.
         pub egress: u32,
     }
     pub struct Fetched {
@@ -636,6 +646,12 @@ pub mod api {
     pub fn child(payload: &[u8]) -> NeedFut<'_, ChildAnswer> {
         NeedFut::new(Req::Child(payload), child_answer)
     }
+
+    /// A plane submits these operations through its session output. Core returns their results
+    /// in the matching FROM_CORE piece under the same request admission.
+    pub use super::credential_intent::{
+        CredentialResult, credential_mint, credential_revoke, decode_credential_answer,
+    };
 
     /// Pipelining: several Needs in one step (one resume). Results come back in push order.
     #[derive(Default)]

@@ -37,6 +37,7 @@ async fn test_admin_v1_all_reads_require_admin_token() {
     let (addr, handle, _book) =
         crate::distribution::rig::actual_root(document, &directory, &module).await;
     let client = reqwest::Client::new();
+    crate::install_admin_openapi();
     let document: json::Value =
         json::parse_value(busbar_core_admin::v1::json::openapi_document().as_bytes())
             .expect("the actual embedded admin document parses");

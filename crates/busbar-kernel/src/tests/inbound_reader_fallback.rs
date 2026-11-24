@@ -222,7 +222,6 @@ fn mixed_bound(
         limits: Default::default(),
         session_store: Arc::new(crate::session::SessionStore::new(1024, None)),
         incremental_scan: Default::default(),
-        plane_pools: Default::default(),
         auth: Arc::new(crate::auth::AuthMiddleware::inbound_reader_fixture(
             reader,
             SIGNED_LINE,
@@ -255,7 +254,7 @@ fn mixed_bound(
         max_auto_provisioned_groups: Default::default(),
         governance: None,
         secret_resolver,
-        cost: Arc::new(crate::cost::CostModel::flat(1)),
+        cost: Arc::new(crate::cost::CostBasis::flat(1)),
         plugins_dir: Default::default(),
         plugins_cfg: Default::default(),
         plugin_admission: Default::default(),
@@ -355,7 +354,7 @@ async fn reader_pass_resumes_head_identity_on_the_same_unit_without_lending_the_
     let head = probe(
         "head",
         AuthPoints::HEAD,
-        identity("oidc", "credential"),
+        identity("example", "credential"),
         &seen,
     );
     let body = probe("body", AuthPoints::HEAD_BODY, Verified::Reject, &seen);
@@ -364,7 +363,7 @@ async fn reader_pass_resumes_head_identity_on_the_same_unit_without_lending_the_
     assert_eq!(answer.flow, FLOW_CONTINUE);
     assert_eq!(
         k.inbound.admitted(answer.unit.id).unwrap().identity.subject,
-        "oidc"
+        "example"
     );
     assert_eq!(
         *seen.lock().unwrap(),

@@ -2,21 +2,24 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The kind-level export double the export conformance cases drive the kernel's export pump
-//! (`busbar_plugin_loader::export_pump::PortDoor`) through: an `ExportPort` that answers from a script and reports
-//! every `deliver` call, and a disk lane that records every append. No export image is loaded.
+//! (`busbar_kernel::export::pump::PortDoor`) through: an `ExportPort` that answers from a script and reports
+//! every `deliver` call, and a real bound disk (the host's disk lane over a binder double) whose files are
+//! read back. No export image is loaded.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use busbar_contract::clock::HostClock;
-use busbar_contract::export_calls::{
-    Delivered as Queued, ExportCalls, ExportObservation, ExportObserver,
-};
+use busbar_contract::export_calls::{Delivered as Queued, ExportObservation, ExportObserver};
+use busbar_contract::secure::SecureVec;
+use busbar_kernel::export::pump::{BoundDisk, PortDoor};
+use busbar_kernel::host_disk::DiskLane;
 use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
 use busbar_plugin_abi::kinds::export::export as x;
-use busbar_plugin_loader::export_pump::{AppendBytes, AppendDenied, DestAppend, PortDoor};
+use busbar_ports::binder::{BindError, ConfigBinder, DestDef, RefSource, TrustAnchor};
 use busbar_ports::export::{Custody, Delivered, ExportPort, FamilyIn, RecorderNeeds, ScopeInfo};
 use busbar_ports::{CallCx, PortError};
 
@@ -148,28 +151,134 @@ impl ExportPort for Double {
     }
 }
 
-/// The disk lane double: records each append (a batch joined with newlines, or the plugin's own bytes).
-#[derive(Default)]
+/// The pump's instance in these cases: the one its [`BoundDisk`] asks the binder about.
+const INSTANCE: u64 = 1;
+
+/// A real bound disk: the host's disk lane over a binder that binds the listed `dest` handles of
+/// [`INSTANCE`], each to a fresh file ([`Disk::at`]); [`Disk::default`] binds none, so every append is
+/// foreign. What landed is read back from the files ([`Disk::appended`]).
 pub struct Disk {
-    pub appended: Mutex<Vec<(u32, Vec<u8>)>>,
-    pub deny: Mutex<Option<AppendDenied>>,
+    bound: Arc<BoundDisk>,
+    dests: Arc<Dests>,
 }
 
-impl DestAppend for Disk {
-    fn append(&self, dest: u32, bytes: AppendBytes<'_>) -> Result<(), AppendDenied> {
-        if let Some(denied) = *self.deny.lock().unwrap() {
-            return Err(denied);
+impl Default for Disk {
+    fn default() -> Self {
+        Self::at(&[])
+    }
+}
+
+impl Disk {
+    pub fn at(handles: &[u32]) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dests = handles
+            .iter()
+            .map(|&handle| {
+                let file = std::env::temp_dir().join(format!(
+                    "busbar-plugin-test-export-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                let path: Arc<str> = Arc::from(file.to_str().expect("a UTF-8 temp dir"));
+                let dest = Arc::new(DestDef {
+                    key: Arc::from(handle.to_string()),
+                    path,
+                    rotate_mb: 64,
+                    keep: 0,
+                });
+                (handle, dest)
+            })
+            .collect();
+        let dests = Arc::new(Dests(dests));
+        let binder: Arc<dyn ConfigBinder> = dests.clone();
+        Self {
+            bound: Arc::new(BoundDisk::new(
+                INSTANCE,
+                binder,
+                Arc::new(DiskLane::default()),
+            )),
+            dests,
         }
-        let bytes = match bytes {
-            AppendBytes::Batch(lines) => lines.iter().fold(Vec::new(), |mut b, l| {
-                b.extend_from_slice(l);
-                b.push(b'\n');
-                b
-            }),
-            AppendBytes::Owned(b) => b,
-        };
-        self.appended.lock().unwrap().push((dest, bytes));
-        Ok(())
+    }
+
+    /// The bytes on `handle`'s bound file so far (none before the first append).
+    pub fn appended(&self, handle: u32) -> Vec<u8> {
+        let (_, dest) = self
+            .dests
+            .0
+            .iter()
+            .find(|(bound, _)| *bound == handle)
+            .expect("a bound handle");
+        match std::fs::read(&*dest.path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => panic!("{}: {e}", dest.path),
+        }
+    }
+}
+
+/// The binder side of [`Disk`]: the bound `dest` handles of [`INSTANCE`] (handle, definition). The pump
+/// only looks destinations up; the files go with the binder.
+pub struct Dests(Vec<(u32, Arc<DestDef>)>);
+
+impl Drop for Dests {
+    fn drop(&mut self) {
+        for (_, dest) in &self.0 {
+            let _ = std::fs::remove_file(&*dest.path);
+        }
+    }
+}
+
+impl ConfigBinder for Dests {
+    fn bind(
+        &self,
+        _: u64,
+        _: &[u8],
+        _: &[&str],
+        _: &[&str],
+        _: &[&str],
+        _: &[&str],
+    ) -> Result<Vec<u8>, BindError> {
+        unreachable!("the export pump binds no config")
+    }
+    fn resolve_refs<'a>(
+        &'a self,
+        _: u64,
+        _: u32,
+        _: Vec<u8>,
+        _: &'a dyn RefSource,
+    ) -> BoxFut<'a, Result<SecureVec, BindError>> {
+        unreachable!("the export pump resolves no reference")
+    }
+    fn unbind(&self, _: u64) {}
+    fn bind_any(
+        &self,
+        _: u64,
+        _: &[u8],
+        _: &[&str],
+        _: &[&str],
+        _: &[&str],
+        _: &[&str],
+    ) -> Result<Vec<u8>, BindError> {
+        unreachable!("the export pump binds no config")
+    }
+    fn unbind_refs(&self, _: u64, _: &[u8]) -> Result<SecureVec, BindError> {
+        unreachable!("the export pump restores no config")
+    }
+    fn secret(&self, _: u64, _: u32) -> Option<busbar_contract::secret_ref::SecretRef> {
+        None
+    }
+    fn trust(&self, _: u64, _: u32) -> Option<Arc<TrustAnchor>> {
+        None
+    }
+    fn dest(&self, instance: u64, handle: u32) -> Option<Arc<DestDef>> {
+        if instance != INSTANCE {
+            return None;
+        }
+        self.0
+            .iter()
+            .find(|(bound, _)| *bound == handle)
+            .map(|(_, dest)| Arc::clone(dest))
     }
 }
 
@@ -191,7 +300,7 @@ pub fn open(label: &str, port: Arc<Double>, disk: Arc<Disk>) -> Arc<PortDoor> {
     PortDoor::open(
         label,
         port,
-        disk,
+        Arc::clone(&disk.bound),
         &InstanceLimits::default(),
         Arc::new(Ignore),
         clock(),

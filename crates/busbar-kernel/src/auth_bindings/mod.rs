@@ -4,14 +4,14 @@
 //! Auth outbound bindings: one auth instance per binding, implicit wire format and upstream bindings, credential mode
 //! (IF §12.18). Run at every config load (`--validate` too), after describe and before 2c opens the auth
 //! instances. Everything here is pure over what the registry decoded and what K7 parsed; the binder opens the
-//! instances it answers. The style words and settings keys are core vocabulary
-//! (`busbar_contract::config::dialect_styles`); no plugin name is compared here.
+//! instances it answers. A keyed provider's default binding is the one its serving plane states for the protocol
+//! word (`D_PROTOCOL_AUTH`, [`ProtocolAuth`]): its style word and settings are opaque here, bound like an operator's
+//! binding; no plugin name, protocol word or style word is compared here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use busbar_contract::config::dialect_styles::{self as styles, Row, Settings};
+use busbar_contract::config::dialect_styles::Settings;
 use busbar_contract::config::outbound_owner;
-use busbar_ports::codec::plane::{DialectAuthOwned, PresentationOwned};
 
 pub mod native;
 mod outbound;
@@ -107,6 +107,18 @@ pub struct ProviderView<'a> {
     pub subject: Option<&'a str>,
 }
 
+/// One `D_PROTOCOL_AUTH` item of a plane image, owned: the outbound binding a keyed provider entry speaking
+/// `word` takes when it states no `auth:`. All three texts are opaque to core: `word` is matched byte for byte
+/// against the attempt's protocol word, `style` resolves to the admitted auth image declaring it as a
+/// D_OUTBOUND_STYLE item, `settings` (a JSON object, held as [`Settings::Stated`] so no `Debug` prints it) is
+/// handed to that instance verbatim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtocolAuth {
+    pub word: Box<str>,
+    pub style: Box<str>,
+    pub settings: Settings,
+}
+
 /// One member set member as the serving plane reaches it.
 #[derive(Clone, Copy, Debug)]
 pub struct MemberView<'a> {
@@ -114,7 +126,7 @@ pub struct MemberView<'a> {
     pub member: &'a str,
     /// `v`: the configured name of the plane instance serving the member's member set.
     pub plane: &'a str,
-    /// The identity of `v`'s image (selects its wire-format auth rows).
+    /// The identity of `v`'s image (selects its stated protocol bindings).
     pub image: &'a str,
     pub provider: &'a str,
     /// The member's wire format override, if configured; resolution remains image-local.
@@ -125,8 +137,8 @@ pub struct MemberView<'a> {
 pub struct ProviderPlan<'a> {
     pub members: &'a [MemberView<'a>],
     pub providers: &'a [ProviderView<'a>],
-    /// Each image's wire-format auth rows, as the plugin registry decoded them.
-    pub rows: &'a [(&'a str, Vec<DialectAuthOwned>)],
+    /// Each plane image's stated protocol bindings (`D_PROTOCOL_AUTH`), by image identity.
+    pub rows: &'a [(&'a str, Vec<ProtocolAuth>)],
     /// `Registry::outbound_styles()`.
     pub styles: &'a [(&'a str, Vec<&'a str>)],
     pub operator: &'a [OperatorAuth<'a>],
@@ -136,7 +148,7 @@ pub struct ProviderPlan<'a> {
 pub type AttemptKey = (Box<str>, Box<str>, Box<str>);
 
 /// Core-vocabulary `settings` keys an explicit binding lacked, with the values to add in memory.
-pub type Fills = Vec<(&'static str, String)>;
+pub type Fills = Vec<(String, String)>;
 
 /// What a load's provider bindings answer.
 #[derive(Default)]
@@ -148,43 +160,28 @@ pub struct ProviderBindings {
     pub fills: BTreeMap<Box<str>, Fills>,
 }
 
-fn row_of<'r>(
-    rows: &'r [(&str, Vec<DialectAuthOwned>)],
+/// The binding the serving plane image `image` states for the attempt's protocol word: the member's wire format
+/// first, else the provider entry's `protocol`. Words are compared byte for byte, never interpreted.
+fn stated_of<'r>(
+    rows: &'r [(&str, Vec<ProtocolAuth>)],
     image: &str,
     wire_format: &str,
     protocol: &str,
-) -> Option<Row<'r>> {
-    let (_, image_rows) = rows.iter().find(|(id, _)| *id == image)?;
-    let pick = |d: &str| image_rows.iter().find(|r| &*r.dialect == d);
-    let row = pick(wire_format).or_else(|| pick(protocol))?;
-    Some(match &row.present {
-        PresentationOwned::Header {
-            key_header,
-            own_header,
-            passthrough_header,
-            families,
-        } => Row::Header {
-            key_header: key_header.as_deref(),
-            own_header: own_header.as_deref(),
-            passthrough_header: passthrough_header.as_deref(),
-            families,
-        },
-        PresentationOwned::Sign {
-            service,
-            region_after,
-            region_default,
-        } => Row::Sign {
-            service,
-            region_after,
-            region_default,
-        },
-    })
+) -> Option<&'r ProtocolAuth> {
+    let (_, stated) = rows.iter().find(|(id, _)| *id == image)?;
+    let pick = |d: &str| stated.iter().find(|r| &*r.word == d);
+    pick(wire_format).or_else(|| pick(protocol))
+}
+
+/// The style word and settings of a stated binding.
+fn stated_binding(stated: &ProtocolAuth) -> (&str, Settings) {
+    (&stated.style, stated.settings.clone())
 }
 
 fn no_row_text(member: &str, provider: &str, wire_format: &str) -> String {
     format!(
-        "member '{member}': provider '{provider}' states no `auth:` and its plane declares no default style for \
-         the wire format '{wire_format}'"
+        "member '{member}': provider '{provider}' states no `auth:` and its plane states no outbound binding for \
+         the protocol '{wire_format}'"
     )
 }
 
@@ -234,7 +231,7 @@ fn style_word<'a>(
     }
 }
 
-/// The provider half of §12.18: implicit wire format bindings (rows per serving plane, dedup by value, the
+/// The provider half of §12.18: implicit wire format bindings (the serving plane's stated binding, dedup by value, the
 /// `<p>-<d>[-<v>]-outbound` names), catalog-styled bindings (`<p>-outbound`, settings the instance's own), the
 /// explicit-binding fill, the owner and squat refusals and the operator style check. Err = every refusal text.
 pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<String>> {
@@ -243,8 +240,7 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
     let operator = |name: &str| plan.operator.iter().find(|o| o.name == name);
 
     // (p, d, style, settings) -> serving planes.
-    let mut implicit: BTreeMap<(&str, &str, &'static str, Settings), BTreeSet<&str>> =
-        BTreeMap::new();
+    let mut implicit: BTreeMap<(&str, &str, &str, Settings), BTreeSet<&str>> = BTreeMap::new();
     // explicit instance -> (provider, fill) per (v, p, d).
     let mut explicit: BTreeMap<&str, Vec<(&str, Fills)>> = BTreeMap::new();
     let mut styled: BTreeSet<&str> = BTreeSet::new();
@@ -260,11 +256,11 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
                 if !p.has_api_key {
                     continue;
                 }
-                let Some(row) = row_of(plan.rows, m.image, d, p.protocol) else {
+                let Some(stated) = stated_of(plan.rows, m.image, d, p.protocol) else {
                     refused.push(no_row_text(m.member, p.name, d));
                     continue;
                 };
-                let (style, settings) = styles::dialect_binding(&row, d, p.base_url);
+                let (style, settings) = stated_binding(stated);
                 implicit
                     .entry((p.name, d, style, settings))
                     .or_default()
@@ -286,19 +282,19 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
             }
             ProviderAuth::Instance(name) => {
                 out.by_attempt.insert(attempt, name.into());
-                let (Some(op), Some(row)) =
-                    (operator(name), row_of(plan.rows, m.image, d, p.protocol))
+                let (Some(op), Some(stated)) =
+                    (operator(name), stated_of(plan.rows, m.image, d, p.protocol))
                 else {
                     continue;
                 };
-                let (style, settings) = styles::dialect_binding(&row, d, p.base_url);
+                let (style, settings) = stated_binding(stated);
                 if op.style != Some(style) {
                     continue;
                 }
                 let fill: Vec<_> = settings
                     .entries()
                     .into_iter()
-                    .filter(|(k, _)| !op.settings_keys.contains(k))
+                    .filter(|(k, _)| !op.settings_keys.contains(&k.as_str()))
                     .collect();
                 explicit.entry(name).or_default().push((p.name, fill));
             }
@@ -382,8 +378,7 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
     // One fill per explicit binding: one provider, one value.
     for (instance, reached) in explicit {
         let providers: BTreeSet<&str> = reached.iter().map(|(p, _)| *p).collect();
-        let fills: BTreeSet<&Vec<(&'static str, String)>> =
-            reached.iter().map(|(_, f)| f).collect();
+        let fills: BTreeSet<&Fills> = reached.iter().map(|(_, f)| f).collect();
         let any_fill = fills.iter().any(|f| !f.is_empty());
         if any_fill && (providers.len() > 1 || fills.len() > 1) {
             refused.push(fill_text(instance));

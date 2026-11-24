@@ -155,9 +155,14 @@ fn one_validator_refuses_in_one_order() {
             module: "typo-ref".to_string(),
             settings: Default::default(),
         });
+    // A canonical 1.6 secret instance states its module (483fa289df: the registry judges the
+    // instance's bound image, not its name); this one names a module nothing provides.
     cfg.secrets.insert(
         "typo-vault".to_string(),
-        busbar_kernel::config::SecretModuleCfg::default(),
+        busbar_kernel::config::SecretModuleCfg {
+            module: "typo-vault".to_string(),
+            ..Default::default()
+        },
     );
     match check(&cfg, &busbar_kernel::config_validate::no_root_rules, false) {
         Err(busbar_kernel::config_validate::Refusal::Plugins(e)) => assert!(

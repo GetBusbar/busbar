@@ -12,24 +12,23 @@ use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_NOT_FOUND, R_UNSUPPORTED};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::{
-    CommittedRec, ConnectAns, IssuedRec, LookupHit, MintedRec, ObsReceipt, ObsScopeAns, RefusalRec,
-    SignedRec, TrustAns, TrustItemState, UsageRec, WorkAns, CONNECT_BEGIN, CONNECT_STATUS,
-    CONN_READY, CONN_REFUSED, DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED, DISTRUST_NONE,
-    DISTRUST_NOT_APPROVED, DISTRUST_UNSIGHTED, FROM_CORE, ISSUE_ONCE, JUDGE_REFUSE_PRIVATE,
-    JUDGE_RESOLVE, LK_CALLER, LK_PREFIX, MINT_ONCE, OBS_ATTACH, OBS_CREATE, OBS_FINAL, OBS_READY,
-    OBS_REFUSED, P_COMMITTED, P_CONNECT, P_ENTITLE, P_ISSUED, P_JUDGED, P_LOOKUP, P_MINTED,
-    P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT,
-    RV_REMOTE, SIGNED_ALGORITHM, SIGNED_VERIFIED, SIGN_JWS_COMPACT, SIGN_JWS_DETACHED,
-    TRUST_SERVES, TRUST_STATE, TS_APPROVED, TS_SIGHTED, WORK_FIND, WORK_LIVE, WORK_OPEN,
-    WORK_SETTLE, WORK_SETTLED,
+    CommittedRec, IssuedRec, LookupHit, ObsReceipt, ObsScopeAns, RefusalRec, SignedRec, TrustAns,
+    TrustItemState, UsageRec, WorkAns, DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED,
+    DISTRUST_NONE, DISTRUST_NOT_APPROVED, DISTRUST_UNSIGHTED, FROM_CORE, ISSUE_ONCE,
+    JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, LK_CALLER, LK_PREFIX, OBS_ATTACH, OBS_CREATE, OBS_FINAL,
+    OBS_READY, OBS_REFUSED, P_COMMITTED, P_ENTITLE, P_ISSUED, P_JUDGED, P_LOOKUP, P_OBSERVED,
+    P_RENDEZVOUS, P_RV_FAILED, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE,
+    SIGNED_ALGORITHM, SIGNED_VERIFIED, SIGN_JWS_COMPACT, SIGN_JWS_DETACHED, TRUST_SERVES,
+    TRUST_STATE, TS_APPROVED, TS_SIGHTED, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE,
+    WORK_SETTLED,
 };
 use busbar_plugin_abi::records::{commit, tag as g, RecPredRec, RecPutRec, Records, Reply, Writer};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
 use super::{
-    DurableDecider, DurableWork, IntentHost, Looked, Namespace, Resolver, TrustItems, WorkDecider,
-    WorkIntent, WorkOutcome,
+    DurableDecider, DurableWork, IntentHost, IssueRecord, Looked, Namespace, Resolver, TrustItems,
+    WorkDecider, WorkIntent, WorkOutcome,
 };
 use crate::plane_driver::port_channels::Held;
 use crate::plane_driver::port_services::ObservationIn;
@@ -131,10 +130,6 @@ enum It {
         scope: Option<[u8; 32]>,
     },
     Observe,
-    Mint {
-        flags: u32,
-        record: Option<&'static [u8]>,
-    },
     Sign {
         flags: u32,
     },
@@ -142,10 +137,6 @@ enum It {
     Issue {
         resource: &'static str,
         record: Option<&'static [u8]>,
-    },
-    Connect {
-        op: u32,
-        return_to: Option<&'static str>,
     },
     Judge {
         dest: &'static str,
@@ -205,7 +196,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                         .unwrap();
                 }
                 sink(PlaneOut::Sight {
-                    party: "github",
+                    party: "example",
                     catalog: *catalog,
                     items: Records::new(nested.as_bytes()),
                 });
@@ -213,19 +204,19 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::TrustServes { item } => sink(PlaneOut::Trust {
                 check: 8,
                 op: TRUST_SERVES,
-                party: "github",
+                party: "example",
                 item: *item,
             }),
             It::TrustState => sink(PlaneOut::Trust {
                 check: 9,
                 op: TRUST_STATE,
-                party: "github",
+                party: "example",
                 item: None,
             }),
             It::TrustOp { op } => sink(PlaneOut::Trust {
                 check: *op,
                 op: *op,
-                party: "github",
+                party: "example",
                 item: Some(("tool", Some([4; 32]))),
             }),
             It::Rendezvous {
@@ -277,18 +268,9 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             }
             It::TrustVerify => sink(PlaneOut::TrustVerify {
                 check: 10,
-                party: "github",
+                party: "example",
                 payload: b"doc",
                 signatures: b"[]",
-            }),
-            It::Mint { flags, record } => sink(PlaneOut::Mint {
-                check: 5,
-                flags: *flags,
-                ttl_s: 60,
-                scope: Some("realtime"),
-                audience: Some("ticket"),
-                prefix: Some("ek_"),
-                record: *record,
             }),
             It::Sign { flags } => sink(PlaneOut::Sign {
                 check: 6,
@@ -301,12 +283,6 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 ttl_s: 600,
                 resource,
                 record: *record,
-            }),
-            It::Connect { op, return_to } => sink(PlaneOut::Connect {
-                check: 7,
-                op: *op,
-                upstream: "github",
-                return_to: *return_to,
             }),
             It::Judge { dest, class, flags } => sink(PlaneOut::Judge {
                 check: 4,
@@ -436,7 +412,6 @@ struct Host {
     granted: Vec<&'static str>,
     verdict: u32,
     refuse: Option<u32>,
-    conn_state: u32,
     distrust: u32,
     signed: (u32, &'static str),
     state_items: Vec<busbar_ports::plane::TrustItem<'static>>,
@@ -445,6 +420,8 @@ struct Host {
     mirrored: Option<&'static str>,
     obs_status: u32,
     work_identity: Mutex<Vec<u8>>,
+    /// The issue outcomes recorded (`IntentHost::issue_recorded`): `outcome reason resource principal`.
+    audited: std::sync::Arc<Mutex<Vec<String>>>,
 }
 
 impl Host {
@@ -454,6 +431,10 @@ impl Host {
 
     fn seen(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
+    }
+
+    fn audited(&self) -> Vec<String> {
+        self.audited.lock().unwrap().clone()
     }
 }
 
@@ -520,6 +501,13 @@ impl IntentHost for Host {
         Box::pin(async move { self.mint_now(m) })
     }
 
+    fn issue_recorded(&self, issue: &IssueRecord<'_>) {
+        self.audited.lock().unwrap().push(format!(
+            "{} {} {} {}",
+            issue.outcome, issue.reason, issue.resource, issue.principal
+        ));
+    }
+
     fn sign<'a>(&'a self, payload: &'a [u8], detached: bool) -> BoxFut<'a, Result<SignedJws, u32>> {
         Box::pin(async move { self.sign_now(payload, detached) })
     }
@@ -575,16 +563,6 @@ impl IntentHost for Host {
         o: &'a ObservationIn<'a>,
     ) -> BoxFut<'a, (u32, Vec<u8>)> {
         Box::pin(async move { self.observe_now(identity, o) })
-    }
-
-    fn connect<'a>(
-        &'a self,
-        op: u32,
-        subject: &'a str,
-        upstream: &'a str,
-        return_to: Option<&'a str>,
-    ) -> BoxFut<'a, (u32, Option<Box<str>>)> {
-        Box::pin(async move { self.connect_now(op, subject, upstream, return_to) })
     }
 }
 
@@ -823,21 +801,6 @@ impl Host {
             String::from_utf8_lossy(o.evidence)
         ));
         (self.obs_status, b"receipt".to_vec())
-    }
-
-    fn connect_now(
-        &self,
-        op: u32,
-        subject: &str,
-        upstream: &str,
-        return_to: Option<&str>,
-    ) -> (u32, Option<Box<str>>) {
-        self.note(format!(
-            "connect op={op} subject={subject} upstream={upstream} return_to={return_to:?}"
-        ));
-        let url = (op == CONNECT_BEGIN && self.conn_state == CONN_READY)
-            .then(|| Box::from("https://idp.example/consent"));
-        (self.conn_state, url)
     }
 }
 
@@ -1234,8 +1197,8 @@ fn the_admission_screen_answers_a_destination_verification_beside_the_grant() {
     let seen = host.seen();
     for read in [
         "entitle",
-        "trust_serves github",
-        "trust_state github",
+        "trust_serves example",
+        "trust_state example",
         "lookup k",
     ] {
         assert!(
@@ -1611,7 +1574,10 @@ fn run_as(
     identity: &[u8],
 ) -> Result<Vec<crate::plane_driver::port_session::Answer>, SessionError> {
     let (mut task, first) = Task::begin(script, &req(), b"", &Quiet)?;
-    let resolver = Resolver::new(host, None).with_principal("alice", identity);
+    // A request its route's chain verified, holding its own seat at its instance's ticket desk.
+    let resolver = Resolver::new(host, None)
+        .with_principal("alice", identity)
+        .with_own_seat(true);
     let mut answers = Vec::new();
     finish(task.resolve(first, &mut answers, &resolver, &Quiet))?;
     Ok(answers)
@@ -1745,69 +1711,6 @@ fn only_piece(script: &Script, flags: u32) -> Vec<u8> {
     got[0].2.clone()
 }
 
-#[test]
-fn mint_seals_a_ticket_for_the_verified_subject_and_answers_minted_with_its_text_and_expiry() {
-    let script = Script {
-        request: vec![It::Mint {
-            flags: MINT_ONCE,
-            record: Some(b"rec"),
-        }],
-        ..Script::default()
-    };
-    let host = Host::default();
-    run_as(&script, &host, b"ID").unwrap();
-    assert_eq!(
-        host.seen(),
-        ["mint subject=alice scope=realtime aud=ticket ttl=60 once=true prefix=ek_ record=3"]
-    );
-    let bytes = only_piece(&script, P_MINTED);
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::MINTED);
-    let (ans, text) = rec.pod_tail::<MintedRec>().unwrap();
-    assert_eq!(
-        (ans.check, ans.status, ans.expires_at_s, text),
-        (5, 0, 1234, &b"ek_bbt1.xyz"[..])
-    );
-}
-
-#[test]
-fn mint_with_no_verified_subject_is_denied_and_the_host_is_never_asked() {
-    let script = Script {
-        request: vec![It::Mint {
-            flags: 0,
-            record: None,
-        }],
-        ..Script::default()
-    };
-    let host = Host::default();
-    run(&script, &host, None).unwrap();
-    assert!(host.seen().is_empty());
-    let bytes = only_piece(&script, P_MINTED);
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    let (ans, text) = rec.pod_tail::<MintedRec>().unwrap();
-    assert_eq!((ans.status, ans.expires_at_s, text.len()), (R_DENIED, 0, 0));
-}
-
-#[test]
-fn a_mint_the_host_refuses_answers_its_generic_code_and_no_ticket() {
-    let script = Script {
-        request: vec![It::Mint {
-            flags: 0,
-            record: None,
-        }],
-        ..Script::default()
-    };
-    let host = Host {
-        refuse: Some(R_UNSUPPORTED),
-        ..Host::default()
-    };
-    run_as(&script, &host, b"ID").unwrap();
-    let bytes = only_piece(&script, P_MINTED);
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    let (ans, text) = rec.pod_tail::<MintedRec>().unwrap();
-    assert_eq!((ans.status, text.len()), (R_UNSUPPORTED, 0));
-}
-
 /// The resource the issue intents of these tests name: a member of a plane-declared kind.
 const RESOURCE: &str = "streams:test-model";
 
@@ -1898,6 +1801,159 @@ fn the_anonymous_principal_is_never_issued_a_credential() {
     assert_eq!(issued(&script), (9, R_DENIED, 0, Vec::new()));
 }
 
+/// A credential is issued only for a request that holds its own seat at its plane instance's ticket
+/// desk. The seat is keyed by subject, so without this a request a ticket admitted (which holds
+/// none) would be issued one whenever another request of its subject is served on the instance: a
+/// ticket would mint the next one. Refused before the grant or the ticket store is asked, audited.
+#[test]
+fn a_request_without_its_own_seat_is_denied_and_nothing_is_minted() {
+    let script = issue(Some(b"rec"));
+    let host = Host {
+        granted: vec![RESOURCE],
+        ..Host::default()
+    };
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    let resolver = Resolver::new(&host, None)
+        .with_principal("alice", b"ID")
+        .with_own_seat(false);
+    finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
+    assert!(
+        host.seen().is_empty(),
+        "neither the grant nor the ticket store is asked: {:?}",
+        host.seen()
+    );
+    assert_eq!(issued(&script), (9, R_DENIED, 0, Vec::new()));
+    assert_eq!(
+        host.audited(),
+        ["denied no_own_seat streams:test-model alice"]
+    );
+}
+
+/// Every issue is recorded (`IntentHost::issue_recorded`: its audit row and its metric), the
+/// credential issued and each refusal alike, never the credential text.
+#[test]
+fn an_issued_credential_and_each_refused_one_are_recorded() {
+    let host = Host {
+        granted: vec![RESOURCE],
+        ..Host::default()
+    };
+    run_as(&issue(Some(b"rec")), &host, b"ID").unwrap();
+    assert_eq!(host.audited(), ["issued issued streams:test-model alice"]);
+
+    let host = Host {
+        granted: vec!["streams:other-model"],
+        ..Host::default()
+    };
+    run_as(&issue(Some(b"rec")), &host, b"ID").unwrap();
+    assert_eq!(
+        host.audited(),
+        ["denied not_granted streams:test-model alice"]
+    );
+
+    let host = Host {
+        granted: vec![RESOURCE],
+        refuse: Some(R_UNSUPPORTED),
+        ..Host::default()
+    };
+    run_as(&issue(None), &host, b"ID").unwrap();
+    assert_eq!(
+        host.audited(),
+        ["denied store_refused streams:test-model alice"]
+    );
+
+    let host = Host {
+        granted: vec![RESOURCE],
+        ..Host::default()
+    };
+    let script = issue(None);
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    let anonymous = Resolver::new(&host, None)
+        .with_principal(crate::auth::native_chain::ANONYMOUS, b"ID")
+        .with_own_seat(true);
+    finish(task.resolve(first, &mut Vec::new(), &anonymous, &Quiet)).unwrap();
+    assert_eq!(
+        host.audited(),
+        [format!(
+            "denied anonymous streams:test-model {}",
+            crate::auth::native_chain::ANONYMOUS
+        )]
+    );
+}
+
+/// The recorded `busbar_credential_issues_total` for `outcome` and `reason`.
+fn issues_counted(outcome: &str, reason: &str) -> u64 {
+    crate::snapshot::snapshot()
+        .expect("the actual recorder is installed")
+        .iter()
+        .flat_map(|family| &family.samples)
+        .filter(|sample| {
+            sample.name == "busbar_credential_issues_total"
+                && sample
+                    .labels
+                    .iter()
+                    .any(|(k, v)| k == "outcome" && v == outcome)
+                && sample
+                    .labels
+                    .iter()
+                    .any(|(k, v)| k == "reason" && v == reason)
+        })
+        .map(|sample| {
+            sample
+                .value
+                .parse::<f64>()
+                .expect("a numeric sample")
+                .round() as u64
+        })
+        .sum()
+}
+
+/// An issue's record is one audit row in the audit sink (action `credential.issue`, the resource,
+/// the outcome, the subject) and one count on `busbar_credential_issues_total` by outcome and
+/// reason: for the credential issued, for core's own refusal, and for a DATA unit's not-trusted one.
+#[test]
+fn an_issue_record_writes_its_audit_row_and_counts_it() {
+    crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    #[derive(Default)]
+    struct Rows(Mutex<Vec<String>>);
+    impl crate::plane_driver::AuditSink for Rows {
+        fn record(&self, action: &str, resource: &str, outcome: &'static str, principal: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{action} {resource} {outcome} {principal}"));
+        }
+    }
+    let rows = Rows::default();
+    for (outcome, reason) in [
+        ("issued", "issued"),
+        ("denied", "no_own_seat"),
+        ("not_trusted", "before_forward"),
+    ] {
+        let before = issues_counted(outcome, reason);
+        super::record_issue(
+            &rows,
+            &IssueRecord {
+                resource: RESOURCE,
+                principal: "alice",
+                outcome,
+                reason,
+            },
+        );
+        assert!(
+            issues_counted(outcome, reason) > before,
+            "{outcome} {reason}: counted"
+        );
+    }
+    assert_eq!(
+        *rows.0.lock().unwrap(),
+        [
+            "credential.issue streams:test-model issued alice",
+            "credential.issue streams:test-model denied alice",
+            "credential.issue streams:test-model not_trusted alice",
+        ]
+    );
+}
+
 #[test]
 fn an_issue_the_ticket_store_refuses_answers_its_generic_code_and_no_credential() {
     let script = issue(None);
@@ -1963,67 +2019,11 @@ fn sign_answers_a_compact_jws_or_the_detached_pieces_or_a_refusal() {
 }
 
 #[test]
-fn connect_runs_as_the_verified_subject_and_answers_the_state_and_the_begin_url() {
-    let connect = |op: u32, subject: bool| {
-        let script = Script {
-            request: vec![It::Connect {
-                op,
-                return_to: Some("/done"),
-            }],
-            ..Script::default()
-        };
-        let host = Host {
-            conn_state: CONN_READY,
-            ..Host::default()
-        };
-        if subject {
-            run_as(&script, &host, b"ID").unwrap();
-        } else {
-            run(&script, &host, None).unwrap();
-        }
-        (host.seen(), only_piece(&script, P_CONNECT))
-    };
-    let (seen, bytes) = connect(CONNECT_BEGIN, true);
-    assert_eq!(
-        seen,
-        ["connect op=1 subject=alice upstream=github return_to=Some(\"/done\")"]
-    );
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::CONNECT_ANS);
-    let (ans, url) = rec.pod_tail::<ConnectAns>().unwrap();
-    assert_eq!(
-        (ans.check, ans.state, url),
-        (7, CONN_READY, &b"https://idp.example/consent"[..])
-    );
-
-    // STATUS carries no URL.
-    let (_, bytes) = connect(CONNECT_STATUS, true);
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    let (ans, url) = rec.pod_tail::<ConnectAns>().unwrap();
-    assert_eq!((ans.state, url.len()), (CONN_READY, 0));
-
-    // No verified subject: refused here, the host never asked.
-    let (seen, bytes) = connect(CONNECT_BEGIN, false);
-    assert!(seen.is_empty());
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    let (ans, url) = rec.pod_tail::<ConnectAns>().unwrap();
-    assert_eq!((ans.state, url.len()), (CONN_REFUSED, 0));
-}
-
-#[test]
-fn minted_signed_and_connect_pieces_come_after_entitle_and_judged_in_the_if_order() {
+fn the_signed_piece_comes_after_entitle_and_judged_in_the_if_order() {
     let script = Script {
         request: vec![
-            It::Connect {
-                op: CONNECT_STATUS,
-                return_to: None,
-            },
             It::Sign {
                 flags: SIGN_JWS_COMPACT,
-            },
-            It::Mint {
-                flags: 0,
-                record: None,
             },
             It::Judge {
                 dest: "example.com",
@@ -2036,7 +2036,7 @@ fn minted_signed_and_connect_pieces_come_after_entitle_and_judged_in_the_if_orde
     };
     run_as(&script, &Host::default(), b"ID").unwrap();
     let kinds: Vec<u32> = script.got().iter().map(|p| p.1).collect();
-    assert_eq!(kinds, [P_ENTITLE, P_JUDGED, P_MINTED, P_SIGNED, P_CONNECT]);
+    assert_eq!(kinds, [P_ENTITLE, P_JUDGED, P_SIGNED]);
 }
 
 fn trust_answers(bytes: &[u8]) -> Vec<(u32, u32, Vec<u8>)> {
@@ -2072,8 +2072,8 @@ fn a_sighting_is_recorded_before_the_trust_of_the_same_answer_is_judged() {
     assert_eq!(
         host.seen(),
         [
-            "sight github catalog=true items=2",
-            "trust_serves github item=Some((\"tool\", false))"
+            "sight example catalog=true items=2",
+            "trust_serves example item=Some((\"tool\", false))"
         ]
     );
     let bytes = only_piece(&script, P_TRUST);
@@ -2132,9 +2132,9 @@ fn trust_serves_state_and_verify_answer_one_trust_ans_each_in_intent_order() {
     assert_eq!(
         host.seen(),
         [
-            "trust_verify github doc []",
-            "trust_state github",
-            "trust_serves github item=Some((\"tool\", true))"
+            "trust_verify example doc []",
+            "trust_state example",
+            "trust_serves example item=Some((\"tool\", true))"
         ]
     );
     let bytes = only_piece(&script, P_TRUST);
@@ -2228,13 +2228,9 @@ fn a_host_with_no_service_installed_answers_fail_closed() {
     }))
     .is_err());
     assert!(finish(host.sign(b"x", false)).is_err());
-    assert_eq!(
-        finish(host.connect(CONNECT_STATUS, "alice", "github", None)).0,
-        CONN_REFUSED
-    );
-    assert_ne!(host.trust_serves("github", None), DISTRUST_NONE);
+    assert_ne!(host.trust_serves("example", None), DISTRUST_NONE);
     let mut items = TrustItems::default();
-    let (verdict, root) = host.trust_state("github", &mut items);
+    let (verdict, root) = host.trust_state("example", &mut items);
     assert_ne!(verdict, DISTRUST_NONE);
     assert!(items.is_empty());
     assert!(
@@ -2242,10 +2238,10 @@ fn a_host_with_no_service_installed_answers_fail_closed() {
         "a missing trust service cannot supply a root"
     );
     assert_ne!(
-        host.trust_verify("github", b"d", b"[]", &mut String::new()),
+        host.trust_verify("example", b"d", b"[]", &mut String::new()),
         SIGNED_VERIFIED
     );
-    assert!(finish(host.sight("github", None, &[])).is_err());
+    assert!(finish(host.sight("example", None, &[])).is_err());
 }
 
 fn refusal_of_piece(bytes: &[u8]) -> (u32, u32, String) {
@@ -2495,19 +2491,12 @@ fn p_observed_comes_after_p_committed_and_before_p_work() {
                 flags: RV_ACCEPT,
                 description: "o",
             },
-            It::Connect {
-                op: CONNECT_STATUS,
-                return_to: None,
-            },
         ],
         ..Script::default()
     };
     run_as(&script, &Host::default(), b"ID").unwrap();
     let kinds: Vec<u32> = script.got().iter().map(|p| p.1).collect();
-    assert_eq!(
-        kinds,
-        [P_COMMITTED, P_OBSERVED, P_WORK, P_CONNECT, P_RENDEZVOUS]
-    );
+    assert_eq!(kinds, [P_COMMITTED, P_OBSERVED, P_WORK, P_RENDEZVOUS]);
 }
 
 #[test]
@@ -2770,7 +2759,7 @@ mod trust_relay {
 
         assert_eq!(
             host.seen(),
-            ["trust_serves github item=Some((\"tool\", true))"],
+            ["trust_serves example item=Some((\"tool\", true))"],
             "no relayed decision reaches the host: only the genuine read was asked"
         );
         let answers = trust_answers(&only_piece(&script, P_TRUST));
@@ -2834,7 +2823,7 @@ mod trust_relay {
 
             assert_eq!(
                 host.seen(),
-                ["trust_serves github item=Some((\"tool\", true))"],
+                ["trust_serves example item=Some((\"tool\", true))"],
                 "{case}: no decision reaches the host, only the genuine read"
             );
             assert_eq!(
@@ -2943,7 +2932,7 @@ fn no_screen_reads_after_its_held_write() {
     assert!(host.seen().is_empty());
 }
 
-/// MCP-SESSION-SCREEN: a request in an MCP session renews its session record (a STORE) in the same
+/// MCP-SESSION-SCREEN: a request in a session renews its session record (a STORE) in the same
 /// answer that asks its grant (ENTITLE) and reads other records (LOOKUP). On a route that binds no
 /// hook, the pending admission's screen answers the reads now and holds the write to the open unit:
 /// no read can see what the held write changes, so answering it first is what the plane would see

@@ -97,7 +97,7 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    // ROOT-TERM-CUT: the card and the per-request fee are the LLM plane's own, in its `pools` block.
+    // ROOT-TERM-CUT: the card and the per-request fee belong to the metered plane, in its `pools` block.
     document["pools"]["rate_card"] =
         json::to_value(&rate_card).expect("serialize the original token rates");
     document["pools"]["fees"] = json::json!({"per_request": 1});
@@ -151,7 +151,7 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
         ..Default::default()
     };
 
-    // A priced llm unit is metered on the plane's qualified lane, and the usage read keys it there.
+    // A priced unit is metered on the plane's qualified lane, and the usage read keys it there.
     let model_1 = super::admin_usage_history::llm_lane("model-1");
     let model_2 = super::admin_usage_history::llm_lane("model-2");
     gov.record_metering(&minted.id, &model_1, "vendor-a", Some(&usage), now);
@@ -198,21 +198,16 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
     );
     assert_eq!(body["total"]["spend_micros"], 1_030_000);
 
+    // PS-4 (c61379306e): a row is reported under its member, less the plane of its qualified lane.
     let by_member = body["by_member"].as_array().unwrap();
     assert_eq!(by_member.len(), 2, "{by_member:?}");
-    let x = by_member
-        .iter()
-        .find(|m| m["member"] == model_1.as_str())
-        .unwrap();
+    let x = by_member.iter().find(|m| m["member"] == "model-1").unwrap();
     assert_eq!(x["provider"], "vendor-a");
     assert_eq!(x["requests"], 2);
     assert_eq!(x["classes"]["input"]["count"], 1400);
 
     assert_eq!(x["spend_micros"], 1_020_000);
-    let z = by_member
-        .iter()
-        .find(|m| m["member"] == model_2.as_str())
-        .unwrap();
+    let z = by_member.iter().find(|m| m["member"] == "model-2").unwrap();
     assert_eq!(
         z["requests"], 1,
         "a flat (zero-token) response still counts"

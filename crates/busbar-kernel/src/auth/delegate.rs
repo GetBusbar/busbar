@@ -37,26 +37,14 @@ use axum::response::{IntoResponse, Response};
 use crate::diagnostics::Diagnostic;
 use crate::governance::delegate_mint::{CallerOrigin, DelegateRequest, MintCaller, MintRefusal};
 use crate::governance::delegate_revoke::RevokeRefusal;
-use crate::governance::delegate_token::DelegateScopes;
-use crate::governance::signing::AudienceRule;
 
-/// `POST /auth/delegate`'s body. No `labels`: a delegate's labels are its root's.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DelegateBody {
-    scopes: DelegateScopes,
-    ttl_secs: u64,
-    #[serde(default)]
-    audience: Option<String>,
-    #[serde(default)]
-    spend_ceiling_micros: Option<u64>,
-}
+use crate::governance::signing::AudienceRule;
 
 /// The once-shown mint answer. The token is in this body and nowhere else: never logged.
 #[derive(serde::Serialize)]
 struct Minted<'a> {
     id: &'a str,
-    token: &'a str,
+    token: &'a busbar_contract::secure::SecureString,
     exp: u64,
 }
 
@@ -165,7 +153,8 @@ pub(crate) async fn mint(
         Ok(caller) => caller,
         Err(answer) => return answer,
     };
-    let Ok(body) = busbar_contract::json::parse::<DelegateBody>(caller.snapshot.body()) else {
+    let Ok(request) = busbar_contract::json::parse::<DelegateRequest>(caller.snapshot.body())
+    else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let signer = app
@@ -177,12 +166,6 @@ pub(crate) async fn mint(
     };
     let Some(keyset) = material.delegates() else {
         return mint_refused_signer();
-    };
-    let request = DelegateRequest {
-        scopes: body.scopes,
-        ttl_secs: body.ttl_secs,
-        audience: body.audience,
-        spend_ceiling_micros: body.spend_ceiling_micros,
     };
     let minted = gov.mint_delegate(
         keyset,

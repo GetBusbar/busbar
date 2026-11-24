@@ -13,7 +13,7 @@
 //!
 //! Each test drives one whole session (`port_serve::run_session`) over a real pending admission
 //! whose money records what it was asked for and refuses (402): the question is what is admitted,
-//! and whether anything is, before any money. The plane is scripted as plane-llm's stored
+//! and whether anything is, before any money. The plane is scripted as a model plane's stored
 //! interaction: the hit names the model, a miss is the plane's own 404.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -42,7 +42,7 @@ const MODEL: &str = "m";
 /// The old continuation's own ceiling on its wait (`LOOKUP_CEILING`), which the port path's record
 /// calls keep (`Namespace::caller`): the request's deadline in these tests.
 const DEADLINE: Duration = Duration::from_secs(30);
-/// One anonymous session's server-issued handle (an `Mcp-Session-Id`: 16 random bytes as hex).
+/// One anonymous session's server-issued handle (a session-header value: 16 random bytes as hex).
 const MINE: &str = "6f1c0e5a9d2b47c38e104a7f5b9d2c61";
 /// Another anonymous session's handle: guessed, or another caller's.
 const FOREIGN: &str = "0b7e2f4c6a8d4e1f9a3c5b7d9e1f2a4c";
@@ -62,7 +62,7 @@ impl Drop for Held {
     }
 }
 
-/// plane-llm's authenticated route: `request` looks the caller's record up; the `P_LOOKUP` piece
+/// A model plane's authenticated route: `request` looks the caller's record up; the `P_LOOKUP` piece
 /// that carries it is answered with the deferred FORWARD to the model it names, a miss with the
 /// plane's own 404.
 #[derive(Default)]
@@ -72,7 +72,7 @@ struct Interactions {
     dropped: Arc<AtomicUsize>,
     ended: AtomicUsize,
     upstreams: AtomicUsize,
-    /// The server-issued handle the request presents (an `Mcp-Session-Id`), stated as HANDLE
+    /// The server-issued handle the request presents (a session header), stated as HANDLE
     /// before the lookup.
     handle: Option<&'static str>,
 }
@@ -292,6 +292,14 @@ fn routes() -> RequestRoutes {
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".into()],
             group_paths: vec!["/*".into()],
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            want_keys: vec!["context_max".into()],
+            settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
         }],
     )
     .unwrap();
@@ -359,7 +367,7 @@ fn request(unit: u64, key: VirtualKey) -> Request {
     };
     let allocation = RequestAllocation::new(
         context.clone(),
-        Arc::new(crate::cost::CostModel::resolve_parts(
+        Arc::new(crate::cost::CostBasis::resolve_parts(
             None,
             0,
             &Default::default(),
@@ -825,15 +833,15 @@ async fn authenticated_route_lookup_is_bounded_by_the_request_deadline() {
     assert_eq!(*plane.looked.lock().unwrap(), [true]);
 }
 
-/// What a plane states in its `request` answer on a route that binds no hook, as plane-mcp does
+/// What a plane states in its `request` answer on a route that binds no hook, as a session plane does
 /// for a session it opens and for a retry that redeems the state of its caller's ask
 /// (CF8-MCP-HOOKPREREQ).
 #[derive(Clone, Copy)]
 enum Opening {
-    /// A session revision's `initialize`: the handle it mints (HANDLE), the session record in that
+    /// A session's opening request: the handle it mints (HANDLE), the session record in that
     /// scope (STORE) and the answer naming it (RESPOND), in one answer.
     HandleStoreRespond,
-    /// A `prompts/get` retry carrying `inputResponses` and `requestState`: the ask's record is
+    /// A retry carrying its answers and its saved state: the ask's record is
     /// redeemed once (a predicated COMMIT in the caller's scope) and the plane answers when it is
     /// told the outcome; nothing else is stated yet.
     Redeem,
@@ -1016,3 +1024,8 @@ async fn a_route_with_no_hook_admits_a_retry_that_redeems_its_ask_before_answeri
     assert!(host.asked.lock().unwrap().is_empty(), "nothing was read");
     assert_eq!(plane.upstreams.load(Ordering::SeqCst), 0);
 }
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;

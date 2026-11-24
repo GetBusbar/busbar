@@ -744,7 +744,7 @@ mod tests {
         let mut signature = Vec::new();
         bootstrap.sign(&preimage, &mut signature).unwrap();
         let signed_by = bootstrap.public_key().key_id.as_bytes();
-        let linked_ms = 1_700_000_000_000u64;
+        let chained_ms = 1_700_000_000_000u64;
         let fingerprint = busbar_contract::crypto::sha256(&framed(&[
             b"busbar.audit.notary_key.record.v2",
             &node.to_be_bytes(),
@@ -753,7 +753,7 @@ mod tests {
             &public.bytes,
             signed_by,
             &signature,
-            &linked_ms.to_be_bytes(),
+            &chained_ms.to_be_bytes(),
             &seq.to_be_bytes(),
             &prev,
         ]));
@@ -763,7 +763,7 @@ mod tests {
             .num(seq)
             .bytes(&prev)
             .bytes(&fingerprint)
-            .num(linked_ms)
+            .num(chained_ms)
             .num(node)
             .bytes(key_id)
             .bytes(sig_alg)

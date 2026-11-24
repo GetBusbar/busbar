@@ -998,8 +998,11 @@ impl Prepared {
 
         // The boot's one request admission (`limits.max_inbound_concurrent`): the node's terminal book
         // is funded from it before anything enters, and both listeners admit under it, as at boot.
+        // The node is the process's own (`plane_node::node`), as `main` serves on it: every GovState
+        // the root builds hands its fee captures to that node (`RootRules::fee_debt_owner`), so on a
+        // private node an admitted unit's fee join never completed and the unit never retired.
         let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
-        let node = Arc::new(crate::root::plane_node::Node::new());
+        let node = crate::root::plane_node::node();
         node.rebind_terminal_storage(&budget);
         if let Some(book) = &book {
             node.bind_book(Arc::clone(&book.durability));
@@ -1136,6 +1139,17 @@ impl Prepared {
         // The key replay cache the mounted surface answers mints and rotations from, kept with the
         // deployment so a test meets the very cache the served surface reads.
         let replays = Arc::new(busbar_core_admin::keys::KeyReplayCache::new());
+        // A test's wrap goes on the router the admin unit dispatches to: over the money book every
+        // admin request runs as its unit's own spawned task (`units_admin::mount_node`, custody
+        // through client cancellation), so a layer on the outer door ran outside the task the
+        // handlers run in and its task-local scope (a capture-time observer) never reached them.
+        let admin_router = match wrap_admin {
+            Some(wrap) => wrap(admin_router),
+            None => admin_router,
+        };
+        // main's install of this build's admin API document (the mount below installs it too; a
+        // deployment without a money book serves its admin router unmounted).
+        crate::install_admin_openapi();
         // The node routes mount over the money book, as at boot (none without one).
         let admin_router = match &book {
             Some(book) => crate::root::units_admin::mount_node(
@@ -1152,12 +1166,24 @@ impl Prepared {
             .expect("admit the admin node routes over the Store"),
             None => admin_router,
         };
-        let admin_router = match wrap_admin {
-            Some(wrap) => wrap(admin_router),
-            None => admin_router,
-        };
 
-        // After `Ready`, as at boot: the planes start and the audit notary signs the money book.
+        // After `Ready`, as at boot (`main.rs`): the budget flusher (it confirms each unit's money
+        // checkpoint and enters the fee-debt association, without which an admitted native unit
+        // never retires from the node book), then the planes start and the audit notary signs the
+        // money book.
+        let (shutdown, _) = tokio::sync::broadcast::channel::<()>(1);
+        let drain_clock = busbar_kernel::governance::drain::DrainClock::new(
+            busbar_kernel::governance::drain::DRAIN_TIMEOUT,
+        );
+        let budget_flusher = handle.load().governance.clone().map(|gov| {
+            tokio::spawn(busbar_kernel::governance::run_budget_flusher(
+                gov,
+                shutdown.subscribe(),
+                Some(Arc::clone(&handle)),
+                Some(Arc::clone(&drain_clock)),
+                None,
+            ))
+        });
         busbar_kernel::boot::start_planes(&handle).expect("start the deployment's planes");
         if let Some((audit, book)) = book
             .as_ref()
@@ -1171,9 +1197,7 @@ impl Prepared {
             });
             audit.start_notary(
                 resolution.deploy.audit.seal_every,
-                busbar_kernel::governance::drain::DrainClock::new(
-                    busbar_kernel::governance::drain::DRAIN_TIMEOUT,
-                ),
+                Arc::clone(&drain_clock),
                 floor,
                 Arc::clone(&book.durability),
             );
@@ -1181,10 +1205,10 @@ impl Prepared {
         served.spawn_ticks();
 
         // One native listener per planned bind, each on a fresh loopback socket.
-        let (shutdown, _) = tokio::sync::broadcast::channel::<()>(1);
         let mut admin = None;
         let mut data = None;
         let mut tasks = vec![flusher];
+        tasks.extend(budget_flusher);
         for bind in plan.binds() {
             let supplier = plan
                 .supplier(&bind.at)
@@ -1205,10 +1229,10 @@ impl Prepared {
                     },
                     Arc::new(crate::root::serve::native_slot),
                     crate::root::listener_native::NativeLimits {
-                        max_connections: crate::ROOT_BIND_LIMITS.max_conns,
+                        max_connections: crate::root_bind_limits().max_conns,
                         body_bytes: body_max,
                         stall_ms: None,
-                        handshake_timeout: crate::ROOT_BIND_LIMITS.handshake_timeout,
+                        handshake_timeout: crate::root_bind_limits().handshake_timeout,
                         request_timeout: Duration::from_secs(
                             cfg.limits.request_body_read_timeout_secs,
                         ),
@@ -1227,9 +1251,11 @@ impl Prepared {
                 (true, other) => panic!("unsupported native listener slot {other}"),
                 (false, _) => "127.0.0.1:0",
             };
-            let listener =
-                busbar_core_connector::listen::Listening::bind_stream(at, crate::ROOT_BIND_LIMITS)
-                    .expect("bind the listener's loopback socket");
+            let listener = busbar_core_connector::listen::Listening::bind_stream(
+                at,
+                crate::root_bind_limits(),
+            )
+            .expect("bind the listener's loopback socket");
             let addr = listener.local_addr();
             let task = tokio::spawn(crate::serve_listener(
                 listener,
@@ -1345,7 +1371,7 @@ mod native_candidate_factory_tests {
         std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the signing key");
         let trusted = plugins::trusted_config(&directory);
         let operator = bind_operator(&trusted);
-        let mut document = serde_json::json!({
+        let mut document = busbar_contract::json::json!({
             "providers": {},
             "groups": {},
             "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
@@ -1353,7 +1379,7 @@ mod native_candidate_factory_tests {
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         });
-        document["identity-providers"][operator] = serde_json::json!({
+        document["identity-providers"][operator] = busbar_contract::json::json!({
             "module": operator,
             "settings": { "sha256": plugins::operator_sha256_of(&operator_token) }
         });

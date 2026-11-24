@@ -86,9 +86,26 @@ const API_REVISION_DIGESTS: &[(u32, &str)] = &[
         19,
         "90fc9c556514cdff950decb7b451c5a07278e65a4271dcce33e3449e57506f66",
     ),
+    (
+        20,
+        "375aaf17540531bebadd708b13b3bb4bf32737d67a95bd24c8c0f848a40c6ff8",
+    ),
+    (
+        21,
+        "081477071a2c47465e7010ecea8392224dcc6565135cc25b33e866220b97f14c",
+    ),
+    (
+        22,
+        "2bbe7bc18365bfb7bff91fcbf2551500a6aa2e339def55dfa9b9acac82b6c68e",
+    ),
 ];
 
-const COMMITTED_OPENAPI: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/v1/json/openapi.json");
+/// The committed document, published by the default distribution, which embeds and installs it
+/// (dist/default/Cargo.toml `[package.metadata.busbar.admin-openapi]`).
+const COMMITTED_OPENAPI: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../dist/default/openapi.json"
+);
 
 /// Members that are prose wherever they are a schema or operation keyword. Inside a
 /// `properties` map the same words are member names, which are shape.
@@ -206,3 +223,8 @@ fn prose_does_not_move_the_revision_but_shape_does() {
         "a member named like a prose keyword is shape"
     );
 }
+
+/// The declared-words guard (GENERIC-MEMBERS section 5.4) over the same committed document: green today, must
+/// stay green.
+#[path = "../../json/tests/declared_words_surface.rs"]
+mod declared_words_surface;

@@ -5,10 +5,10 @@
 
 use serde::Deserialize;
 
-/// One hook-reported metric entry — a Prometheus/OpenMetrics-shaped observation (parsed liberally;
+/// One hook-reported metric entry — a metrics-exposition-shaped observation (parsed liberally;
 /// a malformed ENTRY is dropped whole, never the reply). This is the FROZEN metrics shape: a hook
 /// reports its operational data (a prompt compressor's tokens-saved, a router's decision latency)
-/// and busbar surfaces it on the admin API + Prometheus for any dashboard. Beyond `name`+`type`
+/// and busbar surfaces it on the admin API + the metrics exporter for any dashboard. Beyond `name`+`type`
 /// everything is optional, so the simplest hook sends `{name, type, value}` and a rich one uses the
 /// rest. Modeled as an ARRAY (not a name→value map) precisely so several entries can share a `name`
 /// and differ by `labels` — the per-dimension breakdown (per-strategy, per-model) a flat map cannot
@@ -28,23 +28,23 @@ pub struct HookMetric {
     /// count. The reader accepts an absent value as zero for compatibility with hook reports.
     #[serde(default)]
     pub value: f64,
-    /// PROMETHEUS-STYLE DIMENSIONS (the per-strategy / per-model breakdown a dashboard drills into).
+    /// METRIC DIMENSIONS (the per-strategy / per-model breakdown a dashboard drills into).
     /// Several entries may share `name` and differ here. Keys `^[a-z][a-z0-9_]{0,63}$`, values
     /// sanitized ≤ 64 chars; ≤ [`MAX_METRIC_LABELS`] pairs (excess/invalid pairs dropped).
     #[serde(default)]
     pub labels: Option<std::collections::BTreeMap<String, String>>,
     /// A `type: histogram` reported as a SUMMARY — precomputed quantiles (p50/p95/p99, what a mean
     /// hides). Keys are quantiles in `[0,1]` as strings (`"0.95"`), values finite. The alternative,
-    /// for a hook that can bucket its samples, is `buckets` (a native Prometheus histogram). A hook
-    /// sends whichever it can produce; both render on the Prometheus scrape.
+    /// for a hook that can bucket its samples, is `buckets` (a native bucketed histogram). A hook
+    /// sends whichever it can produce; both render on the metrics scrape.
     #[serde(default)]
     pub quantiles: Option<std::collections::BTreeMap<String, f64>>,
-    /// A `type: histogram` reported as a native PROMETHEUS HISTOGRAM — keys are `le` upper bounds as
+    /// A `type: histogram` reported as a native BUCKETED HISTOGRAM — keys are `le` upper bounds as
     /// strings (`"0.5"`, `"0.01"`, `"+Inf"`), values are the CUMULATIVE observation count at or below
     /// that bound (monotonic non-decreasing, the top bound holding `value`). Rendered as
     /// `name_bucket{le="…"}` + `name_count`, so a consumer can `histogram_quantile()` over it exactly
-    /// as it would any Prometheus histogram — which is what lets a dashboard built for a hook's
-    /// upstream tool (e.g. a compression tool's own `*_bucket` panels) work unchanged against busbar.
+    /// as it would any bucketed histogram — which is what lets a dashboard built for a hook's
+    /// upstream component (e.g. a compression filter's own `*_bucket` panels) work unchanged against busbar.
     /// Preferred over `quantiles` when both are present.
     #[serde(default)]
     pub buckets: Option<std::collections::BTreeMap<String, f64>>,

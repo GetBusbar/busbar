@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! `no-serde-json` (DEP-3, SERDE-JSON-EXIT §4 MR 6/7, #162): JSON is sonic-rs through
-//! `busbar_contract::json`, so no first-party Rust file under `crates/`, `dist/`, `tools/` or
-//! `testing/` names the `serde_json` crate (production and tests alike), and no first-party manifest
+//! `busbar_contract::json`, so no first-party Rust file under the first-party source trees (crates, dist, the repo's utility crates,
+//! testing) names the `serde_json` crate (production and tests alike), and no first-party manifest
 //! there depends on it. A third-party crate may still pull serde_json in; cargo-deny's `wrappers`
 //! row governs that, not this check.
 //!

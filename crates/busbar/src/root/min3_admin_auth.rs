@@ -81,7 +81,9 @@ pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(
         // A responder never identifies: it is no admin position (`refuse_responder_authority`).
         if chains.contains_key(name)
             || unset.contains(name)
-            || instance.opened.methods & busbar_plugin_abi::auth::M_VERIFY == 0
+            || instance.opened.methods
+                & (busbar_plugin_abi::auth::M_VERIFY | busbar_plugin_abi::auth::M_VERIFY_IO)
+                == 0
             || instance.opened.port.responder().is_some()
         {
             continue;
@@ -177,7 +179,9 @@ pub(crate) fn owners(
         name: &opened.who.name,
         id: opened.who.instance,
         kind: opened.port.issued_kind(),
-        verifies: opened.methods & busbar_plugin_abi::auth::M_VERIFY != 0,
+        verifies: opened.methods
+            & (busbar_plugin_abi::auth::M_VERIFY | busbar_plugin_abi::auth::M_VERIFY_IO)
+            != 0,
     });
     let grants = resolve_grants(&config.issued_kinds, instances, credentials.installed())?;
     let policy = config.verdict_cache.checked().map_err(str::to_owned)?;

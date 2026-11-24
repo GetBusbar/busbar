@@ -78,6 +78,10 @@ pub struct GroupBucket {
     /// Total-token cap per window (`{ tokens: N, per: <window> }`), if any. Best-effort: tokens
     /// land post-response, so the cap blocks the NEXT request once crossed.
     pub tokens_cap: Option<u64>,
+    /// Every count cap this bucket enforces, keyed by the limit metric's own word (minimum per
+    /// name when several limits name it). The bridged sum's entry mirrors [`Self::tokens_cap`]; a
+    /// cap on any other unit is held here only.
+    pub unit_caps: smallvec::SmallVec<[(&'static str, u64); 2]>,
     /// Spend cap per window (`{ budget: N, per: <window> }`) in abstract cents, if any. Derived at
     /// check time from the cell's token ledger x the current rate card (+ the flat per-request
     /// fee x requests).
@@ -94,12 +98,111 @@ pub struct GroupBucket {
     /// `true` when the governing (minimum) budget limit of this bucket declared `on_exhaustion:
     /// finish`: a live session or stream unit it runs dry on finishes instead of being cut.
     pub budget_finish: bool,
+    /// Every budget this bucket enforces on a unit of the one list (`{ budget: N, of: <unit>,
+    /// per: <window> }`), one per unit name in the order first named: the minimum cap when several
+    /// limits name the unit, with that governing limit's `downgrade_to` and `on_exhaustion`, as
+    /// [`Self::budget_cap`] keeps them for money. Money is never here.
+    pub unit_budgets: smallvec::SmallVec<[UnitBudget; 1]>,
     /// `bucket_id`, `scope`'s value and `downgrade_to`'s value as shared text, made once when the
     /// rates are resolved: a charge, a refusal or a unit's target names the bucket by sharing
     /// these, never by copying them.
     pub(crate) id_text: Text,
     pub(crate) scope_text: Option<Text>,
     pub(crate) downgrade_text: Option<Text>,
+}
+
+impl GroupBucket {
+    /// The count cap this bucket enforces on the unit named `total`, if any.
+    pub fn unit_cap(&self, total: &str) -> Option<u64> {
+        unit_cap_in(&self.unit_caps, total)
+    }
+}
+
+fn unit_cap_in(caps: &[(&'static str, u64)], total: &str) -> Option<u64> {
+    caps.iter()
+        .find(|(name, _)| *name == total)
+        .map(|&(_, cap)| cap)
+}
+
+/// The bridged sum's name: the first name `units::each_unit_name` gives (its documented order).
+/// Only a limit on it still fills the dedicated [`GroupBucket::tokens_cap`] slot, so a cap on any
+/// other unit never stands in for that slot's count; every unit's cap is in `unit_caps`.
+fn bridged_unit() -> &'static str {
+    let mut first: Option<&'static str> = None;
+    crate::governance::units::each_unit_name(|name| {
+        first.get_or_insert(name);
+    });
+    first.unwrap_or_default()
+}
+
+/// Fold one limit into `caps`: the first limit naming `name` sets its cap, each later one keeps the
+/// minimum.
+fn min_unit_cap(
+    caps: &mut smallvec::SmallVec<[(&'static str, u64); 2]>,
+    name: &'static str,
+    amount: u64,
+) {
+    match caps.iter_mut().find(|(n, _)| *n == name) {
+        Some((_, cap)) => *cap = (*cap).min(amount),
+        None => caps.push((name, amount)),
+    }
+}
+
+/// One budget a bucket enforces on a unit of the one list: the hard mode of a count cap
+/// (design c3). Admission refuses the next unit of work once the unit's settled count in the
+/// bucket's window reaches `cap`; the downgrade and finish facts are the governing limit's, as the
+/// money budget keeps them on its bucket.
+#[derive(Debug, Clone)]
+pub struct UnitBudget {
+    /// The unit's name, as the registry states it.
+    pub unit: &'static str,
+    /// The cap, in whole units of `unit`, per window.
+    pub cap: u64,
+    /// Where traffic goes instead of a refusal when this budget is dry (`on_exhaust: downgrade`);
+    /// `None` blocks.
+    pub downgrade_to: Option<ScopeRef>,
+    /// `true` when the governing limit declared `on_exhaustion: finish`: a live session unit this
+    /// budget runs dry on finishes instead of being cut.
+    pub finish: bool,
+    /// `downgrade_to`'s value as shared text, made once when the rates are resolved.
+    pub(crate) downgrade_text: Option<Text>,
+    /// `unit` as a shared handle, made once when the rates are resolved: a hold on the unit's
+    /// capped window (`governance::unit_window`) names the unit by sharing it, never by copying.
+    pub(crate) unit_text: std::sync::Arc<str>,
+}
+
+/// Fold one `{ budget: amount, of: unit }` limit into `budgets`: the first limit naming the unit
+/// sets its budget, each later one keeps the minimum, and the limit holding the minimum governs
+/// the downgrade and finish facts (the money budget's rule).
+fn min_unit_budget(
+    budgets: &mut smallvec::SmallVec<[UnitBudget; 1]>,
+    unit: &'static str,
+    limit: &crate::config::groups::LimitCfg,
+) {
+    let governs = |budget: &mut UnitBudget| {
+        budget.cap = limit.amount;
+        budget.downgrade_to.clone_from(&limit.downgrade_to);
+        budget.finish = limit.on_exhaustion.is_some();
+    };
+    match budgets.iter_mut().find(|budget| budget.unit == unit) {
+        Some(budget) => {
+            if limit.amount < budget.cap {
+                governs(budget);
+            }
+        }
+        None => {
+            let mut budget = UnitBudget {
+                unit,
+                cap: limit.amount,
+                downgrade_to: None,
+                finish: false,
+                downgrade_text: None,
+                unit_text: std::sync::Arc::from(unit),
+            };
+            governs(&mut budget);
+            budgets.push(budget);
+        }
+    }
 }
 
 /// One resolved group: its enabled flag, in-flight cap, per-window enforcement buckets, and parent
@@ -120,7 +223,7 @@ pub struct GroupRuntime {
     pub(crate) name_text: Text,
 }
 
-/// One bucket of a resolved enforcement chain (borrowed views into the key / the `CostModel`).
+/// One bucket of a resolved enforcement chain (borrowed views into the key / the `CostBasis`).
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ChainBucket<'a> {
     /// The store/ledger bucket id (the key id, or `group:<name>@<window>[#<member set>]`).
@@ -133,6 +236,10 @@ pub(crate) struct ChainBucket<'a> {
     pub window: &'static str,
     pub requests_cap: Option<u64>,
     pub tokens_cap: Option<u64>,
+    /// The group bucket's [`GroupBucket::unit_caps`], borrowed; empty for the key's own bucket.
+    pub unit_caps: &'a [(&'static str, u64)],
+    /// The group bucket's [`GroupBucket::unit_budgets`], borrowed; empty for the key's own bucket.
+    pub unit_budgets: &'a [UnitBudget],
     pub budget_cap: Option<i64>,
     /// `Some(scope)` = the bucket is scope-qualified: it checks/charges/accrues ONLY when the
     /// request was dispatched through that scope (today, always a member set). `None` = applies
@@ -154,7 +261,12 @@ pub(crate) struct ChainBucket<'a> {
 }
 
 impl ChainBucket<'_> {
-    pub fn applies_to_pool(&self, pool: &str) -> bool {
+    /// The count cap this bucket enforces on the unit named `total`, if any.
+    pub fn unit_cap(&self, total: &str) -> Option<u64> {
+        unit_cap_in(self.unit_caps, total)
+    }
+
+    pub fn applies_to_set(&self, pool: &str) -> bool {
         self.scope
             .is_none_or(|s| s.kind == "pool" && s.value == pool)
     }
@@ -188,7 +300,7 @@ impl<'a> Chain<'a> {
     }
 }
 
-pub struct CostModel {
+pub struct CostBasis {
     card: busbar_kernel_ledger::cost::RateCard,
     routing_prices: std::sync::Arc<BTreeMap<String, BTreeMap<String, f64>>>,
     groups: Vec<GroupRuntime>,
@@ -199,27 +311,20 @@ pub struct CostModel {
     generation: u64,
 }
 
-impl CostModel {
+impl CostBasis {
     pub fn resolve_parts(
         rate_card: Option<&std::collections::BTreeMap<String, crate::config::RateEntryCfg>>,
         per_request_fee: i64,
         groups_cfg: &std::collections::BTreeMap<String, crate::config::GroupCfg>,
     ) -> Self {
+        // Every unit each lane prices, under the name its plane declared (`class_rates`).
         let card = busbar_kernel_ledger::cost::RateCard::from_config(
             rate_card.map(|card| {
                 card.iter()
-                    .map(|(lane, r)| (lane.as_str(), r.raw_tier_rates().units()))
+                    .map(|(lane, r)| (lane.as_str(), r.class_rates()))
             }),
             per_request_fee,
-        )
-        .with_unit_rates(rate_card.into_iter().flatten().flat_map(|(model, r)| {
-            r.units.iter().map(move |(class, rate)| {
-                (
-                    busbar_kernel_ledger::cost::LaneClass::new(model, class),
-                    rate.nanos_per_unit(),
-                )
-            })
-        }));
+        );
         let (groups, group_idx) = Self::project_groups(groups_cfg);
         Self {
             capped_bucket_ids: Self::capped_bucket_ids(&groups),
@@ -230,18 +335,15 @@ impl CostModel {
                     .into_iter()
                     .flatten()
                     .map(|(lane, entry)| {
-                        // The token classes as the lane prices them: by `units` on a 1.6.0 lane
-                        // (a class it leaves out has no price), else by the 1.5.5 fields.
-                        let prices = busbar_contract::records::RESERVED_UNITS
+                        // Every class the lane prices, as its generic price view names it, in
+                        // micro-units per unit. A rate the rate card cannot hold has no entry: it
+                        // refuses that class, so `routing_price` answers None for it either way.
+                        let prices = entry
+                            .class_rates()
                             .iter()
-                            .filter_map(|class| {
-                                entry
-                                    .token_micro_rate(class)
-                                    .map(|price| ((*class).to_owned(), price))
+                            .filter_map(|(class, nanos)| {
+                                nanos.map(|nanos| (class.to_owned(), nanos as f64 / 1_000.0))
                             })
-                            .chain(entry.units.iter().map(|(class, price)| {
-                                (class.clone(), price.nanos_per_unit() as f64 / 1_000.0)
-                            }))
                             .collect();
                         (lane.clone(), prices)
                     })
@@ -272,7 +374,11 @@ impl CostModel {
             .iter()
             .flat_map(|g| g.buckets.iter())
             .filter(|b| {
-                b.requests_cap.is_some() || b.tokens_cap.is_some() || b.budget_cap.is_some()
+                b.requests_cap.is_some()
+                    || b.tokens_cap.is_some()
+                    || !b.unit_caps.is_empty()
+                    || !b.unit_budgets.is_empty()
+                    || b.budget_cap.is_some()
             })
             .map(|b| b.bucket_id.clone())
             .collect()
@@ -285,6 +391,7 @@ impl CostModel {
     fn project_groups(
         groups_cfg: &std::collections::BTreeMap<String, crate::config::GroupCfg>,
     ) -> (Vec<GroupRuntime>, HashMap<String, usize>) {
+        let bridged = bridged_unit();
         let mut group_names: Vec<&String> = groups_cfg.keys().collect();
         group_names.sort();
         let group_idx: HashMap<String, usize> = group_names
@@ -333,7 +440,18 @@ impl CostModel {
                                 LimitMetric::Requests => {
                                     bucket.requests_cap = min_u(bucket.requests_cap)
                                 }
-                                LimitMetric::Tokens => bucket.tokens_cap = min_u(bucket.tokens_cap),
+                                LimitMetric::Unit(name) => {
+                                    if name == bridged {
+                                        bucket.tokens_cap = min_u(bucket.tokens_cap);
+                                    }
+                                    min_unit_cap(&mut bucket.unit_caps, name, l.amount);
+                                }
+                                // A budget of a unit is a count, never money.
+                                LimitMetric::Budget if l.of.is_some() => {
+                                    if let Some(unit) = l.of {
+                                        min_unit_budget(&mut bucket.unit_budgets, unit, l);
+                                    }
+                                }
                                 LimitMetric::Budget => {
                                     let amount = i64::try_from(l.amount).unwrap_or(i64::MAX);
 
@@ -364,6 +482,10 @@ impl CostModel {
                     bucket.id_text = text(&bucket.bucket_id);
                     bucket.scope_text = bucket.scope.as_ref().map(|s| text(&s.value));
                     bucket.downgrade_text = bucket.downgrade_to.as_ref().map(|s| text(&s.value));
+                    for budget in &mut bucket.unit_budgets {
+                        budget.downgrade_text =
+                            budget.downgrade_to.as_ref().map(|s| text(&s.value));
+                    }
                 }
                 GroupRuntime {
                     name_text: text(name),
@@ -391,7 +513,7 @@ impl CostModel {
         }
     }
 
-    pub fn resolve_model_alias<'a>(&'a self, model: &'a str) -> &'a str {
+    pub fn resolve_lane_alias<'a>(&'a self, model: &'a str) -> &'a str {
         model
     }
 
@@ -400,7 +522,7 @@ impl CostModel {
     }
 
     pub fn request_fee_on(&self, plane: &str) -> i64 {
-        // The plane's fee lane is priced by the card its key names: no lane is spelled to ask.
+        // The plane's fee lane is priced by the rate card its key names: no lane is spelled to ask.
         self.card.plane_fee_rate_card(plane).fee()
     }
 
@@ -524,12 +646,14 @@ impl CostModel {
         for &i in &groups {
             let g = &self.groups[i];
             for b in &g.buckets {
-                buckets.push(ChainBucket {
+                let bucket = ChainBucket {
                     bucket_id: &b.bucket_id,
                     group_name: Some(&g.name),
                     window: b.window,
                     requests_cap: b.requests_cap,
                     tokens_cap: b.tokens_cap,
+                    unit_caps: &b.unit_caps,
+                    unit_budgets: &b.unit_budgets,
                     budget_cap: b.budget_cap,
                     scope: b.scope.as_ref(),
                     bucket_text: Some(&b.id_text),
@@ -537,7 +661,10 @@ impl CostModel {
                     scope_text: b.scope_text.as_ref(),
                     downgrade_text: b.downgrade_text.as_ref(),
                     budget_finish: b.budget_finish,
-                });
+                };
+                // The named caps mirror the dedicated slot until a reader moves over to them.
+                debug_assert_eq!(bucket.unit_cap(bridged_unit()), bucket.tokens_cap);
+                buckets.push(bucket);
             }
         }
         Chain { buckets, groups }

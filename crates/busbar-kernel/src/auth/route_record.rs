@@ -11,17 +11,17 @@
 //! there on each request: nothing here is per request and nothing is a table.
 //!
 //! The record has one source. A plane states it in its describe (`D_ROUTE_ADMISSION`,
-//! `D_ROUTE_CHALLENGE`); the loader decodes the two items and refuses an image whose route states
-//! none (`vocab::route1::check`); the mount table builds the record from the port
+//! `D_ROUTE_CALLER`); the loader decodes the two items and refuses an image whose route states
+//! none (`vocab::route1::check_caller`); the mount table builds the record from the port
 //! (`plane_driver::port_routes::plan`, [`RouteRecord::from_wire`]) and refuses the plane if it
 //! breaks a rule here. Nothing reads a route's admission from anything else it declares.
 
 use std::sync::Arc;
 
 use busbar_plugin_abi::plane::{
-    AUTH_OPERATOR, AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_SIGNED_INGRESS, AUTH_TICKET,
     ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE,
 };
+use busbar_ports::plane::route_who;
 
 /// The method bit of `GET` in a route's method mask.
 pub const METHOD_GET: u32 = busbar_contract::route::METHOD_GET;
@@ -63,23 +63,25 @@ impl RouteClass {
     }
 }
 
-/// Field 1: the set of callers a route admits. The bit values are the interface's `AUTH_*`.
+/// Field 1: the set of callers a route admits. The bit values are core's own admission bits
+/// (`busbar_ports::plane::route_who`), derived from the route's caller class (`D_ROUTE_CALLER`,
+/// `Who::of_route`); a plugin never states them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Who(u32);
 
 impl Who {
-    pub const PRINCIPAL: Self = Self(AUTH_PRINCIPAL);
-    pub const OPTIONAL: Self = Self(AUTH_OPTIONAL);
-    pub const PUBLIC: Self = Self(AUTH_PUBLIC);
-    pub const TICKET: Self = Self(AUTH_TICKET);
-    pub const SIGNED_INGRESS: Self = Self(AUTH_SIGNED_INGRESS);
-    pub const OPERATOR: Self = Self(AUTH_OPERATOR);
-    const ALL: u32 = AUTH_PRINCIPAL
-        | AUTH_OPTIONAL
-        | AUTH_PUBLIC
-        | AUTH_TICKET
-        | AUTH_SIGNED_INGRESS
-        | AUTH_OPERATOR;
+    pub const PRINCIPAL: Self = Self(route_who::PRINCIPAL);
+    pub const OPTIONAL: Self = Self(route_who::OPTIONAL);
+    pub const PUBLIC: Self = Self(route_who::PUBLIC);
+    pub const TICKET: Self = Self(route_who::TICKET);
+    pub const SIGNED_INGRESS: Self = Self(route_who::SIGNED_INGRESS);
+    pub const OPERATOR: Self = Self(route_who::OPERATOR);
+    const ALL: u32 = route_who::PRINCIPAL
+        | route_who::OPTIONAL
+        | route_who::PUBLIC
+        | route_who::TICKET
+        | route_who::SIGNED_INGRESS
+        | route_who::OPERATOR;
 
     /// The set a route's auth mask states; `None` for an empty mask or a bit that names no caller.
     pub(crate) const fn from_mask(mask: u32) -> Option<Self> {
@@ -110,12 +112,14 @@ impl Who {
     /// core minted for one. A public, optional or signed caller has none; an operator's is the
     /// admin chain's, which opens no unit.
     const fn yields_principal(self) -> bool {
-        self.0 & !(AUTH_PRINCIPAL | AUTH_TICKET) == 0
+        self.0 & !(route_who::PRINCIPAL | route_who::TICKET) == 0
     }
 
     /// A request on this route can be answered "not verified", so a challenge can apply to it.
     const fn can_challenge(self) -> bool {
-        self.0 & (AUTH_PRINCIPAL | AUTH_OPTIONAL | AUTH_TICKET | AUTH_OPERATOR) != 0
+        self.0
+            & (route_who::PRINCIPAL | route_who::OPTIONAL | route_who::TICKET | route_who::OPERATOR)
+            != 0
     }
 }
 
@@ -123,12 +127,12 @@ impl std::fmt::Debug for Who {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut first = true;
         for (bit, word) in [
-            (AUTH_PRINCIPAL, "principal"),
-            (AUTH_OPTIONAL, "optional"),
-            (AUTH_PUBLIC, "public"),
-            (AUTH_TICKET, "ticket"),
-            (AUTH_SIGNED_INGRESS, "signed-ingress"),
-            (AUTH_OPERATOR, "operator"),
+            (route_who::PRINCIPAL, "principal"),
+            (route_who::OPTIONAL, "optional"),
+            (route_who::PUBLIC, "public"),
+            (route_who::TICKET, "ticket"),
+            (route_who::SIGNED_INGRESS, "signed-ingress"),
+            (route_who::OPERATOR, "operator"),
         ] {
             if self.0 & bit != 0 {
                 if !first {
@@ -579,9 +583,8 @@ pub fn contested_kind<'a>(claims: &[KindClaim<'a>]) -> Option<(&'a str, &'a str,
     None
 }
 
-/// The route record on the wire: the plane kind's two describe items `D_ROUTE_ADMISSION` (required,
-/// exactly one per route) and `D_ROUTE_CHALLENGE` (optional), beside `D_ROUTE`,
-/// `D_ROUTE_CRED_HEADER` and `D_ROUTE_RESOURCES`. The tags, the body layout and the words are the
+/// The route record on the wire: the plane kind's describe item `D_ROUTE_ADMISSION` (required,
+/// exactly one per route), beside `D_ROUTE`, `D_ROUTE_CALLER` and `D_ROUTE_RESOURCES`. The tags, the body layout and the words are the
 /// contract's (`busbar_plugin_abi::vocab::route1`, re-exported by the plane kind); the loader decodes
 /// the items and refuses an image whose route states no admission, so nothing about a route is
 /// inferred here.

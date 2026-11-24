@@ -462,7 +462,7 @@ def row_release_pubkey(ctx) -> str:
             "shipped in 1.5.1, 1.5.2 and 1.5.3: on this platform every correctly-signed first-party "
             "plugin is refused and the only workaround is plugins.trust.allow_unsigned, which "
             "disables the requirement instead of trusting first-party. FIX: the build step must "
-            "carry BUSBAR_RELEASE_PUBKEY; scripts/release-build.sh refuses to build without it."
+            "carry BUSBAR_RELEASE_PUBKEY; the release tooling (busbar-release build) refuses to build without it."
         )
     return "key %s… present" % key[:12]
 
@@ -674,7 +674,7 @@ def _evidence(ctx, name: str) -> str:
     if not ctx.evidence or not os.path.isfile(path):
         raise RowFailure(
             "build evidence %r was not produced or not passed to the verifier (looked in %r). "
-            "scripts/release-build.sh writes it for EVERY target on the single build path, so its "
+            "the release tooling (busbar-release build) writes it for EVERY target on the single build path, so its "
             "absence means either the build did not run that path or the evidence did not travel "
             "with the artifact." % (name, ctx.evidence)
         )
@@ -799,7 +799,7 @@ def row_runtime_deps(ctx) -> str:
         raise RowFailure(
             "the binary imports the C runtime from %s, so it needs the Visual C++ Redistributable "
             "(or a UCRT install) on the user's machine. The MSVC target builds with "
-            "-Ctarget-feature=+crt-static (scripts/release-build.sh, .cargo/config.toml); its absence "
+            "-Ctarget-feature=+crt-static (the release tooling (busbar-release build), .cargo/config.toml); its absence "
             "here means the flag did not reach the link." % crt
         )
     return "imports %d system DLL(s), no C runtime DLL" % len(deps)
@@ -1053,7 +1053,7 @@ def row_image_release_pubkey(ctx) -> str:
             "`option_env!(\"BUSBAR_RELEASE_PUBKEY\")` is read at COMPILE time and fails silently to "
             "None: the image build must carry the variable. This is the aarch64 defect (#52), in "
             "the other artifact class. FIX: the image must package the linux-gnu release binary "
-            "(its packaged_into row), which scripts/release-build.sh refuses to build keyless."
+            "(its packaged_into row), which the release tooling (busbar-release build) refuses to build keyless."
         )
     # Subordinate, and deliberately not the verdict: it is a runtime cross-check, and with an empty
     # plugin directory it has nothing to say either way.

@@ -18,18 +18,18 @@ pub use source::{boot_nonce, process_generation, RequestIdentity, RequestSnapsho
 #[cfg(test)]
 pub use source::Source;
 
-// The bank misses below (labels the bind-time `AppSlots` did not register: custom protocols, a pool
-// from another generation, a bare test `App`) emit through the recorder uncached. The keyed handle
-// cache they used before built a `format!` key per call and grew without bound; the registered
-// series are banked in `telemetry::AppSlots`, so nothing on the request path needs it.
+// The bank misses below (labels the bind-time `AppSlots` did not register: custom protocols, a
+// member set from another generation, a bare test `App`) emit through the recorder uncached. The
+// keyed handle cache they used before built a `format!` key per call and grew without bound; the
+// registered series are banked in `telemetry::AppSlots`, so nothing on the request path needs it.
 
-pub(crate) fn incr_requests_total(ingress_protocol: &str, pool: &str, outcome: &'static str) {
+pub(crate) fn incr_requests_total(ingress_protocol: &str, member_set: &str, outcome: &'static str) {
     let words = crate::telemetry::MetricWords::of_fallback();
     metrics::counter!(
         REQUESTS_TOTAL,
         crate::telemetry::stated_labels([
             (Some("ingress_protocol"), ingress_protocol),
-            (words.member_set, pool),
+            (words.member_set, member_set),
             (Some("outcome"), outcome),
         ])
     )
@@ -39,7 +39,7 @@ pub(crate) fn incr_requests_total(ingress_protocol: &str, pool: &str, outcome: &
 pub(crate) fn incr_plane_requests_total(
     plane: &str,
     ingress_protocol: &str,
-    pool: &str,
+    member_set: &str,
     outcome: &'static str,
 ) {
     let words = crate::telemetry::MetricWords::of_fallback();
@@ -48,20 +48,20 @@ pub(crate) fn incr_plane_requests_total(
         crate::telemetry::stated_labels([
             (Some("plane"), plane),
             (Some("ingress_protocol"), ingress_protocol),
-            (words.member_set, pool),
+            (words.member_set, member_set),
             (Some("outcome"), outcome),
         ])
     )
     .increment(1);
 }
 
-pub(crate) fn record_request_duration(ingress_protocol: &str, pool: &str, seconds: f64) {
+pub(crate) fn record_request_duration(ingress_protocol: &str, member_set: &str, seconds: f64) {
     let words = crate::telemetry::MetricWords::of_fallback();
     metrics::histogram!(
         REQUEST_DURATION_SECONDS,
         crate::telemetry::stated_labels([
             (Some("ingress_protocol"), ingress_protocol),
-            (words.member_set, pool),
+            (words.member_set, member_set),
         ])
     )
     .record(seconds);
@@ -70,7 +70,7 @@ pub(crate) fn record_request_duration(ingress_protocol: &str, pool: &str, second
 pub(crate) fn record_plane_request_duration(
     plane: &str,
     ingress_protocol: &str,
-    pool: &str,
+    member_set: &str,
     seconds: f64,
 ) {
     let words = crate::telemetry::MetricWords::of_fallback();
@@ -79,7 +79,7 @@ pub(crate) fn record_plane_request_duration(
         crate::telemetry::stated_labels([
             (Some("plane"), plane),
             (Some("ingress_protocol"), ingress_protocol),
-            (words.member_set, pool),
+            (words.member_set, member_set),
         ])
     )
     .record(seconds);
@@ -97,15 +97,15 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
     // The member set label is the word the fallback plane states (D287), read once per scrape.
     let words = crate::telemetry::MetricWords::of_fallback();
     let view = app.engine_tables_view();
-    // The breaker serving records into, folded once per scrape by pool cell: a lane a seat walks
-    // is read there, a lane no seat walks from the lane store.
+    // The breaker serving records into, folded once per scrape by member-set cell: a lane a seat
+    // walks is read there, a lane no seat walks from the lane store.
     let served = crate::served_lanes::ServedLanes::by_cell(app, now);
-    for (pool_name, member_idxs) in view.member_sets() {
+    for (set_name, member_idxs) in view.member_sets() {
         metrics::gauge!(
             MEMBER_SET_QUEUED,
-            crate::telemetry::stated_labels([(words.member_set, pool_name)])
+            crate::telemetry::stated_labels([(words.member_set, set_name)])
         )
-        .set(view.queued_depth(pool_name) as f64);
+        .set(view.queued_depth(set_name) as f64);
         for lane_idx in member_idxs {
             let snap = snap_cache
                 .entry(lane_idx)
@@ -113,14 +113,14 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
 
             let lane = view
                 .lane_view(lane_idx)
-                .expect("pool member lane index is in range");
-            let reading = match served.cell(pool_name, lane.member, lane.route) {
+                .expect("member set lane index is in range");
+            let reading = match served.cell(set_name, lane.member, lane.route) {
                 Some(breaker) => LaneReading::served(breaker, now),
-                None => LaneReading::stored(app, pool_name, lane_idx, now),
+                None => LaneReading::stored(app, set_name, lane_idx, now),
             };
             let lane_label = lane.member.to_string();
             let labels = crate::telemetry::stated_labels([
-                (words.member_set, pool_name),
+                (words.member_set, set_name),
                 (Some("lane"), &lane_label),
             ]);
             metrics::gauge!(LANE_STATE, labels.clone()).set(reading.state);
@@ -129,7 +129,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
         }
     }
 
-    for (model, lane_idx) in view.member_indices() {
+    for (member, lane_idx) in view.member_indices() {
         let snap = snap_cache
             .entry(lane_idx)
             .or_insert_with(|| app.store.snapshot(lane_idx, now));
@@ -140,10 +140,10 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
             Some(breaker) => LaneReading::served(breaker, now),
             None => LaneReading::stored(app, "", lane_idx, now),
         };
-        let lane_model = lane.member.to_string();
+        let lane_label = lane.member.to_string();
         let labels = crate::telemetry::stated_labels([
-            (words.member_set, model),
-            (Some("lane"), &lane_model),
+            (words.member_set, member),
+            (Some("lane"), &lane_label),
         ]);
         metrics::gauge!(LANE_STATE, labels.clone()).set(reading.state);
 
@@ -174,14 +174,14 @@ impl LaneReading {
         }
     }
 
-    /// The cell `pool` (`""` = the lane's default cell) of a lane no seat walks, from the lane
+    /// The cell `set` (`""` = the lane's default cell) of a lane no seat walks, from the lane
     /// store.
-    fn stored(app: &App, pool: &str, lane_idx: usize, now: u64) -> Self {
-        let avail = app.store.classify(pool, lane_idx, now);
+    fn stored(app: &App, set: &str, lane_idx: usize, now: u64) -> Self {
+        let avail = app.store.classify(set, lane_idx, now);
         Self {
             state: lane_state_value(
-                app.store.breaker_state_snapshot_in(pool, lane_idx),
-                app.store.cooldown_remaining_in(pool, lane_idx, now),
+                app.store.breaker_state_snapshot_in(set, lane_idx),
+                app.store.cooldown_remaining_in(set, lane_idx, now),
                 now,
             ),
             available: avail.is_ok(),
@@ -244,8 +244,8 @@ pub const HOOK_CALL_DURATION_SECONDS: &str = "busbar_hook_call_duration_seconds"
 pub const BILLING_TRUNCATED_TOTAL: &str = "busbar_billing_truncated_total";
 
 /// Micros a live session or stream unit ran past an `on_exhaustion: finish` budget limit, by limit
-/// id (`group:<name>@<window>[#<pool>]`, never a key): each checkpoint adds what it overshoots beyond
-/// the last (SESSION-BUDGET-CUT).
+/// id (`group:<name>@<window>[#<member set>]`, never a key): each checkpoint adds what it overshoots
+/// beyond the last (SESSION-BUDGET-CUT).
 pub const BUDGET_OVERSHOOT_MICROS_TOTAL: &str = "busbar_budget_overshoot_micros_total";
 
 pub const PLUGIN_OBSERVATIONS_DROPPED_TOTAL: &str = "busbar_plugin_observations_dropped_total";
@@ -259,6 +259,10 @@ pub const PLANE_CHANNEL_SLOT_FULL_TOTAL: &str = "busbar_plane_channel_slot_full_
 /// Messages refused before they were written because a line break inside would make them more than one framed
 /// message: a plane channel write, or a line of busbar's own standard output.
 pub const LINE_BREAK_REFUSED_TOTAL: &str = "busbar_line_break_refused_total";
+
+/// Connections a root listener (`listen`, `admin_listen`, a plugin's inbound bind) accepted past its connection cap
+/// and closed unanswered (PERF-3).
+pub const LISTENER_CAP_REFUSALS_TOTAL: &str = "busbar_listener_cap_refusals_total";
 
 pub const PLUGIN_TEXT_CUT_TOTAL: &str = "busbar_plugin_text_cut_total";
 
@@ -387,8 +391,9 @@ pub const INSECURE_TRANSPORT_ADMITTED_TOTAL: &str = "busbar_insecure_transport_a
 pub const PLANE_REQUESTS_TOTAL: &str = "busbar_plane_requests_total";
 pub const PLANE_REQUEST_DURATION_SECONDS: &str = "busbar_plane_request_duration_seconds";
 
-/// Per-lane request duration; labels `pool`, `target`, `model`, `instance`, attached at build from the
-/// lane table, never from the request.
+/// Per-lane request duration; labels the member set (under the plane's word), `target`, the member
+/// (under the plane's word) and `instance`, attached at build from the lane table, never from the
+/// request.
 pub const LANE_REQUEST_DURATION_SECONDS: &str = "busbar_lane_request_duration_seconds";
 
 /// Units that did not complete, by closed unit `reason` and `instance`.
@@ -444,6 +449,9 @@ pub const PLUGIN_RESPONSE_HEADERS_REJECTED_TOTAL: &str =
 
 pub const PLUGIN_LABEL_REFUSED_TOTAL: &str = "busbar_plugin_label_refused_total";
 
+/// I_ISSUE_FOR_RESOURCE outcomes, by outcome and reason (`plane_driver::port_intents::record_issue`).
+pub const CREDENTIAL_ISSUES_TOTAL: &str = "busbar_credential_issues_total";
+
 pub const TELEMETRY_OVERFLOW_REPLAYS_TOTAL: &str = "busbar_telemetry_overflow_replays_total";
 
 pub const KEY_SPEND_CENTS: &str = "busbar_key_spend_cents";
@@ -466,7 +474,32 @@ pub const LANE_INFLIGHT: &str = "busbar_lane_inflight";
 
 pub const LANE_AVAILABLE_PERMITS: &str = "busbar_lane_available_permits";
 
+/// The member-set queue-depth gauge under its fixed 1.5.5 name. RETIRING (GENERIC-MEMBERS 3.4):
+/// every emitter (`cold::host`, the scrape above) and every test matching on it moves to
+/// [`member_set_queued`] in one change, so one process never emits the gauge under two names, and
+/// this constant goes with them.
 pub const MEMBER_SET_QUEUED: &str = "busbar_pool_queued";
+
+/// The member-set queue-depth gauge's family name for the fallback plane: `busbar_<set>_queued`,
+/// `<set>` the word it states for one member set (`noun.member_set`, else its member-set label
+/// word, else core's own word), each space or `-` written `_`. Interned once per word.
+#[must_use]
+pub fn member_set_queued() -> &'static str {
+    static NAMES: std::sync::Mutex<Vec<(&'static str, &'static str)>> =
+        std::sync::Mutex::new(Vec::new());
+    let fallback = crate::plane_driver::dispatch::fallback_key();
+    let set = crate::plane_driver::registry::words_of(fallback).set;
+    let mut names = NAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(&(_, name)) = names.iter().find(|(word, _)| *word == set) {
+        return name;
+    }
+    let segment = set.replace(|c: char| c == ' ' || c == '-', "_");
+    let name: &'static str = Box::leak(format!("busbar_{segment}_queued").into_boxed_str());
+    names.push((set, name));
+    name
+}
 
 pub fn init_with(buffer: Duration) {
     let bucket = buffer
@@ -556,11 +589,17 @@ fn spawn_maintenance(interval: Duration) {
     }
 }
 
-/// Help and unit for every catalogued family, from [`catalogue::HOST_METRICS`] (DES-337).
+/// Help and unit for every catalogued family, from [`catalogue::HOST_METRICS`] (DES-337). A help
+/// text reads the fallback plane's words (D287): the label word it states, else its noun.
 fn describe() {
+    let fallback = crate::plane_driver::dispatch::fallback_key();
+    let labels = crate::telemetry::MetricWords::of_plane(fallback);
+    let nouns = crate::plane_driver::registry::words_of(fallback);
+    let set = labels.member_set.unwrap_or(nouns.set);
+    let member = labels.member.unwrap_or(nouns.member);
     metrics::with_recorder(|recorder| {
         for d in catalogue::HOST_METRICS {
-            let (name, help) = (d.name.into(), d.help.into());
+            let (name, help) = (d.name.into(), d.help_in(set, member).into());
             match d.kind {
                 catalogue::Kind::Counter => recorder.describe_counter(name, d.unit, help),
                 catalogue::Kind::Gauge => recorder.describe_gauge(name, d.unit, help),

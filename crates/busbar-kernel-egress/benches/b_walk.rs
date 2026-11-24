@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! B-WALK: what one walk step pays to learn its pool's admissible members (`Pool::admissible_members`
-//! and one pass over what it answers, as `shape` and `pick` make), over pools of 2, 8 and 64
+//! B-WALK: what one walk step pays to learn its member set's admissible members (`Pool::admissible_members`
+//! and one pass over what it answers, as `shape` and `pick` make), over member sets of 2, 8 and 64
 //! members, without a blocklist, with one that names a member, and with one that names no member.
 //!
 //! It prints, for each of `B_WALK_RUNS` runs (default 5), the median and p99 of `B_WALK_SAMPLES`
@@ -31,7 +31,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[at.min(sorted.len() - 1)]
 }
 
-fn pool(members: u64, blocked: Option<&str>) -> Pool {
+fn build_set(members: u64, blocked: Option<&str>) -> Pool {
     let list = (0..members)
         .map(|i| {
             Member::new(
@@ -41,15 +41,15 @@ fn pool(members: u64, blocked: Option<&str>) -> Pool {
             )
         })
         .collect();
-    let mut pool = Pool::new("p", list);
+    let mut set = Pool::new("p", list);
     if let Some(name) = blocked {
         // SET-BLOCKLIST
-        pool.set_failover(Failover {
+        set.set_failover(Failover {
             exclusions: vec![name.to_string()],
             ..Failover::default()
         });
     }
-    pool
+    set
 }
 
 fn main() {
@@ -62,7 +62,7 @@ fn main() {
             ("blocklist names a member", Some("member-1")),
             ("blocklist names no member", Some("elsewhere")),
         ] {
-            let pool = pool(members, blocked);
+            let set = build_set(members, blocked);
             for run in 1..=runs {
                 let mut times = Vec::with_capacity(samples);
                 for _ in 0..samples {
@@ -70,7 +70,7 @@ fn main() {
                     for _ in 0..batch {
                         // One step: the admissible list, then one pass over it (the weight sum a
                         // pick makes).
-                        let admissible = black_box(&pool).admissible_members();
+                        let admissible = black_box(&set).admissible_members();
                         black_box(admissible.iter().map(|m| u64::from(m.weight)).sum::<u64>());
                     }
                     times.push(start.elapsed().as_nanos() as f64 / batch as f64);
