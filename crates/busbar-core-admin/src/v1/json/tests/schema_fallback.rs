@@ -14,7 +14,7 @@ fn archive_hook_reports_manifest_schema_and_provenance() {
     let got = hook_schema_selection(
         "fallback-hook",
         Some(&signed_schema),
-        false,
+        busbar_contract::plugin_rows::Provenance::Directory,
         "trusted",
         Some("hook"),
         Some(false),
@@ -35,7 +35,7 @@ fn linked_hook_reports_statement_schema_and_provenance() {
     let got = hook_schema_selection(
         "linked",
         Some("false"),
-        true,
+        busbar_contract::plugin_rows::Provenance::Bundled,
         "trusted",
         Some("hook"),
         Some(false),
