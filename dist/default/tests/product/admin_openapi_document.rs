@@ -160,3 +160,140 @@ fn every_instance_route_declares_each_required_path_argument() {
         }
     }
 }
+
+/// The document core-admin's generator writes in THIS distribution's process, after `main`'s
+/// registrations (`dist_root_install::install`: the linked images' start-stage publication, so the
+/// planes this image links are seated and declare their words, kinds and member-set tables; the OAuth
+/// owner; the protocols). This is the document the committed `openapi.json` must be (O2 / C5): the
+/// planes' words are theirs, so it cannot be generated where no plane is seated. Written as the
+/// committed file is: pretty JSON (the generator's own writer) and a final newline.
+#[cfg(feature = "openapi-schema")]
+fn generated_document() -> String {
+    crate::dist_root_install::install();
+    format!("{:#}\n", busbar_core_admin::test_support::openapi_doc())
+}
+
+/// Flattens a JSON tree to `JSON-pointer -> leaf text`, keys visited in sorted order, so two trees
+/// are equal exactly when they hold the same members whatever order their objects were written in.
+/// Empty containers are leaves (`{}` / `[]`) so an emptied object is not mistaken for a missing one.
+#[cfg(feature = "openapi-schema")]
+fn flatten(
+    value: &json::Value,
+    pointer: String,
+    out: &mut std::collections::BTreeMap<String, String>,
+) {
+    if let Some(members) = value.as_object() {
+        if members.is_empty() {
+            out.insert(pointer, "{}".to_string());
+            return;
+        }
+        let mut sorted: Vec<(&str, &json::Value)> = members.iter().collect();
+        sorted.sort_by(|a, b| a.0.cmp(b.0));
+        for (key, member) in sorted {
+            let escaped = key.replace('~', "~0").replace('/', "~1");
+            flatten(member, format!("{pointer}/{escaped}"), out);
+        }
+    } else if let Some(items) = value.as_array() {
+        if items.is_empty() {
+            out.insert(pointer, "[]".to_string());
+            return;
+        }
+        for (index, item) in items.iter().enumerate() {
+            flatten(item, format!("{pointer}/{index}"), out);
+        }
+    } else {
+        let text = json::to_string(value).unwrap_or_else(|_| "?".to_string());
+        out.insert(pointer, text);
+    }
+}
+
+/// The document as sorted `pointer -> leaf` pairs, read through the JSON facade (DEP-3).
+#[cfg(feature = "openapi-schema")]
+fn leaves(bytes: &[u8]) -> std::collections::BTreeMap<String, String> {
+    let tree = json::parse_value(bytes).expect("the OpenAPI document parses");
+    let mut out = std::collections::BTreeMap::new();
+    flatten(&tree, String::new(), &mut out);
+    out
+}
+
+/// The committed `openapi.json` is what the generator produces where this image's planes are seated
+/// ([`generated_document`]), member for member (moved here from busbar-core-admin, whose test process
+/// seats no plane: O2 / C5). On a mismatch the generated document is written to
+/// `target/openapi.generated.json`, the exact file to commit, and the failure lists what differs.
+#[cfg(feature = "openapi-schema")]
+#[test]
+fn served_openapi_equals_committed_file() {
+    const CHILD: &str = "BUSBAR_OPENAPI_DRIFT_CHILD";
+    const WITNESS: &str = "the seated generator's document is the committed openapi.json";
+    isolated!(CHILD, WITNESS);
+    let generated = generated_document();
+    let want = leaves(generated.as_bytes());
+    let have = leaves(COMMITTED.as_bytes());
+    if want != have {
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target")
+            });
+        let artifact = target.join("openapi.generated.json");
+        let written = std::fs::create_dir_all(&target)
+            .and_then(|()| std::fs::write(&artifact, &generated))
+            .map(|()| artifact.display().to_string())
+            .unwrap_or_else(|e| format!("(could not write {}: {e})", artifact.display()));
+        let missing: Vec<&String> = want.keys().filter(|k| !have.contains_key(*k)).collect();
+        let extra: Vec<&String> = have.keys().filter(|k| !want.contains_key(*k)).collect();
+        let changed: Vec<&String> = want
+            .iter()
+            .filter(|(k, v)| have.get(*k).is_some_and(|h| h != *v))
+            .map(|(k, _)| k)
+            .collect();
+        let show = |label: &str, items: &[&String]| {
+            let mut text = format!("  {label}: {}\n", items.len());
+            for item in items.iter().take(25) {
+                text.push_str(&format!("    {item}\n"));
+            }
+            if items.len() > 25 {
+                text.push_str(&format!("    ... and {} more\n", items.len() - 25));
+            }
+            text
+        };
+        panic!(
+            "dist/default/openapi.json differs from the generator with this image's planes seated \
+             (compared as parsed JSON, keys sorted).\n{}{}{}generated document written to {written}; \
+             copy it over dist/default/openapi.json to fix (then raise ADMIN_API_REVISION as \
+             busbar-core-admin's api_revision test prints).",
+            show("in the generated document but not the committed file", &missing),
+            show("in the committed file but not the generated document", &extra),
+            show("present in both with different values", &changed),
+        );
+    }
+    println!("{WITNESS}");
+}
+
+/// Writes [`generated_document`] to the path in `BUSBAR_EMIT_OPENAPI` (CI's house OpenAPI artifact):
+/// the distribution's document, generated where its planes are seated. Without the variable it only
+/// checks the document is OpenAPI 3.1.
+#[cfg(feature = "openapi-schema")]
+#[test]
+fn emit_openapi_artifact() {
+    const CHILD: &str = "BUSBAR_OPENAPI_EMIT_CHILD";
+    const WITNESS: &str = "the distribution's OpenAPI document was generated";
+    isolated!(CHILD, WITNESS);
+    let generated = generated_document();
+    let doc = json::parse_value(generated.as_bytes()).expect("the generated document parses");
+    assert!(
+        doc["openapi"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("3.1"),
+        "OpenAPI document must be 3.1"
+    );
+    if let Ok(path) = std::env::var("BUSBAR_EMIT_OPENAPI") {
+        if let Some(dir) = std::path::Path::new(&path).parent() {
+            std::fs::create_dir_all(dir)
+                .unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
+        }
+        std::fs::write(&path, &generated).unwrap_or_else(|e| panic!("write {path}: {e}"));
+    }
+    println!("{WITNESS}");
+}
