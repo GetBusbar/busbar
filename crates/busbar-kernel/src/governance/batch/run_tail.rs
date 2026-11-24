@@ -46,10 +46,12 @@
 //! `RUN_RECEIPT_REFUSED` and counted, never billed to the stating caller. THE CREATE WAITS ON THE
 //! BINDING (point 3): [`RunBook::bound`] answers from the COMMITTED set only.
 //!
-//! The money candidate itself is MW's (governance/batch/final_flush/commit.rs): each [`RunEntry`]
-//! rides it as one Rider (its `Absent` predicate joins W's, its money folds with the node's tails),
-//! and a conflicted rider leaves the batch with what was read ([`RunBook::judge`]): it never
-//! poisons the batch.
+//! The money candidate itself is MW's (`final_flush::commit::MoneyWriter`): each [`RunEntry`]
+//! boards it as one Rider ([`RunBook::board`] -> [`Boarding`]: its `Absent` predicate joins W's,
+//! its money folds with the node's tails), and its end is told back by id ([`RunBook::rode`]). A
+//! conflicted rider leaves the batch with what was read and is judged alone: it never poisons the
+//! batch, and a second close of a run already riding is judged against it, never boarded beside
+//! it (one candidate never names a row twice). Every refusal is coded BUSBAR-8035 once.
 //!
 //! DARK: no production caller until the switch. The items are `pub` on the lib seam (as B1's fold
 //! and MW's writer), so the dark code needs no `dead_code` escape.
@@ -840,11 +842,19 @@ impl RunBook {
         self.hold(RunEntry::Close(tail));
     }
 
+    /// Hold `entry`, judged against an entry of the same run row already HELD or RIDING (one
+    /// candidate never names a row twice: a second Put on one address invalidates the whole
+    /// candidate and would stop the node's money writer).
     fn hold(&mut self, entry: RunEntry) {
-        let held = self.held.iter().find(|held| {
+        let same_row = |held: &&RunEntry| {
             held.run() == entry.run()
                 && matches!(held, RunEntry::Bind { .. }) == matches!(entry, RunEntry::Bind { .. })
-        });
+        };
+        let held = self
+            .held
+            .iter()
+            .find(same_row)
+            .or_else(|| self.riding.values().find(same_row));
         let Some(held) = held else {
             self.held.push(entry);
             return;
@@ -856,7 +866,13 @@ impl RunBook {
         // The held entry is the one written; its own end settles the run (so `false` here).
         let end = match entry.judge(Some(seen.as_slice())) {
             Verdict::Fresh | Verdict::AlreadyApplied => RunEnd::AlreadyApplied,
-            Verdict::Refused(conflict) => RunEnd::Refused(conflict),
+            Verdict::Refused(conflict) => {
+                refused_report(
+                    entry.run(),
+                    format_args!("{conflict:?}: another binding or final of the run is pending"),
+                );
+                RunEnd::Refused(conflict)
+            }
         };
         self.end(entry.run(), end, false);
     }
@@ -941,9 +957,29 @@ impl RunBook {
     /// BOARD THE NEXT MONEY CANDIDATE: every held entry (at most [`MAX_RUNS_PER_CANDIDATE`], oldest
     /// first) as one [`Boarding`]; each rides until [`Self::rode`] tells its end.
     pub fn board(&mut self) -> Vec<Boarding> {
-        // RED (stub): nothing boards.
-        let _ = self.next_ride;
-        Vec::new()
+        let mut boarded = Vec::new();
+        for entry in self.take() {
+            match entry.row() {
+                Ok((_, address, value)) => {
+                    let id = RUN_RIDER_IDS | (self.next_ride & !RUN_RIDER_IDS);
+                    self.next_ride = self.next_ride.wrapping_add(1);
+                    boarded.push(Boarding {
+                        id,
+                        address,
+                        value,
+                        money: entry.money().cloned(),
+                    });
+                    self.riding.insert(id, entry);
+                }
+                // Never lost silently: refused, coded, counted, and its end told.
+                Err(error) => {
+                    let close = matches!(entry, RunEntry::Close(_));
+                    refused_report(entry.run(), format_args!("{error}"));
+                    self.end(entry.run(), RunEnd::Refused(RunConflict::Corrupt), close);
+                }
+            }
+        }
+        boarded
     }
 
     /// THE END OF ONE BOARDED ENTRY (MW's `RiderEnd` for rider `id`). Committed: bound or
@@ -951,8 +987,24 @@ impl RunBook {
     /// refused, coded; absent: held again); the loser is out of the batch, which commits without
     /// it. Refused alone: refused (`Unwritable`), coded. An id not riding is ignored.
     pub fn rode(&mut self, id: u64, end: Rode) {
-        // RED (stub): nothing is told.
-        let _ = (id, end);
+        let Some(entry) = self.riding.remove(&id) else {
+            return;
+        };
+        match end {
+            Rode::Committed => self.committed(vec![entry]),
+            Rode::Conflicted(seen) => {
+                let fresh = self.judge(vec![entry], &seen);
+                self.restore(fresh);
+            }
+            Rode::Refused(why) => {
+                let close = matches!(entry, RunEntry::Close(_));
+                refused_report(
+                    entry.run(),
+                    format_args!("the money candidate refused the run row alone ({why})"),
+                );
+                self.end(entry.run(), RunEnd::Refused(RunConflict::Unwritable), close);
+            }
+        }
     }
 
     /// Take the entries for one candidate: at most [`MAX_RUNS_PER_CANDIDATE`], oldest first.
