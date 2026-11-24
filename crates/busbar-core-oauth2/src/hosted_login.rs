@@ -453,6 +453,7 @@ async fn redirect_callback(
     }
 
     if !door.bound(&cookie.method) {
+        failed(FailReason::Unbound);
         return Err(Box::new(clear_and(error_page(
             StatusCode::BAD_REQUEST,
             "Sign-in method not found",
@@ -538,6 +539,9 @@ enum FailReason {
     Declined,
     /// The identity provider, the plugin or the core store could not answer.
     Outage,
+    /// The cookie's method is no longer bound in the serving generation (a reload removed or
+    /// replaced it).
+    Unbound,
 }
 
 impl FailReason {
@@ -548,6 +552,7 @@ impl FailReason {
             Self::SecurityCheck => "security_check",
             Self::Declined => "declined",
             Self::Outage => "outage",
+            Self::Unbound => "unbound",
         }
     }
 }
