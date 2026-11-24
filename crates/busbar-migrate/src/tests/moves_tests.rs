@@ -179,7 +179,12 @@ fn the_moved_card_prices_no_fee_class_and_the_fee_moves_exactly() {
     let m = at(&after, &["xyz", "rate_card", "m", "units"]).expect("m");
     assert_eq!(m.get("a").cloned(), exact(3));
     assert_eq!(m.get("in").cloned(), exact(2));
-    assert_eq!(m.get("w").cloned(), exact(2));
+    assert_eq!(
+        m.get("w").cloned(),
+        Some(Value::from(0)),
+        "an omitted write rate is 0 here, as in the card test above: the move converts by the map \
+         alone; the input-rate default for an omitted write is the 1d protocol pass's, before the move"
+    );
     assert_eq!(m.get("b").cloned(), Some(Value::from(0)));
     let n = at(&after, &["xyz", "rate_card", "n", "units"]).expect("n");
     assert_eq!(n.get("b").cloned(), exact(4));
