@@ -4144,6 +4144,49 @@ async fn an_unavailable_credential_refuses_the_unit_before_the_dial() {
     );
 }
 
+/// Fail closed, no shared fallback: a unit whose member route (or whose own unit route) requires a
+/// connection, and which holds no prepared authorisation of its own, is refused before the dial.
+/// The rig's configured shared credential stays bound to the member and is never asked in its
+/// place, on either requirement.
+#[tokio::test]
+async fn a_unit_with_no_prepared_authorisation_never_falls_back_to_a_shared_credential() {
+    for member_requires in [true, false] {
+        let mut r = rig(
+            &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+            OnExhausted::Status503,
+            None,
+        );
+        r.table.secured.store(true, Ordering::SeqCst);
+        r.egress
+            .routes
+            .get_mut(&DestinationId::new(1))
+            .unwrap()
+            .connection_required = member_requires;
+        let t = token();
+        let far = r.egress.unit(UnitRoute {
+            connection_required: !member_requires,
+            ..route()
+        });
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        assert!(!far.send(&t, request()).await, "nothing was sent");
+        assert_eq!(
+            far.member(&t, 2).await,
+            Pick::Refused(busbar_contract::caps::ReasonCode::CredentialUnavailable),
+            "the unit is refused as credential-unavailable, not failed over (member route: {member_requires})"
+        );
+        assert!(r.table.opened.lock().unwrap().is_empty(), "nothing dialled");
+        assert_eq!(
+            r.auth.calls.load(Ordering::SeqCst),
+            0,
+            "the shared configured credential is never asked (member route: {member_requires})"
+        );
+        assert!(
+            r.book.observed.lock().unwrap().is_empty(),
+            "nothing recorded against the member"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_waived_request_carries_no_member_auth_and_the_waiver_never_reaches_the_wire() {
     use busbar_contract::auth_calls::codes::NO_MEMBER_AUTH_FIELD;
@@ -4986,299 +5029,6 @@ fn opaque_status_namespace_survives_without_a_reserved_fallback() {
     assert!(super::wire_code(&answer).is_none());
     answer.status_namespace = Some("".into());
     assert!(super::wire_code(&answer).is_none());
-}
-
-fn delegated_ask<'a>(
-    action: u32,
-    credential: &'a [u8],
-    revision: u64,
-) -> busbar_contract::services::OutboundAuthorization<'a> {
-    busbar_contract::services::OutboundAuthorization {
-        action,
-        need: 0,
-        member: "m0",
-        resource: "https://a.test/v1/chat",
-        connection: "public-account",
-        expected_revision: revision,
-        expires_at_unix: if credential.is_empty() { 0 } else { u64::MAX },
-        field_name: if action == busbar_contract::services::codes::OUTBOUND_PUBLISH {
-            "authorization"
-        } else {
-            ""
-        },
-        credential,
-    }
-}
-
-fn delegated_service(
-    services: &crate::host_services::KernelServices,
-    caller: &busbar_contract::services::Caller,
-    unit: u64,
-    ask: busbar_contract::services::OutboundAuthorization<'_>,
-) -> busbar_contract::services::Stored {
-    use busbar_contract::services::Ran;
-    match services.outbound_authorize(
-        caller,
-        Some(unit),
-        ask,
-        Box::new(|_| panic!("synchronous custody")),
-    ) {
-        Ran::Now(result) => result,
-        Ran::Later => panic!("synchronous custody"),
-    }
-}
-
-fn delegated_owner(services: &crate::host_services::KernelServices, unit: u64, owner: &str) {
-    services.units().admitted(
-        unit,
-        crate::host_units::UnitRecord {
-            principal: Some(Arc::new(busbar_contract::records::VirtualKey {
-                id: owner.into(),
-                enabled: true,
-                ..Default::default()
-            })),
-            depth: 0,
-            delegate: None,
-        },
-    );
-}
-
-#[tokio::test]
-async fn delegated_users_dispatch_with_their_own_auth_and_no_shared_fallback() {
-    use busbar_contract::services::codes::{OUTBOUND_BIND, OUTBOUND_PUBLISH, OUTBOUND_REVOKE};
-    let mut r = rig(
-        &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
-        OnExhausted::Status503,
-        None,
-    );
-    r.table.secured.store(true, Ordering::SeqCst);
-    r.egress
-        .routes
-        .get_mut(&DestinationId::new(1))
-        .unwrap()
-        .connection_required = true;
-    // Root qualifies member ledger names, while the plane selects its configured entry.
-    for pool in r.egress.member_sets.values_mut() {
-        pool.edit_members(|members| {
-            for member in members {
-                member.name = format!("plane{}{}", crate::governance::PLANE_LANE_SEP, member.name)
-                    .as_str()
-                    .into();
-            }
-        });
-    }
-    let services = crate::host_services::KernelServices::new();
-    let caller = busbar_contract::services::Caller::issue(
-        &crate::seal::acquire(),
-        Arc::from("plane"),
-        busbar_contract::kinds::codes::KindCode::Plane,
-    );
-    let t = token();
-    for (unit, owner, credential) in [
-        (1, "bob", b"Bearer bob".as_slice()),
-        (2, "joe", b"Bearer joe".as_slice()),
-    ] {
-        delegated_owner(&services, unit, owner);
-        assert_eq!(
-            delegated_service(
-                &services,
-                &caller,
-                unit,
-                delegated_ask(OUTBOUND_PUBLISH, credential, 0)
-            )
-            .outcome,
-            busbar_contract::kinds::codes::Outcome::Ready
-        );
-        assert_eq!(
-            delegated_service(
-                &services,
-                &caller,
-                unit,
-                delegated_ask(OUTBOUND_BIND, &[], 1)
-            )
-            .outcome,
-            busbar_contract::kinds::codes::Outcome::Ready
-        );
-        let far = r.egress.unit(UnitRoute {
-            unit: busbar_contract::UnitKey::new(unit),
-            authorization: Some(Arc::clone(services.units())),
-            ..route()
-        });
-        let _ = far.member(&t, 1).await;
-        assert!(far.send(&t, request()).await);
-        let _ = drain(&far, &t).await;
-    }
-    let opened = r.table.opened.lock().unwrap().clone();
-    for (open, credential) in opened.iter().zip([b"Bearer bob", b"Bearer joe"]) {
-        assert_eq!(
-            open.1.iter().find(|(n, _)| n == "authorization").unwrap().1,
-            credential
-        );
-    }
-    assert_eq!(r.auth.calls.load(Ordering::SeqCst), 0);
-    // Already bound work is invalidated before another dispatch; the host's ordinary auth
-    // remains configured in this rig and must not rescue revoked or entirely absent bindings.
-    delegated_service(
-        &services,
-        &caller,
-        1,
-        delegated_ask(OUTBOUND_REVOKE, &[], 1),
-    );
-    for unit in [1, 3] {
-        let far = r.egress.unit(UnitRoute {
-            unit: busbar_contract::UnitKey::new(unit),
-            authorization: Some(Arc::clone(services.units())),
-            ..route()
-        });
-        let _ = far.member(&t, 1).await;
-        assert!(!far.send(&t, request()).await);
-    }
-    assert_eq!(r.table.opened.lock().unwrap().len(), 2);
-    assert_eq!(r.auth.calls.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn delegated_prepared_exchange_is_secure_exact_once_and_has_no_shared_auth() {
-    use busbar_contract::services::codes::service::OUTBOUND_PREPARE;
-    let mut r = rig(
-        &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
-        OnExhausted::Status503,
-        None,
-    );
-    r.table.secured.store(true, Ordering::SeqCst);
-    r.egress
-        .routes
-        .get_mut(&DestinationId::new(1))
-        .unwrap()
-        .connection_required = true;
-    let services = crate::host_services::KernelServices::new();
-    let caller = busbar_contract::services::Caller::issue(
-        &crate::seal::acquire(),
-        Arc::from("plane"),
-        busbar_contract::kinds::codes::KindCode::Plane,
-    );
-    delegated_owner(&services, 1, "bob");
-    let secret = b"grant_type=authorization_code&code=private&code_verifier=private";
-    let result = delegated_service(
-        &services,
-        &caller,
-        1,
-        delegated_ask(OUTBOUND_PREPARE, secret, 0),
-    );
-    assert_eq!(
-        result.outcome,
-        busbar_contract::kinds::codes::Outcome::Ready
-    );
-    assert!(result.bytes.is_empty());
-    let t = token();
-    for success in [true, false] {
-        let far = r.egress.unit(UnitRoute {
-            unit: busbar_contract::UnitKey::new(1),
-            authorization: Some(Arc::clone(services.units())),
-            ..route()
-        });
-        let _ = far.member(&t, 1).await;
-        let mut req = request();
-        req.body.clear();
-        assert_eq!(far.send(&t, req).await, success);
-        if success {
-            let _ = drain(&far, &t).await;
-        }
-    }
-    let opened = r.table.opened.lock().unwrap().clone();
-    assert_eq!(opened.len(), 1);
-    assert_eq!(opened[0].2, secret);
-    assert!(!opened[0]
-        .1
-        .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case("authorization")));
-    assert_eq!(r.auth.calls.load(Ordering::SeqCst), 0);
-    // An insecure connector refuses before receiving the protected request body.
-    delegated_service(
-        &services,
-        &caller,
-        1,
-        delegated_ask(OUTBOUND_PREPARE, secret, 0),
-    );
-    r.table.secured.store(false, Ordering::SeqCst);
-    let far = r.egress.unit(UnitRoute {
-        unit: busbar_contract::UnitKey::new(1),
-        authorization: Some(Arc::clone(services.units())),
-        ..route()
-    });
-    let _ = far.member(&t, 1).await;
-    let mut req = request();
-    req.body.clear();
-    assert!(!far.send(&t, req).await);
-    assert_eq!(r.table.opened.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn delegated_stored_body_is_reusable_but_fenced_before_each_dispatch() {
-    use busbar_contract::services::codes::{OUTBOUND_BIND, OUTBOUND_PUBLISH_BODY, OUTBOUND_REVOKE};
-    let mut r = rig(
-        &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
-        OnExhausted::Status503,
-        None,
-    );
-    r.table.secured.store(true, Ordering::SeqCst);
-    r.egress
-        .routes
-        .get_mut(&DestinationId::new(1))
-        .unwrap()
-        .connection_required = true;
-    let services = crate::host_services::KernelServices::new();
-    let caller = busbar_contract::services::Caller::issue(
-        &crate::seal::acquire(),
-        Arc::from("plane"),
-        busbar_contract::kinds::codes::KindCode::Plane,
-    );
-    delegated_owner(&services, 1, "bob");
-    let secret = b"grant_type=refresh_token&refresh_token=private";
-    let published = delegated_service(
-        &services,
-        &caller,
-        1,
-        delegated_ask(OUTBOUND_PUBLISH_BODY, secret, 0),
-    );
-    assert_eq!(
-        published.outcome,
-        busbar_contract::kinds::codes::Outcome::Ready
-    );
-    assert!(published.bytes.is_empty());
-    delegated_service(&services, &caller, 1, delegated_ask(OUTBOUND_BIND, &[], 1));
-    let t = token();
-    for success in [true, true, false] {
-        if !success {
-            delegated_service(
-                &services,
-                &caller,
-                1,
-                delegated_ask(OUTBOUND_REVOKE, &[], 1),
-            );
-        }
-        let far = r.egress.unit(UnitRoute {
-            unit: busbar_contract::UnitKey::new(1),
-            authorization: Some(Arc::clone(services.units())),
-            ..route()
-        });
-        let _ = far.member(&t, 1).await;
-        let mut req = request();
-        req.body.clear();
-        assert_eq!(far.send(&t, req).await, success);
-        if success {
-            let _ = drain(&far, &t).await;
-        }
-    }
-    let opened = r.table.opened.lock().unwrap();
-    assert_eq!(opened.len(), 2);
-    for (_, fields, body, _) in opened.iter() {
-        assert_eq!(body, secret);
-        assert!(!fields
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("authorization")));
-    }
-    assert_eq!(r.auth.calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -6507,6 +6257,8 @@ mod credential_owner_split {
         // The grant is a credential: it is presented only on a secured connector.
         r.table.secured.store(true, Ordering::SeqCst);
         let t = token();
+        // A non-empty grant answer requires a secure connector (NativeCredential::require_secure).
+        r.table.secured.store(true, Ordering::SeqCst);
         let far = r.egress.unit(alices_unit());
         assert!(matches!(far.member(&t, 1).await, Pick::Member { ref name, .. } if name == "m0"));
         assert!(far.send(&t, request()).await, "alice's grant is presented");
@@ -6610,6 +6362,8 @@ mod credential_owner_split {
         // The grant is a credential: it is presented only on a secured connector.
         r.table.secured.store(true, Ordering::SeqCst);
         let t = token();
+        // A non-empty grant answer requires a secure connector (NativeCredential::require_secure).
+        r.table.secured.store(true, Ordering::SeqCst);
         let far = r.egress.unit(alices_unit());
         let Pick::Member { passthrough, .. } = far.member(&t, 1).await else {
             panic!("a member")
@@ -6626,5 +6380,122 @@ mod credential_owner_split {
             r.book.observed.lock().unwrap().is_empty(),
             "the caller's own rejected grant records nothing against the member"
         );
+    }
+
+    /// HOST-DEL-OUTBOUND guard: deleting the host-held prepared-body slot took the far end's
+    /// `protected` term out of the dial's secure-connection requirement. That term was true only
+    /// for a prepared body (`take_prepared`), which nothing in the product ever filled. Every
+    /// credential the far end can still present carries its own requirement: a configured binding's
+    /// field, a configured passthrough relaying the caller's own key (bring your own key), a native
+    /// binding's answer and a caller-mode connection grant. Each such dial is refused on a
+    /// connector that is not secure (nothing dialled, nothing recorded against the member) and goes
+    /// out once the connector is secure.
+    #[tokio::test]
+    async fn every_credential_bearing_dial_still_requires_a_secure_connection() {
+        use crate::auth_bindings::native::{NativeRouteBindings, SelectedCredential};
+        use crate::auth_bindings::native_tests::{native_binding, NativePort};
+        const CALLER_KEY: &[u8] = b"caller-own-provider-key";
+        for case in [
+            "configured",
+            "configured passthrough",
+            "native",
+            "caller-mode grant",
+        ] {
+            for secured in [false, true] {
+                let mut r = rig(
+                    &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+                    OnExhausted::Status503,
+                    None,
+                );
+                r.table.secured.store(secured, Ordering::SeqCst);
+                r.auth.require_secure.store(true, Ordering::SeqCst);
+                let auth = Arc::clone(&r.auth) as Arc<dyn OutboundAuth>;
+                let binding = match case {
+                    "configured" => None,
+                    "configured passthrough" => Some(AuthBinding::Configured(
+                        crate::plane_driver::ConfiguredAuthBinding {
+                            auth,
+                            handle: 1,
+                            style_flags: busbar_contract::auth_calls::codes::STYLE_NEEDS_HEADERS,
+                            points: AuthPoints::HEAD,
+                            passthrough: true,
+                            per_request: None,
+                        },
+                    )),
+                    "native" => Some(AuthBinding::Native(
+                        NativeRouteBindings::new([(
+                            "p".into(),
+                            "m0".into(),
+                            DestinationId::new(1),
+                            SelectedCredential::Required(native_binding(
+                                Arc::new(NativePort::default()),
+                                0,
+                                1,
+                            )),
+                        )])
+                        .unwrap(),
+                    )),
+                    _ => Some(granted_caller_mode().await),
+                };
+                if let Some(binding) = binding {
+                    r.egress
+                        .routes
+                        .get_mut(&DestinationId::new(1))
+                        .expect("m0's route")
+                        .auth = Some(binding);
+                }
+                let unit = match case {
+                    "configured passthrough" => UnitRoute {
+                        caller_credential: Some(
+                            crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
+                                CALLER_KEY.to_vec(),
+                            ))
+                            .foreign_to_busbar(),
+                        ),
+                        ..route()
+                    },
+                    "caller-mode grant" => alices_unit(),
+                    _ => route(),
+                };
+                let t = token();
+                let far = r.egress.unit(unit);
+                assert!(
+                    matches!(far.member(&t, 1).await, Pick::Member { .. }),
+                    "{case}: a member"
+                );
+                let sent = far.send(&t, request()).await;
+                let opened = r.table.opened.lock().unwrap().clone();
+                if secured {
+                    assert!(sent, "{case}: sent on a secure connector");
+                    assert_eq!(opened.len(), 1, "{case}: dialled once");
+                    assert!(
+                        opened[0]
+                            .1
+                            .iter()
+                            .any(|(n, _)| n.eq_ignore_ascii_case("authorization")),
+                        "{case}: the dial carries a credential: {:?}",
+                        opened[0].1
+                    );
+                    let _ = drain(&far, &t).await;
+                } else {
+                    assert!(
+                        !sent,
+                        "{case}: a credential is never sent on a plaintext connector"
+                    );
+                    assert!(opened.is_empty(), "{case}: nothing dialled");
+                    assert!(
+                        r.book.observed.lock().unwrap().is_empty(),
+                        "{case}: the refusal is not blamed on the member"
+                    );
+                }
+                if case == "configured passthrough" && secured {
+                    assert_eq!(
+                        *r.auth.callers.lock().unwrap(),
+                        vec![Some(CALLER_KEY.to_vec())],
+                        "the caller's own key is what the passthrough binding was lent"
+                    );
+                }
+            }
+        }
     }
 }
