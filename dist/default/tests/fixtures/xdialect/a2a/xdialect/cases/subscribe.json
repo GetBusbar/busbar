@@ -1,7 +1,7 @@
 {
   "id": "subscribe",
   "op": "SubscribeToTask",
-  "about": "SubscribeToTask of a working task the caller holds: the agent streams working, one artifact `hi back`, completed. A2A 1.0 sections 3.1.6, 9.4, 10.7, 11.7; A2A 0.3.0 section 7.9 (tasks/resubscribe). The caller names the task by Busbar's id, `{task}`, captured by each caller's `before` from a SendMessage through Busbar (docs/a2a.md `Task ids`). The grpc-v10 caller still names a fixed message (EgN0LTE=, `t-1`): the runner cannot bind a captured id into a protobuf message yet, a runner gap, not the plane's; the agent receives far-task-1. A refusal of SubscribeToTask is Busbar's own (docs/a2a.md), never relayed.",
+  "about": "SubscribeToTask of a working task the caller holds: the agent streams working, one artifact `hi back`, completed. A2A 1.0 sections 3.1.6, 9.4, 10.7, 11.7; A2A 0.3.0 section 7.9 (tasks/resubscribe). The caller names the task by Busbar's id, `{task}`, captured by each caller's `before` from a SendMessage through Busbar (docs/a2a.md `Task ids`). The grpc-v10 caller names it in a ProtoJSON message the runner encodes after the capture; every agent receives far-task-1. A refusal of SubscribeToTask is Busbar's own (docs/a2a.md), never relayed.",
   "caller": {
     "jsonrpc-v03": {
       "before": [{"case": "send", "capture": {"task": "/body/result/id"}}],
@@ -111,13 +111,14 @@
     },
     "grpc-v10": {
       "transport": "grpc",
+      "before": [{"case": "send", "capture": {"task": "/body/task/id"}}],
       "stream": {
         "path": "/lf.a2a.v1.A2AService/SubscribeToTask",
         "headers": {
           "a2a-version": "1.0"
         },
         "messages": [
-          "EgN0LTE="
+          {"id": "{task}"}
         ],
         "content_type": "application/grpc",
         "framing": "grpc",
@@ -143,7 +144,7 @@
           "a2a-version": "0.3"
         },
         "messages": [
-          "EgN0LTE="
+          {"id": "t-1"}
         ]
       }
     }
@@ -493,12 +494,14 @@
         "jsonrpc-v10": "/body/params/id",
         "http_json-v03": "@route",
         "http_json-v10": "@route",
-        "grpc-v10": "/messages/0"
+        "grpc-v10": "/body/id"
       },
       "value": {
+        "jsonrpc-v03": "far-task-1",
+        "jsonrpc-v10": "far-task-1",
         "http_json-v03": "{task}",
         "http_json-v10": "{task}",
-        "grpc-v10": "EgN0LTE="
+        "grpc-v10": "far-task-1"
       }
     }
   ],
@@ -519,6 +522,10 @@
     "http_json-v10": {
       "a2a.request_bytes": 0,
       "a2a.response_bytes": 349
+    },
+    "grpc-v10": {
+      "a2a.request_bytes": 17,
+      "a2a.response_bytes": 104
     }
   }
 }
