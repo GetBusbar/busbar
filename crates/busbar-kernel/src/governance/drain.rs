@@ -5,7 +5,7 @@
 //! governed admission gate custody can see, and the spend-custody classification that decides a
 //! non-retired exit's code (0 clean, 75 spend saved but flows cut, 70 spend unsaved).
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -265,8 +265,6 @@ pub struct AdmissionGate {
     word: AtomicU64,
     /// The unit checkpoint book's terminal backlog and its cap.
     backlog: Arc<Backlog>,
-    /// Rising-edge latch for the paused diagnostic.
-    full: AtomicBool,
     /// The Unix ms the gate closed for the drain, 0 while open.
     closed_ms: AtomicU64,
     // A per-gate synchronous observer makes terminal-before-release ordering deterministic.
@@ -280,7 +278,6 @@ impl AdmissionGate {
         Self {
             word: AtomicU64::new(0),
             backlog,
-            full: AtomicBool::new(false),
             closed_ms: AtomicU64::new(0),
             #[cfg(test)]
             release_observer: std::sync::Mutex::new(None),
@@ -328,34 +325,8 @@ impl AdmissionGate {
         if self.word.load(Ordering::Acquire) & CLOSED != 0 {
             return Err(LimitBlocked::Draining);
         }
-        let backlog = self.terminal();
-        let cap = self.cap();
-        if backlog.saturating_mul(10) < cap.saturating_mul(9)
-            && self.full.load(Ordering::Relaxed)
-            && self.full.swap(false, Ordering::Relaxed)
-        {
-            tracing::info!(
-                backlog,
-                cap,
-                "governed admission resumed: settlement backlog below 90% of its cap"
-            );
-        }
-        if backlog >= cap {
-            if !self.full.swap(true, Ordering::Relaxed) {
-                crate::diag_warn!(
-                    crate::diagnostics::GOVERNED_ADMISSION_PAUSED,
-                    cause = "custody_full",
-                    backlog,
-                    cap,
-                    "governed admission paused: finished requests await settlement in the store"
-                );
-            }
-            // Every refusal at the cap is counted under its own gate, not only the episode's
-            // first (the diagnostic above is logged once per episode).
-            metrics::counter!(crate::snapshot::ADMISSION_DENIED_TOTAL, "gate" => CUSTODY_FULL_GATE)
-                .increment(1);
-            return Err(LimitBlocked::CustodyFull { backlog, cap });
-        }
+        // UNWIRE (SW-E1): no custody backlog gate. The durability gates are the flusher stall and
+        // the outbox bound (`refuses_money`, `refuses_staging`).
         self.word
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |w| {
                 (w & CLOSED == 0).then_some(w + 1)
@@ -500,7 +471,8 @@ impl GovState {
     pub fn drain_remaining(&self) -> DrainRemaining {
         let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
         DrainRemaining {
-            checkpoints: count(self.unit_checkpoint_count()),
+            // No unit custody after UNWIRE (SW-E6 points the drain line at the outbox).
+            checkpoints: 0,
             terminal_checkpoints: self.admissions.terminal(),
             corrections: count(
                 self.corrections

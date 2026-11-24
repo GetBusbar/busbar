@@ -1230,6 +1230,18 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
             Joined::Detached(_) => {}
         }
     }
+    // THE SWITCH (designer 1A point 3): money is judged AT THE EXIT DECISION, not only after the
+    // final batch: a tail handed between that read and here (a late unit end) is unsaved, and the
+    // exit is 70, never 0.
+    if drain.node().tails.holds() {
+        return incomplete(
+            drain,
+            gov,
+            &late,
+            "final_flush",
+            &["money tails were handed after the final batch and remain uncommitted".to_string()],
+        );
+    }
     print_exit_snapshot();
     line_code
 }

@@ -1143,34 +1143,51 @@ fn the_stall_limit_is_max_two_seconds_or_three_intervals() {
     );
 }
 
-/// The latch stalls past the limit since the last committed money batch (refusing money-bearing
-/// requests, counted) and the next committed batch clears it.
+/// The latch stalls past the limit while money is UNSAVED and no batch committed since the later
+/// of the oldest unsaved stamp and the last commit (designer 1A point 2a, ruled: an idle latch with
+/// nothing unsaved never stalls), refusing money-bearing requests, counted; the next committed
+/// batch clears it. Computed from atomics alone: nothing but the checks runs (2b).
 #[test]
 fn the_money_latch_stalls_past_the_limit_and_clears_on_the_next_commit() {
     let start = Instant::now();
     let latch = MoneyLatch::new(Duration::from_millis(100), 10, start);
-    assert!(!latch.observe(start + Duration::from_millis(1_900)));
+    assert!(
+        !latch.observe(start + Duration::from_millis(9_000)),
+        "nothing unsaved: an idle node never stalls"
+    );
+    latch.unsaved(start + Duration::from_millis(9_000));
+    assert!(!latch.observe(start + Duration::from_millis(10_900)));
     assert!(latch.admit());
-    assert!(latch.observe(start + Duration::from_millis(2_100)));
+    assert!(
+        latch.observe(start + Duration::from_millis(11_100)),
+        "measured from the oldest unsaved tail, not from the latch's birth"
+    );
     assert!(latch.stalled());
     assert!(
         !latch.admit(),
         "a stalled latch refuses money-bearing requests"
     );
     assert_eq!(latch.refused(), 1);
-    latch.committed(start + Duration::from_millis(2_200));
+    latch.writer_holds(start + Duration::from_millis(11_150));
+    latch.committed(start + Duration::from_millis(11_200));
     assert!(!latch.stalled());
     assert!(latch.admit());
-    assert!(!latch.observe(start + Duration::from_millis(4_000)));
+    assert!(
+        !latch.observe(start + Duration::from_millis(13_000)),
+        "the clock restarts at the last commit"
+    );
+    assert!(latch.observe(start + Duration::from_millis(13_300)));
 }
 
-/// The outbox is bounded: past the bound a request is refused, counted; a committed (or refused)
-/// tail returns its place.
+/// The outbox is bounded by a FLAG the flusher sets from its own count (designer 1A point 7,
+/// ruled): the request path reads the flag only; past the bound a request is refused, counted; a
+/// committed (or refused) tail returns its place.
 #[test]
 fn the_outbox_bound_refuses_past_it_and_counts() {
     let latch = MoneyLatch::new(Duration::from_millis(100), 2, Instant::now());
+    latch.publish_outbox(1);
     assert!(latch.admit());
-    assert!(latch.admit());
+    latch.publish_outbox(2);
     assert!(!latch.admit(), "the bound is reached");
     assert_eq!(latch.refused(), 1);
     assert_eq!(latch.held(), 2);

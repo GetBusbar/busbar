@@ -94,6 +94,7 @@ pub(crate) struct Pending {
 }
 
 /// One entry's custody facts at a non-retired exit (SHUTDOWN-HANG §5).
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct UnitCustody {
     pub(crate) id: Id,
@@ -213,6 +214,7 @@ impl Pending {
 }
 
 impl RecoveredTargets {
+    #[cfg(test)]
     fn blocks(&self, bucket: &str, window: u64) -> bool {
         if self.live.load(Ordering::Acquire) == 0 {
             return false;
@@ -288,6 +290,7 @@ impl PendingBook {
     /// Whether a recovered unit still blocks admission to `(bucket, window)`. It never takes the
     /// book's lock and never touches live entries: O(1) with no recovered unit, else O(log R) for
     /// R recovered targets.
+    #[cfg(test)]
     pub(super) fn blocks(&self, bucket: &str, window: u64) -> bool {
         self.blocked.blocks(bucket, window)
     }
