@@ -145,6 +145,31 @@ fn the_real_fleet_manifest_is_the_min3_closure() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
+/// No plugins.yaml row has a `declares` key (nothing reads it; pack refuses a declares file) and the field
+/// legend no longer documents one.
+#[test]
+fn plugins_yaml_names_no_declares_key() {
+    let root = repo_root();
+    let yaml = std::fs::read_to_string(root.join("plugins.yaml")).expect("plugins.yaml");
+    let rows: Vec<String> = yaml
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.trim_start().starts_with("declares:"))
+        .map(|(i, l)| format!("plugins.yaml:{}: {}", i + 1, l.trim()))
+        .collect();
+    assert!(
+        rows.is_empty(),
+        "rows still carry `declares:`:\n{}",
+        rows.join("\n")
+    );
+    assert!(
+        !yaml
+            .lines()
+            .any(|l| l.starts_with('#') && l.contains("declares  ")),
+        "the field legend still documents `declares`"
+    );
+}
+
 // ---- template drift and patches ------------------------------------------------------------------------
 
 const TEMPLATE: &str = r#"
