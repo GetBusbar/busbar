@@ -413,13 +413,13 @@ fn rows_of(
 /// # Errors
 /// As [`column_counts`].
 fn ledger_of(cell: &records::UsageCell, legacy: &[(&str, &str)]) -> Result<UsageLedger, StoreFail> {
-    let mut models = Vec::with_capacity(cell.lanes.len());
+    let mut lanes = Vec::with_capacity(cell.lanes.len());
     for ((member, units), classes) in cell
         .lanes
         .iter()
         .zip(cell.classes.iter().map(Some).chain(std::iter::repeat(None)))
     {
-        models.push(ModelTokens {
+        lanes.push(ModelTokens {
             scale: busbar_contract::COUNT_SCALE,
             model: member.clone(),
             usage_units: with_classes(column_counts(units, legacy)?, classes.map(Vec::as_slice)),
@@ -428,7 +428,7 @@ fn ledger_of(cell: &records::UsageCell, legacy: &[(&str, &str)]) -> Result<Usage
     Ok(UsageLedger {
         requests: cell.head.requests,
         billable_requests: cell.head.billable_requests,
-        models,
+        models: lanes,
     })
 }
 
