@@ -3197,6 +3197,7 @@ pub(crate) fn describe_with(
 
 /// The checks `admit_described` applies after describe that read only the decoded describe, for an inspection
 /// (DES-443 r3 §3.3): the §10.6 ceiling row. NameConflict is not an inspection's concern (no configuration is admitted).
+#[cfg(unix)]
 pub(crate) fn inspect_checks(identity: &str, described: &Described) -> Result<(), Refusal> {
     let declared: Vec<(u64, u64)> = described
         .items

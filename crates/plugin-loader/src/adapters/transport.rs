@@ -931,18 +931,6 @@ fn pairs(tail: &[u8]) -> Result<Records<'_>, Bad> {
     Ok(Records::new(tail))
 }
 
-fn next_text<'o>(texts: &mut Records<'o>) -> Result<&'o [u8], Bad> {
-    match texts.next() {
-        Some(Ok(rec)) if rec.tag == generic::TEXT => Ok(rec.body),
-        Some(Err(e)) => Err(Bad::Rec(e)),
-        _ => Err(GRAMMAR),
-    }
-}
-
-fn utf8(bytes: &[u8]) -> Result<&str, Bad> {
-    core::str::from_utf8(bytes).map_err(|_| Bad::Rec(RecErr::Utf8))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

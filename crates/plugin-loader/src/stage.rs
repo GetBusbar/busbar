@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+#[cfg(any(unix, test))]
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+#[cfg(any(unix, test))]
+use std::sync::Mutex;
+use std::sync::OnceLock;
 
 // THE ONE LOAD (LINT-RULES R23). Every dynamic library this process loads is opened here, by
 // `dlopen_on_worker`, and libloading is busbar-plugin-loader's alone (cargo-deny). Signed images
@@ -242,11 +245,12 @@ fn private_dir_builder() -> std::fs::DirBuilder {
 }
 
 /// Windows has no mode bits; the directory inherits its parent's ACL.
-#[cfg(not(unix))]
+#[cfg(all(not(unix), test))]
 fn private_dir_builder() -> std::fs::DirBuilder {
     std::fs::DirBuilder::new()
 }
 
+#[cfg(any(unix, test))]
 fn ensure_staging_parent(temp_base: &std::path::Path) -> Result<PathBuf, String> {
     let parent = staging_parent_in(temp_base);
     match private_dir_builder().create(&parent) {
@@ -277,6 +281,7 @@ fn ensure_staging_parent(temp_base: &std::path::Path) -> Result<PathBuf, String>
     Ok(parent)
 }
 
+#[cfg(unix)]
 pub(crate) enum Staged {
     #[cfg(target_os = "linux")]
     Memfd { fd: Option<std::os::fd::OwnedFd> },
@@ -300,6 +305,7 @@ impl Staged {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Staged {
     fn drop(&mut self) {
         match self {
@@ -318,6 +324,7 @@ impl Drop for Staged {
     }
 }
 
+#[cfg(any(unix, test))]
 fn random_hex(n: usize) -> Result<String, String> {
     let mut buf = vec![0u8; n];
 
@@ -326,16 +333,19 @@ fn random_hex(n: usize) -> Result<String, String> {
     Ok(hex::encode(buf))
 }
 
+#[cfg(any(unix, test))]
 struct StagingState {
     dir: Option<PathBuf>,
     live: usize,
 }
 
+#[cfg(any(unix, test))]
 fn staging_state() -> &'static Mutex<StagingState> {
     static STATE: OnceLock<Mutex<StagingState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(StagingState { dir: None, live: 0 }))
 }
 
+#[cfg(any(unix, test))]
 fn ensure_staging_dir(state: &mut StagingState) -> Result<PathBuf, String> {
     if let Some(dir) = &state.dir {
         if dir.is_dir() {
@@ -355,6 +365,7 @@ fn ensure_staging_dir(state: &mut StagingState) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+#[cfg(unix)]
 fn release_temp_file(path: &PathBuf) {
     let mut state = staging_state().lock().unwrap_or_else(|p| p.into_inner());
     let _ = std::fs::remove_file(path);
@@ -366,12 +377,14 @@ fn release_temp_file(path: &PathBuf) {
     }
 }
 
+#[cfg(any(unix, test, feature = "test-support"))]
 pub(crate) fn next_seq() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
+#[cfg(any(unix, test))]
 fn dylib_suffix() -> &'static str {
     if cfg!(target_os = "windows") {
         ".dll"
@@ -382,6 +395,7 @@ fn dylib_suffix() -> &'static str {
     }
 }
 
+#[cfg(any(unix, test))]
 fn stage_temp_file(bytes: &[u8]) -> Result<(PathBuf, std::fs::File), String> {
     let mut state = staging_state().lock().unwrap_or_else(|p| p.into_inner());
     let dir = ensure_staging_dir(&mut state)?;
@@ -422,13 +436,13 @@ fn create_staged(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 const FILE_SHARE_READ: u32 = 0x0000_0001;
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn create_staged(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt as _;
     std::fs::OpenOptions::new()
@@ -438,6 +452,7 @@ fn create_staged(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+#[cfg(any(unix, test))]
 fn pin_staged(
     mut f: std::fs::File,
     path: &std::path::Path,
@@ -468,6 +483,7 @@ fn pin_staged(
     Ok(pin)
 }
 
+#[cfg(any(unix, test))]
 fn holds_exactly(mut f: &std::fs::File, bytes: &[u8]) -> std::io::Result<bool> {
     use std::io::{Read as _, Seek as _};
     f.seek(std::io::SeekFrom::Start(0))?;
@@ -522,7 +538,7 @@ fn verify_pinned(pin: &std::fs::File, path: &std::path::Path, bytes: &[u8]) -> R
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn verify_pinned(pin: &std::fs::File, path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::os::windows::fs::OpenOptionsExt as _;
     let regular_with_bytes = |f: &std::fs::File, what: &str| -> Result<(), String> {

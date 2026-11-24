@@ -222,6 +222,7 @@ pub(crate) struct ChainBucket<'a> {
 
 impl ChainBucket<'_> {
     /// The count cap this bucket enforces on the unit named `total`, if any.
+    #[cfg(test)]
     pub fn unit_cap(&self, total: &str) -> Option<u64> {
         unit_cap_in(self.unit_caps, total)
     }
