@@ -61,7 +61,6 @@ impl Bearer {
         else {
             return Bearer::Opaque;
         };
-        busbar_contract::work_count::tally(busbar_contract::work_count::Work::JwtDecode);
         base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(payload)
             .ok()

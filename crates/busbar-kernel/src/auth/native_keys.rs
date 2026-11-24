@@ -276,7 +276,6 @@ impl HeadCredentials {
                 snapshot,
             });
         }
-        busbar_contract::work_count::tally(busbar_contract::work_count::Work::HeaderWalk);
         let spans = snapshot.header_spans();
         let count = spans.len();
         let extent = count
