@@ -963,3 +963,24 @@ fn native_operator_prepared_routes_use_the_actual_admin_mount_surface() {
             && *auth == RouteAuth::None));
     assert!(!lines.iter().any(|(path, _, _)| *path == "/stats"));
 }
+
+/// HEADER-COPY: a head's field lines are charged every name and value byte plus one
+/// `(String, Vec<u8>)` descriptor per line, whatever form holds them: the charge a head with
+/// exactly sized fields carried when each line was its own allocation, never less.
+#[test]
+fn native_physical_head_charge_is_every_byte_and_a_descriptor_per_field() {
+    let mut original = head("/one");
+    original.authority = "example.test".into();
+    original.query = Some("a=1".into());
+    original.fields = vec![
+        ("x-order".to_string(), b"first".to_vec()),
+        ("authorization".to_string(), b"Bearer secret".to_vec()),
+    ]
+    .into();
+    let identity = "POST".len() + "/one".len() + "example.test".len() + "a=1".len();
+    let lines = "x-order".len() + "first".len() + "authorization".len() + "Bearer secret".len();
+    assert_eq!(
+        head_size(&original),
+        Some(identity + lines + 2 * std::mem::size_of::<(String, Vec<u8>)>())
+    );
+}
