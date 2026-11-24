@@ -545,7 +545,7 @@ pub struct Answer {
     /// USAGE records in answer order (cumulative; the task keeps the last per class and source).
     pub usage: Vec<UsageItem>,
     /// INTERFACE-MOVE row 11: USAGE_UNREAD, the plane's statement that this answer's usage could not be read
-    /// (its UR_* reason; from a plane always UR_TRUNCATED). Decoded and kept here; the money's reading of it
+    /// (its UR_* wire reason: UR_UNREADABLE or UR_TRUNCATED). Decoded and kept here; the money's reading of it
     /// (the BUSBAR-5046 mark, `busbar_plane_usage_unread_total{reason}` and `busbar_billing_truncated_total`)
     /// is the money doctor's step (money/MET), keyed by these UR_* words.
     pub usage_unread: Option<u8>,

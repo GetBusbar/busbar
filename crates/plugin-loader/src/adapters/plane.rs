@@ -1843,13 +1843,13 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::PREPARED_ESTIMATES => PlaneOut::PreparedEstimates(attempt_wire::decode_prepared(*rec)?),
         t::ATTEMPT_USAGE => PlaneOut::AttemptUsage(attempt_wire::decode_attempt_usage(*rec)?),
         t::ATTEMPT_USAGE_END => PlaneOut::AttemptUsageEnd(attempt_wire::decode_attempt_end(*rec)?),
-        // INTERFACE-MOVE row 11: one reason byte, and a plane states only UR_TRUNCATED (the other reasons are
-        // core's own judgements).
+        // INTERFACE-MOVE row 11: one reason byte of the wire set (UR_UNREADABLE, UR_TRUNCATED).
         t::USAGE_UNREAD => {
-            check(*body == [p::UR_TRUNCATED])?;
-            PlaneOut::UsageUnread {
-                reason: p::UR_TRUNCATED,
-            }
+            let [reason] = *body else {
+                return Err(RecErr::Size);
+            };
+            check(matches!(reason, p::UR_UNREADABLE | p::UR_TRUNCATED))?;
+            PlaneOut::UsageUnread { reason }
         }
         t::USAGE | t::EXPECT => {
             let (u, tail) = rec.pod_tail::<p::UsageRec>()?;
