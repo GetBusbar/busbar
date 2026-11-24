@@ -408,10 +408,10 @@ async fn test_admin_v1_pool_detail_reports_the_per_pool_breaker_cell() {
         json::json!({ "test-provider": { "api_key": { "file": upstream_key } } });
     // Input, output and cache writes at 1 micro-unit (1 000 nano-units), cache reads at 0.
     let rate = busbar_kernel::config::RateEntryCfg::of([
-        (busbar_contract::records::UNIT_INPUT, 1_000),
-        (busbar_contract::records::UNIT_OUTPUT, 1_000),
-        (busbar_contract::records::UNIT_CACHE_READ, 0),
-        (busbar_contract::records::UNIT_CACHE_WRITE, 1_000),
+        (busbar_contract::test_units::UNIT_INPUT, 1_000),
+        (busbar_contract::test_units::UNIT_OUTPUT, 1_000),
+        (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+        (busbar_contract::test_units::UNIT_CACHE_WRITE, 1_000),
     ]);
     document["pools"] = json::json!({
         "models": { "m0": { "provider": "test-provider", "max_concurrent": 4 } },

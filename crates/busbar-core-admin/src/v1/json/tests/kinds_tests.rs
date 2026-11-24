@@ -234,6 +234,10 @@ static SUMS_PLANE: busbar_kernel::plane_driver::registry::PlaneDeclaration =
         trust_keys: &[],
         caller_credential_refusal: None,
         metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &[],
     };
 
 /// GENERIC-UNITS: a plane's facts list the sums it declared, with their member classes, and one
