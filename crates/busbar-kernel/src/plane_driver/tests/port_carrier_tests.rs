@@ -28,7 +28,9 @@ use crate::channels::{Attachment, ChannelMsg, ChannelReq, UpstreamChannels};
 use crate::plane_driver::port_intents::{IntentHost, Looked, Namespace, Resolver, WorkOutcome};
 use crate::plane_driver::port_money::AuditRow;
 use crate::plane_driver::port_serve::{run_session, Books, Drive, Ran};
-use crate::plane_driver::port_session::{finish, Calls, Effects, SessionError, ToClient};
+use crate::plane_driver::port_session::{
+    finish, Calls, Effects, SessionError, ToClient, Violation,
+};
 use crate::plane_driver::port_upstream::{Candidate, Failure, Members, Wants};
 use crate::plane_driver::usage::{Ending, SessionUsage};
 use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
@@ -199,6 +201,8 @@ enum It {
     UpPath(&'static str),
     UpBody(&'static [u8]),
     UpEnd,
+    /// RENDEZVOUS(RV_ACCEPT) on exchange 3 with the caller's offer.
+    Rendezvous,
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -242,6 +246,11 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::UpPath(path) => PlaneOut::UpPath(path),
             It::UpBody(bytes) => PlaneOut::UpBody(bytes),
             It::UpEnd => PlaneOut::UpEnd,
+            It::Rendezvous => PlaneOut::Rendezvous {
+                exchange: 3,
+                flags: busbar_plugin_abi::plane::RV_ACCEPT,
+                description: "caller-offer",
+            },
         });
     }
 }
@@ -1441,5 +1450,325 @@ fn a_held_session_whose_unit_was_cut_sends_no_further_exchange() {
         ),
         "the session ends on its cut: {:?}",
         ran.map(|r| statuses(&r.client))
+    );
+}
+
+// ---- a rendezvous exchange's carry (D-MEDIA-GENERIC-PATH: MSG_FLUSH / MSG_PACED, pieces both ways) --------------
+
+/// What the plane sent on the rendezvous exchange: (stream, flags, bytes).
+type SentLog = Arc<Mutex<Vec<(u64, u32, Vec<u8>)>>>;
+
+/// The test double of the media bridge a session holds under its RV_ACCEPT exchange: it hands the session its
+/// pieces in order, then its end, and keeps what the plane carried through it.
+struct FakeLeg {
+    pieces: VecDeque<ChannelMsg>,
+    sent: SentLog,
+    /// The kind each stream's head stated (stream, SK_*).
+    kinds: &'static [(u64, u32)],
+}
+
+impl crate::plane_driver::port_channels::Held for FakeLeg {
+    fn send<'a>(&'a mut self, _: &'a [u8], _: bool) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Invalid)))
+    }
+    fn carry<'a>(
+        &'a mut self,
+        message: &'a [u8],
+        stream: u64,
+        flags: u32,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        self.sent
+            .lock()
+            .unwrap()
+            .push((stream, flags, message.to_vec()));
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn ready(&mut self, _: &[u8]) -> Result<(), RecordsDenied> {
+        Ok(())
+    }
+    fn rendezvous(&self) -> bool {
+        true
+    }
+    fn stream_kind(&self, stream: u64) -> Option<u32> {
+        self.kinds
+            .iter()
+            .find(|(s, _)| *s == stream)
+            .map(|(_, kind)| *kind)
+    }
+    fn recv(&mut self) -> BoxFut<'_, Option<ChannelMsg>> {
+        let next = self.pieces.pop_front().unwrap_or(ChannelMsg::Ended);
+        Box::pin(std::future::ready(Some(next)))
+    }
+}
+
+/// The intent host of a seat with a media carrier: RV_ACCEPT answers `local-answer` and holds `leg`; the rest is
+/// [`Store`]'s.
+struct MediaStore {
+    leg: Mutex<Option<FakeLeg>>,
+}
+
+impl IntentHost for MediaStore {
+    fn lookup<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u32,
+        key: &'a [u8],
+        looked: &'a mut Looked,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        looked.push(&[key], b"v");
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn store<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u64,
+        _: &'a [u8],
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn delete<'a>(&'a self, _: Scope, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn commit<'a>(
+        &'a self,
+        _: Scope,
+        _: &'a [CommitOp<'a>],
+    ) -> BoxFut<'a, Result<CommitOutcome, RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(CommitOutcome::Applied)))
+    }
+    fn work<'a>(
+        &'a self,
+        _: &'a crate::plane_driver::port_intents::WorkIntent<'a>,
+    ) -> BoxFut<'a, WorkOutcome<'a>> {
+        Box::pin(std::future::ready(WorkOutcome::unsupported()))
+    }
+    fn push<'a>(&'a self, _: u64, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+    fn rendezvous_accept<'a>(
+        &'a self,
+        _: u32,
+        _: &'a str,
+    ) -> BoxFut<'a, Result<crate::plane_driver::port_intents::RendezvousAnswer, RecordsDenied>>
+    {
+        let leg = self.leg.lock().unwrap().take();
+        Box::pin(std::future::ready(match leg {
+            Some(leg) => Ok((
+                Box::from("local-answer"),
+                Box::new(leg) as Box<dyn crate::plane_driver::port_channels::Held>,
+            )),
+            None => Err(RecordsDenied::Unavailable),
+        }))
+    }
+}
+
+/// Runs `plane` (whose request states RV_ACCEPT on exchange 3) as one session over a seat whose carrier holds
+/// `leg` for it: what the session returned and what reached the leg.
+fn run_rendezvous(
+    plane: &Plane,
+    leg: FakeLeg,
+) -> (Result<Ran, SessionError>, Vec<(u64, u32, Vec<u8>)>) {
+    let sent = Arc::clone(&leg.sent);
+    let rig = rig(FakeChannels::default(), &["member"]);
+    let session = rig.carrier.session_with_budget(Some(rig.budget.unit()));
+    let store = MediaStore {
+        leg: Mutex::new(Some(leg)),
+    };
+    let resolver = Resolver::new(&store, Some([1; 32])).with_channels(&session.host);
+    let refusals = CoreRefusals::new();
+    let drive: Drive<'_> = Drive {
+        resolver: &resolver,
+        members: None,
+        send: None,
+        dialect: "x",
+        refusals: &refusals,
+        effects: &Quiet,
+        books: &NoBooks,
+        carrier: Some(&session),
+    };
+    let ran = finish(run_session(plane, &req(), b"{}", drive));
+    let sent = sent.lock().unwrap().clone();
+    (ran, sent)
+}
+
+/// A leg that hands the session one stream head (stream 0, FROM_CLIENT), then closes.
+fn headed_leg(kinds: &'static [(u64, u32)]) -> FakeLeg {
+    use busbar_plugin_abi::plane::{FROM_CLIENT, P_HEAD};
+    FakeLeg {
+        pieces: VecDeque::from([ChannelMsg::Piece {
+            from: FROM_CLIENT,
+            flags: P_HEAD,
+            bytes: b"stream head".to_vec().into(),
+        }]),
+        sent: Arc::default(),
+        kinds,
+    }
+}
+
+/// Runs a caller whose leg hands it one stream head and whose plane answers that head with an EX_MSG on exchange 3
+/// carrying `flags` and `bytes`: what the session returned and what reached the leg.
+fn carry_on_a_stream_of_kind(
+    kinds: &'static [(u64, u32)],
+    flags: u32,
+    bytes: &'static [u8],
+) -> (Result<Ran, SessionError>, Vec<(u64, u32, Vec<u8>)>) {
+    let plane = plane(
+        vec![It::Rendezvous, It::Respond(200), It::End],
+        vec![vec![], vec![It::ExMsg(3, flags, bytes)], vec![It::Finish]],
+    );
+    run_rendezvous(&plane, headed_leg(kinds))
+}
+
+/// A flush on a stream whose head stated a media line (SK_MEDIA) reaches the leg with MSG_FLUSH and no payload.
+#[test]
+fn a_flush_on_a_media_stream_of_a_rendezvous_reaches_the_leg() {
+    use busbar_plugin_abi::plane::{MSG_FLUSH, SK_MEDIA};
+    let (ran, sent) = carry_on_a_stream_of_kind(&[(0, SK_MEDIA)], MSG_FLUSH, b"");
+    assert!(ran.is_ok(), "a flush on a media stream is no fault");
+    assert_eq!(sent, [(0, MSG_FLUSH, Vec::new())]);
+}
+
+/// A paced frame on a media stream reaches the leg with its flags.
+#[test]
+fn a_paced_frame_on_a_media_stream_of_a_rendezvous_reaches_the_leg() {
+    use busbar_plugin_abi::plane::{MSG_BINARY, MSG_PACED, SK_MEDIA};
+    let (ran, sent) = carry_on_a_stream_of_kind(&[(0, SK_MEDIA)], MSG_BINARY | MSG_PACED, b"opus");
+    assert!(ran.is_ok());
+    assert_eq!(sent, [(0, MSG_BINARY | MSG_PACED, b"opus".to_vec())]);
+}
+
+/// MSG_FLUSH off a media stream is FAULT: on a rendezvous stream whose head stated a data channel (SK_CHANNEL), or
+/// one no head announced, the session is cut with BadRecords and nothing reaches the leg. MSG_PACED likewise.
+#[test]
+fn a_flush_or_paced_frame_off_a_media_stream_of_a_rendezvous_is_a_fault() {
+    use busbar_plugin_abi::plane::{MSG_BINARY, MSG_FLUSH, MSG_PACED, SK_CHANNEL};
+    const CHANNEL_HEAD: &[(u64, u32)] = &[(0, SK_CHANNEL)];
+    const NO_HEAD: &[(u64, u32)] = &[];
+    const EMPTY: &[u8] = b"";
+    const FRAME: &[u8] = b"x";
+    for (kinds, flags, bytes) in [
+        (CHANNEL_HEAD, MSG_FLUSH, EMPTY),
+        (NO_HEAD, MSG_FLUSH, EMPTY),
+        (CHANNEL_HEAD, MSG_BINARY | MSG_PACED, FRAME),
+        (NO_HEAD, MSG_BINARY | MSG_PACED, FRAME),
+    ] {
+        let (ran, sent) = carry_on_a_stream_of_kind(kinds, flags, bytes);
+        assert!(
+            matches!(ran, Err(SessionError::Violation(Violation::BadRecords))),
+            "flags {flags:#x} on {kinds:?} is FAULT"
+        );
+        assert!(sent.is_empty(), "nothing reached the leg");
+    }
+}
+
+/// MSG_FLUSH or MSG_PACED on an exchange that holds no rendezvous (a channel, or nothing) is FAULT.
+#[test]
+fn a_flush_or_paced_frame_off_a_rendezvous_exchange_is_a_fault() {
+    use busbar_plugin_abi::plane::{MSG_BINARY, MSG_FLUSH, MSG_PACED};
+    for (exchange, flags) in [
+        (1, MSG_FLUSH),
+        (1, MSG_BINARY | MSG_PACED),
+        (5, MSG_FLUSH),
+        (5, MSG_BINARY | MSG_PACED),
+    ] {
+        let rig = rig(FakeChannels::default(), &["member"]);
+        let plane = plane(
+            vec![It::Channel],
+            vec![vec![
+                It::ExMsg(exchange, flags, b""),
+                It::Respond(200),
+                It::End,
+                It::Finish,
+            ]],
+        );
+        let ran = run(&rig, &plane, Some("member"));
+        assert!(
+            matches!(ran, Err(SessionError::Violation(Violation::BadRecords))),
+            "flags {flags:#x} on exchange {exchange} is FAULT"
+        );
+        let written = rig
+            .channels
+            .writes
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .any(|queue| queue.try_recv().is_ok());
+        assert!(!written, "nothing reached the channel");
+    }
+}
+
+/// A piece of the leg reaches the plane on the rendezvous exchange FROM_CLIENT (an accepted leg), the plane's
+/// EX_MSG on that exchange reaches the leg with its stream and flags, and the leg's close ends the exchange with
+/// P_ERROR: the bridge is let go.
+#[test]
+fn a_legs_piece_reaches_the_plane_and_a_closed_leg_ends_the_exchange_with_p_error() {
+    use busbar_plugin_abi::plane::{FROM_CLIENT, MSG_BINARY, P_HEAD, P_RENDEZVOUS, SK_MEDIA};
+    let plane = plane(
+        vec![
+            It::Rendezvous,
+            It::Respond(200),
+            It::Body(b"answered"),
+            It::End,
+        ],
+        vec![
+            // piece 1: P_RENDEZVOUS, the local description.
+            vec![],
+            // piece 2: the leg's stream head; the plane sends a frame back on the exchange.
+            vec![It::ExMsg(3, MSG_BINARY, b"frame up")],
+            // piece 3: the leg closed.
+            vec![It::Finish],
+        ],
+    );
+    let (ran, sent) = run_rendezvous(&plane, headed_leg(&[(0, SK_MEDIA)]));
+    let ran = ran.unwrap();
+    let log = plane.log.lock().unwrap().clone();
+    let seen: Vec<(u32, u32, u32)> = log.iter().map(|(f, e, p, _)| (*f, *e, *p)).collect();
+    assert_eq!(
+        seen,
+        [
+            (FROM_CORE, 3, P_RENDEZVOUS),
+            (FROM_CLIENT, 3, P_HEAD),
+            (FROM_CORE, 3, P_ERROR)
+        ]
+    );
+    assert_eq!(log[0].3, b"local-answer");
+    assert_eq!(log[1].3, b"stream head");
+    assert_eq!(sent, [(0, MSG_BINARY, b"frame up".to_vec())]);
+    assert!(ran.finished);
+    assert_eq!(statuses(&ran.client), ["head 200", "body answered", "end"]);
+}
+
+/// A dialled leg's piece reaches the plane FROM_UPSTREAM: the side the holder states is the one delivered.
+#[test]
+fn a_piece_the_holder_states_from_upstream_reaches_the_plane_from_upstream() {
+    use busbar_plugin_abi::plane::{P_BINARY, P_FIN, P_RENDEZVOUS, SK_MEDIA};
+    let plane = plane(
+        vec![It::Rendezvous, It::Respond(200), It::End],
+        vec![vec![], vec![], vec![It::Finish]],
+    );
+    let leg = FakeLeg {
+        pieces: VecDeque::from([ChannelMsg::Piece {
+            from: FROM_UPSTREAM,
+            flags: P_BINARY | P_FIN,
+            bytes: b"frame".to_vec().into(),
+        }]),
+        sent: Arc::default(),
+        kinds: &[(0, SK_MEDIA)],
+    };
+    let (ran, _) = run_rendezvous(&plane, leg);
+    assert!(ran.is_ok());
+    let log = plane.log.lock().unwrap().clone();
+    let seen: Vec<(u32, u32, u32)> = log.iter().map(|(f, e, p, _)| (*f, *e, *p)).collect();
+    assert_eq!(
+        seen,
+        [
+            (FROM_CORE, 3, P_RENDEZVOUS),
+            (FROM_UPSTREAM, 3, P_BINARY | P_FIN),
+            (FROM_CORE, 3, P_ERROR)
+        ]
     );
 }
