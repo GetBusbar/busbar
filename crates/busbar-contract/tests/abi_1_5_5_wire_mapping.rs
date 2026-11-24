@@ -219,3 +219,51 @@ fn only_the_hook_signals_after_the_removed_one_move_their_bit() {
         );
     }
 }
+
+#[test]
+fn every_number_and_bit_in_the_table_is_the_one_in_the_1_5_5_fixture_and_no_two_old_names_share_a_new_one(
+) {
+    let rows = mapping();
+    let was = was();
+    // A stream's number and a field's bit are the 1.5.5 fixture's, exactly; a signal's bit is its
+    // 1.5.5 position less the removed signals before it (checked in the test below).
+    let mut by_new: Vec<(&str, &str, &str)> = Vec::new();
+    for row in &rows {
+        let old_number = was
+            .iter()
+            .find(|&&(kind, name, _)| kind == row.kind && name == row.was)
+            .map(|&(_, _, number)| number)
+            .unwrap_or_else(|| panic!("{} {} is a 1.5.5 name", row.kind, row.was));
+        if row.now == "-" {
+            continue;
+        }
+        if row.kind != "hook-signal" {
+            assert_eq!(
+                row.number, old_number,
+                "{} {}: the table's number is the fixture's",
+                row.kind, row.was
+            );
+        }
+        by_new.push((row.kind, row.now, row.was));
+    }
+    for (index, &(kind, new, old)) in by_new.iter().enumerate() {
+        if let Some(&(_, _, other)) = by_new[index + 1..]
+            .iter()
+            .find(|&&(k, n, _)| k == kind && n == new)
+        {
+            panic!("{kind}: `{old}` and `{other}` both map to `{new}`");
+        }
+    }
+    // Numbers are unique within one vocabulary too: two names never share a position.
+    for kind in ["hook-signal", "export-stream", "export-field"] {
+        let mut numbers: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.kind == kind && r.now != "-")
+            .map(|r| r.number)
+            .collect();
+        let held = numbers.len();
+        numbers.sort_unstable();
+        numbers.dedup();
+        assert_eq!(numbers.len(), held, "{kind}: a number is held by two names");
+    }
+}
