@@ -738,3 +738,45 @@ fn core_scan_s5_passes_only_the_listed_core_kind_items() {
         "{found:#?}"
     );
 }
+
+/// G09c (designer 1, BOUNDARY-DESIGN-GROUPS 11:57): `busbar_route_policy_rejections_total` keeps its 1.5.5
+/// label key `pool` (the serving plane's stated word, Z2-33; 1.5.5 dashboards stay byte-identical). The
+/// registry's `contract_metric_labels:` lists exactly that metric and key: S2 does not read that key literal
+/// in that metric's macro, and reads everything else, the rest of the same line and another metric's key.
+#[test]
+fn core_scan_s2_leaves_only_the_listed_customer_contract_label() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    assert_eq!(
+        parse_registry(&yaml).contract_metric_labels,
+        ["ROUTE_POLICY_REJECTIONS_TOTAL:pool"]
+    );
+    let vocab = Vocab::new(&yaml, "");
+    let rel = "crates/busbar-kernel/src/plane_driver/port_hooks.rs";
+    let text = "pub fn rejected(policy: Arc<str>, set: Arc<str>) {\n\
+                \x20   metrics::counter!(\n\
+                \x20       ROUTE_POLICY_REJECTIONS_TOTAL,\n\
+                \x20       \"policy\" => policy,\n\
+                \x20       \"pool\" => set,\n\
+                \x20       \"status\" => \"409\",\n\
+                \x20   );\n\
+                \x20   metrics::counter!(OTHER_TOTAL, \"pool\" => set);\n\
+                \x20   metrics::counter!(ROUTE_POLICY_REJECTIONS_TOTAL, \"model\" => set);\n\
+                \x20   metrics::counter!(ROUTE_POLICY_REJECTIONS_TOTAL, \"pool\" => pool_name);\n\
+                }\n";
+    let found = core_file_findings(rel, text, &vocab, &BTreeSet::new());
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [format!("{rel}:8"), format!("{rel}:9"), format!("{rel}:10")],
+        "{found:#?}"
+    );
+    // Line 10: the listed key passes, the core identifier beside it (`pool_name`) is still read.
+    assert_eq!(
+        found
+            .iter()
+            .filter(|f| f.starts_with(&format!("{rel}:10:")))
+            .count(),
+        1,
+        "{found:#?}"
+    );
+}
