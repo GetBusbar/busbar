@@ -11883,6 +11883,13 @@
         },
         "noun": "ticket_signing_rotated"
       },
+      "transport_residue_closed": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "transport_residue_closed"
+      },
       "trust_approve": {
         "data_schema": {
           "additionalProperties": true,

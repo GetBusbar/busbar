@@ -231,6 +231,12 @@ candidate lines) and their record and flag are retired.
 | `PATH_TARGET` | 0x011F | TEXT `ip:port` | Datagram answer: a far address the session wants to reach. Core judges it with the egress guard before a path id exists or a byte goes to it: EV_PATH(PATH_NEW) or EV_PATH(PATH_DENIED), audited `datagram_target_denied`. |
 | `PATH_PROVEN` | 0x0120 | Pod `PathReqRec`, from = 0 | Datagram answer: the session's own reachability proof passed on `path`. Core accepts it only if it has itself received a datagram from that address on the session's port since the path was made (EV_PATH(PATH_VERIFIED)), else EV_PATH(PATH_REJECTED). Until then sends to the path are held to core's unproven-path budget (size and rate); SECURE needs a verified path; DG_SECURED goes only to the bound path; a bound path silent for 30 s ends the session. |
 
+Bytes taken (interface move row 18). Every `ingest` and every `timer` answer states, exactly once, how much of its
+input the session consumed; what it leaves is core's and is never dropped.
+| Name | Num | Shape | Meaning |
+|---|---|---|---|
+| `TAKEN` | 0x0121 | Pod `U32Rec` | Answer of `ingest` (at most the input's length) and `timer` (0). Missing, twice, larger, or in any other answer: FAULT BadRecords. Accepted connection: bytes left after a request core read to its end are the next request, held (nothing more is read) and offered first once that request is answered; after an answer core ended before its request was read to its end, or after NO_NEW_STREAMS / CLOSE, they are never offered and the session closes after the answer. Dialled connection: bytes left after a complete answer close the session (never reused), counted and audited `transport_residue_closed` (one row per window per instance). TAKEN 0 of a non-empty input twice in a row: FAULT BadRecords. |
+
 ## Need classes
 `need::egress::PROVIDER` (1) stays: the class of a providers-library dial (D2); doc names no plane.
 
