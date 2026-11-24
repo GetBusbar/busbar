@@ -134,8 +134,10 @@ pub enum ProgramPin {
     LocalProgram { key: Box<str> },
 }
 /// pin_spki = SHA-256 of acceptable SubjectPublicKeyInfo DER (any match passes; empty = no pin): checked by the
-/// connector after the handshake and before any request byte, mismatch = the exchange fails P_ERROR (R_NOT_TRUSTED)
-/// and is audited `upstream_pin_mismatch`. client_identity = a secret holding a PEM cert chain + key, presented as
+/// connector after the handshake and before any request byte, mismatch (or a certificate that does not name the host, or chains to no root it trusts) =
+/// the attempt is refused not trusted, never charged to the breaker, and an exhausted walk answers R_NOT_TRUSTED;
+/// it is recorded once as the connector's `egress.tls_verification_failed` audit row (BUSBAR-5047),
+/// logged `upstream_untrusted` and counted on `busbar_upstream_untrusted_total`. client_identity = a secret holding a PEM cert chain + key, presented as
 /// the TLS client certificate. trust = an operator CA added to the roots for this upstream only.
 #[derive(Clone)]
 pub struct UpstreamTls {

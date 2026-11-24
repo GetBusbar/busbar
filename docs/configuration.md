@@ -319,7 +319,10 @@ pools:
 An inline registration writes the connection keys beside its own (an MCP server with `url`, `tls` and
 `allow_private`, for instance), and is an unnamed entry. Trust keys (`pin`, the approval cadence, `tools_allow`)
 stay on the registration in both forms: they are the record of a subject, not a property of the connection. An
-entry's own pin is `tls.pin_spki`.
+entry's own pin is `tls.pin_spki`. A far end whose key is not the pinned one, whose certificate does not name
+the host the entry is written at, or whose certificate chains to no root the entry trusts, is refused before any request byte as not trusted (`403`, recorded once as
+`egress.tls_verification_failed`, logged `upstream_untrusted`, counted on `busbar_upstream_untrusted_total`) and is never counted as an outage: see
+[Not trusted is not an outage](circuit-breaker.md#not-trusted-is-not-an-outage).
 
 **`protocol` names the owning plane and is never restated on a reference.** The plane that declares an entry's
 `protocol` word owns the entry: its provider schema judges the entry's plane-owned keys, and only its registrations
@@ -2608,8 +2611,13 @@ sslmode are refused (encryption required); valkey
 
 Every refused dial writes one rate-limited BUSBAR-5051 line and one `egress.dial_refused` audit
 record; every TLS verification failure writes one BUSBAR-5047 line and one
-`egress.tls_verification_failed` record naming the host, the matching entries and the anchor
-fingerprints in force (never certificate bodies).
+`egress.tls_verification_failed` record naming the host, the trigger, the matching entries and the
+anchor fingerprints in force (never certificate bodies). Both are written at most once a minute per
+host and reason (a TLS failure's reason is its trigger), and all of them together within one budget
+of 1024 records a minute; every repeat held in between is counted and stated on the next record as
+`suppressed=<n>`, and what no host's own record states (a held count whose minute is over, the
+records the budget refused) is written in one `dest:*` summary record with `suppressed=<n>` and
+`over_budget=<n>`, at the latest at shutdown.
 
 ### `providers_file`
 

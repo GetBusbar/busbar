@@ -1471,6 +1471,9 @@ async fn drain_native_custody(node: Arc<super::plane_node::Node>) {
 }
 
 async fn drain_audit_queue() -> Result<(), String> {
+    // Every count the 5047/5051 limiter still holds is written before the last drain, so a restart
+    // loses none.
+    busbar_core_connector::egress_audit::flush_held(true);
     if !busbar_kernel::audit::auditlog::has_unsettled_audit() {
         return Ok(());
     }

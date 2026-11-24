@@ -493,6 +493,14 @@ async fn carried<P: Reply>(
             tunnel,
         },
     )
+    // Judged by the need network's own trust store and the need's own anchor (the plan above): a refused
+    // handshake's BUSBAR-5047 record names them.
+    .map(|conn| {
+        conn.judged_by(crate::egress_audit::Judge::Need(
+            std::sync::Arc::clone(io.configs().trust()),
+            req.trust.as_ref().map(|anchor| anchor.sha256),
+        ))
+    })
     .map_err(|failure| refused(&failure))?;
     #[cfg(test)]
     if let Some(framer) = held.framer {

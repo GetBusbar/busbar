@@ -336,6 +336,40 @@ pub struct ConnCause {
     /// rendered for the far end), never an ingest of the far end's bytes, a resume or a socket
     /// read. Such a fault is the host's own: no member can cure it and none is to blame for it.
     pub outbound: bool,
+    /// HOST-ONLY, never lowered to the ABI: raised only with `CAUSE_SECURITY`, when the far end's
+    /// handshake was refused because it is not the destination the operator configured, or is one no trust
+    /// the destination holds vouches for ([`Untrusted`]).
+    /// A possible interception, never an outage: the walk refuses the unit as not trusted and
+    /// charges no breaker for it. `None` for every other failure.
+    pub untrusted: Option<Untrusted>,
+}
+
+/// THE NOT-TRUSTED CLASS of a refused handshake: the far end answered, but it is not the
+/// destination the operator configured. Never a transient failure: dialling it again meets the
+/// same far end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Untrusted {
+    /// The far end's key is not the one the destination is pinned to (`tls.pin_spki`, or an
+    /// `outbound.tls.destinations` pin): its key moved from its pin.
+    PinMismatch,
+    /// The far end's certificate does not name the host it was dialled at.
+    NameMismatch,
+    /// The far end's certificate chains to no root the destination trusts (none configured for it, nor the
+    /// bundled public roots): an issuer the dial does not know, a chain whose intermediate is unknown, or a
+    /// TLS-intercepting proxy presenting its own CA (PM-DECIDES-1124 (6): an unknown issuer is not trusted).
+    UnknownIssuer,
+}
+
+impl Untrusted {
+    /// The trigger as the audit event, the metric's `trigger` label and `/stats` spell it.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::PinMismatch => "pin_mismatch",
+            Self::NameMismatch => "name_mismatch",
+            Self::UnknownIssuer => "unknown_issuer",
+        }
+    }
 }
 
 /// WHY A NEED OR A CONNECTION FAILED BEFORE A LINE EXISTED, as the host's own table knows it

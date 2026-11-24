@@ -3732,6 +3732,364 @@ mod anchor_seals {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(far.accepted.load(Ordering::SeqCst), 2);
     }
+
+    /// The far end's `host:port`, as a BUSBAR-5047 line names it.
+    fn shown_host(target: &str) -> String {
+        crate::conns::egress_audit::shown(target).to_owned()
+    }
+
+    /// BUSBAR-5047 (docs/diagnostics.md): a far end whose certificate chains to no root the connector trusts is
+    /// refused at the security stage, and the refusal writes one coded line naming the host, no matched
+    /// `advanced.tls.destinations` entry, the bundled roots and never a certificate body.
+    #[tokio::test]
+    async fn a_native_dial_to_an_untrusted_certificate_writes_5047() {
+        crate::conns::egress_audit::capture::install();
+        let untrusted = Pki::new();
+        let leaf = untrusted.leaf("localhost");
+        let far = tls_far_end(&leaf, None);
+        // Dialled by its address: no destination entry another test installs for `localhost` applies to it.
+        let target = far.target.replacen("localhost", "127.0.0.1", 1);
+        let host = shown_host(&target);
+        let c = anchoring(EgressTrust::default(), false, ReusePosture::NONE);
+        let conn = open_as(&c, (OWNER, NEED), &target, "").expect("opens");
+        assert!(
+            land(&c, OWNER, conn).await.is_err(),
+            "a certificate no trusted root issued is refused"
+        );
+        assert_eq!(
+            c.failure_cause(OWNER, conn).map(|cause| cause.stage),
+            Some(super::super::native_dial::stage::SECURITY),
+            "refused at the security stage"
+        );
+        c.close(OWNER, conn).expect("closed");
+        assert_eq!(far.app_bytes(), 0);
+
+        let lines = crate::conns::egress_audit::capture::of(&host);
+        assert_eq!(lines.len(), 1, "one BUSBAR-5047 line for {host}: {lines:?}");
+        let line = &lines[0];
+        assert_eq!(line.matched, "-", "no destination entry matched");
+        assert_eq!(line.anchors, "roots", "no operator anchor is in force");
+        assert!(!line.reason.is_empty(), "the line states why: {line:?}");
+        for body in ["BEGIN CERTIFICATE", "MII"] {
+            assert!(
+                !line.reason.contains(body) && !line.message.contains(body),
+                "no certificate body is written: {line:?}"
+            );
+        }
+    }
+
+    /// BUSBAR-5047 on a pin mismatch: the destination's sealed key pin names another key than the one the far
+    /// end serves; the dial is refused and the line names the matched `advanced.tls.destinations` entry and the
+    /// fingerprint of the operator anchor in force for it.
+    #[tokio::test]
+    async fn a_pin_mismatch_writes_5047_with_the_anchor_fingerprint() {
+        crate::conns::egress_audit::capture::install();
+        let pki = Pki::new();
+        let served = pki.leaf("localhost");
+        let far = tls_far_end(&served, None);
+        let host = shown_host(&far.target);
+        let c = anchoring(pki.trust(), false, ReusePosture::NONE);
+        // The operator's destination entry for the host, its anchor the far end's own root.
+        let cfg: busbar_kernel::config::tls::OutboundTlsCfg =
+            busbar_contract::yaml::from_str(&format!(
+                "destinations:\n  - match: localhost\n    trust_anchors: [{:?}]\n",
+                pki.pem
+            ))
+            .expect("outbound.tls parses");
+        let store =
+            crate::tls::store::TrustStore::build(&cfg, std::time::SystemTime::now(), &|_: &str| {
+                None
+            })
+            .expect("the trust store");
+        c.install_trust_store(Arc::new(store));
+        c.anchor(
+            OWNER,
+            NEED,
+            "",
+            &far.target,
+            &pinned(&pki.leaf("localhost")),
+        )
+        .expect("sealed to another key");
+        let conn = open_as(&c, (OWNER, NEED), &far.target, "").expect("opens");
+        assert!(
+            land(&c, OWNER, conn).await.is_err(),
+            "held to the pin, not to the chain"
+        );
+        assert_eq!(
+            c.failure_cause(OWNER, conn).map(|cause| cause.stage),
+            Some(super::super::native_dial::stage::SECURITY)
+        );
+        c.close(OWNER, conn).expect("closed");
+        assert_eq!(far.app_bytes(), 0);
+
+        let fingerprint = format!(
+            "sha256:{}",
+            busbar_contract::crypto::sha256(&pki.der)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let lines = crate::conns::egress_audit::capture::of(&host);
+        assert_eq!(lines.len(), 1, "one BUSBAR-5047 line for {host}: {lines:?}");
+        let line = &lines[0];
+        assert_eq!(
+            line.matched, "localhost",
+            "the matched destination entry: {line:?}"
+        );
+        assert_eq!(
+            line.anchors, fingerprint,
+            "the operator anchor in force: {line:?}"
+        );
+    }
+
+    // ---- C5-TLS-5047 + B13-ONE-PATH: the ONE durable record of a refused handshake ----
+    //
+    // A refused upstream handshake leaves exactly one `egress.tls_verification_failed` row in the admin
+    // audit ring (what an operator's audit read returns), outcome `rejected`, principal `system`, its
+    // resource `dest:<host>:trigger=<pin_mismatch|name_mismatch|unknown_issuer|other>:matched=<entries|->:anchors=<
+    // fingerprints|roots>:suppressed=<n>`. The kernel's `upstream_untrusted` is a log line and a metric,
+    // never a second row. Each test dials its own loopback port, so the per-host limiter and the
+    // process-wide ring never mix two tests' rows.
+
+    /// `owner`'s open of `NEED` at `target` carrying a caller header, path and body that no record may
+    /// ever repeat.
+    fn open_carrying_caller_data(c: &Connector, target: &str) -> ConnId {
+        c.open(
+            OWNER,
+            NEED,
+            &OpenDesc {
+                member: "",
+                fields: &[("x-caller-secret", b"caller-header-5047".as_slice())],
+                head_target: b"/caller-path-5047",
+                body: Bytes::from_static(b"caller-body-5047"),
+                ..desc(target)
+            },
+        )
+        .expect("opens")
+    }
+
+    /// No caller header, path or body appears in `text`.
+    fn assert_no_caller_data(text: &str) {
+        for caller in ["caller-header-5047", "caller-path-5047", "caller-body-5047"] {
+            assert!(!text.contains(caller), "no caller data is recorded: {text}");
+        }
+    }
+
+    /// C5 binding test 1: a native dial to a far end whose certificate chains to no root the connector
+    /// trusts leaves exactly ONE durable row, outcome rejected, principal system, trigger `unknown_issuer` (an
+    /// unknown issuer is not trusted, PM-DECIDES-1124 (6)), no matched entry and the bundled roots.
+    #[tokio::test]
+    async fn a_native_unknown_issuer_leaves_one_durable_5047_row() {
+        crate::conns::egress_audit::capture::install();
+        crate::conns::egress_audit::capture::ring().await;
+        let untrusted = Pki::new();
+        let far = tls_far_end(&untrusted.leaf("localhost"), None);
+        // Dialled by its address: no destination entry another test installs for `localhost` applies.
+        let target = far.target.replacen("localhost", "127.0.0.1", 1);
+        let host = shown_host(&target);
+        let c = anchoring(EgressTrust::default(), false, ReusePosture::NONE);
+        let conn = open_as(&c, (OWNER, NEED), &target, "").expect("opens");
+        assert!(land(&c, OWNER, conn).await.is_err(), "refused");
+        c.close(OWNER, conn).expect("closed");
+        assert_eq!(far.app_bytes(), 0);
+
+        let rows = crate::conns::egress_audit::capture::rows(&host).await;
+        assert_eq!(rows.len(), 1, "one durable row for {host}: {rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.outcome, "rejected");
+        assert_eq!(row.principal, "system");
+        assert_eq!(
+            row.resource,
+            format!("dest:{host}:trigger=unknown_issuer:matched=-:anchors=roots:suppressed=0")
+        );
+    }
+
+    /// C5 binding test 2, B13 binding tests 2 and 3: a pin mismatch on a real native dial leaves exactly
+    /// ONE durable row naming trigger `pin_mismatch`, the matched destination entry and the operator
+    /// anchor's fingerprint (the store of the connector that judged the dial), and neither that row nor
+    /// the line repeats any header, path or body of the caller's request.
+    #[tokio::test]
+    async fn a_native_pin_mismatch_leaves_one_durable_5047_row_naming_its_trigger_and_no_caller_data(
+    ) {
+        crate::conns::egress_audit::capture::install();
+        crate::conns::egress_audit::capture::ring().await;
+        let pki = Pki::new();
+        let far = tls_far_end(&pki.leaf("localhost"), None);
+        let host = shown_host(&far.target);
+        let c = anchoring(pki.trust(), false, ReusePosture::NONE);
+        let cfg: busbar_kernel::config::tls::OutboundTlsCfg =
+            busbar_contract::yaml::from_str(&format!(
+                "destinations:\n  - match: localhost\n    trust_anchors: [{:?}]\n",
+                pki.pem
+            ))
+            .expect("outbound.tls parses");
+        let store =
+            crate::tls::store::TrustStore::build(&cfg, std::time::SystemTime::now(), &|_: &str| {
+                None
+            })
+            .expect("the trust store");
+        c.install_trust_store(Arc::new(store));
+        c.anchor(
+            OWNER,
+            NEED,
+            "",
+            &far.target,
+            &pinned(&pki.leaf("localhost")),
+        )
+        .expect("sealed to another key");
+        let conn = open_carrying_caller_data(&c, &far.target);
+        assert!(land(&c, OWNER, conn).await.is_err(), "held to the pin");
+        assert_eq!(
+            c.failure_cause(OWNER, conn)
+                .and_then(|cause| cause.untrusted),
+            Some(busbar_contract::conn::Untrusted::PinMismatch),
+            "refused as not trusted"
+        );
+        c.close(OWNER, conn).expect("closed");
+        assert_eq!(far.app_bytes(), 0);
+
+        let fingerprint = format!(
+            "sha256:{}",
+            busbar_contract::crypto::sha256(&pki.der)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let rows = crate::conns::egress_audit::capture::rows(&host).await;
+        assert_eq!(
+            rows.len(),
+            1,
+            "ONE durable row per refused handshake: {rows:?}"
+        );
+        let row = &rows[0];
+        assert_eq!(row.outcome, "rejected");
+        assert_eq!(row.principal, "system");
+        assert_eq!(
+            row.resource,
+            format!(
+                "dest:{host}:trigger=pin_mismatch:matched=localhost:anchors={fingerprint}:suppressed=0"
+            )
+        );
+        assert_no_caller_data(&row.resource);
+        let lines = crate::conns::egress_audit::capture::of(&host);
+        assert_eq!(lines.len(), 1, "one line: {lines:?}");
+        assert_eq!(lines[0].trigger, "pin_mismatch", "{lines:?}");
+        assert_no_caller_data(&lines[0].reason);
+        assert_no_caller_data(&lines[0].message);
+    }
+
+    /// C5 binding test 5 (native, hang-up): a far end that reads the hello and hangs up mid-handshake is a
+    /// dropped connection, never a verification failure: no BUSBAR-5047 line and no row.
+    #[tokio::test]
+    async fn a_native_hang_up_mid_handshake_writes_no_5047_line_or_row() {
+        crate::conns::egress_audit::capture::install();
+        crate::conns::egress_audit::capture::ring().await;
+        let far = listening("https", |mut tcp, _, _| {
+            let mut hello = [0_u8; 64];
+            let _ = tcp.read(&mut hello);
+            drop(tcp);
+        });
+        let host = shown_host(&far.target);
+        let c = anchoring(EgressTrust::default(), false, ReusePosture::NONE);
+        let conn = open_as(&c, (OWNER, NEED), &far.target, "").expect("opens");
+        assert!(land(&c, OWNER, conn).await.is_err(), "the hang-up fails it");
+        c.close(OWNER, conn).expect("closed");
+        assert_eq!(
+            crate::conns::egress_audit::capture::of(&host),
+            Vec::new(),
+            "a hang-up is no verification failure"
+        );
+        let rows = crate::conns::egress_audit::capture::rows(&host).await;
+        assert!(rows.is_empty(), "and leaves no row: {rows:?}");
+    }
+
+    /// C5 binding test 5 (native, protocol fault): a far end that answers the hello in plaintext fails
+    /// the handshake at the security stage, but it is a protocol fault, not a verification refusal: no
+    /// BUSBAR-5047 line and no row (a fix auditing every security-stage failure fails here).
+    #[tokio::test]
+    async fn a_native_far_end_answering_in_plaintext_writes_no_5047_line_or_row() {
+        crate::conns::egress_audit::capture::install();
+        crate::conns::egress_audit::capture::ring().await;
+        let far = listening("https", |mut tcp, _, _| {
+            use std::io::Write as _;
+            let mut hello = [0_u8; 512];
+            let _ = tcp.read(&mut hello);
+            let _ = tcp.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+            std::thread::sleep(Duration::from_millis(500));
+        });
+        let host = shown_host(&far.target);
+        let c = anchoring(EgressTrust::default(), false, ReusePosture::NONE);
+        let conn = open_as(&c, (OWNER, NEED), &far.target, "").expect("opens");
+        assert!(land(&c, OWNER, conn).await.is_err(), "no TLS, no landing");
+        assert_eq!(
+            c.failure_cause(OWNER, conn).map(|cause| cause.stage),
+            Some(super::super::native_dial::stage::SECURITY),
+            "refused at the security stage"
+        );
+        c.close(OWNER, conn).expect("closed");
+        assert_eq!(
+            crate::conns::egress_audit::capture::of(&host),
+            Vec::new(),
+            "a protocol fault is no verification failure"
+        );
+        let rows = crate::conns::egress_audit::capture::rows(&host).await;
+        assert!(rows.is_empty(), "and leaves no row: {rows:?}");
+    }
+
+    /// C5 binding test 6: a far end whose certificate chains to a trusted root but names only other,
+    /// long hosts (rustls's refusal echoes every name the peer presents) is refused `name_mismatch`, and
+    /// the line's reason is bounded: at most 256 characters, no raw control character.
+    #[tokio::test]
+    async fn a_long_name_mismatch_reason_is_bounded_and_escaped() {
+        crate::conns::egress_audit::capture::install();
+        crate::conns::egress_audit::capture::ring().await;
+        let pki = Pki::new();
+        let names: Vec<String> = (0..6)
+            .map(|n| format!("{}{n}.long-5047.test", "a".repeat(60)))
+            .collect();
+        let key = rcgen::KeyPair::generate().expect("a leaf key");
+        let issuer = rcgen::Issuer::from_params(&pki.params, &pki.key);
+        let cert = rcgen::CertificateParams::new(names)
+            .expect("leaf params")
+            .signed_by(&key, &issuer)
+            .expect("the leaf");
+        let leaf = Leaf {
+            der: cert.der().to_vec(),
+            key: key.serialize_der(),
+            pin: busbar_contract::transport::trust::key_pin(&key.subject_public_key_info()),
+        };
+        let far = tls_far_end(&leaf, None);
+        let host = shown_host(&far.target);
+        let c = anchoring(pki.trust(), false, ReusePosture::NONE);
+        let conn = open_as(&c, (OWNER, NEED), &far.target, "").expect("opens");
+        assert!(
+            land(&c, OWNER, conn).await.is_err(),
+            "another host's certificate"
+        );
+        c.close(OWNER, conn).expect("closed");
+
+        let lines = crate::conns::egress_audit::capture::of(&host);
+        assert_eq!(lines.len(), 1, "one line: {lines:?}");
+        let reason = &lines[0].reason;
+        assert!(!reason.is_empty(), "the line states why");
+        assert!(
+            reason.chars().count() <= 256,
+            "the reason is bounded to 256 characters: {} in {reason}",
+            reason.chars().count()
+        );
+        assert!(
+            !reason.chars().any(char::is_control),
+            "no raw control character: {reason:?}"
+        );
+        assert_eq!(lines[0].trigger, "name_mismatch", "{lines:?}");
+        let rows = crate::conns::egress_audit::capture::rows(&host).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(
+            rows[0].resource.contains(":trigger=name_mismatch:"),
+            "{}",
+            rows[0].resource
+        );
+    }
 }
 
 /// LEDGER S-R16 (`dest_judge_asks_the_deployments_one_guard`, on the native open): a native open is judged by the

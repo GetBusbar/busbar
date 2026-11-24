@@ -20,6 +20,11 @@ pub struct WalkTelemetry {
     /// The plane instance this walk serves: its words name every series label key. Empty: the
     /// fallback plane.
     pub(crate) plane: Box<str>,
+    /// The words `/stats` names a member by (`untrusted_reason`) for its last dial refused as not
+    /// trusted. Written only on such a refusal and read only by the admin read, which shows them only
+    /// while the member's not-trusted hold stands (the breaker decides that, once): nothing on an
+    /// answer or an admission touches it.
+    untrusted: std::sync::Mutex<HashMap<DestinationId, String>>,
 }
 
 /// THE WORDS A PLANE MAY STATE AS ITS ATTEMPTS' COUNTER LABELS (the plane ABI's stated set
@@ -81,6 +86,7 @@ impl WalkTelemetry {
             names: held,
             bound: LabelBound::default(),
             plane: Box::default(),
+            untrusted: std::sync::Mutex::default(),
         }
     }
 
@@ -150,6 +156,44 @@ impl WalkTelemetry {
     /// One attempt failed over to the next candidate, with the reason label.
     pub fn failover(&self, set: &str, reason: &'static str) {
         crate::telemetry::failover_on(self.plane_key(), set, reason);
+    }
+
+    /// A member's dial was refused as not trusted (OWNER RULING 6): its far end's key moved from its
+    /// pin, its certificate does not name the host, or it chains to no root the destination trusts (`why`; `text` the handshake's own words).
+    /// Counted on `busbar_upstream_untrusted_total` under the member set (the plane's kind-level
+    /// member-set label, as `busbar_failovers_total` carries it), the lane and the trigger, and held
+    /// for `/stats` (read while the member's not-trusted hold stands). A refusal is rare: cold.
+    pub fn untrusted(
+        &self,
+        set: &str,
+        destination: DestinationId,
+        why: busbar_contract::conn::Untrusted,
+        text: &str,
+    ) {
+        crate::telemetry::upstream_untrusted_on(
+            self.plane_key(),
+            set,
+            self.lane(destination),
+            why.word(),
+        );
+        let reason = crate::cold::far_end::untrusted_reason(why, text);
+        self.untrusted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(destination, reason);
+    }
+
+    /// The words of the member's last dial refused as not trusted ([`Self::untrusted`]), for the admin
+    /// read, which asks only while the member's not-trusted hold stands.
+    #[must_use]
+    pub fn untrusted_reason(&self, destination: DestinationId) -> Option<String> {
+        crate::cold::far_end::untrusted_held(
+            &self
+                .untrusted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            destination,
+        )
     }
 
     /// A fresh Closed→Open trip: counted, and named once (BUSBAR-5038) so the operator learns

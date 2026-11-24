@@ -761,6 +761,11 @@ mod driven {
     }
 
     fn pki() -> Pki {
+        pki_for("localhost")
+    }
+
+    /// A root and a leaf it signed that names `host` alone.
+    fn pki_for(host: &str) -> Pki {
         let root_key = rcgen::KeyPair::generate().expect("a root key");
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("root params");
         params.distinguished_name.push(
@@ -771,7 +776,7 @@ mod driven {
         let root = params.self_signed(&root_key).expect("the root");
         let issuer = rcgen::Issuer::from_params(&params, &root_key);
         let key = rcgen::KeyPair::generate().expect("a leaf key");
-        let leaf = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+        let leaf = rcgen::CertificateParams::new(vec![host.to_owned()])
             .expect("leaf params")
             .signed_by(&key, &issuer)
             .expect("the leaf");
@@ -1737,5 +1742,258 @@ mod driven {
         assert_eq!(conn.cause(), None, "nothing failed");
         assert!(!conn.live(), "a closed session carries no other exchange");
         assert!(!conn.reusable(), "and is never lent");
+    }
+
+    /// A TLS far end serving `pki`'s leaf: it runs the handshake (to its end or to the dial's alert), then
+    /// holds the socket open until the engine lets go of it, so the dial's own refusal, never the carrier's
+    /// end, is what fails it.
+    fn handshaking_far_end(pki: &Pki) -> (SocketAddr, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
+        let addr = listener.local_addr().expect("its address");
+        let config = pki.server();
+        let far = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().expect("the dial");
+            let mut tls = rustls::ServerConnection::new(config).expect("a session");
+            let _ = tls.complete_io(&mut tcp);
+            hold(tcp);
+        });
+        (addr, far)
+    }
+
+    /// OWNER RULING 6, the not-trusted class: a far end whose key moved from the destination's pin is
+    /// refused at the handshake, before any request byte, as NOT TRUSTED (`PinMismatch`), never as an
+    /// ordinary connection-security failure, so the walk refuses the unit 403 and charges no breaker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_far_end_whose_key_moved_from_its_pin_is_refused_as_not_trusted() {
+        let pki = pki();
+        // The pin is of another key: the one the destination was approved with, before it moved.
+        let approved = pki_for("localhost");
+        let pin = crate::tls::client::peer_key_pin(&approved.leaf).expect("the approved key's pin");
+        let anchors = busbar_contract::transport::trust::Anchors {
+            key_pin: Some(pin),
+            ..Default::default()
+        };
+        let sealed = crate::tls::client::seal(None, &anchors).expect("the pin seals");
+        let (addr, far) = handshaking_far_end(&pki);
+        let target = format!("https://localhost:{}/", addr.port());
+        let mut conn = NativeConnection::dial(
+            NativeCarrier {
+                instance: Arc::from("stated"),
+                port: Arc::new(Stated::default()),
+                carrier: CARRIER_HTTP,
+                stall_ms: None,
+                messages: false,
+                owned_head: Arc::from([]),
+            },
+            NativeDial {
+                located: locate(&target).expect("a dialled scheme"),
+                addr,
+                also: Vec::new(),
+                tls: Some(pki.client()),
+                anchors: Some(Arc::new(sealed)),
+                open_timeout: HANG,
+                storage: storage(),
+                tunnel: None,
+            },
+        )
+        .expect("the connect begins");
+        let failure = until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect_err("a key off its pin is refused");
+        assert_eq!(failure.cause.stage, stage::SECURITY, "{failure}");
+        assert_eq!(
+            failure.cause.untrusted,
+            Some(busbar_contract::conn::Untrusted::PinMismatch),
+            "a moved key is not trusted, not a transient failure: {failure}"
+        );
+        assert!(failure.cause.text.contains("pinned key"), "{failure}");
+        assert!(!failure.cause.outbound, "the far end's, not a local fault");
+        assert_eq!(
+            conn.cause(),
+            Some(&failure.cause),
+            "the connection keeps it"
+        );
+        drop(conn);
+        far.join().expect("the far end");
+    }
+
+    /// OWNER RULING 6, the not-trusted class: a far end whose certificate does not name the host it was
+    /// dialled at (it chains to a root the dial trusts) is refused at the handshake as NOT TRUSTED
+    /// (`NameMismatch`), never as an ordinary connection-security failure.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_far_end_whose_certificate_does_not_name_the_host_is_refused_as_not_trusted() {
+        let pki = pki_for("elsewhere.example");
+        let (addr, far) = handshaking_far_end(&pki);
+        let mut conn = dial(
+            &format!("https://localhost:{}/", addr.port()),
+            addr,
+            Some(pki.client()),
+            HANG,
+            None,
+        );
+        let failure = until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect_err("a certificate naming another host is refused");
+        assert_eq!(failure.cause.stage, stage::SECURITY, "{failure}");
+        assert_eq!(
+            failure.cause.untrusted,
+            Some(busbar_contract::conn::Untrusted::NameMismatch),
+            "a certificate for another host is not trusted, not a transient failure: {failure}"
+        );
+        assert!(!failure.cause.outbound, "the far end's, not a local fault");
+        assert_eq!(
+            conn.cause(),
+            Some(&failure.cause),
+            "the connection keeps it"
+        );
+        drop(conn);
+        far.join().expect("the far end");
+    }
+
+    /// PM-DECIDES-1124 (6), unknown-issuer TLS is "not trusted" (doctor-authorised rewrite of
+    /// `an_unknown_issuer_is_an_ordinary_security_failure_not_the_not_trusted_class`, which pinned the
+    /// opposite: `untrusted == None`). A far end whose certificate chains to no root the dial trusts is
+    /// refused at the handshake, before any request byte, as NOT TRUSTED under its own trigger
+    /// `unknown_issuer`: a TLS-intercepting proxy with its own CA shows exactly so.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unknown_issuer_is_refused_as_not_trusted() {
+        let served = pki();
+        let trusted = pki();
+        let (addr, far) = handshaking_far_end(&served);
+        let mut conn = dial(
+            &format!("https://localhost:{}/", addr.port()),
+            addr,
+            Some(trusted.client()),
+            HANG,
+            None,
+        );
+        let failure = until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect_err("a certificate from an untrusted root is refused");
+        assert_eq!(failure.cause.stage, stage::SECURITY, "{failure}");
+        assert_eq!(
+            failure
+                .cause
+                .untrusted
+                .map(busbar_contract::conn::Untrusted::word),
+            Some("unknown_issuer"),
+            "an unknown issuer is not trusted, never a transient failure: {failure}"
+        );
+        assert!(!failure.cause.outbound, "the far end's, not a local fault");
+        drop(conn);
+        far.join().expect("the far end");
+    }
+
+    /// The interception case on a PINNED destination: the pinned verifier checks the chain before the pin,
+    /// so a proxy presenting its own CA's certificate is refused `unknown_issuer`, not trusted, before the
+    /// pin is ever read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pinned_destination_answered_by_another_ca_is_refused_not_trusted_unknown_issuer() {
+        let interceptor = pki();
+        let approved = pki();
+        let pin = crate::tls::client::peer_key_pin(&approved.leaf).expect("the approved key's pin");
+        let anchors = busbar_contract::transport::trust::Anchors {
+            key_pin: Some(pin),
+            ..Default::default()
+        };
+        let sealed = crate::tls::client::seal(None, &anchors).expect("the pin seals");
+        let (addr, far) = handshaking_far_end(&interceptor);
+        let target = format!("https://localhost:{}/", addr.port());
+        let mut conn = NativeConnection::dial(
+            NativeCarrier {
+                instance: Arc::from("stated"),
+                port: Arc::new(Stated::default()),
+                carrier: CARRIER_HTTP,
+                stall_ms: None,
+                messages: false,
+                owned_head: Arc::from([]),
+            },
+            NativeDial {
+                located: locate(&target).expect("a dialled scheme"),
+                addr,
+                also: Vec::new(),
+                tls: Some(approved.client()),
+                anchors: Some(Arc::new(sealed)),
+                open_timeout: HANG,
+                storage: storage(),
+                tunnel: None,
+            },
+        )
+        .expect("the connect begins");
+        let failure = until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect_err("another CA's certificate is refused");
+        assert_eq!(failure.cause.stage, stage::SECURITY, "{failure}");
+        assert_eq!(
+            failure
+                .cause
+                .untrusted
+                .map(busbar_contract::conn::Untrusted::word),
+            Some("unknown_issuer"),
+            "an interceptor's CA on a pinned destination is not trusted: {failure}"
+        );
+        drop(conn);
+        far.join().expect("the far end");
+    }
+
+    /// A chain only partly known: the far end's leaf is signed by an intermediate the dial does not hold
+    /// and the far end does not send (its root is trusted). No path to a trusted root exists, so it is an
+    /// unknown issuer: not trusted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_chain_whose_intermediate_is_unknown_is_refused_not_trusted_unknown_issuer() {
+        let root_key = rcgen::KeyPair::generate().expect("a root key");
+        let mut root_params =
+            rcgen::CertificateParams::new(Vec::<String>::new()).expect("root params");
+        root_params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "partial chain root".to_owned());
+        root_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let root = root_params.self_signed(&root_key).expect("the root");
+        let root_issuer = rcgen::Issuer::from_params(&root_params, &root_key);
+        let mid_key = rcgen::KeyPair::generate().expect("an intermediate key");
+        let mut mid_params =
+            rcgen::CertificateParams::new(Vec::<String>::new()).expect("intermediate params");
+        mid_params.distinguished_name.push(
+            rcgen::DnType::CommonName,
+            "partial chain intermediate".to_owned(),
+        );
+        mid_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let _mid = mid_params
+            .signed_by(&mid_key, &root_issuer)
+            .expect("the intermediate");
+        let mid_issuer = rcgen::Issuer::from_params(&mid_params, &mid_key);
+        let key = rcgen::KeyPair::generate().expect("a leaf key");
+        let leaf = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+            .expect("leaf params")
+            .signed_by(&key, &mid_issuer)
+            .expect("the leaf");
+        // The far end sends its leaf alone; the dial trusts the root alone.
+        let served = Pki {
+            root: root.der().to_vec(),
+            leaf: leaf.der().to_vec(),
+            key: key.serialize_der(),
+        };
+        let (addr, far) = handshaking_far_end(&served);
+        let mut conn = dial(
+            &format!("https://localhost:{}/", addr.port()),
+            addr,
+            Some(served.client()),
+            HANG,
+            None,
+        );
+        let failure = until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect_err("a chain with an unknown intermediate is refused");
+        assert_eq!(failure.cause.stage, stage::SECURITY, "{failure}");
+        assert_eq!(
+            failure
+                .cause
+                .untrusted
+                .map(busbar_contract::conn::Untrusted::word),
+            Some("unknown_issuer"),
+            "{failure}"
+        );
+        drop(conn);
+        far.join().expect("the far end");
     }
 }
