@@ -3607,7 +3607,14 @@ pub(super) async fn finish_with_store(
     // A push that names an operator CA (`PUSH_TRUST`) is resolved through the binder its instance was bound by.
     let push = Arc::new(
         StorePushQueue::new(Arc::clone(&core), Arc::new(RetryPolicyImpl::default()))
-            .with_binder(Arc::clone(&built.binder)),
+            .with_binder(Arc::clone(&built.binder))
+            // DATA-PUSH-HELD-TARGET: held push targets are sealed under keys derived from the node's signing
+            // secret and run as subjects the serving generation's standing re-check judges; without either no
+            // target is held.
+            .with_custody(
+                core_secrets.signing_key.as_ref().map(|key| key.as_slice()),
+                services.as_ref().and_then(|kernel| kernel.standing()),
+            ),
     );
     let shared = Arc::new(Shared::new(
         records.clone(),
