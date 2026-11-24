@@ -171,26 +171,37 @@ fn keeping_exact_array_secrets_lends_the_same_positions_without_changing_setting
 #[test]
 fn missing_or_invalid_array_paths_lend_unset_without_changing_settings() {
     let original = json!({"list": [{"token": "visible"}], "scalar": 7});
-    let mut block = original.clone();
-    let out = lend(
-        &mut block,
-        &paths(&[
-            "list.9.token",
-            "list.nope",
-            "list.184467440737095516160",
-            "scalar.0",
-            "missing.0",
-        ]),
-        false,
-        |_, value| {
-            assert!(value.is_none(), "unset exact path");
-            Ok::<_, String>(Vec::<u8>::new())
-        },
-        |_, _| -> Result<Vec<u8>, String> { panic!("no wildcard path") },
-    )
-    .expect("unset exact fields lend empty");
-    assert!(out.iter().all(Vec::is_empty));
-    assert_eq!(block, original);
+    let declared = paths(&[
+        "list.9.token",
+        "list.nope",
+        "list.184467440737095516160",
+        "scalar.0",
+        "missing.0",
+        "list.00",
+        "list.+0",
+        "list.00.token",
+        "list.+0.token",
+    ]);
+    for keep_exact in [true, false] {
+        let mut block = original.clone();
+        crate::secret_fields::resolve_declared(&mut block, &declared, "acme", |_, _| {
+            panic!("an unmatched declaration has no reference to resolve")
+        })
+        .expect("no declared path matches the visible value");
+        let out = lend(
+            &mut block,
+            &declared,
+            keep_exact,
+            |_, value| {
+                assert!(value.is_none(), "unset exact path");
+                Ok::<_, String>(Vec::<u8>::new())
+            },
+            |_, _| -> Result<Vec<u8>, String> { panic!("no wildcard path") },
+        )
+        .expect("unset exact fields lend empty");
+        assert_eq!(out, vec![Vec::<u8>::new(); declared.len()]);
+        assert_eq!(block, original);
+    }
 }
 
 #[test]
