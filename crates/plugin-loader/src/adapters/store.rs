@@ -222,6 +222,15 @@ impl<N: Needs> PersistenceBackend for StoreAdapter<N> {
             Ok(clock)
         }))
     }
+
+    /// M16: the instance's `max_out`, the buffer every request is encoded into; a candidate that does not fit is
+    /// refused `Overloaded` before it is sent (`exec`).
+    fn max_commit_bytes(&self) -> Option<usize> {
+        self.state
+            .proxy
+            .as_ref()
+            .map(|proxy| proxy.instance().max_out)
+    }
 }
 
 impl<N: Needs> State<N> {
