@@ -69,7 +69,8 @@ config: |
       allow_private: true
       pin: { mechanism: jws_issuer_key, key: "{SIGNER_KEY}" }
   streams:
-    media: { listen: "127.0.0.1:{FREE_PORT_A}" }
+    routes:
+      "2": { media: { listen: "127.0.0.1" } }
     session:
       model: m-openai
 providers: |

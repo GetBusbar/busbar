@@ -950,6 +950,59 @@ fn route_audience_is_read_by_plane_and_route_beside_auth_instances_and_refused_w
     }
 }
 
+/// D-MEDIA-GENERIC-PATH G1: `<plane>.routes.<id>.media.listen` is the address a route's datagram sessions
+/// bind on, by (plane instance, route id). Core binds one port per session (port 0), so the value is an IP
+/// address alone: a port, a name, an empty value, an unknown key under `media` and a `media` without
+/// `listen` are each refused naming the path, never served on a guessed address.
+#[test]
+fn route_media_listen_is_an_ip_by_plane_and_route_and_refused_otherwise() {
+    let with = |routes: &str| {
+        let mut cfg = deploy("providers: {}\n");
+        cfg.plane_routes.insert(
+            "streams".into(),
+            busbar_contract::yaml::from_str(routes).expect("yaml"),
+        );
+        cfg
+    };
+    let parsed = parse_min3(&with(
+        "{\"2\": {media: {listen: \"127.0.0.1\"}}, \"3\": {media: {listen: \"::1\"}, audience: \"https://a.example/x\"}}",
+    ))
+    .expect("an IP listen loads");
+    assert_eq!(
+        parsed.route_media.get(&(Box::from("streams"), 2)),
+        Some(&"127.0.0.1".parse::<std::net::IpAddr>().unwrap())
+    );
+    assert_eq!(
+        parsed.route_media.get(&(Box::from("streams"), 3)),
+        Some(&"::1".parse::<std::net::IpAddr>().unwrap())
+    );
+    assert!(parse_min3(&deploy("providers: {}\n"))
+        .unwrap()
+        .route_media
+        .is_empty());
+    assert!(
+        parse_min3(&with("{\"2\": {audience: \"https://a.example/x\"}}"))
+            .unwrap()
+            .route_media
+            .is_empty()
+    );
+    for written in [
+        "{\"2\": {media: {listen: \"127.0.0.1:4000\"}}}",
+        "{\"2\": {media: {listen: \"[::1]:4000\"}}}",
+        "{\"2\": {media: {listen: \"media.example\"}}}",
+        "{\"2\": {media: {listen: \"\"}}}",
+        "{\"2\": {media: {listen: \"127.0.0.1\", port: 4000}}}",
+        "{\"2\": {media: {}}}",
+        "{\"2\": {media: \"127.0.0.1\"}}",
+    ] {
+        let why = parse_min3(&with(written)).err().expect(written);
+        assert!(
+            why.iter().any(|reason| reason.contains("streams.routes")),
+            "{written}: {why:?}"
+        );
+    }
+}
+
 /// `auth.one_time_tokens` (owner decision): defaulted, overridable, checked at load, and kept through
 /// the resolved auth authoring.
 #[test]
