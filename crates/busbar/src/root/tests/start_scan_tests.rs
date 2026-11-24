@@ -250,8 +250,8 @@ fn admin_auth_empty_refuses_boot_with_remedy() {
         "CONFIG: auth.admin_auth: [] (the open admin posture) is removed in 1.6.0; the admin API \
          always needs a credential. Delete the auth.admin_auth line to use the default chain \
          [<operator>, keys], where <operator> is the name of your identity-providers entry for \
-         the first-party operator credential plugin (module: admin-tokens). Give that entry \
-         `settings: {{sha256: \"<digest>\"}}`, where <digest> is the SHA-256 of your operator token \
+         the first-party operator credential plugin (module: busbar-auth-admin-tokens). Give \
+         that entry `settings: {{sha256: \"<digest>\"}}`, where <digest> is the SHA-256 of your operator token \
          as 64 lower-case hex characters. To mint a token and its digest: `token=$(openssl rand \
          -base64 32); printf %s \"$token\" | openssl dgst -sha256 -r | cut -d' ' -f1`. Keep the \
          token as a secret and send it as `Authorization: Bearer` followed by the token. Or list \
