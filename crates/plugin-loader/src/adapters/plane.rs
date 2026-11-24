@@ -41,7 +41,7 @@ use busbar_ports::codec::fallback_usage::Declaration;
 use busbar_ports::codec::plane::decode_provider_schema;
 use busbar_ports::plane::{
     core_carrier, route_who, route_who_of, HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession,
-    RouteInfo, TargetIn, UsageClass,
+    RouteInfo, RouteMedia, TargetIn, UsageClass,
 };
 use busbar_ports::PluginCode;
 use busbar_ports::{CallCx, FactRef, PortError};
@@ -122,6 +122,9 @@ pub struct PlaneDescribe {
     pub adopts_roots: Vec<(Box<str>, Box<str>)>,
     /// D_ROUTE_CALLER*: (route, CALLER_*), exactly one per declared route.
     pub route_callers: Vec<(u32, u32)>,
+    /// D_ROUTE_MEDIA*: (route, its media-session policy), at most one per declared route, in describe
+    /// order. A route not here states no RENDEZVOUS on any unit (default closed).
+    pub route_media: Vec<(u32, RouteMedia)>,
     /// D_WANT_KEY*: the capacity names W_NEEDS may state.
     pub want_keys: Vec<Box<str>>,
     /// D_FACT_KEY*: (key, FK_* flags, name).
@@ -542,6 +545,15 @@ pub fn decode_describe(
                 }
                 d.route_callers.push((c.route, c.class));
             }
+            t::D_ROUTE_MEDIA => {
+                let bad = DescribeInvalid("describe.route_media");
+                let m: p::RouteMediaRec = rec.pod().map_err(|_| bad)?;
+                if m._r != 0 || d.route_media.iter().any(|(r, _)| *r == m.route) {
+                    return Err(bad);
+                }
+                d.route_media
+                    .push((m.route, route_media_policy(m.accepts, m.flags).ok_or(bad)?));
+            }
             t::D_WANT_KEY | t::D_PROJECT_KEY => {
                 let (bad, list, cap) = if rec.tag == t::D_WANT_KEY {
                     (DescribeInvalid("describe.want_key"), &mut d.want_keys, 32)
@@ -795,6 +807,9 @@ pub fn decode_describe(
     if !d.route_admissions.iter().all(|a| declared(a.route)) {
         return Err(DescribeInvalid("describe.route_admission"));
     }
+    if !d.route_media.iter().all(|(route, _)| declared(*route)) {
+        return Err(DescribeInvalid("describe.route_media"));
+    }
     let any = |bit: u32| d.routes.iter().any(|r| r.flags & bit != 0);
     if any(p::ROUTE_ADMIN) != d.admin_openapi.is_some() {
         return Err(DescribeInvalid("describe.admin_openapi"));
@@ -835,6 +850,15 @@ pub fn decode_describe(
         return Err(DescribeInvalid("describe.route_empty_walk"));
     }
     Ok(d)
+}
+
+/// One D_ROUTE_MEDIA's policy, or `None` when the load rules refuse it: `accepts` 1..=1 (a wider range is
+/// a later decision), no flag outside MS_REMOTE | MS_MIRROR_ONLY, and MS_REMOTE only with MS_MIRROR_ONLY
+/// (the remote leg is the one that mirrors the accepted caller leg).
+fn route_media_policy(accepts: u32, flags: u32) -> Option<RouteMedia> {
+    let known = p::MS_REMOTE | p::MS_MIRROR_ONLY;
+    let remote_mirrors = flags & p::MS_REMOTE == 0 || flags & p::MS_MIRROR_ONLY != 0;
+    (accepts == 1 && flags & !known == 0 && remote_mirrors).then_some(RouteMedia { accepts, flags })
 }
 
 /// GENERIC-UNITS: each D_UNIT_SUM item names itself once and adds only classes this describe declares
@@ -2464,6 +2488,14 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn route_serves_empty_walk(&self, route: u32) -> bool {
         self.describe.empty_walk_routes.contains(&route)
+    }
+
+    fn route_media(&self, route: u32) -> Option<RouteMedia> {
+        self.describe
+            .route_media
+            .iter()
+            .find(|(declared, _)| *declared == route)
+            .map(|(_, policy)| *policy)
     }
 
     fn route_charges(&self, route: u32) -> Option<&[Box<str>]> {
