@@ -92,6 +92,9 @@ pub struct PlaneDescribe {
     /// is decoded, so a session that freezes its declaration shares them and copies none.
     pub usage_classes: Arc<[UsageClass]>,
     pub attempt_classes: Arc<[Box<str>]>,
+    /// INTERFACE-MOVE row 10: the declared usage classes that state UC_PRICE_OPTIONAL (they may stay unpriced
+    /// and then cost nothing); every other declared class is price-required, judged once at config apply.
+    pub price_optional: Vec<Box<str>>,
     pub tick_s: Option<u64>,
     /// D_ADMIN_OPENAPI: the OpenAPI fragment of the ROUTE_ADMIN routes, for K8's admin document merge (round 8).
     pub admin_openapi: Option<Box<str>>,
@@ -409,13 +412,16 @@ pub fn decode_describe(
                 let (u, tail) = rec.pod_tail::<p::UsageClassRec>().map_err(|_| bad)?;
                 let class = class_text(tail).map_err(|_| bad)?;
                 let e = u.expected_units;
-                if u._r != 0
+                if u.flags & !p::UC_PRICE_OPTIONAL != 0
                     || !(p::UNIT_COUNT..=p::UNIT_CHARACTERS).contains(&u.unit)
                     || p::RETIRED_VALUES.contains(&("UNIT_TOKENS", u.unit))
                     || !(e.is_nan() || (e.is_finite() && e >= 0.0))
                     || usage_classes.iter().any(|x| *x.class == *class)
                 {
                     return Err(bad);
+                }
+                if u.flags & p::UC_PRICE_OPTIONAL != 0 {
+                    d.price_optional.push(class.into());
                 }
                 usage_classes.push(UsageClass {
                     class: class.into(),
@@ -1159,6 +1165,10 @@ struct Seen {
     output: bool,
     /// OUTPUT_UNREAD stated (once per answer, with its client records).
     unread: bool,
+    /// USAGE_UNREAD stated (once per answer, INTERFACE-MOVE row 11).
+    usage_unread: bool,
+    /// RUN_USAGE stated (once per answer, INTERFACE-MOVE row 2).
+    run_usage: bool,
     selected: bool,
     prepared: bool,
     channel: bool,
@@ -1364,6 +1374,75 @@ fn decode_recording(
     walk(call, demux, declaration, exchange, recs, &mut hand)
 }
 
+/// The plane answers refused because they stated a word the plugin interface retired (BUSBAR-7115
+/// `plane-retired-word`, INTERFACE-MOVE "Coded refusals") or opened work without a valid run lifetime (BUSBAR-7116),
+/// process-wide. Counted on the refusal path only.
+static RETIRED_WORD_REFUSALS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// How many plane answers this process refused for a retired interface word (BUSBAR-7115).
+pub fn retired_word_refusals() -> u64 {
+    RETIRED_WORD_REFUSALS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// A retired interface word one refused answer stated: a retired record number, or a retired usage source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetiredWord {
+    Tag(u16),
+    UsageSource(u32),
+}
+
+/// The first retired word `recs` states at its top level, if any: a record number on the plane kind's retired
+/// list, or a USAGE / EXPECT stating a usage source the move retired (2 estimated, 3 floor).
+pub fn retired_word(recs: Records<'_>) -> Option<RetiredWord> {
+    recs.filter_map(Result::ok).find_map(|rec| {
+        if p::RETIRED_TAGS.contains(&rec.tag) {
+            return Some(RetiredWord::Tag(rec.tag));
+        }
+        if rec.tag != t::USAGE && rec.tag != t::EXPECT {
+            return None;
+        }
+        let source = rec.pod_tail::<p::UsageRec>().ok()?.0.source;
+        p::RETIRED_VALUES
+            .iter()
+            .any(|&(name, value)| name.starts_with("SRC_") && value == source)
+            .then_some(RetiredWord::UsageSource(source))
+    })
+}
+
+/// The coded refusal of a plane answer that stated a retired word: the plane sees only the generic plane fault
+/// its answer already is; the operator log gets BUSBAR-7115 (instance and word, never the answer's bytes),
+/// rate-limited to the first refusal and each power of two after it, with the running count.
+/// The same coded refusal for a WORK_OPEN whose run lifetime is missing, 0 or past 30 days (BUSBAR-7116
+/// `plane-run-lifetime-invalid`), counted with the retired words.
+#[cold]
+fn note_retired_word(who: &str, recs: Records<'_>) {
+    let Some(word) = retired_word(recs) else {
+        if bad_run_lifetime(recs) {
+            let count =
+                RETIRED_WORD_REFUSALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+            if count.is_power_of_two() {
+                tracing::warn!(
+                    code = "BUSBAR-7116",
+                    instance = who,
+                    refusals = count,
+                    "a plane opened work without a run lifetime of 1 second to 30 days: its answer is refused"
+                );
+            }
+        }
+        return;
+    };
+    let count = RETIRED_WORD_REFUSALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+    if count.is_power_of_two() {
+        tracing::warn!(
+            code = "BUSBAR-7115",
+            instance = who,
+            word = ?word,
+            refusals = count,
+            "a plane stated a word the plugin interface retired: its answer is refused"
+        );
+    }
+}
+
 /// One pass over a plane answer's records (`perf/work-budget.toml`: one per plane answer).
 #[inline]
 fn tally_walk() {
@@ -1403,6 +1482,7 @@ impl From<Refusal> for Judged {
 /// refused exactly as the envelope-then-decode order refused it.
 #[allow(clippy::too_many_arguments)]
 fn one_walk(
+    who: &str,
     call: Call,
     answer: Unwalked<'_>,
     demux: bool,
@@ -1424,6 +1504,7 @@ fn one_walk(
                 sink,
                 record,
             )
+            .inspect_err(|_| note_retired_word(who, recs))
         })
         .map_err(Judged::from)
 }
@@ -1496,6 +1577,7 @@ pub(crate) fn judge_recorded(
         DeferredAnswer::Unwalked(answer) => {
             tally_answer(false);
             one_walk(
+                "",
                 call,
                 answer,
                 false,
@@ -1642,6 +1724,8 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::METRIC => true,
         g::FACT | g::FACT_TEXT => call != Call::Demux && call != Call::Tick,
         t::USAGE | t::AUDIT => session,
+        t::USAGE_UNREAD => session && !core::mem::replace(&mut s.usage_unread, true),
+        t::RUN_USAGE => session && !core::mem::replace(&mut s.run_usage, true),
         t::SELECTED_RESOURCE | t::PREPARED_ESTIMATES => call == Call::Upstream,
         t::ATTEMPT_USAGE | t::ATTEMPT_USAGE_END => {
             call == Call::Piece(p::FROM_UPSTREAM) || call == Call::End
@@ -1649,7 +1733,6 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::STORE | t::DELETE => flow || call == Call::End,
         t::PUSH => flow || call == Call::End || call == Call::Tick,
         t::EMIT => session || call == Call::Tick,
-        t::OBSERVE => flow || call == Call::End,
         t::SIGHT => flow || call == Call::End,
         t::COMMIT | t::WAKE_AT | t::DETACH | t::SIGNAL | t::FINISH | t::HANDLE => flow,
         t::RESPOND | t::BODY | t::MSG | t::END | t::TRAILERS => flow,
@@ -1673,8 +1756,8 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::OUTPUT_UNREAD => flow && !core::mem::replace(&mut s.unread, true),
         t::ATTEMPT => call == Call::Upstream || call == Call::Piece(p::FROM_UPSTREAM),
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
-        t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => flow,
-        t::WORK | t::RENDEZVOUS | t::OBS_SCOPE | t::CH_READY | t::I_ISSUE_FOR_RESOURCE => flow,
+        t::LOOKUP | t::ENTITLE | t::JUDGE | t::TRUST => flow,
+        t::WORK | t::RENDEZVOUS | t::CH_READY | t::I_ISSUE_FOR_RESOURCE => flow,
         t::MEMBER_SET_HEALTH | t::CREDENTIAL => flow,
         t::DEMUX => call == Call::Demux && !core::mem::replace(&mut s.demux, true),
         _ => return Err(FaultReason::UnknownTag(tag)),
@@ -1739,8 +1822,8 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         | t::UP_BODY
         | t::UP_MSG => s.up = true,
         t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
-        t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => s.intent = true,
-        t::WORK | t::CHANNEL | t::RENDEZVOUS | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
+        t::LOOKUP | t::ENTITLE | t::JUDGE | t::TRUST => s.intent = true,
+        t::WORK | t::CHANNEL | t::RENDEZVOUS => s.intent = true,
         t::I_ISSUE_FOR_RESOURCE | t::MEMBER_SET_HEALTH | t::CREDENTIAL => s.intent = true,
         t::ATTEMPT => {
             let a: p::AttemptRec = rec.pod_tail::<p::AttemptRec>().map_err(fault)?.0;
@@ -1896,11 +1979,22 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::PREPARED_ESTIMATES => PlaneOut::PreparedEstimates(attempt_wire::decode_prepared(*rec)?),
         t::ATTEMPT_USAGE => PlaneOut::AttemptUsage(attempt_wire::decode_attempt_usage(*rec)?),
         t::ATTEMPT_USAGE_END => PlaneOut::AttemptUsageEnd(attempt_wire::decode_attempt_end(*rec)?),
+        // INTERFACE-MOVE row 11: one reason byte of the wire set (UR_UNREADABLE, UR_TRUNCATED).
+        t::USAGE_UNREAD => {
+            let [reason] = *body else {
+                return Err(RecErr::Size);
+            };
+            check(matches!(reason, p::UR_UNREADABLE | p::UR_TRUNCATED))?;
+            PlaneOut::UsageUnread { reason }
+        }
         t::USAGE | t::EXPECT => {
             let (u, tail) = rec.pod_tail::<p::UsageRec>()?;
             let class = class_text(tail)?;
-            check(u.scale <= 9 && (p::SRC_REPORTED..=p::SRC_FLOOR).contains(&u.source))?;
+            check(u.scale <= 9)?;
+            // INTERFACE-MOVE row 20: usage is reported (SRC_REPORTED) or marked unread (USAGE_UNREAD); the
+            // retired sources 2 and 3 are refused (BUSBAR-7115). EXPECT's source is reserved: 0.
             if rec.tag == t::USAGE {
+                check(u.source == p::SRC_REPORTED)?;
                 PlaneOut::Usage {
                     class,
                     amount: u.amount,
@@ -1908,7 +2002,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                     source: u.source,
                 }
             } else {
-                check(u.source == p::SRC_ESTIMATED)?;
+                check(u.source == 0)?;
                 PlaneOut::Expect {
                     class,
                     amount: u.amount,
@@ -1939,8 +2033,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 resource: utf8(resource)?,
             }
         }
-        t::OBS_SCOPE => obs_scope(rec)?,
-        t::OBSERVE => observe(rec)?,
+        t::RUN_USAGE => run_usage(rec)?,
         t::LOOKUP => {
             let (l, key) = rec.pod_tail::<p::LookupRec>()?;
             let chain = l.flags & p::LK_CHAIN != 0;
@@ -2100,15 +2193,6 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         }
 
         t::I_ISSUE_FOR_RESOURCE => issue(rec)?,
-        t::SIGN => {
-            let (sg, payload) = rec.pod_tail::<p::SignRec>()?;
-            check(sg.flags == p::SIGN_JWS_COMPACT || sg.flags == p::SIGN_JWS_DETACHED)?;
-            PlaneOut::Sign {
-                check: sg.check,
-                flags: sg.flags,
-                payload,
-            }
-        }
         t::CHANNEL => channel(rec)?,
         t::CH_READY => {
             let (u, tail) = rec.pod_tail::<U32Rec>()?;
@@ -2138,9 +2222,20 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::WORK => {
             let (w, tail) = rec.pod_tail::<p::WorkRec>()?;
             let mut n = Nested::new(tail);
-            let (target, reference) = match w.op {
-                p::WORK_OPEN => (Some(n.bounded(t::WK_TARGET, 512)?), None),
-                p::WORK_FIND | p::WORK_SETTLE => (None, Some(n.bounded(t::WK_REF, 128)?)),
+            let (target, reference, lifetime_s) = match w.op {
+                p::WORK_OPEN => {
+                    let target = n.bounded(t::WK_TARGET, 512)?;
+                    // INTERFACE-MOVE row 2: the run states its lifetime, 1..=30 days (BUSBAR-7116).
+                    let lifetime = n.one(t::WK_LIFETIME)?.ok_or(RecErr::Size)?;
+                    let life = Rec {
+                        tag: t::WK_LIFETIME,
+                        body: lifetime,
+                    }
+                    .pod::<U32Rec>()?;
+                    check(life._r == 0 && run_lifetime_ok(life.value))?;
+                    (Some(target), None, Some(life.value))
+                }
+                p::WORK_FIND | p::WORK_SETTLE => (None, Some(n.bounded(t::WK_REF, 128)?), None),
                 _ => return Err(RecErr::Size),
             };
             n.done()?;
@@ -2149,6 +2244,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 op: w.op,
                 target,
                 reference,
+                lifetime_s,
             }
         }
         tag => return Err(RecErr::Unknown(tag)),
@@ -2299,6 +2395,26 @@ fn fact(key: u32, v: FactRef<'_>) -> PlaneOut<'_> {
     }
 }
 
+/// A run lifetime a WORK_OPEN may state (INTERFACE-MOVE row 2): 1..=RUN_LIFETIME_MAX_S seconds.
+fn run_lifetime_ok(seconds: u32) -> bool {
+    (1..=p::RUN_LIFETIME_MAX_S).contains(&seconds)
+}
+
+/// Whether `recs` holds a WORK_OPEN whose run lifetime is missing or outside [`run_lifetime_ok`].
+fn bad_run_lifetime(recs: Records<'_>) -> bool {
+    recs.filter_map(Result::ok)
+        .filter(|rec| rec.tag == t::WORK)
+        .filter_map(|rec| rec.pod_tail::<p::WorkRec>().ok())
+        .filter(|(w, _)| w.op == p::WORK_OPEN)
+        .any(|(_, tail)| {
+            let lifetime = Records::new(tail)
+                .filter_map(Result::ok)
+                .find(|r| r.tag == t::WK_LIFETIME)
+                .and_then(|r| r.pod::<U32Rec>().ok());
+            !lifetime.is_some_and(|l| l._r == 0 && run_lifetime_ok(l.value))
+        })
+}
+
 fn digest(b: &[u8]) -> Result<[u8; 32], RecErr> {
     b.try_into().map_err(|_| RecErr::Size)
 }
@@ -2386,70 +2502,14 @@ impl<'o> Nested<'o> {
     }
 }
 
-/// OBS_SCOPE: OBS_SCOPE_ID (ATTACH, CLOSE only), then OBS_REQUIRE* class texts.
-fn obs_scope<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
-    let (o, tail) = rec.pod_tail::<p::ObsScopeRec>()?;
-    check((p::OBS_CREATE..=p::OBS_CLOSE).contains(&o.op))?;
-    let mut n = Nested::new(tail);
-    let scope = n.one(t::OBS_SCOPE_ID)?.map(digest).transpose()?;
-    check(scope.is_some() == (o.op != p::OBS_CREATE))?;
-    let require = n.rest();
-    for r in require {
-        let r = r?;
-        check(r.tag == t::OBS_REQUIRE)?;
-        class_text(r.body)?;
-    }
-    Ok(PlaneOut::ObsScope {
-        check: o.check,
-        op: o.op,
-        scope,
-        require,
-    })
-}
-
-/// OBSERVE: OBS_SCOPE_ID, OBS_EVENT, OBS_COMPONENT, OBS_REVISION?, OBS_COUNT*, OBS_EVIDENCE?, in that order.
-fn observe<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
-    let (o, tail) = rec.pod_tail::<p::ObserveRec>()?;
-    check((p::OBS_PROVISIONAL..=p::OBS_FINAL).contains(&o.state) && o._r == 0)?;
-    let mut n = Nested::new(tail);
-    let scope = digest(n.one(t::OBS_SCOPE_ID)?.ok_or(RecErr::Size)?)?;
-    let mut field = |tag, max: usize| -> Result<Option<&'o [u8]>, RecErr> {
-        let b = n.one(tag)?;
-        check(b.is_none_or(|b| b.len() <= max))?;
-        Ok(b)
-    };
-    let event = field(t::OBS_EVENT, 128)?.ok_or(RecErr::Size)?;
-    let component = field(t::OBS_COMPONENT, 128)?.ok_or(RecErr::Size)?;
-    let revision = field(t::OBS_REVISION, 128)?;
-    check(revision.is_some() || o.revision_order == 0)?;
-    let start = n.bytes;
-    let mut len = 0;
-    while let Some(count) = n.one(t::OBS_COUNT)? {
-        let (u, class) = Rec {
-            tag: t::OBS_COUNT,
-            body: count,
-        }
-        .pod_tail::<p::UsageRec>()?;
-        class_text(class)?;
-        check(u.scale <= 9)?;
-        len += size(count.len());
-    }
-    let counts = Records::new(&start[..len]);
-    let evidence = n.one(t::OBS_EVIDENCE)?;
-    check(evidence.is_none_or(|e| e.len() <= 256))?;
+/// RUN_USAGE (INTERFACE-MOVE row 2): nested WK_REF (the run id, 1..=128 bytes), then RU_EVIDENCE (32 bytes),
+/// nothing else.
+fn run_usage<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
+    let mut n = Nested::new(rec.body);
+    let run = n.bounded(t::WK_REF, 128)?;
+    let evidence = digest(n.one(t::RU_EVIDENCE)?.ok_or(RecErr::Size)?)?;
     n.done()?;
-    Ok(PlaneOut::Observe {
-        check: o.check,
-        state: o.state,
-        rated_subject: o.rated_subject,
-        revision_order: o.revision_order,
-        scope,
-        event,
-        component,
-        revision,
-        counts,
-        evidence,
-    })
+    Ok(PlaneOut::RunUsage { run, evidence })
 }
 
 /// TRUST: SERVES (TR_PARTY, TR_ITEM?), STATE (TR_PARTY), VERIFY (TR_PARTY, TR_PAYLOAD, TR_SIGNATURES).
@@ -2788,7 +2848,10 @@ impl<N: Needs> PlaneAdapter<N> {
             sink,
             &mut |observation| self.record_metric(observation),
         )
-        .map_err(|r| PortError::Call(CallError::Fault(r)))
+        .map_err(|r| {
+            note_retired_word(&self.proxy.instance().name, answer.records());
+            PortError::Call(CallError::Fault(r))
+        })
     }
 
     /// An answer of `call` as the plane shim returned it (`Envelope`): judged whole already, or an unwalked OK
@@ -2820,6 +2883,7 @@ impl<N: Needs> PlaneAdapter<N> {
             }
         };
         one_walk(
+            &self.proxy.instance().name,
             call,
             answer,
             demux,
@@ -4293,6 +4357,18 @@ mod tests {
     fn work(r: &mut Reply, op: u32, inner_tag: u16, text: &str) {
         let mut inner = Reply::new();
         inner.put_text(inner_tag, text).unwrap();
+        // INTERFACE-MOVE row 2: a WORK_OPEN states its run lifetime.
+        if op == p::WORK_OPEN {
+            inner
+                .put_pod(
+                    t::WK_LIFETIME,
+                    &U32Rec {
+                        value: 3_600,
+                        _r: 0,
+                    },
+                )
+                .unwrap();
+        }
         r.put_pod_tail(t::WORK, &p::WorkRec { check: 1, op }, inner.as_bytes())
             .unwrap();
     }
@@ -4390,7 +4466,7 @@ mod tests {
         r.put_text(t::D_PROVIDER_PROTOCOL, "word-a").unwrap();
         let class = p::UsageClassRec {
             unit: p::UNIT_COUNT,
-            _r: 0,
+            flags: 0,
             expected_units: f64::NAN,
         };
         r.put_pod_tail(t::D_USAGE_CLASS, &class, b"tokens.in")
@@ -4425,7 +4501,7 @@ mod tests {
             route(&mut r, 1, POST, 0, p::CALLER_HOLDER, "/v1/chat");
             let class = p::UsageClassRec {
                 unit,
-                _r: 0,
+                flags: 0,
                 expected_units: f64::NAN,
             };
             r.put_pod_tail(t::D_USAGE_CLASS, &class, b"tokens.in")
@@ -4776,7 +4852,7 @@ mod tests {
             &p::UsageRec {
                 amount: 10,
                 scale: 0,
-                source: p::SRC_ESTIMATED,
+                source: 0,
             },
             b"tokens",
         )

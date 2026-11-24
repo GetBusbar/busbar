@@ -3,7 +3,7 @@
 
 //! `FakeNeeds` and `ConnScript` (ABI-MIN3-INTERFACE §14): a scriptable `Needs` for plugin CI. Canned conns
 //! (byte scripts), fetch answers, secrets and records; the kernel answers a plane suite scripts (grants,
-//! rendezvous, issued credentials, channels, trust verdicts, observation statuses) are held for the suite.
+//! rendezvous, issued credentials, channels, trust verdicts) are held for the suite.
 //!
 //! Ordinary scripts answer immediately. An explicit [`FakeNeeds::park_fetch`] script suspends until the
 //! owning operation is dropped, with no State lock held while inspecting or pending. Conns are keyed by
@@ -166,8 +166,8 @@ pub struct Seen {
     pub egress: u32,
 }
 
-/// The kernel answers a plane suite scripts (FROM_CORE results of ENTITLE, ISSUE_FOR_RESOURCE/SIGN, rendezvous and
-/// trust intents, the shared channels and the observation custody's statuses), in the order they were added.
+/// The kernel answers a plane suite scripts (FROM_CORE results of ENTITLE, ISSUE_FOR_RESOURCE, rendezvous and
+/// trust intents and the shared channels), in the order they were added.
 #[derive(Clone, Debug, Default)]
 pub struct Kernel {
     pub grants: Vec<(String, String)>,
@@ -175,7 +175,6 @@ pub struct Kernel {
     pub issued: Vec<(String, String, Vec<u8>)>,
     pub channels: Vec<(String, String, ConnScript)>,
     pub trust: Vec<(String, String, u32)>,
-    pub observe: VecDeque<u32>,
 }
 
 struct Fetch {
@@ -463,12 +462,6 @@ impl FakeNeeds {
             .kernel
             .trust
             .push((party.to_owned(), item.to_owned(), verdict));
-        self
-    }
-
-    /// The observation custody's next answers (OBS_* status) for OBS_SCOPE / OBSERVE, in order.
-    pub fn observe(&mut self, status: u32) -> &mut Self {
-        self.state().kernel.observe.push_back(status);
         self
     }
 

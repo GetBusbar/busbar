@@ -37,7 +37,6 @@ use busbar_kernel::plane_driver::port::{PortDriver, PortSeat};
 use busbar_kernel::plane_driver::port_intents::{
     DurableDecider, DurableWork, KernelIntents, Namespace,
 };
-use busbar_kernel::plane_driver::port_observations::ObsCustody;
 use busbar_kernel::plane_driver::port_serve::TicketGate;
 use busbar_kernel::plane_driver::port_services::Services;
 use busbar_kernel::plane_driver::port_work::{Binder as WorkBinder, StoreWork};
@@ -93,8 +92,6 @@ struct Shared {
     records: Records,
     push: Arc<StorePushQueue>,
     signals: Arc<SignalRegistry>,
-    /// The observation custody every seat's OBS_SCOPE and OBSERVE run on (units register as requests bill).
-    observations: ObsCustody,
     /// Durable WORK for every seat (rows are scoped by instance name).
     work: Arc<StoreWork>,
     /// The verified principals being served on each plane instance: who a ticket minted now is for. One book
@@ -209,18 +206,16 @@ mod entitle;
 
 /// The services every plane seat's intents run on (IF §12.1, §12.11): what the boot can build. JUDGE is the
 /// deployment's one destination judge, or the fail-closed one (every destination internal, BUSBAR-7108) when the
-/// process has none. TICKETS is the ticket store the seat is built with, OBS_SCOPE and OBSERVE the process's observation custody.
+/// process has none. TICKETS is the ticket store the seat is built with.
 /// SIGHT and TRUST are the serving kernel's trust book over its durable decision record
 /// ([`KernelServices::plane_trust_book`]), the one the admin trust verbs decide in; `None` (no kernel, or no Store
 /// attached to the record) answers unknown for every check. ENTITLE is not built here: the seat adds it over the
 /// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. CONNECTIONS is the
-/// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them. SIGN has no
-/// production owner at boot yet (no host signing key is built here), so it answers its fail-closed value.
+/// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them.
 /// RENDEZVOUS is each seat's own ([`seat_media`]), set over these by the seat; here it is `None`. The member-set
 /// health reader is the serving kernel's reader of the published App's lanes ([`KernelServices::plane_sets`]);
 /// `None` answers `R_UNSUPPORTED` to every member-set health ask.
 fn plane_services(
-    observations: &ObsCustody,
     tickets: Arc<dyn Tickets>,
     judge: Option<Arc<dyn DestJudge>>,
     trust: Option<Arc<CoreTrustBook>>,
@@ -230,7 +225,6 @@ fn plane_services(
     Services {
         judge: Some(judge.map_or_else(PlaneJudge::unavailable, PlaneJudge::new)),
         tickets: Some(tickets),
-        observations: Some(Arc::new(observations.clone())),
         trust,
         connections,
         sets,
@@ -303,7 +297,6 @@ impl Shared {
             records,
             push,
             signals: SignalRegistry::new(),
-            observations: ObsCustody::new(Arc::new(busbar_kernel::store::now_ms)),
             // This generation's own custody, held to the bounds its sections wrote.
             work: Arc::new(
                 StoreWork::new(store, binder, Arc::new(busbar_kernel::store::now_ms))
@@ -2136,14 +2129,7 @@ impl Steps<'_> {
         .with_services(entitle::install(
             Services {
                 media: seat_media(self.media.as_ref(), spec.name, driver.port()),
-                ..plane_services(
-                    &self.shared.observations,
-                    tickets,
-                    judge,
-                    self.trust.clone(),
-                    connections,
-                    Some(sets),
-                )
+                ..plane_services(tickets, judge, self.trust.clone(), connections, Some(sets))
             },
             services.standing(),
         ));

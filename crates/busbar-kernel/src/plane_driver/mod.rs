@@ -28,7 +28,6 @@ pub mod port_fetch;
 pub mod port_hooks;
 pub mod port_intents;
 pub mod port_money;
-pub mod port_observations;
 pub mod port_probes;
 pub mod port_push_outcome;
 pub mod port_routes;

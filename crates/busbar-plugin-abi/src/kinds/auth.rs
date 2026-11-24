@@ -149,7 +149,8 @@ crate::kind! {
             L_NONCE = 0x012A;
             /// outbound inputs: O_METHOD, O_URL, PAIR* headers, O_BODY_SHA256 (32 bytes, if FB_NEEDS_BODY_HASH),
             /// O_CALLER_CRED* (pair shape: the inbound credential header name and raw value core verified for
-            /// this request; present only if FB_PASSTHROUGH and the route enables passthrough), O_SCOPE (text,
+            /// this request; present only to an instance whose image states FB_PASSTHROUGH and only when core
+            /// lends this request's own credential to the binding), O_SCOPE (text,
             /// space-separated: the per-call down-scope the plane stated as UP_SCOPE; round 22: sent only to a
             /// binding whose style declared STYLE_SCOPE, e.g. RFC 8693 exchange), O_CALLER_GRANT (the stored
             /// grant blob of the verified caller for this upstream; round 22: only to a binding whose style
@@ -258,6 +259,8 @@ crate::kind! {
             FB_NEEDS_BODY: u64 = 1;
             FB_NEEDS_BODY_HASH: u64 = 2;
             FB_OPERATOR: u64 = 4;
+        /// FB_PASSTHROUGH: a capability of the style, not a mode: its `outbound` can write a credential core lends it
+        /// (the verified caller's own, O_CALLER_CRED). Core lends one only to an instance whose image states it.
             FB_PASSTHROUGH: u64 = 8;
         /// Round 22, D_STYLE_FLAGS: STYLE_SCOPE = the style reads O_SCOPE (core sends it and keys CredKey.scope);
         /// STYLE_CALLER = the style presents the verified caller's own grant (core resolves the mode to caller).

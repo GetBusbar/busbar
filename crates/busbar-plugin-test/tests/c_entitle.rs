@@ -4,9 +4,9 @@
 //! C-ENTITLE (ABI-MIN3-INTERFACE §14): FROM_CORE results arrive in the §8.6 order, before any other call (K10
 //! lands the results; plane serving delivers them).
 //!
-//! W1-K10: one plane answer stating SIGN, ENTITLE and LOOKUP (reverse order) is resolved by the
-//! production intent host over K10's services; the pieces come back P_LOOKUP, P_ENTITLE, P_SIGNED,
-//! and P_ENTITLE carries the verified principal's grant.
+//! W1-K10: one plane answer stating ENTITLE and LOOKUP (reverse order) is resolved by the production
+//! intent host over K10's services; the pieces come back P_LOOKUP, P_ENTITLE (host signing left the plane
+//! interface, INTERFACE-MOVE row 8), and P_ENTITLE carries the verified principal's grant.
 
 use busbar_plugin_abi::plane::{tag, EntitleAns, P_ENTITLE};
 
