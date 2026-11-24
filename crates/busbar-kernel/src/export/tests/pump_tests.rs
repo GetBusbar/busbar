@@ -158,6 +158,15 @@ impl ExportPort for Double {
     fn pending_capacity(&self) -> Option<u64> {
         None
     }
+    /// The export-file plugin's declared book: the disk lane's fault numbers 7073..=7077.
+    fn declared_code(&self, number: u16) -> Option<busbar_ports::PluginCode> {
+        (7073..=7077)
+            .contains(&number)
+            .then_some(busbar_ports::PluginCode {
+                plugin: "busbar-export-file",
+                number,
+            })
+    }
     fn confirm(&self, _cx: CallCx, _delivery: u64) -> BoxFut<'_, Result<Custody, PortError>> {
         Box::pin(async {
             Err(PortError::Refused {
@@ -230,6 +239,18 @@ impl Disk {
 
     fn foreign() -> Self {
         Self::over(Dests(None), None)
+    }
+
+    /// `handle` bound to the chosen `path`, rotated at `rotate_mb` MiB and keeping `keep` archives.
+    fn bound_to(handle: u32, path: &std::path::Path, rotate_mb: u64, keep: u32) -> Self {
+        let path: Arc<str> = Arc::from(path.to_str().expect("a UTF-8 temp dir"));
+        let dest = Arc::new(DestDef {
+            key: Arc::from(handle.to_string()),
+            path: Arc::clone(&path),
+            rotate_mb,
+            keep,
+        });
+        Self::over(Dests(Some((handle, dest))), Some(path))
     }
 
     fn over(dests: Dests, path: Option<Arc<str>>) -> Self {
@@ -1821,4 +1842,421 @@ fn the_pump_releases_the_predecessor_once_its_attempt_ends() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(Arc::strong_count(&predecessor), 1);
+}
+
+// IF 12.21: a disk-lane fault is raised under the plugin's declared number, once per condition, and counted on
+// every occurrence; the retry, drop and custody accounting around it is unchanged.
+
+/// A fresh, empty directory under the temp dir for one disk-fault test.
+fn fault_dir(name: &str) -> std::path::PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-export-pump-{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Every event recorded while `body` ran on this thread, each rendered as `name=value` text.
+fn captured(body: impl FnOnce()) -> Vec<String> {
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+
+    #[derive(Clone, Default)]
+    struct Events(Arc<Mutex<Vec<String>>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            struct Text(Vec<String>);
+            impl tracing::field::Visit for Text {
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    self.0.push(format!("{}={value}", field.name()));
+                }
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0.push(format!("{}={value:?}", field.name()));
+                }
+            }
+            let mut text = Text(Vec::new());
+            event.record(&mut text);
+            self.0.lock().unwrap().push(text.0.join(" "));
+        }
+    }
+
+    let events = Events::default();
+    let subscriber = tracing_subscriber::registry().with(events.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        body();
+    });
+    let seen = events.0.lock().unwrap();
+    seen.clone()
+}
+
+#[test]
+fn open_failure_raises_7074_once_and_counts_each_attempt() {
+    use crate::export::disk_faults::DiskFault;
+    use busbar_contract::export_calls::{ExportDropReason, ExportObservation};
+    let dir = fault_dir("open");
+    let file = dir.join("missing").join("log");
+    let (port, calls) = Double::new(&[x::STREAM_LOGS]);
+    for _ in 0..super::DELIVER_ATTEMPTS {
+        port.answer(Ok(Delivered::Append {
+            dest: 0,
+            bytes: None,
+            accepted: 1,
+        }));
+    }
+    let disk = Disk::bound_to(0, &file, 64, 2);
+    let (door, observer) = observed(port, disk.bound());
+    let seen = captured(|| {
+        door.shared
+            .deliver_set(x::STREAM_LOGS as u8, &retained_lines(1));
+    });
+    let path = file.to_str().unwrap();
+    let raised: Vec<_> = seen
+        .iter()
+        .filter(|e| e.contains("BUSBAR-busbar-export-file-7074"))
+        .collect();
+    assert_eq!(raised.len(), 1, "one line per condition: {seen:?}");
+    assert!(
+        raised[0].contains(path),
+        "the line names the path: {raised:?}"
+    );
+    // The OS words the lane reports for this open, as this platform renders them.
+    let os = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .unwrap_err()
+        .to_string();
+    // (The lane's bounded word set may be full in a long test process: then it says OS_REFUSED.)
+    assert!(
+        raised[0].contains(&format!("error={os}"))
+            || raised[0].contains(&format!("error={}", crate::host_disk::OS_REFUSED)),
+        "the line carries the OS words {os:?}: {raised:?}"
+    );
+    assert_eq!(
+        calls.try_iter().count(),
+        super::DELIVER_ATTEMPTS as usize,
+        "every attempt was offered"
+    );
+    assert_eq!(
+        door.shared.disk_faults.count(DiskFault::Open),
+        u64::from(super::DELIVER_ATTEMPTS),
+        "every attempt's open failure is counted"
+    );
+    assert_eq!(door.shared.disk_faults.count(DiskFault::Append), 0);
+    assert_eq!(
+        observer.0.lock().unwrap().as_slice(),
+        &[ExportObservation::Dropped {
+            reason: ExportDropReason::AttemptsExhausted,
+            lines: 1
+        }]
+    );
+    assert_eq!(door.dropped(), 1);
+    assert_eq!(door.delivered(), 0);
+    assert!(!file.exists(), "nothing was written");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn blocked_rotation_raises_7077_and_keeps_the_line() {
+    use crate::export::disk_faults::DiskFault;
+    let dir = fault_dir("rotate");
+    let file = dir.join("log");
+    let path = file.to_str().unwrap().to_owned();
+    // Due for rotation at 1 MiB.
+    let live = vec![b'x'; 1024 * 1024];
+    std::fs::write(&file, &live).unwrap();
+    // The host_disk_tests rotation block: with keep 2 the oldest slot is a non-empty directory, so the archive
+    // shift, and with it the rename of the live file, fails without permission assumptions that vanish under
+    // root. (A non-empty directory at `.1` alone would just be shifted to `.2` and the rename would succeed.)
+    std::fs::write(format!("{path}.1"), b"previous\n").unwrap();
+    let blocked = std::path::PathBuf::from(format!("{path}.2"));
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("sentinel"), b"retained").unwrap();
+    let (port, calls) = Double::new(&[x::STREAM_LOGS]);
+    port.answer(Ok(Delivered::Append {
+        dest: 0,
+        bytes: None,
+        accepted: 1,
+    }));
+    let disk = Disk::bound_to(0, &file, 1, 2);
+    let (door, observer) = observed(port, disk.bound());
+    let seen = captured(|| {
+        door.shared
+            .deliver_set(x::STREAM_LOGS as u8, &retained_lines(1));
+    });
+    let raised: Vec<_> = seen
+        .iter()
+        .filter(|e| e.contains("BUSBAR-busbar-export-file-7077"))
+        .collect();
+    assert_eq!(raised.len(), 1, "one rename line: {seen:?}");
+    assert!(
+        raised[0].contains(&path),
+        "the line names the path: {raised:?}"
+    );
+    assert_eq!(door.shared.disk_faults.count(DiskFault::Rename), 1);
+    assert_eq!(door.shared.disk_faults.count(DiskFault::Open), 0);
+    assert_eq!(door.shared.disk_faults.count(DiskFault::Append), 0);
+    assert_eq!(calls.try_iter().count(), 1, "a landed append is not resent");
+    let mut expected = live;
+    expected.extend_from_slice(b"line\n");
+    assert!(
+        std::fs::read(&file).unwrap() == expected,
+        "the new line is appended to the live file"
+    );
+    assert_eq!(std::fs::read(format!("{path}.1")).unwrap(), b"previous\n");
+    assert_eq!(door.custody_total(x::STREAM_LOGS, x::CUSTODY_ACCEPTED), 1);
+    assert_eq!(door.delivered(), 1);
+    assert_eq!(door.dropped(), 0);
+    assert!(no_drops(&observer));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Every event recorded while `body` ran on this thread: its target and each field as (name, rendered value).
+fn captured_fields(body: impl FnOnce()) -> Vec<(String, Vec<(String, String)>)> {
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+
+    type Seen = Vec<(String, Vec<(String, String)>)>;
+
+    #[derive(Clone, Default)]
+    struct Events(Arc<Mutex<Seen>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            struct Fields(Vec<(String, String)>);
+            impl tracing::field::Visit for Fields {
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    self.0.push((field.name().to_owned(), value.to_owned()));
+                }
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0.push((field.name().to_owned(), format!("{value:?}")));
+                }
+            }
+            let mut fields = Fields(Vec::new());
+            event.record(&mut fields);
+            self.0
+                .lock()
+                .unwrap()
+                .push((event.metadata().target().to_owned(), fields.0));
+        }
+    }
+
+    let events = Events::default();
+    let subscriber = tracing_subscriber::registry().with(events.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        body();
+    });
+    let seen = events.0.lock().unwrap();
+    seen.clone()
+}
+
+/// Design review binding condition (FINISH-g8-export-file): the operator path and OS words are logged, and no
+/// request byte, header or record content can reach a disk-fault line. Both the lane's own batch (the record
+/// lines) and plugin-rendered APPEND bytes carry a marker; every disk-fault event is on the export-excluded
+/// target, has exactly the bounded field set, and no field carries the marker.
+#[test]
+fn disk_fault_lines_carry_no_record_header_or_request_bytes() {
+    const MARKER: &str = "g8-record-secret-7c1e";
+    let record = format!("authorization: Bearer {MARKER} body={MARKER}");
+    let marked = |n: usize| -> Vec<super::Line> {
+        (0..n)
+            .map(|_| super::Line {
+                stream: x::STREAM_LOGS as u8,
+                bytes: SecureVec::from(record.clone().into_bytes()),
+                _hold: Box::new(()),
+            })
+            .collect()
+    };
+    let allowed = [
+        "message", "diag", "instance", "path", "fault", "number", "error",
+    ];
+    let check = |seen: &[(String, Vec<(String, String)>)], number: &str| {
+        let faults: Vec<_> = seen
+            .iter()
+            .filter(|(_, fields)| fields.iter().any(|(name, _)| name == "fault"))
+            .collect();
+        assert!(
+            faults
+                .iter()
+                .any(|(_, fields)| fields.iter().any(|(n, v)| n == "number" && v == number)),
+            "fault {number} was raised: {seen:?}"
+        );
+        for (target, fields) in faults {
+            assert_eq!(target, crate::diagnostics::EXPORT_LOSS_TARGET, "{fields:?}");
+            for (name, value) in fields {
+                if name == "error" {
+                    assert!(value.len() <= 256, "error words are bounded: {value:?}");
+                    assert!(
+                        !value.chars().any(char::is_control),
+                        "error words are escaped: {value:?}"
+                    );
+                }
+            }
+            for (name, value) in fields {
+                assert!(
+                    allowed.contains(&name.as_str()),
+                    "unexpected field {name}={value}"
+                );
+                assert!(
+                    !value.contains(MARKER),
+                    "record content reached field {name}: {value}"
+                );
+            }
+        }
+        for (_, fields) in seen {
+            for (name, value) in fields {
+                assert!(
+                    !value.contains(MARKER),
+                    "record content reached a log line: {name}={value}"
+                );
+            }
+        }
+    };
+
+    // Open fault: the lane's batch of record lines is never written.
+    let dir = fault_dir("no-bytes-open");
+    let file = dir.join("missing").join("log");
+    let (port, _calls) = Double::new(&[x::STREAM_LOGS]);
+    for _ in 0..super::DELIVER_ATTEMPTS {
+        port.answer(Ok(Delivered::Append {
+            dest: 0,
+            bytes: None,
+            accepted: 1,
+        }));
+    }
+    let disk = Disk::bound_to(0, &file, 64, 2);
+    let (door, _observer) = observed(port, disk.bound());
+    let seen = captured_fields(|| {
+        door.shared.deliver_set(x::STREAM_LOGS as u8, &marked(1));
+    });
+    check(seen.as_slice(), "7074");
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // Rotation fault: the plugin-rendered bytes land in the live file, never in the line.
+    let dir = fault_dir("no-bytes-rotate");
+    let file = dir.join("log");
+    let path = file.to_str().unwrap().to_owned();
+    std::fs::write(&file, vec![b'x'; 1024 * 1024]).unwrap();
+    std::fs::write(format!("{path}.1"), b"previous\n").unwrap();
+    let blocked = std::path::PathBuf::from(format!("{path}.2"));
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("sentinel"), b"retained").unwrap();
+    let (port, _calls) = Double::new(&[x::STREAM_LOGS]);
+    port.answer(Ok(Delivered::Append {
+        dest: 0,
+        bytes: Some(format!("{record}\n").into_bytes()),
+        accepted: 1,
+    }));
+    let disk = Disk::bound_to(0, &file, 1, 2);
+    let (door, _observer) = observed(port, disk.bound());
+    let seen = captured_fields(|| {
+        door.shared.deliver_set(x::STREAM_LOGS as u8, &marked(1));
+    });
+    for number in ["7075", "7076"] {
+        check(seen.as_slice(), number);
+    }
+    check(seen.as_slice(), "7077");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Doctor ruling (g8 O2): a rotation fault line (7075, 7076, 7077) carries the operating system's words in its
+/// `error` field, never an empty one. (The plugin-facing receipt is unchanged: see `host_disk_tests`.)
+#[test]
+fn rotation_fault_lines_carry_the_os_words() {
+    let dir = fault_dir("rotate-words");
+    let file = dir.join("log");
+    let path = file.to_str().unwrap().to_owned();
+    std::fs::write(&file, vec![b'x'; 1024 * 1024]).unwrap();
+    // keep 2 with a non-empty directory in the oldest slot: retention, shift and rename all fail.
+    std::fs::write(format!("{path}.1"), b"previous\n").unwrap();
+    let blocked = std::path::PathBuf::from(format!("{path}.2"));
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("sentinel"), b"retained").unwrap();
+    let (port, _calls) = Double::new(&[x::STREAM_LOGS]);
+    port.answer(Ok(Delivered::Append {
+        dest: 0,
+        bytes: None,
+        accepted: 1,
+    }));
+    let disk = Disk::bound_to(0, &file, 1, 2);
+    let (door, _observer) = observed(port, disk.bound());
+    let seen = captured_fields(|| {
+        door.shared
+            .deliver_set(x::STREAM_LOGS as u8, &retained_lines(1));
+    });
+    for number in ["7075", "7076", "7077"] {
+        let line = seen
+            .iter()
+            .find(|(_, f)| f.iter().any(|(n, v)| n == "number" && v == number))
+            .unwrap_or_else(|| panic!("{number} was raised: {seen:?}"));
+        let error = line
+            .1
+            .iter()
+            .find(|(n, _)| n == "error")
+            .map(|(_, v)| v.as_str());
+        assert!(
+            error.is_some_and(|e| !e.is_empty()),
+            "{number} carries the OS words: {line:?}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Designer 2 (g8, point 3): a WRITE failure on every attempt (the disk is full) drops the lines with
+/// `AttemptsExhausted`, which the export observer turns into `busbar_export_dropped_total` and the first-loss audit
+/// row (`busbar` root tests `export_observer`: `export_first_loss_survives_churn_and_atomic_reservation_refusal`,
+/// `actual_recorder_distinguishes_lines_occurrences_and_absolute_held`). `/dev/full` opens for append and fails every write
+/// with ENOSPC.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_counts_every_append_failure_and_drops_the_lines() {
+    use crate::export::disk_faults::DiskFault;
+    use busbar_contract::export_calls::{ExportDropReason, ExportObservation};
+    let file = std::path::PathBuf::from("/dev/full");
+    let (port, calls) = Double::new(&[x::STREAM_LOGS]);
+    for _ in 0..super::DELIVER_ATTEMPTS {
+        port.answer(Ok(Delivered::Append {
+            dest: 0,
+            bytes: None,
+            accepted: 1,
+        }));
+    }
+    let disk = Disk::bound_to(0, &file, 64, 2);
+    let (door, observer) = observed(port, disk.bound());
+    let seen = captured(|| {
+        door.shared
+            .deliver_set(x::STREAM_LOGS as u8, &retained_lines(1));
+    });
+    let raised: Vec<_> = seen
+        .iter()
+        .filter(|e| e.contains("BUSBAR-busbar-export-file-7073"))
+        .collect();
+    assert_eq!(raised.len(), 1, "one line per condition: {seen:?}");
+    assert_eq!(calls.try_iter().count(), super::DELIVER_ATTEMPTS as usize);
+    assert_eq!(
+        door.shared.disk_faults.count(DiskFault::Append),
+        u64::from(super::DELIVER_ATTEMPTS)
+    );
+    assert_eq!(
+        observer.0.lock().unwrap().as_slice(),
+        &[ExportObservation::Dropped {
+            reason: ExportDropReason::AttemptsExhausted,
+            lines: 1
+        }]
+    );
+    assert_eq!(door.dropped(), 1);
+    assert_eq!(door.delivered(), 0);
 }

@@ -102,6 +102,11 @@ pub trait ExportPort: Send + Sync + 'static {
     fn custody_ceiling(&self) -> Option<u32>;
     /// Pending custody capacity declared in D_DELIVERY; None means no confirm method.
     fn pending_capacity(&self) -> Option<u64>;
+    /// The instance's plugin-declared code for a number core raises on its behalf (the disk lane's faults,
+    /// IF 12.21); None when the image did not declare that number (core then reports the fault without a code).
+    fn declared_code(&self, _number: u16) -> Option<crate::PluginCode> {
+        None
+    }
     /// Re-check custody without resending bytes. NONE asks core to reoffer the held prefix.
     fn confirm(&self, cx: CallCx, delivery: u64) -> BoxFut<'_, Result<Custody, PortError>>;
     /// Writes CONTENT_TYPE and BODY through `sink` while the answer buffer is live (no copy into a Vec).
