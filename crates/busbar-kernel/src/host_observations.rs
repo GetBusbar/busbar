@@ -54,10 +54,10 @@ fn failed_result(
     match error {
         crate::plane_driver::ObservationRuntimeError::Store(
             crate::persistence::observations::Error::Pending { .. },
-        ) => Ok(extensions::encode(&[(
-            wire::RESULT,
-            br#"{"error":"pending"}"#,
-        )])),
+        )
+        | crate::plane_driver::ObservationRuntimeError::RecoveringScope => Ok(extensions::encode(
+            &[(wire::RESULT, br#"{"error":"pending"}"#)],
+        )),
         _ => Err(REFUSED),
     }
 }

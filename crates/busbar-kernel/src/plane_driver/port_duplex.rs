@@ -521,10 +521,11 @@ impl<R: UpChunks> Relay<'_, R> {
     /// when `orderly` (UP_END; an unfinished message is dropped first). Nothing is written after it, and
     /// nothing is read unless the far end says its answer goes on (an open body's request half was ended).
     async fn close_up(&mut self, orderly: bool) {
-        if self.up_open && self.up_writes {
+        if self.up_writes {
             self.up_writes = false;
             self.partial = None;
-            self.up_open = self.rest.close(orderly).await;
+            let reads_continue = self.rest.close(orderly).await;
+            self.up_open &= reads_continue;
         }
     }
 
@@ -586,7 +587,7 @@ impl<R: UpChunks> Relay<'_, R> {
             asked.to_upstream.clear();
         }
         for (flags, bytes) in asked.to_upstream {
-            if !self.up_open || !self.up_writes {
+            if !self.up_writes {
                 // The session is ending: a message for a far end that closed has nowhere to go.
                 continue;
             }
@@ -831,7 +832,11 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
                     effects,
                 )?,
                 Event::Up(Ok(None)) => {
-                    relay.up_gone();
+                    if relay.rest.open_request_body() {
+                        relay.up_open = false;
+                    } else {
+                        relay.up_gone();
+                    }
                     task.piece(FROM_UPSTREAM, 0, P_END, &[], effects)?
                 }
                 Event::Up(Err(SendFailed)) => {

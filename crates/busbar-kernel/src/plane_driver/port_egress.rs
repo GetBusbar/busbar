@@ -775,6 +775,12 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         if !far.candidates(self.0.token, &mut |_, _| {}) {
             return false;
         }
+        if let Some(log) = &self.0.log {
+            let ordered = constraint.order.is_some() || constraint.prioritize.is_some();
+            log.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .route_policy = constraint.policy.as_ref().filter(|_| ordered).cloned();
+        }
         far.constrain(self.0.token, constraint);
         true
     }
@@ -805,7 +811,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
             let picked = far.member(s.token, n).await;
             let route_wait =
                 began.map(|began| super::timing::traced_now().saturating_duration_since(began));
-            match picked {
+            let detail = match picked {
                 Pick::Member {
                     name,
                     member_set,
@@ -875,14 +881,29 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     )));
                     return Some(candidate);
                 }
-                Pick::Exhausted { retry_after, .. } => {
+                Pick::Exhausted {
+                    retry_after,
+                    detail,
+                    ..
+                } => {
                     tracing::warn!(picks = n, failure = ?far.failure(s.token), unsent = ?far.unsent(s.token), "the egress walk exhausted its members");
                     s.exhausted_wait.set(retry_after);
-                    return None;
+                    detail
                 }
-                // Vetoed or refused: no member is left.
-                _ => return None,
+                Pick::Vetoed { text, .. } => text,
+                Pick::Refused(reason) => {
+                    if s.log.is_none() {
+                        return None;
+                    }
+                    reason.as_str()
+                }
+            };
+            if let Some(log) = &s.log {
+                log.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .walk_detail = (!detail.is_empty()).then_some(detail);
             }
+            return None;
         }
     }
 
@@ -1099,6 +1120,10 @@ fn ran_out(attempt: Option<&Owned<Option<AttemptTiming>>>) {
 }
 
 impl<F: FarEnd> UpChunks for Chunks<'_, F> {
+    fn response_released(&mut self) {
+        self.far.taken(self.token);
+    }
+
     async fn next(&mut self) -> Result<Option<Chunk>, SendFailed> {
         if let Some(chunk) = self.pending.take() {
             return Ok(Some(chunk));
@@ -1175,8 +1200,12 @@ impl<F: FarEnd> UpChunks for Chunks<'_, F> {
         Ok(None)
     }
 
+    fn open_request_body(&self) -> bool {
+        self.open_body
+    }
+
     async fn write_message(&mut self, flags: u32, bytes: Vec<u8>) -> bool {
-        if self.done {
+        if self.done && !self.open_body {
             return false;
         }
         self.far
@@ -1192,12 +1221,13 @@ impl<F: FarEnd> UpChunks for Chunks<'_, F> {
     }
 
     async fn close(&mut self, orderly: bool) -> bool {
-        if self.done {
+        if self.done && !self.open_body {
             return false;
         }
         let ended = self.far.close(self.token, orderly).await;
         // An open body whose end went out: the far end's answer goes on. Any other close reads nothing more.
-        self.done = !(self.open_body && orderly && ended);
+        self.done |= !(self.open_body && orderly && ended);
+        self.open_body = false;
         !self.done
     }
 

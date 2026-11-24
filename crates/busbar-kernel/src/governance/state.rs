@@ -208,6 +208,7 @@ impl GovState {
             unit_checkpoints.terminal_counter(),
         ));
         Ok(Self {
+            observation_claims: claims::AsyncClaimSet::new(),
             observation_view: RwLock::default(),
             core,
             identity_claims: claims::AsyncClaimSet::new(),
@@ -1101,11 +1102,10 @@ impl GovState {
         let ordinary = self.ordinary_budget_state_on(cost, &chain, now);
         for bucket in chain.iter().filter(|b| b.applies_to(plane, set)) {
             let window = budget_window(bucket.window, now);
+            let id = crate::plane_driver::observation_budget_id(bucket.bucket_id, window);
+            let _claim = self.observation_claims.claim_async(id.clone()).await;
             let total = store
-                .budget(&crate::plane_driver::observation_budget_id(
-                    bucket.bucket_id,
-                    window,
-                ))
+                .budget(&id)
                 .await
                 .map_err(|_| blocked(bucket, "budget"))?;
             self.cache_observation_total(bucket.bucket_id, window, total.clone());
@@ -1196,6 +1196,17 @@ impl GovState {
             .observation_view
             .write()
             .unwrap_or_else(|e| e.into_inner());
+        // Synchronous views consult only spent and reserved money. A missing cell
+        // represents both as zero, including when a close releases the last reserve.
+        if total.spent_nanos == 0 && total.reserved_nanos == 0 {
+            if let Some(windows) = view.get_mut(bucket) {
+                windows.remove(&window);
+                if windows.is_empty() {
+                    view.remove(bucket);
+                }
+            }
+            return;
+        }
         match view.get_mut(bucket) {
             Some(windows) => {
                 windows.insert(window, total);

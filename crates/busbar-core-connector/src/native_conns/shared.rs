@@ -193,8 +193,9 @@ impl Shared {
         cx: &mut Context<'_>,
         stream: u64,
         buf: &mut [u8],
+        fields: Option<&mut busbar_contract::secure::SecureVec>,
     ) -> Poll<Result<Piece, NativeFailure>> {
-        let piece = self.with(|conn| conn.poll_read(cx, stream, buf));
+        let piece = self.with(|conn| conn.poll_read_fields(cx, stream, buf, fields));
         match &piece {
             Poll::Pending => self.keep_reader(stream, cx.waker()),
             Poll::Ready(_) => self.forget_reader(stream),
@@ -311,10 +312,11 @@ impl Riding<'_> {
         cx: &mut Context<'_>,
         stream: u64,
         buf: &mut [u8],
+        fields: Option<&mut busbar_contract::secure::SecureVec>,
     ) -> Poll<Result<Piece, NativeFailure>> {
         match self {
-            Self::Alone(conn) => conn.poll_read(cx, stream, buf),
-            Self::Shared(shared) => shared.poll_read(cx, stream, buf),
+            Self::Alone(conn) => conn.poll_read_fields(cx, stream, buf, fields),
+            Self::Shared(shared) => shared.poll_read(cx, stream, buf, fields),
         }
     }
 

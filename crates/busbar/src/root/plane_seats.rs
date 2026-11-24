@@ -1229,10 +1229,11 @@ fn extend_sections(
                 &declared.config,
             )?);
         }
-        let walk = member_set_walk(instance, name, members, &declared.config, &|fallback| {
+        let mut walk = member_set_walk(instance, name, members, &declared.config, &|fallback| {
             // A fallback that walks nothing here sheds instead.
             Ok(walked.contains_key(fallback).then(|| fallback.to_owned()))
         })?;
+        walk.once = true;
         // Keyed by the set's own name: one shared text for both.
         seat.member_sets.insert(walk.name.clone(), walk);
     }

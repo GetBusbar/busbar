@@ -88,6 +88,7 @@ impl Exchange {
         cx: &mut Context<'_>,
         bytes: &[u8],
         (text, end): (bool, bool),
+        close_on_empty: bool,
         storage: &StorageSource,
     ) -> Result<usize, ConnError> {
         // The handshake request goes first, exactly as an HTTP request does.
@@ -107,7 +108,11 @@ impl Exchange {
         let State::Dialled(conn) = &mut self.state else {
             return Err(ConnError::Closed);
         };
-        if bytes.is_empty() && end && matches!(upstream, Upstream::Open { sending: false, .. }) {
+        if close_on_empty
+            && bytes.is_empty()
+            && end
+            && matches!(upstream, Upstream::Open { sending: false, .. })
+        {
             return match conn.poll_close_stream(cx, stream) {
                 Poll::Pending => Err(ConnError::Pending),
                 Poll::Ready(Err(failure)) => Err(self.attempt_failed(&failure)),
