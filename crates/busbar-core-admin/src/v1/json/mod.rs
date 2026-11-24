@@ -400,6 +400,15 @@ async fn port_admin_response(
     let Some((status, fields, body)) = port_admin::answer(seats, request).await else {
         return err_json(&AdminError::not_found("resource"));
     };
+    plane_admin_answer(status, fields, body)
+}
+
+/// A plane admin answer as the admin response.
+pub(crate) fn plane_admin_answer(
+    status: u16,
+    fields: Vec<(Vec<u8>, Vec<u8>)>,
+    body: Vec<u8>,
+) -> Response {
     let mut response = Response::new(axum::body::Body::from(body));
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
     for (name, value) in fields {
