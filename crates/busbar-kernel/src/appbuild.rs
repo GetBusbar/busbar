@@ -2459,9 +2459,15 @@ async fn build_app_native(
                     rewrap_at_rest(&gs).await;
                 }
 
+                // THE SWITCH: the boot build hydrates in root (`hydrate_node_budgets` with the node
+                // it took). A build with no root boot takes no journal node and writes no money
+                // rows, so it reads through THE ONE READER as a reader that owns no rows: every
+                // stored row is others' (no node is ever allocated `u64::MAX`). It runs no cold tick.
                 if !recover_usage_before_hydration {
+                    let node = crate::persistence::boot_identity::live()
+                        .map_or(u64::MAX, |live| live.node());
                     if let Err(e) = gs
-                        .hydrate_budgets_async(&cost, busbar_kernel::store::now())
+                        .hydrate_node_budgets(&cost, node, busbar_kernel::store::now())
                         .await
                     {
                         return Err(format!(
