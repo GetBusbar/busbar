@@ -1026,9 +1026,13 @@ mod tests {
         async fn a_framer_rejecting_the_far_ends_bytes_is_never_named_an_outbound_fault() {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a far end");
             let addr = listener.local_addr().expect("its address");
+            // The far end answers only once the head's send has returned: the drive that writes
+            // the head also reads, so an answer racing it would fail the send, not the read.
+            let (head_sent, sent) = std::sync::mpsc::channel::<()>();
             let far = std::thread::spawn(move || {
                 let (mut tcp, _) = listener.accept().expect("the dial");
                 assert_eq!(read_head(&mut tcp), REQUEST);
+                sent.recv_timeout(HANG).expect("the head's send returned");
                 tcp.write_all(b"\x00 not an answer the framer reads")
                     .expect("the far end's bytes");
                 let mut rest = [0_u8; 256];
@@ -1036,6 +1040,7 @@ mod tests {
             });
             let mut conn = dial(addr);
             let stream = exchanging(&mut conn, rejecting).await;
+            head_sent.send(()).expect("the far end waits on the head");
             let mut buf = [0_u8; 64];
             let failure = until(|cx| match conn.poll_read(cx, stream, &mut buf) {
                 Poll::Ready(Err(failure)) => Poll::Ready(failure),
