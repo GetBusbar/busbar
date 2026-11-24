@@ -4,7 +4,6 @@
 use foldhash::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::codes::Outcome;
@@ -12,9 +11,7 @@ use busbar_contract::kinds::RecordBytes;
 use busbar_contract::records::size_limits::Span;
 use busbar_contract::records::Retention;
 use busbar_contract::services::codes::service::{self as svc, ItemSpan, MAX_SPANS};
-use busbar_contract::services::{
-    merge_list, Caller, Later, NestAsk, Ran, Reading, RecordsList, Stored,
-};
+use busbar_contract::services::{merge_list, Caller, Later, NestAsk, Ran, RecordsList, Stored};
 
 #[path = "host_observations.rs"]
 mod observations_runtime;
@@ -509,19 +506,6 @@ pub(crate) fn submit_async(
     Ran::Later
 }
 
-pub trait SignKey: Send + Sync {
-    /// Signs `data` in `domain`: appends the signature, then the signing key's id, to `out` (the
-    /// answer's own buffer) and answers the signature's length. `None` = no key, and `out` is
-    /// left as it was.
-    fn sign(&self, domain: &str, data: &[u8], out: &mut Vec<u8>) -> Option<usize>;
-}
-
-impl SignKey for crate::governance::GovState {
-    fn sign(&self, domain: &str, data: &[u8], out: &mut Vec<u8>) -> Option<usize> {
-        self.sign_in_domain(domain, data, out)
-    }
-}
-
 /// An instance's signing declaration: the domain its subkey is derived for, and its key-id prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signing {
@@ -827,8 +811,6 @@ struct Records {
 
 pub type WallMs = Arc<dyn Fn() -> u64 + Send + Sync>;
 
-pub type MonoNs = Arc<dyn Fn() -> u64 + Send + Sync>;
-
 pub type Standing = Arc<
     dyn Fn(
             &Arc<busbar_contract::records::VirtualKey>,
@@ -837,11 +819,6 @@ pub type Standing = Arc<
         + Send
         + Sync,
 >;
-
-/// Nanoseconds since `origin` on the node's monotonic clock (one reading), saturating.
-fn since_origin_ns(origin: Instant) -> u64 {
-    u64::try_from(crate::store::elapsed(origin).as_nanos()).unwrap_or(u64::MAX)
-}
 
 struct NativeWorkWriter {
     instance: Arc<str>,
@@ -927,10 +904,8 @@ impl Drop for WorkOpening {
 pub struct KernelServices {
     observations: observations_runtime::ObservationRuntime,
     outbound: crate::host_outbound::Custody,
-    origin: Instant,
     pub(crate) wall_ms: WallMs,
 
-    mono_ns: Option<MonoNs>,
     instances: Mutex<HashMap<Arc<str>, AdmittedInstance>>,
     /// Each admitted native plane incarnation, with its own lane text spelled once as it was
     /// admitted (`KernelServices::admit_native_invocation`).
@@ -948,7 +923,6 @@ pub struct KernelServices {
     batcher: Arc<WriteBehind>,
 
     chains: Arc<crate::host_chains::ChainBook>,
-    signer: Option<Arc<dyn SignKey>>,
     pub(crate) trust: Arc<TrustBook>,
 
     trust_resync: Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicBool)>,
@@ -976,11 +950,10 @@ pub struct KernelServices {
 }
 
 /// All policy and I/O dependencies supplied by the S7 composition root.
-/// Optional signing and ticket services represent configured absence, never deferred wiring.
+/// An optional ticket service represents configured absence, never deferred wiring.
 pub struct CoreServicesInputs {
     pub persistence: Arc<crate::persistence::facade::CoreStore>,
     pub workers: Arc<dyn Offload>,
-    pub signer: Option<Arc<dyn SignKey>>,
     pub demotions: Arc<DemotionRecord>,
     pub demotion_owner: Option<Arc<str>>,
     pub tickets: Option<Arc<dyn TicketPress>>,
@@ -1156,9 +1129,7 @@ impl KernelServices {
     pub fn from_inputs(inputs: CoreServicesInputs) -> Self {
         Self {
             observations: observations_runtime::ObservationRuntime::default(),
-            origin: crate::off_path::host_services::boot_instant(),
             wall_ms: Arc::new(crate::store::now_ms),
-            mono_ns: None,
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
             record_bootstrap: Mutex::default(),
@@ -1170,7 +1141,6 @@ impl KernelServices {
             units: Arc::default(),
             batcher: Arc::default(),
             chains: Arc::default(),
-            signer: inputs.signer,
             trust: Arc::default(),
             trust_resync: Arc::default(),
             upkeep: Arc::default(),
@@ -1199,9 +1169,7 @@ impl KernelServices {
     pub fn new() -> Self {
         Self {
             observations: observations_runtime::ObservationRuntime::default(),
-            origin: crate::off_path::host_services::boot_instant(),
             wall_ms: Arc::new(crate::store::now_ms),
-            mono_ns: None,
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
             record_bootstrap: Mutex::default(),
@@ -1213,7 +1181,6 @@ impl KernelServices {
             units: Arc::default(),
             batcher: Arc::default(),
             chains: Arc::default(),
-            signer: None,
             trust: Arc::default(),
             trust_resync: Arc::default(),
             upkeep: Arc::default(),
@@ -1560,12 +1527,6 @@ impl KernelServices {
         self
     }
 
-    #[must_use]
-    pub fn with_signer(mut self, signer: Arc<dyn SignKey>) -> Self {
-        self.signer = Some(signer);
-        self
-    }
-
     pub(crate) fn workers(&self) -> Option<&dyn Offload> {
         self.workers.as_deref()
     }
@@ -1573,12 +1534,6 @@ impl KernelServices {
     #[must_use]
     pub fn with_wall_clock(mut self, wall_ms: WallMs) -> Self {
         self.wall_ms = wall_ms;
-        self
-    }
-
-    #[must_use]
-    pub fn with_mono_clock(mut self, mono_ns: MonoNs) -> Self {
-        self.mono_ns = Some(mono_ns);
         self
     }
 
@@ -2654,10 +2609,6 @@ pub const NOT_A_KIND: &str = "not a record kind the instance declared";
 
 pub const NO_STORE: &str = "no store is bound";
 
-pub const NO_DOMAIN: &str = "the instance declares no signing domain";
-
-pub const NO_KEY: &str = "no signing key is configured";
-
 pub const NOT_A_COUNTERPARTY: &str = "not a counterparty the instance declares";
 
 pub const NO_WORKERS: &str = "no workers are bound";
@@ -2867,19 +2818,6 @@ impl KernelServices {
         }
     }
 
-    /// `clock.now`: the kernel's one clock. Never pends.
-    pub fn now(&self) -> Reading {
-        let wall = crate::store::now_ns();
-        let mono_ns = self
-            .mono_ns
-            .as_ref()
-            .map_or_else(|| since_origin_ns(self.origin), |mono| mono());
-        Reading {
-            wall_ns: wall,
-            mono_ns,
-        }
-    }
-
     /// `dest.judge`: judge `dest` against egress class `class`'s rules.
     pub fn dest_judge(&self, dest: &str, class: u32, flags: u32, later: Option<Later>) -> Ran {
         let resolve = flags & svc::DEST_RESOLVE != 0;
@@ -3027,35 +2965,6 @@ impl KernelServices {
             Ok(None) => {}
         }
         Ran::Now(self.unbound(caller, &list.kind))
-    }
-
-    /// `sign`: sign `data` under `caller`'s declared signing domain.
-    pub fn sign(&self, caller: &Caller, data: &[u8]) -> Stored {
-        let Some(facts) = self.facts(caller) else {
-            return Stored::refused(NOT_ADMITTED);
-        };
-        let Some(signing) = facts.signing.as_ref() else {
-            return Stored::refused(NO_DOMAIN);
-        };
-        // The key (prefix + kid) leads the answer, the signature follows. The prefix is written
-        // first; the signer appends the signature and then its key id to the answer's own buffer;
-        // the key id is rotated in front of the signature, in place.
-        let mut stored = Stored::ready(0);
-        let prefix_len = signing.kid_prefix.len();
-        stored
-            .bytes
-            .extend_from_slice(signing.kid_prefix.as_bytes());
-        let Some(sig_len) = self
-            .signer
-            .as_ref()
-            .and_then(|s| s.sign(&signing.domain, data, &mut stored.bytes))
-        else {
-            return Stored::refused(NO_KEY);
-        };
-        let key_len = stored.bytes.len() - sig_len;
-        stored.bytes[prefix_len..].rotate_right(key_len - prefix_len);
-        stored.spans.push(span(0, key_len, key_len, sig_len));
-        stored
     }
 
     /// `trust.sight`: judge `hash`, the catalogue `counterparty` reports, against the trust state.
