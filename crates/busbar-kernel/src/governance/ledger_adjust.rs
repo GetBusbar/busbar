@@ -341,7 +341,9 @@ impl GovState {
         let epoch = adj.rate_card_epoch_ms / 1_000;
         let targets = correction_targets(cost, &key, adj.set, epoch);
         let history = crate::rate_apply::dated_history();
-        let cells = NodeCorrectionCells::new(self.core_store_handle()?, node);
+        // THE SWITCH (SW-CORR): judged on the committed rows plus this node's counts still in
+        // memory (its budget cells), never on the Store alone.
+        let cells = NodeCorrectionCells::with_memory(self.core_store_handle()?, node, self);
         match apply_correction_candidate(
             &cells,
             correction_op_id(action_id),

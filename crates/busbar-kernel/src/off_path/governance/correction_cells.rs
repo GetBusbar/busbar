@@ -13,9 +13,12 @@
 //! reserved bucket is not a usage cell, so they cannot share the correction family without
 //! breaking its compaction: SW compacts only `[NODE_USAGE, NODE_CORRECTION]`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use busbar_contract::count::Count;
 use busbar_contract::persistence::{
     Address, ExpectedValue, Mutation, NamespaceId, Predicate, PreparedCandidate,
 };
@@ -25,7 +28,10 @@ use busbar_contract::records::{
 };
 use busbar_contract::COUNT_SCALE;
 
-use crate::governance::{era_bucket, ERA_LANE_SEP};
+use crate::governance::batch::final_flush::commit::stall_limit;
+use crate::governance::batch::hydrate::{with_node_sums, Deficits};
+use crate::governance::state::durable_cell;
+use crate::governance::{cohort_tag, era_bucket, BudgetEra, GovState, LaneCell, ERA_LANE_SEP};
 use crate::off_path::governance::correction_candidate::{
     Commit, CorrectionCandidate, CorrectionCells,
 };
@@ -220,16 +226,135 @@ pub(crate) struct RowsSeen {
     adjustments: Vec<(AdjustmentCell, i128)>,
     /// (dated row name, its bucket) for each dated row read.
     dated: Vec<(String, String)>,
+    /// THE SWITCH (SW-CORR): where this node's in-memory counts were added to the row read, the
+    /// row as the Store alone holds it (its address and committed reading): what the row would
+    /// hold if the candidate committed now.
+    stored: Option<(UsageAddress, UsageLedger)>,
 }
 
 /// C1's correction cells over the per-node correction rows of one node (see the module doc).
 /// One instance per correction call: it remembers the dated names it has read and the retained
 /// attempt of an uncertain send (re-driven identically, ruling 4).
-pub(crate) struct NodeCorrectionCells {
+///
+/// THE SWITCH (SW-CORR): with the node's in-memory budget cells ([`Self::with_memory`]) a row
+/// reads as the committed rows PLUS this node's counts of that bucket-window still in memory and
+/// not yet in its committed rows (`unsaved`), taken once under the cell's shard lock, after the
+/// Store read, as one reading with it; a plain row and its dated row come from that one reading.
+/// No request path reads or waits on any of it: only the admin correction does.
+pub(crate) struct NodeCorrectionCells<'a> {
     store: Arc<CoreStore>,
     node: u64,
+    memory: Option<&'a GovState>,
     dated: Mutex<BTreeMap<String, String>>,
+    /// The dated reading taken in the same read as its plain row, until the plan reads it.
+    stash: Mutex<BTreeMap<UsageAddress, (UsageLedger, RowsSeen)>>,
+    /// Whether the plan being built read counts still in memory (reset by its first read).
+    held: AtomicBool,
+    /// When waiting for the money writer to commit what memory holds gives up (first wait + the
+    /// money stall limit).
+    deadline: Mutex<Option<tokio::time::Instant>>,
     retained: Mutex<BTreeMap<[u8; 16], PendingId>>,
+}
+
+/// The refusal when this node's counts a correction leans on stay uncommitted past the stall limit.
+const STALLED: &str = "usage correction refused: the counts it corrects are still in this \
+     node's memory and the money writer did not commit them within the money stall limit; \
+     nothing was applied, retry";
+
+/// A dated lane's era as a per-node row names it: empty for the undated legacy-zero cohort.
+fn era_tag(cohort: BudgetEra) -> String {
+    if cohort == BudgetEra::from(0) {
+        String::new()
+    } else {
+        cohort_tag(cohort)
+    }
+}
+
+/// The exact micro-units of `unit` on `lane` of a summed row (0 when absent).
+fn lane_count(row: &UsageLedger, lane: &str, unit: &str) -> RecordStoreResult<i128> {
+    match row.lanes.iter().find(|entry| entry.lane == lane) {
+        Some(entry) => Count::from_stored(
+            entry.usage_units.get(unit).copied().unwrap_or(0),
+            entry.scale,
+        )
+        .map(|count| count.micros())
+        .map_err(|_| corrupt()),
+        None => Ok(0),
+    }
+}
+
+/// THIS NODE'S COUNTS STILL IN MEMORY (SW-CORR), per unit segment of one bucket-window: what the
+/// in-memory cell `lanes` (one snapshot, the cell holding `window`) holds beyond the committed
+/// rows `cell` read.
+///
+/// The cell holds the others' spend as its cold read last merged it plus every count this node
+/// accrued (`cur`); its flushed watermark (`flushed`) holds the others' spend plus what was
+/// acknowledged committed, so `cur - flushed` (the cell's own debt) bounds what is not yet
+/// committed. The committed rows this node's memory can hold are the Store's summed rows less
+/// this node's own correction rows (a correction never enters the cell). Per segment the counts
+/// still in memory are `cur - committed`, kept within `[min(0, debt), max(0, debt)]`: exact
+/// while the others' rows have not moved since the cell's last cold read (always on one node);
+/// when they moved it only ever counts less than memory holds (a positive debt) or the whole of a
+/// pending refund (a negative one), so a debit is never allowed past what was spent.
+fn unsaved(
+    lanes: &[LaneCell],
+    cell: &LedgerCell,
+    node: u64,
+    bucket: &str,
+    window: u64,
+) -> RecordStoreResult<BTreeMap<UsageCell, i128>> {
+    if lanes.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let reading = cell.reading()?;
+    let committed = durable_cell(bucket, reading.plain, reading.dated, window)?;
+    let mut stored: BTreeMap<(String, String, String), i128> = BTreeMap::new();
+    for lane in &committed.lanes {
+        for (unit, count) in &lane.cur {
+            add(
+                stored
+                    .entry((lane.lane.to_string(), era_tag(lane.cohort()), unit.clone()))
+                    .or_default(),
+                count.micros(),
+            )?;
+        }
+    }
+    for (row, total) in cell.own_corrections(node) {
+        if let Counter::Unit(unit) = &row.counter {
+            add(
+                stored
+                    .entry((row.lane.clone(), row.era.clone(), unit.clone()))
+                    .or_default(),
+                total.checked_neg().ok_or_else(corrupt)?,
+            )?;
+        }
+    }
+    let mut out = BTreeMap::new();
+    for lane in lanes {
+        let era = era_tag(lane.cohort());
+        let units: BTreeSet<&String> = lane.cur.keys().chain(lane.flushed.keys()).collect();
+        for unit in units {
+            let cur = lane.cur.get(unit).map_or(0, |count| count.micros());
+            let flushed = lane.flushed.get(unit).map_or(0, |count| count.micros());
+            let debt = cur.checked_sub(flushed).ok_or_else(corrupt)?;
+            let at = (lane.lane.to_string(), era.clone(), unit.clone());
+            let beyond = cur
+                .checked_sub(stored.get(&at).copied().unwrap_or(0))
+                .ok_or_else(corrupt)?;
+            let held = beyond.clamp(debt.min(0), debt.max(0));
+            if held != 0 {
+                let segment = UsageCell {
+                    bucket: bucket.to_owned(),
+                    window,
+                    lane: at.0,
+                    counter: Counter::Unit(at.2),
+                    era: at.1,
+                };
+                add(out.entry(segment).or_default(), held)?;
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -245,14 +370,65 @@ struct RowDeltas {
     adjustments: BTreeMap<AdjustmentCell, i128>,
 }
 
-impl NodeCorrectionCells {
+impl NodeCorrectionCells<'static> {
+    /// Cells over the committed rows alone (no in-memory cell is read).
     pub(crate) fn new(store: Arc<CoreStore>, node: u64) -> Self {
+        Self::of(store, node, None)
+    }
+}
+
+impl<'a> NodeCorrectionCells<'a> {
+    /// THE SWITCH (SW-CORR): cells over the committed rows plus the in-memory budget cells of
+    /// `memory`, the GovState of the node `node` (see the type doc).
+    pub(crate) fn with_memory(store: Arc<CoreStore>, node: u64, memory: &'a GovState) -> Self {
+        Self::of(store, node, Some(memory))
+    }
+
+    fn of(store: Arc<CoreStore>, node: u64, memory: Option<&'a GovState>) -> Self {
         Self {
             store,
             node,
+            memory,
             dated: Mutex::new(BTreeMap::new()),
+            stash: Mutex::new(BTreeMap::new()),
+            held: AtomicBool::new(false),
+            deadline: Mutex::new(None),
             retained: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// The lanes of the in-memory cell of `bucket` holding `window`, one snapshot under its shard
+    /// lock (none without a memory, without a cell, or when the cell holds another window).
+    fn memory_lanes(&self, bucket: &str, window: u64) -> Vec<LaneCell> {
+        let Some(gov) = self.memory else {
+            return Vec::new();
+        };
+        let cells = gov.budget.shard_at(gov.budget.shard_index(bucket)).read();
+        match cells.get(bucket) {
+            Some(held) if held.window_start == window => held.lanes.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether `candidate` debits a row below zero on the committed rows alone: it leans on
+    /// counts this node still holds in memory.
+    fn leans_on_memory(candidate: &CorrectionCandidate<RowsSeen>) -> RecordStoreResult<bool> {
+        for delta in candidate.deltas.iter().filter(|delta| delta.micros < 0) {
+            let stored = candidate.guards.iter().find_map(|seen| {
+                seen.stored
+                    .as_ref()
+                    .filter(|(at, _)| *at == delta.address)
+                    .map(|(_, row)| row)
+            });
+            let Some(row) = stored else {
+                continue;
+            };
+            let held = lane_count(row, &delta.lane, &delta.unit)?;
+            if held.checked_add(delta.micros).is_none_or(|left| left < 0) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Map the candidate's deltas (shared rows' shape) to this node's per-era rows.
@@ -400,11 +576,12 @@ impl NodeCorrectionCells {
             corrections: cell.own_corrections(self.node).into_iter().collect(),
             adjustments: Vec::new(),
             dated,
+            stored: None,
         }
     }
 }
 
-impl CorrectionCells for NodeCorrectionCells {
+impl CorrectionCells for NodeCorrectionCells<'_> {
     type Guard = RowsSeen;
 
     async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
@@ -416,6 +593,9 @@ impl CorrectionCells for NodeCorrectionCells {
     }
 
     async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, RowsSeen)> {
+        // A plan's first read: nothing of an earlier plan's reading is carried into it.
+        lock(&self.stash).clear();
+        self.held.store(false, Ordering::Release);
         let at = crate::off_path::governance::persistence::identity::key_address(key_id)?;
         let [seen] = <[Expect; 1]>::try_from(read_points(&self.store, vec![at]).await?)
             .map_err(|_| corrupt())?;
@@ -469,19 +649,93 @@ impl CorrectionCells for NodeCorrectionCells {
                 },
             ));
         }
-        let dated_of = lock(&self.dated).get(bucket_id).cloned();
-        if let Some(bucket) = dated_of {
-            let cell = read_ledger_cell(&self.store, &bucket, *window_start).await?;
-            let reading = cell.reading()?;
-            let seen = self.seen_of(&cell, vec![(bucket_id.clone(), bucket)]);
-            return Ok((reading.dated, seen));
+        // The dated row read with its plain row in this plan: the same reading.
+        if let Some(read) = lock(&self.stash).remove(at) {
+            return Ok(read);
         }
-        let name = era_bucket(bucket_id);
-        lock(&self.dated).insert(name.clone(), bucket_id.clone());
-        let cell = read_ledger_cell(&self.store, bucket_id, *window_start).await?;
+        let dated_of = lock(&self.dated).get(bucket_id).cloned();
+        let (bucket, name) = match dated_of {
+            Some(bucket) => (bucket, bucket_id.clone()),
+            None => {
+                let name = era_bucket(bucket_id);
+                lock(&self.dated).insert(name.clone(), bucket_id.clone());
+                (bucket_id.clone(), name)
+            }
+        };
+        let window = *window_start;
+        let cell = read_ledger_cell(&self.store, &bucket, window).await?;
         let reading = cell.reading()?;
-        let seen = self.seen_of(&cell, vec![(name, bucket_id.clone())]);
-        Ok((reading.plain, seen))
+        // THE SWITCH (SW-CORR): this node's counts of the bucket-window still in memory, read once
+        // under the cell's shard lock AFTER the Store read (a commit landing in between moves a
+        // row the candidate predicates, or one its read did not hold: either way counted once).
+        let lanes = self.memory_lanes(&bucket, window);
+        let held = unsaved(&lanes, &cell, self.node, &bucket, window)?;
+        let plain_at = UsageAddress {
+            bucket_id: bucket.clone(),
+            window_start: window,
+        };
+        let dated_at = UsageAddress {
+            bucket_id: name.clone(),
+            window_start: window,
+        };
+        let mut plain_seen = self.seen_of(&cell, vec![(name.clone(), bucket.clone())]);
+        let mut dated_seen = plain_seen.clone();
+        let (plain, dated) = if held.is_empty() {
+            (reading.plain, reading.dated)
+        } else {
+            self.held.store(true, Ordering::Release);
+            let mut sums = cell.node_sums()?;
+            for (segment, count) in held {
+                add(sums.entry(segment).or_default(), count)?;
+            }
+            let mut deficits = Deficits::new();
+            let (plain, dated) =
+                with_node_sums(&cell.base_plain, &cell.base_dated, &sums, &mut deficits)?;
+            plain_seen.stored = Some((plain_at.clone(), reading.plain));
+            dated_seen.stored = Some((dated_at.clone(), reading.dated));
+            (plain, dated)
+        };
+        // With memory, the plain and dated rows must be of one memory snapshot: the other half of
+        // this reading waits for the plan's next read of it. Without, each is read on its own.
+        let paired = self.memory.is_some();
+        if *at == plain_at {
+            if paired {
+                lock(&self.stash).insert(dated_at, (dated, dated_seen));
+            }
+            Ok((plain, plain_seen))
+        } else {
+            if paired {
+                lock(&self.stash).insert(plain_at, (plain, plain_seen));
+            }
+            Ok((dated, dated_seen))
+        }
+    }
+
+    async fn settle(
+        &self,
+        candidate: Option<&CorrectionCandidate<RowsSeen>>,
+    ) -> RecordStoreResult<bool> {
+        let leans = match candidate {
+            Some(candidate) => Self::leans_on_memory(candidate)?,
+            None => self.held.load(Ordering::Acquire),
+        };
+        // With no tail built (the kernel's own tests outside a capture: THE SWITCH is one-way,
+        // every other build builds), nothing will ever commit what memory holds: no wait.
+        if !leans || !crate::governance::batch::seam::building() {
+            return Ok(false);
+        }
+        // A debit the committed rows alone cannot hold would take a stored total below zero until
+        // this node's money writer commits the counts it corrects, and the below-zero repair
+        // would then undo it. Wait for that commit (bounded by the money stall limit: refusal when
+        // durability stalls) and rebuild from a fresh read; nothing was sent.
+        let interval = Duration::from_millis(crate::limits::usage_flush_interval_ms());
+        let now = tokio::time::Instant::now();
+        let deadline = *lock(&self.deadline).get_or_insert(now + stall_limit(interval));
+        if now >= deadline {
+            return Err(RecordStoreError::fixed(STALLED));
+        }
+        tokio::time::sleep(interval.min(deadline - now)).await;
+        Ok(true)
     }
 
     async fn commit(&self, candidate: &CorrectionCandidate<RowsSeen>) -> RecordStoreResult<Commit> {
