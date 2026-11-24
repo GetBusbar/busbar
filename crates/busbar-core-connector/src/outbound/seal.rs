@@ -160,8 +160,9 @@ impl Slots {
                 sealed_names.extend(
                     String::from_utf8_lossy(value)
                         .split(',')
-                        .map(|one| one.trim().to_ascii_lowercase())
-                        .filter(|one| !one.is_empty()),
+                        .map(str::trim)
+                        .filter(|one| !one.is_empty())
+                        .map(str::to_owned),
                 );
                 false
             } else if busbar_contract::conn::is_sealed_query_field(name.as_bytes()) {
@@ -195,22 +196,18 @@ impl Slots {
                 covered: 0,
             });
         }
-        let mut at = 0;
-        while at < fields.len() {
-            let sealed = sealed_names
+        let sealed = fields.extract_if(.., |(name, _)| {
+            sealed_names
                 .iter()
-                .any(|one| fields[at].0.eq_ignore_ascii_case(one));
-            if sealed {
-                let (name, value) = fields.remove(at);
-                slots.push(Slot {
-                    place: Place::Header,
-                    name,
-                    value: SecureVec::from(value),
-                    covered: 0,
-                });
-            } else {
-                at += 1;
-            }
+                .any(|one| name.eq_ignore_ascii_case(one))
+        });
+        for (name, value) in sealed {
+            slots.push(Slot {
+                place: Place::Header,
+                name,
+                value: SecureVec::from(value),
+                covered: 0,
+            });
         }
         if slots
             .iter()

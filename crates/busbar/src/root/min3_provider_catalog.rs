@@ -98,9 +98,9 @@ impl StagedCatalog {
     /// missing this member group/member/destination fails before any connector declaration or publication.
     pub(crate) fn seal(self, auth: &Prepared) -> Result<SealedCatalog, String> {
         let mut routes = BTreeMap::new();
-        let mut members = Vec::new();
+        let mut members = Vec::with_capacity(self.rows.len());
         let mut associations = BTreeMap::new();
-        let mut targets = BTreeMap::new();
+        let mut targets: BTreeMap<String, BTreeMap<String, _>> = BTreeMap::new();
         for (pair, row) in self.rows {
             let binding = auth.for_route(&row.key, row.allocation.destination)?;
             let url = row
@@ -152,11 +152,15 @@ impl StagedCatalog {
             );
             // Retain the definition in the closure too: replacing a generation's registry
             // cannot alter the actual entry from which this target was constructed.
-            targets.insert(pair, (row.definition, row.target));
+            targets
+                .entry(pair.0)
+                .or_default()
+                .insert(pair.1, (row.definition, row.target));
         }
         let targets: Targets = Arc::new(move |group, member| {
             targets
-                .get(&(group.to_owned(), member.to_owned()))
+                .get(group)?
+                .get(member)
                 .map(|(_, target)| target.clone())
         });
         Ok(SealedCatalog {

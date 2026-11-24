@@ -888,9 +888,9 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             let (Some(members), Some(send)) = (drive.members.take(), drive.send.take()) else {
                 return Err(SessionError::NotDriven);
             };
-            let wire_name = wants.member.clone().unwrap_or_default();
+            let wire_name = wants.member.as_deref().unwrap_or_default();
             let seams = (drive.carrier, drive.protocol, drive.resolver, drive.effects);
-            let walked = walk(task, &wants, &wire_name, &mut *members, &mut *send, seams).await;
+            let walked = walk(task, &wants, wire_name, &mut *members, &mut *send, seams).await;
             drive.members = Some(members);
             drive.send = Some(send);
             let (walked, end) = walked?;
