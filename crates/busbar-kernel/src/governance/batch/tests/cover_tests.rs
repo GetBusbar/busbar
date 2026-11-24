@@ -454,39 +454,50 @@ fn refunds(
 ) -> (BTreeSet<String>, FeeCharge) {
     let mut buckets = BTreeSet::new();
     // In place, in the admission's dated cohort; the second refund finds nothing to take back.
-    let a = g.try_admit(cost, key, "", NOW).expect("admitted");
-    let a = a.charge().clone();
-    seen("admission", on_charged(&a, 1, 1));
+    let admitted = g.try_admit(cost, key, "", NOW).expect("admitted");
+    let a = admitted.charge().clone();
+    seen("an admission: in memory only", BTreeMap::new());
     g.refund_charge(&a);
     seen("a refund in place", on_charged(&a, 0, -1));
     g.refund_charge(&a);
     seen("a clamped refund", BTreeMap::new());
+    drop(admitted);
+    seen("the admission ends: its charge", on_charged(&a, 1, 1));
     buckets.extend(buckets_of(&a));
 
     // The plane fee: one `per_request` unit on the plane's fee lane; then clamped.
     let set = plane_set();
-    let b = g.try_admit(cost, key, &set, NOW).expect("admitted");
-    let b = b.charge().clone();
+    let admitted = g.try_admit(cost, key, &set, NOW).expect("admitted");
+    let b = admitted.charge().clone();
     assert!(b.fee_lane().is_some(), "the plane's fee lane");
-    seen("a plane admission", on_charged(&b, 1, 1));
+    seen("a plane admission: in memory only", BTreeMap::new());
     g.refund_charge(&b);
     seen("a plane fee refund", on_charged(&b, 0, -1));
     g.refund_charge(&b);
     seen("a clamped plane fee refund", BTreeMap::new());
+    drop(admitted);
+    seen("the plane admission ends: its charge", on_charged(&b, 1, 1));
     buckets.extend(buckets_of(&b));
 
     // Into rolled windows: admitted today, the daily windows roll tomorrow, then refunded.
-    let c = g.try_admit(cost, key, "", NOW).expect("admitted");
-    let c = c.charge().clone();
-    seen("admission", on_charged(&c, 1, 1));
-    let next = g.try_admit(cost, key, "", NOW + DAY).expect("admitted");
-    let next = next.charge().clone();
-    seen("tomorrow's admission", on_charged(&next, 1, 1));
+    let today = g.try_admit(cost, key, "", NOW).expect("admitted");
+    let c = today.charge().clone();
+    seen("an admission: in memory only", BTreeMap::new());
+    let tomorrow = g.try_admit(cost, key, "", NOW + DAY).expect("admitted");
+    let next = tomorrow.charge().clone();
+    seen("tomorrow's admission: in memory only", BTreeMap::new());
     g.refund_charge(&c);
     seen(
         "a refund into rolled windows, at the charged windows",
         on_charged(&c, 0, -1),
     );
+    drop(today);
+    seen(
+        "the admission ends: its charge, at its own windows",
+        on_charged(&c, 1, 1),
+    );
+    drop(tomorrow);
+    seen("tomorrow's admission ends", on_charged(&next, 1, 1));
     buckets.extend(buckets_of(&c));
     buckets.extend(buckets_of(&next));
     (buckets, c)
@@ -536,26 +547,35 @@ fn fee_unit_refunds(
 ) -> BTreeSet<String> {
     let set = plane_set();
     let mut buckets = BTreeSet::new();
-    let p = g.try_admit(cost, key, &set, NOW).expect("admitted");
-    let p = p.charge().clone();
-    seen("a plane admission", on_charged(&p, 1, 1));
+    let admitted = g.try_admit(cost, key, &set, NOW).expect("admitted");
+    let p = admitted.charge().clone();
+    seen("a plane admission: in memory only", BTreeMap::new());
     g.refund_fee_unit_in_era(cost, key, &set, NOW, PER_REQUEST, Some(p.era.raw));
     seen("a dated fee unit refunded in place", on_charged(&p, 0, -1));
     g.refund_fee_unit_in_era(cost, key, &set, NOW, PER_REQUEST, Some(p.era.raw));
     seen("nothing left in that cohort: clamped", BTreeMap::new());
+    drop(admitted);
+    seen("the plane admission ends: its charge", on_charged(&p, 1, 1));
     buckets.extend(buckets_of(&p));
 
-    let q = g.try_admit(cost, key, &set, NOW).expect("admitted");
-    let q = q.charge().clone();
-    seen("a plane admission", on_charged(&q, 1, 1));
-    let next = g.try_admit(cost, key, &set, NOW + DAY).expect("admitted");
-    let next = next.charge().clone();
-    seen("tomorrow's plane admission", on_charged(&next, 1, 1));
+    let today = g.try_admit(cost, key, &set, NOW).expect("admitted");
+    let q = today.charge().clone();
+    seen("a plane admission: in memory only", BTreeMap::new());
+    let tomorrow = g.try_admit(cost, key, &set, NOW + DAY).expect("admitted");
+    let next = tomorrow.charge().clone();
+    seen(
+        "tomorrow's plane admission: in memory only",
+        BTreeMap::new(),
+    );
     g.refund_fee_unit_in_era(cost, key, &set, NOW, PER_REQUEST, Some(q.era.raw));
     seen(
         "parked under the rolled windows, in place on the key's",
         on_charged(&q, 0, -1),
     );
+    drop(today);
+    seen("the plane admission ends: its charge", on_charged(&q, 1, 1));
+    drop(tomorrow);
+    seen("tomorrow's plane admission ends", on_charged(&next, 1, 1));
     buckets.extend(buckets_of(&q));
     buckets.extend(buckets_of(&next));
     buckets
