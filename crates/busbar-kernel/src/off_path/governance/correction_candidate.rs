@@ -7,14 +7,66 @@
 //! cell changes and its receipt commit atomically, the caller is acknowledged only after that
 //! commit, and a retry under the same operation id finds the receipt and applies nothing more.
 //! It keeps no recovery-book custody: no recovery event, no `sent_here`, no in-memory branch.
+//!
+//! Every refusal and placement rule of today's path (`ledger_correction.rs`) is kept, judged
+//! against the rows a fresh reader sees (the sum across nodes): FutureEpoch, Empty, UnknownKey,
+//! NoRateCardInForce, NotInForce, NotMetered, the day's metering Exceeds, Unplaced, the bucket's
+//! Exceeds, the dated-day-first debit with its remainder on the historical cohort, and
+//! Preparation for any change that would take a stored count below zero or out of range.
+//!
+//! **A correction of usage another node accrued.** With per-node cells (key `(bucket, window,
+//! lane, unit, era, node)`) a node writes only its own rows. A correction is a signed delta on
+//! the CORRECTING node's own rows, a debit of counts another node accrued included: that node's
+//! row is left alone and the correcting node's row takes the negative delta, so the sum across
+//! nodes stays exact and the correction can make no other node's candidate false. A node's own
+//! row may therefore hold a negative count. Only the SUM is a count: every reader (boot hydrate,
+//! admin views, the cold read of other nodes' spend) sums across nodes before it validates,
+//! prices or splits by era, and the sum is never negative because every debit is checked against
+//! the summed rows its candidate guards.
+//!
+//! **Concurrency and retries.** The candidate guards every row it read: the key, the day's
+//! metering selection, each target's plain and dated rows and the day's adjustment rows. A row
+//! changed since fails the commit with nothing applied; the receipt is then read, and only while
+//! it is absent is the candidate rebuilt from a fresh read, under the same operation id, so at
+//! most one attempt can ever land. An uncertain outcome re-drives the IDENTICAL candidate; once
+//! one was uncertain, no refusal is answered (the caller gets an unresolved error and retries
+//! with the same operation id, which the receipt makes safe).
+//!
+//! Capacity is judged on committed rows only. Today's path also counted this node's accrued but
+//! not yet flushed counts, because its replacement rows flushed them; a delta flushes nothing, so
+//! a debit of counts still in this node's memory is refused until the next flush commits them.
 
-use crate::governance::state::ledger_adjust::{AdjustRefused, Adjustment};
-use crate::governance::{MeteringRow, RecordStoreError, RecordStoreResult};
-use busbar_contract::count::Count;
-use busbar_contract::records::correction::UsageAddress;
-use busbar_contract::records::{OpId, UsageLedger, VirtualKey};
-use busbar_kernel_ledger::cost::History;
+use crate::cold::governance::ledger as ledger_cold;
+use crate::governance::state::durable_cell;
+use crate::governance::state::ledger_adjust::{
+    adjustment_slot, check_epoch, correction_segments, metered_count, moved, nonzero, on_lane,
+    AdjustRefused, Adjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
+};
+use crate::governance::{
+    budget_window, cohort_lane, era_bucket, metering_bucket, BudgetEra, LaneCell, MeteringRow,
+    RecordStoreError, RecordStoreResult,
+};
+use crate::off_path::governance::ledger as ledger_off_path;
+use busbar_contract::count::{Count, COUNT_SCALE};
+use busbar_contract::records::correction::{self, UsageAddress};
+use busbar_contract::records::{LaneTokens, OpId, UsageLedger, VirtualKey};
+use busbar_kernel_ledger::cost::{EntryId, History, RawRateEra};
+use std::collections::BTreeMap;
 use std::future::Future;
+
+/// Candidates built per call: the first plus rebuilds after a row changed under it.
+pub(crate) const PLAN_ATTEMPTS: usize = 8;
+/// Re-drives of the identical candidate after an uncertain outcome.
+pub(crate) const REDRIVES: usize = 3;
+
+const INTENT_DOMAIN: &[u8] = b"busbar.correction-intent/1";
+const OP_DOMAIN: &[u8] = b"busbar.correction-op/1";
+const OTHER_INTENT: &str =
+    "usage correction refused: its operation id already names another correction";
+const UNKNOWN: &str = "usage correction unresolved: an earlier send's outcome is unknown; \
+     retry with the same operation id";
+const EXHAUSTED: &str = "usage correction unresolved: its rows kept changing and nothing was \
+     applied; retry with the same operation id";
 
 /// One signed change of one unit on one lane of one usage row, in exact micro-units.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,22 +148,55 @@ pub(crate) trait CorrectionCells: Sync {
 /// The operation id of a correction: derived from the admin action id when there is one, so an
 /// HTTP retry of the same action names the same receipt; a fresh id otherwise.
 pub(crate) fn correction_op_id(action_id: Option<&str>) -> OpId {
-    let _ = action_id;
-    OpId([0; 16])
+    let Some(action) = action_id else {
+        return crate::door::op_id();
+    };
+    let digest = busbar_contract::crypto::sha256_parts(&[OP_DOMAIN, action.as_bytes()]);
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&digest[..16]);
+    OpId(id)
 }
 
-/// The buckets a correction lands on, as today's path selects them.
+/// The buckets a correction lands on, as today's path selects them: the key's chain filtered by
+/// the qualified set's plane and name (`applies_to`), each at the window holding the epoch; a key
+/// whose chain does not resolve lands on its own bucket's all-time window.
 pub(crate) fn correction_targets(
     cost: &crate::cost::CostBasis,
     key: &VirtualKey,
     set: &str,
     epoch_secs: u64,
 ) -> Vec<(String, u64)> {
-    let _ = (cost, key, set, epoch_secs);
-    Vec::new()
+    let mut owners = BTreeMap::new();
+    let (plane, member_set) = busbar_kernel_ledger::cost::split_plane_lane(set);
+    match cost.chain_for(key) {
+        Ok(chain) => ledger_off_path::ledger_correction_targets(
+            chain
+                .iter()
+                .filter(|bucket| bucket.applies_to(plane, member_set))
+                .map(|bucket| {
+                    (
+                        bucket.bucket_id,
+                        budget_window(bucket.window, epoch_secs),
+                        bucket.group_name,
+                    )
+                }),
+            &mut owners,
+        ),
+        Err(_) => ledger_off_path::ledger_correction_targets(
+            std::iter::once((
+                key.id.as_str(),
+                budget_window(crate::governance::WINDOW_TOTAL, epoch_secs),
+                None,
+            )),
+            &mut owners,
+        ),
+    }
 }
 
-/// Apply one operator correction as one deduped candidate (see the module doc).
+/// Apply one operator correction as one deduped candidate (see the module doc). `Ok(Ok(_))` is
+/// the only answer that may be acknowledged, and it is given only after the commit (or the
+/// receipt) proves the correction applied; `Ok(Err(_))` is a definitive refusal, nothing applied;
+/// `Err(_)` is unresolved and safe to retry with the same `op`.
 pub(crate) async fn apply_correction_candidate<C: CorrectionCells>(
     cells: &C,
     op: OpId,
@@ -120,8 +205,492 @@ pub(crate) async fn apply_correction_candidate<C: CorrectionCells>(
     history: Option<&History>,
     now_ms: u64,
 ) -> RecordStoreResult<Result<CorrectionOutcome, AdjustRefused>> {
-    let _ = (cells, op, adj, targets, history, now_ms);
-    Err(RecordStoreError::fixed("M10 C1: not built yet"))
+    let receipt = intent_digest(adj);
+    match cells.receipt(op).await? {
+        Some(found) if found == receipt => return Ok(Ok(CorrectionOutcome::AlreadyApplied)),
+        Some(_) => return Err(RecordStoreError::fixed(OTHER_INTENT)),
+        None => {}
+    }
+    if let Err(refused) = check_epoch(adj.rate_card_epoch_ms, now_ms) {
+        return Ok(Err(refused));
+    }
+    if nonzero(adj.delta).next().is_none() {
+        return Ok(Err(AdjustRefused::Empty));
+    }
+    let day = metering_bucket(adj.rate_card_epoch_ms / 1_000);
+    // Whether an earlier candidate of this call had an uncertain outcome and could still land.
+    let mut uncertain = false;
+    for _ in 0..PLAN_ATTEMPTS {
+        let candidate = match plan(cells, op, receipt, adj, targets, history, day).await {
+            Ok(Ok(candidate)) => candidate,
+            Ok(Err(refused)) if !uncertain => return Ok(Err(refused)),
+            // A failed read before anything of this call can land: definitively not applied.
+            Err(error) if !uncertain => {
+                return Ok(Err(AdjustRefused::Preparation {
+                    reason: error.to_string(),
+                }));
+            }
+            Ok(Err(_)) | Err(_) => return Err(RecordStoreError::fixed(UNKNOWN)),
+        };
+        let (commit, unsure) = drive(cells, &candidate).await?;
+        if commit == Commit::Applied {
+            return Ok(Ok(CorrectionOutcome::Applied(candidate.deltas)));
+        }
+        match cells.receipt(op).await? {
+            // Our identical candidate landed and only its ack was lost.
+            Some(found) if found == receipt && unsure && !uncertain => {
+                return Ok(Ok(CorrectionOutcome::Applied(candidate.deltas)));
+            }
+            Some(found) if found == receipt => return Ok(Ok(CorrectionOutcome::AlreadyApplied)),
+            Some(_) => return Err(RecordStoreError::fixed(OTHER_INTENT)),
+            // Nothing landed: a row changed under the candidate. Rebuild from a fresh read.
+            None => uncertain |= unsure,
+        }
+    }
+    Err(RecordStoreError::fixed(EXHAUSTED))
+}
+
+/// Send `candidate`; on an uncertain outcome send the IDENTICAL candidate again. Returns the
+/// definitive answer and whether any send of it was uncertain.
+async fn drive<C: CorrectionCells>(
+    cells: &C,
+    candidate: &CorrectionCandidate<C::Guard>,
+) -> RecordStoreResult<(Commit, bool)> {
+    let mut unsure = false;
+    let mut sends = 0;
+    loop {
+        match cells.commit(candidate).await {
+            Ok(commit) => return Ok((commit, unsure)),
+            Err(error) if sends >= REDRIVES => return Err(error),
+            Err(_) => {
+                unsure = true;
+                sends += 1;
+            }
+        }
+    }
+}
+
+/// Read every row the correction depends on and build its one candidate, or refuse it.
+async fn plan<C: CorrectionCells>(
+    cells: &C,
+    op: OpId,
+    receipt: [u8; 32],
+    adj: &Adjustment<'_, Count>,
+    targets: &[(String, u64)],
+    history: Option<&History>,
+    day: u64,
+) -> RecordStoreResult<Result<CorrectionCandidate<C::Guard>, AdjustRefused>> {
+    let mut guards = Vec::new();
+    let (live, guard) = cells.key_live(adj.key_id).await?;
+    guards.push(guard);
+    if !live {
+        return Ok(Err(AdjustRefused::UnknownKey));
+    }
+    let at = adj.rate_card_epoch_ms;
+    if history.is_some_and(|history| history.current().entry_at(at).is_none()) {
+        return Ok(Err(AdjustRefused::NoRateCardInForce { at }));
+    }
+    if adj.entry_era > at {
+        return Ok(Err(AdjustRefused::NotInForce {
+            named: adj.entry_era,
+            in_force: crate::rate_apply::effective_from_at(at),
+        }));
+    }
+
+    let mut rows: BTreeMap<UsageAddress, UsageLedger> = BTreeMap::new();
+    let mut addresses = Vec::new();
+    for (bucket, window) in targets {
+        addresses.push(address(bucket, *window));
+        addresses.push(address(&era_bucket(bucket), *window));
+    }
+    addresses.push(address(ADJUST_UP_BUCKET, day));
+    addresses.push(address(ADJUST_DOWN_BUCKET, day));
+    for row_at in addresses {
+        if rows.contains_key(&row_at) {
+            continue;
+        }
+        let (mut row, guard) = cells.usage(&row_at).await?;
+        if let Err(reason) = correction::canonical_ledger(&mut row) {
+            return Ok(Err(preparation(reason)));
+        }
+        guards.push(guard);
+        rows.insert(row_at, row);
+    }
+    let (mut metering, guard) = cells.metering(day, adj.key_id).await?;
+    guards.push(guard);
+    metering.retain(|row| row.key_id == adj.key_id);
+    correction::canonical_metering(&mut metering);
+
+    let metered_era = match unique_metered_era(adj, &metering) {
+        Ok(era) => era,
+        Err(error) => return Ok(Err(preparation(error))),
+    };
+    if let Some(history) = history {
+        if metered_era.entry_id.is_some()
+            && history
+                .current()
+                .rate_card_for_raw_era(metered_era, adj.rate_card_epoch_ms)
+                .is_none()
+        {
+            return Ok(Err(AdjustRefused::NoRateCardInForce {
+                at: adj.rate_card_epoch_ms,
+            }));
+        }
+    }
+    if let Err(refused) = check_metered(
+        adj,
+        day,
+        &metering,
+        &rows[&address(ADJUST_UP_BUCKET, day)],
+        &rows[&address(ADJUST_DOWN_BUCKET, day)],
+        metered_era,
+    ) {
+        return Ok(Err(refused));
+    }
+
+    let mut after = rows.clone();
+    let mut deltas: BTreeMap<(UsageAddress, String, String), i128> = BTreeMap::new();
+    for (bucket, window) in targets {
+        let plain_at = address(bucket, *window);
+        let dated_at = address(&era_bucket(bucket), *window);
+        let target = match durable_cell(
+            bucket,
+            rows[&plain_at].clone(),
+            rows[&dated_at].clone(),
+            *window,
+        ) {
+            Ok(cell) => cell,
+            Err(error) => return Ok(Err(preparation(error))),
+        };
+        let (dated_segment, historical) = correction_segments(
+            &target.lanes,
+            adj.lane,
+            metered_era,
+            adj.rate_card_epoch_ms,
+            day,
+        );
+        for (class, change) in nonzero(adj.delta) {
+            if change.is_negative() && dated_segment.is_none() && historical.is_none() {
+                return Ok(Err(ledger_cold::ledger_correction_unplaced(
+                    bucket, *window, class,
+                )));
+            }
+            let held = |segment: Option<&LaneCell>| {
+                segment
+                    .and_then(|lane_cell| lane_cell.cur.get(class))
+                    .copied()
+                    .unwrap_or_default()
+            };
+            let dated_count = held(dated_segment);
+            let capacity = match dated_count.checked_add(held(historical)) {
+                Ok(capacity) => capacity,
+                Err(error) => return Ok(Err(preparation(error))),
+            };
+            if moved(capacity, change).is_none() {
+                return Ok(Err(AdjustRefused::Exceeds {
+                    bucket: bucket.clone(),
+                    class: class.into(),
+                    count: capacity,
+                    delta: change,
+                }));
+            }
+            let mut steps = vec![(plain_at.clone(), adj.lane.to_owned(), change.micros())];
+            // A debit consumes the named day's class first; its remainder debits the historical
+            // cohort. A credit (a refill after zero included) carries the proven epoch day.
+            let dated_change = change.micros().max(-dated_count.micros());
+            if dated_change != 0 {
+                let cohort = BudgetEra::at(metered_era, day);
+                steps.push((
+                    dated_at.clone(),
+                    cohort_lane(cohort, adj.lane),
+                    dated_change,
+                ));
+            }
+            let remainder = change.micros() - dated_change;
+            if remainder != 0 {
+                let Some(segment) = historical else {
+                    return Ok(Err(preparation("historical balance missing")));
+                };
+                let cohort = segment.cohort();
+                if cohort != BudgetEra::from(0) {
+                    steps.push((dated_at.clone(), cohort_lane(cohort, adj.lane), remainder));
+                }
+            }
+            for (row_at, lane, micros) in steps {
+                if let Err(reason) = shift(&mut after, &mut deltas, &row_at, &lane, class, micros) {
+                    return Ok(Err(preparation(reason)));
+                }
+            }
+        }
+    }
+    let slot = adjustment_slot(adj.key_id, adj.lane, metered_era);
+    for (class, change) in nonzero(adj.delta) {
+        let bucket = if change > Count::ZERO {
+            ADJUST_UP_BUCKET
+        } else {
+            ADJUST_DOWN_BUCKET
+        };
+        let Some(magnitude) = change.micros().checked_abs() else {
+            return Ok(Err(preparation("adjustment magnitude overflow")));
+        };
+        if let Err(reason) = shift(
+            &mut after,
+            &mut deltas,
+            &address(bucket, day),
+            &slot,
+            class,
+            magnitude,
+        ) {
+            return Ok(Err(preparation(reason)));
+        }
+    }
+    Ok(Ok(CorrectionCandidate {
+        op,
+        receipt,
+        guards,
+        deltas: deltas
+            .into_iter()
+            .filter(|(_, micros)| *micros != 0)
+            .map(|((address, lane, unit), micros)| CellDelta {
+                address,
+                lane,
+                unit,
+                micros,
+            })
+            .collect(),
+    }))
+}
+
+/// The receipt body: the digest of the operator's intent (key, set, lane, entry, epoch and every
+/// non-zero class delta), never of the plan, so a rebuild or a new process names the same one.
+fn intent_digest(adj: &Adjustment<'_, Count>) -> [u8; 32] {
+    let mut body = Vec::new();
+    let mut field = |part: &[u8]| {
+        body.extend_from_slice(&u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
+        body.extend_from_slice(part);
+    };
+    field(INTENT_DOMAIN);
+    field(adj.key_id.as_bytes());
+    field(adj.set.as_bytes());
+    field(adj.lane.as_bytes());
+    field(&adj.entry_era.to_le_bytes());
+    match adj.entry_id {
+        Some(id) => field(&id.0),
+        None => field(&[]),
+    }
+    field(&adj.rate_card_epoch_ms.to_le_bytes());
+    for (class, change) in nonzero(adj.delta) {
+        field(class.as_bytes());
+        field(&change.micros().to_le_bytes());
+    }
+    busbar_contract::crypto::sha256(&body)
+}
+
+fn preparation(reason: impl std::fmt::Display) -> AdjustRefused {
+    AdjustRefused::Preparation {
+        reason: reason.to_string(),
+    }
+}
+
+fn address(bucket: &str, window: u64) -> UsageAddress {
+    UsageAddress {
+        bucket_id: bucket.into(),
+        window_start: window,
+    }
+}
+
+/// Move one unit of one lane of the summed row at `row_at` by `change`, refusing a count below
+/// zero, and record the change as this candidate's delta.
+fn shift(
+    after: &mut BTreeMap<UsageAddress, UsageLedger>,
+    deltas: &mut BTreeMap<(UsageAddress, String, String), i128>,
+    row_at: &UsageAddress,
+    lane: &str,
+    unit: &str,
+    change: i128,
+) -> Result<(), &'static str> {
+    if change == 0 {
+        return Ok(());
+    }
+    let row = after
+        .get_mut(row_at)
+        .ok_or("usage correction row was not read")?;
+    shift_row(row, lane, unit, change)?;
+    let slot = deltas
+        .entry((row_at.clone(), lane.to_owned(), unit.to_owned()))
+        .or_insert(0);
+    *slot = slot
+        .checked_add(change)
+        .ok_or("raw usage correction count overflow")?;
+    Ok(())
+}
+
+/// Today's `move_unit` (ledger_correction.rs), on a summed row.
+fn shift_row(
+    row: &mut UsageLedger,
+    lane: &str,
+    unit: &str,
+    change: i128,
+) -> Result<(), &'static str> {
+    let position = row
+        .lanes
+        .iter()
+        .position(|candidate| candidate.lane == lane);
+    if let Some(position) = position {
+        let entry = &mut row.lanes[position];
+        let scale = entry.scale;
+        let normalized = entry
+            .usage_units
+            .iter()
+            .map(|(k, n)| {
+                let count =
+                    Count::from_stored(*n, scale).map_err(|_| "invalid stored count scale")?;
+                if count.is_negative() {
+                    return Err("negative stored usage count");
+                }
+                Ok((k.clone(), count.micros()))
+            })
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        entry.usage_units = normalized;
+        entry.scale = COUNT_SCALE;
+    }
+    let count = position
+        .and_then(|i| row.lanes[i].usage_units.get(unit))
+        .copied()
+        .unwrap_or(0);
+    let next = count
+        .checked_add(change)
+        .ok_or("raw usage correction count overflow")?;
+    if next < 0 {
+        return Err("raw usage correction count out of range");
+    }
+    if let Some(position) = position {
+        if next == 0 {
+            row.lanes[position].usage_units.remove(unit);
+        } else {
+            row.lanes[position].usage_units.insert(unit.into(), next);
+        }
+    } else if next != 0 {
+        row.lanes.push(LaneTokens {
+            lane: lane.into(),
+            scale: COUNT_SCALE,
+            usage_units: BTreeMap::from([(unit.to_owned(), next)]),
+        });
+    }
+    Ok(())
+}
+
+/// Today's `unique_metered_era` (ledger_correction.rs): the one raw era the epoch day's metering
+/// of the key and lane dates the named entry with.
+fn unique_metered_era(
+    adj: &Adjustment<'_, Count>,
+    rows: &[MeteringRow],
+) -> RecordStoreResult<RawRateEra> {
+    let mut captured = None;
+    for row in rows.iter().filter(|row| {
+        row.priced_from_ms == adj.entry_era && on_lane(&row.lane, &row.provider, adj.lane)
+    }) {
+        let id = match EntryId::parse_metering_version(&row.pricing_version) {
+            Some(Some(id)) => Some(id),
+            Some(None) => {
+                return Err(RecordStoreError::fixed(
+                    "malformed versioned metering provenance",
+                ));
+            }
+            None => None,
+        };
+        let era = RawRateEra {
+            effective_from: row.priced_from_ms,
+            entry_id: id,
+        };
+        if adj
+            .entry_id
+            .is_some_and(|expected| Some(expected) != era.entry_id)
+        {
+            continue;
+        }
+        if captured.is_some_and(|previous| previous != era) {
+            return Err(RecordStoreError::fixed(
+                "correction timestamp names multiple raw rate entries",
+            ));
+        }
+        captured = Some(era);
+    }
+    if adj.entry_id.is_some() && captured.is_none() {
+        return Err(RecordStoreError::fixed(
+            "correction names no matching exact metering rate entry",
+        ));
+    }
+    Ok(captured.unwrap_or_else(|| RawRateEra::legacy(adj.entry_era)))
+}
+
+/// Today's `check_metered` (ledger_correction.rs): the entry is the one the day's metering dates
+/// the lane with, the day metered it, and no class's metered-plus-adjusted count leaves range.
+fn check_metered(
+    adj: &Adjustment<'_, Count>,
+    day: u64,
+    metering: &[MeteringRow],
+    up: &UsageLedger,
+    down: &UsageLedger,
+    era: RawRateEra,
+) -> Result<(), AdjustRefused> {
+    let in_lane = |row: &MeteringRow| on_lane(&row.lane, &row.provider, adj.lane);
+    if let Some(in_force) = metering
+        .iter()
+        .filter(|row| in_lane(row))
+        .map(|row| row.priced_from_ms)
+        .filter(|era| *era > adj.entry_era && *era <= adj.rate_card_epoch_ms)
+        .max()
+    {
+        return Err(AdjustRefused::NotInForce {
+            named: adj.entry_era,
+            in_force,
+        });
+    }
+    let dated = |row: &MeteringRow| {
+        in_lane(row)
+            && row.priced_from_ms == adj.entry_era
+            && adj.entry_id.is_none_or(|id| {
+                EntryId::parse_metering_version(&row.pricing_version) == Some(Some(id))
+            })
+    };
+    if !metering.iter().any(&dated) {
+        return Err(AdjustRefused::NotMetered { day });
+    }
+    let slot = adjustment_slot(adj.key_id, adj.lane, era);
+    for (class, change) in nonzero(adj.delta) {
+        let adjusted = |ledger: &UsageLedger| -> Option<Count> {
+            match ledger.lanes.iter().find(|row| row.lane == slot) {
+                Some(row) => {
+                    Count::from_stored(row.usage_units.get(class).copied().unwrap_or(0), row.scale)
+                        .ok()
+                }
+                None => Some(Count::ZERO),
+            }
+        };
+        let count = metering
+            .iter()
+            .filter(|row| dated(row))
+            .try_fold(Count::ZERO, |n, row| {
+                n.checked_add(metered_count(row, class).ok()?).ok()
+            })
+            .and_then(|n| n.checked_add(adjusted(up)?).ok())
+            .and_then(|n| n.checked_sub(adjusted(down)?).ok());
+        let Some(count) = count else {
+            return Err(ledger_cold::ledger_correction_metering_exceeds(
+                day,
+                class,
+                Count::ZERO,
+                change,
+            ));
+        };
+        if moved(count, change).is_none() {
+            return Err(ledger_cold::ledger_correction_metering_exceeds(
+                day, class, count, change,
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
