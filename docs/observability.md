@@ -233,6 +233,8 @@ operator-chosen and not listed.
 | `busbar_plane_channel_unattributed_total` | counter | none | none | Plane channel messages dropped because no ask was open and there was no fallback to write them to |
 | `busbar_plane_request_duration_seconds` | histogram | `plane`, `ingress_protocol`, `pool` | seconds | End-to-end mounted-plane request duration in seconds, by plane |
 | `busbar_plane_requests_total` | counter | `plane`, `ingress_protocol`, `pool`, `outcome` | none | Total mounted-plane requests, by plane, ingress protocol, pool, and outcome |
+| `busbar_plugin_breaker_state` | gauge | `kind`, `instance` | count | Per-(kind,instance) plugin breaker state: 0=closed, 1=probing, 2=open, 3=stopped (scrape-time) |
+| `busbar_plugin_breaker_trips_total` | counter | `kind`, `instance` | none | Plugin instance breaker trips (closed to open), by kind and instance (scrape-time) |
 | `busbar_plugin_inspect_cap_refusals_total` | counter | none | none | Plugin inspections refused because the process opened its cap of distinct images for inspection |
 | `busbar_plugin_inspect_slot_held_seconds` | gauge | none | seconds | How long the one plugin inspection slot has been held, in seconds (0 when free) |
 | `busbar_plugin_label_refused_total` | counter | none | none | Plugin-reported metric labels the host refused |

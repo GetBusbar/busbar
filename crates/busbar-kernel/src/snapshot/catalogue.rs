@@ -406,6 +406,21 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         Some(Unit::Count),
         "Per-({set},lane) circuit-breaker health: 0=healthy, 1=half-open, 2=tripped (scrape-time)",
     ),
+    // Plugin instances (scrape time): the same breaker cell, one per instance.
+    row(
+        PLUGIN_BREAKER_STATE,
+        Gauge,
+        &["kind", "instance"],
+        Some(Unit::Count),
+        "Per-(kind,instance) plugin breaker state: 0=closed, 1=probing, 2=open, 3=stopped (scrape-time)",
+    ),
+    row(
+        PLUGIN_BREAKER_TRIPS_TOTAL,
+        Counter,
+        &["kind", "instance"],
+        None,
+        "Plugin instance breaker trips (closed to open), by kind and instance (scrape-time)",
+    ),
     row(
         LANE_AVAILABLE,
         Gauge,

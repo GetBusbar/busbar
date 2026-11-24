@@ -3058,6 +3058,19 @@ pub(crate) fn settle_probe(slot: u32, epoch: u32, probed: Probed) {
     }
 }
 
+/// The process's instance breakers as the operator view reads them (`/metrics`, the stats view): every leased
+/// instance whose breaker has moved at least once since its lease began (an instance that never faulted has no
+/// series). Cold: read at scrape time.
+pub fn breaker_views() -> Vec<BreakerView> {
+    ACTIVE.get().map_or_else(Vec::new, |table| {
+        table
+            .breakers()
+            .into_iter()
+            .filter(|view| view.since != 0 || view.state != "closed")
+            .collect()
+    })
+}
+
 /// The process's open instances of `kind`: their remaining cooldown ([`SlotTable::open_cooldown`]). The root
 /// installs it as the auth door's `Retry-After` source. Cold.
 pub fn open_cooldown_remaining(kind: KindCode) -> Option<u64> {
