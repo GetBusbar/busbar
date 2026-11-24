@@ -304,13 +304,26 @@ See [configuration.md](configuration.md#identity-provider-plugins) for how an au
 ### Login-capable auth plugins
 
 The auth ABI includes `M_LOGIN` and the `login` steps `LOGIN_BEGIN`, `LOGIN_COMPLETE` and
-`LOGIN_CREDENTIAL`. This build serves neither browser sign-in nor credential forms for native
-auth plugins. A native provider with `browser_login` is refused at startup and reload, even
-if its plugin declares `M_LOGIN`.
+`LOGIN_CREDENTIAL`. A native auth plugin that declares login serves hosted sign-in at
+`/auth/token` when its provider has a `browser_login` block. The `GET /auth/token` page shows a
+button for each such provider:
 
-For inbound identity verification, configure a plugin that declares `M_VERIFY` and omit
+- **GitHub and OIDC sign in by redirect.** Busbar sends the browser to the identity provider,
+  which returns it to `<public_url>/auth/token`. Busbar creates the state and nonce, checks both
+  on return before the plugin is called, and accepts each sign-in once.
+- **LDAP signs in through a credential form.** Busbar serves a username and password form and
+  forwards only those two fields to the plugin. The [login attempt limits](configuration.md#login-attempt-limits)
+  apply.
+
+Hosted sign-in needs top-level `public_url` set to an absolute `https` URL (`http` only for a
+loopback host) with no user info, and an `auth.signing_key`. A provider with `browser_login` whose
+plugin declares no login is refused at startup and reload, with a message naming
+`identity-providers.<name>.browser_login`. The signed-in identity is mapped through
+`auth.role_bindings` like any other; Busbar applies its own mint policy and issues the key.
+
+For inbound identity verification only, configure a plugin that declares `M_VERIFY` and omit
 `browser_login`. A bearer-token verifier in `auth.chain` can also verify a token for
-`POST /auth/token`. Busbar applies its own mint policy and issues the key.
+`POST /auth/token`.
 [Token exchange](token-exchange.md)
 
 ## What a plugin reports back
