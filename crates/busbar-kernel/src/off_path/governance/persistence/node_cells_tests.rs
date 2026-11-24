@@ -258,11 +258,20 @@ fn node_cell_puts_are_pure_absolute_and_carry_no_predicate() {
         )
     );
 
-    // Refusals: node zero, overflow, below zero, a dated request counter, a reserved bucket.
+    // Refusals: node zero, overflow (either way), a dated request counter, a reserved bucket.
     assert!(node_cell_puts(0, [(&cell, 1i128)], &BTreeMap::new()).is_err());
     let full = BTreeMap::from([(cell.clone(), i128::MAX)]);
     assert!(node_cell_puts(7, [(&cell, 1i128)], &full).is_err());
-    assert!(node_cell_puts(7, [(&cell, -1i128)], &BTreeMap::new()).is_err());
+    let empty = BTreeMap::from([(cell.clone(), i128::MIN)]);
+    assert!(node_cell_puts(7, [(&cell, -1i128)], &empty).is_err());
+    // SIGNED rows (money doctor decision 1, step B3): one node's own total may go below zero (a
+    // correction of usage another node accrued); only the fleet sum may not (`NodeRows::sum`).
+    let below = node_cell_puts(7, [(&cell, -1i128)], &BTreeMap::new()).unwrap();
+    assert_eq!(below.totals, BTreeMap::from([(cell.clone(), -1)]));
+    assert_eq!(
+        decode_total(&cell.counter, &put_bytes(&below.mutations)[0].1).unwrap(),
+        -1
+    );
     let mut dated = requests("acme", WINDOW, false);
     dated.era = ERA.into();
     assert!(node_cell_puts(7, [(&dated, 1i128)], &BTreeMap::new()).is_err());
