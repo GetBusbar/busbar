@@ -706,3 +706,91 @@ async fn begin_refuses_an_authorize_url_off_the_origins_the_provider_declared() 
         assert_eq!(start.url, url, "the plugin's URL is sent as it answered it");
     }
 }
+
+// ---- FINISH-g4-plugin-login RE-REVIEW (designer B, condition 2) ----
+
+/// A hosted sign-in's identity as a login plugin answers it: the provider's stable subject, its
+/// groups, and an `email` and a `name` claim.
+fn signed_in(subject: &str, groups: &[&str]) -> Identity {
+    use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+    use busbar_ports::auth::{decode_verify_ok, VerifyOk};
+    let mut records = Reply::new();
+    records.put_text(tag::ID_SUBJECT, subject).unwrap();
+    for group in groups {
+        records.put_text(tag::ID_GROUP, group).unwrap();
+    }
+    records
+        .put_pair(tag::ID_CLAIM, "email", b"sam@example.com")
+        .unwrap();
+    records.put_pair(tag::ID_CLAIM, "name", b"Sam Doe").unwrap();
+    let VerifyOk::Identity(identity) = decode_verify_ok(Records::new(records.as_bytes())).unwrap()
+    else {
+        panic!("identity records");
+    };
+    identity
+}
+
+/// Condition 2: the principal a hosted sign-in names is the provider's stable subject (never the
+/// email or the display name it also states), and an identity no role binding grants is refused a
+/// key by default: no role table for the provider, or no role of the identity's in it.
+#[test]
+fn a_signed_in_identity_is_its_stable_subject_and_no_role_binding_mints_no_key() {
+    let principal = |identity: Identity| match identified(Ok(Ok(LoginAnswer::Identity(identity)))) {
+        LoginJudged::Plugin(LoginOutcome::Identify(principal)) => principal,
+        other => panic!("an identity signs in: {other:?}"),
+    };
+    let sam = principal(signed_in("github|4242", &["eng"]));
+    assert_eq!(
+        sam.id, "github|4242",
+        "the subject is the provider's stable id"
+    );
+    assert_eq!(
+        sam.name, None,
+        "no display name is carried as the principal"
+    );
+    assert_eq!(sam.roles, ["eng"]);
+
+    let policy = crate::governance::mint_policy::MintPolicy::default();
+    let binding = |role: &str| {
+        crate::config::RoleBindings::from([(
+            "idp".to_string(),
+            std::collections::BTreeMap::from([(
+                role.to_string(),
+                crate::config::RoleBindingCfg {
+                    group: Some("team".into()),
+                    admin_scope: None,
+                    verbs: None,
+                    plane_grants: Default::default(),
+                },
+            )]),
+        )])
+    };
+    let admitted = admit_identified_self_mint("idp", &sam, &binding("eng"), &policy, 3600)
+        .expect("a bound role admits the identity");
+    assert_eq!(admitted.principal.id, "github|4242");
+    assert_eq!(admitted.team, "team");
+
+    for (what, bindings) in [
+        (
+            "no role table for the provider",
+            crate::config::RoleBindings::new(),
+        ),
+        ("no role of the identity's bound", binding("admins")),
+    ] {
+        assert!(
+            matches!(
+                admit_identified_self_mint("idp", &sam, &bindings, &policy, 3600),
+                Err(ExchangeError::Unbound)
+            ),
+            "{what}: an unbound identity is refused a key"
+        );
+    }
+    let stranger = principal(signed_in("github|9999", &[]));
+    assert!(
+        matches!(
+            admit_identified_self_mint("idp", &stranger, &binding("eng"), &policy, 3600),
+            Err(ExchangeError::Unbound)
+        ),
+        "an identity with no role at all is refused a key"
+    );
+}

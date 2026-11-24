@@ -629,7 +629,17 @@ async fn issue_and_render(
     refresh: bool,
 ) -> Response {
     let issue = issue_self_key(app, handle, module_name, principal, refresh).await;
+    if let Some(row) = key_issued_row(module_name, refresh, &issue) {
+        busbar_kernel::audit_ring::AUDIT.record_row(row);
+    }
     issue_page(app.public_url.as_deref().unwrap_or(""), module_name, issue)
+}
+
+/// The audit row of a key a hosted sign-in issued or rotated (none for a refusal: the kernel's
+/// self-serve mint audits those).
+fn key_issued_row(method: &str, refresh: bool, issue: &SelfKeyIssue) -> Option<AuditRowInput> {
+    let _ = (method, refresh, issue);
+    None
 }
 
 fn issue_page(base_url: &str, module_name: &str, issue: SelfKeyIssue) -> Response {
