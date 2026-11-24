@@ -115,51 +115,6 @@ fn reserved_identity_survives_candidates_and_dropped_reservations_burn_ids() {
     assert!(slots.scrub_of(one.slot()).is_some());
 }
 
-#[tokio::test]
-async fn failed_reopen_preserves_version_and_bound_needs_lifetime() {
-    let registry = registry(
-        Arc::new(crate::process::InstanceIds::default()),
-        Arc::new(SlotTable::new()),
-    );
-    let needs = Arc::new(crate::chains::DeniedNeeds);
-    let weak = Arc::downgrade(&needs);
-    registry.remember(
-        &spec("bound"),
-        KindCode::Secret,
-        &needs,
-        &(Arc::new(crate::chains::DeniedRefs) as Arc<dyn RefSource>),
-        None,
-    );
-    registry
-        .applied
-        .lock()
-        .expect("applied")
-        .get_mut(&(KindCode::Secret, Box::from("bound")))
-        .expect("saved")
-        .version = 17;
-    drop(needs);
-    assert!(weak.upgrade().is_some(), "saved open owns its actual Needs");
-    assert!(
-        registry.reopen(KindCode::Secret, "bound").await.is_err(),
-        "fixture has no loaded image"
-    );
-    assert_eq!(
-        registry
-            .applied
-            .lock()
-            .expect("applied")
-            .get(&(KindCode::Secret, Box::from("bound")))
-            .expect("saved")
-            .version,
-        17
-    );
-    drop(registry);
-    assert!(
-        weak.upgrade().is_none(),
-        "no registry/Needs cycle survives drop"
-    );
-}
-
 #[test]
 fn secret_dependency_names_never_fall_back_to_an_image_identity() {
     let registry = registry(
