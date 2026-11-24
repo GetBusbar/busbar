@@ -505,7 +505,7 @@ impl PhysicalConnection {
             cancelled: CancellationToken::new(),
             ending: tokio::sync::watch::Sender::new(None),
             revocation: Mutex::new(None),
-            cancelled_by: Mutex::new(None),
+            cancelled_by: OnceLock::new(),
             _request: request.clone(),
         });
         {
@@ -602,22 +602,14 @@ struct StreamState {
     revocation: Mutex<Option<RevocationWatch>>,
     /// DIAG-B9 (temporary): the first owner whose release cancelled this request, read by a
     /// DATA unit that finds its admitted request no longer live.
-    cancelled_by: Mutex<Option<(&'static str, &'static std::panic::Location<'static>)>>,
+    cancelled_by: OnceLock<(&'static str, &'static std::panic::Location<'static>)>,
     // The response/feed owner may outlive both the Router call and all input backing.
     _request: RequestLease,
 }
 impl StreamState {
     #[track_caller]
     fn cancel(&self, who: &'static str) {
-        {
-            let mut by = self
-                .cancelled_by
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if by.is_none() {
-                *by = Some((who, std::panic::Location::caller()));
-            }
-        }
+        let _ = self.cancelled_by.set((who, std::panic::Location::caller()));
         *self.phase.lock().unwrap_or_else(PoisonError::into_inner) = Phase::Cancelled;
         self.cancelled.cancel();
         drop(
@@ -930,11 +922,7 @@ impl RequestBinding {
     /// DIAG-B9 (temporary): the owner whose release first cancelled this request, if any.
     /// DIAG-B8c: with the source line that cancelled it, and the phase it is in now.
     pub fn diag_cancelled_by(&self) -> String {
-        let by = *self
-            .state
-            .cancelled_by
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let by = self.state.cancelled_by.get().copied();
         let phase = match *self
             .state
             .phase
