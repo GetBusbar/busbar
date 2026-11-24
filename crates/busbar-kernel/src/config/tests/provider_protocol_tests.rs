@@ -32,9 +32,17 @@ fn plane_declaring(dialects: &[&str]) -> ProviderPlane {
 
 /// Resolve one provider `mock` naming `protocol`, reached by one model, under `planes`.
 fn resolve(protocol: &str, planes: &[ProviderPlane]) -> Result<(), Vec<String>> {
+    resolve_with_destination(protocol, "base_url: https://upstream.example", planes)
+}
+
+fn resolve_with_destination(
+    protocol: &str,
+    destination: &str,
+    planes: &[ProviderPlane],
+) -> Result<(), Vec<String>> {
     let grammar = crate::tests::pools_grammar(crate::tests::LLM);
     let catalog = providers::catalog_from_str(
-        &format!("mock:\n  protocol: {protocol}\n  base_url: https://upstream.example\n"),
+        &format!("mock:\n  protocol: {protocol}\n  {destination}\n"),
         &grammar,
     )
     .expect("the catalog parses");
@@ -55,6 +63,26 @@ fn a_protocol_an_admitted_plane_declares_resolves() {
             panic!("a provider naming '{protocol}' resolves: {errors:?}");
         }
     }
+}
+
+#[test]
+fn command_only_provider_resolves_without_a_base_url() {
+    let planes = [plane_declaring(&["alpha"])];
+    let result = resolve_with_destination("alpha", "command: /opt/tools/server", &planes);
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn provider_without_an_effective_destination_is_refused() {
+    let planes = [plane_declaring(&["alpha"])];
+    let errors = resolve_with_destination("alpha", "base_url: ''", &planes)
+        .expect_err("an empty base URL with no command has no destination");
+    assert!(
+        errors
+            .iter()
+            .any(|error| error == "providers.mock.base_url: required core field is absent"),
+        "{errors:?}"
+    );
 }
 
 /// A protocol no admitted plane declares is refused at resolve, naming the supported ones.

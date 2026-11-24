@@ -533,19 +533,30 @@ async fn view_rows_positional_over_the_root() {
         "{}",
         view.text
     );
-    let width = view.body["fields"].as_array().map(|f| f.len()).unwrap_or(0);
-    assert!(width > 0, "{}", view.text);
-    for row in view.body["rows"]
-        .as_array()
-        .map(|r| r.to_vec())
-        .unwrap_or_default()
-    {
-        assert_eq!(
-            row.as_array().map(|r| r.len()),
-            Some(width),
-            "each row is positional, one cell per field"
-        );
-    }
+    let assert_positional = |view: &Read, require_rows| {
+        let fields = view.body["fields"].as_array().expect("fields is an array");
+        assert!(!fields.is_empty(), "{}", view.text);
+        let rows = view.body["rows"].as_array().expect("rows is an array");
+        if require_rows {
+            assert!(
+                !rows.is_empty(),
+                "the view includes this node: {}",
+                view.text
+            );
+        }
+        for row in rows {
+            assert_eq!(
+                row.as_array().map(|r| r.len()),
+                Some(fields.len()),
+                "each row is positional, one cell per field"
+            );
+        }
+    };
+    assert_positional(&view, false);
+    // This fixture configures no pools, but the real Store holds this node's lease.
+    let nodes = s.get("/kinds/core/instances/process/views/nodes").await;
+    assert_eq!(nodes.status, 200, "{}", nodes.text);
+    assert_positional(&nodes, true);
     assert_eq!(
         s.get("/kinds/core/instances/routing/views/pools?filter=inflight:1")
             .await

@@ -172,9 +172,9 @@ pub fn canonical_ledger(row: &mut UsageLedger) -> Result<(), &'static str> {
 }
 
 fn validate_ledger(row: &UsageLedger) -> Result<(), &'static str> {
-    let mut checked = row.clone();
-    checked
-        .normalize_scale6()
+    row.lanes
+        .iter()
+        .try_for_each(|lane| lane.validate_quantities())
         .map_err(|_| "usage correction count scale or range is invalid")?;
     if row.lanes.iter().any(|lane| {
         lane.usage_units.is_empty() || lane.usage_units.values().any(|count| *count == 0)

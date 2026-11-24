@@ -17,13 +17,17 @@ fn nonnegative(value: i128, scale: u32) -> Result<i128, CountError> {
 }
 
 impl LaneTokens {
+    pub(super) fn validate_quantities(&self) -> Result<(), CountError> {
+        signed(0, self.scale)?;
+        self.usage_units
+            .values()
+            .try_for_each(|value| nonnegative(*value, self.scale).map(|_| ()))
+    }
+
     /// Convert a legacy row exactly once. Failure leaves the entire row unchanged.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
         if self.scale == COUNT_SCALE {
-            return self
-                .usage_units
-                .values()
-                .try_for_each(|n| nonnegative(*n, COUNT_SCALE).map(|_| ()));
+            return self.validate_quantities();
         }
         let values = self
             .usage_units

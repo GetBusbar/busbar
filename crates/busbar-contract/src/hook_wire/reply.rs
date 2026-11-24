@@ -96,7 +96,7 @@ pub fn valid_metric_name(name: &str) -> bool {
 
 /// Char-boundary-safe sanitize + cap (`String::truncate` takes BYTES and panics off a
 pub fn sanitize_cap(raw: &str, n: usize) -> String {
-    sanitize_cap_counted(raw, n).0
+    raw.chars().filter(kept).take(n).collect()
 }
 
 /// The characters [`sanitize_cap`] keeps: no control characters, no line/paragraph separators,
@@ -245,7 +245,7 @@ pub fn parse_status_metrics_counted(raw: &[serde_json::Value]) -> (Vec<HookMetri
         if out.len() >= MAX_HOOK_METRICS {
             break;
         }
-        let Ok(m) = serde_json::from_value::<HookMetric>(v.clone()) else {
+        let Ok(m) = HookMetric::deserialize(v) else {
             continue;
         };
         if let Some(m) = bound_metric(m, &mut cuts) {

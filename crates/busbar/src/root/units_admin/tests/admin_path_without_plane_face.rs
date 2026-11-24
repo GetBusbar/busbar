@@ -1152,7 +1152,8 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
     }
 
     for path in ["/api/v1/admin/ledger/totals"] {
-        let _ = over(&mounted, "GET", path, Vec::new()).await;
+        let (status, _, _) = over(&mounted, "GET", path, Vec::new()).await;
+        assert_eq!(status, 200, "{path}: the read reached the operation");
         assert_eq!(
             the_operators_rows_for(&mounted, path).await,
             Vec::<(String, String)>::new(),

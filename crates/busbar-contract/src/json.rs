@@ -76,7 +76,8 @@ fn decimal_value(text: &str) -> Option<(bool, String, i64)> {
         .split_once('.')
         .map_or(0, |(_, fraction)| fraction.len());
     let mut digits = coefficient.replace('.', "");
-    digits = digits.trim_start_matches('0').to_owned();
+    let leading = digits.len() - digits.trim_start_matches('0').len();
+    digits.drain(..leading);
     if digits.is_empty() {
         return Some((false, "0".into(), 0));
     }

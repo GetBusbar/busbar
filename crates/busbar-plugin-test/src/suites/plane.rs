@@ -341,14 +341,35 @@ fn feed_upstream(
         );
         told.absorb(next);
     };
-    step(session, told, p::P_HEAD, head.as_bytes());
-    settle(port, session, core, told, case);
-    for piece in script {
-        step(session, told, p::P_BODY, piece);
+    feed_pieces(head.as_bytes(), script, |flags, bytes| {
+        step(session, told, flags, bytes);
         settle(port, session, core, told, case);
+        !told.finished
+    });
+}
+
+/// A completed plane session receives no more scripted upstream pieces.
+fn feed_pieces(head: &[u8], script: &[&[u8]], mut send: impl FnMut(u32, &[u8]) -> bool) {
+    if !send(p::P_HEAD, head) {
+        return;
     }
-    step(session, told, p::P_END, &[]);
-    settle(port, session, core, told, case);
+    for piece in script {
+        if !send(p::P_BODY, piece) {
+            return;
+        }
+    }
+    send(p::P_END, &[]);
+}
+
+/// Bound exchange fan-out as well as the core-intent round trips.
+fn next_exchange(pending: &[u32], next: &mut usize, case: usize) -> Option<u32> {
+    let exchange = *pending.get(*next)?;
+    assert!(
+        *next < MAX_ROUNDS,
+        "plane suite: case {case}: more than {MAX_ROUNDS} scripted upstream exchanges"
+    );
+    *next += 1;
+    Some(exchange)
 }
 
 /// One case end to end; returns the client-visible status.
@@ -384,7 +405,7 @@ fn drive(
     let mut attempt = 0u32;
     // Exchange 0 is the one `upstream` answers; later ones arrive as UP_NEW.
     let mut pending: Vec<u32> = Vec::new();
-    while told.forward && attempt < MAX_ATTEMPTS && told.status.is_none() {
+    while told.forward && !told.finished && attempt < MAX_ATTEMPTS && told.status.is_none() {
         told.forward = false;
         told.retry = false;
         let target = TargetIn {
@@ -405,11 +426,16 @@ fn drive(
         );
         told.absorb(up);
         settle(port, &mut session, core, &mut told, index);
+        if told.finished {
+            break;
+        }
         pending.clear();
         pending.push(0);
-        let mut next_exchange = 0usize;
-        while let Some(&exchange) = pending.get(next_exchange) {
-            next_exchange += 1;
+        let mut exchange_index = 0usize;
+        while !told.finished {
+            let Some(exchange) = next_exchange(&pending, &mut exchange_index, index) else {
+                break;
+            };
             let script: &[&[u8]] = case
                 .upstream
                 .get(exchange as usize)
@@ -567,4 +593,39 @@ pub(super) fn run(
         }
     }
     harness.assert_needs_declared("plane");
+}
+
+#[cfg(test)]
+mod driver_tests {
+    use super::*;
+
+    #[test]
+    fn finished_head_or_body_stops_the_remaining_script() {
+        for stop in [1, 2] {
+            let mut delivered = Vec::new();
+            feed_pieces(b"head", &[b"one", b"two"], |flags, _| {
+                delivered.push(flags);
+                delivered.len() < stop
+            });
+            assert_eq!(delivered, [p::P_HEAD, p::P_BODY][..stop]);
+        }
+    }
+
+    #[test]
+    fn a_cyclic_exchange_script_fails_at_its_turn_limit() {
+        let result = std::panic::catch_unwind(|| {
+            let mut pending = vec![0];
+            let mut index = 0;
+            while let Some(exchange) = next_exchange(&pending, &mut index, 0) {
+                pending.push(exchange);
+            }
+        });
+        assert!(result.is_err());
+        let pending = vec![0; MAX_ROUNDS];
+        let mut index = 0;
+        for _ in 0..MAX_ROUNDS {
+            assert_eq!(next_exchange(&pending, &mut index, 0), Some(0));
+        }
+        assert_eq!(next_exchange(&pending, &mut index, 0), None);
+    }
 }

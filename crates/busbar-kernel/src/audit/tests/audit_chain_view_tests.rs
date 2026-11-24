@@ -200,6 +200,7 @@ fn rows_purged_below_an_unread_position_expire_the_cursor() {
         chain: chain.into(),
         seq,
         fork_hash: None,
+        fleet_resume: None,
     };
     assert_eq!(
         purged_past(&placed, &at("node_a", 1, 500), None),
@@ -229,6 +230,32 @@ fn rows_purged_below_an_unread_position_expire_the_cursor() {
         None,
         "node B's chain is whole from seq 1"
     );
+}
+
+#[test]
+fn stored_page_uses_the_scoped_position_from_a_ring_restart() {
+    let rows = vec![
+        row("node_a", 3, 3000, "a.3"),
+        row("node_a", 4, 4000, "a.4"),
+        row("node_b", 1, 9000, "b.1"),
+    ];
+    let placed = place(&rows);
+    let mut restart = placed[0].position().before();
+    restart.fleet_resume = Some(Box::new(placed[2].position()));
+    let resumed = AuditPosition::parse(&restart.key()).unwrap();
+    assert_eq!(resumed, restart);
+    assert_eq!(purged_past(&placed, &resumed, Some("node_a")), None);
+    let page = page_of(
+        placed,
+        &AuditQuery {
+            after: Some(resumed),
+            chain: Some("node_a"),
+            limit: 10,
+            ..Default::default()
+        },
+    );
+    assert_eq!(actions(&page), ["a.3", "a.4"]);
+    assert!(page.last_position.unwrap().fleet_resume.is_none());
 }
 
 #[test]

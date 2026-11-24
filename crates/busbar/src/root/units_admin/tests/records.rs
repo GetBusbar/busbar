@@ -354,22 +354,27 @@ async fn records_from_ms_seek_clock_step() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn records_wait_wakes() {
-    let view = Arc::new(Memory::sealed([1_000]));
-    let (_, body) = page(&*view, "").await;
-    let cursor = body["next_cursor"].as_str().unwrap().to_string();
-    let waiting = Arc::clone(&view);
-    let started = std::time::Instant::now();
-    let read =
-        tokio::spawn(async move { page(&*waiting, &format!("?wait=20&cursor={cursor}")).await });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let view = Memory::sealed([1_000]);
+    let (status, body) = page(&view, "").await;
+    assert_eq!(status, 200, "{body}");
+    let cursor = body["next_cursor"].as_str().unwrap();
+    let query = format!("?wait=20&cursor={cursor}");
+    let read = page(&view, &query);
+    tokio::pin!(read);
+    assert!(
+        futures::poll!(&mut read).is_pending(),
+        "caught up before the new record"
+    );
+
     view.seal(2_000);
     crate::root::durability::records_pulse().notify_waiters();
-    let (status, body) = read.await.unwrap();
+    let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(1), read)
+        .await
+        .expect("the pulse wakes the read before its wait expires");
     assert_eq!(status, 200, "{body}");
     assert_eq!(seqs(&body), vec![2], "the confirmed record wakes the wait");
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
 
 #[tokio::test]

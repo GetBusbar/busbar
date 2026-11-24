@@ -439,7 +439,7 @@ pub(crate) fn resolve_advised(
                 "providers.{name}.protocol: required core field is absent"
             ));
         }
-        if provider.base_url.is_empty() {
+        if provider.base_url.is_empty() && !provider.has_command() {
             errors.push(format!(
                 "providers.{name}.base_url: required core field is absent"
             ));

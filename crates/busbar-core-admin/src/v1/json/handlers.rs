@@ -3460,7 +3460,7 @@ pub(crate) async fn put_config_settings(
                     |msg| super::config_document::restart_unreachable("config.settings", &own, msg),
                 )?;
             }
-            next.config_pending_restart.extend(pending);
+            next.include_typed_restart_names(&pending);
             next.config_pending_restart.sort();
             next.config_pending_restart.dedup();
             let installed = Arc::new(next);

@@ -787,6 +787,75 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
                 PATCH_CAP
             );
         }
+        // The durable settings door compares effective values with the original boot,
+        // including legacy authoring names and nested pointers. /listen remains pending.
+        for (request, expected) in [
+            (
+                patch(
+                    "/advanced/response_headers/server_timing",
+                    json::json!(true),
+                ),
+                Some("/telemetry/response_headers"),
+            ),
+            (
+                json::json!({"document_patch": {"set": {}}, "reset_document_paths": ["/advanced/response_headers/server_timing"]}),
+                None,
+            ),
+            (
+                patch("/records/user", json::json!("pseudonymous")),
+                Some("/records"),
+            ),
+            (patch("/records/user", json::json!("off")), None),
+            (
+                json::json!({"advanced": {"response_headers": {"server_timing": true}}}),
+                Some("advanced.response_headers"),
+            ),
+            (
+                json::json!({"advanced": {"response_headers": {"server_timing": false}}}),
+                None,
+            ),
+        ] {
+            let response = put(
+                &client,
+                &endpoint,
+                &current_etag(&client, &endpoint).await,
+                &request,
+            )
+            .await;
+            let status = response.status();
+            let body = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let paths = body["reload_to_apply"].as_array().unwrap();
+            assert!(
+                paths.iter().any(|value| value.as_str() == Some("/listen")),
+                "{body}"
+            );
+            assert!(
+                !paths.iter().any(|value| matches!(
+                    value.as_str(),
+                    Some("/advanced/response_headers/server_timing" | "/records/user")
+                )),
+                "{body}"
+            );
+            if let Some(expected) = expected {
+                assert!(
+                    paths.iter().any(|value| value.as_str() == Some(expected)),
+                    "{body}"
+                );
+            } else {
+                assert!(
+                    !paths.iter().any(|value| matches!(
+                        value.as_str(),
+                        Some(
+                            "/telemetry/response_headers"
+                                | "advanced.response_headers"
+                                | "/records"
+                        )
+                    )),
+                    "{body}"
+                );
+            }
+        }
     } else {
         // Established typed overrides keep precedence; a generic edit must not report a false apply.
         let typed = put(

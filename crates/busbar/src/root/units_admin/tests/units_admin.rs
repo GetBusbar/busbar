@@ -809,6 +809,14 @@ async fn a_replayed_amendment_key_appends_nothing_and_answers_the_first_answer()
             panic!("the production caller answers a keyed amendment, refused {refused:?}")
         })
     };
+    let input_price = || {
+        let pinned = history.pin().expect("the history is present");
+        let view = pinned.view();
+        let (_, card) = view
+            .rate_card_at(5_000)
+            .expect("the corrected window is priced");
+        card.lane_pricing("gpt").class_price("input")
+    };
     let cache = Arc::new(bound::ReplayCache::new());
     let first_request = amend("amend-march", a_correction_body());
 
@@ -820,6 +828,10 @@ async fn a_replayed_amendment_key_appends_nothing_and_answers_the_first_answer()
         String::from_utf8_lossy(&first.body)
     );
     assert_eq!(history.len(), 2, "the first call appends one correction");
+    assert_eq!(
+        input_price(),
+        busbar_kernel_ledger::cost::ClassPrice::Nanos(1_000)
+    );
     let sealed = journal.sealed_through();
 
     let mut marked = first.headers.clone();
@@ -868,6 +880,8 @@ async fn a_replayed_amendment_key_appends_nothing_and_answers_the_first_answer()
         3,
         "a newer correction under its own key applies"
     );
+    let newer_price = busbar_kernel_ledger::cost::ClassPrice::Nanos(3_000);
+    assert_eq!(input_price(), newer_price);
     let sealed = journal.sealed_through();
     let late = ask(Arc::clone(&cache), &first_request).await;
     assert_eq!(late.status, first.status, "a late retry: the first status");
@@ -878,7 +892,12 @@ async fn a_replayed_amendment_key_appends_nothing_and_answers_the_first_answer()
     assert_eq!(
         history.len(),
         3,
-        "a late retry does not re-assert the stale rates over the newer correction"
+        "a late retry does not append a correction"
+    );
+    assert_eq!(
+        input_price(),
+        newer_price,
+        "a late retry keeps the newer rate"
     );
     assert_eq!(
         journal.sealed_through(),
@@ -4722,7 +4741,12 @@ async fn a_keyed_commit_with_a_late_store_ack_seals_one_policy() {
     }
     slots.pause(true);
     let release = Unpause(&slots);
-    let first = ask(Arc::clone(&cache), &request, Some(Arc::clone(&journal))).await;
+    let first = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        ask(Arc::clone(&cache), &request, Some(Arc::clone(&journal))),
+    )
+    .await
+    .expect("the commit answers while the Store is still paused");
     assert_eq!(
         first.status,
         503,

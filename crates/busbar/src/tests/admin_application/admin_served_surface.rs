@@ -371,23 +371,21 @@ fn run_children(var: &str, values: &[String], budget: std::time::Duration) -> Ve
                 .spawn()
                 .expect("start the child root"),
         );
+        let mut stdout = child
+            .0
+            .stdout
+            .take()
+            .expect("the child has captured stdout");
+        let reader = std::thread::spawn(move || {
+            use std::io::Read;
+            let mut output = String::new();
+            stdout.read_to_string(&mut output).unwrap();
+            output
+        });
         let until = std::time::Instant::now() + budget;
-        let output = loop {
+        let status = loop {
             if let Some(status) = child.0.try_wait().unwrap() {
-                use std::io::Read;
-                let mut output = String::new();
-                child
-                    .0
-                    .stdout
-                    .take()
-                    .unwrap()
-                    .read_to_string(&mut output)
-                    .unwrap();
-                assert!(
-                    status.success(),
-                    "child {var}={value} failed: {status}: {output}"
-                );
-                break output;
+                break status;
             }
             assert!(
                 std::time::Instant::now() < until,
@@ -395,6 +393,11 @@ fn run_children(var: &str, values: &[String], budget: std::time::Duration) -> Ve
             );
             std::thread::park_timeout(std::time::Duration::from_millis(5));
         };
+        let output = reader.join().expect("the child observation stream reads");
+        assert!(
+            status.success(),
+            "child {var}={value} failed: {status}: {output}"
+        );
         if busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output) {
             crate::root::exit::needs_dropped_in_plugins("what its child needs");
         }
@@ -2216,20 +2219,21 @@ async fn named_map_error_surface_answers_its_declared_taxonomy() {
         return;
     }
     let parts: Vec<String> = PARTS.iter().map(|p| p.to_string()).collect();
-    let answers: BTreeMap<String, json::Value> =
-        run_children(VAR, &parts, std::time::Duration::from_secs(120))
-            .into_iter()
-            .map(|o| {
-                (
-                    o["label"].as_str().expect("a labelled answer").to_string(),
-                    o,
-                )
-            })
-            .collect();
+    let mut answers = BTreeMap::new();
+    for observation in run_children(VAR, &parts, std::time::Duration::from_secs(120)) {
+        let label = observation["label"]
+            .as_str()
+            .expect("a labelled answer")
+            .to_owned();
+        assert!(
+            answers.insert(label.clone(), observation).is_none(),
+            "duplicate answer for {label}"
+        );
+    }
     publish_probe();
     let mut failures = Vec::new();
     for (_, case) in named_map_cases() {
-        let Some(answer) = answers.get(case.label) else {
+        let Some(answer) = answers.remove(case.label) else {
             failures.push(format!("{}: no answer", case.label));
             continue;
         };
@@ -2249,6 +2253,9 @@ async fn named_map_error_surface_answers_its_declared_taxonomy() {
                 case.label, case.method, case.template
             ));
         }
+    }
+    for label in answers.keys() {
+        failures.push(format!("{label}: unexpected answer"));
     }
     assert!(
         failures.is_empty(),
