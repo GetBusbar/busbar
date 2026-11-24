@@ -1038,6 +1038,11 @@ pub struct AppHandle {
     /// it is never starved by admissions: the gate prefers a waiting publication by its own stated
     /// policy, not the platform lock's (`state::admission_gate`).
     admission: admission_gate::AdmissionGate,
+    /// Raised by a publication from its first process-wide effect until it has stored the App,
+    /// under the exclusive gate. Still raised outside the gate only if that publication panicked
+    /// half way: then every admission is refused stale ([`Self::admit_current`]) until a later
+    /// publication completes, so none is judged on a half-published generation.
+    torn: std::sync::atomic::AtomicBool,
     application: tokio::sync::Mutex<()>,
     async_appliers: std::sync::Mutex<Vec<Arc<AsyncApplier>>>,
 
@@ -1074,6 +1079,7 @@ impl AppHandle {
             current: arc_swap::ArcSwap::new(app),
             publication: std::sync::Mutex::new(()),
             admission: admission_gate::AdmissionGate::default(),
+            torn: std::sync::atomic::AtomicBool::new(false),
             application: tokio::sync::Mutex::new(()),
             async_appliers: std::sync::Mutex::new(Vec::new()),
             #[cfg(debug_assertions)]
@@ -1239,7 +1245,9 @@ impl AppHandle {
         authorize: impl FnOnce(&App) -> Result<(), E>,
     ) -> Result<AdmissionLease, AdmissionRefusal<E>> {
         let _admission = self.admission.shared();
-        if !Arc::ptr_eq(expected, &self.current.load()) {
+        if self.torn.load(std::sync::atomic::Ordering::SeqCst)
+            || !Arc::ptr_eq(expected, &self.current.load())
+        {
             return Err(AdmissionRefusal::StaleGeneration);
         }
         authorize(expected).map_err(AdmissionRefusal::Policy)?;
@@ -1382,6 +1390,10 @@ impl AppHandle {
         } else {
             next
         };
+        // From the first process-wide effect until the App is stored, the publication is half
+        // done. A panic in between leaves `torn` raised, so no admission is judged on a generation
+        // whose effects are partly written (the next completed publication lowers it).
+        self.torn.store(true, std::sync::atomic::Ordering::SeqCst);
         let committed = match confirmed {
             Some(confirmed) => Some(confirmed.keep()),
             None => {
@@ -1417,6 +1429,8 @@ impl AppHandle {
             panic!("injected: a publication panics between the generation cell and the App store");
         }
         self.current.store(next.clone());
+        // Published whole: admissions are judged again.
+        self.torn.store(false, std::sync::atomic::Ordering::SeqCst);
         *published = true;
         drop(admission);
         crate::export::plugin::queue_refresh(
