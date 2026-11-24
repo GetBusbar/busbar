@@ -159,6 +159,24 @@ fn the_money_s_bytes_never_depend_on_the_order_it_was_submitted_in() {
     assert_eq!(a, b, "one canonical encoding");
 }
 
+/// LITERAL: what `n` of [`units`] (or of [`yesterday`] in `window`) leave in the Store: `n` requests
+/// and `n` x 1.000001 era-a widgets. Written out, never computed by the fold.
+fn rows_of_units(window: u64, n: i128) -> BTreeMap<UsageCell, i128> {
+    BTreeMap::from([
+        (usage_at(BUCKET, window, "", Counter::Requests, None), n),
+        (
+            usage_at(
+                BUCKET,
+                window,
+                LANE,
+                Counter::Unit("widgets".into()),
+                era_a(),
+            ),
+            n * 1_000_001,
+        ),
+    ])
+}
+
 fn units(n: usize) -> Vec<MoneyTail> {
     (0..n)
         .map(|_| {
@@ -181,7 +199,11 @@ async fn an_unknown_outcome_re_drives_the_same_rows_and_never_duplicates_the_com
     let first = units(3);
     faults.script([Reply::Lost]);
     assert_eq!(node.flush(&first).await.unwrap(), Flushed::Uncertain);
-    assert_eq!(stored(&store, BUCKET).await, expected(&first), "committed");
+    assert_eq!(
+        stored(&store, BUCKET).await,
+        rows_of_units(WINDOW, 3),
+        "committed"
+    );
     assert_eq!(node.carried(), 3, "the writer does not know: it holds them");
     assert_eq!(node.chunks(), 0, "nothing adopted in doubt");
 
@@ -194,7 +216,7 @@ async fn an_unknown_outcome_re_drives_the_same_rows_and_never_duplicates_the_com
     assert_eq!(sends[0], sends[1], "the identical attempt");
     assert_eq!(
         stored(&store, BUCKET).await,
-        expected(&first),
+        rows_of_units(WINDOW, 3),
         "the unknown outcome added nothing"
     );
     assert_eq!(node.stored_head().await.map(|w| w.seq), Some(taken.seq + 1));
@@ -202,7 +224,7 @@ async fn an_unknown_outcome_re_drives_the_same_rows_and_never_duplicates_the_com
     // Fresh arrivals after it land once, on top.
     let fresh = units(2);
     assert_eq!(node.flush(&fresh).await.unwrap(), Flushed::Applied);
-    assert_eq!(stored(&store, BUCKET).await, expected(&units(5)));
+    assert_eq!(stored(&store, BUCKET).await, rows_of_units(WINDOW, 5));
 }
 
 /// Yesterday's money: `n` units on the window before [`WINDOW`].
@@ -226,10 +248,10 @@ fn yesterday(n: usize) -> Vec<MoneyTail> {
 /// day-old body), against THE REAL WRITER: a batch carrying yesterday's money whose first send
 /// applied with its answer lost, then seven sends answered unknown (nothing applied), is resent
 /// by the writer as the IDENTICAL attempt each tick and applies once; the units that arrived
-/// meanwhile wait behind it and follow in the same tick it decides, once. The store's clock is
-/// the wall clock here, so the attempt's own age is not backdated: what is a day old is the money
-/// (its window); the writer never reads an attempt's age (no age rule exists on the cold path).
-#[tokio::test]
+/// meanwhile wait behind it and follow in the same tick it decides, once. BOTH are a day old:
+/// the money (yesterday's window) and the ATTEMPT (the runtime clock is paused and moved
+/// 24 h + 1 s after the first send, as the source backdates its first send).
+#[tokio::test(start_paused = true)]
 async fn a_day_old_batch_after_eight_unknown_outcomes_resends_the_identical_attempt_and_applies_once(
 ) {
     let (store, faults) = fault_store().await;
@@ -237,6 +259,8 @@ async fn a_day_old_batch_after_eight_unknown_outcomes_resends_the_identical_atte
     faults.script([Reply::Lost]);
     faults.script(std::iter::repeat(Reply::Unknown).take(7));
     assert_eq!(node.flush(&yesterday(2)).await.unwrap(), Flushed::Uncertain);
+    // The ATTEMPT is a day and a second old before it is resent (metering_flush_custody:489).
+    tokio::time::advance(std::time::Duration::from_secs(24 * 60 * 60 + 1)).await;
     for _ in 0..7 {
         assert_eq!(
             node.flush(&units(1)).await.unwrap(),
@@ -269,18 +293,18 @@ async fn a_day_old_batch_after_eight_unknown_outcomes_resends_the_identical_atte
     assert_ne!(sends[9], sends[0], "what waited rides a new attempt");
     assert_eq!(
         stored_at(&store, BUCKET, WINDOW - 86_400).await,
-        expected(&yesterday(2)),
+        rows_of_units(WINDOW - 86_400, 2),
         "yesterday's units, once"
     );
     assert_eq!(node.carried(), 0);
-    assert_eq!(stored(&store, BUCKET).await, expected(&units(7)));
+    assert_eq!(stored(&store, BUCKET).await, rows_of_units(WINDOW, 7));
     assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
     assert_eq!(
         stored_at(&store, BUCKET, WINDOW - 86_400).await,
-        expected(&yesterday(2)),
+        rows_of_units(WINDOW - 86_400, 2),
         "nothing more on yesterday"
     );
-    assert_eq!(stored(&store, BUCKET).await, expected(&units(7)));
+    assert_eq!(stored(&store, BUCKET).await, rows_of_units(WINDOW, 7));
 }
 
 fn requests(cells: &BTreeMap<UsageCell, i128>) -> i128 {
@@ -410,7 +434,7 @@ async fn with_audit_off_each_unit_s_money_rides_alone_and_is_charged_once() {
     let store = crate::real_store::core().await;
     let mut node = Node::fresh(&store, 33).await;
     assert_eq!(node.flush(&pulled).await.unwrap(), Flushed::Applied);
-    assert_eq!(stored(&store, BUCKET).await, expected(&money));
+    assert_eq!(stored(&store, BUCKET).await, rows_of_units(WINDOW, 3));
 }
 
 /// root unit_checkpoint_tests:1322: an unsigned (or refused) audit line changes nothing in the
@@ -459,7 +483,7 @@ async fn units_piled_up_before_a_restart_are_charged_once_after_it() {
         // pile[200..] never left the process.
     }
     drop(store);
-    let committed = expected(&pile[..200]);
+    let committed = rows_of_units(WINDOW, 200);
     for node in [35, 36] {
         let restarted = restart(&faults).await;
         assert!(

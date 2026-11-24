@@ -24,6 +24,7 @@ use crate::governance::batch::seam::{self, Built};
 use crate::governance::batch::{unit_counts, MoneyTail};
 use crate::governance::unit_checkpoint::UnitTarget;
 use crate::host_measurement::{MeasurementBinding, MeasurementContext, MeasurementRuntime};
+use crate::off_path::governance::persistence::node_cells::{Counter, MeterCell};
 use busbar_contract::count::Count;
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::services::Caller;
@@ -105,6 +106,8 @@ async fn cancelled_measurement(r: &Rig) -> (MoneyTail, Vec<UnitTarget>) {
     (money, targets)
 }
 
+/// RED UNTIL THE SWITCH (marker): red on money/DEL-2 alone, green with the switch; it lands ONLY in
+/// the push that carries money/SWITCH (ci/known-failures.txt only shrinks: no entry is added).
 #[tokio::test]
 async fn a_cancelled_measurement_bills_its_last_snapshot_to_its_user_once_across_a_restart() {
     let r = rig().await;
@@ -140,18 +143,15 @@ async fn a_cancelled_measurement_bills_its_last_snapshot_to_its_user_once_across
         let held = stored_at(&store, &target.bucket, target.window).await;
         let widgets: i128 = held
             .iter()
-            .filter(|(cell, _)| {
-                cell.counter
-                    == crate::off_path::governance::persistence::node_cells::Counter::Unit(
-                        "widgets".into(),
-                    )
-            })
+            .filter(|(cell, _)| cell.counter == Counter::Unit("widgets".into()))
             .map(|(_, n)| *n)
             .sum();
         assert_eq!(widgets, whole(8), "bucket {}: once", target.bucket);
     }
 }
 
+/// RED UNTIL THE SWITCH (marker): red on money/DEL-2 alone, green with the switch; it lands ONLY in
+/// the push that carries money/SWITCH (ci/known-failures.txt only shrinks: no entry is added).
 #[tokio::test]
 async fn a_system_measurement_never_lands_on_a_user_budget() {
     let r = rig().await;
@@ -167,20 +167,69 @@ async fn a_system_measurement_never_lands_on_a_user_budget() {
     let op = runtime
         .reserve(&seal, binding(&seal), &context, 1)
         .expect("the cold path meters without unit custody (SW-B3)");
-    op.capture(1, [(0, Count::from(9u64))]).expect("revision 1");
+    op.capture(1, [(0, Count::parse("0.125").expect("exact"))])
+        .expect("revision 1");
     op.released(true);
     let money = merged(capture.take());
-    let touched: BTreeSet<String> = money.cells().map(|(key, _)| key.bucket.clone()).collect();
-    assert!(
-        touched.is_disjoint(&users),
-        "a system measurement moved a user's budget: {touched:?}"
+    assert_eq!(
+        money.cells().count(),
+        0,
+        "a system measurement has no budget target: no cell at all ({:?})",
+        money.cells().collect::<Vec<_>>()
     );
+    let system = |identity: &crate::governance::MeterIdentity| {
+        identity.common.0 != KEY && !users.contains(&identity.common.0)
+    };
     assert!(
-        money.meters().all(|(identity, _)| identity.common.0 != KEY),
+        money.meters().all(|(identity, _)| system(identity)),
         "a system measurement is never metered to a user's key"
     );
+    let metered: i128 = money
+        .meters()
+        .filter_map(|(_, delta)| delta.usage_units.get("widgets").map(|n| n.micros()))
+        .sum();
+    assert_eq!(metered, 125_000, "0.125 widgets metered, once");
+
+    // Committed by THE REAL WRITER; metered 0.125 before and after a restart, no user row.
+    let read = |rows: BTreeMap<MeterCell, i128>| -> i128 {
+        rows.iter()
+            .filter(|(cell, _)| cell.key_id != KEY)
+            .filter(|(cell, _)| cell.counter == Counter::Unit("widgets".into()))
+            .map(|(_, n)| *n)
+            .sum()
+    };
+    let (store, faults) = fault_store().await;
+    let mut node = Node::fresh(&store, 54).await;
+    assert_eq!(
+        node.flush(std::slice::from_ref(&money)).await.unwrap(),
+        Flushed::Applied
+    );
+    assert_eq!(
+        read(stored_meters(&store).await),
+        125_000,
+        "before the restart"
+    );
+    drop(node);
+    drop(store);
+    let store = restart(&faults).await;
+    let mut restarted = Node::fresh(&store, 55).await;
+    assert_eq!(restarted.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(
+        read(stored_meters(&store).await),
+        125_000,
+        "after the restart"
+    );
+    for bucket in &users {
+        assert_eq!(
+            stored(&store, bucket).await,
+            BTreeMap::new(),
+            "system work has no user budget row: {bucket}"
+        );
+    }
 }
 
+/// RED UNTIL THE SWITCH (marker): red on money/DEL-2 alone, green with the switch; it lands ONLY in
+/// the push that carries money/SWITCH (ci/known-failures.txt only shrinks: no entry is added).
 #[tokio::test]
 async fn a_measurement_whose_commit_reply_is_lost_bills_once() {
     let r = rig().await;
@@ -198,13 +247,20 @@ async fn a_measurement_whose_commit_reply_is_lost_bills_once() {
     assert_eq!(sends.len(), 2, "{sends:?}");
     assert_eq!(sends[0], sends[1], "the identical attempt");
     for target in &targets {
+        let held = stored_at(&store, &target.bucket, target.window).await;
+        let mut units: BTreeMap<Counter, i128> = BTreeMap::new();
+        for (cell, n) in &held {
+            if matches!(cell.counter, Counter::Unit(_)) {
+                *units.entry(cell.counter.clone()).or_default() += *n;
+            }
+        }
         assert_eq!(
-            stored_at(&store, &target.bucket, target.window).await,
-            of_bucket(&expected(std::slice::from_ref(&money)), &target.bucket)
-                .into_iter()
-                .filter(|(cell, _)| cell.window == target.window)
-                .collect::<BTreeMap<_, _>>(),
-            "bucket {}: billed once",
+            units,
+            BTreeMap::from([
+                (Counter::Unit("widgets".into()), whole(8)),
+                (Counter::Unit("gadgets".into()), whole(1)),
+            ]),
+            "bucket {}: the last snapshot (8 widgets, 1 gadget) billed once",
             target.bucket
         );
     }

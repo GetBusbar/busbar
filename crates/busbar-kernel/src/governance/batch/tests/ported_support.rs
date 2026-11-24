@@ -4,7 +4,7 @@
 //! SUPPORT FOR THE PORTED MONEY ASSERTIONS (M10 DEL, port first). The custody suites that D1-D5
 //! delete (MONEY-COLD-PATH-DELETION section 4) carry money assertions the cold path must keep. They
 //! are ported here against the batch API that survives the deletion: the tail ([`MoneyTail`]), the
-//! pure fold ([`fold`]), the per-node rows (`node_cells`), the seam's capture and THE REAL MONEY
+//! pure fold (`fold`), the per-node rows (`node_cells`), the seam's capture and THE REAL MONEY
 //! WRITER. Nothing here names the custody book, recovery, fee-debt flights or metering flights, so
 //! these files outlive D1-D5 unchanged.
 //!
@@ -40,7 +40,7 @@ use crate::governance::batch::final_flush::commit::{
     TickOutcome, Watermark, MONEY_WATERMARK,
 };
 use crate::governance::batch::seam::Built;
-use crate::governance::batch::{fold, CellKey, MeterDelta, MoneyTail, Segment, TailEvent};
+use crate::governance::batch::{CellKey, MeterDelta, MoneyTail, Segment, TailEvent};
 use crate::governance::{cohort_tag, metering_bucket, BudgetEra, FeeCharge, GovState};
 use crate::governance::{MeterIdentity, VirtualKey};
 use crate::off_path::governance::persistence::node_cells::{
@@ -176,15 +176,34 @@ pub(super) async fn stored_meters_on(store: &CoreStore, day: u64) -> BTreeMap<Me
         .expect("the rows sum")
 }
 
-/// The usage cells a batch of `tails` must leave in the Store, folded once.
+/// The usage cells `tails` must leave in the Store, each counted once: a PLAIN per-cell sum of
+/// every tail's cells (not the production fold, so a fold bug cannot hide behind it).
 pub(super) fn expected(tails: &[MoneyTail]) -> BTreeMap<UsageCell, i128> {
-    let batch = fold(tails.iter()).expect("the tails fold");
     let mut out = BTreeMap::new();
-    for (key, net) in batch.cells() {
-        *out.entry(usage_cell(key)).or_default() += net;
+    for tail in tails {
+        for (key, delta) in tail.cells() {
+            *out.entry(usage_cell(key)).or_default() += *delta;
+        }
     }
     out.retain(|_, n| *n != 0);
     out
+}
+
+/// A LITERAL expectation: one usage cell of `bucket` in `window`.
+pub(super) fn usage_at(
+    bucket: &str,
+    window: u64,
+    lane: &str,
+    counter: Counter,
+    era: Option<String>,
+) -> UsageCell {
+    UsageCell {
+        bucket: bucket.into(),
+        window,
+        lane: lane.into(),
+        counter,
+        era: era.unwrap_or_default(),
+    }
 }
 
 /// The cells of one bucket only.
@@ -477,6 +496,58 @@ pub(super) async fn rig() -> Rig {
         cost: cost(),
         key: key(KEY),
         store,
+    }
+}
+
+/// The micro-units of spend one whole widget or gadget costs on [`LANE`] under [`priced_rig`].
+pub(super) const MICROS_PER_UNIT: i64 = 1;
+
+/// The rig's groups with a BUDGET limit each (so every bucket of the chain has a spend state),
+/// and a rate card pricing [`LANE`]'s widgets and gadgets at [`MICROS_PER_UNIT`] each.
+fn priced_cost() -> Arc<CostBasis> {
+    let budget = |amount: u64| {
+        let mut limits = per_day(1_000_000);
+        let spend = LimitCfg {
+            metric: LimitMetric::Budget,
+            amount,
+            ..limits[0].clone()
+        };
+        limits.push(spend);
+        limits
+    };
+    let groups = BTreeMap::from([
+        (
+            POOL.to_string(),
+            GroupCfg {
+                parent: None,
+                enabled: true,
+                limits: budget(1_000_000_000),
+                ..Default::default()
+            },
+        ),
+        (
+            GROUP.to_string(),
+            GroupCfg {
+                parent: Some(POOL.into()),
+                enabled: true,
+                limits: budget(1_000_000_000),
+                ..Default::default()
+            },
+        ),
+    ]);
+    let nanos = u64::try_from(MICROS_PER_UNIT).expect("positive") * 1_000;
+    let card = BTreeMap::from([(
+        LANE.to_string(),
+        crate::config::RateEntryCfg::of([("widgets", nanos), ("gadgets", nanos)]),
+    )]);
+    Arc::new(CostBasis::resolve_parts(Some(&card), 0, &groups))
+}
+
+/// [`rig`] under [`priced_cost`].
+pub(super) async fn priced_rig() -> Rig {
+    Rig {
+        cost: priced_cost(),
+        ..rig().await
     }
 }
 

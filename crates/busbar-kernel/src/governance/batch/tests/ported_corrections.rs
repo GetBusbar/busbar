@@ -77,6 +77,8 @@ struct Book {
     metering: BTreeMap<u64, Vec<MeteringRow>>,
     /// Candidates committed.
     applied: usize,
+    /// (row, node) -> (requests, billable requests): the fee dimension, signed per node.
+    fees: BTreeMap<(UsageAddress, String), (i64, i64)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,6 +108,20 @@ impl Book {
             .or_default()
             .entry((lane.to_owned(), unit.to_owned()))
             .or_default() += micros;
+    }
+
+    fn put_fee(&mut self, node: &str, at: &UsageAddress, requests: i64, billable: i64) {
+        let slot = self.fees.entry((at.clone(), node.to_owned())).or_default();
+        slot.0 += requests;
+        slot.1 += billable;
+    }
+
+    /// The summed (requests, billable requests) of a row.
+    fn fee_total(&self, at: &UsageAddress) -> (i64, i64) {
+        self.fees
+            .iter()
+            .filter(|((address, _), _)| address == at)
+            .fold((0, 0), |(r, b), (_, (dr, db))| (r + dr, b + db))
     }
 
     fn node_rows(&self, at: &UsageAddress) -> Vec<(String, Units)> {
@@ -148,9 +164,10 @@ impl Book {
                 *lanes.entry(lane).or_default().entry(unit).or_default() += micros;
             }
         }
+        let (requests, billable) = self.fee_total(at);
         UsageLedger {
-            requests: 0,
-            billable_requests: 0,
+            requests: u64::try_from(requests).expect("requests never below zero"),
+            billable_requests: u64::try_from(billable).expect("billable never below zero"),
             lanes: lanes
                 .into_iter()
                 .map(|(lane, mut usage_units)| {
@@ -248,6 +265,8 @@ struct NodeRows {
     node: &'static str,
     race: Mutex<Option<Race>>,
     commits: AtomicUsize,
+    /// Apply the next commit and lose its reply (an error after the effect).
+    lose_reply: std::sync::atomic::AtomicBool,
 }
 
 impl NodeRows {
@@ -257,6 +276,7 @@ impl NodeRows {
             node,
             race: Mutex::new(None),
             commits: AtomicUsize::new(0),
+            lose_reply: std::sync::atomic::AtomicBool::new(false),
         }
     }
     fn racing(
@@ -297,7 +317,13 @@ impl CorrectionCells for NodeRows {
         if let Some(race) = race {
             race(&mut *held);
         }
-        held.commit(self.node, candidate)
+        let committed = held.commit(self.node, candidate)?;
+        if committed == Commit::Applied && self.lose_reply.swap(false, Ordering::SeqCst) {
+            return Err(RecordStoreError::fixed(
+                "the commit applied; its reply was lost",
+            ));
+        }
+        Ok(committed)
     }
 }
 
@@ -417,11 +443,16 @@ async fn a_future_epoch_is_refused_for_both_signs_and_every_row_is_unchanged() {
 async fn a_correction_racing_usage_a_refund_and_a_window_roll_rebuilds_once_and_keeps_them_all() {
     let now = crate::store::now();
     let shared = legacy_book(units(10), units(10), now);
+    // The fee dimension (ledger_correction_cases:714-747): one admitted, billable request.
+    book(&shared).put_fee("a", &at(KEY, 0), 1, 1);
     let rolled = at(KEY, 86_400);
     let next = rolled.clone();
     let cells = NodeRows::racing(&shared, "b", move |b| {
         b.put("a", &at(KEY, 0), LANE, WIDGETS, units(4));
         b.put("a", &at(KEY, 0), LANE, WIDGETS, units(-1));
+        // Foreign requests (another node) and the refund of the admitted request's fee.
+        b.put_fee("c", &at(KEY, 0), 5, 0);
+        b.put_fee("a", &at(KEY, 0), 0, -1);
         b.put("a", &next, LANE, WIDGETS, units(2));
     });
     let delta = changes(&[(WIDGETS, units(-3))]);
@@ -449,6 +480,11 @@ async fn a_correction_racing_usage_a_refund_and_a_window_roll_rebuilds_once_and_
         "the usage, the refund and the correction, each once"
     );
     assert_eq!(b.count(&rolled, LANE, WIDGETS), units(2), "the new window");
+    assert_eq!(
+        b.fee_total(&at(KEY, 0)),
+        (1 + 5, 0),
+        "the foreign requests and the fee refund are kept; the correction moves no request"
+    );
     assert_eq!(
         b.node_count("a", &at(KEY, 0), LANE, WIDGETS),
         units(13),
@@ -699,7 +735,7 @@ async fn successive_dated_debits_never_use_one_historical_cover_twice() {
     )
     .await;
     assert!(
-        matches!(outcome, Ok(Err(_))),
+        matches!(outcome, Ok(Err(AdjustRefused::Exceeds { .. }))),
         "the cover already used is not used again, and gadgets never cover widgets: {outcome:?}"
     );
     assert_eq!(facts(&shared), before);
@@ -731,15 +767,324 @@ async fn successive_dated_debits_never_use_one_historical_cover_twice() {
     );
 }
 
-// ---- F: the C1 equivalence table, its expected rows FROZEN ----
+/// ledger_correction_tests:22 (the refund floor): a correction that would take a count below zero
+/// is refused whole (the variant `Exceeds`), and nothing is written.
+#[tokio::test]
+async fn a_correction_below_zero_is_refused_whole_and_writes_nothing() {
+    let now = crate::store::now();
+    let shared = legacy_book(units(1), units(10), now);
+    let before = facts(&shared);
+    let delta = changes(&[(WIDGETS, units(-2))]);
+    let outcome = correct(
+        &NodeRows::new(&shared, "b"),
+        OpId::from_parts(33, 1),
+        &legacy(&delta, now),
+        &own(),
+    )
+    .await;
+    assert!(
+        matches!(outcome, Ok(Err(AdjustRefused::Exceeds { .. }))),
+        "{outcome:?}"
+    );
+    assert_eq!(facts(&shared), before, "nothing written");
+    assert_eq!(book(&shared).count(&at(KEY, 0), LANE, WIDGETS), units(1));
+}
+
+/// Two same-timestamp entries' counts on node `a`: `widgets_a` under entry `a`, `widgets_b` under
+/// entry `b`, each with its own metering version today.
+fn two_entry_book(
+    a: RawRateEra,
+    b: RawRateEra,
+    widgets_a: i128,
+    widgets_b: i128,
+    now: u64,
+) -> Shared {
+    let mut book = Book::default();
+    book.keys.insert(KEY.into(), true);
+    book.put("a", &at(KEY, 0), LANE, WIDGETS, widgets_a + widgets_b);
+    let era_row = at(&era_bucket(KEY), 0);
+    for (raw, widgets) in [(a, widgets_a), (b, widgets_b)] {
+        book.put(
+            "a",
+            &era_row,
+            &cohort_lane(BudgetEra::at(raw, now), LANE),
+            WIDGETS,
+            widgets,
+        );
+    }
+    let version = |raw: RawRateEra| raw.entry_id.expect("an entry").metering_version();
+    book.metering.insert(
+        metering_bucket(now),
+        vec![
+            metering_row(KEY, &version(a), widgets_a),
+            metering_row(KEY, &version(b), widgets_b),
+        ],
+    );
+    Arc::new(Mutex::new(book))
+}
+
+/// ledger_correction_cases:1427: an independent entry's refund posts while only the MATCHING
+/// entry's negative is held back: a debit of entry `b` beyond its own counts is refused and moves
+/// nothing, and the debit of entry `a` (same timestamp) applies on `a`'s cohort only.
+#[tokio::test]
+async fn an_independent_entry_s_refund_posts_while_only_the_matching_entry_s_negative_is_refused() {
+    let now = crate::store::now();
+    let a = RawRateEra::entry(0, EntryId([81; 12]));
+    let b = RawRateEra::entry(0, EntryId([82; 12]));
+    let shared = two_entry_book(a, b, units(3), units(1), now);
+    let era_row = at(&era_bucket(KEY), 0);
+    let (lane_a, lane_b) = (
+        cohort_lane(BudgetEra::at(a, now), LANE),
+        cohort_lane(BudgetEra::at(b, now), LANE),
+    );
+    let over = changes(&[(WIDGETS, units(-2))]);
+    let before = facts(&shared);
+    let refused = correct(
+        &NodeRows::new(&shared, "b"),
+        OpId::from_parts(33, 2),
+        &entry(b, &over, now),
+        &own(),
+    )
+    .await;
+    assert!(
+        matches!(refused, Ok(Err(AdjustRefused::Exceeds { .. }))),
+        "entry b holds 1: {refused:?}"
+    );
+    assert_eq!(
+        facts(&shared),
+        before,
+        "the matching entry's negative moved nothing"
+    );
+    let refund = changes(&[(WIDGETS, units(-2))]);
+    let posted = correct(
+        &NodeRows::new(&shared, "b"),
+        OpId::from_parts(33, 3),
+        &entry(a, &refund, now),
+        &own(),
+    )
+    .await;
+    assert!(
+        matches!(posted, Ok(Ok(CorrectionOutcome::Applied(_)))),
+        "{posted:?}"
+    );
+    let book = book(&shared);
+    assert_eq!(
+        book.count(&era_row, &lane_a, WIDGETS),
+        units(1),
+        "entry a: 3 - 2"
+    );
+    assert_eq!(
+        book.count(&era_row, &lane_b, WIDGETS),
+        units(1),
+        "entry b untouched"
+    );
+    assert_eq!(book.count(&at(KEY, 0), LANE, WIDGETS), units(2));
+}
+
+/// ledger_correction_cases:1092: a correction that LANDED is not applied again by a restarted
+/// process retrying the same operation, and the foreign basis written since (another node's new
+/// usage) is kept: the receipt answers AlreadyApplied.
+#[tokio::test]
+async fn a_landed_correction_retried_after_a_restart_keeps_the_foreign_basis_and_applies_once() {
+    let now = crate::store::now();
+    let shared = legacy_book(units(10), units(10), now);
+    let op = OpId::from_parts(33, 4);
+    let delta = changes(&[(WIDGETS, units(-4))]);
+    let first = correct(
+        &NodeRows::new(&shared, "b"),
+        op,
+        &legacy(&delta, now),
+        &own(),
+    )
+    .await;
+    assert!(
+        matches!(first, Ok(Ok(CorrectionOutcome::Applied(_)))),
+        "{first:?}"
+    );
+    // Another node lands new usage; then the restarted process (new cells) retries the operation.
+    book(&shared).put("c", &at(KEY, 0), LANE, WIDGETS, units(5));
+    let retried = correct(
+        &NodeRows::new(&shared, "b"),
+        op,
+        &legacy(&delta, now),
+        &own(),
+    )
+    .await;
+    assert!(
+        matches!(retried, Ok(Ok(CorrectionOutcome::AlreadyApplied))),
+        "{retried:?}"
+    );
+    let book = book(&shared);
+    assert_eq!(book.applied, 1, "applied once");
+    assert_eq!(
+        book.count(&at(KEY, 0), LANE, WIDGETS),
+        units(10 - 4 + 5),
+        "the correction once, the foreign usage kept"
+    );
+    assert_eq!(book.node_count("c", &at(KEY, 0), LANE, WIDGETS), units(5));
+}
+
+/// ledger_correction_cases:1186: the commit applies and its reply is lost; the retry of the same
+/// operation finds its receipt and applies nothing more (no second effect, no replay of rows).
+#[tokio::test]
+async fn a_correction_whose_reply_is_lost_is_found_by_its_receipt_and_applies_once() {
+    let now = crate::store::now();
+    let shared = legacy_book(units(10), units(10), now);
+    let op = OpId::from_parts(33, 5);
+    let delta = changes(&[(WIDGETS, units(-3))]);
+    let cells = NodeRows::new(&shared, "b");
+    cells.lose_reply.store(true, Ordering::SeqCst);
+    let lost = correct(&cells, op, &legacy(&delta, now), &own()).await;
+    assert!(lost.is_err(), "the reply was lost: {lost:?}");
+    assert_eq!(book(&shared).applied, 1, "it applied");
+    let retried = correct(&cells, op, &legacy(&delta, now), &own()).await;
+    assert!(
+        matches!(retried, Ok(Ok(CorrectionOutcome::AlreadyApplied))),
+        "{retried:?}"
+    );
+    let book = book(&shared);
+    assert_eq!(book.applied, 1, "applied once");
+    assert_eq!(book.receipts.len(), 1);
+    assert_eq!(book.count(&at(KEY, 0), LANE, WIDGETS), units(7));
+    assert_eq!(book.node_count("b", &at(KEY, 0), LANE, WIDGETS), units(-3));
+}
+
+// ---- B8, the cover rules themselves (exact_debt_recovery_math:188, :206, :232): the SAME kept
+// function (`SegmentedUsage::take_negatives_with_undated_cover`, exact_debt.rs 1-539, which the
+// deletion keeps), so these ports are the source's assertions verbatim. ----
+
+mod cover {
+    use crate::governance::exact_debt::{SegmentedUsage, UsageSegment};
+    use crate::governance::{cohort_tag, BudgetEra, SECS_PER_DAY};
+    use busbar_kernel_ledger::cost::RawRateEra;
+
+    fn era(day: Option<u64>) -> Option<String> {
+        day.map(|day| cohort_tag(BudgetEra::at(RawRateEra::legacy(0), day * SECS_PER_DAY)))
+    }
+    fn fee(day: Option<u64>) -> UsageSegment {
+        UsageSegment::Fee(era(day))
+    }
+    fn units(lane: &str, unit: &str, day: Option<u64>) -> UsageSegment {
+        UsageSegment::Unit {
+            lane: lane.into(),
+            unit: unit.into(),
+            era: era(day),
+        }
+    }
+    fn segments(rows: &[(UsageSegment, i128)]) -> SegmentedUsage {
+        SegmentedUsage(rows.iter().cloned().collect())
+    }
+    fn at(usage: &SegmentedUsage, segment: &UsageSegment) -> i128 {
+        usage.0.get(segment).copied().unwrap_or(0)
+    }
+
+    /// :188: two dated refunds of two days share one undated capacity, never using it twice.
+    #[test]
+    fn dated_refunds_of_two_days_share_one_undated_capacity_without_double_use() {
+        let capacity = segments(&[(fee(None), 5)]);
+        let mut refund = segments(&[(fee(Some(1)), -3), (fee(Some(2)), -4)]);
+        let held = refund.take_negatives_with_undated_cover(&capacity);
+        assert_eq!(at(&held, &fee(Some(1))) + at(&held, &fee(Some(2))), -5);
+        assert_eq!(at(&held, &fee(Some(1))), -3);
+        assert_eq!(at(&held, &fee(Some(2))), -2);
+        assert_eq!(at(&held, &fee(None)), 0, "held debt keeps its own day");
+        assert_eq!(at(&refund, &fee(Some(1))), 0);
+        assert_eq!(at(&refund, &fee(Some(2))), -2, "the rest is released");
+        assert_eq!(
+            at(&capacity, &fee(None)),
+            5,
+            "the capacity itself is not changed"
+        );
+    }
+
+    /// :206: a day's own capacity is used before the undated one, and never the reverse.
+    #[test]
+    fn dated_capacity_holds_its_own_day_before_undated_capacity_and_never_the_reverse() {
+        let capacity = segments(&[(fee(Some(1)), 3), (fee(None), 2)]);
+        let mut refund = segments(&[(fee(Some(1)), -3), (fee(None), -2)]);
+        let held = refund.take_negatives_with_undated_cover(&capacity);
+        assert_eq!(at(&held, &fee(Some(1))), -3);
+        assert_eq!(at(&held, &fee(None)), -2);
+        assert!(refund.is_zero());
+        let capacity = segments(&[(fee(None), 2)]);
+        let mut refund = segments(&[(fee(Some(1)), -2), (fee(None), -2)]);
+        let held = refund.take_negatives_with_undated_cover(&capacity);
+        assert_eq!(
+            at(&held, &fee(None)),
+            -2,
+            "the undated negative is served first"
+        );
+        assert_eq!(at(&held, &fee(Some(1))), 0);
+        assert_eq!(at(&refund, &fee(Some(1))), -2);
+        let capacity = segments(&[(fee(Some(1)), 5)]);
+        let mut refund = segments(&[(fee(None), -2), (fee(Some(2)), -2)]);
+        assert!(
+            refund
+                .take_negatives_with_undated_cover(&capacity)
+                .is_zero(),
+            "dated capacity never holds an undated negative, nor another day's"
+        );
+        assert_eq!(at(&refund, &fee(None)), -2);
+        assert_eq!(at(&refund, &fee(Some(2))), -2);
+    }
+
+    /// :232: a dated unit refund falls back only to the undated capacity of the SAME lane and unit
+    /// (another lane's, another unit's and the fee's capacity are never used).
+    #[test]
+    fn dated_unit_refund_falls_back_only_to_undated_capacity_of_the_same_lane_and_unit() {
+        let capacity = segments(&[
+            (units("widget-lane", "widgets", Some(1)), 1),
+            (units("widget-lane", "widgets", None), 3),
+            (units("widget-lane", "gadgets", None), 10),
+            (units("other-lane", "widgets", None), 10),
+            (fee(None), 10),
+        ]);
+        let mut refund = segments(&[(units("widget-lane", "widgets", Some(1)), -6)]);
+        let held = refund.take_negatives_with_undated_cover(&capacity);
+        assert_eq!(at(&held, &units("widget-lane", "widgets", Some(1))), -4);
+        assert_eq!(at(&refund, &units("widget-lane", "widgets", Some(1))), -2);
+        let mut exact = segments(&[(units("widget-lane", "widgets", Some(1)), -6)]);
+        assert_eq!(
+            at(
+                &exact.take_negatives(Some(&capacity)),
+                &units("widget-lane", "widgets", Some(1))
+            ),
+            -1,
+            "without cover the segments stay disjoint"
+        );
+    }
+}
+
+// ---- F: the C1 equivalence table, its OUTPUT frozen (rows, refusal variant, metering) ----
 
 struct Case {
     historical: i128,
     dated: i128,
     metered: i128,
     changes: &'static [(&'static str, i128)],
+    /// The frozen answer: `None` = applied; else the refusal variant.
+    refused: Option<Refused>,
     /// The frozen rows after the correction: (row, lane, unit) -> micros, as named by `Row`.
     rows: &'static [(Row, &'static str, i128)],
+}
+
+/// The refusal variants the table's cases answer (the source cases' comments name each).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refused {
+    Exceeds,
+    Unplaced,
+    Empty,
+}
+
+impl Refused {
+    fn of(refusal: &AdjustRefused) -> Option<Self> {
+        match refusal {
+            AdjustRefused::Exceeds { .. } => Some(Self::Exceeds),
+            AdjustRefused::Unplaced { .. } => Some(Self::Unplaced),
+            AdjustRefused::Empty => Some(Self::Empty),
+            _ => None,
+        }
+    }
 }
 
 /// The rows a case names (resolved per key at run time).
@@ -757,8 +1102,12 @@ enum Row {
     Up,
 }
 
-/// correction_candidate_tests.rs `CASES` (same order, same inputs), with today's path's rows
-/// after each, frozen. A refused case keeps its seeded rows.
+/// correction_candidate_tests.rs `CASES` (same order, same inputs; each comment is the source
+/// case's), with the rows after each, the answer (applied, or the refusal VARIANT), and the day's
+/// metering (unchanged by every case: a correction writes adjustment rows, never metering). A
+/// refused case keeps its seeded rows. `todays_path_produces_the_frozen_table` holds today's path
+/// to exactly these while it exists; `the_c1_table_s_rows_are_frozen` holds the cold path to them
+/// forever.
 const CASES: &[Case] = &[
     // A debit drains the dated day first.
     Case {
@@ -766,6 +1115,7 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(10),
         changes: &[(WIDGETS, units(-2))],
+        refused: None,
         rows: &[
             (Row::Plain, WIDGETS, units(8)),
             (Row::Historical, WIDGETS, units(7)),
@@ -779,6 +1129,7 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(10),
         changes: &[(WIDGETS, units(-5))],
+        refused: None,
         rows: &[
             (Row::Plain, WIDGETS, units(5)),
             (Row::Historical, WIDGETS, units(5)),
@@ -791,6 +1142,7 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(10),
         changes: &[(WIDGETS, units(4))],
+        refused: None,
         rows: &[
             (Row::Plain, WIDGETS, units(14)),
             (Row::Historical, WIDGETS, units(7)),
@@ -798,24 +1150,26 @@ const CASES: &[Case] = &[
             (Row::Up, WIDGETS, units(4)),
         ],
     },
-    // Exceeds on the bucket: unchanged.
+    // Exceeds on the bucket.
     Case {
         historical: units(7),
         dated: units(3),
         metered: units(20),
         changes: &[(WIDGETS, units(-11))],
+        refused: Some(Refused::Exceeds),
         rows: &[
             (Row::Plain, WIDGETS, units(10)),
             (Row::Historical, WIDGETS, units(7)),
             (Row::Today, WIDGETS, units(3)),
         ],
     },
-    // Exceeds on the day's metering: unchanged.
+    // Exceeds on the day's metering.
     Case {
         historical: units(7),
         dated: units(3),
         metered: units(5),
         changes: &[(WIDGETS, units(-6))],
+        refused: Some(Refused::Exceeds),
         rows: &[
             (Row::Plain, WIDGETS, units(10)),
             (Row::Historical, WIDGETS, units(7)),
@@ -828,6 +1182,7 @@ const CASES: &[Case] = &[
         dated: units(3),
         metered: units(10),
         changes: &[(WIDGETS, -2_500_000), (GADGETS, 1_500_000)],
+        refused: None,
         rows: &[
             (Row::Plain, WIDGETS, 7_500_000),
             (Row::Plain, GADGETS, 1_500_000),
@@ -838,20 +1193,22 @@ const CASES: &[Case] = &[
             (Row::Up, GADGETS, 1_500_000),
         ],
     },
-    // Unplaced: the window holds no segment of the lane: nothing.
+    // Unplaced: the window holds no segment of the lane.
     Case {
         historical: 0,
         dated: 0,
         metered: units(5),
         changes: &[(WIDGETS, units(-1))],
+        refused: Some(Refused::Unplaced),
         rows: &[],
     },
-    // Empty: unchanged.
+    // Empty.
     Case {
         historical: units(7),
         dated: units(3),
         metered: units(10),
         changes: &[(WIDGETS, 0)],
+        refused: Some(Refused::Empty),
         rows: &[
             (Row::Plain, WIDGETS, units(10)),
             (Row::Historical, WIDGETS, units(7)),
@@ -860,9 +1217,61 @@ const CASES: &[Case] = &[
     },
 ];
 
+/// The table's entry era.
+fn table_era() -> RawRateEra {
+    RawRateEra::entry(0, EntryId([91; 12]))
+}
+
+/// The frozen rows of `case`, by (address, lane, unit), resolved for `now`.
+fn frozen_rows(case: &Case, now: u64) -> BTreeMap<(UsageAddress, String, String), i128> {
+    let raw = table_era();
+    let day = metering_bucket(now);
+    let slot = adjustment_slot(KEY, LANE, raw);
+    let name = |row: Row| -> (UsageAddress, String) {
+        match row {
+            Row::Plain => (at(KEY, 0), LANE.to_owned()),
+            Row::Historical => (
+                at(&era_bucket(KEY), 0),
+                cohort_lane(BudgetEra::from(raw), LANE),
+            ),
+            Row::Today => (
+                at(&era_bucket(KEY), 0),
+                cohort_lane(BudgetEra::at(raw, now), LANE),
+            ),
+            Row::Down => (at(ADJUST_DOWN_BUCKET, day), slot.clone()),
+            Row::Up => (at(ADJUST_UP_BUCKET, day), slot.clone()),
+        }
+    };
+    case.rows
+        .iter()
+        .map(|(row, unit, micros)| {
+            let (address, lane) = name(*row);
+            ((address, lane, (*unit).to_owned()), *micros)
+        })
+        .collect()
+}
+
+/// The answer as the table freezes it.
+fn answered(outcome: &Result<(), AdjustRefused>) -> Result<(), Option<Refused>> {
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(refusal) => Err(Refused::of(refusal)),
+    }
+}
+
+/// The frozen answer of `case`.
+fn frozen_answer(case: &Case) -> Result<(), Option<Refused>> {
+    match case.refused {
+        None => Ok(()),
+        Some(refused) => Err(Some(refused)),
+    }
+}
+
+/// THE COLD PATH holds the table forever: the per-node candidate's rows, refusal variant and the
+/// day's metering are exactly the frozen ones.
 #[tokio::test]
 async fn the_c1_table_s_rows_are_frozen() {
-    let raw = RawRateEra::entry(0, EntryId([91; 12]));
+    let raw = table_era();
     let version = EntryId([91; 12]).metering_version();
     for (index, case) in CASES.iter().enumerate() {
         let now = crate::store::now();
@@ -875,41 +1284,164 @@ async fn the_c1_table_s_rows_are_frozen() {
             now,
         );
         let delta = changes(case.changes);
-        let _ = correct(
+        let outcome = correct(
             &NodeRows::new(&shared, "b"),
             OpId::from_parts(32, u64::try_from(index).expect("a small index")),
             &entry(raw, &delta, now),
             &own(),
         )
-        .await;
-        let slot = adjustment_slot(KEY, LANE, raw);
-        let name = |row: Row| -> (UsageAddress, String) {
-            match row {
-                Row::Plain => (at(KEY, 0), LANE.to_owned()),
-                Row::Historical => (
-                    at(&era_bucket(KEY), 0),
-                    cohort_lane(BudgetEra::from(raw), LANE),
-                ),
-                Row::Today => (
-                    at(&era_bucket(KEY), 0),
-                    cohort_lane(BudgetEra::at(raw, now), LANE),
-                ),
-                Row::Down => (at(ADJUST_DOWN_BUCKET, day), slot.clone()),
-                Row::Up => (at(ADJUST_UP_BUCKET, day), slot.clone()),
-            }
-        };
-        let frozen: BTreeMap<(UsageAddress, String, String), i128> = case
-            .rows
-            .iter()
-            .map(|(row, unit, micros)| {
-                let (address, lane) = name(*row);
-                ((address, lane, (*unit).to_owned()), *micros)
-            })
-            .collect();
+        .await
+        .expect("the per-node layout reads");
+        let outcome = outcome.map(|applied| {
+            assert!(
+                matches!(applied, CorrectionOutcome::Applied(_)),
+                "case {index}: {applied:?}"
+            );
+        });
+        assert_eq!(
+            answered(&outcome),
+            frozen_answer(case),
+            "case {index}: the frozen answer ({outcome:?})"
+        );
         assert_eq!(
             book(&shared).view(),
-            frozen,
+            frozen_rows(case, now),
             "case {index}: the frozen rows"
+        );
+        assert_eq!(
+            book(&shared).metering_of(day, KEY),
+            vec![metering_row(KEY, &version, case.metered)],
+            "case {index}: the day's metering, unchanged"
+        );
+    }
+}
+
+/// TODAY'S PATH (the custody correction, `GovState::correct_usage`) produces exactly the frozen
+/// table: the same rows, the same refusal VARIANT, the same day's metering. This is the capture
+/// of the old path's output while both paths exist (designer ruling 5, CHANGE round 3 item 4);
+/// it is deleted at D4 with `correct_usage` (tools/money-deletion/d1-d5.sh, D4 MANUAL), and the
+/// cold-path test above keeps the table. The Empty case is answered by the pre-check both paths
+/// share (`adjust_usage_exact_action_async`: no non-zero delta) before either is reached.
+#[tokio::test]
+async fn todays_path_produces_the_frozen_table() {
+    use crate::cost::CostBasis;
+    use crate::governance::GovState;
+    use busbar_contract::records::{LaneTokensDelta, MeteringDelta, UsageDelta, VirtualKey};
+
+    let raw = table_era();
+    let version = EntryId([91; 12]).metering_version();
+    let lane_delta = |lanes: &[(String, i128)]| UsageDelta {
+        lanes: lanes
+            .iter()
+            .filter(|(_, micros)| *micros != 0)
+            .map(|(lane, micros)| LaneTokensDelta {
+                scale: COUNT_SCALE,
+                lane: lane.clone(),
+                usage_units: BTreeMap::from([(WIDGETS.to_owned(), *micros)]),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    for (index, case) in CASES.iter().enumerate() {
+        let store = crate::real_store::core().await;
+        let gov = GovState::new_with_core(store.clone(), None, None)
+            .await
+            .expect("a native store");
+        let key = VirtualKey {
+            id: KEY.into(),
+            generation_hash: format!("h:{KEY}"),
+            name: KEY.into(),
+            enabled: true,
+            revision: 1,
+            ..Default::default()
+        };
+        store.identity().put_key(&key).await.expect("key persists");
+        let cost = CostBasis::resolve_parts(None, 0, &BTreeMap::new());
+        let now = crate::store::now();
+        let day = metering_bucket(now);
+        let plain = case.historical + case.dated;
+        if plain != 0 {
+            store
+                .ledger()
+                .add_usage(KEY, 0, &lane_delta(&[(LANE.to_owned(), plain)]))
+                .await
+                .expect("plain row");
+            store
+                .ledger()
+                .add_usage(
+                    &era_bucket(KEY),
+                    0,
+                    &lane_delta(&[
+                        (cohort_lane(BudgetEra::from(raw), LANE), case.historical),
+                        (cohort_lane(BudgetEra::at(raw, now), LANE), case.dated),
+                    ]),
+                )
+                .await
+                .expect("dated row");
+        }
+        store
+            .ledger()
+            .add_metering(&MeteringDelta {
+                pricing: None,
+                scale: COUNT_SCALE,
+                key_id: KEY.into(),
+                bucket: day,
+                lane: LANE.into(),
+                provider: String::new(),
+                requests: 1,
+                billable_requests: 1,
+                key_group_at_use: String::new(),
+                pricing_version: version.clone(),
+                priced_from_ms: 0,
+                usage_units: BTreeMap::from([(WIDGETS.to_owned(), case.metered)]),
+            })
+            .await
+            .expect("metering row");
+        let metering_before = store.ledger().list_metering(day).await.expect("metering");
+        let delta = changes(case.changes);
+        let adjustment = entry(raw, &delta, now);
+        let outcome = if delta.values().all(|count| *count == Count::ZERO) {
+            Err(AdjustRefused::Empty)
+        } else {
+            gov.correct_usage(&cost, &adjustment, day, None)
+                .await
+                .expect("today's path reads")
+        };
+        assert_eq!(
+            answered(&outcome),
+            frozen_answer(case),
+            "case {index}: today's answer ({outcome:?})"
+        );
+        let mut rows: BTreeMap<(UsageAddress, String, String), i128> = BTreeMap::new();
+        for address in [
+            at(KEY, 0),
+            at(&era_bucket(KEY), 0),
+            at(ADJUST_UP_BUCKET, day),
+            at(ADJUST_DOWN_BUCKET, day),
+        ] {
+            let row = store
+                .ledger()
+                .get_usage(&address.bucket_id, address.window_start)
+                .await
+                .expect("row");
+            for lane in row.lanes {
+                for (unit, n) in lane.usage_units {
+                    let micros = Count::from_stored(n, lane.scale)
+                        .expect("a stored count")
+                        .micros();
+                    if micros != 0 {
+                        *rows
+                            .entry((address.clone(), lane.lane.clone(), unit))
+                            .or_default() += micros;
+                    }
+                }
+            }
+        }
+        assert_eq!(rows, frozen_rows(case, now), "case {index}: today's rows");
+        assert_eq!(
+            store.ledger().list_metering(day).await.expect("metering"),
+            metering_before,
+            "case {index}: today's path leaves the day's metering unchanged"
         );
     }
 }
