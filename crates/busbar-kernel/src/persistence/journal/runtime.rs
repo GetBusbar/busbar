@@ -318,6 +318,12 @@ pub struct RuntimeJournal {
     progress: tokio::sync::watch::Sender<Progress>,
     /// Confirmations that fell back to the publication driver (SHUTDOWN-HANG F1, counted).
     lane_fallbacks: std::sync::atomic::AtomicU64,
+    /// Groups the store refused with no effect (`Refused` or `Overloaded` on a first send: a
+    /// capacity refusal, or a candidate above the store's accepted size). A store accepting less
+    /// than it declares stalls the journal on such a group; it is counted and alarmed (AF2 F1).
+    refused_groups: std::sync::atomic::AtomicU64,
+    /// Whether the current run of such refusals was logged (cleared by the next Applied group).
+    refusal_logged: AtomicBool,
     /// `Some` only on an Ephemeral journal, the only kind a cut ever touches (§3.9 floor (d)).
     pins: Option<Arc<Pins>>,
     /// Whether the one [`JournalCut`] has been handed out.
@@ -447,6 +453,8 @@ impl RuntimeJournal {
             driving: tokio::sync::Mutex::new(()),
             progress: tokio::sync::watch::Sender::new(Progress::default()),
             lane_fallbacks: std::sync::atomic::AtomicU64::new(0),
+            refused_groups: std::sync::atomic::AtomicU64::new(0),
+            refusal_logged: AtomicBool::new(false),
             pins: ephemeral.then(|| Arc::new(Pins::default())),
             cut_taken: AtomicBool::new(false),
             locate_truncated: std::sync::atomic::AtomicU64::new(0),
@@ -1433,6 +1441,42 @@ impl RuntimeJournal {
         Ok(original)
     }
 
+    /// Groups the store refused with no effect since this journal opened (AF2 F1): a store
+    /// instance accepting less than it declares refuses the same group on every flush, so the
+    /// journal stalls (money is refused after the stall limit, nothing is lost or doubled).
+    pub fn refused_groups(&self) -> u64 {
+        self.refused_groups
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Count a group the store refused with no effect and log the first of a run of them (the
+    /// next Applied group re-arms the log). The log carries no catalog code yet: NEEDS one from
+    /// DIAG (ledger-M10-J3).
+    fn refused_group(
+        &self,
+        failure: busbar_contract::persistence::Failure,
+        group: &[Arc<StagedRun>],
+    ) {
+        let refused = self
+            .refused_groups
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(1);
+        if !self
+            .refusal_logged
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            let bytes: usize = group.iter().map(|run| run.bytes).sum();
+            tracing::error!(
+                node = self.node,
+                ?failure,
+                runs = group.len(),
+                bytes,
+                refused,
+                "the store refused a journal group with no effect (its accepted request size may be below the bound it declares); the journal retries it every flush and stalls until the store accepts it"
+            );
+        }
+    }
+
     /// Test probe: confirmations that fell back to the publication driver.
     #[cfg(test)]
     pub(crate) fn lane_fallbacks(&self) -> u64 {
@@ -1528,6 +1572,8 @@ impl RuntimeJournal {
                     // built from unchanged verified frame headers/digests before
                     // the first submit (`take_group`). The old full proof and
                     // native H/O CAS establish its ancestry.
+                    self.refusal_logged
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
                     let verified = Arc::new(VerifiedHead {
                         dataset: proof.dataset,
                         node: proof.node,
@@ -1587,6 +1633,13 @@ impl RuntimeJournal {
                     return Err(self.fail(&mut state, RuntimeError::Conflict));
                 }
                 super::super::commit::SubmitResult::NoEffect(error) => {
+                    if matches!(
+                        error,
+                        busbar_contract::persistence::Failure::Refused
+                            | busbar_contract::persistence::Failure::Overloaded
+                    ) {
+                        self.refused_group(error, &group);
+                    }
                     return Err(RuntimeError::Backend(error));
                 }
                 super::super::commit::SubmitResult::Reconcile => {
