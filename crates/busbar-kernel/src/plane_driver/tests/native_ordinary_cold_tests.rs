@@ -385,3 +385,52 @@ async fn the_cold_ordinary_receipt_is_the_batch_commit_not_the_transfer() {
     assert!(!fresh.slot.mark_tail_committed());
     assert!(!fresh.slot.tail_committed());
 }
+
+/// M10 net at end (designer rule; B2E `AdmitGrant::end_charge_in_tail`): the admission's fee is
+/// reported by its last unit's end, inside that end, so on the cold path it nets into the unit's
+/// ONE end tail: +1 on a 2xx, 0 once refunded. Nothing is built at admission, and nothing more when
+/// every other holder of the grant (the slot's request, the money owner) goes: no Alone tail.
+#[tokio::test]
+async fn the_cold_terminal_nets_the_admission_fee_into_its_one_end_tail() {
+    use crate::governance::batch::{fee_count, Segment};
+    for (unit, status, fee) in [(330u64, 200u32, 1i128), (331, 502, 0)] {
+        let capture = seam::capture();
+        let rig = classed_rig(unit).await;
+        assert!(
+            capture.take().is_empty(),
+            "{status}: an admission builds nothing before its end"
+        );
+        rig.money.dialled(&unit_ctx(&rig));
+        rig.slot
+            .request_terminal(&rig.admitted, ended(status))
+            .unwrap();
+        assert!(matches!(
+            rig.money.drive_ordinary_terminal_cold(&rig.slot),
+            Ok(true)
+        ));
+        // Every other holder of the admission's grant goes now.
+        drop(rig);
+        let built = capture.take();
+        drop(capture);
+        assert_eq!(built.len(), 1, "{status}: ONE tail, no Alone: {built:?}");
+        let Built { event, tail } = built.into_iter().next().unwrap();
+        assert_eq!(event, TailEvent::UnitEnd { unit }, "{status}");
+        let tail = tail.unwrap_or_else(|error| panic!("{status}: tail refused: {error}"));
+        let charged: Vec<(String, u64)> = tail
+            .cells()
+            .filter(|(key, _)| key.segment == Segment::Requests)
+            .map(|(key, _)| (key.bucket.clone(), key.window))
+            .collect();
+        assert!(
+            !charged.is_empty(),
+            "{status}: the admission's request rides the end tail: {tail:?}"
+        );
+        for (bucket, window) in &charged {
+            assert_eq!(
+                fee_count(&tail, bucket, *window),
+                fee,
+                "{status}: the fee on {bucket}@{window}, netted at the end"
+            );
+        }
+    }
+}
