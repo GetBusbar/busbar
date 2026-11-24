@@ -349,3 +349,253 @@ pub(crate) fn fixture_plane_units_once() {
         crate::governance::units::publish(vec![fixture_unit_sum(FIXTURE_PLANE, true)].leak());
     });
 }
+
+/// DIAG-SETTLE (diagnostic, remove once pinned): settlement throughput of the unit checkpoint
+/// flusher. Test builds only (`cfg(any(test, feature = "test-support"))`); the flusher pass and its
+/// batches call it, never the request path. About once a second, while finished units await
+/// settlement, one line goes to stderr:
+///
+/// `DIAG-SETTLE window_ms=<> backlog=<now> backlog_start=<> arrived=<settled + backlog change>
+/// settled=<units removed after R, plus memory-selected> arrive_per_s=<> settle_per_s=<>
+/// passes=<> pass_ms_sum=<> pass_ms_max=<> busy_pct=<pass time / window> batches=<> items=<>
+/// terminal=<terminal items reaching T> awaiting_reader=<> store_rt=<process-wide, whole window>
+/// store_rt_flush=<inside flusher passes> rt_per_settled=<store_rt_flush / settled>
+/// phase.<P|T|VK2|Rrefresh|R|lock>=ms:<>,rt:<>,n:<items in>,failed:<> ops=[<state>:<count>,..]
+/// err.<phase>="<first error of the window>"`
+///
+/// `phase.T.replay` (inside T) counts the receipt restore's full selection replays (every
+/// recovery head of this node walked and verified): `n` replays, `failed` = replays that errored.
+/// With R0 a live batch takes one; a recovered unit, a refused keep's re-read or a failed batch
+/// replay take one per operation.
+/// `ops` is each terminal operation's recovery state after the drive (V-K2): `Settled`, `Applied`,
+/// `LandedUnknown`, `Intent/sent_here`, `Intent/not_sent_here`, or `none` (no custody entry).
+/// Store round trips are `busbar_contract::work_count` (the store adapter's counter), so a
+/// phase's count also holds whatever else hit the store while it ran.
+#[cfg(any(test, feature = "test-support"))]
+pub mod diag_settle {
+    use std::collections::BTreeMap;
+    use std::fmt::Write as _;
+    use std::sync::{Mutex, PoisonError};
+    use std::time::Instant;
+
+    const WINDOW_MS: u128 = 1000;
+
+    #[derive(Clone, Copy, Default)]
+    struct PhaseSum {
+        ms: u128,
+        rt: u64,
+        n: u64,
+        failed: u64,
+    }
+
+    struct Window {
+        began: Option<Instant>,
+        backlog_start: u64,
+        rt_start: u64,
+        passes: u64,
+        pass_ms_sum: u128,
+        pass_ms_max: u128,
+        rt_flush: u64,
+        batches: u64,
+        items: u64,
+        terminal: u64,
+        awaiting_reader: u64,
+        settled: u64,
+        phases: BTreeMap<&'static str, PhaseSum>,
+        ops: BTreeMap<String, u64>,
+        errors: BTreeMap<&'static str, String>,
+    }
+
+    impl Window {
+        const fn new() -> Self {
+            Self {
+                began: None,
+                backlog_start: 0,
+                rt_start: 0,
+                passes: 0,
+                pass_ms_sum: 0,
+                pass_ms_max: 0,
+                rt_flush: 0,
+                batches: 0,
+                items: 0,
+                terminal: 0,
+                awaiting_reader: 0,
+                settled: 0,
+                phases: BTreeMap::new(),
+                ops: BTreeMap::new(),
+                errors: BTreeMap::new(),
+            }
+        }
+    }
+
+    static WINDOW: Mutex<Window> = Mutex::new(Window::new());
+
+    fn with<R>(f: impl FnOnce(&mut Window) -> R) -> R {
+        f(&mut WINDOW.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The store adapter's round trips so far, process-wide.
+    pub fn store_rt() -> u64 {
+        busbar_contract::work_count::Tally::now().store_round_trips
+    }
+
+    /// One timed span of the flusher (a pass or one phase of a batch).
+    pub struct Span {
+        name: &'static str,
+        at: Instant,
+        rt: u64,
+    }
+
+    impl Span {
+        pub fn start(name: &'static str) -> Self {
+            Self {
+                name,
+                at: Instant::now(),
+                rt: store_rt(),
+            }
+        }
+
+        /// Close a batch phase: `n` items went in, `failed` of them failed in it.
+        pub fn phase(self, n: usize, failed: usize) {
+            let ms = self.at.elapsed().as_millis();
+            let rt = store_rt().wrapping_sub(self.rt);
+            with(|w| {
+                let sum = w.phases.entry(self.name).or_default();
+                sum.ms += ms;
+                sum.rt += rt;
+                sum.n += n as u64;
+                sum.failed += failed as u64;
+            });
+        }
+
+        /// Close a whole flusher pass.
+        pub fn pass(self) {
+            let ms = self.at.elapsed().as_millis();
+            let rt = store_rt().wrapping_sub(self.rt);
+            with(|w| {
+                w.passes += 1;
+                w.pass_ms_sum += ms;
+                w.pass_ms_max = w.pass_ms_max.max(ms);
+                w.rt_flush += rt;
+            });
+        }
+    }
+
+    /// One batch entered the flusher: `items` read from the book, `terminal` of them reach T,
+    /// `awaiting_reader` held back for the root terminal reader.
+    pub fn batch(items: usize, terminal: usize, awaiting_reader: usize) {
+        with(|w| {
+            w.batches += 1;
+            w.items += items as u64;
+            w.terminal += terminal as u64;
+            w.awaiting_reader += awaiting_reader as u64;
+        });
+    }
+
+    /// `n` finished units left the book settled.
+    pub fn settled(n: usize) {
+        with(|w| w.settled += n as u64);
+    }
+
+    /// One terminal operation's recovery state after the drive.
+    pub fn op_state(state: String) {
+        with(|w| *w.ops.entry(state).or_default() += 1);
+    }
+
+    /// The first error of `phase` in this window is kept for the line.
+    pub fn error(phase: &'static str, error: &dyn std::fmt::Display) {
+        with(|w| {
+            w.errors.entry(phase).or_insert_with(|| {
+                let mut text = error.to_string();
+                if text.len() > 240 {
+                    let mut cut = 240;
+                    while !text.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    text.truncate(cut);
+                }
+                text
+            });
+        });
+    }
+
+    /// Print the window's line once it is a second old and anything awaited settlement in it.
+    pub fn maybe_print(backlog: u64) {
+        let line = with(|w| {
+            let now = Instant::now();
+            let Some(began) = w.began else {
+                w.began = Some(now);
+                w.backlog_start = backlog;
+                w.rt_start = store_rt();
+                return None;
+            };
+            let window_ms = now.duration_since(began).as_millis();
+            if window_ms < WINDOW_MS {
+                return None;
+            }
+            let rt_now = store_rt();
+            let quiet = backlog == 0 && w.backlog_start == 0 && w.settled == 0 && w.items == 0;
+            let line = (!quiet).then(|| render(w, window_ms, backlog, rt_now));
+            let fresh = Window {
+                began: Some(now),
+                backlog_start: backlog,
+                rt_start: rt_now,
+                ..Window::new()
+            };
+            *w = fresh;
+            line
+        });
+        if let Some(line) = line {
+            eprintln!("{line}");
+        }
+    }
+
+    fn render(w: &Window, window_ms: u128, backlog: u64, rt_now: u64) -> String {
+        let secs = (window_ms as f64 / 1000.0).max(0.001);
+        let arrived = (w.settled + backlog) as i128 - i128::from(w.backlog_start);
+        let store_rt = rt_now.wrapping_sub(w.rt_start);
+        let rt_per_settled = if w.settled == 0 {
+            "inf".to_owned()
+        } else {
+            format!("{:.1}", w.rt_flush as f64 / w.settled as f64)
+        };
+        let mut line = format!(
+            "DIAG-SETTLE window_ms={window_ms} backlog={backlog} backlog_start={} arrived={arrived} \
+             settled={} arrive_per_s={:.1} settle_per_s={:.1} passes={} pass_ms_sum={} \
+             pass_ms_max={} busy_pct={} batches={} items={} terminal={} awaiting_reader={} \
+             store_rt={store_rt} store_rt_flush={} rt_per_settled={rt_per_settled}",
+            w.backlog_start,
+            w.settled,
+            arrived as f64 / secs,
+            w.settled as f64 / secs,
+            w.passes,
+            w.pass_ms_sum,
+            w.pass_ms_max,
+            w.pass_ms_sum * 100 / window_ms.max(1),
+            w.batches,
+            w.items,
+            w.terminal,
+            w.awaiting_reader,
+            w.rt_flush,
+        );
+        for (name, sum) in &w.phases {
+            let _ = write!(
+                line,
+                " phase.{name}=ms:{},rt:{},n:{},failed:{}",
+                sum.ms, sum.rt, sum.n, sum.failed
+            );
+        }
+        line.push_str(" ops=[");
+        for (at, (state, count)) in w.ops.iter().enumerate() {
+            if at > 0 {
+                line.push(',');
+            }
+            let _ = write!(line, "{state}:{count}");
+        }
+        line.push(']');
+        for (phase, text) in &w.errors {
+            let _ = write!(line, " err.{phase}={text:?}");
+        }
+        line
+    }
+}
