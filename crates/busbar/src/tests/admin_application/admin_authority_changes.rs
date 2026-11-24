@@ -318,16 +318,18 @@ async fn a_key_disabled_through_the_admin_api_is_refused_on_the_next_request() {
 
 /// The publication's exclusive section holds every admission on every core, so it calls no plugin
 /// and waits for no store (`busbar_contract::work_count::quiet`, opened by
-/// `AdmissionGate::exclusive`): a plugin crossing or store round trip inside it panics and is
+/// `AdmissionGate::publishing`): a plugin crossing or store round trip inside it panics and is
 /// recorded. A revocation publish (`config/apply` removing the binding that admits the anonymous
 /// principal) and a full config publish (the boot document again, the binding restored), through
 /// the actual store plugin, each take the section and breach it never.
 #[tokio::test]
 async fn a_config_publish_and_a_revocation_publish_call_no_plugin_and_no_store_under_the_gate() {
-    use busbar_contract::work_count::{quiet_breaches, quiet_sections};
+    use busbar_contract::work_count::{quiet_breaches, quiet_sections_named};
     const CHILD: &str = "BUSBAR_ADMIN_AUTHORITY_QUIET_PUBLICATION_CHILD";
     const WITNESS: &str = "actual root case a_config_publish_and_a_revocation_publish completed";
     isolated!(CHILD, WITNESS);
+    // Only the publication's own section counts: an admission's decision is a quiet section too.
+    let published = || quiet_sections_named(busbar_kernel::state::PUBLICATION_SECTION);
     let served = serve(
         "authority-quiet-publication",
         json::json!(["anonymous"]),
@@ -340,10 +342,10 @@ async fn a_config_publish_and_a_revocation_publish_call_no_plugin_and_no_store_u
         "the bound principal is admitted"
     );
 
-    let opened = quiet_sections();
+    let opened = published();
     served.apply_role_bindings(json::json!({})).await;
     assert!(
-        quiet_sections() > opened,
+        published() > opened,
         "the revocation publish held the admission gate exclusively"
     );
     assert_ne!(
@@ -352,10 +354,10 @@ async fn a_config_publish_and_a_revocation_publish_call_no_plugin_and_no_store_u
         "revoked on the next request"
     );
 
-    let opened = quiet_sections();
+    let opened = published();
     served.apply_role_bindings(anonymous_bound()).await;
     assert!(
-        quiet_sections() > opened,
+        published() > opened,
         "the config publish held the admission gate exclusively"
     );
     assert_eq!(

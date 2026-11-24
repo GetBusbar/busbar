@@ -12,6 +12,8 @@ pub use busbar_kernel::plane_driver::slots::runtime_slot_key;
 
 pub mod activation;
 mod admission_gate;
+/// The publication section's quiet name (`work_count::quiet_sections_named` counts it).
+pub use admission_gate::PUBLICATION_SECTION;
 mod bound_keys;
 mod selected_rates;
 pub use selected_rates::SelectedRateAdmission;

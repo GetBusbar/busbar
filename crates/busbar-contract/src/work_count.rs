@@ -269,6 +269,7 @@ pub fn quiet(section: &'static str) -> Quiet {
     #[cfg(feature = "test-support")]
     {
         QUIET_OPENED.fetch_add(1, Ordering::Relaxed);
+        count_named(section);
         Quiet {
             previous: QUIET.with(|open| open.replace(Some(section))),
         }
@@ -305,6 +306,35 @@ fn breach(section: &'static str, work: Work) -> ! {
 #[cfg(feature = "test-support")]
 pub fn quiet_sections() -> u64 {
     QUIET_OPENED.load(Ordering::Relaxed)
+}
+
+/// Quiet sections opened so far, process-wide, by name: each distinct name and how often it was
+/// opened (few names: a linear scan).
+#[cfg(feature = "test-support")]
+static QUIET_OPENED_NAMED: std::sync::Mutex<Vec<(&'static str, u64)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(feature = "test-support")]
+fn count_named(section: &'static str) {
+    let mut named = QUIET_OPENED_NAMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match named.iter_mut().find(|(name, _)| *name == section) {
+        Some((_, opened)) => *opened += 1,
+        None => named.push((section, 1)),
+    }
+}
+
+/// Quiet sections named `section` opened so far, process-wide: unlike [`quiet_sections`], a
+/// section of another name (an admission's decision, say) never counts here.
+#[cfg(feature = "test-support")]
+pub fn quiet_sections_named(section: &str) -> u64 {
+    QUIET_OPENED_NAMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(name, _)| *name == section)
+        .map_or(0, |(_, opened)| *opened)
 }
 
 /// Every plugin crossing or store round trip this process tallied inside a quiet section.
