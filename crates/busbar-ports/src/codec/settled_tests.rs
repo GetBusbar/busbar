@@ -27,7 +27,7 @@ fn cfg(w: &mut Reply, section: u32, name: &str, value: &[u8]) {
 }
 
 fn settled(w: &Reply) -> Result<Option<SettledOut<'_>>, RecErr> {
-    settled_records(Records::new(w.as_bytes()))
+    settled_records(Records::new(w.as_bytes()), true)
 }
 
 #[test]
@@ -42,23 +42,29 @@ fn converting_open_without_config_is_unchanged_and_canonical_open_refuses_core_f
     let empty = open();
     // #432: a converting open that answers no CONFIG leaves the bag unchanged; core settles it as bound.
     assert!(
-        for_purpose(Records::new(empty.as_bytes()), CONVERT_UNSTAMPED)
+        for_purpose(Records::new(empty.as_bytes()), CONVERT_UNSTAMPED, false)
             .unwrap()
             .is_none()
     );
-    assert!(for_purpose(Records::new(empty.as_bytes()), CANONICAL)
-        .unwrap()
-        .is_none());
+    assert!(
+        for_purpose(Records::new(empty.as_bytes()), CANONICAL, false)
+            .unwrap()
+            .is_none()
+    );
     let mut w = open();
     w.put(tag::CONFIG, b"{}").unwrap();
-    assert!(for_purpose(Records::new(w.as_bytes()), CONVERT_UNSTAMPED)
-        .unwrap()
-        .is_some());
+    assert!(
+        for_purpose(Records::new(w.as_bytes()), CONVERT_UNSTAMPED, false)
+            .unwrap()
+            .is_some()
+    );
     cfg(&mut w, core_cfg::LIFT, "", br#""/token""#);
-    assert!(for_purpose(Records::new(w.as_bytes()), CANONICAL).is_err());
-    assert!(for_purpose(Records::new(w.as_bytes()), CONVERT_UNSTAMPED)
-        .unwrap()
-        .is_some());
+    assert!(for_purpose(Records::new(w.as_bytes()), CANONICAL, false).is_err());
+    assert!(
+        for_purpose(Records::new(w.as_bytes()), CONVERT_UNSTAMPED, false)
+            .unwrap()
+            .is_some()
+    );
 }
 
 /// A canonical open converting an older section of a stamped document may hand back the operator's root as
@@ -74,12 +80,12 @@ fn canonical_open_admits_only_trust_approval_core_fragments() {
         "billing",
         br#"{"root":{"mechanism":"jws_issuer_key","key":"k"}}"#,
     );
-    let got = for_purpose(Records::new(w.as_bytes()), CANONICAL)
+    let got = for_purpose(Records::new(w.as_bytes()), CANONICAL, false)
         .unwrap()
         .expect("the conversion's CONFIG");
     assert_eq!(got.core_cfg.count(), 1);
     cfg(&mut w, core_cfg::LIMITS, "", b"{}");
-    assert!(for_purpose(Records::new(w.as_bytes()), CANONICAL).is_err());
+    assert!(for_purpose(Records::new(w.as_bytes()), CANONICAL, false).is_err());
 }
 
 #[test]
@@ -168,7 +174,7 @@ fn an_answer_without_a_leading_instance_is_refused() {
     let mut w = Reply::new();
     w.put(tag::CONFIG, b"{}").unwrap();
     assert!(settled(&w).is_err());
-    assert!(settled_records(Records::new(&[])).is_err());
+    assert!(settled_records(Records::new(&[]), false).is_err());
 }
 
 #[test]
@@ -227,5 +233,27 @@ fn a_settled_limits_value_is_applied_in_memory_clamped_and_never_over_a_set_numb
         with_limits_json(InstanceLimits::default(), b"[1]"),
         InstanceLimits::default(),
         "not an object: unchanged"
+    );
+}
+
+#[test]
+fn only_export_open_admits_a_trailing_custody_record() {
+    use busbar_plugin_abi::kinds::export::export::{CustodyRec, CUSTODY_ACCEPTED};
+    let mut reply = open();
+    reply
+        .put_pod(
+            CUSTODY,
+            &CustodyRec {
+                level: CUSTODY_ACCEPTED,
+                recheck_s: 0,
+            },
+        )
+        .unwrap();
+    assert!(for_purpose(Records::new(reply.as_bytes()), false, true)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        for_purpose(Records::new(reply.as_bytes()), false, false).err(),
+        Some(RecErr::Unknown(CUSTODY))
     );
 }

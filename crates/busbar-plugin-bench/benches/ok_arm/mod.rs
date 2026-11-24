@@ -6,12 +6,15 @@
 //!
 //! - **The floor** is the interface itself: the same no-op call straight through busbar-ffi on a linked image,
 //!   with its own answer lease (its ACTIVE registration, which `grow` needs) and nothing of the wrapper.
-//! - **The kept protections**, each timed alone: the entry guard (`entry::guard` on an empty handle: the owner and
+//! - **B-SYNC protections**, each timed alone: the entry guard (`entry::guard` on an empty handle: the owner and
 //!   entry-depth marks, the store-migration denial, the watchdog word, the arena check), the hand-over of the
 //!   growable answer block (the guard with a held block, less the guard and the floor's own lease), the per-thread answer
 //!   loan with its wipe of what the call wrote (`sync_out`, the adapters' loan, around nothing), and the
 //!   validation of the answer
 //!   (`Answer::parse`).
+//! - **B-OPEN protections** are measured together on the same fixture and instance as the floor.
+//!   Its guarded begin writes TOKEN and SESSION, the opener validates them, and the loan wipes both.
+//!   Both begin/drop arms include the host session-cancellation scope.
 //! - **The margin** is the run-to-run noise, measured: the largest p90-minus-median spread of the arms timed.
 //!
 //! The mark is `floor + protections + margin`. Each figure is the median of `RUNS` batches of `BATCH` calls
@@ -19,17 +22,10 @@
 //! the timing is a recorded figure, because shared CI runners do not hold a nanosecond figure still. The hard
 //! gate for the same path is C-ALLOC's heap-call count (busbar-plugin-test `tests/c_alloc.rs`).
 
-use std::hint::black_box;
 use std::sync::Arc;
 use std::time::Instant;
 
-use busbar_plugin_abi::host::{Host, HostFns};
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::entry::guard;
-use busbar_plugin_abi::host_side::out_bufs::{BufQueues, HostOut, sync_out};
-use busbar_plugin_abi::host_side::watch;
-use busbar_plugin_abi::plugin::__rt::host::{Instance, OpenAnswer, OutLease, Session};
-use busbar_plugin_abi::plugin::__rt::image::Admitted;
+use busbar_plugin_abi::plugin::__rt::host::{Instance, OutLease, Session};
 use busbar_plugin_abi::plugin::__rt::kind as marker;
 use busbar_plugin_abi::transport::{self as tp, ConnInfo};
 use busbar_plugin_abi::transport::{pack, slot};
@@ -62,21 +58,6 @@ pub fn time(mut f: impl FnMut()) -> (f64, f64) {
     runs.sort_by(f64::total_cmp);
     (runs[RUNS / 2], runs[RUNS * 9 / 10])
 }
-
-static HOST: Host = Host::new(
-    0,
-    HostFns {
-        now: None,
-        mono: None,
-        random: None,
-        crypto: None,
-        log: None,
-        log_level: None,
-        grow: None,
-        deployment: None,
-        service: None,
-    },
-);
 
 /// The connection every arm opens its session for (the fixture is a client framer).
 fn conn_in() -> ConnIn<'static> {
@@ -111,26 +92,22 @@ fn conn_info() -> ConnInfo<'static> {
     }
 }
 
-/// The fixture straight through busbar-ffi: no port, no adapter, no guard, no thread loan. Its answers go to a
+/// The fixture straight through busbar-ffi: no port adapter, opener entry guard, or thread loan. Session drop keeps its host cancel scope. Its answers go to a
 /// 64-byte stack block lent for each call (`OutLease::with_fixed`: the ACTIVE registration `grow` needs, a wipe
-/// of 64 bytes): a no-op call writes nothing and an opener writes one TOKEN record, so the block is never short.
+/// of 64 bytes): a no-op call writes nothing and an opener writes TOKEN and SESSION records, so the block is never short.
 pub struct Raw {
-    inst: Arc<Instance<marker::Transport>>,
+    pub inst: Arc<Instance<marker::Transport>>,
     session: Session<marker::Transport>,
 }
 
 impl Raw {
-    pub fn open() -> Raw {
-        let admitted =
-            Admitted::linked(&min3_transport::PLUGIN).unwrap_or_else(|e| panic!("admit: {e:?}"));
-        let mut lease = OutLease::new(vec![0; 4096], 1 << 20).expect("a free ACTIVE slot");
-        let OpenAnswer::Done(Status::OK, Some(inst)) =
-            admitted.open::<marker::Transport>(&HOST, b"{}".to_vec(), 0, &mut lease)
-        else {
-            panic!("the fixture's open answers OK with INSTANCE");
-        };
-        drop(lease);
-        let inst = Arc::new(inst);
+    pub fn open(port: &Port) -> Raw {
+        // Reuse the host's live instance so a dropped raw session runs the same cancel scope.
+        let inst = port
+            .begin()
+            .instance()
+            .live::<marker::Transport>()
+            .expect("transport instance");
         let mut block = [0_u8; 64];
         let session = OutLease::with_fixed(&mut block, |lease| Raw::begin(&inst, lease))
             .expect("a free ACTIVE slot");
@@ -191,48 +168,6 @@ impl Port {
             .begin(&conn_in(), &mut |_o: TransportOut<'_>| {})
             .unwrap_or_else(|e| panic!("begin: {e:?}"))
     }
-}
-
-/// The kept protections of one sync crossing, each timed alone: (name, median, p90).
-pub fn protections() -> Vec<(&'static str, f64, f64)> {
-    watch::init();
-    let mut empty = HostOut::default();
-    let (g, gp) = time(|| {
-        black_box(guard(3, 2, &mut empty, |_lease: &mut OutLease| ()));
-    });
-    let (l, lp) = time(|| {
-        sync_out(1 << 20, |out| {
-            black_box(out.capacity());
-        });
-    });
-    let (p, pp) = time(|| {
-        black_box(Answer::parse(Status::OK, black_box(&[])).is_ok());
-    });
-    // The hand-over of the pooled answer block (the lease that can grow): the guard with a held block, less the
-    // guard alone, less the fixed lease the floor already pays.
-    let mut held = BufQueues::global().acquire(1 << 20);
-    let (gh, ghp) = time(|| {
-        black_box(guard(3, 2, &mut held, |lease: &mut OutLease| lease.len()));
-    });
-    let mut block = [0_u8; 64];
-    let (fx, _) = time(|| {
-        black_box(OutLease::with_fixed(&mut block, |lease| lease.len()));
-    });
-    let hand_over = (gh - g - fx).max(0.0);
-    vec![
-        (
-            "entry guard (owner, entry depth, migration denial, watchdog word, arena check)",
-            g,
-            gp,
-        ),
-        (
-            "hand-over of the growable answer block",
-            hand_over,
-            hand_over + (ghp - gh),
-        ),
-        ("per-thread answer loan and its wipe", l, lp),
-        ("answer validation", p, pp),
-    ]
 }
 
 /// Prints the arm, its floor, the protections and the derived mark; the verdict is recorded, not enforced.

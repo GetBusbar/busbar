@@ -27,5 +27,5 @@ than exists:
   `busbar-ffi`.
 - No paid bug bounty program exists.
 - The 1.6.0 security posture describes mechanisms and limits; it is not a certification.
-- The audit notary signs with the deployment Bootstrap key; delegated notary certificates are not
-  issued at runtime.
+- At each boot the deployment Bootstrap key certifies a fresh delegated notary key, bound to the
+  node, chain sequence and predecessor. The delegated key signs live and final audit pages.

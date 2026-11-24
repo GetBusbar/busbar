@@ -10,25 +10,27 @@
 //! durations and is recorded by the ending thread.
 //!
 //! The IF §14 gate (median ≤ 120 ns, p99 ≤ 1 µs per plane `request`+`end` or transport `begin`+drop pair) also
-//! counts the session handle's `Arc<Instance>` pair and the entry; that end-to-end arm runs through the port's
-//! session handle once `kind!` (W1-A4) and the host proxies (W1-H1) land. If this arm alone fails the gate on the
-//! free-list CAS, the §6.5 branch is the next step (busbar-ffi's `slots.rs`, an owner-pinned file since UNSAFE-MIN
+//! counts the session handle and the entry. The single-thread OK arm below measures that port path.
+//! If the contended table arm alone fails the gate on the free-list CAS, the §6.5 branch is the next step (busbar-ffi's `slots.rs`, an owner-pinned file since UNSAFE-MIN
 //! r3.1).
 //!
 //! `B_OPEN_PAIRS` sets the exact pairs per thread (default 1,000,000), run in rounds of up to 1,024 open sessions
 //! per thread. An odd final round keeps the extra session on its opening thread. Zero skips the session-table arm.
 //!
 //! **The OK arm** (`ok_arm`, run first, one thread): a transport `begin` and the session handle's drop through the
-//! port core calls, against a mark derived in the same run: the same pair straight through busbar-ffi, plus each
-//! kept protection timed alone (the entry guard, the thread's answer loan, the answer's validation, and the
-//! handle's own reference to its instance), plus the measured noise (`ok_arm/mod.rs`). The figure is recorded;
-//! C-ALLOC (no heap call per pair) is the hard gate.
+//! port core calls. Its mark combines the same pair through busbar-ffi, the protections measured together
+//! on the same opener answer and instance, and the measured noise. C-ALLOC gates heap calls per pair.
 
 use std::hint::black_box;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use busbar_plugin_abi::host_side::answer::Answer;
+use busbar_plugin_abi::host_side::entry::guard;
+use busbar_plugin_abi::host_side::out_bufs::sync_out;
 use busbar_plugin_abi::slots::{OwnedSlot, Slots};
+use busbar_plugin_abi::transport::slot;
+use busbar_plugin_abi::types::Status;
 use busbar_plugin_bench::workers::{PhaseBarrier, run_workers};
 
 mod ok_arm;
@@ -42,26 +44,38 @@ type TimedSession<'table> = (OwnedSlot<'table, Session>, u64);
 
 /// B-OPEN's OK arm: one session opened and closed through the port, against the interface floor and the kept parts.
 fn ok_arm() {
-    let mut raw = ok_arm::Raw::open();
-    let floor = ok_arm::time(|| {
-        raw.with(|inst, _session, lease| {
-            drop(black_box(ok_arm::Raw::begin(inst, lease)));
-        });
-    });
     let port = ok_arm::Port::open();
+    let host = Arc::clone(port.begin().instance());
+    let mut raw = ok_arm::Raw::open(&port);
+    let floor = ok_arm::time(|| {
+        let session = raw.with(|inst, _session, lease| ok_arm::Raw::begin(inst, lease));
+        drop(black_box(session));
+    });
     let ok = ok_arm::time(|| {
         drop(black_box(port.begin()));
     });
-    let mut kept = ok_arm::protections();
-    let shared = Arc::new(0_u64);
-    let (refs, refs_p90) = ok_arm::time(|| {
-        drop(black_box(Arc::clone(&shared)));
+    // The same begin/drop pair with its host protections. Measuring them together keeps
+    // fixture writes in both arms, while only this arm pays the TLS loan and its full wipe.
+    let begin = u8::try_from(slot::begin).expect("transport begin entry");
+    let (protected, protected_p90) = ok_arm::time(|| {
+        let session = sync_out(1 << 20, |out| {
+            let session = guard(host.slot, begin, out, |lease| {
+                ok_arm::Raw::begin(&raw.inst, lease)
+            })
+            .expect("a guarded transport entry");
+            let answer = Answer::parse_opener(Status::OK, black_box(out.bytes()))
+                .expect("the fixture writes TOKEN and SESSION");
+            black_box(answer);
+            (session, Arc::clone(&host))
+        });
+        drop(black_box(session));
     });
-    kept.push((
-        "the session handle's reference to its instance",
-        refs,
-        refs_p90,
-    ));
+    let overhead = (protected - floor.0).max(0.0);
+    let kept = [(
+        "entry guard, answer loan and wipe, opener validation, and host instance reference",
+        overhead,
+        overhead + (protected_p90 - protected),
+    )];
     ok_arm::verdict("B-OPEN OK arm, transport begin + drop", ok, floor, &kept);
 }
 

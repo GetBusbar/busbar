@@ -78,7 +78,7 @@ There is no Python environment to manage, no Node runtime, and no database to pr
 
 **The request body cap is 32 MiB** (`DefaultBodyLimit`), enforced before handler code runs, with protocol-native 413 responses (not bare text).
 
-One auth note for Bedrock: Busbar signs outbound Bedrock requests with AWS SigV4 AND verifies inbound SigV4 (when governance is enabled). Under governance, a Bedrock-SDK client authenticates with a SigV4 access key id and secret access key minted with `"issue": ["sigv4"]`: Busbar verifies the signature and enforces budgets / rate limits exactly like a bearer-token client. Without governance, Bedrock ingress requires `auth.chain: []`, with `pools.upstream_credentials: passthrough` to forward the credentials upstream, or plain `chain: []` to ignore them.
+For Bedrock ingress, configure an inbound SigV4 verifier under `identity-providers:`. For example, with a verifier named `aws`, `auth.chain: [keys, aws]` accepts both a Busbar bearer key and a SigV4 request on the Bedrock routes. The outbound Bedrock credential is configured separately. See [route authentication](configuration.md).
 
 ---
 

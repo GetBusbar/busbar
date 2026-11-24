@@ -13,8 +13,9 @@ use busbar_plugin_abi::records::{core_cfg, tag, CoreCfgRec, Rec, RecErr, Records
 
 use crate::SettledOut;
 
+/// Kind-blind extraction for limits; admission must use [`for_purpose`] with the opening kind.
 pub fn decode_settled<'o>(a: &Answer<'o>) -> Result<Option<SettledOut<'o>>, RecErr> {
-    settled_records(a.records())
+    settled_records(a.records(), true)
 }
 
 /// The longest any limits duration may be (IF §12.22), in milliseconds.
@@ -95,7 +96,10 @@ fn core_cfg_ok(rec: &Rec<'_>) -> Result<(), RecErr> {
 }
 
 /// The grammar behind [`decode_settled`], over the answer's records (TOKEN already excluded).
-fn settled_records(mut recs: Records<'_>) -> Result<Option<SettledOut<'_>>, RecErr> {
+fn settled_records(
+    mut recs: Records<'_>,
+    custody_allowed: bool,
+) -> Result<Option<SettledOut<'_>>, RecErr> {
     match recs.next_rec().transpose()? {
         Some(rec) if rec.tag == tag::INSTANCE => {}
         Some(rec) => return Err(RecErr::Unknown(rec.tag)),
@@ -122,7 +126,7 @@ fn settled_records(mut recs: Records<'_>) -> Result<Option<SettledOut<'_>>, RecE
                     None => (before, used),
                 });
             }
-            other if other == CUSTODY && recs.rest().is_empty() => break,
+            other if custody_allowed && other == CUSTODY && recs.rest().is_empty() => break,
             other => return Err(RecErr::Unknown(other)),
         }
     }
@@ -135,7 +139,8 @@ fn settled_records(mut recs: Records<'_>) -> Result<Option<SettledOut<'_>>, RecE
     }))
 }
 
-/// The settled part judged against the open's purpose. A canonical open may answer no CORE_CFG but
+/// The settled part judged against the open's purpose and kind. Only an exporter may end in CUSTODY.
+/// Its adapter validates the CUSTODY body separately. A canonical open may answer no CORE_CFG but
 /// TRUST_APPROVAL: a plane converting an older section of a stamped document (the operator's root written inline)
 /// hands the root back for core to file, and core files it only beside that conversion
 /// (`busbar_migrate::apply_settled`); every other section refuses. A converting open that answers no CONFIG is
@@ -143,8 +148,9 @@ fn settled_records(mut recs: Records<'_>) -> Result<Option<SettledOut<'_>>, RecE
 pub fn for_purpose<'a>(
     recs: Records<'a>,
     converting: bool,
+    exporter: bool,
 ) -> Result<Option<SettledOut<'a>>, RecErr> {
-    let out = settled_records(recs)?;
+    let out = settled_records(recs, exporter)?;
     if let (Some(settled), false) = (&out, converting) {
         for rec in Records::new(settled.core_cfg.rest()) {
             let rec = rec?;

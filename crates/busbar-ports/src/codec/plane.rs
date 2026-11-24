@@ -13,7 +13,6 @@ use busbar_plugin_abi::records::{
     tag as generic, Full, Pod, RecErr, Records, Reply, U32Rec, Writer,
 };
 use busbar_plugin_abi::types::Pair;
-use zeroize::Zeroize;
 
 use crate::plane::{ObservedAnswer, PoolAnswer, TrustAnswer, WorkAnswer};
 
@@ -43,27 +42,6 @@ fn cut(text: &str, max: usize) -> &str {
         end -= 1;
     }
     &text[..end]
-}
-
-/// One record: `head`, then `parts` back to back. The tail is staged in a block of exactly its size (never
-/// regrown, so never copied) and wiped before it is freed: plane record values may be credentials.
-fn put_head_parts<T: Pod>(
-    w: &mut impl Writer,
-    tag: u16,
-    head: &T,
-    parts: &[&[u8]],
-) -> Result<(), Full> {
-    let len = parts
-        .iter()
-        .try_fold(0usize, |len, part| len.checked_add(part.len()))
-        .ok_or(Full)?;
-    let mut tail = Vec::with_capacity(len);
-    for part in parts {
-        tail.extend_from_slice(part);
-    }
-    let put = w.put_pod_tail(tag, head, &tail);
-    tail.zeroize();
-    put
 }
 
 /// `code` < 0x100 (generic only, §12.15; a larger code is a core bug: debug_assert, then R_DENIED).
@@ -164,11 +142,9 @@ pub fn encode_trust_answers(w: &mut impl Writer, answers: &[TrustAnswer<'_>]) ->
             };
             let approved = item.approved.as_ref().map_or(&[][..], |d| &d[..]);
             let sighted = item.sighted.as_ref().map_or(&[][..], |d| &d[..]);
-            put_head_parts(
-                &mut states,
+            states.put_parts(
                 tag::TR_ITEM_STATE,
-                &state,
-                &[item.name.as_bytes(), approved, sighted],
+                &[state.as_bytes(), item.name.as_bytes(), approved, sighted],
             )?;
         }
         w.put_pod_tail(tag::TRUST_ANS, &ans, states.as_bytes())?;
@@ -210,7 +186,7 @@ pub fn encode_lookup_hits(w: &mut impl Writer, hits: &[(u32, &[u8], &[u8])]) -> 
             lookup,
             key_len: u32::try_from(key.len()).map_err(|_| Full)?,
         };
-        put_head_parts(w, tag::LOOKUP_HIT, &hit, &[key, value])?;
+        w.put_parts(tag::LOOKUP_HIT, &[hit.as_bytes(), key, value])?;
     }
     Ok(())
 }
@@ -1049,11 +1025,11 @@ mod tests {
         let (compact, tail) = records[0]
             .pod_tail::<plane::SignedRec>()
             .expect("SignedRec");
-        assert_eq!((compact.status, tail), (0, &b"h.p.s"[..]));
+        assert_eq!((compact.check, compact.status, tail), (3, 0, &b"h.p.s"[..]));
         let (detached, tail) = records[1]
             .pod_tail::<plane::SignedRec>()
             .expect("SignedRec");
-        assert_eq!(detached.status, 0);
+        assert_eq!((detached.check, detached.status), (4, 0));
         let nested = recs(tail);
         assert_eq!(
             (nested[0].tag, nested[0].text().expect("text")),
@@ -1067,8 +1043,8 @@ mod tests {
             .pod_tail::<plane::SignedRec>()
             .expect("SignedRec");
         assert_eq!(
-            (refused_ans.status, tail.len()),
-            (refused::R_UNSUPPORTED, 0)
+            (refused_ans.check, refused_ans.status, tail.len()),
+            (5, refused::R_UNSUPPORTED, 0)
         );
     }
 }

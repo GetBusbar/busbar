@@ -186,7 +186,7 @@ permissions. Disabling dynamic plugins does not disable linked built-ins.
 
 ## Building a store plugin
 
-A store plugin implements the `busbar_plugin_abi::Store` kind trait (store contract 4). Core prepares
+A store plugin implements the `busbar_plugin_abi::Store` kind trait (store contract 3). Core prepares
 reads, scans and atomic commits; the plugin translates those operations into its database's
 native requests. Accounting arithmetic, credential rules and plane relationships remain in core.
 The backend also provides its clock and native bootstrap/inspection operations for automatic
@@ -241,7 +241,7 @@ Store's plugin version pins at boot, or would be at the next start after a rollb
 refuses with BUSBAR-3170 and names both owners; a version change with an equal declaration never
 refuses.
 
-A secret plugin implements the `busbar_plugin_abi::Secret` kind trait (secret contract 3). Per-reference settings describe the requested secret; instance settings
+A secret plugin implements the `busbar_plugin_abi::Secret` kind trait (secret contract 2). Per-reference settings describe the requested secret; instance settings
 configure the backend. Use the shared credential SDK for guarded response bodies, selected JSON
 values and opaque held results. Readable secret bytes must not escape into logs, persisted
 configuration or unrelated plugin state. An unresolved reference fails boot or config apply.
@@ -274,7 +274,7 @@ secrets:
 
 ## Auth plugins (`kind: auth`)
 
-An auth plugin implements the `busbar_plugin_abi::Auth` kind trait (auth contract 4). Its methods
+An auth plugin implements the `busbar_plugin_abi::Auth` kind trait (auth contract 3). Its methods
 are `verify` (inbound verification), `verify_io` (inbound verification that needs I/O), `login`
 (hosted login), `outbound` (outbound credential preparation), `refresh`, `serve` (public routes) and
 `frame` (per-message wrapping of a held stream for a `STYLE_FRAME` style); the plugin declares the ones
@@ -341,10 +341,10 @@ For the enterprise plugins this means:
 
 These are product limits, not configuration options: there is no setting that turns them on. 1.6.0 declines all four.
 
-### An open request body on a held stream (plane record `UP_OPEN`, 0x0177)
+### An open request body on a held stream (plane record `UP_OPEN`, 0x0178)
 
 A plane that holds a message session can ask core to keep the far end's request body open: it writes the
-empty record `UP_OPEN` (0x0177) in exchange 0's `upstream` answer, on a far end whose carrier has no
+empty record `UP_OPEN` (0x0178) in exchange 0's `upstream` answer, on a far end whose carrier has no
 messages of its own (not a WebSocket far end). Anywhere else the record is a fault (BadRecords). Core then
 sends the request head with no body length (no `content-length`), the answer's opening `UP_BODY` as the
 body's first bytes without its end, and each later `UP_MSG` as more of the body (HTTP/2 DATA frames), in
@@ -365,7 +365,7 @@ Statement are cross-checked against the library at load, and the signed `needs`
 field caps what grants the plugin may receive. For process isolation, a hook plugin can forward
 the decision to an out-of-process sidecar; a hook is always a signed plugin.
 
-A Rust hook implements the `busbar_plugin_abi::Hook` kind trait (hook contract 3): `on` for a
+A Rust hook implements the `busbar_plugin_abi::Hook` kind trait (hook contract 2): `on` for a
 synchronous opinion and `on_io` for one that needs host I/O, each given the decision point and a
 typed view, and returning typed decisions or rewrites.
 

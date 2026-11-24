@@ -596,7 +596,7 @@ impl Egress {
         }
         let (name, found) = self.member_sets.get_key_value(member_set)?;
         let member = found
-            .members
+            .members()
             .iter()
             .find(|member| {
                 !member.passthrough
@@ -1745,7 +1745,6 @@ impl EgressFarEnd<'_> {
         self.settle();
         let ports = self.egress.ports(self.breaker());
         let at = self.egress.clock.now();
-        let now = secs_of(at);
         let probe = {
             let mut w = self.lock();
             if let Some(reason) = w.refused.take() {
@@ -1754,7 +1753,7 @@ impl EgressFarEnd<'_> {
             if self.route.once && w.sent && w.local.is_none() {
                 return exhausted(&Shed::empty_set());
             }
-            if !walking.walk.ctx().expired(now) {
+            if !walking.walk.ctx().elapsed(at) {
                 w.probe.take()
             } else {
                 None
@@ -3801,7 +3800,7 @@ impl FarEnd for EgressFarEnd<'_> {
     fn member_wait(&self, token: &Pass<Route>, member: &str) -> Option<u32> {
         let member_set = self.egress.member_sets.get(&self.route.member_set)?;
         let at = member_set
-            .members
+            .members()
             .iter()
             .find(|m| super::route::operator_name(m.name.as_bytes()) == member.as_bytes())?;
         let left = self.breaker().cooldown_remaining(
@@ -4022,7 +4021,7 @@ impl FarEnd for EgressFarEnd<'_> {
                 .continue_member(&ports, &member_set, destination, self, token, at)
         else {
             tracing::warn!(
-                expired = walking.walk.ctx().expired(secs_of(at)),
+                expired = walking.walk.ctx().elapsed(at),
                 previously_taken = walking.walk.ctx().is_excluded(destination),
                 "a further exchange was refused by member admission"
             );

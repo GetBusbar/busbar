@@ -477,6 +477,7 @@ impl Manifest {
         let stated = self.decode_statement()?;
         if let Some(stated) = &stated {
             statement_schema(&stated.settings_schema)?;
+            stated.reference_fields()?;
         }
         Ok(stated)
     }
@@ -484,7 +485,7 @@ impl Manifest {
     /// A schema declared in the Statement takes precedence over the legacy manifest field.
     /// Use the legacy field when the Statement is absent or declares no schema.
     pub fn settings_schema_text(&self) -> Result<Option<String>, String> {
-        let schema = match self.decode_statement()? {
+        let schema = match self.stated()? {
             Some(stated) => statement_schema(&stated.settings_schema)?,
             None => None,
         };

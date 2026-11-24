@@ -1,5 +1,5 @@
 ---
-title: "BUSBAR-4028: create_key allowed_pools names an unconfigured pool (key still created) — RETIRED"
+title: "BUSBAR-4028: create_key allowed_<root term> names an unconfigured member set (key still created) — RETIRED"
 description: "What Busbar error BUSBAR-4028 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-4028
 ---
@@ -10,11 +10,11 @@ slug: docs/1.6/errors/BUSBAR-4028
 
 ## What it means
 
-RETIRED. Nothing emits this code: create_key stores each `allowed_pools` name as given and does not look it up among the configured pools, so a name that matches no pool is not reported. It grants nothing until a pool of that name exists.
+RETIRED. Nothing emits this code: create_key stores each `allowed_<root term>` name as given and does not look it up among the configured member sets, so a name that matches no set is not reported. It grants nothing until a member set of that name exists.
 
 ## How to fix it
 
-Nothing emits this code. Check the key's `allowed_pools` against the pools a plane serves when a key is refused a pool it should reach.
+Nothing emits this code. Check the key's `allowed_<root term>` grant against the member sets a plane serves when a key is refused a set it should reach.
 
 ---
 

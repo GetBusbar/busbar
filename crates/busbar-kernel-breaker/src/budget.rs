@@ -41,10 +41,12 @@ impl LifetimeBudget {
             .map(|_| self.remaining.load(Ordering::Relaxed).max(0))
     }
 
-    /// Restore an explicit finite balance across a rebuild. Unlimited budgets ignore the snapshot.
+    /// Restore a finite balance up to the current cap. Unlimited budgets ignore the snapshot.
     pub fn restore(&self, remaining: i64) {
-        if self.refund_ceiling.is_some() {
-            self.remaining.store(remaining.max(0), Ordering::Relaxed);
+        if let Some(ceiling) = &self.refund_ceiling {
+            let ceiling = ceiling.read().unwrap_or_else(PoisonError::into_inner);
+            self.remaining
+                .store(remaining.clamp(0, *ceiling), Ordering::Relaxed);
         }
     }
 

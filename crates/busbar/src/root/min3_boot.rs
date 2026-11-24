@@ -615,11 +615,10 @@ impl ChannelAccounts {
             let identity = registry
                 .identity_of(&instance.identity)
                 .ok_or("breaker plane image is not admitted")?;
-            let breaker = Arc::clone(
-                retained
-                    .entry((identity, instance.name.clone()))
-                    .or_insert_with(|| Arc::new(super::adapters::RetainedBreaker::new())),
-            );
+            let retained_instance = retained
+                .entry((identity, instance.name.clone()))
+                .or_insert_with(|| Arc::new(super::adapters::RetainedBreaker::new()));
+            let breaker = Arc::new(retained_instance.generation_view());
             if selected.insert(instance.name.clone(), breaker).is_some() {
                 return Err("breaker repeats configured plane name".into());
             }

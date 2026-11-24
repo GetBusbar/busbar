@@ -200,13 +200,9 @@ fn the_armed_cooldown_is_a_function_of_the_now_the_caller_supplied() {
     let cell = BreakerCell::new();
     let now = 1_700_000_000_u64;
 
-    let arm = || {
-        cell.open(now, &cfg, Some(7), 86_400);
-        let BreakerState::Open { until } = cell.state() else {
-            panic!("expected Open immediately after the trip");
-        };
-        until
-    };
+    // Compare the raw duration: rearming an Open cell takes the maximum deadline, which
+    // could hide a smaller second draw if jitter accidentally started using wall time.
+    let arm = || cell.compute_cooldown_with_retry_after(now, &cfg, Some(7), 86_400);
 
     let first = arm();
 
@@ -282,7 +278,8 @@ fn a_verdict_never_pairs_a_stale_cooldown_with_a_fresh_state() {
         });
         scope.spawn(|| {
             for cell in &cells {
-                loop {
+                // Keep the concurrent sample bounded even if a regression always returns Ready.
+                for _ in 0..1_000 {
                     match cell.verdict(now) {
                         BreakerVerdict::Ready => continue,
                         BreakerVerdict::ProbeWinnable => {
@@ -295,6 +292,14 @@ fn a_verdict_never_pairs_a_stale_cooldown_with_a_fresh_state() {
             }
         });
     });
+
+    for cell in &cells {
+        assert_eq!(
+            cell.verdict(now),
+            BreakerVerdict::Open { until: now + 3_600 },
+            "a completed hard-down must publish its deadline"
+        );
+    }
 
     assert_eq!(
         violations.load(AtomicOrdering::Relaxed),
@@ -729,7 +734,7 @@ fn a_long_failure_streak_saturates_the_cooldown_instead_of_wrapping_it_to_zero()
 /// The consecutive-failure streak bump happens UNDER the transition lock, serialized with the
 #[test]
 fn streak_bump_is_serialized_under_the_transition_lock() {
-    use std::sync::{Arc, Barrier};
+    use std::sync::Arc;
     let cell = Arc::new(BreakerCell::new());
     let cfg = BreakerCfg {
         base_cooldown_secs: 10,
@@ -745,22 +750,26 @@ fn streak_bump_is_serialized_under_the_transition_lock() {
         },
     };
     let guard = cell.transition_guard();
-    let barrier = Arc::new(Barrier::new(2));
+    let (attempted, acquisition) = std::sync::mpsc::channel();
     let handle = {
-        let (cell, cfg, barrier) = (Arc::clone(&cell), cfg.clone(), Arc::clone(&barrier));
+        let (cell, cfg) = (Arc::clone(&cell), cfg.clone());
         std::thread::spawn(move || {
-            barrier.wait();
+            cell.observe_transition_lock(move || attempted.send(()).unwrap());
             cell.record_failure(1000, &cfg, None, 3600)
         })
     };
-    barrier.wait();
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    let reached_lock = acquisition.recv_timeout(std::time::Duration::from_secs(5));
+    let streak_while_locked = cell.streak();
+    // Release before asserting so a failed observation cannot strand the worker.
+    drop(guard);
+    assert!(
+        reached_lock.is_ok(),
+        "the worker must attempt the transition lock"
+    );
     assert_eq!(
-        cell.streak(),
-        0,
+        streak_while_locked, 0,
         "while the transition lock is held, a concurrent failure must NOT advance the streak"
     );
-    drop(guard);
     assert!(
         !handle.join().expect("record thread").tripped(),
         "streak 1 < n=2 must not trip"
@@ -878,89 +887,6 @@ fn snapshot_restore_round_trips_and_normalizes_a_mid_probe_capture() {
     ));
 }
 
-/// A served success is counted on its cell, carried across a rebuild like the error count, and
-/// never by the FSM's own success; the unit's lifetime sums every cell of the destination with the
-/// count it keeps for pools no cell covers.
-#[test]
-fn served_successes_are_counted_per_cell_and_summed_per_destination() {
-    let cfg = BreakerCfg::default();
-    let unit = BreakerUnit::new();
-    let dest = DestinationId::new(9);
-    assert_eq!(
-        unit.lifetime(dest),
-        None,
-        "a destination never recorded has no counts"
-    );
-
-    unit.cell("a", dest).count_ok();
-    unit.cell("b", dest).count_ok();
-    let _ = unit.cell("b", dest).record_failure(NOW, &cfg, None, 3600);
-    unit.count_ok(dest);
-    assert_eq!(unit.lifetime(dest), Some((3, 1)));
-
-    let snap = unit.cell("a", dest).snapshot();
-    assert_eq!(snap.ok, 1);
-    let rebuilt = BreakerCell::new();
-    rebuilt.restore(snap);
-    assert_eq!(rebuilt.ok_count(), 1, "a rebuild keeps the count");
-    let _ = rebuilt.record_success(NOW);
-    assert_eq!(
-        rebuilt.ok_count(),
-        1,
-        "the FSM's success is not a served answer"
-    );
-}
-
-/// The unit's own budget object is what a holder spends: a spend through the shared handle is a
-#[test]
-fn a_shared_budget_is_the_units_budget() {
-    let unit = BreakerUnit::new();
-    let dest = DestinationId::new(3);
-    unit.set_budget(dest, 2);
-    let held = unit.budget(dest).expect("declared");
-    assert!(held.spend());
-    assert_eq!(unit.budget_remaining(dest), Some(1));
-    held.restore(-4);
-    assert_eq!(unit.budget_remaining(dest), Some(0));
-    assert!(!unit.spend_budget(dest));
-    held.restore(7);
-    assert_eq!(unit.budget_remaining(dest), Some(7));
-    held.cap_remaining(2);
-    assert_eq!(unit.budget_remaining(dest), Some(2));
-    let unlimited = LifetimeBudget::unlimited();
-    unlimited.restore(7);
-    assert_eq!(unlimited.remaining(), None);
-}
-
-/// `with_limits` is the path the two `limits.*` knobs take: the unit reports them back, and a
-#[test]
-fn with_limits_drives_the_hard_down_cooldown() {
-    let unit = BreakerUnit::new().with_limits(600, 7200);
-    assert_eq!(unit.hard_down_cooldown_secs(), 600);
-    assert_eq!(unit.max_honored_retry_after_secs(), 7200);
-    let dest = DestinationId::new(1);
-    let pooled = unit.cell("pool", dest);
-    assert!(unit.hard_down_all(dest, NOW));
-    assert_eq!(unit.cell("", dest).cooldown_until(), NOW + 600);
-    assert_eq!(pooled.cooldown_until(), NOW + 600);
-}
-
-#[test]
-fn a_background_success_sample_preserves_a_probe_won_after_a_newer_cooldown() {
-    let cell = BreakerCell::new();
-    assert!(cell.hard_down(NOW, 1));
-    let observed = cell.cooldown_until();
-    assert!(!cell.hard_down(NOW, 2));
-    let now = NOW + 2;
-    assert!(matches!(cell.acquire(now), ProbeAdmit::ProbeWon(_)));
-
-    cell.record_background_success(now, Some(observed));
-    assert_eq!(cell.state(), BreakerState::HalfOpen);
-    assert!(cell.probe_in_flight());
-    assert_eq!(cell.outcomes_in_window(now, 1), (1, 0));
-    assert_eq!(cell.ok_count(), 0);
-}
-
 #[test]
 fn a_restored_maximum_streak_still_trips_a_closed_cell() {
     let cfg = consecutive_cfg(10, 300);
@@ -1024,6 +950,127 @@ fn restored_lifetime_counts_saturate_after_concurrent_outcomes() {
 }
 
 #[test]
+fn fan_out_holds_the_destination_map_across_the_default_and_named_cells() {
+    let unit = BreakerUnit::new();
+    let dest = DestinationId::new(9);
+    let pool = unit.cell("pool", dest);
+    unit.fan_out(dest, None, |_, cell| {
+        assert!(matches!(
+            unit.destinations.try_read(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        cell.count_ok();
+    });
+
+    assert_eq!(pool.ok_count(), 1);
+    assert_eq!(unit.lifetime(dest), Some((2, 0)));
+}
+
+/// A served success is counted on its cell, carried across a rebuild like the error count, and
+/// never by the FSM's own success; the unit's lifetime sums every cell of the destination with the
+/// count it keeps for pools no cell covers.
+#[test]
+fn served_successes_are_counted_per_cell_and_summed_per_destination() {
+    let cfg = BreakerCfg::default();
+    let unit = BreakerUnit::new();
+    let dest = DestinationId::new(9);
+    assert_eq!(
+        unit.lifetime(dest),
+        None,
+        "a destination never recorded has no counts"
+    );
+
+    unit.cell("a", dest).count_ok();
+    unit.cell("b", dest).count_ok();
+    let _ = unit.cell("b", dest).record_failure(NOW, &cfg, None, 3600);
+    unit.count_ok(dest);
+    assert_eq!(unit.lifetime(dest), Some((3, 1)));
+
+    let snap = unit.cell("a", dest).snapshot();
+    assert_eq!(snap.ok, 1);
+    let rebuilt = BreakerCell::new();
+    rebuilt.restore(snap);
+    assert_eq!(rebuilt.ok_count(), 1, "a rebuild keeps the count");
+    let _ = rebuilt.record_success(NOW);
+    assert_eq!(
+        rebuilt.ok_count(),
+        1,
+        "the FSM's success is not a served answer"
+    );
+}
+
+/// The unit's own budget object is what a holder spends: a spend through the shared handle is a
+#[test]
+fn a_shared_budget_is_the_units_budget() {
+    let unit = BreakerUnit::new();
+    let dest = DestinationId::new(3);
+    unit.set_budget(dest, 2);
+    let held = unit.budget(dest).expect("declared");
+    assert!(held.spend());
+    assert_eq!(unit.budget_remaining(dest), Some(1));
+    held.restore(-4);
+    assert_eq!(unit.budget_remaining(dest), Some(0));
+    assert!(!unit.spend_budget(dest));
+    held.restore(7);
+    assert_eq!(unit.budget_remaining(dest), Some(2));
+    held.cap_remaining(1);
+    held.restore(7);
+    assert_eq!(unit.budget_remaining(dest), Some(1));
+    let unlimited = LifetimeBudget::unlimited();
+    unlimited.restore(7);
+    assert_eq!(unlimited.remaining(), None);
+}
+
+/// `with_limits` is the path the two `limits.*` knobs take: the unit reports them back, and a
+#[test]
+fn with_limits_drives_the_hard_down_cooldown() {
+    let unit = BreakerUnit::new().with_limits(600, 7200);
+    assert_eq!(unit.hard_down_cooldown_secs(), 600);
+    assert_eq!(unit.max_honored_retry_after_secs(), 7200);
+    let dest = DestinationId::new(1);
+    let pooled = unit.cell("pool", dest);
+    assert!(unit.hard_down_all(dest, NOW));
+    assert_eq!(unit.cell("", dest).cooldown_until(), NOW + 600);
+    assert_eq!(pooled.cooldown_until(), NOW + 600);
+}
+
+#[test]
+fn a_background_success_sample_preserves_a_probe_won_after_a_newer_cooldown() {
+    let cell = BreakerCell::new();
+    assert!(cell.hard_down(NOW, 1));
+    let dispatch = crate::ProbeDispatch::begin();
+    assert!(!cell.hard_down(NOW, 2));
+    let now = NOW + 2;
+    assert!(matches!(cell.acquire(now), ProbeAdmit::ProbeWon(_)));
+
+    cell.record_background_success(now, dispatch);
+    assert_eq!(cell.state(), BreakerState::HalfOpen);
+    assert!(cell.probe_in_flight());
+    assert_eq!(cell.outcomes_in_window(now, 1), (1, 0));
+    assert_eq!(cell.ok_count(), 0);
+}
+
+#[test]
+fn a_failed_half_open_probe_keeps_the_stated_hard_down_until_recovery() {
+    let unit = BreakerUnit::new().with_limits(1, 3600);
+    let dest = DestinationId::new(9);
+    let pool = unit.cell("pool", dest);
+    assert!(unit.hard_down_stated(dest, Some("operator detail"), NOW));
+    assert!(matches!(pool.acquire(NOW + 1), ProbeAdmit::ProbeWon(_)));
+    let cfg = consecutive_cfg(10, 300);
+    assert_eq!(
+        pool.record_failure(NOW + 1, &cfg, None, 3600),
+        FailureEffect::Reopened
+    );
+    assert!(unit.reported_hard_down("pool", dest).pool);
+
+    let deadline = pool.cooldown_until();
+    assert!(matches!(pool.acquire(deadline), ProbeAdmit::ProbeWon(_)));
+    assert!(pool.record_success(deadline));
+    assert!(!unit.reported_hard_down("pool", dest).pool);
+}
+
+#[test]
 fn a_seeded_cell_inherits_the_live_suppression_start() {
     let unit = BreakerUnit::new();
     let dest = DestinationId::new(9);
@@ -1053,4 +1100,88 @@ fn an_unknown_restored_state_is_reported_as_suppressed() {
         cell.acquire(NOW),
         ProbeAdmit::Denied(DeniedBy::Cooling { until: u64::MAX })
     ));
+}
+
+#[test]
+fn a_fresh_recovered_or_restored_ready_cell_does_not_lock_its_transition() {
+    use crate::cell::{BreakerVerdict, CellSnapshot};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let cell = BreakerCell::new();
+    let assert_fast_reads = || {
+        let guard = cell.transition_guard();
+        std::thread::scope(|scope| {
+            let (send, receive) = mpsc::channel();
+            let cell = &cell;
+            scope.spawn(move || {
+                send.send((cell.verdict(NOW), cell.state(), cell.suppression_start(NOW)))
+                    .expect("send read observations");
+            });
+            let observed = receive.recv_timeout(Duration::from_secs(2));
+            drop(guard);
+            assert_eq!(
+                observed,
+                Ok((BreakerVerdict::Ready, BreakerState::Closed, None))
+            );
+        });
+    };
+
+    assert_fast_reads();
+    assert!(cell.hard_down(NOW, 30));
+    assert_eq!(cell.verdict(NOW), BreakerVerdict::Open { until: NOW + 30 });
+    cell.close();
+    assert_fast_reads();
+
+    cell.restore(CellSnapshot {
+        cooldown_until: u64::MAX,
+        ..CellSnapshot::default()
+    });
+    assert_eq!(cell.verdict(NOW), BreakerVerdict::Open { until: u64::MAX });
+    assert_eq!(cell.verdict(u64::MAX), BreakerVerdict::Ready);
+    cell.restore(CellSnapshot::default());
+    assert_fast_reads();
+}
+
+#[test]
+fn a_soft_cooldown_keeps_fast_verdicts_for_historical_and_current_times() {
+    use crate::cell::BreakerVerdict;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let mut cfg = consecutive_cfg(10, 300);
+    cfg.trip.consecutive_n = 2;
+    let cell = BreakerCell::new();
+    assert_eq!(
+        cell.record_failure(NOW, &cfg, Some(60), 3600),
+        FailureEffect::Benched
+    );
+    let until = NOW + 60;
+    assert!(!cell.record_success(until));
+
+    let guard = cell.transition_guard();
+    std::thread::scope(|scope| {
+        let (send, receive) = mpsc::channel();
+        let cell = &cell;
+        scope.spawn(move || {
+            let observations = (
+                cell.verdict(until - 1),
+                cell.verdict(until),
+                cell.verdict(until - 1),
+                cell.suppression_start(until),
+            );
+            let _ = send.send(observations);
+        });
+        let observed = receive.recv_timeout(Duration::from_secs(2));
+        drop(guard);
+        assert_eq!(
+            observed,
+            Ok((
+                BreakerVerdict::Open { until },
+                BreakerVerdict::Ready,
+                BreakerVerdict::Open { until },
+                None,
+            )),
+        );
+    });
 }

@@ -64,7 +64,7 @@ fn an_unblocked_pools_membership_is_borrowed_not_copied() {
     ];
     let pool = MemberSet::new("p", members.clone());
     assert!(
-        pool.admissible.is_none(),
+        std::ptr::eq(pool.members(), pool.admissible_members()),
         "an empty blocklist has nothing to filter, so nothing is copied"
     );
     assert_eq!(pool.admissible_members(), members.as_slice());
@@ -75,7 +75,10 @@ fn an_unblocked_pools_membership_is_borrowed_not_copied() {
         exclusions: vec!["elsewhere".to_string()],
         ..crate::member_set::Failover::default()
     });
-    assert!(stranger.admissible.is_none());
+    assert!(std::ptr::eq(
+        stranger.members(),
+        stranger.admissible_members()
+    ));
     assert_eq!(stranger.admissible_members(), members.as_slice());
 
     let mut blocked = MemberSet::new("p", members);
@@ -85,7 +88,7 @@ fn an_unblocked_pools_membership_is_borrowed_not_copied() {
     });
     let admissible = blocked.admissible_members();
     assert!(
-        blocked.admissible.is_some(),
+        !std::ptr::eq(blocked.members(), blocked.admissible_members()),
         "a real blocklist yields a filtered membership of its own"
     );
     assert_eq!(
@@ -95,4 +98,30 @@ fn an_unblocked_pools_membership_is_borrowed_not_copied() {
             .collect::<Vec<_>>(),
         vec!["a"]
     );
+}
+
+#[test]
+fn replacing_members_reapplies_the_configured_exclusions_in_order() {
+    use crate::member_set::{Failover, Member, MemberSet};
+    let member = |i, name: &str| Member::new(DestinationId::new(i), name, 1);
+    let mut set = MemberSet::new("p", vec![member(1, "old"), member(2, "blocked")]);
+    set.set_failover(Failover {
+        exclusions: vec!["blocked".into()],
+        ..Failover::default()
+    });
+    set.edit_members(|members| {
+        *members = vec![
+            member(4, "second"),
+            member(2, "blocked"),
+            member(3, "first"),
+        ]
+    });
+    let names = |members: &[Member]| {
+        members
+            .iter()
+            .map(|m| m.name.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(set.members()), ["second", "blocked", "first"]);
+    assert_eq!(names(set.admissible_members()), ["second", "first"]);
 }

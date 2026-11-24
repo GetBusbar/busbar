@@ -77,6 +77,15 @@ impl LoadablePlugin {
         self.configuration_statement.as_deref()
     }
 
+    /// The retained door Statement; native images use their describe declarations instead.
+    pub(crate) fn door_configuration_statement(&self) -> Option<&busbar_contract::rendering::Read> {
+        if self.native {
+            None
+        } else {
+            self.configuration_statement()
+        }
+    }
+
     /// Whether this row is the module `name`: its manifest's name, or the name its Statement
     /// states. Process start registers a plane under its Statement's name (`decision`), while its
     /// signed manifest carries its repo's name.
@@ -494,13 +503,20 @@ fn examine(path: &Path, policy: &TrustPolicy) -> FileOutcome {
 
     match evaluate_with_verification(&unpacked.lib_bytes, &unpacked.manifest, policy) {
         Ok((verdict, verification)) => {
-            let settings_schema = match unpacked.manifest.settings_schema_text() {
-                Ok(schema) => schema,
-                Err(reason) => return FileOutcome::Invalid { file, reason },
-            };
             let configuration_statement = match unpacked.manifest.stated() {
                 Ok(statement) => statement.map(Box::new),
                 Err(reason) => return FileOutcome::Invalid { file, reason },
+            };
+            let settings_schema = match configuration_statement.as_deref() {
+                Some(statement) => {
+                    match busbar_artifact_metadata::settings_schema::statement_schema(
+                        &statement.settings_schema,
+                    ) {
+                        Ok(schema) => schema.or_else(|| unpacked.manifest.settings_schema.clone()),
+                        Err(reason) => return FileOutcome::Invalid { file, reason },
+                    }
+                }
+                None => unpacked.manifest.settings_schema.clone(),
             };
             // validate_structure classified these bytes: a native stamp is read once, here.
             let native = matches!(crate::sign::native_stamp(&unpacked.lib_bytes), Ok(Some(_)));

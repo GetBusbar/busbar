@@ -105,7 +105,7 @@ pub const LOG_SURFACE_LINE: &str =
     "log filter: RUST_LOG is no longer read; set `log: <filter>` in \
      config.yaml (reloadable, default info) or pass `--log <filter>` for one run";
 
-/// Why the migration refused. Every text starts with its word; nothing was written.
+/// Why the migration refused. Every text starts with its word and identifies a completed replacement when its directory sync failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// config.yaml carries a `config_version` above [`CONFIG_FORMAT`].
@@ -735,8 +735,8 @@ pub enum Written {
 /// # Errors
 /// LIVE_WRITER when config.yaml changed since [`plan`]; CONFIG when the lock is not held in time,
 /// a backup or catalog with other bytes is present, a new file cannot take its source's mode, or
-/// the strict parse now refuses; any I/O failure as CONFIG naming the file, with nothing renamed
-/// over config.yaml.
+/// the strict parse now refuses; any I/O failure as CONFIG naming the file, with a completed replacement identified if its
+/// directory sync failed.
 #[cold]
 #[inline(never)]
 pub fn write(plan: &Plan, check: Check<'_>) -> Result<Written, Refusal> {
@@ -937,8 +937,8 @@ pub enum WroteBack {
 ///
 /// # Errors
 /// CONFIG when the lock is not held in time, `edit` refuses, the edited document is not stamped
-/// [`CONFIG_FORMAT`], or an I/O step fails (nothing renamed). The caller logs and audits the
-/// refusal and boots on.
+/// [`CONFIG_FORMAT`], or an I/O step fails. A directory sync failure after rename reports that the
+/// replacement is visible and its durability is unconfirmed. The caller logs and audits the refusal and boots on.
 #[cold]
 #[inline(never)]
 pub fn write_back(

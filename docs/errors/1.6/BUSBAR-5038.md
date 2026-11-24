@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-5038
 
 ## What it means
 
-A plane target's circuit breaker (a pool member: an upstream target a plane routes to) transitioned Closed→Open because the upstream target is failing, so further dispatches to it in that pool fast-fail or fail over until the half-open probe recovers it. The line names the pool and the target, so the operator learns WHICH server is down. Emitted once per logical trip, not per failure.
+A plane target's circuit breaker (a member: an upstream target a plane routes to) transitioned Closed→Open because the upstream target is failing, so further dispatches to it in that member set fast-fail or fail over until the half-open probe recovers it. The line names the member set and the target, so the operator learns WHICH server is down. Emitted once per logical trip, not per failure.
 
 ## How to fix it
 

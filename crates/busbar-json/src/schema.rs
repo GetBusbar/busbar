@@ -31,7 +31,7 @@ impl SchemaCheck {
         let document = parse_foreign(schema)?;
         jsonschema::validator_for(&document)
             .map(Self)
-            .map_err(Error::refused)
+            .map_err(|_| Error::refused("invalid JSON Schema"))
     }
 
     /// Compile a schema under busbar's settings profile: when the schema declares
@@ -88,7 +88,7 @@ impl SchemaCheck {
             })
             .build(&document)
             .map(Self)
-            .map_err(Error::refused)
+            .map_err(|_| Error::refused("invalid JSON Schema"))
     }
 
     /// Whether `instance` is a JSON document the schema accepts (one that does not parse is not).

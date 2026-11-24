@@ -346,11 +346,11 @@ states `api_key`, `allow_private` or `insecure_transport` is refused, naming the
 
 - `allow_private: true` lets the entry's own origin be a private or loopback address, which the destination guard
   refuses otherwise. Cloud metadata stays refused.
-- `insecure_transport: { accept: plaintext, reason: "..." }` on an entry accepts plaintext for the entry's own
-  token endpoint (`token_url`), and only when that endpoint is on loopback. A plaintext dial to the entry's
-  upstream is accepted by the block of the plane that dials it (`pools.insecure_transport` for the model plane),
-  which covers every entry of that plane. The credential crosses in clear to loopback alone, whatever an entry
-  says ([the plaintext rule](#advancedtls)).
+- An entry's `insecure_transport: { accept: plaintext, reason: "..." }` covers that provider's data dials.
+  A provider without its own acceptance inherits its plane's (for example, `pools.insecure_transport`).
+  The provider's outbound auth binding uses the provider's own acceptance only for a loopback `token_url`.
+  When `auth` names an identity-provider instance, write the acceptance on that instance. A credential
+  crosses in clear to loopback alone ([the plaintext rule](#advancedtls)).
 
 A local server over plain HTTP, accepted:
 
@@ -872,7 +872,7 @@ Lets a principal delegate a strict subset of its own authority as a Busbar-signe
 
 A reload is validated by the same rules. A reload that turns `enabled` off stops new mints at once and leaves live delegated tokens valid until they expire (`exp`) or are revoked.
 
-A delegated token stands on its root key. It never carries admin authority: it is refused on every admin route and at `/auth/token`. A streamed answer or a WebSocket session opened on a delegate ends at the token's expiry (`exp`), or at the root key's expiry when that is earlier, and ends at once when the root key is revoked, disabled, rotated or deleted.
+A delegated token stands on its root key. It never carries admin authority: it is refused on every admin route and at `/auth/token`. A streamed answer or a WebSocket session opened on a delegate ends at the token's expiry (`exp`), or at the root key's expiry when that is earlier, and ends when its node observes that the root key was revoked, disabled, rotated or deleted. The writing node observes the change immediately. Peers apply it on their next successful credential refresh and keep the last confirmed state if a refresh fails.
 
 ##### Rotating the signing key with delegated credentials
 
@@ -1177,9 +1177,9 @@ store:
 
 **Fleet semantics (honest):** with a cluster-shared store behind N Busbar nodes,
 virtual keys, accumulated usage, the audit log, and the revocation denylist are genuinely shared.
-The limit hard caps (`requests`, `tokens`, `budget`) hold across the fleet: each node admits only
-against credit it reserved from the shared store by an atomic conditional write that never lets the
-fleet's reserved total pass the cap (see [operations.md](operations.md)). Over `store: memory` each
+Each node admits against credit it reserved from the shared store by an atomic conditional write.
+Fleet reservations cannot exceed the configured cap. Tokens and spend settle after the response,
+so requests already in flight can take actual token use or spend over its cap (see [operations.md](operations.md)). Over `store: memory` each
 node enforces its caps alone.
 
 **Metering retention (all backends):** `usage_metering` rows are one per (key,
@@ -1374,7 +1374,8 @@ with a pool's own value differently, by TYPE:
 The per-member `tier` and `tags` fields documented in [Members and weights](#members-and-weights)
 feed the ordering strategies and gate candidates. The deciding policy and the answering member
 are on the unit record (`GET /api/v1/admin/records`) and in the request log's `route_policy` field;
-no response header names them.
+by default Busbar adds no routing headers. With `advanced.response_headers.route_policy: true`, a request
+that reaches routing gets the route ID in `x-busbar-route-policy` and, if a member answered, its name in `x-busbar-route-target`.
 
 ---
 
@@ -1415,7 +1416,7 @@ pools:
 |---|---|---|---|---|
 | `trip.mode` | string | `error_rate` | Must be `error_rate` or `consecutive` | **`error_rate`**: trips when `errors/total ≥ threshold` over `window_secs` seconds, with at least `min_requests` outcomes in the window. **`consecutive`**: trips after `consecutive_n` consecutive failures regardless of window. |
 | `trip.window_secs` | integer | `30` | Must be ≥ 1 | Sliding outcome window for `error_rate` mode. Outcomes older than `window_secs` are evicted. (`window_secs` is the ONLY spelling; `window_s` fails boot.) |
-| `trip.threshold` | float | `0.5` | Must be in `(0.0, 1.0]` | Error fraction threshold for `error_rate` mode. `0.5` means more than half of outcomes in the window must be errors to trip. |
+| `trip.threshold` | float | `0.5` | Must be in `(0.0, 1.0]` | Error fraction threshold for `error_rate` mode. `0.5` means at least half of outcomes in the window must be errors to trip. |
 | `trip.min_requests` | integer | `5` | Must be ≥ 1 | `error_rate` mode: minimum outcomes required in the window before the threshold is evaluated. Prevents tripping on a single failure with no baseline. |
 | `trip.consecutive_n` | integer | `3` | Must be ≥ 1 | `consecutive` mode: number of consecutive failures that trip the breaker. (`consecutive_n` is the ONLY spelling; `n` fails boot.) |
 | `base_cooldown_secs` | integer | `15` | Must be ≥ 1 | Initial cooldown duration after a trip. Subsequent trips without a successful recovery double the cooldown (exponential backoff). |
@@ -1823,7 +1824,7 @@ for them. A plane that declares no member-set path has no member sets.
 
 ## Minimal working example
 
-The smallest config that parses and resolves. `store` and `auth` are required; a model plane needs its `providers` and `pools.models`.
+This example enables anonymous access. A model plane needs its `providers` and `pools.models`. Only features that keep durable records, such as minted keys, require a `store`.
 
 **`config.yaml`:**
 
@@ -1831,7 +1832,6 @@ The smallest config that parses and resolves. `store` and `auth` are required; a
 ```yaml
 config_version: 1
 listen: "127.0.0.1:8080"          # loopback: serves this host in the clear, with one boot warning
-store: { module: memory }
 
 auth:
   chain: [anonymous]              # an explicit open relay (development only)
@@ -1856,7 +1856,7 @@ pools:
 - `POST /claude/v1/messages`: Anthropic ingress, directly to the `claude` model.
 - `GET /healthz`, readiness check.
 
-No `/metrics`: Prometheus is opt-in through an `export:` instance (see [`export`](#export)).
+The admin listener serves `GET /metrics` under admin authentication. Without a Prometheus [`export`](#export) instance, core renders the application metric families.
 
 `listen` defaults to `0.0.0.0:8080`, which needs `tls:` or a `listen_insecure_transport` acceptance (see [Listeners without TLS](#listeners-without-tls)). Callers present no credential and reach only the `claude` model. No pools.
 
@@ -1898,7 +1898,7 @@ groups:
       - { concurrent: 64 }
 
 # ---------------------------------------------------------------------------
-# Store: keys/usage/audit/denylist (a plugin; REQUIRED in 1.6.0, no default; `module: memory`
+# Store: keys/usage/audit/denylist (a plugin; required by features that keep durable records, no default; `module: memory`
 # is the ephemeral RAM store, and the first 1.6.0 boot of a 1.5.5 config inserts it).
 # ---------------------------------------------------------------------------
 store:
@@ -2056,8 +2056,8 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 | `error_map` value unknown | A value in `error_map` is not one of the nine canonical disposition classes |
 | `auth` value unknown | `auth` names a style no admitted `kind: auth` plugin implements (and is not a `module:` instance name) |
 | `affinity.mode` value unknown | `affinity.mode` not `session` (the only supported value) |
-| 1.x config detected | A 1.x structural marker is present (a `governance:` block, `auth.group_map:`, `auth.mode:`, a top-level `hooks:` **REGISTRY** block (one with `socket:`/`webhook:` entries, or any entry lacking `module:`; the 1.5.3 `hooks:` DEFINITION map is valid and passes straight through), `api_key_env`, `target:` in a pool member): an unstamped 1.x config is migrated by the first boot, and a stamped config holding one is refused by the strict parse (`unknown field`) |
-| Retired key present | A retired grammar key is present (`global_hooks:`, `observability:`, a top-level `metrics:` block, `admin_insecure:`, `auth.upstream_credentials:`, `auth.methods:`, `otlp_url`/`otlp_endpoint`): the first boot of an unstamped config migrates it; a stamped config holding one is refused by the strict parse (`unknown field`) |
+| 1.x config detected | A 1.x structural marker is present (a `governance:` block, `auth.group_map:`, `auth.mode:`, a top-level `hooks:` **REGISTRY** block (one with `socket:`/`webhook:` entries, or any entry lacking `module:`; the 1.5.3 `hooks:` DEFINITION map is valid and passes straight through), `api_key_env`, `target:` in a pool member): for an unstamped config with one of these markers, follow the [upgrade to 1.5.5](upgrade-to-1.5.5.md) and run 1.5.5 once before starting 1.6.0, and a stamped config holding one is refused by the strict parse (`unknown field`) |
+| Retired key present | A retired grammar key is present (`global_hooks:`, `observability:`, a top-level `metrics:` block, `admin_insecure:`, `auth.upstream_credentials:`, `auth.methods:`, `otlp_url`/`otlp_endpoint`): first upgrade an unstamped config with a retired marker to 1.5.5 as described above; a stamped config holding one is refused by the strict parse (`unknown field`) |
 | Provider `api_key` unresolvable | A provider's `api_key` reference does not resolve (unset variable, missing or empty file, unknown module, secret-plugin error). `BUSBAR-8020` names the provider and the reference (`env:VAR`, `file:/path`), never the value. Declare `api_key: none` for an upstream that takes no credential |
 | `api_key: none` where a credential is required | `none` on any secret other than a provider `api_key`, or on a provider using `auth: jwt-bearer` / `auth: oauth-client-credentials` (both mint their token FROM the credential) |
 | `path` malformed | `path` does not begin with `/` |
@@ -2496,8 +2496,8 @@ The **outbound TLS trust store** (`advanced.tls` before 1.6.0; the old key is ca
 one warning line): one place that decides which certificate authorities, key pins and client
 identity every outbound TLS connection busbar makes uses (providers, token endpoints, export sinks,
 plugin needs, plane members, stores that upgrade to TLS). Plugins no longer carry their own CA
-settings. There is no setting that disables certificate or host-name verification, and none is
-reserved for one. When to change it: a private certificate authority or a pinned partner. Cost:
+settings. TLS verifies the certificate and host name by default. An instance can explicitly accept
+`unverified_tls` in its own `insecure_transport` block with a reason. When to change it: a private certificate authority or a pinned partner. Cost:
 `roots: none` refuses every TLS dial no anchor covers.
 
 ```yaml
@@ -2601,12 +2601,12 @@ log: info,busbar::request=debug
 
 ## Fixed engine resource budgets
 
-These limits are engine constants, not configuration keys. All framed listeners
-share a **256 MiB** budget for admitted request-body payload. Each incoming body
+These limits are engine constants, not configuration keys. Admitted request-body payload and covered output buffers
+share a **256 MiB** process budget. Of that total, **32 MiB** is reserved for the dedicated operator listener. Each incoming body
 piece is charged before it is queued; the charge remains until the request ends,
 including while its body is assembled and dispatched. Exhaustion refuses the
 stream with **503**; the configured per-request body limit still uses **413**.
-The budget measures payload bytes, not total process memory or allocator overhead.
+The budget counts charged buffer bytes and excludes allocator overhead.
 
 Datagram claim doors share a process-wide maximum of **1,024 associations** and
 allow at most **64 associations per claim door**. Capacity is reserved before an
@@ -2623,8 +2623,8 @@ translation-body byte cap divided by 1 KiB/s. The inter-piece timeout still
 applies. Periodic small pieces cannot reset the total deadline or bypass the
 throughput floor; a violation refuses the request as deadline exceeded.
 
-The Hyper HTTP listener requires the first complete request headers within
-**30 seconds** of plaintext IO becoming available, after any TLS handshake.
+The native listener requires the first complete request headers within
+`limits.request_body_read_timeout_secs` (default **30 seconds**) of opening the connection.
 Silent sockets, partial protocol prefaces, HTTP/2 control frames and incomplete
 headers do not extend that deadline. The first HTTP/1 request shares this one
 window with protocol detection; subsequent HTTP/1 header-read behavior is unchanged.

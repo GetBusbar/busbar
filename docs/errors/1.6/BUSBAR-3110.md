@@ -1,5 +1,5 @@
 ---
-title: "BUSBAR-3110: A pool's circuit-breaker settings are invalid"
+title: "BUSBAR-3110: A member set's circuit-breaker settings are invalid"
 description: "What Busbar error BUSBAR-3110 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-3110
 ---
@@ -18,21 +18,21 @@ A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped b
 
 ## How to fix it
 
-Fix the field the message names under `pools.<pool>.breaker:`; docs/circuit-breaker.md gives every default.
+Fix the field the message names under `<root term>.<set>.breaker:`; docs/circuit-breaker.md gives every default.
 
 ## Example
 
 ```text
-pools:
+<root term>:
   default:
-    members: [gpt-4o]
+    members: [first]
     breaker: { base_cooldown_secs: 0 }
 ```
 
 Busbar reports:
 
 ```text
-BUSBAR-3110: pool 'default' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3110
+BUSBAR-3110: <set noun> 'default' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3110
 ```
 
 ---

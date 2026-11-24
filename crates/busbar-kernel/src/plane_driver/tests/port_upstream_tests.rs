@@ -1755,7 +1755,10 @@ mod caller_rig {
     pub(super) fn egress(rig: &ProbeEgress, caller_owned: bool) -> Egress {
         let e = &rig.egress;
         let mut pools = e.member_sets.clone();
-        pools.get_mut(POOL).unwrap().members[0].passthrough = caller_owned;
+        pools
+            .get_mut(POOL)
+            .unwrap()
+            .edit_members(|members| members[0].passthrough = caller_owned);
         Egress {
             caller: e.caller,
             conns: Arc::clone(&e.conns),

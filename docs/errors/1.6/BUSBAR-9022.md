@@ -12,7 +12,7 @@ The start-up pass that closes writers whose lease expired at least one lease TTL
 
 ## How to fix it
 
-Inspect the named key in the store's node schema. A row written by another tool or a damaged store needs operator repair; busbar leaves it in place.
+Inspect the named key in the store's node schema. A row written by another program or a damaged store needs operator repair; busbar leaves it in place.
 
 ---
 

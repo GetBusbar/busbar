@@ -41,12 +41,19 @@ use cfg::BreakerCfg;
 
 /// The member locator, as the contract crate defines it. The egress unit names the same one,
 pub use busbar_contract::DestinationId;
+pub use cell::ProbeDispatch;
 
 /// The default sticky cooldown applied by a hard-down trip (1.5.5's `DEFAULT_HARD_DOWN_COOLDOWN_SECS`).
 pub const DEFAULT_HARD_DOWN_COOLDOWN_SECS: u64 = 1800;
 
 /// The default absolute ceiling on an honored upstream requested wait (1.5.5's
 pub const DEFAULT_MAX_HONORED_RETRY_AFTER_SECS: u64 = 86_400;
+
+/// Lifetime counters saturate at their largest representable value. Keep increments atomic
+/// so concurrent reports do not lose counts before reaching that limit.
+fn increment_lifetime_count(counter: &AtomicU64) {
+    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
+}
 
 /// Why a `(member set, destination)` cannot admit right now, from the BREAKER's own point of view —
 /// deliberately narrower than the egress unit's lane-availability taxonomy (`Unavailable` in
@@ -90,9 +97,9 @@ pub struct Admit {
 }
 
 /// The classified outcome of one attempt against a destination, as the breaker cares about it. A
-/// disposition (see [`classify::Disposition`]) collapses to one of these four; `ClientFault`/
-/// `ContextLength` both mean "record nothing" and are folded into their own variants so a caller
-/// cannot accidentally attach a `retry_after` that would be ignored anyway.
+/// disposition (see [`classify::Disposition`]) and wire reading select one of these five variants.
+/// `ClientFault` and `ContextLength` both map to `RecordNothing`, which carries no retry wait;
+/// throttling has its own `RateLimit` outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// The attempt succeeded.
@@ -204,8 +211,8 @@ type Destinations = foldhash::HashMap<DestinationId, Destination>;
 
 /// The breaker unit: every `(member set, destination)` breaker cell plus every destination's lifetime
 pub struct BreakerUnit {
-    destinations: RwLock<Destinations>,
-    /// Atomics, not plain fields: a unit that outlives one configuration generation (the plane
+    destinations: Arc<RwLock<Destinations>>,
+    /// Limits belong to this handle. Standalone owners can update them with `set_limits`.
     hard_down_cooldown_secs: AtomicU64,
     max_honored_retry_after_secs: AtomicU64,
 }
@@ -220,9 +227,24 @@ impl BreakerUnit {
     /// A breaker unit with the ADR-0002 defaults.
     pub fn new() -> Self {
         Self {
-            destinations: RwLock::new(Destinations::default()),
+            destinations: Arc::default(),
             hard_down_cooldown_secs: AtomicU64::new(DEFAULT_HARD_DOWN_COOLDOWN_SECS),
             max_honored_retry_after_secs: AtomicU64::new(DEFAULT_MAX_HONORED_RETRY_AFTER_SECS),
+        }
+    }
+
+    /// Bind a generation's observation limits to the existing destination state. Each generation
+    /// passes its own handle to organic and active-probe observations, including late completions.
+    #[must_use]
+    pub fn for_generation(
+        &self,
+        hard_down_cooldown_secs: u64,
+        max_honored_retry_after_secs: u64,
+    ) -> Self {
+        Self {
+            destinations: Arc::clone(&self.destinations),
+            hard_down_cooldown_secs: AtomicU64::new(hard_down_cooldown_secs),
+            max_honored_retry_after_secs: AtomicU64::new(max_honored_retry_after_secs),
         }
     }
 
@@ -318,15 +340,13 @@ impl BreakerUnit {
     /// Count one served success of `destination` on a member set no breaker policy covers: the
     /// destination's own count, with no cell created (an unconfigured member set trips nothing).
     pub fn count_ok(&self, destination: DestinationId) {
-        self.on_destination(destination, |d| d.ok.fetch_add(1, Ordering::Relaxed));
+        self.on_destination(destination, |d| increment_lifetime_count(&d.ok));
     }
 
     /// Count one client fault answered by `destination`: the count alone, in no cell, so it
     /// neither trips nor extends a streak.
     pub fn count_client_fault(&self, destination: DestinationId) {
-        self.on_destination(destination, |d| {
-            d.client_fault.fetch_add(1, Ordering::Relaxed)
-        });
+        self.on_destination(destination, |d| increment_lifetime_count(&d.client_fault));
     }
 
     /// Put back `destination`'s client-fault count a snapshot carried (an apply or a restart).
@@ -393,12 +413,20 @@ impl BreakerUnit {
         )
     }
 
+    /// Release the cells and counters of a destination whose owner retired its final binding.
+    /// The owner must serialize retirement with ID allocation and never reassign this ID.
+    pub fn retire_destination(&self, destination: DestinationId) {
+        self.destinations
+            .write()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(&destination);
+    }
+
     /// The `(member set, destination)` cell, registered for the destination's hard-down fan-out
     pub fn cell(&self, member_set: &str, destination: DestinationId) -> Arc<BreakerCell> {
         self.cell_with(member_set, destination, |fresh, default| {
             if let Some(default) = default {
                 fresh.inherit_health(default);
-                fresh.carry_suppressed_since(default);
             }
         })
     }
@@ -488,16 +516,8 @@ impl BreakerUnit {
         reason: Option<&str>,
         now: u64,
     ) -> bool {
-        if let Some(reason) = reason {
-            self.destinations
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .entry(destination)
-                .or_default()
-                .hard_down_reason = Some(Box::from(reason));
-        }
         let cooldown = self.hard_down_cooldown_secs();
-        self.fan_out(destination, |_, cell| {
+        self.fan_out(destination, reason, |_, cell| {
             cell.hard_down_reported(now, cooldown, reason.is_some())
         })
     }
@@ -537,19 +557,28 @@ impl BreakerUnit {
         }
     }
 
-    /// Run `f` on `destination`'s default cell (created as [`Self::cell`] creates it), then on every
-    /// named member set's cell with its member set, in place under the map's read lock: no copy of the cell list
-    /// or of a member set name. `f` touches only the cell it is given (and, for a probe, the caller's
-    /// policy lookup), never this unit, so it runs under the read lock without re-entering it.
-    /// Returns `f`'s answer for the default cell.
-    fn fan_out<R>(&self, destination: DestinationId, f: impl Fn(&str, &BreakerCell) -> R) -> R {
-        let default = f("", &self.cell("", destination));
-        if let Some(d) = self.read().get(&destination) {
-            for (member_set, cell) in &d.member_sets {
-                let _ = f(member_set, cell);
-            }
+    /// Apply one result to the default cell and every named cell under the map's write lock.
+    /// This orders destination-wide results and cell creation against each other. The callback
+    /// operates on its cell and may look up policy. It must avoid re-entering this unit.
+    fn fan_out<R>(
+        &self,
+        destination: DestinationId,
+        hard_down_reason: Option<&str>,
+        f: impl Fn(&str, &BreakerCell) -> R,
+    ) -> R {
+        let mut destinations = self.destinations.write().unwrap_or_else(|e| e.into_inner());
+        let dest = destinations.entry(destination).or_default();
+        if let Some(reason) = hard_down_reason {
+            dest.hard_down_reason = Some(Box::from(reason));
         }
-        default
+        let default = dest
+            .default
+            .get_or_insert_with(|| Arc::new(BreakerCell::new()));
+        let result = f("", default);
+        for (member_set, cell) in &dest.member_sets {
+            let _ = f(member_set, cell);
+        }
+        result
     }
 
     /// THE HEALTH PROBER'S TRIGGER (1.5.5 `lane_needs_probe`): whether the breaker suppresses
@@ -558,7 +587,7 @@ impl BreakerUnit {
             d.default
                 .iter()
                 .chain(d.member_sets.values())
-                .any(|cell| suppressed(cell, now).is_some())
+                .any(|cell| cell.suppression_start(now).is_some())
         })
     }
 
@@ -571,8 +600,7 @@ impl BreakerUnit {
             d.default
                 .iter()
                 .chain(d.member_sets.values())
-                .filter(|cell| suppressed(cell, now).is_some())
-                .map(|cell| cell.suppressed_since())
+                .filter_map(|cell| cell.suppression_start(now))
                 .min()
         })
     }
@@ -584,21 +612,47 @@ impl BreakerUnit {
         outcome: Outcome,
         cfg_of: &dyn Fn(&str) -> Option<BreakerCfg>,
         now: u64,
+        token: &Pass<Route>,
+    ) {
+        self.probed_after(
+            destination,
+            outcome,
+            cfg_of,
+            now,
+            token,
+            ProbeDispatch::begin(),
+        );
+    }
+
+    /// Record an active probe against the suppression state preceding its dispatch.
+    pub fn probed_after(
+        &self,
+        destination: DestinationId,
+        outcome: Outcome,
+        cfg_of: &dyn Fn(&str) -> Option<BreakerCfg>,
+        now: u64,
         _token: &Pass<Route>,
+        dispatch: ProbeDispatch,
     ) {
         match outcome {
             Outcome::RecordNothing => {}
             Outcome::HardDown => {
                 let _ = self.hard_down_all(destination, now);
             }
-            Outcome::Success => self.fan_out(destination, |_, cell| {
-                cell.record_background_success(now, suppressed(cell, now));
+            Outcome::Success => self.fan_out(destination, None, |_, cell| {
+                cell.record_background_success(now, dispatch);
             }),
             Outcome::Transient { retry_after } | Outcome::RateLimit { retry_after } => {
                 let max_honored = self.max_honored_retry_after_secs();
-                self.fan_out(destination, |member_set, cell| {
+                self.fan_out(destination, None, |member_set, cell| {
                     if let Some(cfg) = cfg_of(member_set) {
-                        let _ = cell.record_failure(now, &cfg, retry_after, max_honored);
+                        let _ = cell.record_failure_from(
+                            now,
+                            &cfg,
+                            retry_after,
+                            max_honored,
+                            ProbeOwner::Background(dispatch),
+                        );
                     }
                 });
             }
@@ -693,12 +747,6 @@ fn inherited(default: &BreakerCell) -> CellSnapshot {
         ok: 0,
         ..default.snapshot()
     }
-}
-
-/// Whether `cell` is suppressed at `now` (not Closed, or Closed inside a pending soft cooldown),
-fn suppressed(cell: &BreakerCell, now: u64) -> Option<u64> {
-    let cooldown = cell.cooldown_until();
-    (!matches!(cell.state(), CellState::Closed) || cooldown > now).then_some(cooldown)
 }
 
 impl sealed::Sealed for BreakerUnit {}

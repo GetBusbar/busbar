@@ -658,14 +658,13 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   `settings: {sha256: "<64 lower-case hex>"}`; see [operator credential](#operator-credential).
   Core resolves the reference once during the migration; a `token:` on that definition is refused
   in 1.6.0. There is no opt-out and the boot warns. The digest is never logged; the audit label is
-  `sha256[<index>]` plus the generation. Rotate the token through the admin API, not by editing
-  the file. Keep the plaintext token wherever your clients read it from: Busbar no longer holds it.
+  `sha256[<index>]` plus the generation. Keep the plaintext token wherever your clients read it from: Busbar no longer holds it.
 - **A reload no longer changes the admin credential.** In 1.5.5 a reload or apply that changed
   the admin token (its `token:` reference, or the secret behind it) took effect at once. In 1.6.0
   the operator credential is bound at process start: a reload that would change, add or remove
   the operator credential is refused and the running credential keeps serving
   ([operator credential](operations.md#governance-and-the-admin-api)). Edit `config.yaml` and restart to change
-  it.
+  it. `POST /api/v1/admin/keys/{id}/rotate` rotates the bearer credential of a minted virtual key.
 - **`keys` is still core's.** Busbar mints virtual keys through `POST /api/v1/admin/keys` for an
   authorized administrator or through `POST /auth/token` for an eligible IdP identity.
 - **Native auth providers require `browser_login` to be absent.** When preparing the 1.6

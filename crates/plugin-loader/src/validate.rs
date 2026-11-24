@@ -55,9 +55,12 @@ pub mod store {
     pub fn read(a: &Answer<'_>, n: usize) -> Result<(), FaultReason> {
         judged(a, || codec::decode_read(a, n))
     }
-    /// `scan` of `namespace`.
-    pub fn scan(a: &Answer<'_>, namespace: [u8; 16]) -> Result<(), FaultReason> {
-        judged(a, || codec::decode_scan(a, namespace))
+    /// `scan` constrained by its original request.
+    pub fn scan(
+        a: &Answer<'_>,
+        request: &busbar_contract::persistence::Scan,
+    ) -> Result<(), FaultReason> {
+        judged(a, || codec::decode_scan(a, request))
     }
     pub fn commit(a: &Answer<'_>) -> Result<(), FaultReason> {
         judged(a, || codec::decode_commit_verdict(a))

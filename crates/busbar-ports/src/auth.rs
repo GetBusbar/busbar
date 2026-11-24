@@ -211,9 +211,9 @@ pub enum VerifyOk {
 /// adapter turns into a FAULT (BadRecords / UnknownTag).
 pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyOk, RecErr> {
     // The kept records are copied frame for frame: `Records` has checked each frame's head and its zero padding,
-    // so a frame is byte for byte what `put_text`/`put_pair` would write again. They go into one block, taken at
-    // ID_SUBJECT (always the first kept record) and sized by what is left of the answer, so an Identity costs this
-    // block and its Arc, nothing else (no scratch, no growth, no second copy); ISSUED_WANTED takes none.
+    // so a frame is byte for byte what `put_text`/`put_pair` would write again. The block starts with only
+    // ID_SUBJECT (the first kept record) and grows only for retained frames. Skipped metrics and distilled
+    // numeric facts never size its allocation; SecureVec wipes old blocks on growth. ISSUED_WANTED takes none.
     let mut w: Option<SecureVec> = None;
     let kept = |w: &Option<SecureVec>| w.as_ref().map_or(0, |w| w.len());
     let mut id_len: Option<usize> = None;
@@ -244,25 +244,31 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyOk, RecErr> {
         match rec.tag {
             tag::ID_SUBJECT if !any => {
                 rec.text()?;
-                let mut block = SecureVec::with_capacity(before.len()).map_err(|_| RecErr::Size)?;
-                block.extend_from_slice(frame);
+                let mut block = SecureVec::with_capacity(frame.len()).map_err(|_| RecErr::Size)?;
+                block.extend(frame).map_err(|_| RecErr::Size)?;
                 w = Some(block);
                 subject = true;
             }
             tag::ID_GROUP if subject && id_len.is_none() => {
                 rec.text()?;
-                w.iter_mut().for_each(|w| w.extend_from_slice(frame));
+                if let Some(w) = &mut w {
+                    w.extend(frame).map_err(|_| RecErr::Size)?;
+                }
             }
             tag::ID_CLAIM if subject && id_len.is_none() => {
                 rec.pair()?;
-                w.iter_mut().for_each(|w| w.extend_from_slice(frame));
+                if let Some(w) = &mut w {
+                    w.extend(frame).map_err(|_| RecErr::Size)?;
+                }
             }
             t::ISSUED_WANTED if !any => wanted = Some(rec.text()?),
             other if !subject => return Err(RecErr::Unknown(other)),
             t::STRIP => {
                 id_len.get_or_insert(kept(&w));
                 rec.text()?;
-                w.iter_mut().for_each(|w| w.extend_from_slice(frame));
+                if let Some(w) = &mut w {
+                    w.extend(frame).map_err(|_| RecErr::Size)?;
+                }
             }
             tag::FACT => {
                 id_len.get_or_insert(kept(&w));
@@ -294,7 +300,9 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyOk, RecErr> {
                             return Err(RecErr::Size);
                         }
                         audience = true;
-                        w.iter_mut().for_each(|w| w.extend_from_slice(frame));
+                        if let Some(w) = &mut w {
+                            w.extend(frame).map_err(|_| RecErr::Size)?;
+                        }
                     }
                     _ => return Err(RecErr::Size),
                 }
@@ -330,8 +338,17 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyOk, RecErr> {
     }))
 }
 
-/// Decodes the identity of an OK login answer (ID_* only; no STRIP, FACT or REPLAY belongs there, §8.3).
+/// Decodes the identity of an OK login answer (ID_* and ordinary METRIC records; no STRIP, FACT or REPLAY, §8.3).
 pub fn decode_login_identity(records: Records<'_>) -> Result<Identity, RecErr> {
+    // Check the login vocabulary before verify decoding distills numeric facts out of the
+    // retained identity bytes. Metrics remain the ordinary shared answer records.
+    for rec in records {
+        let rec = rec?;
+        match rec.tag {
+            tag::ID_SUBJECT | tag::ID_GROUP | tag::ID_CLAIM | tag::METRIC => {}
+            other => return Err(RecErr::Unknown(other)),
+        }
+    }
     match decode_verify_ok(records)? {
         VerifyOk::Identity(id) if id.recs.len() == id.id_len as usize && id.replay.is_none() => {
             Ok(id)
@@ -429,12 +446,11 @@ pub fn decode_respond_ok(
                 {
                     return Err(RecErr::Size);
                 }
-                if frames.capacity() == 0 {
-                    frames.reserve_exact(before.len());
-                }
                 let frame = before
                     .get(..before.len() - records.rest().len())
                     .unwrap_or_default();
+                // Only validated fields own storage; skipped metrics never size this buffer.
+                frames.reserve_exact(frame.len());
                 frames.extend_from_slice(frame);
             }
             t::RSP_STATUS if status_allowed && status.is_none() => {
@@ -1035,6 +1051,57 @@ mod tests {
         assert!(decode_login_identity(Records::new(w.as_bytes())).is_err());
     }
 
+    #[test]
+    fn login_identity_accepts_identity_records_and_ordinary_metrics() {
+        let mut reply = Reply::new();
+        reply.put_metric(1, 1, 1.0, &[]).unwrap();
+        reply.put_text(tag::ID_SUBJECT, "ada").unwrap();
+        reply.put_text(tag::ID_GROUP, "eng").unwrap();
+        reply.put_metric(1, 1, 2.0, &[]).unwrap();
+        reply.put_pair(tag::ID_CLAIM, "tenant", b"t1").unwrap();
+        let id = decode_login_identity(Records::new(reply.as_bytes())).unwrap();
+        assert_eq!(id.subject(), "ada");
+        assert_eq!(id.groups().collect::<Vec<_>>(), ["eng"]);
+        assert_eq!(id.claims().collect::<Vec<_>>(), [("tenant", &b"t1"[..])]);
+        assert_eq!(id.cache_s(), None);
+        assert_eq!(id.expires_at_s(), None);
+    }
+
+    #[test]
+    fn login_identity_classifies_verify_numeric_facts_before_distillation() {
+        for (key, value) in [
+            (abi::F_CACHE_S, 60),
+            (abi::F_EXPIRES_AT_S, 1_700_000_600),
+            (abi::VF_BOUND, 1),
+            (abi::VF_LIVE_UNTIL, 1_700_000_600),
+        ] {
+            let mut reply = Reply::new();
+            reply.put_text(tag::ID_SUBJECT, "ada").unwrap();
+            reply.put_fact(key, value).unwrap();
+            assert_eq!(
+                decode_login_identity(Records::new(reply.as_bytes())).unwrap_err(),
+                RecErr::Unknown(tag::FACT),
+            );
+        }
+    }
+
+    #[test]
+    fn identity_storage_depends_on_retained_frames_for_verify_and_login() {
+        let mut reply = Reply::new();
+        reply.put_text(tag::ID_SUBJECT, "ada").unwrap();
+        let retained = reply.len();
+        for _ in 0..32 {
+            reply.put_metric(1, 1, 1.0, &[]).unwrap();
+        }
+        let verified = identity(&reply);
+        let logged_in = decode_login_identity(Records::new(reply.as_bytes())).unwrap();
+        for id in [verified, logged_in] {
+            assert_eq!(id.subject(), "ada");
+            assert_eq!(id.recs.len(), retained);
+            assert!(id.recs.capacity() < reply.len());
+        }
+    }
+
     /// What the base commit built for a ticket and for a subject: a growing `Reply`, then its bytes.
     fn replied(subject: &str, scope: Option<&str>) -> Vec<u8> {
         let mut w = Reply::with_capacity(32 + subject.len());
@@ -1214,6 +1281,21 @@ mod respond_tests {
         w.put_pod(t::RSP_STATUS, &U32Rec { value: 204, _r: 1 })
             .unwrap();
         assert_eq!(decoded(&w, true).unwrap_err(), RecErr::Reserved);
+    }
+
+    #[test]
+    fn responder_field_storage_does_not_reserve_skipped_metrics() {
+        let mut reply = Reply::new();
+        reply.put_pair(t::RSP_FIELD, "vary", b"origin").unwrap();
+        for _ in 0..32 {
+            reply.put_metric(1, 1, 1.0, &[]).unwrap();
+        }
+        let response = decoded(&reply, true).unwrap();
+        assert_eq!(
+            response.fields().collect::<Vec<_>>(),
+            [("vary", &b"origin"[..])]
+        );
+        assert!(response.frames.capacity() < reply.len());
     }
 
     #[test]
