@@ -383,7 +383,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:export plugin cdylib: the request-log FILE sink (module: request-log-file), packaged as a droppable busbar plugin. Drop the signed tarball into plugins/ and name it from an export.<name>.module: request-log-file block."
-    declares: "export-file/declares.json"
     # Moved out of busbar into its own repo (owner ruling: every plugin kind ships as its own repo);
     # busbar LINKS it at a pinned rev. Its first release is cut with the core version that pins it.
     released: false
