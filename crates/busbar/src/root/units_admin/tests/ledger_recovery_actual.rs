@@ -291,9 +291,23 @@ async fn actual_retained_usage_resolution(compatibility_history: bool) {
         ..Default::default()
     };
     inner.identity().put_key(&key).await.unwrap();
-    boundary.lose.store(true, Ordering::SeqCst);
     let now = busbar_kernel::store::now();
-    first.try_admit(&app.cost, &key, "", now).unwrap();
+    // Set-up tick: the admission's fee lands through the ordinary flush, one deduped ledger write
+    // and no recovery operation (G11: an ordinary non-negative cell is not a recovery flight).
+    let grant = first.try_admit(&app.cost, &key, "", now).unwrap();
+    first.flush_budgets().await;
+    assert!(
+        first.recovery().list(None, 100).await.unwrap().is_empty(),
+        "the set-up tick keeps no recovery operation"
+    );
+    // The boundary observes only the retained operation below, not the set-up write.
+    boundary.committed.lock().unwrap().clear();
+    boundary.usage_calls.store(0, Ordering::SeqCst);
+    // The retained usage operation: the admission's fee refunded after it landed (a negative
+    // segment) with the usage the request served, so the flush keeps raw recovery custody.
+    boundary.lose.store(true, Ordering::SeqCst);
+    first.refund_charge(grant.charge());
+    drop(grant);
     first.record_usage(
         &app.cost,
         &key,
