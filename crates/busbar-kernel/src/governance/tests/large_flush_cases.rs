@@ -86,12 +86,12 @@ fn observed_delta(change: &busbar_contract::records::correction::UsageChange) ->
     let mut after = change.replacement.clone();
     before.normalize_scale6().unwrap();
     after.normalize_scale6().unwrap();
-    let mut models: BTreeMap<String, BTreeMap<String, i128>> = BTreeMap::new();
+    let mut lanes: BTreeMap<String, BTreeMap<String, i128>> = BTreeMap::new();
     for (row, sign) in [(&before, -1), (&after, 1)] {
-        for model in &row.models {
-            for (unit, count) in &model.usage_units {
-                let slot = models
-                    .entry(model.model.clone())
+        for lane in &row.lanes {
+            for (unit, count) in &lane.usage_units {
+                let slot = lanes
+                    .entry(lane.lane.clone())
                     .or_default()
                     .entry(unit.clone())
                     .or_default();
@@ -105,12 +105,12 @@ fn observed_delta(change: &busbar_contract::records::correction::UsageChange) ->
             i128::from(after.billable_requests) - i128::from(before.billable_requests),
         )
         .unwrap(),
-        models: models
+        lanes: lanes
             .into_iter()
-            .filter_map(|(model, mut units)| {
+            .filter_map(|(lane, mut units)| {
                 units.retain(|_, count| *count != 0);
                 (!units.is_empty()).then_some(busbar_contract::records::LaneTokensDelta {
-                    model,
+                    lane,
                     scale: COUNT_SCALE,
                     usage_units: units,
                 })
@@ -210,9 +210,9 @@ async fn input_count(store: &CoreStore, bucket: &str, window: u64) -> Count {
             .get_usage(bucket, window)
             .await
             .unwrap()
-            .models
+            .lanes
             .iter()
-            .filter(|row| row.model == MODEL)
+            .filter(|row| row.lane == MODEL)
             .map(|row| {
                 Count::from_stored(
                     row.usage_units
@@ -265,9 +265,9 @@ async fn dated_input(store: &CoreStore, bucket: &str, window: u64) -> u64 {
         .get_usage(&super::super::era_bucket(bucket), window)
         .await
         .unwrap();
-    row.models
+    row.lanes
         .iter()
-        .find(|row| row.model == dated_model)
+        .find(|row| row.lane == dated_model)
         .map_or(0, |row| {
             Count::from_stored(
                 row.usage_units
@@ -367,7 +367,7 @@ async fn raw_entry_identity_survives_unknown_budget_flush_and_later_same_timesta
             .unwrap();
         for (era, expected) in [(old, CONCURRENT_INPUT), (new, NEXT_INPUT)] {
             let name = super::super::era_lane(era, MODEL);
-            let segment = dated.models.iter().find(|row| row.model == name).unwrap();
+            let segment = dated.lanes.iter().find(|row| row.lane == name).unwrap();
             assert_eq!(
                 Count::from_stored(
                     segment.usage_units[busbar_contract::records::UNIT_INPUT],
@@ -378,7 +378,7 @@ async fn raw_entry_identity_survives_unknown_budget_flush_and_later_same_timesta
             );
         }
         assert_eq!(
-            dated.models.len(),
+            dated.lanes.len(),
             2,
             "opening identities are separately persisted"
         );
@@ -390,8 +390,8 @@ async fn raw_entry_identity_survives_unknown_budget_flush_and_later_same_timesta
         assert!(batches[0]
             .1
             .iter()
-            .flat_map(|(_, _, delta)| &delta.models)
-            .all(|row| row.model != super::super::era_lane(new, MODEL)));
+            .flat_map(|(_, _, delta)| &delta.lanes)
+            .all(|row| row.lane != super::super::era_lane(new, MODEL)));
     }
 }
 
@@ -521,9 +521,9 @@ async fn ordinary_large_positive_debt_flushes_all_chunks_with_historical_counts(
         .unwrap();
     let dated_model = format!("{HISTORICAL_ERA}{}{}", super::super::ERA_LANE_SEP, MODEL);
     assert_eq!(
-        era.models
+        era.lanes
             .iter()
-            .find(|row| row.model == dated_model)
+            .find(|row| row.lane == dated_model)
             .unwrap()
             .usage_units[busbar_contract::records::UNIT_INPUT],
         i128::MAX
@@ -561,7 +561,7 @@ async fn ordinary_large_negative_debt_uses_the_full_signed_range() {
     let batches = store.batches.lock().unwrap();
     assert_eq!(batches.len(), 1);
     assert_eq!(
-        batches[0].1[0].2.models[0].usage_units[busbar_contract::records::UNIT_INPUT],
+        batches[0].1[0].2.lanes[0].usage_units[busbar_contract::records::UNIT_INPUT],
         -i128::MAX
     );
     assert!(gov.budget_flushes.lock().unwrap().is_empty());

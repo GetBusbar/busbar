@@ -29,10 +29,10 @@ pub(crate) fn mod_dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta
         return UsageDelta::default();
     }
     let mut lanes: Vec<_> = delta
-        .models
+        .lanes
         .iter()
         .map(|row| LaneTokensDelta {
-            model: crate::governance::era_lane(era, &row.model),
+            lane: crate::governance::era_lane(era, &row.lane),
             scale: row.scale,
             usage_units: row.usage_units.clone(),
         })
@@ -44,13 +44,13 @@ pub(crate) fn mod_dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta
             i128::from(delta.billable_requests),
         );
         lanes.push(LaneTokensDelta {
-            model: crate::governance::era_tag(era),
+            lane: crate::governance::era_tag(era),
             scale: 0,
             usage_units,
         });
     }
     UsageDelta {
-        models: lanes,
+        lanes,
         ..UsageDelta::default()
     }
 }
@@ -129,7 +129,7 @@ pub(crate) fn mod_grant_scopes(
     let mut list: Vec<ScopeRef> = member_sets
         .into_iter()
         .flatten()
-        .map(ScopeRef::pool)
+        .map(ScopeRef::set)
         .collect();
     list.extend(plane.into_iter().flatten());
     Some(list)
@@ -139,7 +139,7 @@ pub(crate) fn mod_grant_scopes(
 /// plane: its only callers are in `crate::off_path::governance::self_serve`).
 pub(crate) fn member_set_scopes(allowed_sets: Option<Vec<String>>) -> Option<Vec<ScopeRef>> {
     let list = allowed_sets?;
-    Some(list.into_iter().map(ScopeRef::pool).collect())
+    Some(list.into_iter().map(ScopeRef::set).collect())
 }
 
 /// `mod`: `n` symbols drawn uniformly-by-byte from `alphabet`, once per credential mint.
@@ -453,9 +453,9 @@ pub(crate) fn state_durable_cell(
     cell.billable_requests = row.billable_requests;
     cell.flushed_requests = row.requests;
     cell.flushed_billable_requests = row.billable_requests;
-    cell.models = state_durable_segments(bucket_id, row.models)?;
+    cell.models = state_durable_segments(bucket_id, row.lanes)?;
     let (mut fees, mut undated_fees) = (Vec::new(), row.billable_requests);
-    for e in eras.models {
+    for e in eras.lanes {
         for raw in e.usage_units.values() {
             let count = Count::from_stored(*raw, e.scale)
                 .map_err(|e| rendered_error(RecordStoreError::from, e))?;
@@ -463,9 +463,9 @@ pub(crate) fn state_durable_cell(
                 return Err(RecordStoreError("negative durable era usage total".into()));
             }
         }
-        let (era, lane) = match e.model.split_once(ERA_LANE_SEP) {
+        let (era, lane) = match e.lane.split_once(ERA_LANE_SEP) {
             Some((era, lane)) => (era, Some(lane)),
-            None => (e.model.as_str(), None),
+            None => (e.lane.as_str(), None),
         };
         let Some(era) = parse_era_tag(era)? else {
             continue;
@@ -556,7 +556,7 @@ fn state_durable_segments(
                 })
                 .collect::<RecordStoreResult<_>>()?;
             Ok(LaneCell::new(
-                m.model.into(),
+                m.lane.into(),
                 RawRateEra::legacy(0),
                 cur,
                 BTreeMap::new(),

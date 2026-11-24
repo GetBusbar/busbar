@@ -12,7 +12,7 @@ fn key_1_5_5() -> VirtualKey {
         id: "vk_a".into(),
         generation_hash: "binding:vk_a:g".into(),
         name: "ci".into(),
-        allowed_scopes: Some(vec![ScopeRef::pool("fast")]),
+        allowed_scopes: Some(vec![ScopeRef::set("fast")]),
         enabled: true,
         created_at: 1_700_000_000,
         group: Some("growth".into()),

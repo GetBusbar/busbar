@@ -68,20 +68,17 @@ impl UsageLedger {
         let mut delta = delta.clone();
         row.normalize_scale6()?;
         delta.normalize_scale6()?;
-        for change in delta.models {
-            let position = row
-                .models
-                .iter()
-                .position(|held| held.model == change.model);
+        for change in delta.lanes {
+            let position = row.lanes.iter().position(|held| held.lane == change.lane);
             let lane = match position {
-                Some(position) => &mut row.models[position],
+                Some(position) => &mut row.lanes[position],
                 None => {
-                    row.models.push(LaneTokens {
+                    row.lanes.push(LaneTokens {
                         scale: COUNT_SCALE,
-                        model: change.model,
+                        lane: change.lane,
                         usage_units: Default::default(),
                     });
-                    row.models.last_mut().expect("inserted lane")
+                    row.lanes.last_mut().expect("inserted lane")
                 }
             };
             for (class, change) in change.usage_units {
@@ -102,11 +99,11 @@ impl UsageLedger {
 
     /// Normalize all lane rows atomically in memory; admission and fee counters are unscaled.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
-        let mut lanes = self.models.clone();
+        let mut lanes = self.lanes.clone();
         for row in &mut lanes {
             row.normalize_scale6()?;
         }
-        self.models = lanes;
+        self.lanes = lanes;
         Ok(())
     }
 }
@@ -114,11 +111,11 @@ impl UsageLedger {
 impl UsageDelta {
     /// Normalize all signed lane rows atomically; request deltas remain whole numbers.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
-        let mut lanes = self.models.clone();
+        let mut lanes = self.lanes.clone();
         for row in &mut lanes {
             row.normalize_scale6()?;
         }
-        self.models = lanes;
+        self.lanes = lanes;
         Ok(())
     }
 }
@@ -216,18 +213,18 @@ mod tests {
     #[test]
     fn legacy_migration_is_exact_reentrant_and_atomic() {
         let mut ledger: UsageLedger = crate::json::parse_str(
-            r#"{"requests":1,"models":[{"model":"m","usage_units":{"input":27}}]}"#,
+            r#"{"requests":1,"lanes":[{"lane":"m","usage_units":{"input":27}}]}"#,
         )
         .unwrap();
         ledger.normalize_scale6().unwrap();
-        assert_eq!(ledger.models[0].scale, 6);
-        assert_eq!(ledger.models[0].usage_units["input"], 27_000_000);
+        assert_eq!(ledger.lanes[0].scale, 6);
+        assert_eq!(ledger.lanes[0].usage_units["input"], 27_000_000);
         let once = ledger.clone();
         ledger.normalize_scale6().unwrap();
         assert_eq!(ledger, once);
-        ledger.models.push(LaneTokens {
+        ledger.lanes.push(LaneTokens {
             scale: 0,
-            model: "overflow".into(),
+            lane: "overflow".into(),
             usage_units: BTreeMap::from([("input".into(), i128::MAX)]),
         });
         let before = ledger.clone();
@@ -238,25 +235,25 @@ mod tests {
     #[test]
     fn fractional_delta_adds_to_legacy_quantity_without_reinterpreting_it() {
         let mut ledger = UsageLedger {
-            models: vec![LaneTokens {
+            lanes: vec![LaneTokens {
                 scale: 0,
-                model: "m".into(),
+                lane: "m".into(),
                 usage_units: BTreeMap::from([("input".into(), 27)]),
             }],
             ..Default::default()
         };
         ledger
             .checked_apply_delta(&UsageDelta {
-                models: vec![LaneTokensDelta {
+                lanes: vec![LaneTokensDelta {
                     scale: 6,
-                    model: "m".into(),
+                    lane: "m".into(),
                     usage_units: BTreeMap::from([("input".into(), 500_000)]),
                 }],
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(
-            ledger.models[0].counts().unwrap()["input"],
+            ledger.lanes[0].counts().unwrap()["input"],
             Count::parse("27.5").unwrap()
         );
         let wire = crate::json::to_vec(&ledger).unwrap();
@@ -265,9 +262,9 @@ mod tests {
         let before = ledger.clone();
         assert!(ledger
             .checked_apply_delta(&UsageDelta {
-                models: vec![LaneTokensDelta {
+                lanes: vec![LaneTokensDelta {
                     scale: 6,
-                    model: "m".into(),
+                    lane: "m".into(),
                     usage_units: BTreeMap::from([("input".into(), i128::MAX)])
                 }],
                 ..Default::default()
