@@ -5,5 +5,4 @@
 
 pub mod conn;
 pub mod directory;
-pub mod io;
 pub mod service;
