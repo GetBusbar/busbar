@@ -5024,7 +5024,7 @@ fn opaque_status_namespace_survives_without_a_reserved_fallback() {
     let code = super::wire_code(&answer).expect("zero is a valid numbered status");
     assert_eq!(code.namespace.as_ref(), "vendor-unknown-numbering");
     assert_eq!(code.code, 0);
-    assert_eq!(code.in_namespace("other-vendor"), None);
+    assert_ne!(code.namespace.as_ref(), "other-vendor");
     answer.status_namespace = None;
     assert!(super::wire_code(&answer).is_none());
     answer.status_namespace = Some("".into());

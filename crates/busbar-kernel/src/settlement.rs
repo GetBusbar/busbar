@@ -3,7 +3,9 @@
 
 use busbar_contract::caps::{MeterClassId, OriginKind, Outcome, PostingFlags};
 
-pub use busbar_contract::{unit::FinishClass, wire::StatusAt, wire::WireStatusClass};
+pub use busbar_contract::{
+    transport::wire::StatusAt, transport::wire::WireStatusClass, unit::FinishClass,
+};
 
 /// Everything the settlement writer reads: what the plane REPORTED.
 ///

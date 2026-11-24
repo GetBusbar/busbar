@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use busbar_contract::caps::ReasonCode;
 
-pub use busbar_contract::{ids::StreamId, wire::Direction};
+pub use busbar_contract::{ids::StreamId, transport::wire::Direction};
 
 /// The bounded worker set nested units run in, and the depth bound on nesting.
 ///
