@@ -379,7 +379,8 @@ impl FleetCapStore {
     /// in micro-units), each an entry of the record: an entry grants by the same rule as the
     /// other capped metrics, its figures are at its position in `ask`, `floor` and the answer,
     /// and an entry short of `need` refuses the whole claim under its unit's name. An entry the
-    /// stored record lacks opens at its `floor` figure.
+    /// stored record lacks opens at its `floor` figure, and the count figure is never read below
+    /// `floor`'s (a record opened before the bucket capped a count holds zero for it).
     pub async fn claim_units(
         &self,
         bucket: &str,
@@ -393,7 +394,14 @@ impl FleetCapStore {
         loop {
             let (current, record) = self.read(&address).await?;
             let mut record = record.unwrap_or_else(|| Record::opened_at(floor, units));
-            let held = record.held(units, floor);
+            let mut held = record.held(units, floor);
+            // The count figure never reads below the floor this claim was given: a record opened
+            // while the bucket capped no count holds zero for it, and the first claim under a
+            // count cap brings in the window's count of the newly capped unit. Raising it only
+            // shrinks the room, so it can never grant past a cap.
+            if caps.tokens_micros.is_some() {
+                held.tokens_micros = held.tokens_micros.max(floor.tokens_micros);
+            }
             let mut room = Figures {
                 requests: caps
                     .requests

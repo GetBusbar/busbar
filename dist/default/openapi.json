@@ -4932,33 +4932,19 @@
               "representation": "json-integer-token"
             }
           },
-          "tokens": {
-            "description": "Total tokens ledgered this window (all tiers).",
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
+          "unit_caps": {
+            "description": "Every count cap the bucket enforces, by its unit's name (empty when it caps none).",
+            "items": {
+              "$ref": "#/components/schemas/UnitCapView"
+            },
+            "type": "array"
           },
-          "tokens_cap": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-busbar-exact-number": {
-              "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
-              "integer_format": "uint64",
-              "representation": "json-integer-token"
-            }
+          "units": {
+            "description": "The bucket's count this window of each sum a plane declares, in the unit list's order,\nunder the name the plane declares it.",
+            "items": {
+              "$ref": "#/components/schemas/UnitCountView"
+            },
+            "type": "array"
           },
           "window": {
             "description": "The accounting window: `minute` | `hour` | `day` | `month` | `total`.",
@@ -4968,8 +4954,9 @@
         "required": [
           "window",
           "requests",
-          "tokens",
-          "spend_cents"
+          "units",
+          "spend_cents",
+          "unit_caps"
         ],
         "type": "object"
       },
@@ -5967,7 +5954,7 @@
         "type": "object"
       },
       "KeyMeteringView": {
-        "description": "`GET /keys/{id}/usage`: the key's all-time attribution counters (a 1.5.0 key bucket accrues in\nthe `total` window; limits live on the bound group's own windows) plus the fraction of the\ntightest `requests`/`tokens` limit across the group chain remaining (`null` = no such limit).",
+        "description": "`GET /keys/{id}/usage`: the key's all-time attribution counters (a 1.5.0 key bucket accrues in\nthe `total` window; limits live on the bound group's own windows) plus the fraction of the\ntightest `requests` or unit limit across the group chain remaining (`null` = no such limit).",
         "properties": {
           "as_of": {
             "format": "uint64",
@@ -6021,20 +6008,12 @@
               "representation": "json-integer-token"
             }
           },
-          "tokens": {
-            "description": "Exact scale-6 decimal quantity, serialized as a JSON number.",
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
+          "units": {
+            "description": "The key's count of each sum a plane declares, in the unit list's order, under the name the\nplane declares it.",
+            "items": {
+              "$ref": "#/components/schemas/UnitCountView"
+            },
+            "type": "array"
           },
           "window_start": {
             "description": "Always `0` (the all-time window start).",
@@ -6056,7 +6035,7 @@
           "as_of",
           "group",
           "spend_cents",
-          "tokens",
+          "units",
           "requests",
           "rate_headroom"
         ],
@@ -9928,6 +9907,60 @@
           "final_target",
           "dispatched",
           "partitions"
+        ],
+        "type": "object"
+      },
+      "UnitCapView": {
+        "description": "One count cap of a bucket in a usage view: the unit it caps and the cap per window.",
+        "properties": {
+          "cap": {
+            "description": "The cap per window, in whole units.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer",
+            "x-busbar-exact-number": {
+              "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
+              "integer_format": "uint64",
+              "representation": "json-integer-token"
+            }
+          },
+          "unit": {
+            "description": "The capped unit's name, as the limit names it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "unit",
+          "cap"
+        ],
+        "type": "object"
+      },
+      "UnitCountView": {
+        "description": "One unit's count in a usage view: the unit's name as its plane declares it and its exact\ncount.",
+        "properties": {
+          "count": {
+            "description": "The unit's count, an exact scale-6 decimal quantity.",
+            "type": "number",
+            "x-busbar-count-scale": 6,
+            "x-busbar-exact-number": {
+              "mantissa_bits": 128,
+              "maximum": "170141183460469231731687303715884.105727",
+              "minimum": "-170141183460469231731687303715884.105728",
+              "quantum": "0.000001",
+              "representation": "json-number-token",
+              "scale": 6,
+              "signed": true,
+              "unit": "field-defined usage units"
+            }
+          },
+          "unit": {
+            "description": "The unit's name, as the plane that ledgers it declares it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "unit",
+          "count"
         ],
         "type": "object"
       },

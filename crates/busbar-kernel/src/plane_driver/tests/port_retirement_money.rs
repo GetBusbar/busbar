@@ -274,7 +274,7 @@ async fn usage(r: &Rig) -> (Count, i64, u64) {
         .derived_bucket_usage_async(&r.cost, "k", WINDOW_TOTAL, true, NOW)
         .await
         .expect("usage");
-    (u.tokens, u.spend_cents, u.requests)
+    (u.unit_count("tokens"), u.spend_cents, u.requests)
 }
 
 // ---- the session: a scripted plane, walk and far end --------------------------------------------
