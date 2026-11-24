@@ -314,10 +314,10 @@ fn fetch_values(
 
 /// R1-CHECK-ENDPOINTS 3a in the row-17 form: an open's settled CONFIG answer is written back to config.yaml and
 /// read as the operator's bag on the next boot, so it may not make any value count under a declared `fetch`
-/// position unless the operator's own bag already names that host at one of the image's `fetch` positions (the
-/// thing checked must not write its own allow-list). A conversion may move the operator's host or join it with
-/// its port into one URL; it never introduces a host. The port is not compared here: the CHECK judges it against
-/// the bag the next boot reads. The first pointer of `settled` naming a host `operator` does not; None when every
+/// position unless the operator's own bag already NAMES that authority (host and port, as stated) at one of the
+/// image's `fetch` positions (the thing checked must not write its own allow-list). A conversion may move a value
+/// the operator wrote; it never introduces a host or a port, and never joins a bare host with a port (designer
+/// 2A withdrew the join). The first pointer of `settled` naming an authority `operator` does not; None when every
 /// one is the operator's. `operator` None (not JSON) names nothing. Both bags are read by [`fetch_values`], the
 /// one reading the CHECK judgement uses.
 pub(crate) fn settled_unwritten_host(
@@ -327,15 +327,15 @@ pub(crate) fn settled_unwritten_host(
     secret: &[&str],
 ) -> Option<String> {
     let secret: Vec<Vec<String>> = secret.iter().filter_map(|p| tokens(p)).collect();
-    let written: Vec<Host> = operator
+    let written: Vec<(Host, Option<u16>)> = operator
         .map(|doc| fetch_values(doc, paths, &secret))
         .unwrap_or_default()
         .into_iter()
-        .map(|(_, host, _)| host)
+        .map(|(_, host, port)| (host, port))
         .collect();
     fetch_values(settled, paths, &secret)
         .into_iter()
-        .find(|(_, host, _)| !written.contains(host))
+        .find(|(_, host, port)| !written.iter().any(|(h, p)| h == host && p == port))
         .map(|(at, _, _)| at)
 }
 
