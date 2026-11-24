@@ -835,9 +835,10 @@ fn not_trusted(ended: Result<(), SessionError>, what: &str) {
 /// failed walk, and a second issue are core's not-trusted refusal.
 #[tokio::test]
 async fn a_data_unit_issues_once_for_its_verified_caller_after_a_successful_walk() {
-    let rig = rig().await;
+    let first = rig().await;
     assert!(
-        rig.issued_on_a_unit(1, Vec::new(), Issues::AtEnd, 200)
+        first
+            .issued_on_a_unit(1, Vec::new(), Issues::AtEnd, 200)
             .await
             .is_ok(),
         "the mint's flow is taken"
