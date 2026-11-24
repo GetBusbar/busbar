@@ -498,9 +498,14 @@ fn arch_1_6_moves_a_1_5_5_ledger_round_trips_with_identical_totals() {
     };
     let mut rows: Vec<UnitCounts> = metering
         .iter()
-        .map(|row| units::of_metering(row, &legacy).expect("converts"))
+        .map(|row| units::of_units(&row.lane, &row.units, &legacy).expect("converts"))
         .collect();
-    rows.extend(units::of_usage(&usage, &legacy).expect("converts"));
+    rows.extend(
+        usage
+            .lanes
+            .iter()
+            .map(|(lane, cell)| units::of_units(lane, cell, &legacy).expect("converts")),
+    );
 
     // Every lane is qualified with its plane; request counts are carried whole.
     for (row, lane) in rows.iter().zip(["gemini", "flash", "gemini", "flash"]) {
