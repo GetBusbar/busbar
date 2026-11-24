@@ -2052,6 +2052,51 @@ async fn queued_effect_refused_when_its_admin_key_is_revoked() {
     assert_refusal_audited(&principal, "key_not_standing", Some(&token)).await;
 }
 
+/// An admin key expires while the write waits: nothing is published and nothing is written, so
+/// the queued write is re-judged on the generation it was admitted on, where the key no longer
+/// stands. Refused, nothing persisted, one audit row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_effect_refused_when_its_admin_key_expires_while_it_waits() {
+    let (handle, app) = rejudge_fixture().await;
+    let gov = app.governance.clone().expect("the deployment governs keys");
+    let now = busbar_kernel::store::now();
+    let expires = now + 3;
+    let (_key, secret) = gov
+        .mint_signed_async(
+            busbar_kernel::governance::NewKeySpec {
+                name: "queued-effect-expiring-admin".into(),
+                admin: Some(busbar_contract::records::AdminGrant {
+                    scope: "full".into(),
+                    verbs: Vec::new(),
+                }),
+                ..Default::default()
+            },
+            expires,
+            now,
+        )
+        .await
+        .expect("an admin key mints");
+    let token = secret
+        .expose(&busbar_kernel::seal::lend())
+        .as_str()
+        .to_owned();
+    let (context, principal) =
+        queued_effect_context(&handle, &app, &format!("Bearer {token}")).await;
+    let (result, persisted) = queued_write(&handle, &context, async {
+        while busbar_kernel::store::now() <= expires {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(Arc::ptr_eq(&app, &handle.load()), "no generation published");
+    assert_eq!(
+        result,
+        Err(busbar_kernel::config::transaction::TxnError::Forbidden)
+    );
+    assert!(!persisted, "nothing persisted");
+    assert_refusal_audited(&principal, "key_not_standing", Some(&token)).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn queued_effect_admitted_on_republished_generation_without_authority_change() {
     let (handle, app) = rejudge_fixture().await;
