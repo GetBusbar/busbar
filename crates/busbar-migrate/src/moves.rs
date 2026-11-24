@@ -618,6 +618,28 @@ fn lane_units(lane: &str, fields: &Pairs, legacy: &LegacyPlane) -> Result<Pairs,
     Ok(vec![(Value::from("units"), Value::Map(ordered))])
 }
 
+/// Where each installed plane keeps its member sets, from the document root: its root term followed
+/// by the parent of each `D_GROUP_PATH` it declares (the mapping whose entries are its sets), as
+/// [`member_shape`] reads them. What core's key moves scoped to a member set run under
+/// ([`crate::key_moves::MEMBER_SETS`]).
+pub(crate) fn set_parents(moves: &Moves) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    for paths in &moves.groups {
+        for parent in paths
+            .groups
+            .iter()
+            .filter_map(|pointer| pointer_parent(pointer))
+        {
+            let mut at = vec![paths.term.clone()];
+            at.extend(parent);
+            if !out.contains(&at) {
+                out.push(at);
+            }
+        }
+    }
+    out
+}
+
 /// The decoded tokens above a pointer's final `*` (RFC 6901: `~0` is `~`, `~1` is `/`), or `None`
 /// when it is no pointer ending in its only `*` (the reader refuses it; nothing moves under it).
 fn pointer_parent(pointer: &str) -> Option<Vec<String>> {
