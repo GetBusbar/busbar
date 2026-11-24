@@ -325,14 +325,21 @@ pub async fn initialize_race_lost_reply(subject: &impl Subject) {
         commit(b, &winner, self_key(&winner)).await,
         Decision::Applied(_)
     ));
-    let before = value(b, writer_at([0xB1; 16])).await;
+    let expected = open().encode().expect("open");
+    assert_eq!(
+        value(b, writer_at([0xB1; 16])).await.as_deref(),
+        Some(&expected[..])
+    );
     for _ in 0..2 {
         assert!(matches!(
             commit(b, &loser, self_key(&loser)).await,
             Decision::Fenced
         ));
     }
-    assert_eq!(value(b, writer_at([0xB1; 16])).await, before);
+    assert_eq!(
+        value(b, writer_at([0xB1; 16])).await.as_deref(),
+        Some(&expected[..])
+    );
     assert_eq!(value(b, writer_at([0xB2; 16])).await, None);
 }
 
