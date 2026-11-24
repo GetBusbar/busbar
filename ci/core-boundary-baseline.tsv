@@ -1,6 +1,4 @@
 # core-boundary findings: <rule>\t<path>\t<count> (ci/scripts/boundary.sh); commit as ci/core-boundary-baseline.tsv
-S11:one-arrival	crates/busbar-core-admin/src/v1/json/handlers.rs	3
-S11:one-arrival	crates/busbar-core-admin/src/v1/service_operations.rs	3
 S11:one-arrival	crates/busbar-kernel/src/config_validate/secret_refs.rs	2
 S11:one-arrival	crates/busbar/src/root/min3_boot.rs	2
 S2:concept-words	crates/busbar-contract/src/config/outbound_styles.rs	4
