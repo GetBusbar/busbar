@@ -44809,7 +44809,7 @@
     },
     "/api/v1/admin/store-restore": {
       "post": {
-        "description": "Refused, always: the configured store has no restore operation, so this node restores nothing, records nothing and changes nothing. Restores happen off-node, with the store's own tooling. A body that names no `backup_ref` is refused 400 before anything else; an admitted call is refused 503 `unavailable`, and the node logs one error line naming the verb.",
+        "description": "Refused, always: the configured store has no restore operation, so this node restores nothing and changes nothing. Restores happen off-node, with the store's own tooling. An admitted call spends one unit of the CRUD rate budget first; then a body that names no `backup_ref` is refused 400, and any other is refused 503 `unavailable` and the node logs one error line naming the verb. Either refusal is audited: one `store_restore` audit row with outcome `rejected`.",
         "operationId": "PostStoreRestore",
         "requestBody": {
           "content": {
