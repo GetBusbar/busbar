@@ -931,10 +931,13 @@ mod tests {
         for path in ["/advanced/shutdown/deregister_delay", "/advanced/shutdown"] {
             assert_eq!(restart_paths(&[path.to_owned()]), [path]);
         }
-        // Removed keys change nothing at runtime, so they are never restart state.
-        for path in ["/advanced/worker_threads", "/advanced/rate_sweep_interval"] {
-            assert!(restart_paths(&[path.to_owned()]).is_empty(), "{path}");
-        }
+        // A removed key changes nothing at runtime, so it is never restart state.
+        assert!(restart_paths(&["/advanced/rate_sweep_interval".to_owned()]).is_empty());
+        // The data-plane worker count is read once at start (PM-DECIDES-1124 item 13).
+        assert_eq!(
+            restart_paths(&["/advanced/worker_threads".to_owned()]),
+            ["/advanced/worker_threads"]
+        );
         assert!(restart_paths(&["/providers/example/timeout".to_owned()]).is_empty());
     }
 

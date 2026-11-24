@@ -258,10 +258,12 @@ pub struct AdvancedCfg {
     /// admitted under. A configuration without the key behaves as `false`.
     #[serde(default)]
     pub wait_for_commit: bool,
-    /// The data-plane worker count (`advanced.worker_threads`), a positive integer: `0`, a
-    /// negative number and a non-number are refused when the configuration is read, naming the
-    /// key. Accepted and never read: the data-plane worker count is the cores this process may
-    /// use ([`data_workers`]) whatever this says. Not in the settings patch.
+    /// The data-plane worker count (`advanced.worker_threads`), a whole number from 1 to
+    /// [`MAX_WORKER_THREADS`]: `0`, a larger number, a negative number and a non-number are
+    /// refused when the configuration is read, naming the key and the range. Read once at boot
+    /// ([`data_workers_for`]); unset, one worker per CPU core this process may use
+    /// ([`data_workers`]). Not in the settings patch; a document edit or a reload that changes it
+    /// is reported as pending a restart.
     #[serde(
         default,
         deserialize_with = "deserialize_worker_threads",
@@ -473,7 +475,7 @@ pub const MAX_WORKER_THREADS: usize = u16::MAX as usize;
 /// `std::thread::available_parallelism` reads the process's CPU affinity and, on Linux, the
 /// cgroup v1/v2 CPU quota, so a container gets its CPU limit and a pinned process its cpuset.
 /// Where the operating system cannot say, one worker. Never more than the runtime can run
-/// ([`MAX_WORKER_THREADS`]). Nothing overrides it.
+/// ([`MAX_WORKER_THREADS`]). `advanced.worker_threads` overrides it ([`data_workers_for`]).
 #[must_use]
 pub fn data_workers() -> usize {
     std::thread::available_parallelism()
@@ -481,10 +483,21 @@ pub fn data_workers() -> usize {
         .min(MAX_WORKER_THREADS)
 }
 
-/// What a refused `advanced.worker_threads` is said to need: the key, by name.
-const WORKER_THREADS_EXPECTED: &str = "advanced.worker_threads as a positive integer (at least 1)";
+/// The data-plane worker count the engine starts, read once at boot: `advanced.worker_threads`
+/// when the configuration states it (already held to 1..=[`MAX_WORKER_THREADS`] when it was read),
+/// else one per CPU core this process may use ([`data_workers`]). As 1.5.5, a stated count is run
+/// as stated, also above the core count (the extra workers are not pinned to a core).
+#[must_use]
+pub fn data_workers_for(configured: Option<std::num::NonZeroUsize>) -> usize {
+    configured.map_or_else(data_workers, |n| n.get().min(MAX_WORKER_THREADS))
+}
 
-/// `advanced.worker_threads`: a positive integer, else refused naming the key. `null` is absent.
+/// What a refused `advanced.worker_threads` is said to need: the key and its range, by name.
+const WORKER_THREADS_EXPECTED: &str =
+    "advanced.worker_threads as a whole number from 1 to 65535 (data-plane workers)";
+
+/// `advanced.worker_threads`: a whole number from 1 to [`MAX_WORKER_THREADS`], else refused naming
+/// the key and the range. `null` is absent.
 fn deserialize_worker_threads<'de, D>(d: D) -> Result<Option<std::num::NonZeroUsize>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -517,6 +530,7 @@ impl<'de> serde::de::Visitor<'de> for WorkerThreadsCount {
     fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
         usize::try_from(v)
             .ok()
+            .filter(|&n| n <= MAX_WORKER_THREADS)
             .and_then(std::num::NonZeroUsize::new)
             .map(Some)
             .ok_or_else(|| {

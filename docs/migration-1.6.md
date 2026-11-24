@@ -205,13 +205,14 @@ from the launcher when convenient. An empty `BUSBAR_PROVIDERS` counts as unset.
 | Retired variable | What 1.6 does with it | Current configuration |
 |---|---|---|
 | `BUSBAR_PROVIDERS` | read as the catalog path, as 1.5.5 did, unless `--providers` names one | `providers_file:` or `--providers` |
-| `BUSBAR_WORKER_THREADS` | ignored | none: one data worker per CPU core |
-| `TOKIO_WORKER_THREADS` | ignored | none: one data worker per CPU core |
+| `BUSBAR_WORKER_THREADS` | ignored | `advanced.worker_threads` |
+| `TOKIO_WORKER_THREADS` | ignored | `advanced.worker_threads` |
 | `BUSBAR_UPSTREAM_HTTP1_ONLY` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.http1_only` |
 | `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.h2_prior_knowledge` |
 
-The data worker count is no longer configurable: 1.6.0 runs one data worker per CPU core the
-process may use (its CPU affinity and container CPU limit).
+The data worker count is `advanced.worker_threads` (1 to 65,535), as in 1.5.5; the two worker
+variables no longer set it. Without the key, 1.6.0 runs one data worker per CPU core the process
+may use (its CPU affinity and container CPU limit).
 
 `BUSBAR_CONFIG_OVERLAY` is read only on the one-time upgrade boot, to select the old overlay file
 (see [the old overlay moves into the Store](#the-old-overlay-moves-into-the-store)); it has no
@@ -634,7 +635,7 @@ them, except the following, which changed. Update log searches and alerts that m
 
 | 1.5.5 line | 1.6.0 line |
 |---|---|
-| `busbar starting version="<v>"` | `busbar starting version="<v>" crypto_backend="<backend>" crypto_module="<module>" data_workers=<n>`: the same line, with the crypto backend and module in use and the number of data workers (one per usable core). |
+| `busbar starting version="<v>"` | `busbar starting version="<v>" crypto_backend="<backend>" crypto_module="<module>" data_workers=<n>`: the same line, with the crypto backend and module in use and the number of data workers (`advanced.worker_threads`, else one per usable core). |
 | `pool exhaustion policy pool=<pool> on_exhausted=<policy>` | Not said. A pool's exhaustion policy is the setting written in its plane's section of `config.yaml`. |
 | `shutdown signal received; draining in-flight requests` | `shutdown signal received`, followed by one `shutdown drain: phase=<phase> remaining={...}` line per drain phase (`requests`, `settle`, `records`, `money`, `seal`, `journal`, `retire`). |
 | `budget shutdown flush completed flushed=<n>` and `metering shutdown flush completed flushed=<n>` | Not said. Spend and metering are flushed in the drain's `money` phase; its `shutdown drain: phase=money` line reports what remains (`budget_flights=`, `metering=`). |
@@ -820,9 +821,10 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   configuration (or settings overlay, or settings `PUT`) that carries the key still loads and
   applies: the value is ignored, never written back, and one warning line names the key at boot
   and on every apply. A value of `0`, which 1.5.5 refused, is ignored the same way.
-- `advanced.worker_threads` is removed: a configuration that carries it still loads, the value is
-  ignored with one warning, and the upgrade drops the key. One data worker runs per CPU core the
-  process may use.
+- `advanced.worker_threads` still sets the data worker count, as in 1.5.5, read once at start: the
+  upgrade carries a 1.5.5 value unchanged (a `0`, which 1.5.5 ignored, is removed with one report
+  line). 1.6.0 refuses a value outside 1 to 65,535, naming the key and the range (1.5.5 ran a larger
+  value as 128). Without the key, one data worker runs per CPU core the process may use.
 - Operator settings left `advanced` for their own sections: `advanced.upstream_http1_only` and
   `advanced.upstream_h2_prior_knowledge` (1.5.5 keys) are `outbound.http1_only` and
   `outbound.h2_prior_knowledge`; `advanced.response_headers.server_timing` (1.5.5) is
