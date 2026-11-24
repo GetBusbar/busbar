@@ -9,9 +9,12 @@ use busbar_contract::UnitKey;
 use busbar_core_admin::admin_codec::verbs::ResolvedVerb;
 use busbar_kernel_audit::{expose, AuditChain, AuditKeySet, AuditRecord};
 
-use busbar_core_admin::{KernelVerb, VerbScope, NEW_VERBS};
+use busbar_core_admin::governance::GovernanceError;
+use busbar_core_admin::{verb::KernelVerb, verb::VerbScope, verb::NEW_VERBS};
 #[cfg(test)]
-use busbar_core_admin::{AUDIT_VERBS, LEDGER_VERBS, LEGACY_VERBS, NAMED_SURFACES};
+use busbar_core_admin::{
+    verb::AUDIT_VERBS, verb::LEDGER_VERBS, verb::LEGACY_VERBS, verb::NAMED_SURFACES,
+};
 use busbar_kernel_ledger::cost::{Money, MoneyError};
 
 /// Immutable original request custody, shared across the operation task and HTTP projection.
@@ -468,15 +471,15 @@ pub(crate) trait AuditView: Send + Sync {
         from: u64,
         to: u64,
         cursor: Option<&str>,
-    ) -> Result<Vec<u8>, busbar_core_admin::GovernanceError> {
+    ) -> Result<Vec<u8>, GovernanceError> {
         if cursor.is_some() {
-            return Err(busbar_core_admin::GovernanceError::Validation);
+            return Err(GovernanceError::Validation);
         }
-        let mut answer = Err(busbar_core_admin::GovernanceError::Store);
+        let mut answer = Err(GovernanceError::Store);
         self.read_window(from, to, &mut |_chain, records| {
             answer = records
                 .map(|records| expose::range_body(records, from, to).into_bytes())
-                .ok_or(busbar_core_admin::GovernanceError::NotFound);
+                .ok_or(GovernanceError::NotFound);
         })
         .await;
         answer
@@ -573,7 +576,7 @@ impl AuditView for NodeAudit {
         from: u64,
         to: u64,
         cursor: Option<&str>,
-    ) -> Result<Vec<u8>, busbar_core_admin::GovernanceError> {
+    ) -> Result<Vec<u8>, GovernanceError> {
         let plan = self.lock().prepare_audit_page(from, to, cursor)?;
         plan.finish().await
     }
@@ -620,8 +623,7 @@ async fn render_audit_view(
     verb: KernelVerb,
     target: &str,
     view: &dyn AuditView,
-) -> Result<Vec<u8>, busbar_core_admin::GovernanceError> {
-    use busbar_core_admin::GovernanceError;
+) -> Result<Vec<u8>, GovernanceError> {
     match verb {
         KernelVerb::GetAuditHead => {
             let mut body = None;
@@ -850,7 +852,7 @@ impl CoreGovernance {
     }
 }
 
-impl busbar_core_admin::Governance for CoreGovernance {
+impl busbar_core_admin::governance::Governance for CoreGovernance {
     type Answer = AdminAnswer;
 
     async fn execute_legacy(
@@ -858,7 +860,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
         _verb: KernelVerb,
         _admin: &busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
         _request: &[u8],
-    ) -> Result<AdminAnswer, busbar_core_admin::GovernanceError> {
+    ) -> Result<AdminAnswer, GovernanceError> {
         Ok(self.run().await)
     }
 
@@ -867,7 +869,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
         verb: KernelVerb,
         _admin: &busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
         request: &[u8],
-    ) -> Result<AdminAnswer, busbar_core_admin::GovernanceError> {
+    ) -> Result<AdminAnswer, GovernanceError> {
         if verb == KernelVerb::AmendRateHistory {
             // A back-dated correction out-ranks the entries before it, so a retry after a lost
             // answer must be answered the first answer: never a second correction, nor the stale
@@ -1081,7 +1083,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
         verb: KernelVerb,
         _admin: &busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
         _request: &[u8],
-    ) -> Result<AdminAnswer, busbar_core_admin::GovernanceError> {
+    ) -> Result<AdminAnswer, GovernanceError> {
         if verb == KernelVerb::GetLedgerRateHistory {
             return rate_history_page(self.request.path(), &crate::root::kernel::ROOT_RATE_CARD)
                 .await;
@@ -1095,11 +1097,8 @@ impl busbar_core_admin::Governance for CoreGovernance {
         verb: KernelVerb,
         _admin: &busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
         _request: &[u8],
-    ) -> Result<AdminAnswer, busbar_core_admin::GovernanceError> {
-        let view = self
-            .audit
-            .as_deref()
-            .ok_or(busbar_core_admin::GovernanceError::NotFound)?;
+    ) -> Result<AdminAnswer, GovernanceError> {
+        let view = self.audit.as_deref().ok_or(GovernanceError::NotFound)?;
         if verb == KernelVerb::GetAuditKeys {
             return audit_keys_page(self.request.path(), view).await;
         }
@@ -1115,30 +1114,26 @@ impl busbar_core_admin::Governance for CoreGovernance {
 async fn audit_keys_page(
     target: &str,
     view: &dyn AuditView,
-) -> Result<AdminAnswer, busbar_core_admin::GovernanceError> {
+) -> Result<AdminAnswer, GovernanceError> {
     use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
     use busbar_core_admin::v1::contract::LIST_LIMIT_DEFAULT;
     use busbar_core_admin::v1::json::cursor;
 
-    let uri = target
-        .parse()
-        .map_err(|_| busbar_core_admin::GovernanceError::Validation)?;
+    let uri = target.parse().map_err(|_| GovernanceError::Validation)?;
     let axum::extract::Query(query) =
         axum::extract::Query::<std::collections::HashMap<String, String>>::try_from_uri(&uri)
-            .map_err(|_| busbar_core_admin::GovernanceError::Validation)?;
+            .map_err(|_| GovernanceError::Validation)?;
     let window = match cursor::window(&query, "audit-keys", "", LIST_LIMIT_DEFAULT) {
         Ok(window) => window,
         Err(response) => return refusal_answer(*response).await,
     };
     let body: json::Value = json::parse_value(expose::keys_body(&view.keys()).as_bytes())
-        .map_err(|_| busbar_core_admin::GovernanceError::Store)?;
-    let mut body = body
-        .into_object()
-        .ok_or(busbar_core_admin::GovernanceError::Store)?;
+        .map_err(|_| GovernanceError::Store)?;
+    let mut body = body.into_object().ok_or(GovernanceError::Store)?;
     let keys = body
         .remove(&"items")
         .and_then(|keys| keys.as_array().map(|keys| keys.to_vec()))
-        .ok_or(busbar_core_admin::GovernanceError::Store)?;
+        .ok_or(GovernanceError::Store)?;
     let page = cursor::keyset(
         keys,
         &window,
@@ -1156,17 +1151,17 @@ async fn audit_keys_page(
     );
     json::to_vec(&json::Value::from(body))
         .map(json_answer)
-        .map_err(|_| busbar_core_admin::GovernanceError::Store)
+        .map_err(|_| GovernanceError::Store)
 }
 
 /// A refusal the shared admin seams built as a response, carried as this loop's answer.
 async fn refusal_answer(
     response: axum::response::Response,
-) -> Result<AdminAnswer, busbar_core_admin::GovernanceError> {
+) -> Result<AdminAnswer, GovernanceError> {
     let (parts, body) = response.into_parts();
     let bytes = axum::body::to_bytes(body, 64 * 1024)
         .await
-        .map_err(|_| busbar_core_admin::GovernanceError::Store)?;
+        .map_err(|_| GovernanceError::Store)?;
     Ok(AdminAnswer {
         status: parts.status.as_u16(),
         headers: parts
@@ -1190,9 +1185,8 @@ async fn refusal_answer(
 async fn rate_history_page(
     target: &str,
     history: &crate::root::kernel::RootHistory,
-) -> Result<AdminAnswer, busbar_core_admin::GovernanceError> {
+) -> Result<AdminAnswer, GovernanceError> {
     use busbar_core_admin::v1::rate_history;
-    use busbar_core_admin::GovernanceError;
 
     let uri = target.parse().map_err(|_| GovernanceError::Validation)?;
     let axum::extract::Query(query) =
@@ -1267,7 +1261,7 @@ async fn amend_rate_history_effect(
     body: &[u8],
     arrival_secs: u64,
     attribution: &AmendAttribution,
-) -> Result<AdminAnswer, busbar_core_admin::GovernanceError> {
+) -> Result<AdminAnswer, GovernanceError> {
     amend_rate_history_outcome(history, journal, body, arrival_secs, attribution)
         .await
         .map(|outcome| outcome.answer)
@@ -1284,10 +1278,9 @@ async fn amend_rate_history_outcome(
     body: &[u8],
     arrival_secs: u64,
     attribution: &AmendAttribution,
-) -> Result<bound::EffectAnswer, busbar_core_admin::GovernanceError> {
+) -> Result<bound::EffectAnswer, GovernanceError> {
     use busbar_contract::digest::sha256;
     use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
-    use busbar_core_admin::GovernanceError;
 
     let doc: json::Value = json::parse_value(body).map_err(|_| GovernanceError::Validation)?;
     let obj = doc.as_object().ok_or(GovernanceError::Validation)?;
@@ -1654,9 +1647,7 @@ pub(crate) struct AmendmentRecord {
     pub signature: String,
 }
 
-pub(crate) fn amendment_body(
-    record: &AmendmentRecord,
-) -> Result<Vec<u8>, busbar_core_admin::GovernanceError> {
+pub(crate) fn amendment_body(record: &AmendmentRecord) -> Result<Vec<u8>, GovernanceError> {
     use crate::root::kernel::CorrectionBase;
     let tag = match (record.version, record.sealed_over) {
         (AmendmentVersion::V1, None) if record.rates.iter().all(|(_, _, rate)| rate.is_some()) => {
@@ -1669,7 +1660,7 @@ pub(crate) fn amendment_body(
             AMENDMENT_RECORD_TAG_V3
         }
         (AmendmentVersion::V4, Some(CorrectionBase::Key { .. })) => AMENDMENT_RECORD_TAG,
-        _ => return Err(busbar_core_admin::GovernanceError::Validation),
+        _ => return Err(GovernanceError::Validation),
     };
     let mut body = busbar_kernel_wal::BodyWriter::new();
     body.text(tag);
@@ -1833,11 +1824,11 @@ impl AmendmentJournal {
         &self,
         record: &AmendmentRecord,
         wall_secs: u64,
-    ) -> Result<(), busbar_core_admin::GovernanceError> {
+    ) -> Result<(), GovernanceError> {
         let (sequence, _) = self.seal_policy(amendment_body(record)?, wall_secs)?;
         self.acked(sequence)
             .await
-            .map_err(|_| busbar_core_admin::GovernanceError::Store)
+            .map_err(|_| GovernanceError::Store)
     }
 
     pub(crate) async fn admit(&self) -> Result<(), String> {
@@ -1857,7 +1848,7 @@ impl AmendmentJournal {
         &self,
         body: Vec<u8>,
         wall_secs: u64,
-    ) -> Result<(u64, [u8; 32]), busbar_core_admin::GovernanceError> {
+    ) -> Result<(u64, [u8; 32]), GovernanceError> {
         let entry = busbar_kernel_wal::Entry::new(busbar_kernel_wal::RecordClass::Policy, body)
             .at(wall_secs, 0);
         let journal = Arc::clone(&self.book.lock().unwrap_or_else(|p| p.into_inner()).journal);
@@ -1866,12 +1857,10 @@ impl AmendmentJournal {
         let _capability = &self.token;
         let run = journal
             .stage_run(&[entry])
-            .map_err(|_| busbar_core_admin::GovernanceError::Store)?;
-        let records = busbar_kernel_wal::decode_run(run.records())
-            .map_err(|_| busbar_core_admin::GovernanceError::Store)?;
-        let sealed = records
-            .last()
-            .ok_or(busbar_core_admin::GovernanceError::Store)?;
+            .map_err(|_| GovernanceError::Store)?;
+        let records =
+            busbar_kernel_wal::decode_run(run.records()).map_err(|_| GovernanceError::Store)?;
+        let sealed = records.last().ok_or(GovernanceError::Store)?;
         Ok((sealed.node_seq, sealed.hash))
     }
 
@@ -1977,16 +1966,16 @@ fn push_payload_field(
 async fn render_ledger_view(
     verb: KernelVerb,
     view: &dyn LedgerView,
-) -> Result<Vec<u8>, busbar_core_admin::GovernanceError> {
+) -> Result<Vec<u8>, GovernanceError> {
     let priced = || async {
         view.priced().await.map_err(|why| {
             tracing::warn!(why = %why, "a ledger view could not read the ledger's counts");
-            busbar_core_admin::GovernanceError::Store
+            GovernanceError::Store
         })
     };
     Ok(match verb {
         KernelVerb::GetLedgerTotals => render_totals(&priced().await?)
-            .map_err(|_| busbar_core_admin::GovernanceError::Store)?
+            .map_err(|_| GovernanceError::Store)?
             .into_bytes(),
 
         KernelVerb::GetLedgerCheckpoints => b"{\"checkpoints\":[]}".to_vec(),
@@ -1994,7 +1983,7 @@ async fn render_ledger_view(
 
         KernelVerb::GetLedgerMigration => b"{\"migrated\":false,\"marker\":null}".to_vec(),
 
-        _ => return Err(busbar_core_admin::GovernanceError::NotFound),
+        _ => return Err(GovernanceError::NotFound),
     })
 }
 
@@ -2631,7 +2620,7 @@ pub(crate) async fn route(
 
     let actor = actor_of(walk);
 
-    let verbs = busbar_core_admin::Verbs::new(
+    let verbs = busbar_core_admin::verbs::Verbs::new(
         CoreGovernance::new(
             dispatch,
             Arc::clone(&binding.ledger),
@@ -2792,8 +2781,8 @@ fn actor_of(walk: &AdminWalk) -> String {
     resolved_actor(walk).unwrap_or_else(|| UNRESOLVED_ACTOR.to_string())
 }
 
-fn verbs_reason(reason: busbar_core_admin::ReasonCode) -> ReasonCode {
-    use busbar_core_admin::ReasonCode as V;
+fn verbs_reason(reason: busbar_core_admin::refusal::ReasonCode) -> ReasonCode {
+    use busbar_core_admin::refusal::ReasonCode as V;
     match reason {
         V::Unauthorized => ReasonCode::ScopeDenied,
         V::RateLimited => ReasonCode::RateLimited,

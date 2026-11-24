@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
 use busbar_contract::plane::PlaneDeclaration;
 use busbar_contract::records::{PlaneDisposition, PlaneRecord};
-use busbar_core_admin::GovernanceError;
+use busbar_core_admin::governance::GovernanceError;
 use busbar_kernel::host_services::{KernelServices, Resolution, TrustRefused};
 use busbar_kernel::trust::book::{KeyRow, Ruling};
 
@@ -513,13 +513,13 @@ pub(crate) async fn trust_list_effect(
 }
 
 /// The trust arms run only for a resolved principal (r3 §4.3): never the unresolved fallback.
-pub(crate) fn trust_actor_unresolved(verb: busbar_core_admin::KernelVerb) -> AdminAnswer {
+pub(crate) fn trust_actor_unresolved(verb: busbar_core_admin::verb::KernelVerb) -> AdminAnswer {
     use busbar_kernel::admin::gate;
     let full = busbar_contract::authz::Scope::Full.as_str();
     let mut refused = refused_reason(
         gate::REASON_INSUFFICIENT_SCOPE,
         "a trust decision needs a resolved principal",
-        &gate::scope_details_for(full, busbar_core_admin::verb_name(verb)),
+        &gate::scope_details_for(full, busbar_core_admin::verb::verb_name(verb)),
     );
     refused.headers.push((
         "www-authenticate".to_string(),
@@ -764,7 +764,7 @@ pub(crate) async fn trust_rule_effect(
 
 /// What a replayed trust answer resolved to, for the typed replay row (r3 §5.2).
 fn trust_replay_audit(
-    verb: busbar_core_admin::KernelVerb,
+    verb: busbar_core_admin::verb::KernelVerb,
     actor: &str,
     operation: Option<&str>,
     receipt: Option<&EffectReceipt>,
@@ -774,7 +774,8 @@ fn trust_replay_audit(
     // A member approval is the trust book's approve decision, audited as the kernel audits it.
     let (action, resource) = if matches!(
         verb,
-        busbar_core_admin::KernelVerb::TrustApprove | busbar_core_admin::KernelVerb::MemberApprove
+        busbar_core_admin::verb::KernelVerb::TrustApprove
+            | busbar_core_admin::verb::KernelVerb::MemberApprove
     ) {
         ("trust_approve", "/api/v1/admin/trust/approve")
     } else {
@@ -1313,7 +1314,7 @@ fn kept_answer(kept: &[u8]) -> Option<ReplayValue> {
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 
 pub(crate) struct ReplayScope<'a> {
-    pub verb: busbar_core_admin::KernelVerb,
+    pub verb: busbar_core_admin::verb::KernelVerb,
     pub actor: &'a str,
 }
 
@@ -1349,7 +1350,7 @@ where
             &no_details(),
         )));
     }
-    let name = busbar_core_admin::verb_name(scope.verb).unwrap_or_default();
+    let name = busbar_core_admin::verb::verb_name(scope.verb).unwrap_or_default();
     let digest: [u8; 32] = busbar_contract::digest::sha256(body);
 
     use busbar_core_admin::idempotency::durable::{self, Refused, Settled};
