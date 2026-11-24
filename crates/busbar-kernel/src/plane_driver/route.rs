@@ -88,8 +88,10 @@ pub enum Pick {
         name: Text,
         /// The member set's configured name: the member sets' own shared name for it.
         member_set: Text,
-        /// Whether the member relays the caller's own credential to the far end (its upstream
-        /// credentials are passthrough); the plane is told on every piece from this attempt on.
+        /// Whether this attempt's upstream credential belongs to the caller (TGT_CALLER_OWNED:
+        /// configured passthrough, or a caller-mode binding presenting the caller's own grant;
+        /// `AuthBinding::credential_is_callers`); the plane is told on every piece from this
+        /// attempt on.
         passthrough: bool,
         /// The provider the member is served by (the metering row's provider): the route's own
         /// shared name.
