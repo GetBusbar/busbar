@@ -375,6 +375,8 @@ pub(crate) struct Answers {
     gathering: bool,
     /// This answer carried a CLOSE (kept as the CLOSE is taken, so the judgement reads no list).
     closed: bool,
+    /// Row 18: the TAKEN of this `ingest` or `timer` answer (the bytes of its input the framer consumed).
+    taken: Option<u32>,
 }
 
 /// The STREAM_FULL lanes one answer named, as far as the answer's judgement needs them: whether there
@@ -428,6 +430,7 @@ impl Answers {
             broke: None,
             gathering: false,
             closed: false,
+            taken: None,
         })
     }
 
@@ -456,6 +459,7 @@ impl Answers {
         self.closing = false;
         self.broke = None;
         self.capacity_failed = false;
+        self.taken = None;
     }
 
     fn breach(&mut self) {
@@ -626,6 +630,12 @@ impl Answers {
                 }
                 _ => self.breach(),
             },
+            // Row 18: the bytes of the input the framer consumed. The adapter judged that the answer
+            // states exactly one, within the input; only `ingest` and `timer` answers carry it.
+            TransportOut::Taken(n) => match self.called {
+                Called::Ingest | Called::Timer if self.taken.is_none() => self.taken = Some(n),
+                _ => self.breach(),
+            },
             // SEND_TO, SECURE, RENDEZVOUS, the connectivity-check terms and candidate messages, PATH_BIND: datagram answers, which a
             // byte-stream session cannot carry.
             _ => self.breach(),
@@ -745,6 +755,89 @@ pub struct TransportConn {
     lost: bool,
     /// E_CLOSE was sent; the handle remains owned until its output is flushed or abandoned.
     core_closed: bool,
+    /// Row 18: what core keeps of the framer's input, and the requests it is answering.
+    input: Input,
+}
+
+/// ROW 18, WHAT THE FRAMER LEAVES IS CORE'S (interface move; designer 1 13:57, designer 2 14:00). Every
+/// `ingest` answer states TAKEN, the bytes of its input the framer consumed; the rest is never dropped.
+///
+/// * A DIAL leaves nothing: bytes past a complete upstream answer are the request-desync class. The
+///   answer stands, the session closes (never reused), counted and audited ([`TransportConn::desync`]).
+/// * An ACCEPTED connection's leftover after a request core read to its end is the next request: kept,
+///   nothing more read while it is held, and offered first once that request is answered.
+/// * When core ends an answer before its request was read to its end (a refusal, a limit, an early
+///   error), or the framer states it takes no new stream while core holds its leftover, nothing more is
+///   offered as a request: the session closes once that answer is out.
+///
+/// The requests are followed on a connection that carries one stream at a time; a multiplexing wire
+/// frames every stream apart, so an unread body there is never a request.
+#[derive(Default)]
+struct Input {
+    /// `begin` stated ROLE_SERVER (an accepted connection); otherwise the session is a dial.
+    accepted: bool,
+    /// The session follows its requests: accepted and carrying one stream at a time (decided at begin).
+    follows: bool,
+    /// The bytes the framer left of its last input, kept (charged, wiped with the buffer).
+    held: Option<Payload>,
+    /// The requests being answered, each with whether it was read to its end (STREAM_END, or a head
+    /// stated with SH_END_STREAM).
+    answering: smallvec::SmallVec<[(u64, bool); 2]>,
+    /// The framer stated NO_NEW_STREAMS.
+    no_new: bool,
+    /// Nothing more is read or offered: the session closes once the answers it owes are out.
+    closes_after: bool,
+    /// Consecutive non-empty inputs the framer took nothing of (designer 1 binding c: two is a fault).
+    untaken: u8,
+}
+
+impl Input {
+    /// What `begin` stated: the role, and whether the session carries several streams at once.
+    fn stated(role: u32, multiplex: bool) -> Self {
+        let accepted = role == wire::ROLE_SERVER;
+        Self {
+            accepted,
+            follows: accepted && !multiplex,
+            ..Self::default()
+        }
+    }
+
+    /// The requests an `ingest` answer framed: heads open them, ends mark them read to their end, a
+    /// peer's reset drops them.
+    fn note(&mut self, acts: &[Act]) {
+        for act in acts {
+            match act {
+                Act::NoNewLanes => self.no_new = true,
+                Act::Head {
+                    stream, end_stream, ..
+                } if self.follows => {
+                    if !self.answering.iter().any(|(s, _)| s == stream) {
+                        self.answering.push((*stream, *end_stream));
+                    }
+                }
+                Act::End(stream) if self.follows => {
+                    if let Some(entry) = self.answering.iter_mut().find(|(s, _)| s == stream) {
+                        entry.1 = true;
+                    }
+                }
+                Act::Reset { stream, .. } if self.follows => {
+                    self.answering.retain(|(s, _)| s != stream);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Core ended its answer on `stream` (E_END, E_REFUSE or E_RESET). Before its request was read to
+    /// its end: the session closes once the answer is out.
+    fn answered(&mut self, stream: u64) {
+        if let Some(at) = self.answering.iter().position(|(s, _)| *s == stream) {
+            let (_, read) = self.answering.remove(at);
+            if !read {
+                self.closes_after = true;
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for TransportConn {
@@ -825,8 +918,17 @@ impl TransportConn {
             peer_closed: false,
             lost: false,
             core_closed: false,
+            input: Input::default(),
         };
         session.judged()?;
+        // `begin` stated the session (SESSION, exactly once: judged above); with the role, that is
+        // what its leftover input means, decided here once.
+        let multiplex = session
+            .answers
+            .acts
+            .iter()
+            .any(|act| matches!(act, Act::Session(stated) if stated.multiplexes()));
+        session.input = Input::stated(conn.role, multiplex);
         Ok(session)
     }
 
@@ -881,7 +983,20 @@ impl TransportConn {
             peer_closed: false,
             lost: false,
             core_closed: false,
+            // A scripted session is a dial unless its test states otherwise ([`Self::state_role`]).
+            input: Input::stated(wire::ROLE_CLIENT, session.multiplexes()),
         }
+    }
+
+    /// The role a scripted session's `begin` would have stated (tests only).
+    #[cfg(test)]
+    pub(crate) fn state_role(&mut self, role: u32) {
+        let multiplex = self
+            .answers
+            .acts
+            .iter()
+            .any(|act| matches!(act, Act::Session(stated) if stated.multiplexes()));
+        self.input = Input::stated(role, multiplex);
     }
 
     /// The session's own answer array: what the last answer (or a gathered turn) asks of core, until the
@@ -908,12 +1023,137 @@ impl TransportConn {
         self.answers.next_stall()
     }
 
-    /// Bytes read from the connection; empty = EOF (after which core never sends E_CLOSE).
+    /// Bytes read from the connection; empty = EOF (after which core never sends E_CLOSE). Nothing is
+    /// read while core holds what the framer left ([`Self::holds_input`]) or once the session closes
+    /// after its answer ([`Self::ends_after_answer`]): such bytes are refused, never framed.
     pub fn ingest(&mut self, bytes: &[u8], now: Instant) -> Result<&mut Actions, Ended> {
+        if self.input.closes_after {
+            return Err(Ended::Misuse(
+                "bytes read after an answer that closes the session",
+            ));
+        }
+        if self.input.held.is_some() {
+            return Err(Ended::Misuse(
+                "bytes read while the framer's leftover input is held",
+            ));
+        }
         if bytes.is_empty() {
             self.peer_closed = true;
         }
-        self.call(Called::Ingest, Call::Ingest(bytes), now)
+        self.offer(bytes, now)?;
+        Ok(&mut self.answers.acts)
+    }
+
+    /// Row 18, INBOUND PIPELINING: the bytes the framer left after a request read to its end, offered
+    /// first as the next `ingest`, once every request before them is answered ([`Self::offers_input`]).
+    pub fn reoffer(&mut self, now: Instant) -> Result<&mut Actions, Ended> {
+        if !self.offers_input() {
+            return Err(Ended::Misuse("no leftover input is due"));
+        }
+        let Some(held) = self.input.held.take() else {
+            return Err(Ended::Misuse("no leftover input is due"));
+        };
+        // The held copy is wiped when it drops, after the offer.
+        self.offer(held.as_slice(), now)?;
+        Ok(&mut self.answers.acts)
+    }
+
+    /// Core holds bytes the framer left of its last input (an accepted connection's next request).
+    #[must_use]
+    pub fn holds_input(&self) -> bool {
+        self.input.held.is_some()
+    }
+
+    /// The held bytes are due: the session is live, takes new streams, and owes no answer before them.
+    #[must_use]
+    pub fn offers_input(&self) -> bool {
+        self.input.held.is_some()
+            && self.is_live()
+            && !self.input.closes_after
+            && self.input.answering.is_empty()
+    }
+
+    /// The session closes once the answers it owes are out: core ended an answer before its request
+    /// was read to its end, or the framer takes no new stream while core held its leftover. Nothing more
+    /// is read, and nothing is offered as a request.
+    #[must_use]
+    pub fn ends_after_answer(&self) -> bool {
+        self.input.closes_after
+    }
+
+    /// ONE INPUT, ONE CALL (row 18): `ingest(bytes)`, then what its TAKEN leaves. The adapter judged
+    /// that the answer states exactly one TAKEN within the input (FAULT otherwise); a scripted framer
+    /// that states none took everything.
+    fn offer(&mut self, bytes: &[u8], now: Instant) -> Result<(), Ended> {
+        self.call(Called::Ingest, Call::Ingest(bytes), now)?;
+        let taken = self
+            .answers
+            .taken
+            .map_or(bytes.len(), |n| usize::try_from(n).unwrap_or(usize::MAX))
+            .min(bytes.len());
+        if self.input.accepted {
+            self.input.note(self.answers.acts.as_slice());
+        }
+        let left = &bytes[taken..];
+        // No spin (designer 1, binding c): an input of which nothing is taken, twice in a row.
+        if taken == 0 && !left.is_empty() {
+            self.input.untaken += 1;
+            if self.input.untaken >= 2 {
+                return Err(self.charge(GRAMMAR));
+            }
+        } else {
+            self.input.untaken = 0;
+        }
+        if left.is_empty() {
+            return Ok(());
+        }
+        if !self.input.accepted {
+            self.desync(now);
+            return Ok(());
+        }
+        match Payload::copy(&self.answers.source, left) {
+            Ok(held) => self.input.held = Some(held),
+            Err(_) => {
+                self.backend = None;
+                return Err(Ended::Capacity);
+            }
+        }
+        // The framer takes no new stream: what it left is never a request.
+        if self.input.no_new {
+            self.input.closes_after = true;
+        }
+        Ok(())
+    }
+
+    /// Row 18, OUTBOUND RESIDUE (the request-desync class): the far end's bytes ran past a complete
+    /// answer on a dial. What the answer framed stands; the rest is never framed and the session is
+    /// over now (the handle drops: the line is never parked for reuse). Counted and audited, rate-limited
+    /// per instance; the framer is not charged (the bytes are the far end's).
+    fn desync(&mut self, now: Instant) {
+        match &self.backend {
+            Some(Backend::Port { handle, .. }) => {
+                let instance = handle.instance();
+                crate::cold::conns::residue_closed(Some((instance.slot, &*instance.name)), now);
+            }
+            #[cfg(test)]
+            Some(Backend::Script(_)) => crate::cold::conns::residue_closed(None, now),
+            None => {}
+        }
+        self.backend = None;
+    }
+
+    /// The framer broke the answer grammar: its instance is charged (quarantine, audit `plugin_fault`)
+    /// and the session ends.
+    fn charge(&mut self, reason: FaultReason) -> Ended {
+        match self.backend.take() {
+            Some(Backend::Port { handle, .. }) => {
+                let _ = handle.instance().charge(reason);
+            }
+            #[cfg(test)]
+            Some(Backend::Script(script)) => script.charged(reason),
+            None => {}
+        }
+        Ended::Fault(reason)
     }
 
     /// The WAKE_AT the framer asked for has passed.
@@ -1250,6 +1490,13 @@ impl TransportConn {
             return Err(Ended::Port(error));
         }
         self.judged()?;
+        // Row 18: core ended its answer on the stream. Whether its request was read to its end
+        // decides what may follow on the connection.
+        if let Called::Emit { stream, piece } = called {
+            if piece & (wire::E_END | wire::E_REFUSE | wire::E_RESET) != 0 {
+                self.input.answered(stream);
+            }
+        }
         Ok(&mut self.answers.acts)
     }
 
@@ -1266,17 +1513,7 @@ impl TransportConn {
                 self.backend = None;
                 Err(Ended::Capacity)
             }
-            Err(reason) => {
-                match self.backend.take() {
-                    Some(Backend::Port { handle, .. }) => {
-                        let _ = handle.instance().charge(reason);
-                    }
-                    #[cfg(test)]
-                    Some(Backend::Script(script)) => script.charged(reason),
-                    None => {}
-                }
-                Err(Ended::Fault(reason))
-            }
+            Err(reason) => Err(self.charge(reason)),
         }
     }
 }
@@ -2397,6 +2634,34 @@ where
             if std::mem::take(&mut task.flushed) {
                 room.wipe_used();
             }
+            // ROW 18, INBOUND. Core ended an answer before its request was read to its end (or the
+            // framer takes no new stream while core held its leftover): once the answers it owes are
+            // out, the session closes; the unread bytes are never offered to the framer as a request.
+            if conn.ends_after_answer() && !io.ledger().has_responses() {
+                return Box::pin(close_by_core(
+                    conn,
+                    io,
+                    wire::CR_NORMAL,
+                    write_timeout,
+                    drain_grace,
+                    &counters,
+                    &mut clock,
+                ))
+                .await;
+            }
+            // What the framer left after a request read to its end is the next request: offered
+            // first, as the next `ingest`, once every request before it is answered.
+            if conn.offers_input() {
+                let (now, _) = wake_clock(&mut clock);
+                if let Err(ended) = conn.reoffer(now) {
+                    return over(&mut io, ended);
+                }
+                match turn(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await {
+                    Flow::Go => {}
+                    flow => return finished(flow, conn, io),
+                }
+                continue;
+            }
             // THE IDLE POINT (owner's ruling: keep while active, release when idle): the housekeeping
             // tick found no byte read since the tick before. With no stream open and nothing the
             // delivery driver still carries, everything the connection made for its requests goes:
@@ -2439,7 +2704,13 @@ where
             let sleep_until = deadline.map(tokio::time::Instant::from_std);
             // The engine stops reading the connection itself: while core has not taken what was read, and
             // while a session with one stream holds body its reader is behind on.
-            let can_read = io.ledger().reads_socket() && task.pending.is_empty() && !eof;
+            // Nor while core holds what the framer left (row 18: it is offered first), nor once the
+            // session closes after its answer.
+            let can_read = io.ledger().reads_socket()
+                && task.pending.is_empty()
+                && !eof
+                && !conn.holds_input()
+                && !conn.ends_after_answer();
             let can_feed = !task.slots.by_stream.is_empty() || !task.slots.opening.is_empty();
             // The first stream item since accept or since the idle point makes the lanes to core.
             if !task.pending.is_empty() {
