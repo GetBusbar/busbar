@@ -58,25 +58,8 @@ filter = 'binary(e2e_load_smoke)'
 threads-required = 4
 slow-timeout = { period = "120s", terminate-after = 2 }
 
-# The A2A cross-dialect table (dist/default/tests/e2e_xdialect.rs, e2e_xdialect_a2a) runs 150 cells against one
-# booted node at about 2 s a cell (loop 40027 was stopped at 120 s after 51 of them). It is given a stated limit
-# instead of whatever slow-timeout a profile sets: marked slow at 120 s, stopped at 480 s.
-[[profile.default.overrides]]
-filter = 'binary_id(=busbar-default::e2e_xdialect) & test(=e2e_xdialect_a2a)'
-slow-timeout = { period = "120s", terminate-after = 4 }
-
 # The MCP cross-dialect table (e2e_xdialect_mcp) was stopped at 120 s in loop 40027 before its older-caller rows ran.
-# Same limit as the A2A table: marked slow at 120 s, stopped at 480 s.
+# Given a stated limit: marked slow at 120 s, stopped at 480 s (172 s in loop 40475; it is not cut, its red-first cases and billing read across rows).
 [[profile.default.overrides]]
 filter = 'binary_id(=busbar-default::e2e_xdialect) & test(=e2e_xdialect_mcp)'
 slow-timeout = { period = "120s", terminate-after = 4 }
-
-# The llm cross-dialect table (e2e_xdialect_llm) is 548 cells at plugin pin 1eca3f67df: 474 one-run cells and 74 served
-# stream cells of four runs each (three cuts and the failing run), 770 runs, the failing runs on 16 round nodes of their
-# own (one per failure of a far end, see `schedule`). Loop 40376 stopped it at 120 s after 66 cells, every one PASS (the
-# rest unrun); without the mint budget waits (XD-MINT-SLEEP) it runs at about 0.4 s a run plus each round node's boot,
-# about 450 s. It is given a stated limit instead of whatever slow-timeout a profile sets: marked slow at 120 s, stopped
-# at 720 s.
-[[profile.default.overrides]]
-filter = 'binary_id(=busbar-default::e2e_xdialect) & test(=e2e_xdialect_llm)'
-slow-timeout = { period = "120s", terminate-after = 6 }
