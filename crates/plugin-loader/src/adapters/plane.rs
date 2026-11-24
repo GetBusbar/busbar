@@ -1203,6 +1203,9 @@ pub enum Call {
 #[derive(Default)]
 struct Seen {
     forward: bool,
+    /// A RENDEZVOUS RV_ACCEPT stood in a `request` or `piece(FROM_CORE)` answer: the W_* wants of the walk the
+    /// session will forward after its answer may follow it (MEDIA-ANSWER-FIRST, INTERFACE-MOVE row 25).
+    accepted: bool,
     expect: bool,
     intent: bool,
     client: bool,
@@ -1889,7 +1892,12 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         | t::UP_MSG => s.up = true,
         t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::TRUST => s.intent = true,
-        t::WORK | t::CHANNEL | t::RENDEZVOUS => s.intent = true,
+        t::RENDEZVOUS => {
+            s.intent = true;
+            s.accepted |= matches!(call, Call::Request | Call::Piece(p::FROM_CORE))
+                && rec.pod_tail::<p::RendezvousRec>().map_err(fault)?.0.flags == p::RV_ACCEPT;
+        }
+        t::WORK | t::CHANNEL => s.intent = true,
         t::I_ISSUE_FOR_RESOURCE | t::MEMBER_SET_HEALTH | t::CREDENTIAL => s.intent = true,
         // DATA-PUSH-HELD-TARGET: both are answered by core (P_PUSH) before anything else.
         t::PUSH_TARGET => s.intent = true,
@@ -1907,10 +1915,11 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::FACT | g::FACT_TEXT => {
             let key = rec.pod_tail::<FactTextRec>().map_err(fault)?.0.key;
             if is_want(key) {
-                // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT"). The one want a
-                // `piece(FROM_UPSTREAM)` answer may state without it is W_NEEDS, the raised need of a failure
-                // that continues the walk (checked once the whole answer is read).
-                if !s.forward {
+                // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT"), or an RV_ACCEPT of a
+                // `request` or `piece(FROM_CORE)` answer: the walk the session will forward after its answer
+                // (row 25). The one want a `piece(FROM_UPSTREAM)` answer may state without either is W_NEEDS,
+                // the raised need of a failure that continues the walk (checked once the whole answer is read).
+                if !s.forward && !s.accepted {
                     if key != p::W_NEEDS || call != Call::Piece(p::FROM_UPSTREAM) {
                         return bad;
                     }
@@ -5076,6 +5085,55 @@ mod tests {
         let mut r3 = Reply::new();
         r3.put_fact(p::W_MEMBER, 1).unwrap();
         assert_eq!(run(Call::Request, &r3), Err(bad(g::FACT)));
+    }
+
+    /// INTERFACE-MOVE row 25 (MEDIA-ANSWER-FIRST, SDP-NO-TICKET-WALK): an answer that accepts an offer (RENDEZVOUS
+    /// RV_ACCEPT) and states no FORWARD may carry, after the accept, the W_* wants of the walk it will forward, where
+    /// a FORWARD could stand (`request`, `piece(FROM_CORE)`): the walk's member is admitted with the request, once.
+    /// Anywhere else a want with no FORWARD stays a fault: before the accept, after an RV_REMOTE, in a
+    /// `piece(FROM_CLIENT)` answer.
+    #[test]
+    fn an_accept_carries_the_wants_of_the_walk_it_will_forward() {
+        fn rendezvous(r: &mut Reply, flags: u32) {
+            r.put_pod_tail(
+                t::RENDEZVOUS,
+                &p::RendezvousRec { exchange: 1, flags },
+                b"offer",
+            )
+            .unwrap();
+        }
+        let mut accepted = Reply::new();
+        rendezvous(&mut accepted, p::RV_ACCEPT);
+        accepted.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        assert_eq!(
+            run(Call::Request, &accepted).unwrap(),
+            ["other", "want 0x106"],
+            "the accept's walk names its member"
+        );
+        assert!(run(Call::Piece(p::FROM_CORE), &accepted).is_ok());
+        assert_eq!(
+            run(Call::Piece(p::FROM_CLIENT), &accepted),
+            Err(bad(g::FACT_TEXT))
+        );
+        // A want before the accept follows nothing.
+        let mut early = Reply::new();
+        early.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        rendezvous(&mut early, p::RV_ACCEPT);
+        assert_eq!(run(Call::Request, &early), Err(bad(g::FACT_TEXT)));
+        // The far end's answer (RV_REMOTE) opens no walk.
+        let mut remote = Reply::new();
+        rendezvous(&mut remote, p::RV_REMOTE);
+        remote.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        assert_eq!(
+            run(Call::Piece(p::FROM_CORE), &remote),
+            Err(bad(g::FACT_TEXT))
+        );
+        // A FORWARD beside the accept is still a FORWARD beside an intent.
+        let mut both = Reply::new();
+        rendezvous(&mut both, p::RV_ACCEPT);
+        forward(&mut both);
+        both.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        assert_eq!(run(Call::Request, &both), Err(bad(t::FORWARD)));
     }
 
     #[test]
