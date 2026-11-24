@@ -370,9 +370,10 @@ impl GovState {
                 let (base, granted, exhausted, refused) = match leases.get_mut(bucket_id) {
                     Some(lease) => {
                         if !lease.serves(window, caps, unit, &extras) {
-                            // A new window, or a changed cap: credit restarts from here. What
-                            // the old lease left unspent stays counted against the fleet.
-                            *lease = Lease::open_with(
+                            // A new window, or a changed cap list: the lease restarts. In the
+                            // same window each metric both leases judge keeps its base and
+                            // grant, a count by its unit's name ([`Lease::reopened`]).
+                            *lease = lease.reopened(
                                 window,
                                 bucket.window,
                                 caps,
@@ -516,9 +517,9 @@ impl GovState {
 
     /// M10 COLD PATH (dark until the switch): admission's half with NO store call. Open, in
     /// memory, this node's lease on every capped bucket on `key`'s chain for the window `now`
-    /// falls in (a lease of another window or of changed caps restarts, its unspent credit left
-    /// counted against the fleet). A lease opens holding nothing: admission ([`FleetCaps::check`])
-    /// spends only credit a tick renewed into it ([`Self::renew_fleet_grants`]), so a node holding
+    /// falls in (a lease of another window or of changed caps restarts as [`Lease::reopened`]
+    /// says, unspent credit it drops left counted against the fleet). A lease opens holding
+    /// nothing: admission ([`FleetCaps::check`]) spends only credit a tick renewed into it ([`Self::renew_fleet_grants`]), so a node holding
     /// no grant refuses rather than overshoots.
     pub fn open_fleet_leases(
         &self,
@@ -557,7 +558,7 @@ impl GovState {
             match leases.get_mut(bucket.bucket_id) {
                 Some(lease) if lease.serves(window, caps, unit, &extras) => {}
                 Some(lease) => {
-                    *lease = Lease::open_with(window, bucket.window, caps, unit, extras, current);
+                    *lease = lease.reopened(window, bucket.window, caps, unit, extras, current);
                 }
                 None => {
                     let lease =
@@ -843,6 +844,70 @@ impl Lease {
     /// units: anything else restarts the lease.
     fn serves(&self, window: u64, caps: Caps, unit: &str, extras: &[(&'static str, u128)]) -> bool {
         self.window == window && self.caps == caps && self.unit == unit && *self.extras == *extras
+    }
+
+    /// The lease that replaces this one for `window` under `caps`, `unit` and `extras` (a new
+    /// window, or a changed cap list). A new window starts from `current` holding nothing. In the
+    /// SAME window every metric both leases judge keeps this lease's `base` and `granted`, a count
+    /// by its unit's NAME wherever either list places it: the window's ledger record still holds
+    /// that grant under the same name, and what this node consumed past it before the change stays
+    /// consumed. Restarting such a metric at `current` would forget the unit of work this node
+    /// already settled past its grant, and the next one-micro-unit need would fit the fleet's
+    /// leftover room: every reorder of the cap list would let each node cross a spent cap once
+    /// more. A metric only the new lease judges opens at `current`, granted nothing (its first
+    /// claim reads the floor); what this lease held of a metric the new one does not judge stays
+    /// counted against the fleet, unspent.
+    fn reopened(
+        &self,
+        window: u64,
+        kind: &'static str,
+        caps: Caps,
+        unit: &'static str,
+        extras: Extras,
+        current: Figures,
+    ) -> Self {
+        let mut lease = Self::open_with(window, kind, caps, unit, extras, current);
+        if self.window != window || self.kind != kind {
+            return lease;
+        }
+        lease.granted.units = UnitFigures::from_elem(0, lease.extras.len());
+        if self.caps.requests.is_some() && caps.requests.is_some() {
+            lease.base.requests = self.base.requests;
+            lease.granted.requests = self.granted.requests;
+        }
+        if self.caps.spend.is_some() && caps.spend.is_some() {
+            lease.base.spend = self.base.spend;
+            lease.granted.spend = self.granted.spend;
+        }
+        if caps.tokens_micros.is_some() {
+            if let Some((base, granted)) = self.count_named(unit) {
+                lease.base.tokens_micros = base;
+                lease.granted.tokens_micros = granted;
+            }
+        }
+        for (at, &(name, _)) in lease.extras.iter().enumerate() {
+            let Some((base, granted)) = self.count_named(name) else {
+                continue;
+            };
+            if let Some(slot) = lease.base.units.get_mut(at) {
+                *slot = base;
+            }
+            if let Some(slot) = lease.granted.units.get_mut(at) {
+                *slot = granted;
+            }
+        }
+        lease
+    }
+
+    /// This lease's `(base, granted)` count of the unit named `name`, when it judges that unit
+    /// (as its count figure or as one of its further named units).
+    fn count_named(&self, name: &str) -> Option<(u128, u128)> {
+        if self.caps.tokens_micros.is_some() && self.unit == name {
+            return Some((self.base.tokens_micros, self.granted.tokens_micros));
+        }
+        let at = self.extras.iter().position(|&(have, _)| have == name)?;
+        let figure = |units: &UnitFigures| units.get(at).copied().unwrap_or(0);
+        Some((figure(&self.base.units), figure(&self.granted.units)))
     }
 }
 
