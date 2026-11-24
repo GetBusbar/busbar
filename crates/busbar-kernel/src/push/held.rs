@@ -57,7 +57,7 @@ use tokio::sync::Notify;
 use super::StorePushQueue;
 use crate::audit::auditlog::AuditRowInput;
 use crate::host_services::Standing;
-use crate::persistence::scoped::{Mutation, Request, ScopedStore};
+use crate::persistence::scoped::{Expected, Mutation, Predicate, Request, ScopedStore};
 use crate::plugin_records::store::{denied, label, operation};
 use crate::plugin_records::RecordsDenied;
 use crate::retry::PortError;
@@ -96,6 +96,54 @@ const ROW_VERSION: u8 = 2;
 const SEAL_INFO: &[u8] = b"busbar.plane-push-target.v1";
 const IV: usize = 16;
 const MAC: usize = 32;
+
+/// Anonymous PUSH_TARGET SETs a DATA unit refused, process-wide (monotonic).
+static ANONYMOUS_SETS: AtomicU64 = AtomicU64::new(0);
+/// The anonymous SETs refused since the last report.
+static ANONYMOUS_UNREPORTED: AtomicU64 = AtomicU64::new(0);
+/// When the last anonymous SET refusal was reported (UNIX ms; 0 = never).
+static ANONYMOUS_REPORTED_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Anonymous PUSH_TARGET SETs a DATA unit refused, process-wide (monotonic).
+#[must_use]
+pub fn anonymous_sets_refused() -> u64 {
+    ANONYMOUS_SETS.load(Ordering::Relaxed)
+}
+
+/// A DATA unit's anonymous caller stated PUSH_TARGET and its session ended (designer 2A B3, L3). The session
+/// holds no instance table, so it is counted process-wide; reported (its code, the count; a
+/// `plane_push_held_refused` row) at most once per [`REPORT_MS`], with the count of repeats. Atomics only.
+pub(crate) fn anonymous_set_refused() {
+    ANONYMOUS_SETS.fetch_add(1, Ordering::Relaxed);
+    ANONYMOUS_UNREPORTED.fetch_add(1, Ordering::Relaxed);
+    let now = crate::store::now_ms();
+    let last = ANONYMOUS_REPORTED_AT.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < REPORT_MS {
+        return;
+    }
+    if ANONYMOUS_REPORTED_AT
+        .compare_exchange(last, now.max(1), Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let repeats = ANONYMOUS_UNREPORTED.swap(0, Ordering::Relaxed);
+    crate::diagnostics::diag_warn!(
+        crate::diagnostics::PUSH_TARGET_NOT_STANDING,
+        why = "anonymous",
+        repeats,
+        "an anonymous caller's push target SET was refused (reported once a minute, with its count)"
+    );
+    crate::audit_ring::AUDIT.record_row(AuditRowInput {
+        action: "plane_push_held_refused".to_owned(),
+        resource: "push_target".to_owned(),
+        outcome: "failure".to_owned(),
+        principal: "anonymous".to_owned(),
+        kind: Some("plane".to_owned()),
+        message: format!("not_standing anonymous x{repeats}"),
+        ..AuditRowInput::default()
+    });
+}
 
 /// Where the held targets' audit rows go (the audit ring; a test captures them).
 pub type AuditSink = Arc<dyn Fn(AuditRowInput) + Send + Sync>;
@@ -207,6 +255,29 @@ enum Ended {
     /// A stored row that does not open (its MAC fails: rewritten in the store, or sealed by another secret):
     /// never loaded, never delivered.
     Unopened,
+}
+
+/// What a held-target audit row records (its action, a literal in [`HeldTable::row`]).
+#[derive(Clone, Copy)]
+enum Act {
+    /// `plane_push_held_refused`: a SET, DELETE or held push refused (rate-limited, with its count).
+    HeldRefused,
+    /// `plane_push_target_set`.
+    Set,
+    /// `plane_push_target_replaced`: a second SET for one task.
+    Replaced,
+    /// `plane_push_target_deleted`: the setter's DELETE.
+    Deleted,
+    /// `plane_push_target_removed`: its subject no longer stands.
+    Removed,
+    /// `plane_push_target_unopened`: a stored row that does not open (rate-limited, with its count).
+    Unopened,
+    /// `plane_push_failed`.
+    Failed,
+    /// `plane_push_refused`.
+    Refused,
+    /// `plane_push_expired`.
+    Expired,
 }
 
 /// The process's held-target custody: every instance's table, the key material, the standing re-check.
@@ -461,7 +532,7 @@ impl HeldTable {
             "a held push target refusal (reported once a minute, with its count)"
         );
         self.row(
-            "plane_push_held_refused",
+            Act::HeldRefused,
             "",
             "failure",
             "",
@@ -472,31 +543,32 @@ impl HeldTable {
     /// A held delivery left the queue (or a stored target did not open): a delivery is counted; a failure is
     /// reported as a refusal is.
     fn ended(&self, ended: Ended, now: u64) {
-        let (i, action) = match ended {
+        let (i, act, word) = match ended {
             Ended::Delivered => {
                 self.delivered.fetch_add(1, Ordering::Relaxed);
                 return;
             }
-            Ended::Failed => (Refusal::ALL.len(), "plane_push_failed"),
-            Ended::Refused => (Refusal::ALL.len() + 1, "plane_push_refused"),
-            Ended::Expired => (Refusal::ALL.len() + 2, "plane_push_expired"),
-            Ended::Unopened => (Refusal::ALL.len() + 3, "plane_push_target_unopened"),
+            Ended::Failed => (Refusal::ALL.len(), Act::Failed, "failed"),
+            Ended::Refused => (Refusal::ALL.len() + 1, Act::Refused, "refused"),
+            Ended::Expired => (Refusal::ALL.len() + 2, Act::Expired, "expired"),
+            Ended::Unopened => (Refusal::ALL.len() + 3, Act::Unopened, "unopened"),
         };
         let Some(repeats) = self.reports.count(i, now) else {
             return;
         };
         tracing::warn!(
             instance = %self.name,
-            action,
+            ended = word,
             repeats,
             "held pushes or targets ended unused (reported once a minute, with their count)"
         );
-        self.row(action, "", "failure", "", format!("x{repeats}"));
+        self.row(act, "", "failure", "", format!("x{repeats}"));
     }
 
-    fn row(&self, action: &str, task: &str, outcome: &str, principal: &str, message: String) {
-        (self.audit)(AuditRowInput {
-            action: action.to_owned(),
+    /// One audit row of `act`. Every action is stated here as a literal: the closed-set test of the catalogue
+    /// (`audit_action_catalogue_closed`) reads each one, and AUDIT_ACTIONS lists each one.
+    fn row(&self, act: Act, task: &str, outcome: &str, principal: &str, message: String) {
+        let row = AuditRowInput {
             resource: if task.is_empty() {
                 self.name.to_string()
             } else {
@@ -512,6 +584,44 @@ impl HeldTable {
             instance: Some(self.name.to_string()),
             message,
             ..AuditRowInput::default()
+        };
+        (self.audit)(match act {
+            Act::HeldRefused => AuditRowInput {
+                action: "plane_push_held_refused".to_owned(),
+                ..row
+            },
+            Act::Set => AuditRowInput {
+                action: "plane_push_target_set".to_owned(),
+                ..row
+            },
+            Act::Replaced => AuditRowInput {
+                action: "plane_push_target_replaced".to_owned(),
+                ..row
+            },
+            Act::Deleted => AuditRowInput {
+                action: "plane_push_target_deleted".to_owned(),
+                ..row
+            },
+            Act::Removed => AuditRowInput {
+                action: "plane_push_target_removed".to_owned(),
+                ..row
+            },
+            Act::Unopened => AuditRowInput {
+                action: "plane_push_target_unopened".to_owned(),
+                ..row
+            },
+            Act::Failed => AuditRowInput {
+                action: "plane_push_failed".to_owned(),
+                ..row
+            },
+            Act::Refused => AuditRowInput {
+                action: "plane_push_refused".to_owned(),
+                ..row
+            },
+            Act::Expired => AuditRowInput {
+                action: "plane_push_expired".to_owned(),
+                ..row
+            },
         });
     }
 
@@ -880,11 +990,21 @@ impl StorePushQueue {
         who: &Caller<'_>,
         mutations: Vec<Mutation>,
     ) -> Result<bool, RecordsDenied> {
+        self.commit_targets_if(who, Vec::new(), mutations).await
+    }
+
+    /// [`Self::commit_targets`], applied only where every one of `predicates` holds.
+    async fn commit_targets_if(
+        &self,
+        who: &Caller<'_>,
+        predicates: Vec<Predicate>,
+        mutations: Vec<Mutation>,
+    ) -> Result<bool, RecordsDenied> {
         let records = self.targets_scope(who)?;
         self.in_doubt.settle_one().await;
         let request = Request {
             op: operation(&self.store).await?,
-            predicates: Vec::new(),
+            predicates,
             mutations,
         };
         let first = records.conditional_native(&request).await;
@@ -1043,13 +1163,13 @@ impl StorePushQueue {
         }
         next.insert(reference, target);
         table.by_ref.store(Arc::new(next));
-        let action = if old.is_some() {
-            "plane_push_target_replaced"
+        let act = if old.is_some() {
+            Act::Replaced
         } else {
-            "plane_push_target_set"
+            Act::Set
         };
         table.row(
-            action,
+            act,
             set.task,
             "success",
             setter.subject,
@@ -1100,7 +1220,7 @@ impl StorePushQueue {
             .find(|t| *t.task == *task && *t.subject == *setter.subject)
             .cloned()
             .ok_or(Refusal::Unknown)?;
-        self.remove_targets(who, table, &held, &[target], "plane_push_target_deleted")
+        self.remove_targets(who, table, &held, &[target], Act::Deleted)
             .await
     }
 
@@ -1111,7 +1231,7 @@ impl StorePushQueue {
         table: &HeldTable,
         held: &HashMap<[u8; 16], Arc<Target>>,
         gone: &[Arc<Target>],
-        action: &str,
+        act: Act,
     ) -> Result<(), Refusal> {
         let mutations = gone
             .iter()
@@ -1131,7 +1251,7 @@ impl StorePushQueue {
         for t in gone {
             next.remove(&t.reference);
             table.row(
-                action,
+                act,
                 &t.task,
                 "success",
                 &t.subject,
@@ -1159,6 +1279,7 @@ impl StorePushQueue {
         let held = table.by_ref.load_full();
         let mut next = HashMap::new();
         let mut expired = Vec::new();
+        let mut unopened = Vec::new();
         let mut cursor = None;
         loop {
             let page = records
@@ -1177,17 +1298,25 @@ impl StorePushQueue {
                     }
                     continue;
                 }
-                let seal = crate::seal::lend();
-                match decode_row(master, &label, reference, raw.expose(&seal)) {
+                let opened = {
+                    let seal = crate::seal::lend();
+                    decode_row(master, &label, reference, raw.expose(&seal))
+                };
+                match opened {
                     Some(target) if target.live(now) => {
                         next.insert(reference, Arc::new(target));
                     }
                     Some(_) => expired.push(key),
-                    // Designer 2A B1: a row that does not open (its MAC over the whole row fails: rewritten in
-                    // the store, or sealed under another signing secret) is refused: counted and reported
-                    // (rate-limited, with its count), never loaded, never delivered. It is not deleted here,
-                    // so a node with a mismatched secret cannot wipe the targets of the nodes that open them.
-                    None => table.ended(Ended::Unopened, now),
+                    // Designer 2A B1 and L2 (ruled): a row that does not open (its MAC over the whole row fails:
+                    // rewritten in the store, or sealed under another signing secret; or its version is not this
+                    // build's) is refused: counted and reported (rate-limited, with its count), never loaded,
+                    // never delivered, and then deleted on the exact bytes read (a row rewritten since is kept
+                    // for the next refresh to judge). Kept, such rows would be bounded nowhere and re-verified
+                    // by every refresh; deleting one gives a writer of the store nothing he lacks.
+                    None => {
+                        table.ended(Ended::Unopened, now);
+                        unopened.push((key, raw));
+                    }
                 }
             }
             match page.next {
@@ -1207,6 +1336,30 @@ impl StorePushQueue {
                 .collect();
             if let Err(denied) = self.commit_targets(who, mutations).await {
                 tracing::warn!(instance = %who.name, ?denied, "expired push targets were not removed");
+            }
+        }
+        // One conditional delete per row that did not open, each on the exact bytes it was judged on.
+        for (key, raw) in unopened {
+            let predicates = vec![Predicate {
+                schema: TARGETS.into(),
+                key: key.clone(),
+                expected: Expected::Exact(raw),
+            }];
+            let mutations = vec![Mutation::Delete {
+                schema: TARGETS.into(),
+                key,
+            }];
+            match self.commit_targets_if(who, predicates, mutations).await {
+                Ok(true) => {}
+                Ok(false) => tracing::debug!(
+                    instance = %who.name,
+                    "a push target row that did not open changed since it was read: kept for the next refresh"
+                ),
+                Err(denied) => tracing::warn!(
+                    instance = %who.name,
+                    ?denied,
+                    "a push target row that did not open was not removed"
+                ),
             }
         }
         drop(write);
@@ -1361,7 +1514,7 @@ impl StorePushQueue {
         }
         table.refused(Refusal::NotStanding, (self.clock)());
         if let Err(refusal) = self
-            .remove_targets(who, table, &held, &gone, "plane_push_target_removed")
+            .remove_targets(who, table, &held, &gone, Act::Removed)
             .await
         {
             tracing::warn!(instance = %who.name, ?refusal, "a non-standing subject's push targets were not removed");
