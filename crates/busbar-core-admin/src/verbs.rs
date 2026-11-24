@@ -168,15 +168,21 @@ impl<G: Governance, S: Store + ?Sized> Verbs<G, S> {
             .map_err(store_error_into_refusal)
     }
 
+    /// `backup_ref` is the reference the request body names, `None` when it names no usable one.
+    /// The call is admitted first and only then validated, so a malformed body is refused
+    /// (`Validation`) after it has spent its budget unit, like every other refused write: refused
+    /// before admission it would be an audited write that spends nothing.
     pub async fn store_restore(
         &self,
         admin: &Grant<AdminVerb>,
         actor: &str,
         granted: VerbScope,
         now: u64,
-        backup_ref: &str,
+        backup_ref: Option<&str>,
     ) -> Result<(), Refusal> {
         self.admit(KernelVerb::StoreRestore, actor, granted, now)?;
+        let backup_ref =
+            backup_ref.ok_or(Refusal::new(RefusalStep::Verify, ReasonCode::Validation))?;
         self.bound_store()
             .map_err(store_error_into_refusal)?
             .store_restore(admin, backup_ref)

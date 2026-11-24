@@ -1461,3 +1461,31 @@ async fn malformed_if_match_names_the_generation_etag() {
     headers.clear();
     assert_eq!(if_match_version(&headers).unwrap(), None);
 }
+
+/// SW-3: `POST /store-restore` is always refused (the configured store has no restore operation,
+/// owner and architect ruling 2026-10-20, row 187), but the refusal is not silent: like every
+/// refused admin write it seals one `store_restore` row with outcome `rejected`
+/// (ADMIN-WRITE-AUDIT-TABLE), and an admitted call spends the CRUD rate budget. The published
+/// document must say so rather than claim the call records nothing.
+#[cfg(feature = "openapi-schema")]
+#[test]
+fn openapi_store_restore_states_its_refusal_is_audited_and_budgeted() {
+    let doc = openapi_doc();
+    let op = &doc["paths"]["/api/v1/admin/store-restore"]["post"];
+    assert_eq!(op["x-busbar-audit-action"], "store_restore");
+    let text = op["description"]
+        .as_str()
+        .expect("store-restore describes itself");
+    assert!(
+        !text.contains("records nothing"),
+        "a refused restore is audited, so it records a row: {text}"
+    );
+    assert!(
+        text.contains("one `store_restore` audit row with outcome `rejected`"),
+        "the description names the audit row a refusal seals: {text}"
+    );
+    assert!(
+        text.contains("CRUD rate budget"),
+        "the description names the budget an admitted call spends: {text}"
+    );
+}
