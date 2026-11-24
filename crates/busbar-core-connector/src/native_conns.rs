@@ -131,7 +131,7 @@ pub(crate) struct PendingDial {
 }
 
 /// THE PLAINTEXT RULE FOR A CREDENTIAL (`docs/configuration.md` "The plaintext rule": "Credentials are never
-/// sent in clear to a host that is not loopback, whatever an entry says (BUSBAR-3146)"; the outbound-guard
+/// sent in clear to a host that is not loopback, whatever an entry says"; the outbound-guard
 /// design, M12: "require_secure is never lifted toward a non-loopback host"). A credential crosses a connection
 /// that is not secured only when its instance accepted plaintext AND the dial is judged, on the LOCATED
 /// addresses and never on the name, to go to loopback alone: `addr` and every other address the dial may fall
