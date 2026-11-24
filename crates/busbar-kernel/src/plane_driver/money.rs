@@ -650,6 +650,40 @@ pub(super) struct Open {
     /// published to the cells, by class name ([`PlaneMoney::publish_running`]). Its end bills
     /// only the remainder beyond them. Empty unless sessions publish (`seam::sessions_publish`).
     published: crate::governance::batch::SessionCursor,
+
+    /// M10 net at end (dark): the tail an ORDINARY unit's cancel billed, held until the unit
+    /// finishes. The Open is dropped inside its settlement's end, so the held tail joins that ONE
+    /// tail there (designer ruling: one tail per ordinary unit).
+    held_tail: HeldTail,
+}
+
+/// An ordinary unit's tail held from its cancel to its settlement ([`Open::held_tail`]). Dropped
+/// with its Open, inside the settlement's `seam::unit_end`, it joins that tail; dropped where no
+/// end is open, it is a tail-only item of its own, never lost.
+#[derive(Default)]
+struct HeldTail(
+    Option<Result<crate::governance::batch::MoneyTail, crate::governance::batch::TailError>>,
+);
+
+impl HeldTail {
+    fn keep(
+        &mut self,
+        built: Result<crate::governance::batch::MoneyTail, crate::governance::batch::TailError>,
+    ) {
+        self.0 = Some(match (self.0.take(), built) {
+            (None, built) => built,
+            (Some(Ok(mut held)), Ok(more)) => held.absorb(&more).map(|()| held),
+            (Some(Err(error)), _) | (_, Err(error)) => Err(error),
+        });
+    }
+}
+
+impl Drop for HeldTail {
+    fn drop(&mut self) {
+        if let Some(held) = self.0.take() {
+            crate::governance::batch::seam::add_held(held);
+        }
+    }
 }
 
 impl Open {
@@ -699,6 +733,7 @@ impl Open {
             overshoot: None,
             unit_overshoot: smallvec::SmallVec::new(),
             published: crate::governance::batch::SessionCursor::new(),
+            held_tail: HeldTail::default(),
         }
     }
 
@@ -2202,7 +2237,7 @@ impl MoneySeam for PlaneMoney {
     fn cancelled(&self, ctx: &UnitCtx, bill: &CancelBill) {
         // M10 dark seam: what this end applies is the unit's tail (off until SW).
         let tail = crate::governance::batch::seam::unit_end(ctx.key.get());
-        let (money, provider, settling, removed, durable, published) = {
+        let (money, provider, settling, removed, durable, published, holds, identity) = {
             let mut all = self.shard(ctx.key);
             let Some(open) = all.get_mut(&ctx.key) else {
                 return;
@@ -2229,7 +2264,13 @@ impl MoneySeam for PlaneMoney {
             } else {
                 None
             };
-            (money, provider, settling, removed, durable, published)
+            // An ORDINARY unit (not a held session) still open after its cancel: its tail waits
+            // for its settlement (designer ruling, M10 net at end: one tail per ordinary unit).
+            let holds = removed.is_none() && !open.live;
+            let identity = Arc::clone(&open.identity);
+            (
+                money, provider, settling, removed, durable, published, holds, identity,
+            )
         };
         if !durable {
             self.bill(
@@ -2242,7 +2283,24 @@ impl MoneySeam for PlaneMoney {
             );
         }
         drop(removed);
-        drop(tail);
+        if !holds {
+            drop(tail);
+            return;
+        }
+        // Built only while the seam builds: dark, nothing is held.
+        let Some(built) = tail.hold() else {
+            return;
+        };
+        let mut all = self.shard(ctx.key);
+        match all.get_mut(&ctx.key) {
+            Some(open) if Arc::ptr_eq(&open.identity, &identity) => open.held_tail.keep(built),
+            // The unit ended meanwhile: the cancel's tail is its own, at once, never lost.
+            _ => {
+                drop(all);
+                let _end = crate::governance::batch::seam::unit_end(ctx.key.get());
+                crate::governance::batch::seam::add_held(built);
+            }
+        }
     }
 
     fn abandoned(&self, ctx: &UnitCtx, ended: Ended) {

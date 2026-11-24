@@ -374,6 +374,24 @@ impl MoneyTail {
         self.merge_meter(identity, delta)
     }
 
+    /// Add every cell and metering row of `other` (a tail a unit's end held back until its
+    /// settlement), exactly, all or nothing: a refused add changes nothing.
+    pub fn absorb(&mut self, other: &MoneyTail) -> Result<(), TailError> {
+        let mut sum = self.clone();
+        for (key, delta) in &other.cells {
+            sum.add_cell(key.clone(), *delta)?;
+        }
+        for (identity, delta) in &other.meters {
+            if delta.is_signed() {
+                sum.add_session_meter(identity.clone(), delta.clone())?;
+            } else {
+                sum.add_meter(identity.clone(), delta.clone())?;
+            }
+        }
+        *self = sum;
+        Ok(())
+    }
+
     /// Sum a checked row into `identity`'s. An ordinary sum is checked as today (never negative);
     /// a sum a signed row takes part in is checked signed and kept canonical.
     fn merge_meter(&mut self, identity: MeterIdentity, delta: MeterDelta) -> Result<(), TailError> {
