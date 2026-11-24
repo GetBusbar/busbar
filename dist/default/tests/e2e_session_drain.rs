@@ -49,6 +49,10 @@ const WINDOW: Duration = Duration::from_secs(20);
 /// they drain.
 const DEREGISTER: Duration = Duration::from_secs(3);
 
+/// Past the drain edge a new connection to the data port is refused (or answered) within this: the drained
+/// listeners' sockets are closed, so nothing waits in a backlog nobody accepts from.
+const REFUSED_WITHIN: Duration = Duration::from_secs(2);
+
 /// The turn's end the Realtime provider sends as soon as a session opens.
 fn response_done() -> String {
     json!({
@@ -318,17 +322,25 @@ fn sigterm_closes_a_held_session_with_1012_finishes_a_request_in_flight_and_exit
         "the held session was closed inside the drain window, after {:?}",
         signalled.elapsed()
     );
+    // Past the drain edge the data port is closed, not black-holed: a probe is refused or answered at once,
+    // never queued in a backlog nobody accepts from until the process exits.
+    let asked = Instant::now();
     let draining = readyz(data);
     assert!(
         matches!(draining, None | Some(503)),
         "a draining node is not ready: /readyz answered {draining:?}"
     );
-
-    // A new session while the node drains is refused: no 101.
-    let fresh = runtime.block_on(open(data, &key.token));
     assert!(
-        fresh.is_err(),
-        "a new session is refused while the node drains"
+        asked.elapsed() < REFUSED_WITHIN,
+        "a drained node's /readyz was refused or answered at once, not after {:?}",
+        asked.elapsed()
+    );
+
+    // A new session while the node drains is refused at once: no 101, and no handshake left hanging.
+    let fresh = runtime.block_on(tokio::time::timeout(REFUSED_WITHIN, open(data, &key.token)));
+    assert!(
+        matches!(fresh, Ok(Err(_))),
+        "a new session is refused at once while the node drains (Err(Elapsed) = it hung unaccepted)"
     );
 
     // The request in flight finishes: its provider answers now and the caller is given that answer.
