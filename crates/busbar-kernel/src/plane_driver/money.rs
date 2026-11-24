@@ -1283,6 +1283,8 @@ impl PlaneMoney {
     }
 
     fn settle_removed(&self, key: UnitKey, mut open: Open, end: UnitEnd) {
+        // M10 dark seam: what this end applies is the unit's tail (off until SW).
+        let tail = crate::governance::batch::seam::unit_end(key.get());
         let caller_status = end.caller_status;
         if open.releases_request(end) {
             self.gov.release_request(&open.money.charge);
@@ -1303,6 +1305,9 @@ impl PlaneMoney {
             }
         }
         open.fee.refundable = open.money.fee.refunds(caller_status, &open.last);
+        // Its participation ends here, as before: a refund it completes is in the unit's tail.
+        drop(open);
+        drop(tail);
     }
 
     /// The unit's last reported counts by class (tests read what the unit last reported).
@@ -1963,6 +1968,8 @@ impl MoneySeam for PlaneMoney {
     }
 
     fn cancelled(&self, ctx: &UnitCtx, bill: &CancelBill) {
+        // M10 dark seam: what this end applies is the unit's tail (off until SW).
+        let tail = crate::governance::batch::seam::unit_end(ctx.key.get());
         let (money, provider, settling, removed, durable) = {
             let mut all = self.shard(ctx.key);
             let Some(open) = all.get_mut(&ctx.key) else {
@@ -2000,9 +2007,12 @@ impl MoneySeam for PlaneMoney {
             );
         }
         drop(removed);
+        drop(tail);
     }
 
     fn abandoned(&self, ctx: &UnitCtx, ended: Ended) {
+        // M10 dark seam: what this end applies is the unit's tail (off until SW).
+        let tail = crate::governance::batch::seam::unit_end(ctx.key.get());
         let removed = {
             let mut all = self.shard(ctx.key);
             match all.get_mut(&ctx.key) {
@@ -2046,6 +2056,7 @@ impl MoneySeam for PlaneMoney {
 
             drop(open);
         }
+        drop(tail);
         self.post.post(ctx, ended);
     }
 
@@ -2077,6 +2088,8 @@ impl MoneySeam for PlaneMoney {
     }
 
     fn session_ended(&self, ctx: &UnitCtx) {
+        // M10 dark seam: what this end applies is the unit's tail (off until SW).
+        let tail = crate::governance::batch::seam::unit_end(ctx.key.get());
         let (money, provider, counts, settling, removed, durable) = {
             let mut all = self.shard(ctx.key);
             let Some(open) = all.get_mut(&ctx.key) else {
@@ -2115,6 +2128,7 @@ impl MoneySeam for PlaneMoney {
             );
         }
         drop(removed);
+        drop(tail);
     }
 
     fn served(&self, ctx: &UnitCtx, member: &str, provider: &str) {
