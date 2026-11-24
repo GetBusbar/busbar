@@ -674,6 +674,11 @@ impl UnitSummary {
     }
 
     fn note_streamed(&self, items: &[ToClient]) {
+        // Both facts are monotonic. Once observed, body batches and repeated backpressure polls
+        // have nothing left to add to the summary.
+        if self.streamed.load(Ordering::Relaxed) && self.status.load(Ordering::Relaxed) != 0 {
+            return;
+        }
         for item in items {
             match item {
                 ToClient::Head { status, .. } => {
