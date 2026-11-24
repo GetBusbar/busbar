@@ -919,7 +919,8 @@ impl TicketVerified {
     /// once it is known: a credential issued for a resource serves that resource's member and no
     /// other. A ticket a ticket route admitted is bound to no resource here (its plane checks its
     /// record). A `false` is the one 401, as any refused credential.
-    pub fn admits_member(&self, member: &str) -> bool {
+    #[cfg(test)]
+    fn admits_member(&self, member: &str) -> bool {
         match self.issued_for.as_deref() {
             None => true,
             Some(resource) => resource
