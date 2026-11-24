@@ -85,6 +85,7 @@ impl MediaEnd {
 
 /// The resource text of one `media_session_closed` row: the route, the reason word and how long the session
 /// lasted in whole seconds. Nothing of either side's description is ever written.
+#[cold]
 #[must_use]
 pub fn closed_resource(route: u32, end: MediaEnd, lasted: Duration) -> String {
     format!(
