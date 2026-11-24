@@ -267,17 +267,12 @@ impl ConcurrencyGauge {
 
     /// The live count for a group.
     pub fn count(&self, bucket: &BucketId) -> usize {
-        self.counts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(bucket)
-            .copied()
-            .unwrap_or(0)
+        self.counts().get(bucket).copied().unwrap_or(0)
     }
 
     /// Take a lease, if the group has room.
     pub fn acquire(&self, bucket: &BucketId, cap: usize) -> Result<(), ReasonCode> {
-        let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        let mut counts = self.counts();
         let entry = counts.entry(*bucket).or_insert(0);
         if *entry >= cap {
             return Err(ReasonCode::RateLimited);
@@ -288,20 +283,22 @@ impl ConcurrencyGauge {
 
     /// Count a lease a door has already granted.
     pub fn record(&self, bucket: &BucketId) {
-        *self
-            .counts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(*bucket)
-            .or_insert(0) += 1;
+        *self.counts().entry(*bucket).or_insert(0) += 1;
     }
 
     /// Give a lease back.
     pub fn release(&self, bucket: &BucketId) {
-        let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        let mut counts = self.counts();
         if let Some(entry) = counts.get_mut(bucket) {
             *entry = entry.saturating_sub(1);
         }
+    }
+
+    // One gauge per node, taken by every core: each take is counted as shared work
+    // (`work_count`, test builds only).
+    fn counts(&self) -> std::sync::MutexGuard<'_, HashMap<BucketId, usize>> {
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
+        self.counts.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 

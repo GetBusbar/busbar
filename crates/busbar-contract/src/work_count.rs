@@ -5,7 +5,8 @@
 //!
 //! A deterministic count of work, not a timing. The host bumps one counter at each boundary it
 //! owns: [`Work::Crossing`] where the loader calls into a plugin, [`Work::StoreRoundTrip`] where
-//! the loader submits one request to the store plugin. The heap allocations are read from the test binary's own
+//! the loader submits one request to the store plugin, [`Work::SharedLock`] where the host takes a lock
+//! (or a shared queue slot) that every core contends for. The heap allocations are read from the test binary's own
 //! `#[global_allocator]` (a `stats_alloc::StatsAlloc` over jemalloc), which it names through
 //! [`count_allocations_through`].
 //!
@@ -29,6 +30,9 @@ pub enum Work {
     StoreRoundTrip,
     /// One reading taken by the host clock (`crate::clock::HostClock`).
     ClockRead,
+    /// One take of a lock, or one pop or push of a queue, shared by every core of the process (one
+    /// per process or one per node, not one per unit): contention on the request path.
+    SharedLock,
 }
 
 #[cfg(feature = "test-support")]
@@ -42,6 +46,8 @@ static CROSSINGS_OF: [AtomicU64; KIND_SLOTS] = [const { AtomicU64::new(0) }; KIN
 static STORE_ROUND_TRIPS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static CLOCK_READS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "test-support")]
+static SHARED_LOCKS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static ALLOCATION_SOURCE: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
 
@@ -66,6 +72,7 @@ pub fn tally(work: Work) {
             }
             Work::StoreRoundTrip => &STORE_ROUND_TRIPS,
             Work::ClockRead => &CLOCK_READS,
+            Work::SharedLock => &SHARED_LOCKS,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
@@ -87,6 +94,8 @@ pub struct Tally {
     pub store_round_trips: u64,
     /// Clock reads by connector drives.
     pub clock_reads: u64,
+    /// Takes of process-wide (cross-core) locks and pops and pushes of shared queues.
+    pub shared_locks: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -99,6 +108,7 @@ impl Tally {
             crossings_of: std::array::from_fn(|at| CROSSINGS_OF[at].load(Ordering::Relaxed)),
             store_round_trips: STORE_ROUND_TRIPS.load(Ordering::Relaxed),
             clock_reads: CLOCK_READS.load(Ordering::Relaxed),
+            shared_locks: SHARED_LOCKS.load(Ordering::Relaxed),
         }
     }
 
@@ -114,6 +124,7 @@ impl Tally {
                 .store_round_trips
                 .wrapping_sub(earlier.store_round_trips),
             clock_reads: self.clock_reads.wrapping_sub(earlier.clock_reads),
+            shared_locks: self.shared_locks.wrapping_sub(earlier.shared_locks),
         }
     }
 }

@@ -803,6 +803,9 @@ impl PlaneMoney {
     // The request-admission tests (plane_driver::tests) hold a unit's shard to stage its open state (the
     // Shard, Open and the five Open fields they set or read are pub(super) for them, plane_driver only).
     pub(super) fn shard(&self, key: UnitKey) -> std::sync::MutexGuard<'_, Shard> {
+        // A shard holds the units of every core whose key falls in it: shared work (`work_count`,
+        // test builds only).
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         locked(&self.units[(key.get() % SHARDS as u64) as usize])
     }
 
