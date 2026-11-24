@@ -811,9 +811,9 @@ Following the `on_exhausted` fallback from member set to member set leads back t
 - **Since:** 1.6.0
 - **Slug:** `config-member-set-breaker-invalid`
 
-A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0].
+A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0]. A plugin instance's `plugins.breakers.<instance>` block is judged by the same rules, merged over its kind's default, with `max_cooldown_secs` at most 3600; the block is also refused when it names no configured plugin instance, or a name configured under two kinds.
 
-**What to do:** Fix the field the message names under `<root term>.<set>.breaker:`; docs/circuit-breaker.md gives every default.
+**What to do:** Fix the field the message names under `<root term>.<set>.breaker:` or `plugins.breakers.<instance>:` (or name a configured instance); docs/circuit-breaker.md gives every default.
 
 <a id="config-member-set-hooks-invalid"></a>
 ### BUSBAR-3111 — A member set's hook list is invalid
