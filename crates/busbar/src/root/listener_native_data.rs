@@ -128,6 +128,42 @@ fn refused_outcome(
     Outcome::Refused(step, reason)
 }
 
+#[cfg(test)]
+impl DataSettlement {
+    /// A settlement after its head, as [`prepare_for`] makes one: of the installed unit `node`
+    /// (its terminal slot `ordinary`) whose executing authority is `authority`, whose session is
+    /// `work` and whose unit's cut is `cut`; answered 200 on `app`, its session not yet joined.
+    pub(super) fn after_head(
+        authority: Arc<NativeDataPending>,
+        billing: PortBilling,
+        work: Option<tokio::task::JoinHandle<Result<NativeServed, ServeError>>>,
+        cut: tokio_util::sync::CancellationToken,
+        node: NativeNodeHandle,
+        ordinary: Arc<NativeOrdinaryTerminalSlot>,
+        app: Arc<busbar_kernel::state::App>,
+    ) -> Self {
+        Self {
+            authority,
+            billing,
+            work,
+            cut,
+            retirement: None,
+            ran: false,
+            status: 200,
+            attempts: 0,
+            arrived_ns: busbar_kernel::store::monotonic_ns(),
+            first_write: Arc::default(),
+            node,
+            ordinary,
+            refused: None,
+            log: None,
+            labels: Vec::new(),
+            app,
+            plane: Arc::from("plane-keyed"),
+        }
+    }
+}
+
 impl DataSettlement {
     pub(super) fn native_node_handle(&self) -> Option<NativeNodeHandle> {
         Some(self.node.clone())
