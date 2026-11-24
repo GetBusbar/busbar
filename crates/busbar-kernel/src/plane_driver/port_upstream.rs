@@ -27,8 +27,8 @@ use busbar_kernel_egress::ports::Outcome;
 use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
-    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY, W_MEMBER, W_NEEDS,
-    W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
+    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY, W_MEMBER, W_NEEDS, W_SIGHT,
+    W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
