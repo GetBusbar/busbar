@@ -3235,15 +3235,15 @@ Admissions on this fleet cap bucket are REFUSED until the window ends; the cap i
 **What to do:** For a pre-release record, follow the remedy of BUSBAR-9029: start this release on a fresh store, or start the pre-release build that wrote the store, let it settle its units and stop it gracefully, then start this release. For an invalid unit list, correct the fleet cap's unit list in the configuration (list each unit once, using real unit names) and reload; admissions on the bucket resume when the window ends or the cap is corrected.
 
 <a id="ledger-total-below-zero"></a>
-### BUSBAR-8033 — A ledger total read below zero
+### BUSBAR-8033 — A ledger total read below zero — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `ledger-total-below-zero`
 
-A ledger total, the frozen base plus every node's signed rows plus the corrections, was read below zero. The reading is treated as zero, and the total is repaired ONCE by a signed correction row (reason "below-zero repair") written on the cold tick. It is reported once per cell and window with the bucket and the deficit (b is the bucket, d the amount below zero).
+RETIRED. Nothing emits this code: 1.6.0 never reads a ledger total below zero. A node's per-node ledger row is never written below zero, and a stored row below zero is refused as a corrupt per-node ledger row, so no sum of them reads below zero.
 
-**What to do:** Nothing to do: the repair is already made. The audit row of the below-zero repair correction records the bucket, the window and the deficit; read it there. If it repeats for the same bucket after a restart, keep the store and the log lines as evidence.
+**What to do:** Nothing emits this code.
 
 <a id="money-result-refused"></a>
 ### BUSBAR-8034 — A money step at a unit's end was refused and its money was not carried
