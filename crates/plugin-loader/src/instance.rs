@@ -788,6 +788,29 @@ impl Registry {
             refuse_unstated_narration(answer, s.name)?;
         }
         judge_endpoints(s.name, module, s.limits.accept, &declared)?;
+        // OPERATOR-INFRASTRUCTURE R1: a private-reach endpoint must be named by the settings the operator wrote
+        // (`s.config_json`, before binding or any plugin conversion), never at a secret or trust position.
+        let items = self
+            .images
+            .entries
+            .iter()
+            .find(|e| &*e.identity == module)
+            .map_or(&[][..], |e| e.described.items.as_slice());
+        let paths = |wanted: &[u16]| -> Vec<&str> {
+            items
+                .iter()
+                .filter(|(t, _)| wanted.contains(t))
+                .filter_map(|(_, b)| core::str::from_utf8(b).ok())
+                .collect()
+        };
+        operator_hosts::judge_operator_hosts(
+            s.name,
+            module,
+            s.config_json,
+            &paths(&[tag::D_SECRET_PATH, tag::D_TRUST_PATH]),
+            &paths(&[tag::D_REF_PATH]),
+            &declared,
+        )?;
         Ok(declared)
     }
 
