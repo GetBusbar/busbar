@@ -129,7 +129,12 @@ impl Receipt {
 pub enum ObservationResult {
     /// A scope was durably created, reattached, or explicitly closed. The closed
     /// acknowledgement is distinct from the unchanged SCOPE input binding.
-    ScopeReady { scope: ScopeId, closed: bool },
+    ScopeReady {
+        /// The host-issued scope.
+        scope: ScopeId,
+        /// Whether the scope was explicitly closed.
+        closed: bool,
+    },
     /// Durable receipt, including quarantined evidence.
     Accepted(Receipt),
     /// Commit may have applied; retain the scope/intent for reconciliation and do
