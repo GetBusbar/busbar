@@ -15,7 +15,8 @@
 //! chat request, MCP `tools/call`, A2A `message/send`, decision (`/v1/systemone`) and realtime call (a client
 //! secret minted at `/v1/realtime/client_secrets`, the call placed with it) each reach their own plane's mock
 //! with their own entry's credential and no other's (1), and so do the same requests when the five
-//! connections are written inline (5). The MCP mock serves one tool the operator approved by digest; the A2A
+//! connections are written inline (5). The realtime mint goes to the provider: the streaming entry's mock, with
+//! that entry's credential; the call leg then presents the secret the provider minted. The MCP mock serves one tool the operator approved by digest; the A2A
 //! mock serves a card signed by the root the operator pinned, and the operator approves the fingerprint
 //! `connect` reports. The library deployment's plane-visible settings, read back through each served plane's
 //! instance description, hold no url, credential reference or tls key (6).
@@ -641,11 +642,35 @@ fn foreign<T: serde::de::DeserializeOwned>(value: &Value) -> T {
     .expect("the mock's answer reads as its own tree")
 }
 
+/// The secret the streaming entry's mock mints ([`realtime_mint_answer`]): the one the redeemed call presents
+/// on the provider leg, never handed to a caller (as `e2e_support::PROVIDER_SECRET`).
+const PROVIDER_SECRET: &str = "ek_e2e_provider_secret";
+
+/// A realtime provider's answer to a GA client-secret mint (`POST /v1/realtime/client_secrets`), as the
+/// streaming plane reads one (as `e2e_support::realtime_mint_answer`): its own secret as the top-level
+/// `value`, an expiry ten minutes from now, and the native session it made (an `id` and an `object`, no
+/// nested `client_secret`).
+fn realtime_mint_answer() -> Value {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    json!({
+        "value": PROVIDER_SECRET,
+        "expires_at": now + 600,
+        "session": {
+            "id": "sess_e2e",
+            "object": "realtime.session",
+            "type": "realtime",
+            "model": "stream-model"
+        }
+    })
+}
+
 /// One local TLS mock per entry, in [`ENTRIES`] order, each with its own private CA. The llm entry's mock
 /// answers every call with [`chat_completion`], the MCP entry's serves [`mcp_methods`], the A2A entry's serves
 /// its signed card at the well-known path and [`a2a_methods`], the decisions entry's answers every decision
-/// with [`decision`], and the streaming entry's accepts the call busbar places (201), as the realtime ticket
-/// suite's provider does; every mock records the credential each request carried.
+/// with [`decision`], and the streaming entry's answers the provider mint the streaming plane places
+/// ([`realtime_mint_answer`]); every mock records the credential each request carried.
 fn mocks() -> [upstream::Responder; 5] {
     std::array::from_fn(|at| {
         let methods = match ENTRIES[at].1 {
@@ -653,7 +678,7 @@ fn mocks() -> [upstream::Responder; 5] {
             "mcp" => mcp_methods(),
             "a2a" => a2a_methods(),
             "jev" => answering(200, decision()),
-            "openai_realtime" => answering(201, json!({})),
+            "openai_realtime" => answering(200, realtime_mint_answer()),
             other => panic!("no mock is scripted for the protocol {other}"),
         };
         let mock = upstream::Responder::start_tls(methods);
@@ -978,9 +1003,10 @@ fn client_secret(minted: &Value) -> Option<String> {
 }
 
 /// One governed streaming request through the node: the caller mints a client secret for the session's
-/// model (`POST /v1/realtime/client_secrets`, answered by core, which dials nothing) and places the browser's
-/// call with it (`POST /v1/realtime/calls`), which busbar places as its own call to the streaming entry's
-/// mock, carrying that entry's credential.
+/// model (`POST /v1/realtime/client_secrets`, which the streaming plane mints at the provider: the streaming
+/// entry's mock, with that entry's credential) and places the browser's call with it (`POST
+/// /v1/realtime/calls`), which busbar places as its own call to the same mock, presenting the secret the
+/// provider minted ([`PROVIDER_SECRET`]).
 fn one_governed_stream(node: &Node, key: &str) {
     let (status, _, minted) = exchange(
         node.deployment.data,
@@ -1017,20 +1043,29 @@ fn one_governed_stream(node: &Node, key: &str) {
 }
 
 /// Every credential each mock saw is its own entry's, never another entry's; the mock of each `served` entry
-/// saw at least one request, carrying its own entry's credential.
+/// saw at least one request, carrying its own entry's credential. The streaming entry's mock alone is minted
+/// first, with its entry's credential, and every later request to it (the call leg) presents the secret that
+/// mint answered ([`PROVIDER_SECRET`]; the streaming plane mints upstream since its 6b4a36f).
 fn each_mock_saw_only_its_own_credential(
     mocks: &[upstream::Responder; 5],
     served: &[&str],
     node: &Node,
 ) {
+    let minted = format!("Bearer {PROVIDER_SECRET}");
     for (at, (entry, _, variable)) in ENTRIES.iter().enumerate() {
         let seen = mocks[at].authorizations();
         let own = format!("Bearer {}", credential(variable));
-        for field in &seen {
+        for (nth, field) in seen.iter().enumerate() {
+            let expected = if *entry == "lib-streaming" && nth > 0 {
+                &minted
+            } else {
+                &own
+            };
             assert_eq!(
                 field,
-                &own,
-                "the `{entry}` mock was sent a credential that is not its entry's: {seen:?}; log:\n{}",
+                expected,
+                "the `{entry}` mock was sent a credential that is not its entry's (request {nth}): {seen:?}; \
+                 log:\n{}",
                 node.log()
             );
         }
