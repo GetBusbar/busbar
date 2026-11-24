@@ -81,14 +81,6 @@ impl<'a> Declaration<'a> {
                     && classes.iter().any(|declared| declared.class == *class),
             )?;
         }
-        if usage {
-            check(
-                classes
-                    .iter()
-                    .filter(|class| class.unit == p::UNIT_TOKENS)
-                    .all(|class| attempt_classes.contains(&class.class)),
-            )?;
-        }
         Ok(Self {
             facts,
             classes,
@@ -162,13 +154,10 @@ impl<'a> Declaration<'a> {
             .any(|declared| &**declared == class)
     }
 
-    /// Physical token identities from this exact validated instance generation. Native names
+    /// Physical identities (the attempt-owned classes) from this exact validated instance generation. Native names
     /// remain borrowed here; a retained attempt owns bounded copies, never a global intern.
     pub fn physical_classes(self) -> impl Iterator<Item = &'a str> {
-        self.classes
-            .iter()
-            .filter(|class| class.unit == p::UNIT_TOKENS)
-            .map(|class| class.class.as_ref())
+        self.attempt_classes.iter().map(|class| &**class)
     }
 
     /// Validate all preparation facts before any callback or candidate estimate replacement.
@@ -273,10 +262,9 @@ impl<'a> Declaration<'a> {
         self.validate_current(state, end.attempt)?;
         if end.completeness == Completeness::Complete {
             check(
-                self.classes
+                self.attempt_classes
                     .iter()
-                    .filter(|class| class.unit == p::UNIT_TOKENS)
-                    .all(|class| reported_classes.contains(&class.class.as_ref())),
+                    .all(|class| reported_classes.contains(&&**class)),
             )?;
         }
         Ok(())

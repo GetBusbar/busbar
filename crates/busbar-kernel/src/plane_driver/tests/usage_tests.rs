@@ -122,7 +122,7 @@ fn plane_declares(classes: &[&str]) -> std::sync::Arc<[busbar_ports::plane::Usag
         .iter()
         .map(|class| busbar_ports::plane::UsageClass {
             class: (*class).into(),
-            unit: busbar_plugin_abi::plane::UNIT_TOKENS,
+            unit: busbar_plugin_abi::plane::UNIT_COUNT,
             expected_units: None,
         })
         .collect()
@@ -260,7 +260,7 @@ fn declared() -> DeclaredClasses {
     DeclaredClasses::new(vec![
         DeclaredClass {
             class: TOKENS,
-            unit: busbar_plugin_abi::plane::UNIT_TOKENS,
+            unit: busbar_plugin_abi::plane::UNIT_COUNT,
             expected_units: f64::NAN,
         },
         DeclaredClass {

@@ -374,7 +374,7 @@ fn owned_selected_preparation_retains_complete_actual_estimates() {
         facts: busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES,
         classes: vec![busbar_ports::plane::UsageClass {
             class: "tokens".into(),
-            unit: busbar_plugin_abi::plane::UNIT_TOKENS,
+            unit: busbar_plugin_abi::plane::UNIT_COUNT,
             expected_units: None,
         }],
         upstream_items: Mutex::new(VecDeque::from([vec![
@@ -461,7 +461,7 @@ fn later_forward_rejects_prior_attempt_owned_session_usage() {
         facts: busbar_plugin_abi::plane::FB_ATTEMPT_USAGE,
         classes: vec![busbar_ports::plane::UsageClass {
             class: "tokens".into(),
-            unit: busbar_plugin_abi::plane::UNIT_TOKENS,
+            unit: busbar_plugin_abi::plane::UNIT_COUNT,
             expected_units: None,
         }],
         attempt_classes: vec!["tokens".into()],
