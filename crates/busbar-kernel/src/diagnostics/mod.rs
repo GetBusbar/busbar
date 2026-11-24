@@ -1348,6 +1348,11 @@ diagnostics! {
         "RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so an old log line still resolves to this page.",
         "Nothing emits this code. Start busbar on the 1.5.5 config.yaml; the boot migrates it. See docs/migration-1.6.md.";
 
+    /// RETIRED in 1.6.0: nothing emits it. The 1.6 migration does not carry `refresh_ttl` over to `verify_ttl`.
+    MIGRATE_REFRESH_TTL_MEANING_CHANGED = 3405, Config, Actionable, "migrate-refresh-ttl-meaning-changed", "1.6.0", true,
+        "Migration carried refresh_ttl over to verify_ttl, whose meaning differs — RETIRED",
+        "RETIRED. Nothing emits this code: the 1.6 migration in core does not rewrite a plane registration's `refresh_ttl` into `verify_ttl`. Those settings belong to the plane that owns the registration, which reports its own settings under its own `BUSBAR-<plugin>-NNNN` codes.",
+        "Nothing emits this code. Set the owning plane's settings as its own documentation describes.";
 
     /// RETIRED in 1.6.0: nothing emits it. A retired delegated admin scope is refused by the config parse, never widened.
     MIGRATE_ADMIN_SCOPE_WIDENED = 3406, Config, Actionable, "migrate-admin-scope-widened", "1.6.0", true,
@@ -1375,6 +1380,11 @@ diagnostics! {
         "RETIRED. Nothing emits this code: the migration captures nothing from BUSBAR_WORKER_THREADS. It carries `advanced.worker_threads` unchanged, except a 0, which it removes and reports. A launcher that still sets the variable gets one BUSBAR-3029 line at start.",
         "Remove BUSBAR_WORKER_THREADS from the launcher when convenient.";
 
+    /// RETIRED: core no longer judges a model's values (ARCH-E08); the plane that owns the block refuses it under its own `BUSBAR-<plugin>-NNNN` code. The number is kept so a log line that names it still resolves.
+    CONFIG_MODEL_INVALID = 3102, Config, Fatal, "config-model-invalid", "1.6.0", true,
+        "A model definition is invalid — RETIRED",
+        "RETIRED. Core no longer emits this code: it does not judge a model's values. The plane that owns the block refuses it (an unknown provider, a `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` two pools declare differently) and names the model and the field in its own message.",
+        "Fix the model field the owning plane's message names, then run `busbar --validate`.";
 
     CONFIG_NAME_RESERVED_ROUTE = 3103, Config, Fatal, "config-name-reserved-route", "1.6.0", false,
         "A member, member set or provider is named after a reserved route prefix",
