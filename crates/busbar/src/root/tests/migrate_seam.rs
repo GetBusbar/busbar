@@ -7,10 +7,10 @@ use super::*;
 
 #[test]
 fn temporary_operator_digest_defaults_only_the_missing_member_and_restores_the_reference() {
-    use busbar_contract::json::{self, json};
     use busbar_kernel::config;
+    use serde_json::json;
     let deploy = config::deploy_from_deserializer(
-        &json!({"providers": {}, "store": {"module":"fixture-store"}, "auth": {"chain":[], "admin_auth":[]}}),
+        json!({"providers": {}, "store": {"module":"fixture-store"}, "auth": {"chain":[], "admin_auth":[]}}),
         &config::Grammar::empty(),
     ).unwrap();
     let mut cfg = config::resolve(&deploy, &Default::default()).unwrap();
@@ -21,7 +21,7 @@ fn temporary_operator_digest_defaults_only_the_missing_member_and_restores_the_r
     ] {
         cfg.identity_providers.insert(
             name.to_owned(),
-            json::from_value(&json!({
+            serde_json::from_value(json!({
                 "module":module, "token":{"module":"legacy-source"}, "settings":settings
             }))
             .unwrap(),
@@ -38,7 +38,7 @@ fn temporary_operator_digest_defaults_only_the_missing_member_and_restores_the_r
         ] {
             let def = &judged.identity_providers[name];
             assert!(def.token.is_none());
-            assert!(def.settings == json::from_value(&expected).unwrap());
+            assert!(def.settings == serde_json::from_value(expected).unwrap());
         }
     });
     assert!(cfg.identity_providers == original);
