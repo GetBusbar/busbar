@@ -1909,7 +1909,7 @@ impl EgressFarEnd<'_> {
                     wants_stream = self.route.wants_stream,
                     "DIAG-B10 walk exhausted at the pick: the member set's terminal shed (passed_over names each member's breaker/capacity reason)"
                 );
-                self.passed_over(walking.walk.ctx().excluded_reasons());
+                self.passed_over(walking.walk.ctx());
                 return shed_pick(&shed);
             }
             Step::Wait(wait) => wait,
@@ -1923,7 +1923,7 @@ impl EgressFarEnd<'_> {
                     passed_over = ?walking.walk.ctx().excluded_reasons(),
                     "DIAG-B10 walk exhausted at the park: no member waits on capacity"
                 );
-                self.passed_over(walking.walk.ctx().excluded_reasons());
+                self.passed_over(walking.walk.ctx());
                 return exhausted(&shed);
             }
         };
@@ -2086,19 +2086,29 @@ impl EgressFarEnd<'_> {
     }
 
     /// THE WALK'S EXHAUSTION, read for the not-trusted class (cold: no member was admitted): of the
-    /// members its last pick passed over (`reasons`), those held out of the walk's member set as not
-    /// trusted (`Breaker::held_untrusted`) and the rest. A walk whose every member is held so, or was
-    /// refused so when dialled, is refused not trusted ([`FarEnd::untrusted`]), never the 503 an open
-    /// breaker would give.
+    /// members its last pick passed over (`ctx.excluded_reasons`), those held out as not trusted
+    /// (`Breaker::held_untrusted`) and the rest. The hold is put under the member set the member was
+    /// taken from (`refuse_untrusted`), and a walk that spills (`on_exhausted: fallback`) picks last in
+    /// another member set than the request's own, so the hold is read under every member set the walk
+    /// routed through (the request's own and each it spilled into), never the request's alone
+    /// (UNTRUSTED-HOLD-SET: a per-set rule is not a per-walk rule). A walk whose every member is held
+    /// so, or was refused so when dialled, is refused not trusted ([`FarEnd::untrusted`]), never the
+    /// 503 an open breaker would give.
     #[cold]
-    fn passed_over(&self, reasons: &[(DestinationId, Unavailable)]) {
-        let set = self.route.member_set.as_str();
+    fn passed_over(&self, ctx: &busbar_kernel_egress::RequestCtx) {
+        let own = self.route.member_set.as_str();
         let breaker = self.breaker();
+        let reasons = ctx.excluded_reasons();
         let held = reasons
             .iter()
             .filter(|(destination, why)| {
                 matches!(why, Unavailable::BreakerOpen { .. })
-                    && breaker.held_untrusted(set, *destination)
+                    && (breaker.held_untrusted(own, *destination)
+                        || self.egress.member_sets.iter().any(|(name, set)| {
+                            name.as_str() != own
+                                && ctx.is_set_visited(name.as_str())
+                                && breaker.held_untrusted(set.name.as_str(), *destination)
+                        }))
             })
             .count();
         let mut w = self.lock();
