@@ -38,6 +38,11 @@ use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission}
 #[path = "support/audit_chain.rs"]
 pub(crate) mod audit_chain;
 
+/// The 2 s stall rule (BUSBAR-2060) driven on tokio virtual time over a real node and flusher.
+#[cfg(test)]
+#[path = "support/flusher_stall.rs"]
+pub(crate) mod flusher_stall;
+
 /// An edit applied to the built boot App before its admin authority and listener slots are
 /// assembled over it (what the files it was started from say, a section it serves).
 type Edit = Box<dyn FnOnce(&mut busbar_kernel::state::App)>;
