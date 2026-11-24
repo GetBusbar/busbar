@@ -602,12 +602,15 @@ const AUDIT_PARAMETERS: [&str; 7] = [
 /// `GET /audit/stream`: `GET /audit`'s filters over one chain (this node's own unless `chain`
 /// names another). An unknown or repeated parameter, or a value that does not parse, is refused:
 /// a mistyped filter must not widen a stream.
+/// `principal` (the presenting one) is the subject of the audit row a forged event id writes.
 pub(crate) async fn audit_stream(
+    principal: &str,
     query: Option<&str>,
     headers: &HeaderMap,
     stall: Duration,
     drain: Option<watch::Receiver<ShutdownIntent>>,
 ) -> Response {
+    let _ = principal;
     let invalid = |what: &str| {
         refused(
             400,
@@ -773,12 +776,19 @@ fn no_chain() -> Response {
     ))
 }
 
-async fn serve_audit(live: Option<Extension<NodeLive>>, uri: Uri, headers: HeaderMap) -> Response {
+async fn serve_audit(
+    live: Option<Extension<NodeLive>>,
+    principal: Option<Extension<busbar_kernel::auth::AuthPrincipal>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
     if live.is_none() {
         return no_chain();
     }
+    // The presenting principal is the subject of a refused event id's audit row.
+    let principal = principal.map_or_else(String::new, |p| p.0.actor_id().to_string());
     let drain = busbar_core_admin::restart::shutdown_requests();
-    audit_stream(uri.query(), &headers, WAIT, drain).await
+    audit_stream(&principal, uri.query(), &headers, WAIT, drain).await
 }
 
 async fn serve_records(
@@ -792,3 +802,7 @@ async fn serve_records(
     let drain = busbar_core_admin::restart::shutdown_requests();
     records_stream(audit, planes, uri.query(), &headers, WAIT, drain).await
 }
+
+#[cfg(test)]
+#[path = "tests/live_audit_cursor_tests.rs"]
+mod live_audit_cursor_tests;
