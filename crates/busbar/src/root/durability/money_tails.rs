@@ -16,22 +16,21 @@
 //! book's tick timer and its watch over a pending tick call `observe`, which stalls it past
 //! `stall_limit(interval)` (max(2 s, 3 x interval)) and codes BUSBAR-2060 once per stall.
 //!
-//! THE PER-TAIL COMMIT SIGNAL: a unit end's tail remembers its unit; when the writer reports
-//! that tail's own batch committed (or refused it alone, coded and counted by MW), the unit is
-//! recorded here and its native entry retires on it ([`TailBook::take_committed_unit`]).
+//! NO PER-UNIT COMMIT SIGNAL: a native entry does not wait on its tail's batch (nothing took
+//! that signal, so it was removed rather than kept growing). Money is unsaved until the writer
+//! commits (`holds`).
 //!
 //! EXACTLY ONCE is the writer's: a tail handed to `tick` is the writer's until committed (kept
 //! across an uncertain tick, the identical attempt re-driven). This book never hands a tail twice.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use busbar_kernel::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, TailId};
 use busbar_kernel::governance::batch::final_flush::Pass;
-use busbar_kernel::governance::batch::seam::{self, Built, TailEvent};
+use busbar_kernel::governance::batch::seam::{self, Built};
 use busbar_kernel::governance::batch::MoneyTail;
 
 /// Outbox shards: one per request thread, round robin.
@@ -69,11 +68,6 @@ pub(crate) struct TailBook {
     pending: Box<[Mutex<Vec<(TailId, MoneyTail)>>]>,
     /// The next tail id.
     next_id: AtomicU64,
-    /// A unit end's tail id -> its unit, until the writer reports the tail.
-    units: Mutex<HashMap<u64, u64>>,
-    /// Units whose tail the writer reported committed (or refused alone), until their entry
-    /// takes the signal.
-    committed_units: Mutex<HashSet<u64>>,
     /// Tails the writer holds, not yet committed (as of its last tick).
     held_by_writer: AtomicUsize,
     /// A tick is running: its tails are neither pending here nor known committed.
@@ -90,8 +84,6 @@ impl Default for TailBook {
             bound: OnceLock::new(),
             pending: (0..SHARDS).map(|_| Mutex::new(Vec::new())).collect(),
             next_id: AtomicU64::new(1),
-            units: Mutex::new(HashMap::new()),
-            committed_units: Mutex::new(HashSet::new()),
             held_by_writer: AtomicUsize::new(0),
             ticking: AtomicUsize::new(0),
             refused: AtomicU64::new(0),
@@ -108,6 +100,7 @@ impl std::fmt::Debug for TailBook {
 
 /// The one latch MW's writer and the money gate share, built for the configured interval.
 #[must_use]
+#[cfg_attr(not(test), expect(dead_code, reason = "wired by THE FLIP part B"))]
 pub(crate) fn new_latch() -> Arc<MoneyLatch> {
     MoneyLatch::new(interval(), MAX_PENDING_TAILS, tokio::time::Instant::now())
 }
@@ -118,6 +111,7 @@ fn interval() -> Duration {
 
 impl TailBook {
     /// Bind the node's money writer and its latch (boot, once, before the seam's sink).
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired by THE FLIP part B"))]
     pub(crate) fn bind(
         &self,
         writer: MoneyWriter,
@@ -145,16 +139,11 @@ impl TailBook {
 
     /// THE SEAM'S SINK: one finished tail, tagged, into this thread's outbox shard. A refused
     /// tail is counted here as well as by the seam (its unit's money could not be built).
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired by THE FLIP part B"))]
     pub(crate) fn hand(&self, built: Built) {
         match built.tail {
             Ok(tail) if !tail.is_empty() => {
                 let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-                if let TailEvent::UnitEnd { unit } = built.event {
-                    self.units
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(id, unit);
-                }
                 self.pending[shard_of_this_thread()]
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -168,6 +157,7 @@ impl TailBook {
     }
 
     /// The tails the seam refused to build (each also counted and alarmed by the seam).
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn refused(&self) -> u64 {
         self.refused.load(Ordering::Relaxed)
@@ -180,29 +170,6 @@ impl TailBook {
             out.append(&mut held);
         }
         out
-    }
-
-    /// The writer reported these tails: their units' entries may retire.
-    fn report(&self, ids: impl Iterator<Item = u64>) {
-        let mut units = self.units.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut committed = self
-            .committed_units
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        for id in ids {
-            if let Some(unit) = units.remove(&id) {
-                committed.insert(unit);
-            }
-        }
-    }
-
-    /// THE PER-TAIL SIGNAL for a native entry: whether unit `unit`'s tail was committed in its
-    /// own batch (or refused alone, coded by MW); taken once.
-    pub(crate) fn take_committed_unit(&self, unit: u64) -> bool {
-        self.committed_units
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&unit)
     }
 
     /// The tick timer's latch judgement (the money flusher, every interval).
@@ -240,13 +207,6 @@ impl TailBook {
         self.held_by_writer
             .store(writer.pending(), Ordering::Release);
         self.ticking.fetch_sub(1, Ordering::AcqRel);
-        self.report(
-            outcome
-                .committed
-                .iter()
-                .map(|id| id.0)
-                .chain(outcome.refused.iter().map(|(id, _)| id.0)),
-        );
         let pass = outcome.pass();
         if matches!(pass, Pass::Applied) {
             let committed = self.applied_generation.swap(closed, Ordering::AcqRel);

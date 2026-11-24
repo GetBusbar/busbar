@@ -64,6 +64,37 @@ pub fn building() -> bool {
     }
 }
 
+/// THE MONEY GENERATION: advanced by the node's money flusher at the start of every tick, before
+/// it takes the tails handed so far. A cell change reads it (one relaxed load, no clock) and a
+/// change is committed once the committed generation passed its reading.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// Every change that read a generation below this is committed (0: none yet).
+static COMMITTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The current money generation (a cell change's stamp).
+#[inline]
+#[must_use]
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// The money flusher: a new tick begins; answers the generation it closes.
+pub fn advance_generation() -> u64 {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+}
+
+/// The money flusher: every change stamped below `generation` is committed.
+pub fn mark_committed(generation: u64) {
+    COMMITTED.fetch_max(generation, std::sync::atomic::Ordering::AcqRel);
+}
+
+/// The watermark [`mark_committed`] last raised: a cell whose last change read a generation below
+/// it holds nothing uncommitted (the release pass and every removal judge by it; RT F3).
+#[must_use]
+pub fn committed_before() -> u64 {
+    COMMITTED.load(std::sync::atomic::Ordering::Acquire)
+}
+
 fn finish(built: Built) {
     let empty = built.tail.as_ref().is_ok_and(MoneyTail::is_empty);
     if empty {

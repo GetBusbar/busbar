@@ -1911,7 +1911,7 @@ impl GovState {
                     cell.billable_requests = cell.billable_requests.saturating_add(1);
                     cell.fee_eras.charge(era);
                 }
-                cell.dirty = true;
+                cell.mark_dirty();
                 cell.last_touch = now;
             });
             if let Some(observer) = observer {
@@ -2278,7 +2278,7 @@ impl GovState {
                         crate::cold::governance::state::state_refund_debt(lane, charge.era);
                     cell.park_eras(*window, dated);
                     cell.park(*window, plain);
-                    cell.dirty = true;
+                    cell.mark_dirty();
                 }
             });
             if let Some(before) = before {
@@ -2326,7 +2326,7 @@ impl GovState {
             cell.mutate(|cell| {
                 if cell.window_start == *window {
                     cell.requests = cell.requests.saturating_sub(1);
-                    cell.dirty = true;
+                    cell.mark_dirty();
                 } else if cell.window_start > *window {
                     cell.park(
                         *window,
@@ -2336,7 +2336,7 @@ impl GovState {
                             lanes: Vec::new(),
                         },
                     );
-                    cell.dirty = true;
+                    cell.mark_dirty();
                 }
             });
             if let Some(before) = before {
@@ -2522,7 +2522,7 @@ impl GovState {
                     if let Some(m) = held {
                         take_one(&mut m.cur, unit);
                     }
-                    cell.dirty = true;
+                    cell.mark_dirty();
                 } else if cell.window_start > window {
                     // Without a charge witness the synchronous compatibility API can return
                     // only a unit still represented in this window's parked balances.
@@ -2567,7 +2567,7 @@ impl GovState {
                         );
                         park_window(&mut cell.rolled, window, plain);
                         park_window(&mut cell.rolled_eras, window, dated);
-                        cell.dirty = true;
+                        cell.mark_dirty();
                     }
                 }
             });
@@ -2576,6 +2576,28 @@ impl GovState {
 
     pub async fn flush_budgets(&self) -> usize {
         self.flush_budgets_inner(false).await
+    }
+
+    /// THE SWITCH (C3/C4, RT F3): every cell changed only before the money writer's committed
+    /// generation (`batch::seam::committed_before`) holds nothing uncommitted: its baselines catch
+    /// up and it is clean, so the sweep and a group delete may let it go (if no admission on it is
+    /// live). A cell changed later stays dirty. Nothing is written.
+    pub fn release_tailed_budgets(&self) -> usize {
+        let committed = crate::governance::batch::seam::committed_before();
+        let mut released = 0usize;
+        for mut map in self.budget.sweep_each() {
+            for cell in map.values_mut() {
+                if cell.dirty
+                    && cell.flushing == 0
+                    && cell.correction.is_none()
+                    && cell.dirtied < committed
+                {
+                    cell.acknowledge_tailed();
+                    released = released.saturating_add(1);
+                }
+            }
+        }
+        released
     }
 
     /// The budget tables' housekeeping, run on the usage writer's tick right after its flush:
@@ -3125,7 +3147,7 @@ fn refund_in_place(cell: &mut BudgetCell, lane: Option<(&str, &str)>, era: Budge
                 }
             }
         }
-        cell.dirty = true;
+        cell.mark_dirty();
     });
 }
 

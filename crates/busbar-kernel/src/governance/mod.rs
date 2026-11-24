@@ -241,6 +241,18 @@ pub(crate) struct BudgetCell {
     pub(crate) rolled: Vec<(u64, ExactUsageDelta)>,
     pub(crate) rolled_eras: Vec<(u64, ExactUsageDelta)>,
     pub(crate) dirty: bool,
+    /// THE SWITCH (RT F3): the money generation (`batch::seam::generation`: one relaxed load, no
+    /// clock) the last change that set `dirty` read. The change's counts left in a money tail when
+    /// it was applied; the cell is clean again only once the node's money flusher committed every
+    /// tail of a later generation (`batch::seam::committed_before`), never before: a group delete
+    /// or a sweep must not drop a cell whose charge is still in flight.
+    pub(crate) dirtied: u64,
+    /// THE SWITCH (parallel review, fees net at end): the admissions charged on this cell that are
+    /// still live. An in-flight admission's charge is in no tail until its unit ends, so no removal
+    /// (key delete, sweep, group cleanup) may drop the cell while one lives, nor before the commit
+    /// watermark passed the last one's end ([`LiveAdmissions::idle`]). Shared with each live grant;
+    /// a roll keeps it.
+    pub(crate) live: std::sync::Arc<LiveAdmissions>,
     /// Wall-clock of the last accrual or admission charge. The eviction sweep ages cells by
     /// `window_start`, but a key's own bucket and a synthesized SSO principal's bucket both live in
     /// the all-time window (`window_start == 0`), which never ages — so those cells were retained
@@ -262,6 +274,26 @@ pub(crate) struct BudgetCell {
     pub(crate) fee_deferred: std::collections::BTreeMap<u64, std::sync::Weak<fee_debt::FeeCapture>>,
 }
 
+/// THE SWITCH: a cell's live admissions and the generation the last one ended in.
+#[derive(Debug, Default)]
+pub(crate) struct LiveAdmissions {
+    count: std::sync::atomic::AtomicU32,
+    /// The money generation the last admission ended in; 0 before any ended.
+    ended: std::sync::atomic::AtomicU64,
+}
+
+impl LiveAdmissions {
+    /// Whether the cell may be removed: no live admission, and the last admission's end (its
+    /// unit's tail) is below the node's money commit watermark.
+    pub(crate) fn idle(&self) -> bool {
+        if self.count.load(Ordering::Acquire) != 0 {
+            return false;
+        }
+        let ended = self.ended.load(Ordering::Acquire);
+        ended == 0 || ended < batch::seam::committed_before()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct CorrectionBranch {
     pub(crate) op_id: busbar_contract::records::OpId,
@@ -270,6 +302,30 @@ pub(crate) struct CorrectionBranch {
 }
 
 impl BudgetCell {
+    /// Mark the cell changed since its counts last committed, stamped with the money generation
+    /// (THE SWITCH, RT F3: one relaxed load, no clock read).
+    #[inline]
+    pub(crate) fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.dirtied = batch::seam::generation();
+    }
+
+    /// THE SWITCH (C3/C4): every count this cell holds is committed in the node's rows (it left in
+    /// a money tail the money writer committed): its baselines catch up, its rolled windows are let
+    /// go and it is clean. Nothing is written: no writer of the shared cells remains.
+    pub(crate) fn acknowledge_tailed(&mut self) {
+        self.flushed_requests = self.requests;
+        self.flushed_billable_requests = self.billable_requests;
+        self.flushed_fee_eras = self.fee_eras.clone();
+        for lane in &mut self.lanes {
+            lane.flushed = lane.cur.clone();
+            lane.flushed_era = lane.cur.clone();
+        }
+        self.rolled.clear();
+        self.rolled_eras.clear();
+        self.dirty = false;
+    }
+
     fn mutate(&mut self, mut operation: impl FnMut(&mut Self)) {
         let mut branch = self.correction.take();
         operation(self);
@@ -299,6 +355,8 @@ impl BudgetCell {
             let flushing = cell.flushing;
             let flushing_windows = std::mem::take(&mut cell.flushing_windows);
             let fee_deferred = std::mem::take(&mut cell.fee_deferred);
+            // THE SWITCH: a roll keeps the live admissions and the last change's stamp.
+            let (live, dirtied) = (std::sync::Arc::clone(&cell.live), cell.dirtied);
             let fee = (
                 cell.fee_incarnation,
                 cell.fee_sequence,
@@ -306,6 +364,7 @@ impl BudgetCell {
                 cell.fee_obligations,
             );
             *cell = Self::fresh(window);
+            (cell.live, cell.dirtied) = (live, dirtied);
             cell.group_owners = owners;
             cell.flushing = flushing;
             (
@@ -513,7 +572,7 @@ impl BudgetCell {
                             flushed,
                             flushed_era,
                         ));
-                        cell.dirty = true;
+                        cell.mark_dirty();
                     }
                     None => {}
                 }
@@ -857,6 +916,12 @@ impl AdmitGrant {
     pub fn charge(&self) -> &FeeCharge {
         &self.charge
     }
+
+    /// M10 net at end: the name the cold native terminal calls inside its unit end
+    /// (`native_ordinary.rs`, SW-A1 0da0b9bdb4). A no-op on this line: the admission's charge is
+    /// reported into the seam where it is applied, at admission (`GovState::try_admit_observed_as`
+    /// reports `batch::build::admitted`), and no drop reports it again.
+    pub fn end_charge_in_tail(&self) {}
 
     /// The unit of work's hold, locked. Taken inside the budget shard guards of the cells it
     /// holds (the hold table's lock rule), never around a shard guard.

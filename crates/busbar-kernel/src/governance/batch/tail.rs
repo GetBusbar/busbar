@@ -36,8 +36,12 @@ use busbar_contract::records::MeteringPricingV1;
 use crate::governance::exact_debt::UsageSegment;
 use crate::governance::{cohort_tag, parse_cohort_tag, BudgetEra, MeterCounts, MeterIdentity};
 
-/// The only encoding version this build writes and reads.
+/// The encoding version of a tail with no usage-unread mark (the only one written before the
+/// switch; every such tail is byte-identical to before).
 pub const TAIL_VERSION: u8 = 1;
+/// THE SWITCH (designer SWA condition 1): the encoding version of a tail that carries the
+/// usage-unread mark: version 1's layout, then the mark's reason text.
+pub const TAIL_VERSION_UNREAD: u8 = 2;
 /// The largest encoded tail accepted.
 pub const MAX_TAIL_BYTES: usize = 64 * 1024;
 /// The most cell deltas one tail carries (a chain is a handful of buckets; each a few segments).
@@ -91,6 +95,10 @@ pub struct MeterDelta {
 pub struct MoneyTail {
     cells: BTreeMap<CellKey, i128>,
     meters: BTreeMap<MeterIdentity, MeterDelta>,
+    /// THE USAGE-UNREAD MARK (ruling c: unreadable usage = fee + zero, MARKED): the reason the
+    /// unit's usage could not be read, as today's checkpoint carries it (`UnitCheckpoint.unread`).
+    /// Not money: the fold ignores it; it rides the tail so the mark is never lost at the switch.
+    unread: Option<String>,
 }
 
 /// Why a tail was refused.
@@ -353,7 +361,22 @@ impl MoneyTail {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.cells.is_empty() && self.meters.is_empty()
+        self.cells.is_empty() && self.meters.is_empty() && self.unread.is_none()
+    }
+
+    /// Mark the unit's usage unreadable for `reason` (the first mark wins, as today's
+    /// `Open::unread`). Refused past the text bound, changing nothing.
+    pub fn mark_unread(&mut self, reason: &str) -> Result<(), TailError> {
+        check_text(reason)?;
+        if self.unread.is_none() {
+            self.unread = Some(reason.to_owned());
+        }
+        Ok(())
+    }
+
+    /// The usage-unread mark's reason, if the unit's usage could not be read.
+    pub fn unread(&self) -> Option<&str> {
+        self.unread.as_deref()
     }
 
     /// Append the canonical encoding to `out`. Refused past a bound, leaving `out` as it was.
@@ -380,7 +403,11 @@ impl MoneyTail {
         if self.cells.len() > MAX_TAIL_CELLS || self.meters.len() > MAX_TAIL_METERS {
             return Err(TailError::TooLarge);
         }
-        out.push(TAIL_VERSION);
+        out.push(if self.unread.is_some() {
+            TAIL_VERSION_UNREAD
+        } else {
+            TAIL_VERSION
+        });
         put_len(out, self.cells.len())?;
         for (key, delta) in &self.cells {
             put_cell(out, key, *delta)?;
@@ -388,6 +415,9 @@ impl MoneyTail {
         put_len(out, self.meters.len())?;
         for (identity, delta) in &self.meters {
             put_meter(out, identity, delta)?;
+        }
+        if let Some(reason) = &self.unread {
+            put_text(out, reason)?;
         }
         Ok(())
     }
@@ -400,7 +430,7 @@ impl MoneyTail {
         }
         let mut reader = Reader { bytes, at: 0 };
         let version = reader.u8()?;
-        if version != TAIL_VERSION {
+        if version != TAIL_VERSION && version != TAIL_VERSION_UNREAD {
             return Err(TailError::Version(version));
         }
         let mut tail = Self::default();
@@ -470,6 +500,11 @@ impl MoneyTail {
                 return Err(TailError::Order);
             }
             tail.meters.insert(identity, delta);
+        }
+        if version == TAIL_VERSION_UNREAD {
+            let reason = reader.text()?;
+            check_text(&reason)?;
+            tail.unread = Some(reason);
         }
         if reader.at != bytes.len() {
             return Err(TailError::Trailing);
