@@ -278,6 +278,10 @@ pub(super) struct TerminalBook {
     /// the whole table. Raised only past a contiguous run of such units; lowered by an insert at or
     /// below it (an arrival installed after a newer key passed it).
     receipt_floor: u64,
+    /// Test-only (PERF-1 A, T-A1): retained entries the notary's funding and delivery slices
+    /// examined.
+    #[cfg(test)]
+    pub(super) examined: u64,
 }
 
 impl TerminalBook {
@@ -287,6 +291,8 @@ impl TerminalBook {
             operator: Partition::new(operator),
             native: 0,
             receipt_floor: 0,
+            #[cfg(test)]
+            examined: 0,
         }
     }
 

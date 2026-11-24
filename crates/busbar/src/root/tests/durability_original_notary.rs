@@ -592,3 +592,115 @@ async fn a_new_page_is_funded_without_rescanning_receipted_originals() {
          originals page 1 receipted"
     );
 }
+
+/// One page as the notary drives it over `retained`: funded in slices, signed, its stamp staged
+/// and confirmed, then delivered in slices. The page's receipt.
+async fn notarise(
+    fixture: &NativeFixture,
+    notary: &Notary,
+    feed: &crate::root::durability::notary::HeadFeed,
+    retained: &crate::root::plane_node::retained_fixture::Retained,
+    target: OriginalPageTarget,
+    bytes: usize,
+) -> OriginalPageReceipt {
+    use crate::root::plane_node::{deliver_original_page, fund_original_page};
+    let mut cursor = None;
+    let (credit, upper) = loop {
+        match fund_original_page(&retained.book, &target, bytes, cursor) {
+            PageFunding::Reserved(credit, upper) => break (credit, upper),
+            PageFunding::Pending(next) => {
+                assert!(next.advances(cursor, None), "a funding slice progresses");
+                cursor = Some(next);
+            }
+            PageFunding::Empty(_) | PageFunding::Refused(_) => panic!("the page is funded"),
+        }
+    };
+    let stamp = signed(notary, &target);
+    let run = fixture
+        .journal
+        .stage_run(&[Entry::new(
+            RecordClass::Transaction,
+            busbar_kernel_audit::stamp_body(&stamp).unwrap(),
+        )])
+        .unwrap();
+    fixture.journal.confirm(&run).await.unwrap();
+    let Ok(receipt) = feed.original.applied(target, run, credit) else {
+        panic!("the page's stamp is applied");
+    };
+    let mut cursor = Some(OriginalPageCursor::start(upper));
+    loop {
+        match deliver_original_page(&retained.book, &receipt, cursor) {
+            PageDelivery::Complete => break,
+            PageDelivery::Pending(next) => {
+                assert!(
+                    next.advances(cursor, Some(upper)),
+                    "a delivery slice progresses"
+                );
+                cursor = Some(next);
+            }
+            PageDelivery::Refused => panic!("the page is delivered"),
+        }
+    }
+    receipt
+}
+
+/// PERF-1 A (T-A1): a page costs the lines it covers, not the book retained below them. 4,096
+/// originals wait in the book holding page 1's receipts (their other joins pending) and ONE live
+/// unit, never staged, holds the lowest key (a stream, a held duplex session). Page 2 covers 8
+/// new originals: funding and delivering it examines at most those 8 and one 64-entry slice.
+/// Scanning in key order from the book's lowest key (or from a receipt floor the live unit holds
+/// down) examined the whole retained table for every page.
+#[tokio::test]
+async fn a_page_examines_its_own_lines_not_the_retained_book() {
+    use crate::root::plane_node::retained_fixture::Retained;
+
+    const HELD: u64 = 4_096;
+    const NEW: u64 = 8;
+    let fixture = NativeFixture::new(7).await;
+    let book = Arc::new(Mutex::new(fixture.book().await));
+    let feed = book.lock().unwrap().head.clone();
+    let (notary, public) = signing();
+    feed.bind_original(fixture.journal.clone(), public).unwrap();
+    let stage = |unit: u64| {
+        let frozen = FrozenNativeAudit::new(inputs(unit), &book);
+        let mut slot = None;
+        Durability::stage_native(&book, &frozen, &audit_pass(), &token(), &mut slot).unwrap();
+        slot.unwrap()
+    };
+    let held: Vec<_> = (1..=HELD).map(&stage).collect();
+    let first = feed.original.page(1, feed.head()).unwrap();
+    feed.original.configure(&signed(&notary, &first)).unwrap();
+    let bytes = feed.original.bytes().unwrap();
+    let source = StorageSource::new(Arc::new(Account::default()));
+    let retained = Retained::new(StorageSource::new(Arc::new(Account::default())));
+    // The live unit at the lowest key: it holds no line and so never a receipt.
+    retained.unstaged(1);
+    for (key, original) in (2..).zip(held) {
+        retained.original(key, original, source.try_reserve(bytes).unwrap());
+    }
+    let receipt = notarise(&fixture, &notary, &feed, &retained, first, bytes).await;
+    assert!((2..=HELD + 1).all(|key| retained.receipt(key).is_some()));
+    assert!(retained.receipt(1).is_none());
+
+    for unit in HELD + 1..=HELD + NEW {
+        let line = stage(unit);
+        retained.original(unit + 1, line, source.try_reserve(bytes).unwrap());
+    }
+    let second = feed
+        .original
+        .page(receipt.backing.target.to.seq + 1, feed.head())
+        .unwrap();
+    let before = retained.examined();
+    let _second = notarise(&fixture, &notary, &feed, &retained, second, bytes).await;
+    let examined = retained.examined() - before;
+    assert!(
+        (HELD + 2..=HELD + NEW + 1).all(|key| retained.receipt(key).is_some()),
+        "page 2 receipts its {NEW} originals"
+    );
+    assert!(
+        examined <= NEW + 64,
+        "page 2 examined {examined} retained entries to fund and deliver its {NEW} lines (bound \
+         {}): the {HELD} originals page 1 receipted were rescanned",
+        NEW + 64
+    );
+}
