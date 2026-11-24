@@ -45,13 +45,25 @@ const RUNS: usize = 3;
 const SETTLE: Duration = Duration::from_secs(10);
 
 /// The counted items, in the order they are reported, with their names in the budget file.
-const ITEMS: [&str; 5] = [
+const ITEMS: [&str; 9] = [
     "allocations",
     "plugin_crossings",
     "store_round_trips",
     "connector_clock_reads",
     "shared_locks",
+    "digest_calls",
+    "digest_bytes",
+    "digest_bytes_before_answer",
+    "store_round_trips_before_answer",
 ];
+
+/// One request's counts: all its work, and the digest bytes and store round trips done before its
+/// response body arrived (the work the caller waits for).
+#[derive(Clone, Copy)]
+struct Counts {
+    total: Tally,
+    answered: Tally,
+}
 
 /// The per-kind crossing counts, reported as `crossings_<kind>`: the ABI's seven kinds in code
 /// order, then the crossings whose plugin kind was not known.
@@ -201,13 +213,18 @@ async fn far_end(reply: String) -> (String, tokio::task::JoinHandle<()>) {
     (url, task)
 }
 
-fn item(work: Tally, name: &str) -> u64 {
+fn item(counts: Counts, name: &str) -> u64 {
+    let work = counts.total;
     match name {
         "allocations" => work.allocations,
         "plugin_crossings" => work.crossings,
         "store_round_trips" => work.store_round_trips,
         "connector_clock_reads" => work.clock_reads,
         "shared_locks" => work.shared_locks,
+        "digest_calls" => work.digest_calls,
+        "digest_bytes" => work.digest_bytes,
+        "digest_bytes_before_answer" => counts.answered.digest_bytes,
+        "store_round_trips_before_answer" => counts.answered.store_round_trips,
         other => unreachable!("not a counted item: {other}"),
     }
 }
@@ -273,7 +290,7 @@ async fn counted(
     addr: std::net::SocketAddr,
     key: &str,
     shape: Fixture,
-) -> Tally {
+) -> Counts {
     let body = shape.body().to_string();
     let sealed_before = sealed_count(fixture);
     let before = Tally::now();
@@ -287,6 +304,7 @@ async fn counted(
         .expect("the native listener answers the chat call");
     let status = response.status().as_u16();
     let answer = response.bytes().await;
+    let answered = Tally::now().since(before);
     let settled = tokio::time::timeout(SETTLE, async {
         while fixture.node.native_pending() != 0
             || fixture.node.terminal_pending() != 0
@@ -317,11 +335,14 @@ async fn counted(
         sealed_before + 1,
         "{shape:?}: one request seals exactly one record"
     );
-    work
+    Counts {
+        total: work,
+        answered,
+    }
 }
 
 /// Lowest count of each kind over [`RUNS`] requests, after [`WARM`] warm-up requests.
-async fn measure(fixture: &NativeFixture, shape: Fixture) -> Tally {
+async fn measure(fixture: &NativeFixture, shape: Fixture) -> Counts {
     busbar_contract::work_count::count_allocations_through(|| {
         let stats = crate::GLOBAL.stats();
         stats.allocations as u64 + stats.reallocations as u64
@@ -346,9 +367,21 @@ async fn measure(fixture: &NativeFixture, shape: Fixture) -> Tally {
         store_round_trips: u64::MAX,
         clock_reads: u64::MAX,
         shared_locks: u64::MAX,
+        digest_calls: u64::MAX,
+        digest_bytes: u64::MAX,
+    };
+    let mut low_answered = Tally {
+        digest_bytes: u64::MAX,
+        store_round_trips: u64::MAX,
+        ..Tally::default()
     };
     for _ in 0..RUNS {
-        let work = counted(fixture, &client, addr, &key, shape).await;
+        let counts = counted(fixture, &client, addr, &key, shape).await;
+        let work = counts.total;
+        low_answered.digest_bytes = low_answered.digest_bytes.min(counts.answered.digest_bytes);
+        low_answered.store_round_trips = low_answered
+            .store_round_trips
+            .min(counts.answered.store_round_trips);
         low.allocations = low.allocations.min(work.allocations);
         low.crossings = low.crossings.min(work.crossings);
         for (low, got) in low.crossings_of.iter_mut().zip(work.crossings_of) {
@@ -357,16 +390,22 @@ async fn measure(fixture: &NativeFixture, shape: Fixture) -> Tally {
         low.store_round_trips = low.store_round_trips.min(work.store_round_trips);
         low.clock_reads = low.clock_reads.min(work.clock_reads);
         low.shared_locks = low.shared_locks.min(work.shared_locks);
+        low.digest_calls = low.digest_calls.min(work.digest_calls);
+        low.digest_bytes = low.digest_bytes.min(work.digest_bytes);
     }
     shutdown_tx.send(()).expect("signal the listener to stop");
     tokio::time::timeout(Duration::from_secs(2), serving)
         .await
         .expect("the listener stops once shutdown fires")
         .expect("the listener task joins");
-    low
+    Counts {
+        total: low,
+        answered: low_answered,
+    }
 }
 
-fn gate(section: &str, shape: Fixture, measured: Tally) {
+fn gate(section: &str, shape: Fixture, counts: Counts) {
+    let measured = counts.total;
     // A served request enters its plane: a crossing count of 0 is a loader boundary that counts
     // nothing, and a gate over it could never fail.
     assert!(
@@ -385,7 +424,7 @@ fn gate(section: &str, shape: Fixture, measured: Tally) {
         }
     }
     for (name, max) in ITEMS.iter().zip(budget) {
-        let got = item(measured, name);
+        let got = item(counts, name);
         // Fixed, greppable: one line per item, read to write the first budget.
         println!("WORK-COUNT section={section} {name}={got}");
         match max {
