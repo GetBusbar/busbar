@@ -514,7 +514,7 @@ pub enum RefusalCode {
     /// `ScopeDenied`.
     ScopeDenied = 15,
     /// `PoolNotPermitted`.
-    PoolNotPermitted = 16,
+    MemberSetNotPermitted = 16,
     /// `NoRate`.
     NoRate = 17,
     /// `HookVeto`.
@@ -616,7 +616,7 @@ impl RefusalCode {
         RefusalCode::ChallengeExhausted,
         RefusalCode::Revoked,
         RefusalCode::ScopeDenied,
-        RefusalCode::PoolNotPermitted,
+        RefusalCode::MemberSetNotPermitted,
         RefusalCode::NoRate,
         RefusalCode::HookVeto,
         RefusalCode::NoDestination,
@@ -1103,7 +1103,7 @@ pub struct PlaneTail {
     /// Its dialects; per-call `dialect` indexes them.
     pub dialects: *const AbiStr,
     /// How many.
-    pub dialects_len: usize,
+    pub protocols_len: usize,
     /// The dialects' default auth styles.
     pub dialect_auth: *const DialectAuth,
     /// How many.
@@ -1216,7 +1216,7 @@ impl PlaneTail {
         signing_kid_prefix: AbiStr::ZERO,
         cli_help: AbiStr::ZERO,
         dialects: std::ptr::null(),
-        dialects_len: 0,
+        protocols_len: 0,
         dialect_auth: std::ptr::null(),
         dialect_auth_len: 0,
         scope_kinds: std::ptr::null(),
@@ -1276,7 +1276,7 @@ impl PlaneTail {
         signing_kid_prefix: AbiStr::ABSENT,
         cli_help: AbiStr::ABSENT,
         dialects: std::ptr::null(),
-        dialects_len: 0,
+        protocols_len: 0,
         dialect_auth: std::ptr::null(),
         dialect_auth_len: 0,
         scope_kinds: std::ptr::null(),
@@ -1315,7 +1315,7 @@ impl PlaneTail {
     };
 
     abi_lists! {
-        dialects, dialects_len: AbiStr => dialects_ptr, with_dialects, with_raw_dialects;
+        dialects, protocols_len: AbiStr => dialects_ptr, with_dialects, with_raw_dialects;
         dialect_auth, dialect_auth_len: DialectAuth
             => dialect_auth_ptr, with_dialect_auth, with_raw_dialect_auth;
         scope_kinds, scope_kinds_len: AbiStr
@@ -1370,7 +1370,7 @@ pub struct Claim {
     /// into [`PlaneTail::dialects`], opaque to the kernel, which carries it from the matched route
     /// into [`RefusalIn::dialect`] (the kernel authenticates and sizes a request before the plane
     /// reads it, and picks no dialect of its own). `0` for a plane with no dialects.
-    pub refusal_dialect: u16,
+    pub refusal_protocol: u16,
     /// Alignment padding.
     pub _pad: u16,
 }
@@ -1382,7 +1382,7 @@ impl Claim {
         target: AbiStr::ZERO,
         carrier: AbiStr::ZERO,
         flags: 0,
-        refusal_dialect: 0,
+        refusal_protocol: 0,
         _pad: 0,
     };
 }
@@ -1690,7 +1690,7 @@ pub struct OnPieceOut {
     /// zero length = none, and the kernel keeps its own (the walk's pool). The kernel takes it only
     /// from a bounded set — a pool label or an entry name the unit's route can reach — and a word
     /// outside it falls back to its own and is counted refused. UTF-8. A tail addition.
-    pub metric_pool: Span,
+    pub metric_set: Span,
     /// The same for the `lane` label: an entry name the unit's route can reach, or a word of the
     /// plane's declared [`PlaneTail::metric_lanes`]; anything else falls back to the kernel's own
     /// (the member's qualified entry) and is counted refused. A tail addition.

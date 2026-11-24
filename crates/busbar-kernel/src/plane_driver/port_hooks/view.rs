@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_plugin_abi::fail::fact::{
-    PJ_END_USER, PJ_MAX_TOKENS, PJ_MESSAGE_COUNT, PJ_MODEL, PJ_STREAM, PJ_SYSTEM_CHARS,
+    PJ_END_USER, PJ_MAX_TOKENS, PJ_MEMBER, PJ_MESSAGE_COUNT, PJ_STREAM, PJ_SYSTEM_CHARS,
     PJ_TEXT_COMPLETE, PJ_TOOL_COUNT, PJ_TOTAL_CHARS,
 };
 use busbar_ports::{FactRef, FactVal};
@@ -20,7 +20,7 @@ pub(super) type Fields<'a> = smallvec::SmallVec<[(&'a str, FactRef<'a>); 12]>;
 /// each key it copies, and copies no key it cannot name.
 fn field_name(key: u32) -> Option<&'static str> {
     Some(match key {
-        PJ_MODEL => "model",
+        PJ_MEMBER => "model",
         PJ_TOTAL_CHARS => "total_chars",
         PJ_MESSAGE_COUNT => "message_count",
         PJ_TOOL_COUNT => "tool_count",
@@ -174,7 +174,7 @@ mod tests {
 
     fn projected() -> Vec<(u32, FactVal)> {
         vec![
-            (PJ_MODEL, FactVal::Text("asked-model".into())),
+            (PJ_MEMBER, FactVal::Text("asked-model".into())),
             (PJ_TOTAL_CHARS, FactVal::U(21)),
             (PJ_MESSAGE_COUNT, FactVal::U(2)),
             (PJ_TOOL_COUNT, FactVal::U(1)),

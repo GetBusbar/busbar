@@ -122,7 +122,7 @@ impl LiveMemberSets {
     /// Member-set health (IF §8.6 round 16): one member set's health as the serving generation's lane store holds it now,
     /// read at one clock reading. Errors are generic REFUSED codes: `R_NOT_FOUND` when the serving generation
     /// configures no such member set, `R_UNSUPPORTED` when no generation is serving yet.
-    pub fn pool_health(&self, set: &str) -> Result<super::port_intents::PoolHealth, u32> {
+    pub fn pool_health(&self, set: &str) -> Result<super::port_intents::MemberSetHealth, u32> {
         let handle = self
             .handle
             .get()
@@ -135,13 +135,13 @@ impl LiveMemberSets {
 /// `set`'s health in `app`, as the admin member-set listing reads its members (core-admin `pool_detail`): usable when
 /// any member is ready in the set, the members' inflight calls and breaker trips summed, all at one clock
 /// reading. `R_NOT_FOUND`: `app` configures no such member set.
-fn member_set_health_in(app: &App, set: &str) -> Result<super::port_intents::PoolHealth, u32> {
+fn member_set_health_in(app: &App, set: &str) -> Result<super::port_intents::MemberSetHealth, u32> {
     let view = app.engine_tables_view();
     if !view.member_set_exists(set) {
         return Err(busbar_plugin_abi::fail::refused::R_NOT_FOUND);
     }
     let now = crate::store::now();
-    let mut health = super::port_intents::PoolHealth::default();
+    let mut health = super::port_intents::MemberSetHealth::default();
     for (idx, _weight) in view.member_set_members(set) {
         let snap = app.store.snapshot(idx, now);
         health.usable |= app.store.ready_in(set, idx, now);

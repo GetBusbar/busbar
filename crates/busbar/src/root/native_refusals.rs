@@ -27,7 +27,7 @@ pub(crate) fn client(
         | ReasonCode::ChallengeExhausted
         | ReasonCode::Revoked => R_BAD_CREDENTIAL,
         ReasonCode::ScopeDenied
-        | ReasonCode::PoolNotPermitted
+        | ReasonCode::MemberSetNotPermitted
         | ReasonCode::HookVeto
         | ReasonCode::GroupFrozen => R_POLICY,
         ReasonCode::Untrusted => R_NOT_TRUSTED,
