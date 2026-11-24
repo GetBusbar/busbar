@@ -101,6 +101,7 @@ fn the_shipped_key_moves_parse_and_hold_the_ruled_rows() {
             "fallback_pool",
             "fallback_set",
         ),
+        (Surface::Config, "plugins.fetch.[*]", "github", "release"),
         (Surface::Record, "usage", "model", "lane"),
         (Surface::Record, "metering", "model", "lane"),
     ] {
@@ -137,6 +138,7 @@ fn a_malformed_row_is_refused_naming_its_line() {
         ("config\tlimits..x\ta\tb\tn\n", "dotted path"),
         ("config\tlimits\ta.b\tc\tn\n", "one key"),
         ("config\tlimits\ta\t*\tn\n", "one key"),
+        ("config\tlimits\t[*]\tb\tn\n", "one key"),
         ("config\tlimits\ta\ta\tn\n", "same key"),
         ("config\tlimits.@set\ta\tb\tn\n", "first segment"),
         (
@@ -261,6 +263,76 @@ fn a_wildcard_scope_renames_under_every_entry() {
         doc("a:\n  x:\n    b: {new: 1, keep: 2}\n  y:\n    b: {new: 3}\n  z: 4\n  w:\n    c: {old: 5}\n")
     );
     assert_eq!(report.len(), 2, "{report:?}");
+}
+
+/// Under a sequence, `[*]` visits each mapping item (its index the report's path segment), block or
+/// flow; a scalar item is passed over. Neither `*` nor a named segment enters a sequence, and `[*]`
+/// matches no mapping key: a row walks a list only where it says so.
+#[test]
+fn a_sequence_item_key_moves_under_an_items_scope() {
+    let rows = [row(Surface::Config, &["a", "list", "[*]"], "old", "new")];
+    let (after, report) = renamed(
+        "a:\n  list:\n    - old: 1\n      keep: 2\n    - {old: 3}\n    - 4\n    - {other: 5}\n",
+        &rows,
+    )
+    .expect("renamed");
+    assert_eq!(
+        after,
+        doc(
+            "a:\n  list:\n    - new: 1\n      keep: 2\n    - {new: 3}\n    - 4\n    - {other: 5}\n"
+        )
+    );
+    assert_eq!(report.len(), 2, "{report:?}");
+    assert!(
+        report[0].contains("`a.list.0.old`") && report[0].contains("`a.list.0.new`"),
+        "{report:?}"
+    );
+    assert!(report[1].contains("`a.list.1.new`"), "{report:?}");
+    let source = "a:\n  list:\n    - old: 1\n  map:\n    x: {old: 2}\n";
+    for scope in [&["a", "list", "0"][..], &["a", "list", "*"], &["a", "[*]"]] {
+        let rows = [row(Surface::Config, scope, "old", "new")];
+        let (untouched, report) = renamed(source, &rows).expect("nothing to rename");
+        assert_eq!(untouched, doc(source), "{scope:?}");
+        assert!(report.is_empty(), "{scope:?}: {report:?}");
+    }
+}
+
+/// The shipped plugins.fetch row: each entry's 1.5.5 release-ref key is renamed `release`, its
+/// value as written; an entry writing both refuses CONFIG naming both paths.
+#[test]
+fn the_fetch_entry_release_key_moves_and_refuses_both_spellings() {
+    let row = shipped()
+        .expect("the shipped data parses")
+        .iter()
+        .find(|row| row.scope == ["plugins", "fetch", "[*]"])
+        .cloned()
+        .expect("the plugins.fetch row is shipped");
+    let (after, report) = renamed(
+        "plugins:\n  fetch:\n    - github: acme/widget@v2.0.1\n      sha256: deadbeef\n    \
+         - url: https://host/p.tar.gz\n",
+        std::slice::from_ref(&row),
+    )
+    .expect("renamed");
+    assert_eq!(
+        after,
+        doc(
+            "plugins:\n  fetch:\n    - release: acme/widget@v2.0.1\n      sha256: deadbeef\n    \
+             - url: https://host/p.tar.gz\n"
+        )
+    );
+    assert_eq!(report.len(), 1, "{report:?}");
+    let refusal = renamed(
+        "plugins:\n  fetch:\n    - {github: acme/a@v1, release: acme/a@v1}\n",
+        std::slice::from_ref(&row),
+    )
+    .expect_err("both spellings");
+    let Refusal::Config(text) = &refusal else {
+        panic!("{refusal:?}");
+    };
+    assert!(
+        text.contains("`plugins.fetch.0.release`") && text.contains("`plugins.fetch.0.github`"),
+        "{text}"
+    );
 }
 
 /// The shipped member-set row.
@@ -399,6 +471,48 @@ limits:
         report
             .iter()
             .any(|line| line.contains("`limits.pool_max_idle_per_host` renamed")),
+        "{report:?}"
+    );
+}
+
+/// Through the whole 1.5.5 -> 1 step: each plugins.fetch entry's release-ref key is respelled in
+/// the operator's text, block item and flow item alike, comments and values kept.
+#[test]
+fn the_upgrade_renames_the_fetch_release_key_keeping_the_text() {
+    let source = "\
+listen: 0.0.0.0:8080
+store:
+  module: sqlite
+plugins:
+  dir: plugins
+  fetch:
+    # the widget pack
+    - github: acme/widget@v2.0.1   # pinned
+      sha256: deadbeef
+    - { github: acme/other@v1.0.0 }
+    - url: https://host/p.tar.gz
+";
+    let scratch = Scratch::new();
+    let path = scratch.deployment(source);
+    let plan = crate::plan(&crate::Inputs::new(&path, &facts(), &accept)).expect("planned");
+    let text = plan.planned();
+    assert!(
+        text.contains(
+            "    # the widget pack\n    - release: acme/widget@v2.0.1   # pinned\n      sha256: deadbeef\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("release: acme/other@v1.0.0"), "{text}");
+    assert!(
+        text.contains("    - url: https://host/p.tar.gz\n"),
+        "{text}"
+    );
+    assert!(!text.contains("github"), "{text}");
+    let report = plan.report();
+    assert!(
+        report
+            .iter()
+            .any(|line| line.contains("`plugins.fetch.0.github` renamed")),
         "{report:?}"
     );
 }
