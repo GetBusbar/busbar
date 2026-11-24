@@ -228,11 +228,13 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
     let _ = export::KIND;
 }
 
+type RetiredRow<'a> = (&'a str, &'a [u16], &'a [(&'a str, u16)]);
+
 /// The retire phase: each tag the growth replaces is on its kind's retired list, its number reserved forever
 /// (D9). Red until the old items leave their blocks.
 #[test]
 fn every_replaced_tag_is_retired() {
-    let expect: &[(&str, &[u16], &[(&str, u16)])] = &[
+    let expect: &[RetiredRow<'_>] = &[
         (
             "plane",
             plane::RETIRED_TAGS,
@@ -492,10 +494,12 @@ fn need_child() {
 fn common_formats() {
     use crate::records::{FMT_CHECK_SETTLES, FMT_KNOWN, FormatsRec, tag};
     assert_eq!(tag::D_FORMATS, 0x004E);
-    assert!(
-        tag::D_FORMATS < 0x0100,
-        "a common tag lies below the kind ranges"
-    );
+    const {
+        assert!(
+            tag::D_FORMATS < 0x0100,
+            "a common tag lies below the kind ranges"
+        );
+    }
     for other in [
         tag::TEXT,
         tag::FAIL,

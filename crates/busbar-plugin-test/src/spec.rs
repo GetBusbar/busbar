@@ -429,13 +429,11 @@ fn member_of(line: &str) -> Option<&str> {
     let trimmed = line.trim_start();
     let rest = if let Some(row) = trimmed.strip_prefix('|') {
         row.trim_start()
-    } else if let Some(item) = trimmed
-        .strip_prefix("* ")
-        .or_else(|| trimmed.strip_prefix("- "))
-    {
-        item.trim_start()
     } else {
-        return None;
+        trimmed
+            .strip_prefix("* ")
+            .or_else(|| trimmed.strip_prefix("- "))?
+            .trim_start()
     };
     let (name, _) = rest.strip_prefix('`')?.split_once('`')?;
     let name = name.strip_suffix("[]").unwrap_or(name);
@@ -893,10 +891,10 @@ impl<'a> ProtoReader<'a> {
             if option[0] == "json_name" && option[1] == "=" {
                 let parsed = json::parse_value(option[2].as_bytes())
                     .map_err(|_| SpecError::new("proto: invalid json_name string"))?;
-                json_name = parsed
+                parsed
                     .as_str()
                     .ok_or_else(|| SpecError::new("proto: json_name is a string"))?
-                    .to_owned();
+                    .clone_into(&mut json_name);
             }
         }
         self.want(";")?;
@@ -1356,9 +1354,9 @@ fn proto_timestamp_text(seconds: i64, nanos: u64) -> Result<String, String> {
     let clock = seconds.rem_euclid(86400);
     let fraction = if nanos == 0 {
         String::new()
-    } else if nanos % 1_000_000 == 0 {
+    } else if nanos.is_multiple_of(1_000_000) {
         format!(".{:03}", nanos / 1_000_000)
-    } else if nanos % 1000 == 0 {
+    } else if nanos.is_multiple_of(1000) {
         format!(".{:06}", nanos / 1000)
     } else {
         format!(".{nanos:09}")

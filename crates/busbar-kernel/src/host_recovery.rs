@@ -24,8 +24,6 @@ pub(super) struct RecoveryRuntime {
     scan: tokio::sync::Mutex<foldhash::HashMap<Arc<str>, ScanState>>,
     #[cfg(test)]
     active: ActiveWork,
-    /// One caller-binding store handle per opened instance, bound on its first use.
-    callers: Mutex<foldhash::HashMap<Arc<str>, Arc<ScopedStore>>>,
 }
 
 #[cfg(test)]
@@ -264,28 +262,6 @@ impl KernelServices {
                 active: Arc::clone(active),
             },
         ))
-    }
-
-    /// The opened instance's caller-binding store handle, bound once per instance.
-    pub(crate) fn caller_rows(
-        &self,
-        store: &Arc<crate::persistence::facade::CoreStore>,
-        caller: &Caller,
-    ) -> Result<Arc<ScopedStore>, &'static str> {
-        let mut callers = self
-            .recovery
-            .callers
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        if let Some(rows) = callers.get(caller.namespace()) {
-            return Ok(Arc::clone(rows));
-        }
-        // Bound once per opened instance, at its first session, and kept in `callers`.
-        let rows = ScopedStore::host_private(Arc::clone(store), caller.namespace(), [CALLERS])
-            .map_err(|_| "caller binding unavailable")?;
-        let rows = Arc::new(rows);
-        callers.insert(caller.namespace().clone(), Arc::clone(&rows));
-        Ok(rows)
     }
 }
 

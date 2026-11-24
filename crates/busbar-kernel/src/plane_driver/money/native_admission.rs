@@ -12,7 +12,7 @@ pub enum NativeAdmissionError {
     NotLive,
     Occupied,
     MissingChain,
-    Blocked(LimitBlocked),
+    Blocked(Box<LimitBlocked>),
     Phase(AdmissionError),
     Parent(ReasonCode),
     Declaration,
@@ -277,7 +277,7 @@ impl PlaneMoney {
                     Some(&plan),
                     &estimates,
                 )
-                .map_err(NativeAdmissionError::Blocked)?
+                .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?
         };
         let key = request.unit();
         let pending = PendingAdmission::new(self.gov.clone(), money, grant);
@@ -455,7 +455,7 @@ impl PlaneMoney {
                     )
                     .map_err(|refused| match refused {
                         crate::governance::fee_debt::ObservedAdmission::Blocked(blocked) => {
-                            NativeAdmissionError::Blocked(blocked)
+                            NativeAdmissionError::Blocked(Box::new(blocked))
                         }
                         crate::governance::fee_debt::ObservedAdmission::Observer(_) => {
                             NativeAdmissionError::Declaration
@@ -471,7 +471,7 @@ impl PlaneMoney {
                         Some(&plan),
                         &estimates,
                     )
-                    .map_err(NativeAdmissionError::Blocked)?,
+                    .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?,
                 // A counted unit stating no estimate is admitted exactly as before.
                 None if estimates.is_empty() => self
                     .gov
@@ -482,7 +482,7 @@ impl PlaneMoney {
                         money.arrived,
                         Some(&plan),
                     )
-                    .map_err(NativeAdmissionError::Blocked)?,
+                    .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?,
                 None => self
                     .gov
                     .try_admit_estimated_as(
@@ -494,7 +494,7 @@ impl PlaneMoney {
                         false,
                         &estimates,
                     )
-                    .map_err(NativeAdmissionError::Blocked)?,
+                    .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?,
             }
         };
         let mut pending = PendingAdmission::new(self.gov.clone(), money, grant);

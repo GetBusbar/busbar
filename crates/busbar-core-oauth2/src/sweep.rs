@@ -49,13 +49,13 @@ impl Shared {
         name: &str,
     ) -> Result<Vec<T>, StorageError> {
         let schema = Self::schema(name);
-        self.settle(&schema, None).await?;
+        self.settle(schema, None).await?;
         let mut after = None;
         let mut rows = Vec::new();
         loop {
             let page = self
                 .store
-                .page(&schema, b"", after.as_ref())
+                .page(schema, b"", after.as_ref())
                 .await
                 .map_err(|e| failed("scan records", e))?;
             for (_, value) in page.rows {

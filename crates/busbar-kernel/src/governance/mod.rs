@@ -2269,7 +2269,7 @@ impl std::io::Write for DigestChunks {
             self.held += taken.len();
             rest = after;
             if self.held == DIGEST_CHUNK {
-                self.digest.update(&self.chunk);
+                self.digest.update(self.chunk);
                 self.held = 0;
             }
         }

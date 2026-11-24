@@ -498,7 +498,7 @@ async fn observed_refunds_use_the_charged_legs() {
     while let Some((bucket, window, incarnation)) = observer.charged_leg(leg) {
         let at_charge = FeeCapture::frozen(
             &gov.fee_debt,
-            &busbar_contract::kept::Text::from(bucket.clone()),
+            &bucket.clone(),
             incarnation,
             window.unwrap(),
             1,

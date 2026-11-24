@@ -1040,11 +1040,11 @@ async fn class_sums_are_checked_without_a_saturating_fallback() {
         (INPUT, Count::from_micros(i128::MAX)),
         (INPUT, Count::EPSILON),
     ];
-    assert_eq!(super::named(&classes, &counts), None);
+    assert_eq!(super::named(&classes, counts), None);
     assert_eq!(
         super::named(
             &classes,
-            &[(INPUT, Count::from(3u64)), (INPUT, Count::from(4u64))]
+            [(INPUT, Count::from(3u64)), (INPUT, Count::from(4u64))]
         )
         .unwrap()["input"],
         Count::from(7u64)

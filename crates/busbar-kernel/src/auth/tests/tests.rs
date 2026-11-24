@@ -937,9 +937,12 @@ async fn identity_refusal_projection_preserves_the_401_envelope() {
         },
     )
     .expect_err("an identified unbound principal has no grant");
-    let all_pass = inspect(identity_refusal_response(no_grant, None, true, || {
-        unverified_response()
-    }))
+    let all_pass = inspect(identity_refusal_response(
+        no_grant,
+        None,
+        true,
+        unverified_response,
+    ))
     .await;
     assert_eq!(
         all_pass.0, 401,
@@ -949,7 +952,7 @@ async fn identity_refusal_projection_preserves_the_401_envelope() {
         IdentityRefusal::Denied,
         None,
         true,
-        || unverified_response(),
+        unverified_response,
     ))
     .await;
     assert_eq!(rejected, all_pass, "a REJECT: the 1.5.5 401, byte for byte");

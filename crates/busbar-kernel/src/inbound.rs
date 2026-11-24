@@ -1153,11 +1153,7 @@ fn take_framing_peers<T>(peers: &mut HashMap<(u64, u64, u64), T>, framing: u64) 
     for ((owner, generation, f), peer) in std::mem::take(peers) {
         table.insert((owner, generation), f, peer);
     }
-    let taken = table
-        .take(framing)
-        .into_iter()
-        .map(|(_, peer)| peer)
-        .collect();
+    let taken = table.take(framing).into_values().collect();
     peers.extend(
         table
             .into_flat()

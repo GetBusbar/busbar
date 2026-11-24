@@ -155,8 +155,9 @@ fn admit(
     k: &VirtualKey,
     estimates: &[(&'static str, u64)],
     now: u64,
-) -> Result<crate::governance::AdmitGrant, LimitBlocked> {
+) -> Result<crate::governance::AdmitGrant, Box<LimitBlocked>> {
     g.try_admit_estimated(cm, k, &pool(), now, None, &est(estimates))
+        .map_err(Box::new)
 }
 
 fn settle(
@@ -191,7 +192,7 @@ async fn an_estimate_that_does_not_fit_is_refused_before_the_call_and_charges_no
 
     let charged = requests(&g);
     let in_flight = g.concurrent_in_flight("g");
-    let refused = admit(&g, &cm, &k, &[("widgets", 41)], NOW).unwrap_err();
+    let refused = *admit(&g, &cm, &k, &[("widgets", 41)], NOW).unwrap_err();
     assert_eq!(refused, dry_monthly(NOW), "the dry budget's own refusal");
     assert_eq!(
         requests(&g),
@@ -211,7 +212,7 @@ async fn an_estimate_that_does_not_fit_is_refused_before_the_call_and_charges_no
     let b = admit(&g, &cm, &k, &[("gadgets", 40)], NOW).expect("exactly the cap fits");
     assert_eq!(used(&g, NOW), (n(0), n(100)));
     assert_eq!(
-        admit(&g, &cm, &k, &[("widgets", 1)], NOW).unwrap_err(),
+        *admit(&g, &cm, &k, &[("widgets", 1)], NOW).unwrap_err(),
         dry_monthly(NOW)
     );
     // A unit of work with no estimate is settle-only: nothing is settled, so it is admitted.
@@ -240,7 +241,7 @@ async fn settling_below_the_estimate_frees_the_difference() {
     let b = admit(&g, &cm, &k, &[("gadgets", 70)], NOW).expect("30 + 70 fits");
     assert_eq!(used(&g, NOW), (n(30), n(70)));
     assert_eq!(
-        admit(&g, &cm, &k, &[("widgets", 1)], NOW).unwrap_err(),
+        *admit(&g, &cm, &k, &[("widgets", 1)], NOW).unwrap_err(),
         dry_monthly(NOW)
     );
     drop((a, b));
@@ -268,7 +269,7 @@ async fn settling_above_the_estimate_ledgers_it_in_full_and_overshoots_by_at_mos
         "the overshoot ({over:?}) is bounded by actual - estimate"
     );
     assert_eq!(
-        admit(&g, &cm, &k, &[("widgets", 1)], NOW).unwrap_err(),
+        *admit(&g, &cm, &k, &[("widgets", 1)], NOW).unwrap_err(),
         dry_monthly(NOW)
     );
     settle(&g, &cm, &k, &b, &[("gadgets", 10)], NOW);
@@ -311,6 +312,7 @@ async fn a_retry_resizes_its_one_hold() {
     let k = key("vk_s7_retry");
     let resize = |grant: &crate::governance::AdmitGrant, estimates: &[(&'static str, u64)]| {
         g.resize_unit_hold(&cm, &k, grant, &pool(), NOW, &est(estimates))
+            .map_err(Box::new)
     };
 
     let a = admit(&g, &cm, &k, &[("widgets", 50)], NOW).expect("50 of 100");
@@ -325,14 +327,14 @@ async fn a_retry_resizes_its_one_hold() {
     resize(&a, &[("widgets", 50), ("gadgets", 30)]).expect("grown to 80");
     assert_eq!(used(&g, NOW), (n(0), n(80)));
     assert_eq!(
-        admit(&g, &cm, &k, &[("gadgets", 30)], NOW).unwrap_err(),
+        *admit(&g, &cm, &k, &[("gadgets", 30)], NOW).unwrap_err(),
         dry_monthly(NOW)
     );
     resize(&a, &[("gadgets", 20)]).expect("shrunk to 20");
     let b = admit(&g, &cm, &k, &[("widgets", 80)], NOW).expect("20 + 80 fits");
     assert_eq!(used(&g, NOW), (n(0), n(100)));
     assert_eq!(
-        resize(&a, &[("gadgets", 21)]).unwrap_err(),
+        *resize(&a, &[("gadgets", 21)]).unwrap_err(),
         dry_monthly(NOW),
         "a retry that does not fit is refused"
     );
@@ -424,7 +426,11 @@ async fn reserve_settle_refund_and_retry_racing_never_pass_the_cap_nor_charge_tw
                 for round in 0..ROUNDS {
                     let seed = (t as u64) * 31 + round * 7;
                     let estimate = 1 + seed % 20;
-                    let class = if seed % 2 == 0 { "widgets" } else { "gadgets" };
+                    let class = if seed.is_multiple_of(2) {
+                        "widgets"
+                    } else {
+                        "gadgets"
+                    };
                     let Ok(grant) = admit(g, cm, k, &[(class, estimate)], NOW) else {
                         std::thread::yield_now();
                         continue;
@@ -535,7 +541,7 @@ async fn an_admission_racing_a_failed_terminal_checkpoint_does_not_admit_on_the_
     let a = admit(&g, &cm, &k, &[("widgets", 10)], NOW).expect("10 of 10");
     assert_eq!(used(&g, NOW), (n(0), n(10)));
     assert_eq!(
-        admit(&g, &cm, &k, &[("widgets", 1)], NOW).unwrap_err(),
+        *admit(&g, &cm, &k, &[("widgets", 1)], NOW).unwrap_err(),
         dry_monthly(NOW),
         "while the unit runs, its hold refuses the next unit"
     );
@@ -571,7 +577,9 @@ async fn an_admission_racing_a_failed_terminal_checkpoint_does_not_admit_on_the_
         );
         drop(a);
     });
-    let raced = admit(&g, &cm, &k, &[("widgets", 10)], NOW).map(drop);
+    let raced = admit(&g, &cm, &k, &[("widgets", 10)], NOW)
+        .map(drop)
+        .map_err(|refused| *refused);
 
     assert_eq!(
         used(&g, NOW).0,

@@ -258,10 +258,11 @@ impl Shape for Output {
 
     fn wrote(&mut self, stream: u64, class: u32, len: usize) {
         let id = self.named(stream);
-        if let Some(w) = self.streams.get_mut(&id).filter(|w| w.told) {
-            if class == WIRE_PAYLOAD && !w.refusal {
-                w.payload_out = w.payload_out.saturating_add(len as u64);
-            }
+        if let Some(w) = self.streams.get_mut(&id).filter(|w| w.told)
+            && class == WIRE_PAYLOAD
+            && !w.refusal
+        {
+            w.payload_out = w.payload_out.saturating_add(len as u64);
         }
     }
 
