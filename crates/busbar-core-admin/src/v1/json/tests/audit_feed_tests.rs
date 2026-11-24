@@ -294,3 +294,60 @@ async fn a_long_cursor_is_taken_in_the_header_and_an_edited_one_is_refused() {
     let (status, _) = page_of(get_audit_on_with(other, Some(&cursor), &log).await).await;
     assert_eq!(status, 400, "a cursor of another read is refused");
 }
+
+/// The filter digest of an ascending `/audit` read with no other filter.
+fn ascending_filter() -> String {
+    super::cursor::filter_digest(
+        &q(&[("order", "asc")]).0,
+        &[
+            "action", "resource", "order", "severity", "kind", "instance", "chain",
+        ],
+    )
+}
+
+/// Designer 2 CHANGE (13:28) point 1: one cursor format. A `k1` cursor on `/audit` (a hand-made
+/// position of any form from before v4, or a `k2` cursor's key downgraded into a `k1`) is refused,
+/// never read unauthenticated, with the published restart answer (`410 cursor_expired`) whose
+/// `oldest_available` is a tagged `k2` cursor the next read accepts and that restarts the walk.
+#[tokio::test]
+async fn a_k1_audit_cursor_is_refused_with_a_k2_restart() {
+    let log = many_chains(2);
+    let filter = ascending_filter();
+    let v1 = format!("{:020}.node_{:016x}.{:020}", 1000, 1, 1);
+    let (_, page) =
+        page_of(get_audit_on(q(&[("order", "asc"), ("limit", "1")]).0, &log).await).await;
+    let k2 = page["next_cursor"].as_str().unwrap().to_owned();
+    let downgraded = format!("v4:{}", k2.rsplit_once('.').map(|(_, key)| key).unwrap());
+    let legacy = [
+        ("v1", v1.clone()),
+        ("v2", format!("v2:{v1}:{}", hex::encode("h"))),
+        (
+            "v3",
+            format!("v3:{}:{}", hex::encode(&v1), hex::encode(&v1)),
+        ),
+        ("k2 downgraded to k1", downgraded),
+    ];
+    for (form, key) in legacy {
+        let cursor = super::cursor::encode("audit", &filter, &key);
+        let (status, body) =
+            page_of(get_audit_on(q(&[("order", "asc"), ("cursor", &cursor)]).0, &log).await).await;
+        assert_eq!(status, 410, "{form}: a k1 cursor is refused: {body}");
+        assert_eq!(body["error"]["reason"], "cursor_expired", "{form}: {body}");
+        let restart = body["error"]["details"]["oldest_available"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{form}: the refusal names where to restart: {body}"))
+            .to_owned();
+        assert!(restart.starts_with("k2.audit."), "{form}: {restart}");
+        let (status, again) =
+            page_of(get_audit_on(q(&[("order", "asc"), ("cursor", &restart)]).0, &log).await).await;
+        assert_eq!(
+            status, 200,
+            "{form}: the restart cursor is accepted: {again}"
+        );
+        assert_eq!(
+            again["items"].as_array().unwrap().len(),
+            2,
+            "{form}: the restart reads the walk from its oldest row: {again}"
+        );
+    }
+}
