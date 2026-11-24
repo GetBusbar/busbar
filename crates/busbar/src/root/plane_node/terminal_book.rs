@@ -22,6 +22,7 @@ use busbar_contract::storage::{StorageCredit, StorageSource};
 use busbar_contract::UnitKey;
 use busbar_kernel::limits::process_admission::AdmissionClass;
 
+use super::retire_queue::{Item, RetireQueue};
 use super::RetainedUnit;
 
 #[cfg(test)]
@@ -272,12 +273,9 @@ pub(super) struct TerminalBook {
     /// The native units held across both classes, kept on insert and remove so the drain and the
     /// records pulse read it without walking the table.
     native: usize,
-    /// THE RECEIPT FLOOR (PERF-1): every unit held at or below this key holds its original page
-    /// receipt, or holds no original at all. The notary's funding and delivery slices start
-    /// after it instead of at the lowest key, so a page costs the units it has not receipted, not
-    /// the whole table. Raised only past a contiguous run of such units; lowered by an insert at or
-    /// below it (an arrival installed after a newer key passed it).
-    receipt_floor: u64,
+    /// THE RETIREMENT PIPELINE (PERF-1 A): the held units a join is due for, in the order it
+    /// comes to them; the upkeep and the notary read it instead of scanning the table.
+    queue: RetireQueue,
     /// Test-only (PERF-1 A, T-A1): retained entries the notary's funding and delivery slices
     /// examined.
     #[cfg(test)]
@@ -287,10 +285,10 @@ pub(super) struct TerminalBook {
 impl TerminalBook {
     pub(super) fn new(data: StorageSource, operator: StorageSource) -> Self {
         Self {
+            queue: RetireQueue::new(data.clone(), operator.clone()),
             data: Partition::new(data),
             operator: Partition::new(operator),
             native: 0,
-            receipt_floor: 0,
             #[cfg(test)]
             examined: 0,
         }
@@ -330,11 +328,34 @@ impl TerminalBook {
             return Err(unit);
         }
         let native = unit.is_native();
+        // A unit the pipeline can hold has its room there made first (PERF-1 A): no later push
+        // allocates, and a refusal here returns the custody untouched.
+        let queues = unit.queues();
+        if queues && !self.queue.reserve(class) {
+            return Err(unit);
+        }
+        let call = unit.call;
+        let staged = unit.staged_seq();
         match self.partition_mut(class).take_in(key, unit) {
             None => {
                 self.native += usize::from(native);
-                if key.get() <= self.receipt_floor {
-                    self.receipt_floor = key.get().saturating_sub(1);
+                if queues {
+                    self.queue.hold(class);
+                }
+                // A unit installed with its line already staged (the notary's fixtures) joins the
+                // chain order at once; a native unit joins it when its line stages.
+                if let Some(seq) = staged {
+                    if let Some((entry, queue)) = self.get_mut_queued(class, key) {
+                        queue.stage(
+                            &mut entry.queued,
+                            Item {
+                                class,
+                                key,
+                                call,
+                                seq,
+                            },
+                        );
+                    }
                 }
                 Ok(())
             }
@@ -358,6 +379,12 @@ impl TerminalBook {
     pub(super) fn remove(&mut self, class: AdmissionClass, key: UnitKey) -> Option<RetainedUnit> {
         let unit = self.partition_mut(class).remove(key)?;
         self.native -= usize::from(unit.is_native());
+        // Its item leaves the pipeline with it (a pass that retired it took it out already).
+        if unit.queues() {
+            self.queue
+                .purge(unit.queued, class, key, unit.staged_seq().unwrap_or(0));
+            self.queue.release(class);
+        }
         Some(unit)
     }
 
@@ -374,16 +401,25 @@ impl TerminalBook {
         self.data.max_key().max(self.operator.max_key())
     }
 
-    /// The receipt floor: every unit held at or below it holds its original receipt or no original.
-    pub(super) fn receipt_floor(&self) -> u64 {
-        self.receipt_floor
+    /// The unit at `key` with the pipeline beside it, for a step that moves the unit's item.
+    pub(super) fn get_mut_queued(
+        &mut self,
+        class: AdmissionClass,
+        key: UnitKey,
+    ) -> Option<(&mut RetainedUnit, &mut RetireQueue)> {
+        let unit = match class {
+            AdmissionClass::Data => self.data.get_mut(key),
+            AdmissionClass::Operator => self.operator.get_mut(key),
+        }?;
+        Some((unit, &mut self.queue))
     }
 
-    /// Raise the receipt floor to `key`. The caller examined, in key order and under this book's
-    /// lock, every unit held after the floor up to `key`, and each holds its original receipt or no
-    /// original. Never lowers it.
-    pub(super) fn raise_receipt_floor(&mut self, key: u64) {
-        self.receipt_floor = self.receipt_floor.max(key);
+    pub(super) fn queue(&self) -> &RetireQueue {
+        &self.queue
+    }
+
+    pub(super) fn queue_mut(&mut self) -> &mut RetireQueue {
+        &mut self.queue
     }
 
     pub(super) fn next(&self, last: Option<u64>, upper: u64) -> Option<(AdmissionClass, UnitKey)> {
