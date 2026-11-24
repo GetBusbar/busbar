@@ -318,18 +318,37 @@ pub(crate) fn credential_form_served(app: &App) -> bool {
 /// is assembled. The composition root binds a generation's methods ([`bind_native_logins`])
 /// before it builds that generation's routers, so the router carries the answer and no request
 /// asks the methods again.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LoginRoutes {
+    /// What `GET /auth/token` is.
+    pub(crate) browser: BrowserRoute,
     /// A bound credential (form) login ([`credential_form_served`]): `POST /auth/token` enters
     /// the credential-form seam in front of the headless exchange. Otherwise the exchange alone
     /// is mounted and no POST does credential work (no cookie read, no form body read).
     pub(crate) credential_form: bool,
 }
 
+/// What `GET /auth/token` mounts for one generation ([`LoginRoutes::browser`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BrowserRoute {
+    /// A bound method with a button: the hosted flow ([`seam::browser`]).
+    #[default]
+    Flow,
+    /// No bound method: the no-login page, rendered once here for the generation's `public_url`
+    /// ([`seam::no_login`]), so no request asks whether anything is configured.
+    NoLogin(Arc<str>),
+}
+
 impl LoginRoutes {
     /// The routes `app`'s bound methods ask for, as they stand when its router is assembled.
     pub(crate) fn of(app: &App) -> Self {
+        let browser = if login_methods(app).any(|method| method.has_button) {
+            BrowserRoute::Flow
+        } else {
+            BrowserRoute::NoLogin(seam::no_login_page(app.public_url.as_deref()))
+        };
         Self {
+            browser,
             credential_form: credential_form_served(app),
         }
     }
@@ -744,11 +763,22 @@ pub mod seam {
 
     pub type CredentialFormFn = fn(Arc<AppHandle>, Request<Body>) -> Answer<FormAnswer>;
 
-    /// The flow's two handlers.
+    /// `GET /auth/token` of a generation with no bound method: the request and the no-login page
+    /// rendered once for the generation ([`LoginSeam::no_login_page`]).
+    pub type NoLoginFn = fn(Arc<AppHandle>, Request<Body>, Arc<str>) -> Answer<Response>;
+
+    /// The flow's handlers.
     #[derive(Clone, Copy)]
     pub struct LoginSeam {
-        /// `GET /auth/token`: the hosted browser login page.
+        /// `GET /auth/token` of a generation with a bound method: the hosted browser login page.
         pub browser: fn(Arc<AppHandle>, Request<Body>) -> Answer<Response>,
+        /// `GET /auth/token` of a generation with no bound method (assembled so when its router is
+        /// built, [`super::LoginRoutes`]): the no-login page it was given, or the sign-out, begin
+        /// and callback answers of a generation that has nothing to sign in through.
+        pub no_login: NoLoginFn,
+        /// The no-login page for a generation whose top-level `public_url` is this, rendered once
+        /// when the generation's router is assembled.
+        pub no_login_page: fn(Option<&str>) -> String,
         /// A `POST /auth/token` the flow owns (a credential-form submission): its answer, or the
         /// request handed back untouched when it is not the flow's (the headless exchange then
         /// judges it).
@@ -774,6 +804,29 @@ pub mod seam {
         match hosted_login() {
             Some(seam) => (seam.browser)(handle, req).await,
             None => super::unregistered_browser_response(),
+        }
+    }
+
+    /// `GET /auth/token` of a generation assembled with no bound method: `page`, rendered when its
+    /// router was built ([`no_login_page`]).
+    pub(crate) async fn no_login(
+        handle: Arc<AppHandle>,
+        req: Request<Body>,
+        page: Arc<str>,
+    ) -> Response {
+        match hosted_login() {
+            Some(seam) => (seam.no_login)(handle, req, page).await,
+            None => super::unregistered_browser_response(),
+        }
+    }
+
+    /// The no-login page of a generation whose top-level `public_url` is `public_url`, rendered
+    /// once when its router is assembled (empty when this build links no hosted-login flow: its
+    /// [`no_login`] then answers 404).
+    pub(crate) fn no_login_page(public_url: Option<&str>) -> Arc<str> {
+        match hosted_login() {
+            Some(seam) => Arc::from((seam.no_login_page)(public_url)),
+            None => Arc::from(""),
         }
     }
 
