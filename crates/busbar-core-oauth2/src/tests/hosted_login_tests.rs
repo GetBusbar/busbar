@@ -46,7 +46,10 @@ fn chooser_renders_declared_inert_presentation_and_generic_instance_names() {
     assert!(button
         .1
         .contains("<path d=\"M0 0L8 8z\" fill=\"#123456\"/>"));
-    let body = render_chooser(&[("unrelated-name".into(), button)], "https://host.example");
+    let body = render_chooser(
+        &[("unrelated-name".into(), button)],
+        Some("https://host.example"),
+    );
     assert!(body.contains("Continue with Example &lt;identity&gt;"));
     assert!(!body.contains("<identity>"));
     assert_eq!(
@@ -238,6 +241,8 @@ fn door_cookie() -> LoginCookie {
 /// The plugin STATE as the kernel sealed it (opaque here).
 const SEALED: &str = "the-sealed-plugin-state";
 
+/// The public URL the bind checked, and the redirect address it makes.
+const PUBLIC_URL: &str = "https://busbar.example.com";
 const REDIRECT_URI: &str = "https://busbar.example.com/auth/token";
 
 /// A redirect begin whose plugin answered `url`, its STATE already sealed by the kernel.
@@ -265,6 +270,8 @@ struct Completed {
 /// budget and the audit gate are a real login guard's, at a fixed clock.
 struct FakeDoor {
     bound: bool,
+    /// The public URL the bind checked for the bound method.
+    public_url: &'static str,
     claim: StateClaim,
     answer: LoginJudged,
     seen: std::sync::Mutex<Vec<Completed>>,
@@ -284,6 +291,7 @@ impl FakeDoor {
     fn answering(answer: LoginJudged) -> Self {
         Self {
             bound: true,
+            public_url: PUBLIC_URL,
             claim: StateClaim::Fresh,
             answer,
             seen: std::sync::Mutex::default(),
@@ -307,8 +315,8 @@ impl FakeDoor {
 }
 
 impl CallbackDoor for FakeDoor {
-    fn bound(&self, _: &str) -> bool {
-        self.bound
+    fn bound(&self, _: &str) -> Option<Arc<str>> {
+        self.bound.then(|| Arc::from(self.public_url))
     }
     fn claim<'a>(&'a self, _: &'a LoginCookie) -> DoorFuture<'a, StateClaim> {
         self.claims
@@ -355,11 +363,22 @@ async fn run_callback(
     cookie: Option<String>,
     query: &str,
 ) -> Result<(LoginCookie, Principal), Box<Response>> {
+    run_signed_in(door, cookie, query)
+        .await
+        .map(|signed_in| (signed_in.cookie, signed_in.principal))
+}
+
+/// [`run_callback`], with the public URL the sign-in completed under.
+async fn run_signed_in(
+    door: &FakeDoor,
+    cookie: Option<String>,
+    query: &str,
+) -> Result<SignedIn, Box<Response>> {
     let state = parse_query(query)
         .into_iter()
         .find(|(k, _)| k == "state")
         .map(|(_, v)| v);
-    redirect_callback(door, &seal(), cookie, query, state.as_deref(), REDIRECT_URI).await
+    redirect_callback(door, &seal(), cookie, query, state.as_deref()).await
 }
 
 #[test]
@@ -2228,7 +2247,8 @@ fn every_early_form_refusal_writes_one_audit_row_through_the_gate() {
     ];
     for (what, raw, state, kind, reason) in cases {
         let rows = std::sync::Mutex::new(Vec::new());
-        let checked = credential_precheck(&seal(), raw, state, |_| kind, &|row| {
+        let bound = |_: &str| kind.map(|kind| (kind, Arc::<str>::from(PUBLIC_URL)));
+        let checked = credential_precheck(&seal(), raw, state, bound, &|row| {
             rows.lock().unwrap().push(row.clone());
         });
         let expected: Vec<LoginAudit> = reason
@@ -2240,10 +2260,60 @@ fn every_early_form_refusal_writes_one_audit_row_through_the_gate() {
             .collect();
         assert_eq!(rows.into_inner().unwrap(), expected, "{what}");
         match (what, checked) {
-            ("a submission that passes", Ok(cookie)) => assert_eq!(cookie.method, "idp"),
+            ("a submission that passes", Ok((cookie, public_url))) => {
+                assert_eq!(cookie.method, "idp");
+                assert_eq!(
+                    &*public_url, PUBLIC_URL,
+                    "the checked public URL is carried"
+                );
+            }
             ("a submission that passes", Err(_)) => panic!("{what}: refused"),
             (_, Ok(_)) => panic!("{what}: passed"),
             (_, Err(resp)) => assert_eq!(set_cookies(&resp), [clear_cookie()], "{what}"),
         }
     }
+}
+
+/// Review 2B point 5: the bind already required `public_url`, so a hosted sign-in reads the
+/// public URL it checked from the bound method, never the generation's optional field again with
+/// an empty default. The redirect callback hands the plugin `<checked public_url>/auth/token` and
+/// completes under that URL (the key page's `base_url`).
+#[tokio::test]
+async fn a_redirect_callback_completes_under_the_public_url_its_bind_checked() {
+    let door = FakeDoor {
+        public_url: "https://checked.example",
+        ..FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+            Principal::from_id("alice"),
+        )))
+    };
+    let signed_in = run_signed_in(
+        &door,
+        Some(door_cookie().encode(&seal())),
+        "code=c&state=st",
+    )
+    .await
+    .ok()
+    .expect("an identified principal passes through");
+    assert_eq!(&*signed_in.public_url, "https://checked.example");
+    assert_eq!(
+        door.seen()
+            .into_iter()
+            .map(|seen| seen.redirect_uri)
+            .collect::<Vec<_>>(),
+        ["https://checked.example/auth/token"],
+        "the redirect address is the checked public URL's"
+    );
+}
+
+/// Review 2B point 5: the chooser's footer names the public URL the bound methods were checked
+/// under; with no bound method nothing was checked and no URL is named.
+#[test]
+fn the_chooser_names_only_a_checked_public_url() {
+    let button = button_presentation("idp", None);
+    let page = render_chooser(&[("idp".into(), button)], Some(PUBLIC_URL));
+    assert!(page.contains(&format!(
+        "Signing in at <span class=\"mono\">{PUBLIC_URL}</span>"
+    )));
+    let none = render_chooser(&[], None);
+    assert!(!none.contains("Signing in at"), "{none}");
 }
