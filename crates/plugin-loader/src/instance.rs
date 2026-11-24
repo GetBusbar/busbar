@@ -2043,6 +2043,24 @@ impl ErrorBook {
             }
         }
     }
+
+    /// The host's lookup of a number it raises itself (the disk lane's faults, IF 12.21): `Declared` and
+    /// `numbers.binary_search(&n)` hits, with 0 < n ≤ 9999 → Some(code); everything else → None. Unlike `resolve`
+    /// it touches no latch and writes no undeclared WARN: a number the image did not declare is not a plugin
+    /// mistake here, and the caller still reports its fault without a code.
+    pub fn declared(&self, n: u16) -> Option<PluginCode> {
+        match self {
+            ErrorBook::Declared { identity, numbers }
+                if n != 0 && n <= 9999 && numbers.binary_search(&n).is_ok() =>
+            {
+                Some(PluginCode {
+                    plugin: identity,
+                    number: n,
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// PLUGIN-ERROR-CODES §2.4: decode the image's D_ERRORS bodies into its book. `None` is a refused list: the image
