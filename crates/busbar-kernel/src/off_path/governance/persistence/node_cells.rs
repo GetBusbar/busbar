@@ -28,11 +28,11 @@
 //!   `N | NODE_USAGE | bucket | window_be8` returns every node's rows of that bucket-window.
 //!
 //! VALUE: `0x01 | scale(1) | total_i128_be16` (18 bytes). The scale is 0 for request counters
-//! (whole requests) and 6 for unit counters (exact micro-units, `Count` mantissas). A stored total is
-//! SIGNED (a correction debits another node's usage in the correcting node's own row); readers sum
-//! every node before they check, and only the sum is never negative. The writer below still refuses
-//! a negative own total until the step that writes corrections lifts it. A sum that leaves i128 is
-//! an error, never a wrap or a clamp.
+//! (whole requests) and 6 for unit counters (exact micro-units, `Count` mantissas). Totals are
+//! SIGNED (money doctor decision 1): a correction of usage another node accrued is a negative delta
+//! in the correcting node's own row, so ONE node's row may be negative; only the sum across nodes
+//! never is, and every reader sums before it checks for negatives ([`NodeRows::sum`]). A sum that
+//! leaves i128 is an error, never a wrap or a clamp.
 use std::collections::{BTreeMap, BTreeSet};
 
 use busbar_contract::{
@@ -356,7 +356,7 @@ pub(crate) struct NodeCellWrite<K> {
 /// and the only guard of the candidate (the journal head and owner) is not this module's. A
 /// partition index `Put` (identical bytes on every node) is added for a time `previous` has no
 /// cell in. Zero net change writes nothing. Errors: node zero, an invalid cell, a total that
-/// leaves i128 or goes below zero.
+/// leaves i128. A node's own total may go below zero (signed rows: only the fleet sum may not).
 pub(crate) fn node_cell_puts<'a, K: NodeCell + 'a>(
     node: u64,
     deltas: impl IntoIterator<Item = (&'a K, i128)>,
@@ -387,11 +387,6 @@ pub(crate) fn node_cell_puts<'a, K: NodeCell + 'a>(
             .unwrap_or(0)
             .checked_add(delta)
             .ok_or_else(overflow)?;
-        if total < 0 {
-            return Err(RecordStoreError::fixed(
-                "a node's own ledger total cannot go below zero",
-            ));
-        }
         if !known.contains(&cell.time()) {
             fresh.insert(cell.time());
         }
@@ -416,11 +411,19 @@ pub(crate) struct NodeRows<K> {
     rows: BTreeMap<K, BTreeMap<u64, i128>>,
 }
 impl<K: NodeCell> NodeRows<K> {
-    /// The fleet total per cell: the sum over every node (boot hydrate, admin views).
+    /// The fleet total per cell: the sum over every node (boot hydrate, admin views). One node's
+    /// row may be negative (signed rows); the sum may not, and is refused when it is.
     pub(crate) fn sum(&self) -> RecordStoreResult<BTreeMap<K, i128>> {
-        self.sum_where(|_| true)
+        let sums = self.sum_where(|_| true)?;
+        if sums.values().any(|total| *total < 0) {
+            return Err(RecordStoreError::fixed(
+                "a per-node ledger cell sums below zero across nodes",
+            ));
+        }
+        Ok(sums)
     }
-    /// Every other node's spend per cell (the per-tick cold read for soft budgets).
+    /// Every other node's spend per cell (the per-tick cold read for soft budgets). A partial sum:
+    /// it may be negative when this node's own row is above the fleet total.
     pub(crate) fn others(&self, node: u64) -> RecordStoreResult<BTreeMap<K, i128>> {
         self.sum_where(|row| row != node)
     }
