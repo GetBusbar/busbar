@@ -435,13 +435,23 @@ fn a_panicking_chain_cancel_is_watched_and_fails_only_its_call() {
     // the three in a row that would open it) and the instance keeps serving: its next call enters the plugin.
     let mut next = port.deliver(cx(), busbar_plugin_abi::export::STREAM_LOGS, 2, 1, &lines);
     assert!(
-        !matches!(
-            poll_once(&mut next, &waker),
-            Poll::Ready(Err(busbar_ports::PortError::Call(
-                busbar_plugin_abi::fail::CallError::Quarantined
-            )))
-        ),
-        "one faulted cancel leaves the instance serving: its next call is not refused"
+        poll_once(&mut next, &waker).is_pending(),
+        "one faulted cancel leaves the instance serving: its next call enters the plugin and parks on its FETCH"
+    );
+    assert!(
+        fixture::take_events().is_empty(),
+        "the faulted cancel ran once: the next call's entry creates no second cancellation"
+    );
+    match poll_once(&mut next, &waker) {
+        Poll::Ready(Ok(Delivered::Acked { accepted, .. })) => assert_eq!(accepted, 1),
+        other => panic!("the next deliver must be served after its one NEED, got {other:?}"),
+    }
+    drop(next);
+    assert!(
+        !fixture::take_events()
+            .iter()
+            .any(|event| matches!(event, fixture::Event::Cancel { .. })),
+        "a served call is not cancelled: still no second cancellation"
     );
 }
 
@@ -694,9 +704,21 @@ fn a_panicking_session_cancel_is_watched_and_fails_only_its_call() {
     );
     assert_one_cancel_fault(&capture, "session-cancel-fault", false);
     // PLUGIN-FAULT-POLICY v3: the panic fails only the cancelled session; the instance keeps serving.
+    let next = port
+        .begin(&session_fixture::conn(), &mut |_o: TransportOut<'_>| {})
+        .unwrap_or_else(|e| {
+            panic!(
+                "one faulted cancel leaves the instance serving: its next begin is admitted: {e:?}"
+            )
+        });
     assert!(
-        port.begin(&session_fixture::conn(), &mut |_o: TransportOut<'_>| {})
-            .is_ok(),
-        "one faulted cancel leaves the instance serving: its next begin is admitted"
+        session_fixture::take().is_empty(),
+        "the faulted session was cancelled once: the admitted begin creates no second cancellation"
+    );
+    drop(next);
+    assert_eq!(
+        session_fixture::take().len(),
+        1,
+        "each session is cancelled exactly once: the new session by its own drop, never the faulted one again"
     );
 }
