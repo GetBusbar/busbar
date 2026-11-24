@@ -69,7 +69,20 @@ pub fn building() -> bool {
     }
 }
 
+/// Tails the seam built REFUSED (a refused add: past a bound, an overflow, a malformed row), since
+/// the process started. Never dropped silently: a refused tail is still handed on as `Err`, and
+/// this count is what the switch alarms on (it decides what a refused tail refuses).
+static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many tails the seam built refused since the process started.
+pub fn refused_tails() -> u64 {
+    REFUSED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn finish(built: Built) {
+    if built.tail.is_err() {
+        REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     let empty = built.tail.as_ref().is_ok_and(MoneyTail::is_empty);
     if empty {
         return;
@@ -117,9 +130,27 @@ pub fn add(apply: impl FnOnce(&mut MoneyTail) -> Result<(), TailError>) {
 
 /// A unit end open on this thread: what the appliers report until it is dropped is that unit's
 /// tail. Dropping it closes the tail.
+///
+/// NOT `Send`: the tail is collected on a thread-local stack, so it is correct only if nothing
+/// awaits between opening the guard and dropping it. The marker makes the compiler refuse a guard
+/// held across an await in a spawned (multi-thread) task.
+/// ```compile_fail
+/// fn sent<T: Send>(_: T) {}
+/// sent(busbar_kernel::governance::batch::seam::unit_end(1));
+/// ```
 #[must_use = "the unit's tail closes when this is dropped"]
 pub struct UnitEnd {
     open: bool,
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+impl UnitEnd {
+    fn held(open: bool) -> Self {
+        Self {
+            open,
+            _not_send: std::marker::PhantomData,
+        }
+    }
 }
 
 /// Open unit `unit`'s end on this thread (a no-op when not building).
@@ -133,7 +164,7 @@ pub fn unit_end(unit: u64) -> UnitEnd {
             });
         });
     }
-    UnitEnd { open }
+    UnitEnd::held(open)
 }
 
 /// Unit `unit`'s money, applied where its end may already be open on this thread (a host
@@ -141,13 +172,13 @@ pub fn unit_end(unit: u64) -> UnitEnd {
 /// innermost open end is this unit's, else opens one (a no-op when not building).
 pub fn within_unit(unit: u64) -> UnitEnd {
     if !building() {
-        return UnitEnd { open: false };
+        return UnitEnd::held(false);
     }
     let event = TailEvent::UnitEnd { unit };
     let joined = OPEN.with(|held| held.borrow().last().is_some_and(|top| top.event == event));
     if joined {
         // The open end collects it; this guard closes nothing.
-        return UnitEnd { open: false };
+        return UnitEnd::held(false);
     }
     open(event)
 }
@@ -159,7 +190,7 @@ fn open(event: TailEvent) -> UnitEnd {
             tail: Ok(MoneyTail::new()),
         });
     });
-    UnitEnd { open: true }
+    UnitEnd::held(true)
 }
 
 /// Money applied with no unit end of its own (a rolled-back admission, system work): everything reported until the guard drops is ONE tail-only item, however many
@@ -168,7 +199,7 @@ pub fn tail_only() -> UnitEnd {
     if building() {
         open(TailEvent::Alone)
     } else {
-        UnitEnd { open: false }
+        UnitEnd::held(false)
     }
 }
 
@@ -177,10 +208,10 @@ pub fn tail_only() -> UnitEnd {
 /// form ONE tail-only item together instead of one per report (a no-op when not building).
 pub fn grouped() -> UnitEnd {
     if !building() {
-        return UnitEnd { open: false };
+        return UnitEnd::held(false);
     }
     if OPEN.with(|held| !held.borrow().is_empty()) {
-        return UnitEnd { open: false };
+        return UnitEnd::held(false);
     }
     open(TailEvent::Alone)
 }

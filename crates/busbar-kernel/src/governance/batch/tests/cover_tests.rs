@@ -21,7 +21,7 @@ use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostBasis;
 use crate::governance::batch::build::era_tag;
 use crate::governance::batch::seam::{self, Built, TailEvent};
-use crate::governance::batch::{CellKey, MeterDelta, MoneyTail, Segment};
+use crate::governance::batch::{CellKey, MeterDelta, MoneyTail, Segment, TailError};
 use crate::governance::fee_debt::{FeeDebtObserver, FeeDebtStatus};
 use crate::governance::unit_checkpoint::UnitTarget;
 use crate::governance::{
@@ -44,6 +44,7 @@ const GROUP: &str = "widgets";
 const POOL: &str = "widget-pool";
 const KEY: &str = "vk_widgets";
 const MEASURED_UNIT: u64 = 9;
+const REFUSED_UNIT: u64 = 17;
 
 fn per_day(amount: u64) -> Vec<LimitCfg> {
     vec![LimitCfg {
@@ -661,5 +662,48 @@ async fn an_observed_fee_emits_one_tail_per_applied_mutation_and_none_for_a_fore
         held(&dark, buckets.iter().map(String::as_str)),
         held(&lit, buckets.iter().map(String::as_str)),
         "today's observed fee"
+    );
+}
+
+// ---- a refused tail --------------------------------------------------------------------------
+
+#[test]
+fn a_refused_add_is_handed_on_refused_and_counted_never_dropped() {
+    let capture = seam::capture();
+    let before = seam::refused_tails();
+    // Inside a unit end: the refusal marks that unit's tail; a later report cannot clear it.
+    let end = seam::unit_end(REFUSED_UNIT);
+    seam::add(|_| Err(TailError::TooLarge));
+    seam::add(|tail| {
+        tail.add_cell(
+            CellKey {
+                bucket: KEY.into(),
+                window: 0,
+                segment: Segment::Requests,
+            },
+            1,
+        )
+    });
+    drop(end);
+    // With no unit end open: the refused report is a refused tail of its own.
+    seam::add(|_| Err(TailError::Overflow));
+    let built = capture.take();
+    assert_eq!(
+        built,
+        vec![
+            Built {
+                event: TailEvent::UnitEnd { unit: REFUSED_UNIT },
+                tail: Err(TailError::TooLarge),
+            },
+            Built {
+                event: TailEvent::Alone,
+                tail: Err(TailError::Overflow),
+            },
+        ],
+        "each refused tail is handed on as refused, with its first refusal"
+    );
+    assert!(
+        seam::refused_tails() >= before + 2,
+        "the switch's alarm counts both"
     );
 }
