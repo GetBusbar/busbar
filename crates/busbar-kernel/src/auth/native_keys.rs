@@ -167,6 +167,19 @@ impl CoreKey {
 /// read): only the walk is shared, never a judgement. Holds the head it was read from; a head
 /// restated after a proven presentation (`native_sender::as_bearer`) is read again, never judged
 /// by these lines. The open relay reads no credential, so no line is kept for it.
+///
+/// Lifetime (designer condition 3): the lines are ranges into the head's own wiping storage (the
+/// snapshot's `SecureVec` header block, itself copied from the native head's wiping
+/// `inbound::Fields`), held with the owning `Arc` for the judgement and its awaits and dropped by
+/// every caller before the chain prepares (`drop(head)`). No value is copied out: [`issued`] lends
+/// its bearers from here where it used to copy each into a `SecureString`. The `Arc` is a second
+/// reference to the snapshot the request already holds, so no head byte lives past the request:
+/// the longest holder stays the request's own snapshot.
+///
+/// Charge (designer condition 2): one line record per head line, no larger than the ABI `Pair`
+/// each `with_auth_input` view charged per line, reserved before any judge reads a line or decodes
+/// a token. A request that cannot pay is refused 503 (`DataRefused::Capacity`, the reason every
+/// view gave, answered by the same refusal path), before any decode.
 pub(crate) struct HeadCredentials {
     // Declaration order: the lines retire before their credit.
     lines: Vec<HeadLine>,
@@ -174,12 +187,32 @@ pub(crate) struct HeadCredentials {
     snapshot: Arc<ChargedRequestSnapshot>,
 }
 
-/// Where one kept line is in the head's header block.
+/// Where one kept line is in the head's header block, as (start, end) offsets: the block is
+/// bounded by a request's `u32` byte budget, so `u32` offsets hold it.
 struct HeadLine {
-    name: std::ops::Range<usize>,
-    value: std::ops::Range<usize>,
+    name: (u32, u32),
+    value: (u32, u32),
     authorization: bool,
     carrier: bool,
+}
+
+// A kept line costs no more than the `Pair` each `with_auth_input` view charged per line.
+const _: () = assert!(
+    std::mem::size_of::<HeadLine>()
+        <= std::mem::size_of::<busbar_plugin_abi::types::Pair<'static>>()
+);
+
+/// A range of the header block as kept offsets; `None` past `u32` (never, under a request budget).
+fn span(range: std::ops::Range<usize>) -> Option<(u32, u32)> {
+    Some((
+        u32::try_from(range.start).ok()?,
+        u32::try_from(range.end).ok()?,
+    ))
+}
+
+/// Kept offsets back as a range of the header block.
+fn at((start, end): (u32, u32)) -> std::ops::Range<usize> {
+    start as usize..end as usize
 }
 
 /// One line of a head's credentials, lent from the head.
@@ -230,8 +263,8 @@ impl HeadCredentials {
                 || proof.is_some_and(|field| text.eq_ignore_ascii_case(field))
             {
                 lines.push(HeadLine {
-                    name,
-                    value,
+                    name: span(name).ok_or(DataRefused::Capacity)?,
+                    value: span(value).ok_or(DataRefused::Capacity)?,
                     authorization,
                     carrier,
                 });
@@ -270,9 +303,9 @@ impl HeadCredentials {
     fn lines(&self) -> impl Iterator<Item = CredentialLine<'_>> {
         let block = self.snapshot.header_block();
         self.lines.iter().map(move |line| CredentialLine {
-            name: std::str::from_utf8(&block[line.name.clone()])
+            name: std::str::from_utf8(&block[at(line.name)])
                 .expect("snapshot header name came from str"),
-            value: &block[line.value.clone()],
+            value: &block[at(line.value)],
             authorization: line.authorization,
             carrier: line.carrier,
         })
