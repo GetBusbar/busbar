@@ -29,7 +29,8 @@ use crate::plane_driver::port_serve::{run_session, AuditOnly, Books, Drive};
 use crate::plane_driver::port_session::{finish, Calls, Effects};
 use crate::plane_driver::port_upstream::tests::NoIntents;
 use crate::plane_driver::stated_audit::{
-    Stated, StatedAudits, ACTION_STATED_SUPPRESSED, LIMITER_PRINCIPAL, STATED_WINDOW_SECS,
+    limiter_principal, Stated, StatedAudits, ACTION_STATED_SUPPRESSED, BUDGET_ANONYMOUS,
+    BUDGET_VERIFIED, STATED_WINDOW_SECS,
 };
 use crate::plane_driver::AuditSink;
 use crate::refusal::CoreRefusals;
@@ -177,6 +178,11 @@ fn anonymous() -> String {
     PrincipalId::anonymous().as_str().to_owned()
 }
 
+/// The principal of the anonymous gate's count row of [`INSTANCE`].
+fn anonymous_limiter() -> String {
+    limiter_principal(INSTANCE, BUDGET_ANONYMOUS)
+}
+
 /// One request `plane` refuses, lent `headers` and `body`, driven by `run_session` on `books`.
 fn refuse(plane: &Refusing, books: &dyn Books, headers: &[Pair<'_>], body: &[u8]) {
     let refusals = CoreRefusals::new();
@@ -286,9 +292,9 @@ fn a_thousand_identical_plane_stated_rejected_rows_write_one_row_and_count_the_r
         vec![
             row(
                 ACTION_STATED_SUPPRESSED,
-                &format!("{INSTANCE} 999"),
+                "999",
                 OUTCOME_REJECTED,
-                LIMITER_PRINCIPAL
+                &anonymous_limiter()
             ),
             row("call", "agent-a", OUTCOME_REJECTED, &anonymous()),
         ],
@@ -340,7 +346,8 @@ fn distinct_plane_stated_rejected_rows_are_bounded_per_minute_and_counted() {
     let counted: u64 = next
         .iter()
         .find(|(action, ..)| action == ACTION_STATED_SUPPRESSED)
-        .and_then(|(_, resource, ..)| resource.strip_prefix(&format!("{INSTANCE} ")))
+        .filter(|(.., principal)| *principal == anonymous_limiter())
+        .map(|(_, resource, ..)| resource.as_str())
         .and_then(|count| count.parse().ok())
         .expect("the suppressed rows are counted");
     assert_eq!(
@@ -399,9 +406,9 @@ fn a_plane_stated_row_carries_only_the_planes_fixed_fields() {
             row("call", "agent-a", OUTCOME_REJECTED, &anonymous()),
             row(
                 ACTION_STATED_SUPPRESSED,
-                &format!("{INSTANCE} 1"),
+                "1",
                 OUTCOME_REJECTED,
-                LIMITER_PRINCIPAL
+                &anonymous_limiter()
             ),
             row("call", "agent-a", OUTCOME_REJECTED, &anonymous()),
         ]
@@ -524,9 +531,9 @@ fn a_plane_stated_rejected_row_before_admission_is_written_once_and_counted() {
         vec![
             row(
                 ACTION_STATED_SUPPRESSED,
-                &format!("{INSTANCE} 999"),
+                "999",
                 OUTCOME_REJECTED,
-                LIMITER_PRINCIPAL
+                &anonymous_limiter()
             ),
             row("call", "agent-a", OUTCOME_REJECTED, &anonymous()),
         ],
@@ -572,9 +579,9 @@ fn a_count_a_burst_left_is_written_when_the_instance_closes() {
         rows.take(),
         vec![row(
             ACTION_STATED_SUPPRESSED,
-            &format!("{INSTANCE} 4"),
+            "4",
             OUTCOME_REJECTED,
-            LIMITER_PRINCIPAL
+            &anonymous_limiter()
         )],
         "the burst's 4 repeats are written when the instance closes"
     );
@@ -655,5 +662,37 @@ fn an_anonymous_flood_never_suppresses_a_verified_principals_first_rejected_row(
         rows.take(),
         vec![row("call", "agent-a", OUTCOME_REJECTED, "alice")],
         "the verified principal's first rejected row in the flooded minute is written with its own fields"
+    );
+
+    // Each gate counts its own repeats, and its count row names its budget.
+    refuse(&Refusing::rejected("call", "agent-a"), &alice, &[], b"");
+    assert!(rows.take().is_empty(), "the verified repeat is counted");
+    CLOCK_GATES.store(T0 + STATED_WINDOW_SECS, Ordering::Relaxed);
+    refuse(
+        &Refusing::rejected("call", "agent-0"),
+        &anonymous_books,
+        &[],
+        b"",
+    );
+    refuse(&Refusing::rejected("call", "agent-a"), &alice, &[], b"");
+    assert_eq!(
+        rows.take(),
+        vec![
+            row(
+                ACTION_STATED_SUPPRESSED,
+                "1",
+                OUTCOME_REJECTED,
+                &anonymous_limiter()
+            ),
+            row("call", "agent-0", OUTCOME_REJECTED, &anonymous()),
+            row(
+                ACTION_STATED_SUPPRESSED,
+                "1",
+                OUTCOME_REJECTED,
+                &limiter_principal(INSTANCE, BUDGET_VERIFIED)
+            ),
+            row("call", "agent-a", OUTCOME_REJECTED, "alice"),
+        ],
+        "one count row per gate, each naming its budget"
     );
 }

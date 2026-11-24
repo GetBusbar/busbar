@@ -42,19 +42,22 @@ pub(crate) fn stated_audit_subject(resource: &str, principal: &str) -> String {
     format!("{resource}\u{1f}{principal}")
 }
 
-/// `plane_driver::stated_audit`: the row counting the stated rejected rows an instance's limiter suppressed
-/// (`<instance> <count>`), written once their minute has passed.
+/// `plane_driver::stated_audit`: the row counting the stated rejected rows one of an instance's two gates
+/// suppressed, written once their minute has passed. The login limiter's form (`auth::login_limits`
+/// `auth.login_throttled.suppressed`): the resource is the count's decimal text alone and the principal names
+/// the limiter, here `plane-audit-limiter/<instance>/<budget>` ([`crate::plane_driver::stated_audit::limiter_principal`]).
 #[cold]
 pub(crate) fn stated_audit_suppressed(
     sink: &dyn crate::plane_driver::AuditSink,
     instance: &str,
+    budget: &'static str,
     count: u64,
 ) {
     sink.record(
         crate::plane_driver::stated_audit::ACTION_STATED_SUPPRESSED,
-        &format!("{instance} {count}"),
+        &count.to_string(),
         busbar_contract::vocab::OUTCOME_REJECTED,
-        crate::plane_driver::stated_audit::LIMITER_PRINCIPAL,
+        &crate::plane_driver::stated_audit::limiter_principal(instance, budget),
     );
 }
 
