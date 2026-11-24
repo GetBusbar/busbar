@@ -17,7 +17,6 @@ S2:concept-words	crates/busbar-contract/src/section.rs	13
 S2:concept-words	crates/busbar-core-admin/src/keys.rs	14
 S2:concept-words	crates/busbar-core-admin/src/v1/json/kinds.rs	1
 S2:concept-words	crates/busbar-core-admin/src/v1/schema.rs	3
-S2:concept-words	crates/busbar-kernel-ledger/src/cost/history.rs	1
 S2:concept-words	crates/busbar-kernel/src/auth/native_data.rs	1
 S2:concept-words	crates/busbar-kernel/src/config/auth.rs	4
 S2:concept-words	crates/busbar-kernel/src/config/mod.rs	4
@@ -33,7 +32,6 @@ S2:concept-words	crates/busbar-kernel/src/governance/mod.rs	1
 S2:concept-words	crates/busbar-kernel/src/governance/state.rs	1
 S2:concept-words	crates/busbar-kernel/src/hooks/strategy.rs	1
 S2:concept-words	crates/busbar-kernel/src/off_path/governance/runtime.rs	1
-S2:concept-words	crates/busbar-kernel/src/off_path/governance/state.rs	1
 S2:concept-words	crates/busbar-kernel/src/off_path/plane_provider_catalog.rs	1
 S2:concept-words	crates/busbar-kernel/src/off_path/plane_request_admission.rs	1
 S2:concept-words	crates/busbar-kernel/src/persistence/journal/head_cell.rs	2

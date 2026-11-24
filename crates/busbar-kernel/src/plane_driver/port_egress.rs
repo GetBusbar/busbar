@@ -233,7 +233,7 @@ pub trait PortUpstream: Send + Sync {
             visit(
                 lane,
                 ReportedHardDown {
-                    pool: reported,
+                    member_set: reported,
                     destination: reported,
                 },
             );
