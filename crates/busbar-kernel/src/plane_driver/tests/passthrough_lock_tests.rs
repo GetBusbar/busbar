@@ -3,7 +3,8 @@
 
 //! SEC-01, the two locks at use, below config: whatever a member or binding was configured to do,
 //! the far end relays the caller's credential only on a plane admitted for passthrough (LOCK 1),
-//! and never relays a credential Busbar accepted as its own (LOCK 2, every plane).
+//! and only a credential marked foreign to Busbar (LOCK 2, every plane, fail closed): a credential
+//! Busbar accepted as its own, or one nobody marked, is never relayed.
 
 use super::*;
 
@@ -31,10 +32,13 @@ fn carrying(credential: crate::auth::CallerCredential) -> UnitRoute {
     }
 }
 
+fn unmarked(bytes: &[u8]) -> crate::auth::CallerCredential {
+    crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(bytes.to_vec()))
+}
+
+/// The caller's provider key, as the gate marks one no Busbar verifier accepted (BYOK).
 fn provider_key() -> crate::auth::CallerCredential {
-    crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
-        b"sk-provider-own-key".to_vec(),
-    ))
+    unmarked(b"sk-provider-own-key").foreign_to_busbar()
 }
 
 /// LOCK 1: a member marked passthrough on a plane outside the predicate is lent no caller
@@ -84,14 +88,15 @@ async fn a_passthrough_member_off_an_admitted_plane_is_lent_no_caller_credential
     );
 }
 
-/// LOCK 2: on an admitted (models-like) plane, a credential Busbar accepted as its own (a virtual
-/// key) is never relayed by passthrough: the request is refused and the upstream sees nothing; a
-/// provider key Busbar did not verify as its own is relayed on the same member (BYOK).
+/// LOCK 2 (fail closed): on an admitted (models-like) plane only a credential marked foreign to
+/// Busbar is relayed (a provider key, BYOK). A Busbar virtual key, which the gate never marks
+/// foreign, is never relayed: the request is refused and the upstream sees nothing; nor is any
+/// credential nobody marked (default construction).
 #[tokio::test]
 async fn a_busbar_credential_is_never_relayed_by_passthrough_but_a_provider_key_is() {
     let r = passthrough_rig(true);
 
-    // Control first: the caller's own provider key is relayed to the member.
+    // Control first: the caller's provider key, marked foreign, is relayed to the member.
     let t = token();
     let far = r.egress.unit(carrying(provider_key()));
     assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
@@ -101,16 +106,13 @@ async fn a_busbar_credential_is_never_relayed_by_passthrough_but_a_provider_key_
     assert_eq!(
         *r.auth.callers.lock().unwrap(),
         vec![Some(b"sk-provider-own-key".to_vec())],
-        "control: a provider key Busbar did not verify as its own is relayed"
+        "control: a provider key marked foreign to Busbar is relayed"
     );
     assert_eq!(r.table.opened.lock().unwrap().len(), 1);
 
-    let virtual_key = crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
-        b"bbk_busbar-virtual-key".to_vec(),
-    ))
-    .accepted_as_own();
+    // A Busbar virtual key: the gate accepted it as Busbar's own, so it is not marked foreign.
     let t = token();
-    let far = r.egress.unit(carrying(virtual_key));
+    let far = r.egress.unit(carrying(unmarked(b"bbk_busbar-virtual-key")));
     assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
     assert!(
         !far.send(&t, request()).await,
@@ -130,5 +132,31 @@ async fn a_busbar_credential_is_never_relayed_by_passthrough_but_a_provider_key_
         far.member(&t, 2).await,
         Pick::Refused(busbar_contract::caps::ReasonCode::CredentialUnavailable),
         "the request is refused, not forwarded and not failed over"
+    );
+    drop(far);
+
+    // Fail closed: a credential nobody marked foreign (default construction) is never relayed,
+    // whatever it looks like.
+    let t = token();
+    let far = r.egress.unit(carrying(unmarked(b"sk-provider-own-key")));
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(
+        !far.send(&t, request()).await,
+        "an unmarked credential is treated as Busbar's own and never sent"
+    );
+    assert_eq!(
+        r.auth.callers.lock().unwrap().len(),
+        1,
+        "the unmarked credential was lent to no auth call"
+    );
+    assert_eq!(
+        r.table.opened.lock().unwrap().len(),
+        1,
+        "nothing more reached the upstream"
+    );
+    assert_eq!(
+        far.member(&t, 2).await,
+        Pick::Refused(busbar_contract::caps::ReasonCode::CredentialUnavailable),
+        "the request is refused"
     );
 }

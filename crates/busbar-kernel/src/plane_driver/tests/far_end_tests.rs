@@ -1894,9 +1894,12 @@ async fn a_member_down_verdict_on_the_callers_own_credential_never_takes_the_sha
         let t = token();
         let far = r.egress.unit(UnitRoute {
             allowed_member: Some(member.into()),
-            caller_credential: Some(crate::auth::CallerCredential::adopted(
-                busbar_contract::Secret::new(b"caller-key".to_vec()),
-            )),
+            caller_credential: Some(
+                crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
+                    b"caller-key".to_vec(),
+                ))
+                .foreign_to_busbar(),
+            ),
             ..route()
         });
         let Pick::Member {
@@ -2017,9 +2020,12 @@ async fn a_passthrough_members_401_records_nothing_and_is_relayed() {
     );
     let t = token();
     let far = r.egress.unit(UnitRoute {
-        caller_credential: Some(crate::auth::CallerCredential::adopted(
-            busbar_contract::Secret::new(b"caller-key".to_vec()),
-        )),
+        caller_credential: Some(
+            crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
+                b"caller-key".to_vec(),
+            ))
+            .foreign_to_busbar(),
+        ),
         ..route()
     });
     let Pick::Member { passthrough, .. } = far.member(&t, 1).await else {
@@ -3009,9 +3015,12 @@ async fn passthrough_hands_the_callers_credential_only_to_its_member() {
     );
     let t = token();
     let far = r.egress.unit(UnitRoute {
-        caller_credential: Some(crate::auth::CallerCredential::adopted(
-            busbar_contract::Secret::new(b"caller-key".to_vec()),
-        )),
+        caller_credential: Some(
+            crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
+                b"caller-key".to_vec(),
+            ))
+            .foreign_to_busbar(),
+        ),
         ..route()
     });
     let mut relays = Vec::new();
@@ -3053,9 +3062,10 @@ async fn a_passthrough_pool_member_is_lent_the_callers_credential_or_an_empty_on
     let t = token();
     for credential in [Some(b"caller-key".to_vec()), None] {
         let far = r.egress.unit(UnitRoute {
-            caller_credential: credential
-                .clone()
-                .map(|c| crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(c))),
+            caller_credential: credential.clone().map(|c| {
+                crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(c))
+                    .foreign_to_busbar()
+            }),
             ..route()
         });
         let Pick::Member {

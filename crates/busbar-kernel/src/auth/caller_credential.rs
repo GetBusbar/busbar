@@ -59,23 +59,25 @@ impl ConsumedCredentials {
 /// caller-credential style"; "auth material is zeroised"): the bytes live in ONE [`Secret`], shared,
 /// so the plaintext is wiped once, when the last holder drops, never left behind in a copy.
 ///
-/// BUSBAR'S OWN, NEVER RELAYED (SEC-01): the credential carries whether the gate accepted it as
-/// Busbar's own (a virtual key, a ticket, a delegated token, an admin token or session). That fact
-/// travels with the one buffer to every holder, so the far end that would relay it by passthrough
-/// reads it where it lends ([`Self::is_busbar_own`]): passthrough relays only a credential Busbar did
-/// not verify as its own.
+/// NEVER RELAYED UNLESS FOREIGN (SEC-01 LOCK 2, fail closed): passthrough relays a credential only
+/// when the place that built it marked it foreign to Busbar ([`Self::foreign_to_busbar`]): no Busbar
+/// verifier accepted it (an open door's provider key, a third party's token). Every other credential
+/// (a virtual key, a ticket, a delegated token, an operator credential, a session, or one nobody judged) is
+/// treated as Busbar's own and never leaves by passthrough. The mark travels with the one buffer to
+/// every holder, so the far end reads it where it would lend ([`Self::is_foreign_to_busbar`]).
 ///
 /// [`Secret`]: busbar_contract::Secret
 #[derive(Clone)]
 pub struct CallerCredential(busbar_contract::SharedSecret, Provenance);
 
-/// Whether the gate accepted the caller's credential as Busbar's own ([`CallerCredential`]).
+/// Whether the credential was judged foreign to Busbar ([`CallerCredential`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Provenance {
-    /// No Busbar verifier accepted it as Busbar's: the caller's own (a provider key, BYOK).
+    /// Not judged foreign: treated as Busbar's own, never relayed by passthrough (the default).
+    NotForeign,
+    /// No Busbar verifier accepted it: the caller's own (a provider key, BYOK); passthrough may
+    /// relay it.
     Foreign,
-    /// A Busbar verifier accepted it as Busbar's own: it never leaves by passthrough.
-    BusbarOwn,
 }
 
 impl CallerCredential {
@@ -86,7 +88,7 @@ impl CallerCredential {
         let bytes = busbar_contract::secure::SecureVec::from(token.as_bytes()).into_vec();
         Self(
             busbar_contract::Secret::new(bytes).share(),
-            Provenance::Foreign,
+            Provenance::NotForeign,
         )
     }
 
@@ -96,20 +98,21 @@ impl CallerCredential {
     /// [`Secret`]: busbar_contract::Secret
     #[must_use]
     pub fn adopted(secret: busbar_contract::Secret<Vec<u8>>) -> Self {
-        Self(secret.share(), Provenance::Foreign)
+        Self(secret.share(), Provenance::NotForeign)
     }
 
-    /// The same credential, marked accepted as Busbar's own (SEC-01): the one buffer, shared, never a
-    /// copy. A mark is never removed: no holder can make a Busbar credential relayable again.
+    /// The same credential, marked foreign to Busbar (SEC-01): no Busbar verifier accepted it, so
+    /// passthrough may relay it. Only the place that builds the credential from such a verdict marks
+    /// it (the auth gate); the one buffer is shared, never copied.
     #[must_use]
-    pub fn accepted_as_own(self) -> Self {
-        Self(self.0, Provenance::BusbarOwn)
+    pub(crate) fn foreign_to_busbar(self) -> Self {
+        Self(self.0, Provenance::Foreign)
     }
 
-    /// The gate accepted this credential as Busbar's own: passthrough never relays it.
+    /// The credential was marked foreign to Busbar: the only kind passthrough relays.
     #[must_use]
-    pub fn is_busbar_own(&self) -> bool {
-        self.1 == Provenance::BusbarOwn
+    pub fn is_foreign_to_busbar(&self) -> bool {
+        self.1 == Provenance::Foreign
     }
 
     /// The handle an egress input holds (an outbound auth call's caller credential): the one
@@ -140,7 +143,7 @@ pub(super) fn verified_caller_credential(
 /// Busbar-minted credential and so resolved a virtual key: a virtual key, a delegated token), or the
 /// gate spent a Busbar ticket admitting it. A credential no Busbar verifier accepted (an open
 /// door's provider key, a third party's identity token) is the caller's own: passthrough may relay
-/// it. The admin door's credential is Busbar's own wherever it is judged (the gate marks it there).
+/// it, and only that is marked foreign ([`CallerCredential::foreign_to_busbar`]).
 pub(super) fn accepted_as_busbar_own(verdict: &super::ChainVerdict, ticket_spent: bool) -> bool {
     ticket_spent
         || matches!(
