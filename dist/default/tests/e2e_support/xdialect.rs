@@ -2876,11 +2876,48 @@ fn deploy(text: &str) -> Result<Deploy, String> {
 
 /// One run of a cell (a stream row runs four times: three cuts and a failing far end).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Run {
+pub enum Run {
     Whole,
     Stream(Cut),
     Failing,
     Refused,
+}
+
+/// A cell's runs: a refused row's one refusal, a whole row's one exchange, a stream row's three
+/// cuts and then its failing far end.
+pub fn runs_of(cell: &Cell) -> Vec<Run> {
+    match (&cell.expect, cell.mode) {
+        (Expect::Refused(_), _) => vec![Run::Refused],
+        (Expect::Served, Mode::Whole) => vec![Run::Whole],
+        (Expect::Served, Mode::Stream) => {
+            let mut runs: Vec<Run> = Cut::ALL.iter().map(|cut| Run::Stream(*cut)).collect();
+            runs.push(Run::Failing);
+            runs
+        }
+    }
+}
+
+/// Some of one cell's runs, on the node of one round of the table (round 0: the table's own).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pass {
+    /// The cell's index in the table.
+    pub cell: usize,
+    pub runs: Vec<Run>,
+    pub round: usize,
+}
+
+/// The order the table's runs are made in, and on which round's node: each cell's runs, in table
+/// order, on the table's own node.
+pub fn schedule(cells: &[Cell]) -> Vec<Pass> {
+    cells
+        .iter()
+        .enumerate()
+        .map(|(at, cell)| Pass {
+            cell: at,
+            runs: runs_of(cell),
+            round: 0,
+        })
+        .collect()
 }
 
 /// A key's AWS credential: its access key id and secret access key.
@@ -2954,10 +2991,11 @@ struct Matrix<'t> {
     /// `deploy.yaml`'s `entry` rules and config template.
     entry: Entries,
     config: String,
-    /// The config the current node booted with (its doors' entries written).
-    current: String,
-    /// The nodes the earlier cells needed, by their config, with their `public_url`.
-    parked: BTreeMap<String, (Node, String)>,
+    /// The round of the table the current node is for, and the config it booted with (its doors'
+    /// entries written).
+    current: (usize, String),
+    /// The nodes the earlier cells needed, by their round and config, with their `public_url`.
+    parked: BTreeMap<(usize, String), (Node, String)>,
     /// Every unit a run has read the records of: a signed sender's run reads the node's records,
     /// and a unit an earlier run read is never its.
     seen: BTreeSet<String>,
@@ -3001,23 +3039,31 @@ impl<'t> Matrix<'t> {
             entry: plan.entry.clone(),
             config: plan.config.clone(),
             plan,
-            current,
+            current: (0, current),
             parked: BTreeMap::new(),
             seen: BTreeSet::new(),
         }
     }
 
-    /// Make the node whose doors admit what this cell's caller needs the current one, booting it
-    /// the first time a cell needs it; the node it leaves stays up, parked, for its later cells.
-    fn select(&mut self, cell: &Cell) {
-        let wanted = door_entries(&self.config, &self.entry, cell)
+    /// Make the node of this round of the table whose doors admit what this cell's caller needs
+    /// the current one, booting it the first time a cell needs it; the node it leaves stays up,
+    /// parked, for its later cells.
+    fn select(&mut self, cell: &Cell, round: usize) {
+        let entries = door_entries(&self.config, &self.entry, cell)
             .unwrap_or_else(|why| panic!("XDIALECT {}: {why}", self.plane));
+        let wanted = (round, entries);
         if wanted == self.current {
             return;
         }
         let (node, public_url) = match self.parked.remove(&wanted) {
             Some(parked) => parked,
-            None => Self::boot_node(&self.plane, self.table, &self.plan, &self.far_ends, &wanted),
+            None => Self::boot_node(
+                &self.plane,
+                self.table,
+                &self.plan,
+                &self.far_ends,
+                &wanted.1,
+            ),
         };
         let left = std::mem::replace(&mut self.node, node);
         let left_url = std::mem::replace(&mut self.public_url, public_url);
@@ -3470,9 +3516,8 @@ impl<'t> Matrix<'t> {
         }
     }
 
-    /// Run one cell; its faults, deduplicated.
-    fn cell(&mut self, cell: &Cell) -> Vec<Fault> {
-        self.select(cell);
+    /// Run these runs of one cell; their faults, deduplicated.
+    fn cell(&mut self, cell: &Cell, runs: &[Run]) -> Vec<Fault> {
         let table: &'t Table = self.table;
         let case = &table.cases[&cell.case];
         let caller = expand(&case.caller[&cell.caller], cell);
@@ -3482,17 +3527,8 @@ impl<'t> Matrix<'t> {
             .upstream
             .get(&cell.upstream)
             .map_or_else(Value::new, |spelling| expand(spelling, cell));
-        let runs: Vec<Run> = match (&cell.expect, cell.mode) {
-            (Expect::Refused(_), _) => vec![Run::Refused],
-            (Expect::Served, Mode::Whole) => vec![Run::Whole],
-            (Expect::Served, Mode::Stream) => {
-                let mut runs: Vec<Run> = Cut::ALL.iter().map(|cut| Run::Stream(*cut)).collect();
-                runs.push(Run::Failing);
-                runs
-            }
-        };
         let mut faults: Vec<Fault> = Vec::new();
-        for run in runs {
+        for &run in runs {
             for fault in self.run(cell, case, &caller, &upstream, run) {
                 if !faults.contains(&fault) {
                     faults.push(fault);
@@ -4358,15 +4394,28 @@ pub fn run(plane: &str) {
     let table = Table::load(&dir)
         .unwrap_or_else(|why| panic!("XDIALECT {plane}: the translation table is refused:\n{why}"));
     let mut matrix = Matrix::boot(plane, &table);
-    let mut results: Vec<(&Cell, Vec<Fault>)> = Vec::new();
+    let mut results: Vec<(&Cell, Vec<Fault>)> =
+        table.cells.iter().map(|cell| (cell, Vec::new())).collect();
+    let mut ran = 0;
     // DIAGNOSTIC: the node's own words for the first failing stream cell, printed once (the test
     // can end on its time limit, when no panic prints the node's log).
     let mut stream_log_shown = false;
     let mut bench_log_shown = false;
-    for cell in &table.cells {
+    for pass in schedule(&table.cells) {
+        let cell = &table.cells[pass.cell];
+        matrix.select(cell, pass.round);
         let log_before = matrix.node.log().len();
-        let faults = matrix.cell(cell);
-        println!("{}", cell_line(plane, cell, &faults));
+        let faults = matrix.cell(cell, &pass.runs);
+        if pass.round == 0 {
+            ran += 1;
+            println!("{}", cell_line(plane, cell, &faults));
+        } else {
+            // A later round's runs of a cell whose line is already printed: each of their faults
+            // on a line of its own, as the bill's are.
+            for fault in &faults {
+                println!("XDIALECT {plane} {} FAIL {}", cell.label(), fault.line());
+            }
+        }
         if !stream_log_shown && cell.mode == Mode::Stream && !faults.is_empty() {
             stream_log_shown = true;
             let log = matrix.node.log();
@@ -4409,7 +4458,12 @@ pub fn run(plane: &str) {
                 println!("DIAG-XD-BENCH   node| {line}");
             }
         }
-        results.push((cell, faults));
+        let held = &mut results[pass.cell].1;
+        for fault in faults {
+            if !held.contains(&fault) {
+                held.push(fault);
+            }
+        }
     }
     // Billing across the pairs of each case.
     for (case_id, bills) in &matrix.bills {
@@ -4429,7 +4483,6 @@ pub fn run(plane: &str) {
         .iter()
         .filter(|(_, faults)| !faults.is_empty())
         .count();
-    let ran = results.len();
     println!(
         "XDIALECT {plane} {} passed, {failed} failed, {ran} ran of {} rows; {} documents verified",
         ran - failed,
