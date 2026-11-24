@@ -316,6 +316,18 @@ async fn redirect_login_signs_in_once_and_refuses_replay_foreign_state_and_wrong
         has_row(&rows, "auth.login_succeeded", &["login:fx"]),
         "a redirect sign-in is audited auth.login_succeeded on login:fx: {rows:?}"
     );
+    // Design-review condition (3): the key it was shown is audited as minted, without the key.
+    let minted: Vec<_> = busbar_kernel::audit::auditlog::AUDIT_LOG
+        .list_filtered(0, busbar_kernel::audit_ring::MAX_AUDIT_ENTRIES, None, None)
+        .into_iter()
+        .filter(|row| row.action == "self_serve.mint")
+        .collect();
+    assert!(
+        minted.iter().any(|row| row.outcome == "applied"
+            && row.principal == "alice"
+            && row.resource == "subject:alice"),
+        "the issued key is audited self_serve.mint / applied on subject:alice: {minted:?}"
+    );
 
     // (3) The same cookie and query again: the login state is spent, the plugin is not called.
     let (status, page) = callback(&client, &base, &first.cookie, &good).await;

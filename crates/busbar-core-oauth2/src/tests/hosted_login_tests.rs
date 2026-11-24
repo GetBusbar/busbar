@@ -1262,3 +1262,283 @@ async fn a_redirect_completion_writes_one_audit_row_without_secret_material() {
         );
     }
 }
+
+// ---- FINISH-g4-plugin-login RE-REVIEW R1 and R2 (designer B, conditions 3 and 4) ----
+
+/// The key a test sign-in is shown: unique, so any copy of it in a header, a URL, an audit row or a
+/// log line is found.
+const MINTED_KEY: &str = "bb_live_MINTED-KEY-8c1f";
+
+fn issued() -> SelfKeyIssue {
+    SelfKeyIssue::Issued {
+        subject: "github|4242".into(),
+        group: "user:github|4242".into(),
+        secret: busbar_contract::redacted::Secret::new(MINTED_KEY.to_owned()),
+    }
+}
+
+/// Every HTML answer of the hosted login, the key page first: each is no-store and names no
+/// `Referer`, so the callback URL that renders the key (it carries the code and the state) never
+/// leaves the page in a `Referer` header.
+fn every_hosted_login_answer() -> Vec<(&'static str, Response)> {
+    use busbar_contract::auth::{FieldKind, LoginField, LoginForm};
+    use busbar_kernel::governance::SelfMintRefusal;
+    let begun = |begun: Begun| {
+        begin_outcome(
+            &seal(),
+            "idp",
+            None,
+            "https://busbar.example.com",
+            "state".into(),
+            "nonce".into(),
+            false,
+            begun,
+        )
+    };
+    let issue = |issue: SelfKeyIssue| issue_page("https://busbar.example.com", "idp", issue);
+    vec![
+        ("the key page", issue(issued())),
+        ("over the mint ceiling", issue(SelfKeyIssue::OverCeiling)),
+        ("no grant", issue(SelfKeyIssue::NoGrant)),
+        ("unbound", issue(SelfKeyIssue::Unbound)),
+        ("no governance", issue(SelfKeyIssue::NoGovernance)),
+        ("mint failed", issue(SelfKeyIssue::Failed)),
+        (
+            "on hold",
+            issue(SelfKeyIssue::Held(SelfMintRefusal::Disabled)),
+        ),
+        (
+            "the redirect begin",
+            begun(redirect_to("https://idp.example.com/authorize")),
+        ),
+        (
+            "the credential form",
+            begun(Begun::Prompt(LoginForm {
+                fields: vec![LoginField {
+                    name: "password".into(),
+                    label: "Password".into(),
+                    kind: FieldKind::Password,
+                    required: true,
+                }],
+            })),
+        ),
+        ("a refused begin", begun(Begun::Refused)),
+        ("the chooser shell", html_no_store(String::new())),
+        ("signed out", signed_out()),
+        ("session expired", session_expired()),
+        ("security check failed", security_check_failed()),
+        ("throttled", too_many_attempts(30)),
+        ("provider unreachable", provider_unreachable(None)),
+        (
+            "declined",
+            *callback_outcome("idp", LoginOutcome::Reject).unwrap_err(),
+        ),
+        (
+            "not found",
+            error_page(StatusCode::NOT_FOUND, "Sign-in method not found", "gone"),
+        ),
+    ]
+}
+
+/// R1: the key page (and every other hosted-login answer) sends `Referrer-Policy: no-referrer`
+/// beside `Cache-Control: no-store`.
+#[test]
+fn every_hosted_login_answer_is_no_store_and_no_referrer() {
+    for (what, resp) in every_hosted_login_answer() {
+        assert_eq!(
+            resp.headers()
+                .get(header::REFERRER_POLICY)
+                .map(|v| v.to_str().unwrap()),
+            Some("no-referrer"),
+            "{what}: the callback URL (code and state) must not leave in a Referer"
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .map(|v| v.to_str().unwrap()),
+            Some("no-store"),
+            "{what}"
+        );
+    }
+}
+
+/// R1: the key is shown in the page body only. No header carries it (no `Location`, no
+/// `Set-Cookie`, no `Refresh`), and no URL on the page (a link, a form action, a source) does.
+#[test]
+fn the_minted_key_is_never_in_a_url_or_a_header() {
+    let resp = issue_page("https://busbar.example.com", "idp", issued());
+    assert_eq!(resp.status(), StatusCode::OK);
+    for (name, value) in resp.headers() {
+        assert!(
+            !value.to_str().unwrap_or("").contains(MINTED_KEY),
+            "the key is in the {name} header"
+        );
+    }
+    assert!(resp.headers().get(header::LOCATION).is_none());
+    assert!(resp.headers().get("refresh").is_none());
+    let body = body_of(resp);
+    assert!(body.contains(MINTED_KEY), "the key is shown on the page");
+    for attribute in ["href=\"", "src=\"", "action=\"", "formaction=\""] {
+        for url in body.split(attribute).skip(1) {
+            let url = url.split('"').next().unwrap_or("");
+            assert!(
+                !url.contains(MINTED_KEY),
+                "the key is in a URL ({attribute}{url}\")"
+            );
+        }
+    }
+    assert!(!body.contains("http-equiv"), "no meta refresh carries it");
+}
+
+/// R1: rendering the key page, writing its audit row and every log line on the way never carry
+/// the key: the issue's `Debug` is redacted, and nothing logged at any level names it.
+#[test]
+fn the_minted_key_is_never_in_a_log_line_or_its_debug() {
+    #[derive(Clone, Default)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let issue = issued();
+        assert!(!format!("{issue:?}").contains(MINTED_KEY), "{issue:?}");
+        tracing::debug!(?issue, "the issue as a log line would show it");
+        let row = key_issued_row("idp", false, &issue);
+        assert!(!format!("{row:?}").contains(MINTED_KEY), "{row:?}");
+        let page = body_of(issue_page("https://busbar.example.com", "idp", issue));
+        assert!(page.contains(MINTED_KEY));
+    });
+    let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        logged.contains("the issue as a log line would show it"),
+        "the capture works: {logged}"
+    );
+    assert!(!logged.contains(MINTED_KEY), "the key was logged: {logged}");
+}
+
+/// R1: a key the hosted login issues (or rotates) is audited `self_serve.mint` / applied under its
+/// subject, never with the key; a refusal is audited by the kernel's self-serve mint, so no other
+/// answer writes this row.
+#[test]
+fn a_minted_key_is_audited_without_the_key() {
+    use busbar_kernel::audit_ring::OUTCOME_APPLIED;
+    for (refresh, verb) in [(false, "issued"), (true, "rotated")] {
+        let row =
+            key_issued_row("idp", refresh, &issued()).expect("an issued key writes one audit row");
+        assert_eq!(row.action, "self_serve.mint");
+        assert_eq!(row.outcome, OUTCOME_APPLIED);
+        assert_eq!(row.principal, "github|4242");
+        assert_eq!(row.resource, "subject:github|4242");
+        assert!(
+            row.message.contains(verb) && row.message.contains("login:idp"),
+            "{row:?}"
+        );
+        assert!(!format!("{row:?}").contains(MINTED_KEY), "{row:?}");
+    }
+    for refused in [
+        SelfKeyIssue::OverCeiling,
+        SelfKeyIssue::NoGrant,
+        SelfKeyIssue::Unbound,
+        SelfKeyIssue::NoGovernance,
+        SelfKeyIssue::Failed,
+    ] {
+        assert!(
+            key_issued_row("idp", false, &refused).is_none(),
+            "{refused:?}"
+        );
+    }
+}
+
+/// R2: the login cookie on the redirect 302 and on the credential form is `__Host-`, `Secure`,
+/// `HttpOnly`, `SameSite=Lax`, `Path=/`, with no `Domain`.
+#[test]
+fn the_login_cookie_is_host_prefixed_secure_http_only_and_lax() {
+    use busbar_contract::auth::{FieldKind, LoginField, LoginForm};
+    for begun in [
+        redirect_to("https://idp.example.com/authorize"),
+        Begun::Prompt(LoginForm {
+            fields: vec![LoginField {
+                name: "password".into(),
+                label: "Password".into(),
+                kind: FieldKind::Password,
+                required: true,
+            }],
+        }),
+    ] {
+        let resp = begin_outcome(
+            &seal(),
+            "idp",
+            None,
+            "https://busbar.example.com",
+            "state".into(),
+            "nonce".into(),
+            false,
+            begun,
+        );
+        let cookie = resp.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(cookie.starts_with("__Host-busbar_login="), "{cookie}");
+        let attributes: Vec<&str> = cookie.split(';').skip(1).map(str::trim).collect();
+        for attribute in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"] {
+            assert!(attributes.contains(&attribute), "{attribute}: {cookie}");
+        }
+        assert!(
+            !attributes
+                .iter()
+                .any(|a| a.to_ascii_lowercase().starts_with("domain")),
+            "{cookie}"
+        );
+    }
+    let cleared = clear_cookie();
+    assert!(cleared.starts_with("__Host-busbar_login=;"), "{cleared}");
+    for attribute in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/", "Max-Age=0"] {
+        assert!(cleared.contains(attribute), "{attribute}: {cleared}");
+    }
+}
+
+/// R2: a sealed STATE that would push the login cookie past 4096 bytes is refused, never
+/// truncated: 502, no `Location`, no `Set-Cookie`. One that fits is sent.
+#[test]
+fn a_sealed_state_over_the_cookie_cap_is_refused_with_no_cookie() {
+    let begin = |sealed_state: String| {
+        begin_outcome(
+            &seal(),
+            "idp",
+            None,
+            "https://busbar.example.com",
+            "state".into(),
+            "nonce".into(),
+            false,
+            Begun::Redirect(RedirectStart {
+                url: "https://idp.example.com/authorize".into(),
+                sealed_state,
+            }),
+        )
+    };
+    let fits = begin("s".repeat(1024));
+    assert_eq!(fits.status().as_u16(), 302);
+    assert!(fits.headers()[header::SET_COOKIE].len() <= LOGIN_COOKIE_MAX_BYTES);
+
+    for size in [LOGIN_COOKIE_MAX_BYTES, 64 * 1024] {
+        let resp = begin("s".repeat(size));
+        assert_eq!(resp.status().as_u16(), 502, "a {size}-byte sealed STATE");
+        assert!(resp.headers().get(header::LOCATION).is_none(), "{size}");
+        assert!(
+            resp.headers().get(header::SET_COOKIE).is_none(),
+            "no cookie at all for a {size}-byte sealed STATE"
+        );
+        assert_branded_error_page(&body_of(resp), "Sign-in unavailable");
+    }
+}
