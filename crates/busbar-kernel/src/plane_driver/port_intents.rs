@@ -2188,6 +2188,29 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             if intents.is_empty() {
                 continue;
             }
+            // MEDIA-ANSWER-FIRST R4, money before the answer: an accept on a session that has not forwarded
+            // binds a port and leads to an answer before any walk judges the unit's money, so the unit's
+            // request-level money gate is judged now, as the hold commit judges it (the unit marked a live
+            // session's, its usage judged again). A dried budget: no media session, no port, and the caller
+            // is answered the budget refusal.
+            if !self.forwarded()
+                && intents.iter().any(
+                    |intent| matches!(intent, Intent::Rendezvous { flags, .. } if *flags == RV_ACCEPT),
+                )
+            {
+                effects.session_live();
+                effects.observed_usage(self.usage());
+                if effects.budget_cut() {
+                    tracing::warn!(
+                        audit = "media_session_refused",
+                        why = "the unit's budget is exhausted before its answer",
+                        "an offer was refused before it was accepted"
+                    );
+                    return Err(SessionError::CoreRefused(
+                        busbar_plugin_abi::fail::refused::R_BUDGET,
+                    ));
+                }
+            }
             rounds += 1;
             if rounds > MAX_ROUNDS {
                 return Err(SessionError::Violation(Violation::IntentStorm));

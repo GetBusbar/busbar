@@ -8,7 +8,9 @@
 //!
 //! The once rules live in [`Once`], the one place that knows whether this session already forwarded or began its
 //! client response: FORWARD (with its wants and EXPECTs) is accepted in the `request` answer or in a
-//! `piece(FROM_CORE)` answer, once, and never after the response began or beside a to-client item. A second or
+//! `piece(FROM_CORE)` answer, once, and never after the response began or beside a to-client item (answer first,
+//! the one exception: while the session holds an accepted rendezvous exchange that is still open, a
+//! `piece(FROM_CORE)` answer after the client response was ended; `Once::forward`). A second or
 //! late FORWARD is handled exactly as an adapter FAULT: the session ends (the handle is dropped, which cancels it)
 //! and the caller learns [`Violation`]; [`super::port_charge::charge`] hands it to the port's `charge` entry, which
 //! charges the image as the loader does for a break its own decode finds (the instance quarantined, `plugin_fault`
@@ -342,7 +344,8 @@ pub enum Origin {
 pub enum Violation {
     /// A second FORWARD.
     SecondForward,
-    /// FORWARD after the client response began, or beside a to-client item.
+    /// FORWARD after the client response began (outside answer first, `Once::forward`), or beside a to-client
+    /// item.
     LateForward,
     /// FORWARD (or a WANT/EXPECT) in an answer that is not a `request` or `piece(FROM_CORE)` answer.
     ForwardOutOfPlace(Origin),
@@ -1047,6 +1050,11 @@ pub struct Once {
     walk: Walk,
     /// A DATA unit's session issued its one credential ([`Once::data_issue`]).
     issued: bool,
+    /// The session holds an accepted media bridge (an exchange it accepted an offer on whose bridge is still
+    /// held), as its task saw it before the plane's current call ([`Task::piece`]).
+    bridge_held: bool,
+    /// The session's one FORWARD came after its client response was complete ([`Once::answers_first`]).
+    answered_first: bool,
 }
 
 impl Once {
@@ -1167,11 +1175,26 @@ impl Once {
         if self.forwarded || here.forward.is_some() {
             return Err(Violation::SecondForward);
         }
-        if self.responded || !here.client.is_empty() || here.head.is_some() {
+        if !here.client.is_empty() || here.head.is_some() {
             return Err(Violation::LateForward);
         }
+        if self.responded && !self.answers_first(origin) {
+            return Err(Violation::LateForward);
+        }
+        self.answered_first = self.responded;
         self.forwarded = true;
         Ok(())
+    }
+
+    /// Answer first (IF plane.rs `piece`, deferred FORWARD after the response, MEDIA-ANSWER-FIRST R1): a FORWARD
+    /// after the client response began is late, except the session's one deferred FORWARD in a
+    /// `piece(FROM_CORE)` answer once that response has been ended, while the session holds an accepted
+    /// rendezvous exchange that is still open (a held bridge). Keyed on the session's state alone: an accept is
+    /// only ever driven on a route that declares it (`Once::media`). Its walk then runs as after any deferred
+    /// FORWARD, with the client response already complete: any later to-client record is
+    /// [`Violation::AfterEnd`].
+    fn answers_first(&self, origin: Origin) -> bool {
+        origin == Origin::Piece(FROM_CORE) && self.ended && self.bridge_held
     }
 
     fn respond(&mut self, here: &Answer) -> Result<(), Violation> {
@@ -2031,6 +2054,9 @@ pub struct Task<'k, K: Calls + ?Sized> {
     messages: bool,
     /// Core told the plane why it ends the session (`P_ENDING`): it is told once ([`Task::ending`]).
     told_ending: bool,
+    /// MEDIA-ANSWER-FIRST R2: a walk of this session admitted a member and served. Until then the session's
+    /// accepted rendezvous exchanges are inert ([`Task::inert`]).
+    member_admitted: bool,
     /// The channels this session holds, by exchange; dropping the task detaches them.
     pub(super) held: Channels,
     /// The answers a resolve stage still has to resolve, reused stage to stage (`Task::resolve`).
@@ -2212,6 +2238,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             usage,
             messages: false,
             told_ending: false,
+            member_admitted: false,
             held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             answers: Vec::new(),
@@ -2274,6 +2301,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             usage,
             messages: false,
             told_ending: false,
+            member_admitted: false,
             held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             answers: Vec::new(),
@@ -2402,6 +2430,91 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         self.once.ended = false;
     }
 
+    /// Answer first: the session's FORWARD came after its client response was complete (a media session's
+    /// deferred FORWARD, `Once::forward`). Its walk can write the client nothing more: a walk that fails ends
+    /// the session in-session, with no second client response.
+    #[must_use]
+    pub(crate) fn answered_first(&self) -> bool {
+        self.once.answered_first
+    }
+
+    /// The session's client response has been ended (its END handed to core).
+    #[must_use]
+    pub(crate) fn response_ended(&self) -> bool {
+        self.once.ended
+    }
+
+    /// The session stated its FORWARD (in its request answer, deferred, or after its response).
+    #[must_use]
+    pub(crate) fn forwarded(&self) -> bool {
+        self.once.forwarded
+    }
+
+    /// The session holds an accepted rendezvous exchange that is still open: an exchange it accepted an offer
+    /// on (`Once::media`) whose bridge is still held.
+    #[must_use]
+    pub(crate) fn holds_accepted(&self) -> bool {
+        self.once.media_accepted.iter().any(|accepted| {
+            self.held
+                .get(accepted)
+                .is_some_and(|held| super::port_channels::Held::rendezvous(&**held))
+        })
+    }
+
+    /// MEDIA-ANSWER-FIRST R2, the inert window: from its accept until a walk of the session admitted a member,
+    /// an accepted rendezvous exchange carries nothing between the caller and the plane but core-written stream
+    /// heads. `true` for such an exchange while no member is admitted.
+    #[must_use]
+    pub(crate) fn inert(&self, exchange: u32) -> bool {
+        !self.member_admitted && self.once.media_accepted.contains(&exchange)
+    }
+
+    /// A walk of this session admitted a member and served: the inert window is over ([`Self::inert`]).
+    pub(crate) fn admit_member(&mut self) {
+        self.member_admitted = true;
+    }
+
+    /// MEDIA-ANSWER-FIRST R3/R5: core ends this session itself after its client response was complete (no
+    /// FORWARD within the window, or a walk that served no member). A plane that stated D_ENDING is handed
+    /// `piece(FROM_CORE, 0, P_ENDING, EndingRec{reason})` once; its answer may carry FACT*, USAGE*, METRIC*,
+    /// AUDIT* only. A to-client record is FAULT ([`Violation::AfterEnd`], the response being complete), as is
+    /// an intent, an upstream record, an EX_MSG, a FORWARD, a wake time or a DETACH
+    /// ([`Violation::BadRecords`]). `Ok(None)`: the plane states no D_ENDING, or was told already.
+    ///
+    /// # Errors
+    /// The plane refused, failed or faulted answering, or answered more than its accounting.
+    pub(crate) fn ending_after_answer(
+        &mut self,
+        reason: u32,
+        effects: &dyn Effects,
+    ) -> Result<Option<Answer>, SessionError> {
+        if !self.calls.ending() || std::mem::replace(&mut self.told_ending, true) {
+            return Ok(None);
+        }
+        let mut rec = [0u8; std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>()];
+        rec[..4].copy_from_slice(&reason.to_le_bytes());
+        let answer = self.piece(
+            FROM_CORE,
+            0,
+            busbar_plugin_abi::plane::P_ENDING,
+            &rec,
+            effects,
+        )?;
+        let accounting_only = answer.client.is_empty()
+            && answer.head.is_none()
+            && answer.forward.is_none()
+            && answer.exchanges.is_empty()
+            && answer.ex_msgs.is_empty()
+            && answer.intents.is_empty()
+            && answer.wake_at.is_none()
+            && answer.detach.is_none();
+        if !accounting_only {
+            self.session = None;
+            return Err(SessionError::Violation(Violation::BadRecords));
+        }
+        Ok(Some(answer))
+    }
+
     pub(crate) fn answered_attempt(&mut self) -> Result<(), SessionError> {
         if let Some(attempt) = self.active_attempt.as_mut() {
             attempt.answered().map_err(|_| SessionError::NotDriven)?;
@@ -2517,6 +2630,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // What the piece says of the walk is known before the plane answers it: an issue in the
         // answer to the far end's END is judged on that END.
         self.once.walk_piece(from, exchange, flags, bytes);
+        // Answer first: whether the session holds an accepted rendezvous exchange now, as the plane answers.
+        self.once.bridge_held = self.holds_accepted();
         let once = &mut self.once;
         let session = self.session.as_mut().ok_or(SessionError::Over)?;
         let mut answer = Answer::for_exchange(exchange);
