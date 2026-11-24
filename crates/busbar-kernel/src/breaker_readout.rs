@@ -36,3 +36,33 @@ pub trait BreakerReadout: Send + Sync {
     /// `None` = no walk serves that member, so no breaker counts it. Reads only; admits nothing.
     fn lane(&self, member: &str) -> Option<LaneReading>;
 }
+
+/// PLUGIN-FAULT-POLICY v3 N8: one plugin instance's breaker as `/metrics` reads it at a scrape. The cells are
+/// the plugin host's, one per instance; the kernel holds none of them and reads them through the root's
+/// installed source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginBreakerReading {
+    /// The kind's manifest word.
+    pub kind: &'static str,
+    /// The configured instance name.
+    pub instance: String,
+    /// 0 closed, 1 probing, 2 open, 3 stopped.
+    pub state: u8,
+    /// Times the instance opened from closed since its lease began.
+    pub trips: u64,
+}
+
+/// Where the plugin instances' breakers are read (installed by the root once; a second installation is
+/// ignored). Read at scrape time only.
+static PLUGIN_BREAKERS: std::sync::OnceLock<fn() -> Vec<PluginBreakerReading>> =
+    std::sync::OnceLock::new();
+
+/// Install where the plugin instances' breakers are read.
+pub fn set_plugin_breakers(read: fn() -> Vec<PluginBreakerReading>) {
+    let _ = PLUGIN_BREAKERS.set(read);
+}
+
+/// Every plugin instance breaker the installed source reports (none before installation).
+pub(crate) fn plugin_breakers() -> Vec<PluginBreakerReading> {
+    PLUGIN_BREAKERS.get().map_or_else(Vec::new, |read| read())
+}

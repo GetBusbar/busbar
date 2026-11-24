@@ -377,7 +377,7 @@ fn entry_of(
 /// `audit_action_catalogue_closed` reads every emitter in the engine's sources and holds this list
 /// equal to what they write.
 /// `store.disconnected` and `store.connected` are the audit flusher's stall and recovery,
-/// `plugin.health` a plugin instance the host quarantined (section 17 engine events).
+/// `plugin.health` one breaker transition of a plugin instance (section 17 engine events; never coalesced).
 /// `keyset.rotated` is not listed: 1.6.0 has no keyset rotation, so nothing could write it
 /// (DES-I-3-376); nor is `signing_key.report`, whose writer left with `POST /signing-key/rotate`
 /// (#306); nor `plugin.reloaded`, which no released version wrote (1.5.5 had no such row): every

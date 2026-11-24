@@ -86,6 +86,10 @@ pub struct Coalescer {
     /// later event of its key folded into its `data.coalesced`, until the queue takes it. At most
     /// one per key, so this is bounded by the key set.
     held: HashMap<(&'static str, String), (EngineEvent, u64)>,
+    /// Transition rows (`engine_transition`) the queue refused, each due on its own, in order: never
+    /// coalesced. Bounded by the transitions a refusing queue meets (each instance moves a few times a
+    /// minute at most: its breaker's cooldown).
+    transitions: Vec<EngineEvent>,
 }
 
 impl Coalescer {
@@ -121,6 +125,12 @@ impl Coalescer {
         let key = (event.action, event.instance.clone().unwrap_or_default());
         let entry = self.held.entry(key).or_insert((event, 0));
         entry.1 = entry.1.saturating_add(folded);
+    }
+
+    /// Keep a transition row the queue refused, in order and apart from every other: a later transition of the
+    /// same instance is never folded into it.
+    fn hold_distinct(&mut self, event: EngineEvent) {
+        self.transitions.push(event);
     }
 
     /// Every held row, to be offered again (each with the events folded into it).
@@ -174,6 +184,27 @@ fn seal(event: EngineEvent, folded: u64) {
     }
 }
 
+/// Write a state TRANSITION as its own row: never coalesced (PLUGIN-FAULT-POLICY v3 N8: two transitions of one
+/// instance in one second are two rows, each with its own state). Cold path only, like [`engine_event`]; a row
+/// the queue refuses is held apart and offered again in order, never folded into another.
+pub fn engine_transition(event: EngineEvent) {
+    if EMITTING.with(Cell::get) {
+        return;
+    }
+    seal_transition(event);
+}
+
+/// Offer a transition row; a refusal holds it apart.
+fn seal_transition(event: EngineEvent) {
+    let node = crate::persistence::boot_identity::live().map(|live| live.node_id());
+    EMITTING.with(|flag| flag.set(true));
+    let queued = try_emit_engine_row(event_row(&event, node.as_deref(), 0));
+    EMITTING.with(|flag| flag.set(false));
+    if !queued {
+        with_coalescer(|c| c.hold_distinct(event));
+    }
+}
+
 /// Offer every held engine row again: the drain freed room.
 pub fn retry_held_events() {
     if EMITTING.with(Cell::get) {
@@ -181,6 +212,9 @@ pub fn retry_held_events() {
     }
     for (event, folded) in with_coalescer(Coalescer::take_held) {
         seal(event, folded);
+    }
+    for event in with_coalescer(|c| std::mem::take(&mut c.transitions)) {
+        seal_transition(event);
     }
 }
 
@@ -301,12 +335,15 @@ pub fn store_connected() -> EngineEvent {
     }
 }
 
-/// `plugin.health`: the live plugin instance `instance` of `kind` changed health state. `data`
-/// carries two closed words (the host's `HealthState` and `HealthCause`, plugin-loader `instance`):
-/// `state`, today `quarantined` (PLUGIN-FAULT-POLICY v3 N8 adds `open`, `probing`, `closed` and
-/// `stopped`, one row per change), and `cause`, today `fault` (an entry broke the interface
-/// contract) or `hung` (an entry passed its watchdog hard limit). A quarantined instance's callers
-/// are answered `Quarantined` until the kernel reopens it. Nothing the plugin said is carried.
+/// `plugin.health`: the live plugin instance `instance` of `kind` changed health state, one row per
+/// transition of its breaker (PLUGIN-FAULT-POLICY v3), written with [`engine_transition`] so no two
+/// are folded. `data` carries two closed words (the host's `HealthState` and `HealthCause`,
+/// plugin-loader `instance`): `state` is `open` (its callers are refused until it recovers by
+/// itself), `probing` (one recovery probe may enter), `closed` (recovered), `stopped` (integrity
+/// evidence: refused until the operator reopens it or a restart) or `reopened` (the operator's
+/// reopen); `cause` is `fault`, `hung`, `integrity`, `cooldown`, `probe`, `returned` or `operator`.
+/// `open` and `stopped` are errors, `probing` a warning, the rest info. Nothing the plugin said is
+/// carried.
 #[must_use]
 pub fn plugin_health(
     kind: &str,
@@ -314,12 +351,17 @@ pub fn plugin_health(
     state: &'static str,
     cause: &'static str,
 ) -> EngineEvent {
+    let (severity, outcome) = match state {
+        "closed" | "reopened" => ("info", None),
+        "probing" => ("warning", Some(OUTCOME_DEGRADED)),
+        _ => ("error", Some(OUTCOME_DEGRADED)),
+    };
     EngineEvent {
         action: "plugin.health",
         kind: Some(kind.to_string()),
         instance: Some(instance.to_string()),
-        severity: "error",
-        outcome: Some(OUTCOME_DEGRADED),
+        severity,
+        outcome,
         message: "a plugin instance changed health state".into(),
         data: format!(
             "{{\"cause\":{},\"state\":{}}}",

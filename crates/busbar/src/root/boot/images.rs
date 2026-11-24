@@ -759,21 +759,38 @@ pub(crate) fn process() -> Result<Arc<ProcessResources>, String> {
                     busbar_contract::kinds::codes::KindCode::Auth,
                 )
             });
+            // PLUGIN-FAULT-POLICY v3 N8: each instance's breaker on /metrics.
+            busbar_kernel::breaker_readout::set_plugin_breakers(plugin_breaker_readings);
             ProcessResources::new().map(Arc::new)
         })
         .clone()
 }
 
-/// ADMIN-API-1.6 section 17: a live plugin instance changed health state (today: the host
-/// quarantined it); one `plugin.health` row with the state and cause words (coalesced per
-/// instance like every engine event).
+/// PLUGIN-FAULT-POLICY v3 N8: the plugin instance breakers as `/metrics` reads them at a scrape.
+fn plugin_breaker_readings() -> Vec<busbar_kernel::breaker_readout::PluginBreakerReading> {
+    busbar_plugin_loader::instance::breaker_views()
+        .into_iter()
+        .map(
+            |view| busbar_kernel::breaker_readout::PluginBreakerReading {
+                kind: view.kind,
+                instance: view.instance.to_string(),
+                state: view.gauge(),
+                trips: view.trips,
+            },
+        )
+        .collect()
+}
+
+/// ADMIN-API-1.6 section 17: a live plugin instance's breaker changed state (PLUGIN-FAULT-POLICY v3);
+/// one `plugin.health` row per transition with the state and cause words, never coalesced (two
+/// transitions in one second are two rows).
 fn plugin_health_row(
     kind: &'static str,
     instance: &str,
     state: busbar_plugin_loader::instance::HealthState,
     cause: busbar_plugin_loader::instance::HealthCause,
 ) {
-    busbar_kernel::audit::events::engine_event(busbar_kernel::audit::events::plugin_health(
+    busbar_kernel::audit::events::engine_transition(busbar_kernel::audit::events::plugin_health(
         kind,
         instance,
         state.word(),
