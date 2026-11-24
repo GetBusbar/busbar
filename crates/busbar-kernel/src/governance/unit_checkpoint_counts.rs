@@ -319,7 +319,7 @@ impl GovState {
             )
         } else {
             let meters = selected_meter_counts(&projection);
-            self.accrue_lanes_targets(
+            let accrued = self.accrue_lanes_targets(
                 &snapshot.targets,
                 &lanes,
                 snapshot.budget_era(),
@@ -330,7 +330,17 @@ impl GovState {
                         .try_accrue_selected(&snapshot.principal, meters)
                 },
                 after_publish,
-            )
+            );
+            // M10 dark seam: the selected meters as accrued (off until SW).
+            if accrued.is_ok() {
+                super::batch::seam::add(|tail| {
+                    for (identity, counts) in selected_meter_counts(&projection) {
+                        super::batch::build::metered(tail, identity, &counts)?;
+                    }
+                    Ok(())
+                });
+            }
+            accrued
         }
     }
 
@@ -381,6 +391,9 @@ impl GovState {
         );
         let mut changes: smallvec::SmallVec<[(usize, &str, BudgetCell); 4]> =
             smallvec::SmallVec::new();
+        // M10 dark seam: the targets this accrual posts counts to (off until SW).
+        let building = super::batch::seam::building();
+        let mut posted: smallvec::SmallVec<[(&str, u64); 4]> = smallvec::SmallVec::new();
         for target in targets {
             let (bucket, window) = (target.bucket(), target.window());
             let index = shards
@@ -455,6 +468,9 @@ impl GovState {
                         cell.last_touch = cell.last_touch.max(now);
                     });
                     changes.push((index, bucket, cell));
+                    if building {
+                        posted.push((bucket, window));
+                    }
                 }
                 continue;
             }
@@ -537,6 +553,9 @@ impl GovState {
                 cell.last_touch = now;
             });
             changes.push((index, bucket, cell));
+            if building {
+                posted.push((bucket, window));
+            }
         }
         // Selected metering returns its shard guard here, retaining the existing budget-before-
         // meter lock order through the final infallible publication of every budget cell.
@@ -548,6 +567,9 @@ impl GovState {
         // Every cell is published and every guard still held: what must follow the counts under
         // the same locks (a settled unit giving back its hold) runs here.
         after_publish();
+        if building {
+            super::batch::seam::add(|tail| super::batch::build::accrued(tail, &posted, lanes, era));
+        }
         Ok(())
     }
 }
