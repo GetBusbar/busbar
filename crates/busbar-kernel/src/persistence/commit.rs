@@ -467,18 +467,31 @@ impl Attempt {
         if answer == NotApplied::Fenced {
             return Step::Resolved(Decision::Fenced);
         }
-        let fails = body.predicates.iter().any(|p| {
-            let value = at(&p.address);
-            match &p.expected {
-                ExpectedValue::Absent => value.is_some(),
-                ExpectedValue::Exact(expected) => value != Some(expected),
+        let holds = |predicate: &busbar_contract::persistence::Predicate| {
+            let value = at(&predicate.address);
+            match &predicate.expected {
+                ExpectedValue::Absent => value.is_none(),
+                ExpectedValue::Exact(expected) => value == Some(expected),
             }
-        });
-        match (fails, proof.no_aba(), answer) {
-            // (e) did not apply and never will.
-            (true, true, _) => Step::Resolved(Decision::ConditionConflict),
+        };
+        let mut fails = false;
+        for predicate in body.predicates.iter().filter(|p| !holds(p)) {
+            fails = true;
+            // §2.3 specifies the legacy intent journal's outcome by namespace.
+            // For an Absent or Exact witness, use the actual value of the failed predicate.
+            let permanent = match proof.kind() {
+                WitnessKind::Value => proof.no_aba(),
+                WitnessKind::Absent | WitnessKind::Exact => {
+                    permanent_conflict(self.info.dataset, predicate, &at)
+                }
+            };
+            if permanent {
+                return Step::Resolved(Decision::ConditionConflict);
+            }
+        }
+        match (fails, answer) {
             // (g) the only case a retry can still change.
-            (false, _, NotApplied::Refused) => Step::Uncertain,
+            (false, NotApplied::Refused) => Step::Uncertain,
             // (f) a domain predicate could return; (h) an evaluated conflict that holds again.
             _ => {
                 self.audit(&crate::diagnostics::STORE_SELF_FENCED_AMBIGUOUS, || {
@@ -520,6 +533,60 @@ impl Attempt {
             inner
         })
     }
+}
+
+/// A mismatching snapshot proves loss only when the observed row cannot reach the
+/// expectation in a later transaction. Missing rows can still be created.
+fn permanent_conflict<'a>(
+    dataset: busbar_contract::persistence::DatasetId,
+    predicate: &busbar_contract::persistence::Predicate,
+    observed: &impl Fn(&Address) -> Option<&'a Secret<Vec<u8>>>,
+) -> bool {
+    use busbar_contract::persistence::control;
+
+    let Some(value) = observed(&predicate.address) else {
+        return false;
+    };
+    let seal = crate::seal::lend();
+    let current = value.expose(&seal);
+    let expected = match &predicate.expected {
+        ExpectedValue::Absent => None,
+        ExpectedValue::Exact(value) => Some(value.expose(&seal).as_slice()),
+    };
+    let at = &predicate.address;
+    if at.namespace == control::NAMESPACE.0 {
+        return match control::Key::decode(&at.key) {
+            Some(control::Key::Dataset) => control::Dataset::decode(current).is_some_and(|now| {
+                now.id == dataset
+                    && expected.is_none_or(|bytes| {
+                        control::Dataset::decode(bytes)
+                            .is_some_and(|wanted| !now.permits_successor(wanted))
+                    })
+            }),
+            Some(control::Key::Writer(_)) => control::Writer::decode(current).is_some_and(|now| {
+                expected.is_none_or(|bytes| {
+                    control::Writer::decode(bytes)
+                        .is_some_and(|wanted| !now.permits_successor(wanted))
+                })
+            }),
+            _ => false,
+        };
+    }
+    if *at == super::first_start::address() {
+        // The first-start owner defines the irreversible parts of this record.
+        return super::first_start::Birth::decode(current, dataset).is_ok_and(|now| {
+            expected.is_none_or(|bytes| {
+                super::first_start::Birth::decode(bytes, dataset).is_ok_and(|wanted| {
+                    !now.permits_successor(&wanted, |owner| {
+                        observed(&super::startup::writer_address(owner))
+                            .and_then(|row| control::Writer::decode(row.expose(&seal)))
+                            .is_some()
+                    })
+                })
+            })
+        });
+    }
+    false
 }
 
 enum Step {
