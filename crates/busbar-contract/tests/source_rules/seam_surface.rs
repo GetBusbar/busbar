@@ -5,7 +5,8 @@
 //! host's own modules, and the split is real. Every module `lib.rs` declares states its side; the
 //! host-side modules are exactly the listed ones; no plugin-facing source names a host-side module
 //! (so a host-side type may change without touching the seam); and a host-side re-export module
-//! holds no definition of its own (so naming it names only `abi/` definitions).
+//! holds no definition of its own (so naming it names only `abi/` definitions). A host-side home
+//! holds definitions moved out of `abi/`, which re-exports them at the old path until it goes.
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
@@ -26,20 +27,19 @@ const HOST_SIDE: &[&str] = &[
 ];
 
 /// Core's names for definitions that still live in `abi/`: re-exports only.
-const HOST_REEXPORTS: &[&str] = &[
-    "digest",
-    "extensions",
-    "measurement",
-    "observe",
-    "rendering",
-    "route",
-];
+const HOST_REEXPORTS: &[&str] = &["extensions", "measurement", "observe", "rendering", "route"];
+
+/// Core's names whose definitions moved out of `abi/` into them; `abi/` re-exports them at the
+/// old path until it is deleted. A plugin-facing module may name one, as it may a re-export module.
+const HOST_HOMES: &[&str] = &["digest"];
 
 const PLUGIN_MARK: &str = " PLUGIN INTERFACE: part of the seam a plugin builds against.";
 const HOST_MARK: &str =
     " HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.";
 const REEXPORT_MARK: &str =
     " HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.";
+const HOME_MARK: &str =
+    " HOST-SIDE HOME: core's own, moved out of `abi/`; not part of the plugin interface.";
 
 fn docs(attrs: &[syn::Attribute]) -> Vec<String> {
     attrs
@@ -71,12 +71,14 @@ fn seam_surface_every_module_states_its_side() {
         }
         let name = m.ident.to_string();
         let docs = docs(&m.attrs);
-        let marks: Vec<&str> = [PLUGIN_MARK, HOST_MARK, REEXPORT_MARK]
+        let marks: Vec<&str> = [PLUGIN_MARK, HOST_MARK, REEXPORT_MARK, HOME_MARK]
             .into_iter()
             .filter(|mark| docs.iter().any(|d| d == mark))
             .collect();
         let want = if HOST_SIDE.contains(&name.as_str()) {
             HOST_MARK
+        } else if HOST_HOMES.contains(&name.as_str()) {
+            HOME_MARK
         } else if HOST_REEXPORTS.contains(&name.as_str()) {
             REEXPORT_MARK
         } else {
@@ -91,7 +93,7 @@ fn seam_surface_every_module_states_its_side() {
         }
         seen.push(name);
     }
-    for listed in HOST_SIDE.iter().chain(HOST_REEXPORTS) {
+    for listed in HOST_SIDE.iter().chain(HOST_REEXPORTS).chain(HOST_HOMES) {
         if !seen.iter().any(|s| s == listed) {
             wrong.push(format!("{SRC}/lib.rs declares no module {listed}"));
         }
@@ -223,6 +225,7 @@ fn seam_surface_plugin_facing_source_names_no_host_side_module() {
         if top == "lib"
             || HOST_SIDE.contains(&top.as_str())
             || HOST_REEXPORTS.contains(&top.as_str())
+            || HOST_HOMES.contains(&top.as_str())
         {
             continue;
         }
