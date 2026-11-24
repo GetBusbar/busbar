@@ -322,7 +322,16 @@ impl AuditPagePlan {
             .read_walk()
             .await
             .map_err(|_| GovernanceError::Store)?;
+        let mut gaps = Vec::new();
         if let Some(base) = walked.base_tail {
+            self.scan = true;
+            self.records.clear();
+            let lost_end = base.chain_seq.min(self.cursor.to);
+            if self.cursor.next_audit <= lost_end {
+                gaps.push(
+                    json!({"from": self.cursor.next_audit.to_string(), "to": lost_end.to_string()}),
+                );
+            }
             self.body["truncated_below_base"] = json!({"base_seq": base.chain_seq.to_string()});
             self.body["retention"]["durable_from"] =
                 json!(base.chain_seq.saturating_add(1).to_string());
@@ -380,7 +389,6 @@ impl AuditPagePlan {
             0
         };
         // Audit positions are monotonic even though the journal also carries non-audit records.
-        let mut gaps = Vec::new();
         for record in &self.records {
             let seq = record.seq();
             if seq < self.cursor.next_audit {

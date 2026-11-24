@@ -81,37 +81,58 @@ struct Rolling {
 
 impl Rolling {
     fn add(&mut self, v: f64, at: Instant, width: Duration, n: u32) {
-        self.count += 1;
+        self.count = self.count.saturating_add(1);
         self.sum += v;
-        let mut spans = self
-            .buckets
-            .iter_mut()
-            .take_while(|(b, _)| at <= *b + width);
-        if let Some((_, s)) = spans.find(|(b, _)| at >= *b && at < *b + width) {
-            s.add(v);
-            return;
-        }
-        if let Some(cutoff) = at.checked_sub(width * n) {
-            self.buckets.retain(|(b, _)| *b > cutoff);
-        }
-        let mut s = Summary::with_defaults();
-        s.add(v);
-        let Some(&(first, _)) = self.buckets.first() else {
-            self.buckets.push((at, s));
-            return;
-        };
-        if at > first {
-            let mut begin = first + width;
-            while at < begin || at >= begin + width {
-                begin += width;
+        if let Some((latest, summary)) = self.buckets.first_mut() {
+            if at >= *latest && at.duration_since(*latest) < width {
+                summary.add(v);
+                return;
             }
-            self.buckets.truncate(n as usize - 1);
-            self.buckets.insert(0, (begin, s));
+        }
+        let begin = match self.buckets.first() {
+            None => at,
+            Some(&(latest, _)) if at >= latest => {
+                let elapsed = at.duration_since(latest);
+                if elapsed >= width.saturating_mul(n) {
+                    self.buckets.clear();
+                    at
+                } else {
+                    // Less than n intervals can have elapsed, so this fits in u32.
+                    let steps = u32::try_from(elapsed.as_nanos() / width.as_nanos())
+                        .expect("elapsed intervals bounded by the window");
+                    latest + width * steps
+                }
+            }
+            Some(&(latest, _)) => {
+                // Concurrent producers can append in a different order from their timestamps.
+                let steps = latest
+                    .duration_since(at)
+                    .as_nanos()
+                    .div_ceil(width.as_nanos());
+                if steps >= u128::from(n) {
+                    return;
+                }
+                let span = width.saturating_mul(u32::try_from(steps).expect("interval in window"));
+                let Some(begin) = latest.checked_sub(span) else {
+                    return;
+                };
+                begin
+            }
+        };
+        self.buckets
+            .retain(|(b, _)| begin.saturating_duration_since(*b) < width.saturating_mul(n));
+        match self.buckets.binary_search_by(|(b, _)| begin.cmp(b)) {
+            Ok(index) => self.buckets[index].1.add(v),
+            Err(index) => {
+                let mut summary = Summary::with_defaults();
+                summary.add(v);
+                self.buckets.insert(index, (begin, summary));
+            }
         }
     }
 
     fn window(&self, now: Instant, width: Duration, n: u32) -> Summary {
-        let cutoff = now.checked_sub(width * n);
+        let cutoff = now.checked_sub(width.saturating_mul(n));
         let mut acc = Summary::with_defaults();
         for (_, s) in self
             .buckets
@@ -361,6 +382,78 @@ fn put(out: &mut Building, kind: u8, key: &Key, lines: Vec<(&str, Option<String>
     zeroize::Zeroize::zeroize(&mut labels);
 }
 
+/// The host owns its exported family and sample names. Check the counter spelling
+/// used by OpenMetrics as well as histogram/summary component names.
+fn append_plugin_families(
+    families: &mut Vec<Family>,
+    mut plugins: Vec<Family>,
+    scope: &mut Option<CaptureScope>,
+) -> Result<(), OutputError> {
+    use busbar_ports::metric::{scalar_family_name, scalar_names_overlap};
+    if plugins.is_empty() {
+        return Ok(());
+    }
+    fn identity(family: &Family) -> (&str, bool) {
+        (&family.name, family.kind == SCRAPE_KIND_COUNTER)
+    }
+    plugins.sort_unstable_by(|a, b| {
+        scalar_family_name(identity(a)).cmp(scalar_family_name(identity(b)))
+    });
+    let mut exclude = |name: &str, counter: bool| {
+        let base = scalar_family_name((name, counter));
+        // Only the same family, its counter sample, or its counter base can collide.
+        let mut check = |stem: &str, suffix: &str| {
+            let compare = |f: &Family| {
+                scalar_family_name(identity(f))
+                    .bytes()
+                    .cmp(stem.bytes().chain(suffix.bytes()))
+            };
+            let start = plugins.partition_point(|f| compare(f).is_lt());
+            for candidate in &mut plugins[start..] {
+                if !compare(candidate).is_eq() {
+                    break;
+                }
+                if scalar_names_overlap(identity(candidate), (name, counter)) {
+                    candidate.samples.clear();
+                }
+            }
+        };
+        check(base, "");
+        if counter {
+            check(base, "_total");
+        }
+        if let Some(short) = base.strip_suffix("_total") {
+            check(short, "");
+        }
+    };
+    for family in families.iter() {
+        let counter = family.kind == SCRAPE_KIND_COUNTER;
+        exclude(&family.name, counter);
+        // Summary component names recur across every label set.
+        let mut components = [None; 4];
+        for sample in &family.samples {
+            let name = sample.name.as_str();
+            if name == family.name || components.contains(&Some(name)) {
+                continue;
+            }
+            if let Some(slot) = components.iter_mut().find(|slot| slot.is_none()) {
+                *slot = Some(name);
+            }
+            exclude(name, counter);
+        }
+    }
+    // Sample projections create a family only when they have an actual sample.
+    plugins.retain(|family| !family.samples.is_empty());
+    plugins.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    for plugin in plugins {
+        if let Some(scope) = scope {
+            scope.grow_vector(families, 1)?;
+        }
+        families.push(plugin);
+    }
+    Ok(())
+}
+
 impl Source {
     #[must_use]
     pub fn new(width: Duration, buckets: std::num::NonZeroU32, gauge_idle: Duration) -> Self {
@@ -395,7 +488,7 @@ impl Source {
             requests,
             process_boot_nonce: process_boot_nonce(),
             gauges_seen: Mutex::default(),
-            width,
+            width: width.max(Duration::from_nanos(1)),
             buckets: buckets.get(),
             gauge_idle,
         }
@@ -515,8 +608,22 @@ impl Source {
         if self.requests.put_with_scope(&mut out, scope)?.is_none() {
             return Ok(None);
         }
-        let help = lock(&self.help);
-        output::finish(out, &help, scope).map(Some)
+        let mut families = output::finish(out, &lock(&self.help), scope)?;
+        if let Some(recorder) = busbar_ports::metric::installed() {
+            let plugins = crate::recorder::try_export_families(
+                recorder,
+                crate::recorder::Scope::Metrics,
+                |_| true,
+                |name, labels, lines| {
+                    if let Some(scope) = scope {
+                        output::series_labels(scope, name, labels.iter().copied(), lines)?;
+                    }
+                    Ok::<_, OutputError>(())
+                },
+            )?;
+            append_plugin_families(&mut families, plugins, scope)?;
+        }
+        Ok(Some(families))
     }
 
     /// Select at most 32 stable lexical identities without constructing the generic scrape.

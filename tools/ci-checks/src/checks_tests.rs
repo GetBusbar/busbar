@@ -254,7 +254,7 @@ fn the_graph_check_finds_a_host_crypto_or_tls_package_and_the_host_feature() {
         "aws-lc-rs",
         "rustls",
         "busbar-contract",
-        "plugin-loader",
+        "busbar-plugin-loader",
         "busbar-plugin-test",
     ] {
         let tree = format!("{banned} v1.0.0 (/x)|\n");
@@ -458,6 +458,25 @@ fn d(x: &Admitted) -> bool { x.plugin.starts_with("sigv4") }
 }
 
 #[test]
+fn identity_constants_are_local_to_their_module_and_block() {
+    let source = r#"const LABEL: &str = "env";
+fn outer(s: &Stamp) {
+    let _ = s.identity == LABEL;
+    { const LABEL: &str = "ordinary"; let _ = s.identity == LABEL; }
+    let _ = s.identity == LABEL;
+}
+mod nested {
+    const LABEL: &str = "memory";
+    fn inner(s: &Stamp) { let _ = s.identity == LABEL; }
+}
+#[cfg(test)] mod fixture { const LABEL: &str = "ordinary"; }
+mod imported { use super::LABEL as TOKEN; fn f(s: &Stamp) { let _ = s.identity == TOKEN; } }
+"#;
+    let sites: Vec<_> = hits(source).into_iter().map(|(line, _)| line).collect();
+    assert_eq!(sites, [3, 5, 9, 12]);
+}
+
+#[test]
 fn a_match_arm_a_matches_macro_and_a_const_at_an_identity_site_are_hits() {
     let source = r#"
 const WORD: &str = "env";
@@ -552,6 +571,11 @@ fn transport_verdict_is_unique_kindless_and_the_only_admission_path() {
         "{:?}",
         transport_findings(&good)
     );
+    let mut malformed = good.clone();
+    malformed.push(("crates/example/src/pending.rs".into(), "fn pending(".into()));
+    let findings = transport_findings(&malformed);
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].contains("crates/example/src/pending.rs:1: syn could not parse"));
     let kind = one(
         "crates/a/src/x.rs",
         "pub fn transport_verdict(kind: u32, tls: u32) -> u32 { 0 }",

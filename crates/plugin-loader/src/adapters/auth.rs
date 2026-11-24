@@ -39,6 +39,7 @@ use busbar_ports::{CallCx, PortError};
 /// The auth port over one instance's proxy.
 pub struct AuthAdapter<N: Needs> {
     proxy: Proxy,
+    metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
     needs: Arc<N>,
     /// The header fields of the image's D_CARRIER items, lowercase (1.6.0: D_CARRIER is the only source).
     cred_headers: Box<[Box<str>]>,
@@ -75,6 +76,7 @@ impl<N: Needs> AuthAdapter<N> {
         let responder = decode_responder(describe)?;
         Ok(AuthAdapter {
             proxy,
+            metrics: None,
             needs,
             cred_headers,
             issued_kind,
@@ -87,6 +89,13 @@ impl<N: Needs> AuthAdapter<N> {
         })
     }
 
+    pub(crate) fn recording(
+        mut self,
+        metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+    ) -> Self {
+        self.metrics = metrics;
+        self
+    }
     pub fn proxy(&self) -> &Proxy {
         &self.proxy
     }
@@ -129,16 +138,17 @@ impl<N: Needs> AuthAdapter<N> {
     ) -> Result<VerifyAnswer, PortError> {
         let a = a.map_err(PortError::Call)?;
         if a.status == Status::OK {
-            if let Some(mask) = self.responder {
-                let status_allowed = mask & method_bit != 0;
-                return decode_respond_ok(a.records(), status_allowed)
-                    .map(VerifyAnswer::Responded)
-                    .map_err(fault);
-            }
-            return match decode_verify_ok(a.records()).map_err(fault)? {
-                VerifyOk::Identity(id) => Ok(VerifyAnswer::Identity(id)),
-                VerifyOk::IssuedWanted(id) => Ok(VerifyAnswer::IssuedWanted(id)),
+            let value = if let Some(mask) = self.responder {
+                let result =
+                    decode_respond_ok(a.records(), mask & method_bit != 0).map_err(fault)?;
+                VerifyAnswer::Responded(result)
+            } else {
+                match decode_verify_ok(a.records()).map_err(fault)? {
+                    VerifyOk::Identity(id) => VerifyAnswer::Identity(id),
+                    VerifyOk::IssuedWanted(id) => VerifyAnswer::IssuedWanted(id),
+                }
             };
+            return super::accepted(&a, self.metrics.as_deref(), value);
         }
         if a.status == Status::REFUSED {
             let (code, text) = a.fail().unwrap_or((0, ""));
@@ -279,7 +289,8 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
             if a.status != Status::OK {
                 return Err(self.plugin_error(&a));
             }
-            decode_login(code, connect, a.records()).map_err(fault)
+            let value = decode_login(code, connect, a.records()).map_err(fault)?;
+            super::accepted(&a, self.metrics.as_deref(), value)
         })
     }
 
@@ -309,7 +320,8 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
             if a.status != Status::OK {
                 return Err(self.plugin_error(&a));
             }
-            decode_outbound(a.records(), framed).map_err(fault)
+            let value = decode_outbound(a.records(), framed).map_err(fault)?;
+            super::accepted(&a, self.metrics.as_deref(), value)
         })
     }
 
@@ -339,7 +351,8 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
             if a.status != Status::OK {
                 return Err(self.plugin_error(&a));
             }
-            enc::decode_frame(a.records(), payload_len).map_err(fault)
+            let value = enc::decode_frame(a.records(), payload_len).map_err(fault)?;
+            super::accepted(&a, self.metrics.as_deref(), value)
         })
     }
 
@@ -364,7 +377,8 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
             if a.status != Status::OK {
                 return Err(self.plugin_error(&a));
             }
-            decode_refresh(a.records()).map_err(fault)
+            let value = decode_refresh(a.records()).map_err(fault)?;
+            super::accepted(&a, self.metrics.as_deref(), value)
         })
     }
 
@@ -394,7 +408,8 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
             if a.status != Status::OK {
                 return Err(self.plugin_error(&a));
             }
-            enc::decode_serve(&a).map_err(fault)
+            let value = enc::decode_serve(&a).map_err(fault)?;
+            super::accepted(&a, self.metrics.as_deref(), value)
         })
     }
 }

@@ -479,12 +479,20 @@ pub const DISK_APPEND_FAILED: u64 = 2;
 /// that takes one verifies it FIRST and REFUSES a ref of another owner, of another generation, or
 /// with a `mac` the kernel did not mint, before any other work. `id == 0` names no handle.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct AuthRef {
     /// The line or binding the kernel minted it for.
     pub id: u64,
     /// The kernel's MAC over (owner, generation, `id`).
     pub mac: u64,
+}
+
+impl std::fmt::Debug for AuthRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthRef")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AuthRef {
@@ -507,12 +515,20 @@ impl AuthRef {
 /// generation, owner, line, `id`): a unit replayed from another request, presented by another owner
 /// or for another line is REFUSED. All zero ([`UnitRef::NONE`]) = no unit yet.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct UnitRef {
     /// The unit.
     pub id: u64,
     /// The kernel's MAC over (request secret, generation, owner, line, `id`).
     pub mac: u64,
+}
+
+impl std::fmt::Debug for UnitRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnitRef")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl UnitRef {
@@ -598,3 +614,16 @@ pub const OUTBOUND_REVOKE: u32 = 3;
 pub const OUTBOUND_PREPARE: u32 = 4;
 /// Publish a reusable sealed request body in host-held connection custody.
 pub const OUTBOUND_PUBLISH_BODY: u32 = 5;
+
+#[cfg(test)]
+mod handle_debug_tests {
+    use super::{AuthRef, UnitRef};
+
+    #[test]
+    fn handles_format_only_the_identifier() {
+        let auth = AuthRef { id: 12, mac: 345 };
+        let unit = UnitRef { id: 12, mac: 345 };
+        assert_eq!(format!("{auth:?}"), "AuthRef { id: 12, .. }");
+        assert_eq!(format!("{unit:?}"), "UnitRef { id: 12, .. }");
+    }
+}

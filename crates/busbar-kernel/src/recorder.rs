@@ -11,6 +11,7 @@ pub use busbar_ports::metric::{
     StagedMetrics, Value, MAX_LABEL_SETS,
 };
 
+#[cfg(test)]
 use crate::snapshot::observe::INSTANCE_LABEL;
 
 /// Core's audit of a plugin's metric refusal (cardinality cap, undeclared id): one operator-visible
@@ -42,62 +43,122 @@ pub fn export_families(
     scope: Scope,
     live: impl Fn(&str) -> bool,
 ) -> Vec<busbar_contract::export_calls::Family> {
-    use busbar_contract::export_calls::codes::{SCRAPE_KIND_COUNTER, SCRAPE_KIND_GAUGE};
-    use busbar_contract::export_calls::{Family as Out, Sample as OutSample};
-    fn instance_of(s: &Sample) -> Option<&str> {
-        s.labels
-            .iter()
-            .find(|(k, _)| k == INSTANCE_LABEL)
-            .map(|(_, v)| v.as_str())
-    }
-    let mut out: BTreeMap<String, Out> = BTreeMap::new();
-    let mut push = |name: String, kind: u8, labels: &[(String, String)], value: f64| {
-        let family = out.entry(name.clone()).or_insert_with(|| Out {
-            name: name.clone(),
-            help: None,
-            unit: None,
-            kind,
-            samples: Vec::new(),
-        });
-        family.samples.push(OutSample {
-            name,
-            labels: labels.to_vec(),
-            value: value.to_string(),
-        });
+    try_export_families(recorder, scope, live, |_, _, _| {
+        Ok::<(), std::convert::Infallible>(())
+    })
+    .unwrap_or_else(|never| match never {})
+}
+
+/// Charge a sample projection before copying its name, labels or values.
+pub(crate) fn try_export_families<E>(
+    recorder: &Recorder,
+    scope: Scope,
+    live: impl Fn(&str) -> bool,
+    mut reserve: impl FnMut(&str, &[(&str, &str)], usize) -> Result<(), E>,
+) -> Result<Vec<busbar_contract::export_calls::Family>, E> {
+    use busbar_contract::export_calls::codes::{
+        SCRAPE_KIND_COUNTER, SCRAPE_KIND_GAUGE, SCRAPE_KIND_UNTYPED,
     };
-    for family in recorder.snapshot(scope) {
-        for sample in family
-            .samples
-            .iter()
-            .filter(|s| instance_of(s).is_some_and(&live))
-        {
-            match sample.value {
-                Value::Counter(v) => {
-                    push(family.name.clone(), SCRAPE_KIND_COUNTER, &sample.labels, v);
-                }
-                Value::Gauge(v) => push(family.name.clone(), SCRAPE_KIND_GAUGE, &sample.labels, v),
-                Value::Summary {
-                    sum,
-                    count,
-                    min,
-                    max,
-                } => {
-                    let named = |suffix: &str| format!("{}_{suffix}", family.name);
-                    push(named("sum"), SCRAPE_KIND_COUNTER, &sample.labels, sum);
-                    // A sample count stays far below 2^53, where an f64 is exact.
-                    push(
-                        named("count"),
-                        SCRAPE_KIND_COUNTER,
-                        &sample.labels,
-                        count as f64,
-                    );
-                    push(named("min"), SCRAPE_KIND_GAUGE, &sample.labels, min);
-                    push(named("max"), SCRAPE_KIND_GAUGE, &sample.labels, max);
+    use busbar_contract::export_calls::{Family as Out, Sample as OutSample};
+    let mut out: BTreeMap<String, Out> = BTreeMap::new();
+    recorder.try_visit_samples(scope, live, |name, labels, value| {
+        reserve(
+            name,
+            labels,
+            if matches!(value, Value::Summary { .. }) {
+                4
+            } else {
+                1
+            },
+        )?;
+        let mut push = |suffix: &str, kind: u8, value: String| {
+            let name = [name, suffix].concat();
+            let family = out.entry(name.clone()).or_insert_with(|| Out {
+                name: name.clone(),
+                help: None,
+                unit: None,
+                kind,
+                samples: Vec::new(),
+            });
+            if family.kind != kind {
+                family.kind = SCRAPE_KIND_UNTYPED;
+            }
+            family.samples.push(OutSample {
+                name,
+                labels: labels
+                    .iter()
+                    .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect(),
+                value,
+            });
+        };
+        match value {
+            Value::Counter(v) => push("", SCRAPE_KIND_COUNTER, v.to_string()),
+            Value::Gauge(v) => push("", SCRAPE_KIND_GAUGE, v.to_string()),
+            Value::Summary {
+                sum,
+                count,
+                min,
+                max,
+            } => {
+                push("_sum", SCRAPE_KIND_COUNTER, sum.to_string());
+                push("_count", SCRAPE_KIND_COUNTER, count.to_string());
+                push("_min", SCRAPE_KIND_GAUGE, min.to_string());
+                push("_max", SCRAPE_KIND_GAUGE, max.to_string());
+            }
+        }
+        Ok(())
+    })?;
+    let aliases: Vec<String> = out
+        .iter()
+        .filter_map(|(name, f)| {
+            let base = name.strip_suffix("_total")?;
+            (f.kind == SCRAPE_KIND_COUNTER
+                && !base.ends_with("_total")
+                && out
+                    .get(base)
+                    .is_some_and(|other| other.kind == SCRAPE_KIND_COUNTER))
+            .then(|| name.clone())
+        })
+        .collect();
+    for canonical in aliases {
+        let base = canonical.strip_suffix("_total").expect("counter alias");
+        let mut alias = out.remove(base).expect("collected counter");
+        let family = out.get_mut(&canonical).expect("collected counter");
+        for mut sample in alias.samples.drain(..) {
+            sample.name.clone_from(&canonical);
+            family.samples.push(sample);
+        }
+    }
+    // Raw names stay distinct for plain text and native exports. If OpenMetrics
+    // normalization alone would identify two of them, use their exact raw names
+    // as untyped families; both sets of samples retain their instance labels.
+    let mut ambiguous = std::collections::BTreeSet::new();
+    for (name, family) in &out {
+        let short = name.strip_suffix("_total").unwrap_or(name);
+        for neighbor in [short, short.strip_suffix("_total").unwrap_or(short)] {
+            if let Some(other) = out.get(neighbor) {
+                if neighbor != name
+                    && busbar_ports::metric::scalar_names_overlap(
+                        (name, family.kind == SCRAPE_KIND_COUNTER),
+                        (neighbor, other.kind == SCRAPE_KIND_COUNTER),
+                    )
+                {
+                    ambiguous.insert(name.clone());
+                    ambiguous.insert(neighbor.to_owned());
                 }
             }
         }
     }
-    out.into_values().collect()
+    for name in ambiguous {
+        out.get_mut(&name).expect("collected family").kind = SCRAPE_KIND_UNTYPED;
+    }
+    for family in out.values_mut() {
+        family
+            .samples
+            .sort_unstable_by(|a, b| a.labels.cmp(&b.labels));
+    }
+    Ok(out.into_values().collect())
 }
 
 #[cfg(test)]
@@ -399,6 +460,46 @@ mod tests {
             export_families(&r, Scope::Hooks, |name| name == "second")[0].kind,
             busbar_contract::export_calls::codes::SCRAPE_KIND_GAUGE
         );
+    }
+
+    #[tokio::test]
+    async fn publication_excludes_staged_instances_outside_the_configured_set() {
+        let r = Recorder::new(audit_refusal);
+        let (sink, stage) =
+            staging(async { r.open_sink(KindCode::Hook, "retired", &[HITS]) }).await;
+        sink.unwrap().record(1, MX_ADD, 1.0, &["a"]);
+        stage.configured(std::iter::empty()).publish(&r);
+        assert!(r.snapshot(Scope::Hooks).is_empty());
+    }
+
+    #[test]
+    fn openmetrics_aliases_keep_distinct_wire_names() {
+        let r = Recorder::new(audit_refusal);
+        let counter = MetricDecl {
+            name: "jobs",
+            ..HITS
+        };
+        let gauge = MetricDecl {
+            name: "jobs_total",
+            id: 2,
+            kind: MX_GAUGE,
+            ..HITS
+        };
+        assert!(matches!(
+            r.declare(KindCode::Hook, "one", &[counter, gauge]),
+            Err(DeclareError::DuplicateSample)
+        ));
+        r.declare(KindCode::Hook, "one", &[counter])
+            .unwrap()
+            .record(1, MX_ADD, 2.0, &["x"]);
+        r.declare(KindCode::Hook, "two", &[gauge])
+            .unwrap()
+            .record(2, MX_SET, 1.0, &["x"]);
+        let out = export_families(&r, Scope::Hooks, |_| true);
+        assert_eq!(out.len(), 2);
+        assert!(out
+            .iter()
+            .all(|f| f.kind == busbar_contract::export_calls::codes::SCRAPE_KIND_UNTYPED));
     }
 
     /// Observations that do not fit their declaration are dropped, not recorded.

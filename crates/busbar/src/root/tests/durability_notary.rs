@@ -435,7 +435,10 @@ async fn ephemeral_journal_is_bounded_after_n_requests() {
             .unwrap();
         assert!(base_seq > 0);
         assert_eq!(page["returned_from"], (base_seq + 1).to_string());
-        assert!(page["gaps"].as_array().unwrap().is_empty());
+        assert_eq!(page["gaps"][0]["from"], "1");
+        assert_eq!(page["gaps"][0]["to"], base_seq.to_string());
+        assert_eq!(page["complete"], false);
+        assert_eq!(page["incomplete"], true);
     }
     let end = task.stop().await.unwrap();
     assert!(end.halted.is_none(), "{:?}", end.halted);
