@@ -94,3 +94,37 @@ async fn a_retirement_pass_does_no_work_for_held_units_that_cannot_retire() {
     );
     assert_eq!(node.terminal_pending(), held.len());
 }
+
+/// M10 SW-A3 (M10-SW-Q1 option 1): on the cold path an admitted native entry retires when the
+/// batch holding its unit's money tail is COMMITTED. Neither of today's receipts stands in for the
+/// commit: a tail handed to the outbox but not yet committed keeps the entry installed, and once
+/// the batch commits nothing else holds it. Dark: the flip wires `ColdMoneyJoin` in place of
+/// `MoneyJoin` in `join_native`.
+#[test]
+fn on_the_cold_path_an_admitted_entry_retires_once_its_batch_commits() {
+    use super::ColdMoneyJoin;
+    assert!(
+        !ColdMoneyJoin {
+            admitted: true,
+            tail_committed: false,
+        }
+        .complete(),
+        "an admitted native entry retired before the batch holding its tail committed"
+    );
+    assert!(
+        ColdMoneyJoin {
+            admitted: true,
+            tail_committed: true,
+        }
+        .complete(),
+        "an admitted native entry whose batch committed was kept installed"
+    );
+    assert!(
+        ColdMoneyJoin {
+            admitted: false,
+            tail_committed: false,
+        }
+        .complete(),
+        "an entry that opened no money waited for a batch"
+    );
+}
