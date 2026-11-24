@@ -335,3 +335,4 @@ BUSBAR-9029	store-prerelease-custody	1.6.0
 BUSBAR-8032	fleet-cap-bucket-refused	1.6.0
 BUSBAR-8033	ledger-total-below-zero	1.6.0
 BUSBAR-8034	money-result-refused	1.6.0
+BUSBAR-8036	money-tail-refused	1.6.0

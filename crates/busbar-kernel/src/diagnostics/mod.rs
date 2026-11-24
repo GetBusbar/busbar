@@ -2168,6 +2168,12 @@ diagnostics! {
         "A money step at the end of a governed unit (a native ordinary terminal transfer, a startup-cancel refund or a boot flush) answered an error. Its money was NOT carried: nothing was charged or refunded by that step, the unit stays installed and the step is retried. Every refusal is counted in busbar_money_results_refused_total{site}, labelled by the site that made the step, and the log line names the site and the unit.",
         "The log line names the site and the unit. A single refusal is retried and needs no action. A sustained rate of busbar_money_results_refused_total means the store or the ledger refuses the write: see the store's own diagnostics.";
 
+    /// One unit's money tail was refused alone by the money writer; its money is not billed.
+    MONEY_TAIL_REFUSED = 8036, Governance, Actionable, "money-tail-refused", "1.6.0", false,
+        "One unit's money tail was refused and its money was not billed",
+        "The money writer refused one unit's money tail on its own: alone it is larger than the store's commit bound (shown by its encoding, or by the store refusing it for size again after accepting a smaller commit), its counts or the node's total with it leave the exact range, it names a refused kind, or its rows are not a valid commit. The unit was already served: its money is NOT billed and nothing of it is written. Every other tail of the batch commits, and the refusal is counted in the money writer's refused tails. The log line names the node, the unit, the reason, every cell with its signed delta, and every metering row with its key, day, lane, provider, group, pricing version and counts.",
+        "Correct the bill from the log line: apply its cells and deltas to the named buckets, and its metering rows under their pricing version. A single refusal needs nothing more. A repeat means one unit's money exceeds the store's commit bound: raise the store's request limit.";
+
     /// A writer that never retired was closed, but its shutdown.drain_incomplete record could not be queued.
     SHUTDOWN_DRAIN_INCOMPLETE_UNRECORDED = 9021, Boot, Actionable, "shutdown-drain-incomplete-unrecorded", "1.6.0", false,
         "A closed writer's shutdown.drain_incomplete record could not be queued (retried)",
