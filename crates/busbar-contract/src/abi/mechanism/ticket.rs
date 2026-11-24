@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! TICKETS, WAKES AND COMPLETION HANDLES — how a call that cannot finish now says so without
+//! THE TICKET: how a host names the request or stream a call belongs to.
 
 /// A ticket: `(slot, generation)`. UNIQUE PER INSTANCE across all workers, so a plugin may key its
 /// per-ticket state by the whole `Ticket`. The encoding of `slot` is HOST-PRIVATE (a host may pack a
@@ -16,14 +16,6 @@ pub struct Ticket {
 }
 
 impl Ticket {
-    /// Every field zero; the same value as [`Ticket::NONE`] (no ticket).
-    pub const ZERO: Self = Self {
-        slot: 0,
-        generation: 0,
-    };
-}
-
-impl Ticket {
     /// No ticket: the call may not pend.
     pub const NONE: Ticket = Ticket {
         slot: 0,
@@ -34,50 +26,5 @@ impl Ticket {
     #[must_use]
     pub const fn is_none(self) -> bool {
         self.generation == 0
-    }
-}
-
-/// A pending host-service result: `(ticket, seq)`, `seq` counting the services one ticket issued.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct CompletionHandle {
-    /// The ticket the service was issued under.
-    pub ticket: Ticket,
-    /// The issue order within the ticket.
-    pub seq: u32,
-    /// Alignment padding.
-    pub _reserved: u32,
-}
-
-impl CompletionHandle {
-    /// Every field zero: no ticket ([`Ticket::NONE`]), sequence zero.
-    pub const ZERO: Self = Self {
-        ticket: Ticket::ZERO,
-        seq: 0,
-        _reserved: 0,
-    };
-}
-
-/// The host's context for one plugin instance: an opaque handle the host verifies on every call.
-///
-/// BUSBAR-1.6.0.md Part 2 #74: no host address crosses the ABI. The handle is the host's own
-/// index for the instance beside a keyed tag over it; the host recomputes the tag on every `wake`,
-/// service, connector and I/O call and refuses a handle it did not mint before anything is read
-/// through it. A plugin copies it and hands it back, and never interprets it. `0` is no context.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HostCtx {
-    /// The host's handle for the instance; never interpreted by a plugin.
-    pub handle: u64,
-}
-
-impl HostCtx {
-    /// No context: what a host hands before it binds one, and what a test double hands.
-    pub const NONE: HostCtx = HostCtx { handle: 0 };
-
-    /// Whether this is [`HostCtx::NONE`].
-    #[must_use]
-    pub const fn is_none(self) -> bool {
-        self.handle == 0
     }
 }

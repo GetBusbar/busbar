@@ -17,7 +17,7 @@
 //! names as pointer + capacity; the bytes of fields and record writes go into the call's `arena`,
 //! and the structs name them by `Span`. Nothing the host needs after the call lives in plugin
 //! memory. Each `out` states `*_written` and `*_needed` per buffer; the short-buffer rule,
-//! with its multi-buffer form, is stated once, on [`OutHead`](crate::abi::mechanism::call::OutHead).
+//! with its multi-buffer form, is stated once, on the legacy `OutHead`.
 //!
 //! BACKPRESSURE IS NOT A SHORT BUFFER: `on_piece`'s reply bytes stream. A full `reply_buf` is READY
 //! with `more = 1` (and at least one byte `emitted`); the kernel flushes, waits for the socket to be
@@ -55,7 +55,7 @@
 //! * SETTINGS — the `settings` blob `validate`, `open` and `refresh` receive has its `rate_card` and
 //!   `fees` keys stripped by the kernel before it crosses (RED-tested at the kernel).
 //! * NEEDS — a plane states its connection needs as `(transport, auth)` per direction in its
-//!   Statement, as every kind does ([`Statement::needs`](crate::abi::mechanism::door::Statement),
+//!   Statement, as every kind does (`Statement::needs`,
 //!   each a `Need`); the kernel instantiates them through the connector.
 //!
 //! CANCEL BILLING — the four 1.5.5 rules, pinned . The lifecycle `cancel`
@@ -155,7 +155,7 @@
 //! | hot-lane `PlaneDecl` / `BuildCtx` | here |
 //! |---|---|
 //! | `abi` (preamble), `size`, `version` | the door: magic, mechanism version, `kind_abi`; [`crate::abi::mechanism::door::KindTailHead::size`] |
-//! | `name` | [`crate::abi::mechanism::door::Statement::name`] |
+//! | `name` | `Statement::name` |
 //! | `section_key` | Statement: the `sections` entry flagged [`SECTION_DECLARING`](crate::abi::mechanism::door::SECTION_DECLARING) |
 //! | `scope` | tail [`PlaneTail::scope`] |
 //! | `label` | tail [`PlaneTail::label`] |
@@ -171,12 +171,12 @@
 //! | `subject_noun`, `admin_noun`, `audit_kind` | tail, same names |
 //! | `signing_domain`, `signing_kid_prefix` | tail, same names |
 //! | `scope_kinds` | tail [`PlaneTail::scope_kinds`] |
-//! | `owned_sections` | [`Statement::sections`](crate::abi::mechanism::door::Statement::sections) |
+//! | `owned_sections` | `Statement::sections` |
 //! | `billable_classes` | tail [`PlaneTail::billable_classes`]; per-call units name them by index |
 //! | `fee_units` | tail [`PlaneTail::fee_units`] |
 //! | `claims` | snapshot `PlaneSnapshot::claims` |
 //! | `admission` | snapshot `PlaneSnapshot::audience` + `PlaneSnapshot::resource_metadata` |
-//! | `metric_families` | [`crate::abi::mechanism::door::Statement::families`] (per-call metrics by index) |
+//! | `metric_families` | `Statement::families` (per-call metrics by index) |
 //! | `served_op_classes` | tail [`PlaneTail::op_classes`]; `ArriveOut::op_class` indexes it |
 //! | `record_kinds` | tail [`PlaneTail::record_kinds`]; `RecordWrite::kind` indexes it |
 //! | (new) chained record framing | tail [`PlaneTail::record_chains`] |
@@ -212,7 +212,7 @@ use crate::caps::ReasonCode;
 /// Admission also requires the current layout fingerprint.
 pub const ABI_VERSION: u32 = crate::abi::versions::PLANE.raw();
 
-/// [`crate::abi::mechanism::lifecycle::CancelOut::disposition`]: the unit was cut after the far end
+/// The legacy `CancelOut::disposition`: the unit was cut after the far end
 pub const CANCEL_OK_PARTIAL: u32 = 1;
 /// The unit failed; nothing is billed.
 pub const CANCEL_FAILED: u32 = 2;
