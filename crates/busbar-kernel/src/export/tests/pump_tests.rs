@@ -2159,3 +2159,46 @@ fn disk_fault_lines_carry_no_record_header_or_request_bytes() {
     check(seen.as_slice(), "7077");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Doctor ruling (g8 O2): a rotation fault line (7075, 7076, 7077) carries the operating system's words in its
+/// `error` field, never an empty one. (The plugin-facing receipt is unchanged: see `host_disk_tests`.)
+#[test]
+fn rotation_fault_lines_carry_the_os_words() {
+    let dir = fault_dir("rotate-words");
+    let file = dir.join("log");
+    let path = file.to_str().unwrap().to_owned();
+    std::fs::write(&file, vec![b'x'; 1024 * 1024]).unwrap();
+    // keep 2 with a non-empty directory in the oldest slot: retention, shift and rename all fail.
+    std::fs::write(format!("{path}.1"), b"previous\n").unwrap();
+    let blocked = std::path::PathBuf::from(format!("{path}.2"));
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("sentinel"), b"retained").unwrap();
+    let (port, _calls) = Double::new(&[x::STREAM_LOGS]);
+    port.answer(Ok(Delivered::Append {
+        dest: 0,
+        bytes: None,
+        accepted: 1,
+    }));
+    let disk = Disk::bound_to(0, &file, 1, 2);
+    let (door, _observer) = observed(port, disk.bound());
+    let seen = captured_fields(|| {
+        door.shared
+            .deliver_set(x::STREAM_LOGS as u8, &retained_lines(1));
+    });
+    for number in ["7075", "7076", "7077"] {
+        let line = seen
+            .iter()
+            .find(|(_, f)| f.iter().any(|(n, v)| n == "number" && v == number))
+            .unwrap_or_else(|| panic!("{number} was raised: {seen:?}"));
+        let error = line
+            .1
+            .iter()
+            .find(|(n, _)| n == "error")
+            .map(|(_, v)| v.as_str());
+        assert!(
+            error.is_some_and(|e| !e.is_empty()),
+            "{number} carries the OS words: {line:?}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
