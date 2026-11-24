@@ -17,9 +17,9 @@ fn lines() -> [&'static [u8]; 3] {
     ]
 }
 
-fn mark(node: u64, position: u64, fill: u8) -> AuditMark {
+fn mark(n: u64, position: u64, fill: u8) -> AuditMark {
     AuditMark {
-        node,
+        node: node(n),
         position,
         hash: [fill; 32],
     }
@@ -35,7 +35,7 @@ fn reply_of(reply: &AuditReply<'_>) -> Reply {
 fn an_audit_batch_round_trips_and_encodes_to_the_same_bytes_every_time() {
     let lines = lines();
     let batch = AuditBatch {
-        node: 7,
+        node: node(7),
         first: 5,
         last: 7,
         prev_hash: [4; 32],
@@ -60,7 +60,7 @@ fn an_audit_batch_round_trips_and_encodes_to_the_same_bytes_every_time() {
             head.prev_hash,
             head.last_hash
         ),
-        (7, 5, 7, [4; 32], [9; 32])
+        (node(7), 5, 7, [4; 32], [9; 32])
     );
     assert_eq!(decoded, lines.to_vec());
 }
@@ -73,7 +73,7 @@ fn a_batch_whose_positions_do_not_match_its_lines_does_not_decode() {
         encode_audit_batch(
             &mut w,
             &AuditBatch {
-                node: 7,
+                node: node(7),
                 first,
                 last,
                 prev_hash: [0; 32],
@@ -95,7 +95,7 @@ fn a_batch_whose_positions_do_not_match_its_lines_does_not_decode() {
     encode_audit_batch(
         &mut w,
         &AuditBatch {
-            node: 7,
+            node: node(7),
             first: 1,
             last: 1,
             prev_hash: [0; 32],
@@ -274,4 +274,51 @@ fn heads_from_an_image_without_the_stream_or_out_of_rule_are_refused() {
     let mut w = Reply::new();
     encode_audit_heads(&mut w, &many).unwrap();
     assert!(audit_heads(Records::new(w.as_bytes()), true).is_err());
+}
+
+/// The 128-bit stable node identity numbered `n`, as the wire carries it (W2).
+fn node(n: u64) -> [u8; 16] {
+    u128::from(n).to_be_bytes()
+}
+
+/// Row 21 W6 (designer 2A 15:27): a batch and an answer Debug-print counts and positions only, never a line
+/// body (subjects, key ids) or a tail.
+#[test]
+fn an_audit_batch_and_its_answers_debug_print_counts_and_positions_only() {
+    let lines = lines();
+    let batch = AuditBatch {
+        node: node(7),
+        first: 5,
+        last: 7,
+        prev_hash: [4; 32],
+        last_hash: [9; 32],
+        lines: &lines,
+    };
+    let bytes: usize = lines.iter().map(|line| line.len()).sum();
+    let printed = format!("{batch:?}");
+    assert_eq!(
+        printed,
+        format!("AuditBatch {{ first: 5, last: 7, lines: 3, bytes: {bytes} }}")
+    );
+    for line in lines {
+        assert!(!printed.contains(&format!("{line:?}")));
+    }
+    let ack = mark(7, 7, 9);
+    assert_eq!(format!("{:?}", AuditReply::Ack(ack)), "Ack { position: 7 }");
+    assert_eq!(
+        format!(
+            "{:?}",
+            AuditReply::Append {
+                dest: 1,
+                tail: b"secret",
+                ack
+            }
+        ),
+        "Append { dest: 1, tail: 6, position: 7 }"
+    );
+    assert_eq!(
+        format!("{:?}", AuditReply::Gap(mark(7, 3, 2))),
+        "Gap { position: 3 }"
+    );
+    assert_eq!(format!("{:?}", AuditReply::NotDurable), "NotDurable");
 }
