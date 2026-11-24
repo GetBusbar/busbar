@@ -2466,14 +2466,15 @@ impl EgressFarEnd<'_> {
         let relays = member_relays
             || matches!(&route.auth, Some(AuthBinding::Configured(binding)) if binding.passthrough);
         if relays && !self.may_relay_caller_credential() {
-            // Counted every time; said and audited once per route per window.
+            // Counted every time; said and audited once per route per window, under the member set the
+            // member was taken from (the fallback's on a spill: UNTRUSTED-HOLD-SET).
             crate::cold::far_end::passthrough_refused(
                 if e.passthrough_admitted {
                     "credential"
                 } else {
                     "plane"
                 },
-                &self.route.member_set,
+                &selected_set,
                 &route.provider,
                 e.clock.now().mono_ns,
             );
@@ -2557,16 +2558,20 @@ impl EgressFarEnd<'_> {
         if !dial_admitted(route.accept.unwrap_or(self.route.accept), url) {
             let destination = split(url).0.rsplit('@').next().unwrap_or_default();
             // TRANSPORT-SECURITY-POLICY §4 "Visibility": every refusal is an audit row, as the connector writes
-            // for a Need (`dest:<host>:<instance>`; the walk's member set is the plane instance's).
+            // for a Need (`dest:<host>:<instance>`). The member set named is the one the member was taken
+            // from, the fallback's on a spill (UNTRUSTED-HOLD-SET: a per-set rule follows the fallback), and
+            // the line names the same resource the row is written under.
+            let resource = crate::cold::far_end::insecure_dial_resource(destination, &selected_set);
             crate::audit_ring::AUDIT.record_by(
                 INSECURE_TRANSPORT_REFUSED,
-                &crate::cold::far_end::insecure_dial_resource(destination, &self.route.member_set),
+                &resource,
                 crate::audit_ring::OUTCOME_REJECTED,
                 "system",
             );
             tracing::warn!(
                 action = INSECURE_TRANSPORT_REFUSED,
                 destination,
+                resource = %resource,
                 "an upstream dial was refused: no insecure_transport acceptance covers it"
             );
             self.lock().unsent = Some(RefusalCode::UnsentOpenRefused);
@@ -4073,15 +4078,36 @@ impl Drop for EgressFarEnd<'_> {
 }
 
 impl FarEnd for EgressFarEnd<'_> {
+    /// The member's wait is its breaker cell's cooldown, and the cell is the member set's the member was
+    /// taken from: the request's own, else one the walk spilled into (`on_exhausted: fallback`;
+    /// UNTRUSTED-HOLD-SET: a per-set rule follows the fallback).
     fn member_wait(&self, token: &Pass<Route>, member: &str) -> Option<u32> {
-        let member_set = self.egress.member_sets.get(&self.route.member_set)?;
-        let at = member_set
-            .members()
-            .iter()
-            .find(|m| super::route::operator_name(m.name.as_bytes()) == member.as_bytes())?;
+        let own = self.route.member_set.as_str();
+        let held_by = |set: &MemberSet| {
+            set.members()
+                .iter()
+                .find(|m| super::route::operator_name(m.name.as_bytes()) == member.as_bytes())
+                .map(|m| m.destination)
+        };
+        let w = self.lock();
+        let ctx = w.walk.ctx();
+        let found = self
+            .egress
+            .member_sets
+            .get(own)
+            .and_then(|set| held_by(set).map(|d| (set, d)))
+            .or_else(|| {
+                self.egress
+                    .member_sets
+                    .iter()
+                    .filter(|(name, _)| name.as_str() != own && ctx.is_set_visited(name.as_str()))
+                    .find_map(|(_, set)| held_by(set).map(|d| (set, d)))
+            });
+        drop(w);
+        let (member_set, destination) = found?;
         let left = self.breaker().cooldown_remaining(
             &member_set.name,
-            at.destination,
+            destination,
             secs_of(self.egress.clock.now()),
             token,
         );
