@@ -1335,7 +1335,12 @@ impl Registry {
         &self,
         s: &InstanceSpec<'_>,
     ) -> BoxFut<'_, Result<Vec<DeclaredEndpoint>, OpenError>> {
-        self.check_endpoints_with_refs(s, &(Arc::new(chains::DeniedRefs) as Arc<dyn RefSource>))
+        // `--validate` opens no secret source: a private-reach host only a secret reference names is judged at open.
+        self.check_endpoints_as(
+            s,
+            &(Arc::new(chains::DeniedRefs) as Arc<dyn RefSource>),
+            chains::Unresolved::Defer,
+        )
     }
 
     pub fn check_endpoints_with_refs(
@@ -1343,18 +1348,34 @@ impl Registry {
         s: &InstanceSpec<'_>,
         refs: &Arc<dyn RefSource>,
     ) -> BoxFut<'_, Result<Vec<DeclaredEndpoint>, OpenError>> {
+        self.check_endpoints_as(s, refs, chains::Unresolved::Refuse)
+    }
+
+    fn check_endpoints_as(
+        &self,
+        s: &InstanceSpec<'_>,
+        refs: &Arc<dyn RefSource>,
+        unresolved: chains::Unresolved,
+    ) -> BoxFut<'_, Result<Vec<DeclaredEndpoint>, OpenError>> {
         let refs = Arc::clone(refs);
         let owned = OwnedSpec::new(s);
         Box::pin(async move {
             let spec = owned.spec();
             match self.entry_of(spec.identity).map(|e| e.described.kind) {
-                Some(KindCode::Store) => self.dry_run::<k::Store>(&spec, &*refs).await,
-                Some(KindCode::Secret) => self.dry_run::<k::Secret>(&spec, &*refs).await,
-                Some(KindCode::Auth) => self.dry_run::<k::Auth>(&spec, &*refs).await,
-                Some(KindCode::Hook) => self.dry_run::<k::Hook>(&spec, &*refs).await,
-                Some(KindCode::Export) => self.dry_run::<k::Export>(&spec, &*refs).await,
-                Some(KindCode::Plane) => self.dry_run::<k::Plane>(&spec, &*refs).await,
-                Some(KindCode::Transport) => self.dry_run::<k::Transport>(&spec, &*refs).await,
+                Some(KindCode::Store) => self.dry_run::<k::Store>(&spec, &*refs, unresolved).await,
+                Some(KindCode::Secret) => {
+                    self.dry_run::<k::Secret>(&spec, &*refs, unresolved).await
+                }
+                Some(KindCode::Auth) => self.dry_run::<k::Auth>(&spec, &*refs, unresolved).await,
+                Some(KindCode::Hook) => self.dry_run::<k::Hook>(&spec, &*refs, unresolved).await,
+                Some(KindCode::Export) => {
+                    self.dry_run::<k::Export>(&spec, &*refs, unresolved).await
+                }
+                Some(KindCode::Plane) => self.dry_run::<k::Plane>(&spec, &*refs, unresolved).await,
+                Some(KindCode::Transport) => {
+                    self.dry_run::<k::Transport>(&spec, &*refs, unresolved)
+                        .await
+                }
                 None => Err(OpenError::Unknown(format!(
                     "{}: no admitted plugin answers to module {}",
                     spec.name, spec.identity
@@ -1424,9 +1445,14 @@ impl Registry {
                 return Ok(false);
             }
             let spec = owned.spec();
-            self.dry_run_with::<k::Auth>(&spec, &*refs, chains::Secrets::Resolved)
-                .await
-                .map(|_| true)
+            self.dry_run_with::<k::Auth>(
+                &spec,
+                &*refs,
+                chains::Secrets::Resolved,
+                chains::Unresolved::Refuse,
+            )
+            .await
+            .map(|_| true)
         })
     }
 
@@ -3144,7 +3170,7 @@ mod legacy_class_tests;
 mod route_auth_tests;
 
 /// OPERATOR-INFRASTRUCTURE R1: private-reach CHECK endpoints against the operator-written settings.
-mod operator_hosts;
+pub(crate) mod operator_hosts;
 
 #[cfg(test)]
 mod operator_hosts_tests;

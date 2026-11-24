@@ -29,6 +29,7 @@ use busbar_plugin_abi::records::tag;
 use busbar_ports::binder::{BindError, NetworkEndpoint, RefSource};
 
 use super::{DeclaredEndpoint, InstanceSpec, OpenError, Registry};
+use crate::chains::Unresolved;
 
 /// A host as the rule compares it.
 #[derive(PartialEq, Eq)]
@@ -142,21 +143,37 @@ fn unresolvable(name: &str, pointer: &str) -> OpenError {
     )
 }
 
+/// What the bind of one instance-to-be hands the R1 judgement: its id and slot, the bound bag, the `RefSource` it
+/// resolved through, and what an unresolvable reference does.
+pub(crate) struct Bind<'a> {
+    pub(crate) id: u64,
+    pub(crate) slot: u32,
+    pub(crate) bound: &'a [u8],
+    pub(crate) refs: &'a dyn RefSource,
+    pub(crate) unresolved: Unresolved,
+}
+
 impl Registry {
     /// OPERATOR-INFRASTRUCTURE R1 at CHECK, after the DRY_RUN answer and before the freeze: the plain strings of
     /// the operator-written settings first; then, for any endpoint still unnamed, each reference the operator
     /// wrote, by its resolved value. `bound` is the bag the bind produced for instance `id` (D_REF_PATH values
     /// resolved in it, D_SECRET_PATH positions as `{"$secret": n}` handles); `refs` and `slot` are the ones that
-    /// bind resolved through. The earliest point where the declared endpoints and the resolution meet.
+    /// bind resolved through. The earliest point where the declared endpoints and the resolution meet. A reference
+    /// `refs` cannot resolve refuses as the binder does, unless `unresolved` is `Defer` (`--validate`, which opens
+    /// no secret source): then an endpoint still unnamed is left to the open, which judges it before any dial.
     pub(crate) async fn judge_operator_reach(
         &self,
         s: &InstanceSpec<'_>,
-        id: u64,
-        slot: u32,
-        bound: &[u8],
-        refs: &dyn RefSource,
+        bind: Bind<'_>,
         declared: &[DeclaredEndpoint],
     ) -> Result<(), OpenError> {
+        let Bind {
+            id,
+            slot,
+            bound,
+            refs,
+            unresolved,
+        } = bind;
         let module = self
             .resolve_module(s.identity)
             .map_or(s.identity, |(identity, _, _)| identity);
@@ -200,6 +217,7 @@ impl Registry {
             };
             walk.node(&doc, &mut Vec::new());
         }
+        let mut deferred = false;
         for (pointer, handle) in handles {
             if open.is_empty() {
                 break;
@@ -214,13 +232,18 @@ impl Registry {
             let binding = COMPARISON_BINDING
                 .checked_add(handle)
                 .ok_or_else(|| unresolvable(s.name, &pointer))?;
-            let value: SecureVec = refs
-                .resolve(id, slot, binding, &reference)
-                .await
-                .ok_or_else(|| unresolvable(s.name, &pointer))?;
+            let resolved: Option<SecureVec> = refs.resolve(id, slot, binding, &reference).await;
+            let Some(value) = resolved else {
+                if unresolved == Unresolved::Defer {
+                    deferred = true;
+                    continue;
+                }
+                return Err(unresolvable(s.name, &pointer));
+            };
             strike(value.as_slice(), &mut open);
         }
-        if open.is_empty() {
+        // Deferred: a reference `--validate` could not resolve may name what is still unnamed; the open judges it.
+        if open.is_empty() || deferred {
             Ok(())
         } else {
             Err(refusal(s.name, module))
