@@ -56,10 +56,12 @@ fn a2_another_generation_is_stated_as_another_generation() {
 
 #[test]
 fn a3_a_unit_is_audited_once() {
-    assert!(first_for_unit(9_000_001));
+    let one = AdmittedHead::new(http::HeaderMap::new());
+    let again = one.clone();
+    assert!(one.first_audit());
     assert!(
-        !first_for_unit(9_000_001),
+        !again.first_audit(),
         "a second attempt of one unit says nothing"
     );
-    assert!(first_for_unit(9_000_002));
+    assert!(AdmittedHead::new(http::HeaderMap::new()).first_audit());
 }

@@ -151,19 +151,37 @@ pub fn presented<'h>(carrier: &CallerCarrier, head: &'h http::HeaderMap) -> Opti
 /// the one resolution point. Shared by the request's attempts; dropped with the unit. Its `Debug` prints
 /// presence only.
 #[derive(Clone)]
-pub struct AdmittedHead(std::sync::Arc<http::HeaderMap>);
+pub struct AdmittedHead(std::sync::Arc<AdmittedInner>);
+
+/// The captured lines, and the unit's one-time audit latch (a fact of the unit, held on it).
+struct AdmittedInner {
+    head: http::HeaderMap,
+    audited: std::sync::atomic::AtomicBool,
+}
 
 impl AdmittedHead {
     /// The captured lines, held as `head` holds them.
     #[must_use]
     pub fn new(head: http::HeaderMap) -> Self {
-        Self(std::sync::Arc::new(head))
+        Self(std::sync::Arc::new(AdmittedInner {
+            head,
+            audited: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+
+    /// Whether this is the first time the unit asks to be audited (sets the latch; no lock).
+    #[must_use]
+    pub fn first_audit(&self) -> bool {
+        !self
+            .0
+            .audited
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
     }
 
     /// The captured lines, for the one resolution point.
     #[must_use]
     pub fn head(&self) -> &http::HeaderMap {
-        &self.0
+        &self.0.head
     }
 }
 
@@ -557,56 +575,26 @@ pub fn audit_resource(unit: u64, key: Option<&FingerprintKey>, value: &[u8]) -> 
     out
 }
 
-/// How many recent units the once-per-unit latch remembers.
-const AUDITED_UNITS: usize = 8192;
-
-/// The recent units already audited: a unit's later attempts say nothing again. Bounded; the oldest is forgotten.
-static AUDITED: std::sync::Mutex<
-    Option<(
-        std::collections::HashSet<u64>,
-        std::collections::VecDeque<u64>,
-    )>,
-> = std::sync::Mutex::new(None);
-
-/// Whether this is the first time `unit` asks to be audited.
-fn first_for_unit(unit: u64) -> bool {
-    let mut held = AUDITED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (seen, order) = held.get_or_insert_with(Default::default);
-    if !seen.insert(unit) {
-        return false;
+/// Boot, after the deployment keyset is bound: one warning when no fingerprint key is held (Caller-source units are
+/// then audited as `source=caller` with no fingerprint, never a per-process stand-in). Said once, no code.
+pub fn warn_if_no_fingerprint_key() {
+    if FINGERPRINT_KEY.get().is_none() {
+        tracing::warn!(
+            "this node holds no deployment keyset: Caller-source units are audited as source=caller without a fingerprint"
+        );
     }
-    order.push_back(unit);
-    if order.len() > AUDITED_UNITS {
-        if let Some(old) = order.pop_front() {
-            seen.remove(&old);
-        }
-    }
-    true
 }
 
 /// THE ONE AUDIT ROW OF A CALLER-SOURCE UNIT, written where its key is in hand (the resolution point), once per
-/// unit: `source=caller`, and the keyed fingerprint with its generation. Only here: never a metric label, a log
-/// line, a usage row or an error text. No deployment key: no fingerprint, and one warning said once.
-pub fn audit_unit(unit: u64, value: &[u8]) {
-    if !first_for_unit(unit) {
-        return;
-    }
+/// unit (the latch is [`AdmittedHead::first_audit`]): `source=caller`, and the keyed fingerprint with its generation. Only here: never a metric label, a log
+/// line, a usage row or an error text. No deployment key: no fingerprint (the boot said so, [`warn_if_no_fingerprint_key`]).
+pub fn audit_unit(unit: u64, value: &[u8], principal: &str) {
     let key = FINGERPRINT_KEY.get();
-    if key.is_none() {
-        static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| {
-            tracing::warn!(
-                "this node holds no deployment keyset: Caller-source units are audited as source=caller without a fingerprint"
-            );
-        });
-    }
     crate::audit::auditlog::emit_unit_row_now(
         CALLER_CREDENTIAL_USED,
         &audit_resource(unit, key, value),
         crate::audit_ring::OUTCOME_APPLIED,
-        "system",
+        principal,
     );
 }
 
