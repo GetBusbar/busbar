@@ -2812,3 +2812,7 @@ mod applied_key_outcomes;
 #[cfg(test)]
 #[path = "tests/key_answer_wipe_tests.rs"]
 mod key_answer_wipe_tests;
+
+#[cfg(test)]
+#[path = "tests/key_grant_generated_tests.rs"]
+mod key_grant_generated_tests;

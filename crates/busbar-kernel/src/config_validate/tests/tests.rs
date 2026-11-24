@@ -1400,6 +1400,64 @@ fn test_auth_policy_ceiling_plane_grant_rules() {
     );
 }
 
+/// GENERIC-MEMBERS (SECURITY): `allowed_pools` is the generated grant of the plane whose root term is
+/// `pools`, and of no other. With no loaded plane declaring that root term, a role binding or a mint
+/// ceiling carrying it names no grant and is refused, as every unknown grant field is: it never sits inert
+/// (granting nothing silently) and never reads as a grant of every member set.
+#[test]
+fn allowed_pools_with_no_plane_declaring_it_is_refused() {
+    let judged = |binding: &str| {
+        let yaml = format!(
+            "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {binding}\n"
+        );
+        let mut cfg = make_root_cfg(HashMap::new());
+        cfg.auth = Some(parse_auth(&yaml));
+        validate(&cfg)
+    };
+    for binding in [
+        "{ allowed_pools: [a] }",
+        "{ allowed_pools: [] }",
+        "{ allowed_pools: ['*'] }",
+    ] {
+        let errs = judged(binding).expect_err(&format!("{binding} must be refused"));
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("role_bindings.anonymous.*.allowed_pools")
+                    && e.contains("BUSBAR-3114")),
+            "{binding}: {errs:?}"
+        );
+    }
+
+    let ceiling: config::MintCeilingCfg =
+        busbar_contract::yaml::from_str("allowed_pools: [growth]\n").expect("a ceiling parses");
+    let mut ceilings = std::collections::BTreeMap::new();
+    ceilings.insert("app-admin".to_string(), ceiling);
+    let errs = policy_errors(&root_with_auth_policy(config::AuthPolicyCfg {
+        mint_ceilings: ceilings,
+        ..Default::default()
+    }));
+    assert!(
+        errs.iter().any(
+            |e| e.contains("auth.policy.mint_ceilings.app-admin.allowed_pools")
+                && e.contains("names no loaded plane's grant")
+        ),
+        "a ceiling grant naming no loaded plane must fail validation: {errs:?}"
+    );
+
+    // Once a loaded plane declares the root term `pools` with the kind `pool`, the same field is its grant.
+    let checked: [Box<str>; 1] = ["pool".into()];
+    crate::plane_driver::port_routes::declare_described_kinds(Some("pools"), &[], &[], &checked);
+    assert!(
+        judged("{ allowed_pools: [a] }").is_ok(),
+        "{:?}",
+        judged("{ allowed_pools: [a] }")
+    );
+    assert_eq!(
+        crate::governance::plane_grant_kinds("allowed_pools"),
+        Some(vec!["pool".to_owned()])
+    );
+}
+
 #[test]
 fn test_auth_policy_valid_block_passes() {
     let mut ceilings = std::collections::BTreeMap::new();
