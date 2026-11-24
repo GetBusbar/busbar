@@ -20,14 +20,6 @@ pub struct BillableClass {
     pub family: AbiStr,
 }
 
-impl BillableClass {
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self {
-        class: AbiStr::ZERO,
-        family: AbiStr::ZERO,
-    };
-}
-
 /// Legacy plane-only estimate; rejected by common measurement batches.
 pub const UNITS_ESTIMATED: u32 = 0;
 /// A factual whole-unit report; pricing and attribution belong to the host.
@@ -107,13 +99,6 @@ impl UnitCount {
             }
         })
     }
-
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self {
-        class: 0,
-        source: 0,
-        amount: 0,
-    };
 }
 
 /// A bounded cumulative report. `revision` echoes the host's input cursor; it grants no authority.

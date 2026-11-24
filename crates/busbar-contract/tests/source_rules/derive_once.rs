@@ -38,12 +38,6 @@ const SEALED: &[Sealed] = &[
         why: "a unit's plane admission: only `Derived::admission` resolves it",
     },
     Sealed {
-        name: "stripped",
-        self_ty: Some("Head"),
-        owner: "crates/busbar-kernel/src/inbound/handin.rs",
-        why: "the stripped original: only `handin_state_matches` derives it",
-    },
-    Sealed {
         name: "verified",
         self_ty: Some("CallerCredential"),
         owner: "crates/busbar-kernel/src/auth/caller_credential.rs",
@@ -53,16 +47,10 @@ const SEALED: &[Sealed] = &[
 
 /// Derivations with exactly one production call site (method name, why the one site is the
 /// owner).
-const ONE_SITE: &[(&str, &str)] = &[
-    (
-        "admission_on",
-        "a non-peer continuation call's own head, earlier strips applied (not the unit's original)",
-    ),
-    (
-        "extract_client_token",
-        "a plain HTTP admin request with no inbound unit, so no `Derived` record",
-    ),
-];
+const ONE_SITE: &[(&str, &str)] = &[(
+    "extract_client_token",
+    "a plain HTTP admin request with no inbound unit, so no `Derived` record",
+)];
 
 const ROOTS: &[&str] = &[
     "crates/busbar-kernel/src",
@@ -228,8 +216,8 @@ fn the_derive_once_scan_sees_a_planted_second_definition_and_call() {
     let planted: syn::File = syn::parse_str(
         "pub(crate) fn header_map(head: &Head) -> HeaderMap { todo!() }\n\
          impl Listener { fn admission(&self, head: &Head) -> Option<A> { None } }\n\
-         fn f(l: &Listener, h: &Head) { l.admission_on(h); l.admission_on(h); }\n\
-         #[cfg(test)] mod tests { fn g(l: &Listener, h: &Head) { l.admission_on(h); } }",
+         fn f(l: &Listener, h: &Head) { l.extract_client_token(h); l.extract_client_token(h); }\n\
+         #[cfg(test)] mod tests { fn g(l: &Listener, h: &Head) { l.extract_client_token(h); } }",
     )
     .unwrap();
     let (found, calls) = scan(&[Source {

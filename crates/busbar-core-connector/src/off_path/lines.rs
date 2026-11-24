@@ -1,64 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! What the carrier, the host's I/O, the reuse sets, the process's connector, member programs, held
-//! spawn environments and the child job build off the request path: a program's spawn arrays, the
-//! handle table's segments and an owner's reap, the reuse sets' shards, idle sweep and owner release,
-//! the boot proxy posture, the node's own ports, a member's lease tail and spawn dial, a program's
-//! resolved environment, the Windows system directory and a helper's private directory.
-
-/// A held environment's references as a debug line names them: each name and its reference's
-/// source, never a value. Rendered only into a debug line.
-pub(crate) fn described_refs(
-    refs: &[(String, busbar_contract::secret_ref::SecretRef)],
-) -> Vec<String> {
-    refs.iter()
-        .map(|(name, reference)| format!("{name} = {}", reference.describe()))
-        .collect()
-}
-
-/// A program's environment references, held for its spawns: copied once, at load.
-pub(crate) fn held_refs(
-    refs: &[(String, busbar_contract::secret_ref::SecretRef)],
-) -> Vec<(String, busbar_contract::secret_ref::SecretRef)> {
-    refs.to_vec()
-}
-
-/// Every reference of a program's environment resolved through `secrets`: at load and at config
-/// time (a reload or the refresher's renewal), off every request path. A refusal's reason is made
-/// shared text here, once, so every spawn it later refuses shares the words.
-pub(crate) fn resolve_spawn_env(
-    refs: &[(String, busbar_contract::secret_ref::SecretRef)],
-    secrets: Option<crate::spawn_env::SpawnSecretFn>,
-    scope: &busbar_contract::config_time::ConfigScope,
-) -> Result<Vec<(String, busbar_contract::redacted::Secret<String>)>, busbar_contract::kept::Text> {
-    let shared = |why: String| busbar_contract::kept::Text::from(std::sync::Arc::<str>::from(why));
-    let mut env = Vec::with_capacity(refs.len());
-    for (name, reference) in refs {
-        let secret = secrets.ok_or_else(|| {
-            shared(format!(
-                "the program's environment `{name}` is a secret reference and no secret \
-                 resolver is installed"
-            ))
-        })?;
-        let value = reference
-            .resolve_template(&|r| secret(r, scope))
-            .map_err(|e| {
-                shared(format!(
-                    "the program's environment `{name}` ({}) did not resolve: {e}",
-                    reference.describe()
-                ))
-            })?;
-        env.push((name.clone(), value));
-    }
-    Ok(env)
-}
-
-/// When a held environment the refresher keeps is first due: one lease after its load, which has
-/// just resolved it.
-pub(crate) fn first_spawn_env_due() -> std::time::Instant {
-    std::time::Instant::now() + crate::spawn_env::SPAWN_ENV_LEASE
-}
+//! What the carrier, the host's I/O, the reuse sets, the process's connector, member programs and
+//! the child job build off the request path: a program's spawn arrays, the handle table's segments
+//! and an owner's reap, the reuse sets' shards, idle sweep and owner release, the boot proxy
+//! posture, the node's own ports, a member's lease tail and spawn dial, the Windows system directory
+//! and a helper's private directory.
 
 // The reuse sets are made once per connector and their posture replaced only by bootstrap recovery or a
 // config commit: off the request path (callers: the connector's construction and its `pooling`
@@ -176,46 +123,4 @@ pub(crate) fn private_directory(
     // Protected DACL: only owner rights; children inherit that restriction.
     let sddl: Vec<u16> = "D:P(A;OICI;FA;;;OW)".encode_utf16().chain([0]).collect();
     create(&path, &sddl)
-}
-
-// A held environment is loaded when its program is declared, at a config commit, and a debug line is no
-// request's: both off the request path (callers of `load`: the connector's program declaration and member
-// programs' declaration).
-impl crate::spawn_env::HeldEnv {
-    /// `refs` RESOLVED NOW through `secrets` (the resolver the connector was handed; `None`
-    pub fn load(
-        refs: &[(String, busbar_contract::secret_ref::SecretRef)],
-        secrets: Option<crate::spawn_env::SpawnSecretFn>,
-        scope: &busbar_contract::config_time::ConfigScope,
-    ) -> Result<Self, &'static str> {
-        if refs.is_empty() {
-            return Ok(Self::written_only());
-        }
-        let held = Self(std::sync::Arc::new(crate::spawn_env::SpawnEnv {
-            refs: held_refs(refs),
-            secrets,
-            held: arc_swap::ArcSwap::from_pointee(crate::spawn_env::resolve(refs, secrets, scope)),
-            reloading: std::sync::Mutex::new(()),
-        }));
-        // An environment that cannot be kept fresh is not held: the declaration that asked for
-        // it is refused, and the reason is said here (the declaration's own error carries none).
-        if let Err(why) = crate::spawn_env::keep(&held.0) {
-            tracing::error!(
-                reason = why,
-                "a program's environment cannot be kept fresh; its declaration is refused"
-            );
-            return Err(why);
-        }
-        Ok(held)
-    }
-}
-
-impl std::fmt::Debug for crate::spawn_env::HeldEnv {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let refs = described_refs(&self.0.refs);
-        f.debug_struct("HeldEnv")
-            .field("refs", &refs)
-            .field("resolved", &self.0.held.load().0.is_ok())
-            .finish()
-    }
 }

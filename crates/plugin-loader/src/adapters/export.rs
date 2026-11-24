@@ -464,8 +464,7 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
 }
 
 /// The OK answer of `render`: exactly one CONTENT_TYPE and exactly one BODY, in either order; METRIC
-/// records are passed over; anything else is a contract break. The one grammar of a render answer: the
-/// adapter and the conformance suite both judge with it (`validate::export`).
+/// records are passed over; anything else is a contract break. The one grammar of a render answer.
 pub fn rendered<'o>(recs: Records<'o>) -> Result<(&'o str, &'o [u8]), RecErr> {
     let mut content_type = None;
     let mut body = None;

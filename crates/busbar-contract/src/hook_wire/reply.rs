@@ -338,32 +338,6 @@ pub fn bound_metric(mut m: HookMetric, cuts: &mut TextCuts) -> Option<HookMetric
     Some(m)
 }
 
-/// A back-channel metric in the shape a plugin publishes it ([`PluginMetric`], the published
-/// shape of an envelope's `metrics` entries) as the host's own entry: field for field, the entry
-/// its JSON form deserializes into.
-///
-/// [`PluginMetric`]: crate::observe::PluginMetric
-impl From<crate::observe::PluginMetric> for HookMetric {
-    fn from(m: crate::observe::PluginMetric) -> Self {
-        HookMetric {
-            name: m.name,
-            kind: m.kind,
-            value: m.value,
-            labels: m.labels,
-            quantiles: m.quantiles,
-            buckets: m.buckets,
-            estimated: m.estimated,
-            ci_low: m.ci_low,
-            ci_high: m.ci_high,
-            help: m.help,
-            label: m.label,
-            unit: m.unit,
-            viz: m.viz,
-            max: m.max,
-        }
-    }
-}
-
 use crate::hooks::RewriteReply;
 
 /// The top-level keys a `rewrite` reply may carry. Any other key makes the reply invalid, never

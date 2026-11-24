@@ -52,8 +52,7 @@ impl AuthPoint {
 }
 
 /// A set of auth points, as a style or a transport declares it: [`POINT_PEER`] |
-/// [`POINT_HEAD`] | [`POINT_HEAD_BODY`]. A set read off the ABI is judged by
-/// [`super::check_points`] before any use.
+/// [`POINT_HEAD`] | [`POINT_HEAD_BODY`].
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct AuthPoints(pub u32);

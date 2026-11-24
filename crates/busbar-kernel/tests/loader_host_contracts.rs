@@ -4,7 +4,6 @@
 // Futures over the serving App's credential custody graph prove Send through more than the
 // default 128 auto-trait steps (see busbar-kernel's lib.rs); the graph is acyclic.
 #![recursion_limit = "256"]
-use busbar_contract::abi::host::service::MAX_RANDOM_FILL;
 use busbar_contract::abi::mechanism::{call::Outcome, KindCode};
 use busbar_contract::abi::plane::RecordChain;
 use busbar_contract::ids::RecordSchemaId;
@@ -90,29 +89,6 @@ fn answer(r: Ran, rx: &mpsc::Receiver<Stored>) -> Stored {
     }
 }
 
-#[test]
-fn random_fill_draws_fresh_bytes_and_refuses_outside_its_cap() {
-    let h = Host::new();
-    let first = h.random_fill(16);
-    let second = h.random_fill(16);
-    assert_eq!((first.outcome, first.bytes.len()), (Outcome::Ready, 16));
-    assert_eq!((second.outcome, second.bytes.len()), (Outcome::Ready, 16));
-    assert_ne!(first.bytes, second.bytes);
-    assert_eq!(
-        h.random_fill(MAX_RANDOM_FILL).bytes.len() as u64,
-        MAX_RANDOM_FILL
-    );
-    for len in [0, MAX_RANDOM_FILL + 1] {
-        let s = h.random_fill(len);
-        assert_eq!(
-            (s.outcome, s.error),
-            (
-                Outcome::Refused,
-                "a fill asks for 1 to MAX_RANDOM_FILL bytes"
-            )
-        );
-    }
-}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn records_refuse_an_instance_the_host_never_admitted() {
     let h = admitted().await;
