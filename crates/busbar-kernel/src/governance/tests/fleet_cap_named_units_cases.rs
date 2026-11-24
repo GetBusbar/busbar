@@ -359,3 +359,178 @@ async fn a_unit_budget_spent_across_the_fleet_downgrades_when_configured() {
     a.try_admit(&cm, &k, "b", NOW)
         .expect("the scope downgraded to is outside the scoped budget");
 }
+
+/// THE CHILD'S READ ([`GovState::budget_spent`]): a child shares its parent's admission, so only
+/// the budget refuses it. Once a budget of a unit is spent across the fleet, a child dispatched
+/// on a node whose own settled count is under the budget is refused as that budget, exactly as
+/// one node refuses a child once its own count reaches the budget; otherwise its settled units
+/// run past the fleet's budget.
+#[tokio::test]
+async fn a_child_is_refused_once_a_unit_budget_is_spent_across_the_fleet() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let cm = rates(vec![limit(LimitMetric::Budget, CAP, Some(POINTS))]);
+    let k = key("vk_bfleet_child_budget");
+    let admitted = split_traffic_in([&a, &b], &cm, &k, "", 4 * CAP as usize).await;
+    assert!(
+        admitted[0] < CAP,
+        "node A alone settled {} of a budget of {CAP}: its own cell would refuse",
+        admitted[0]
+    );
+    a.prepare_fleet_caps(&cm, &k, "", NOW).await;
+    assert!(
+        a.try_admit(&cm, &k, "", NOW).is_err(),
+        "the fleet's budget is spent: a parent is refused"
+    );
+    assert_eq!(
+        a.budget_spent(&cm, &k, "", NOW),
+        Some(LimitBlocked::Limit {
+            group: busbar_contract::kept::Text::fixed("fleet"),
+            metric: "budget",
+            window: Some("day"),
+            scope: None,
+            downgrade_to: None,
+            retry_after: day_wait(),
+            of: Some(POINTS),
+        }),
+        "a child is refused on the budget of the unit the fleet spent"
+    );
+}
+
+/// A scoped `{ budget, ... on_exhaust: downgrade, downgrade_to: b }` limit, in YAML.
+fn downgrading(budget: u64, of: Option<&str>) -> LimitCfg {
+    let mut yaml = String::from("{ budget: ");
+    yaml.push_str(&budget.to_string());
+    if let Some(of) = of {
+        yaml.push_str(", of: ");
+        yaml.push_str(of);
+    }
+    yaml.push_str(", per: day, pool: a, on_exhaust: downgrade, downgrade_to: b }");
+    busbar_contract::yaml::from_str(&yaml).expect("the limit parses")
+}
+
+/// THE UP-FRONT DOWNGRADE READ ([`GovState::budget_downgrade`]) answers as admission does: a
+/// budget of a unit spent across the fleet re-routes the walk to its `downgrade_to` before
+/// admission, as one node re-routes it once its own count reaches the budget. Nothing re-admits
+/// a refusal through the `downgrade_to` it names, so a read that saw only this node's cells
+/// would leave the unit refused where one node downgrades it.
+#[tokio::test]
+async fn a_unit_budget_spent_across_the_fleet_downgrades_before_admission() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let cm = rates(vec![downgrading(CAP, Some(POINTS))]);
+    let k = key("vk_bfleet_budget_downgrade_read");
+    let admitted = split_traffic_in([&a, &b], &cm, &k, "a", 4 * CAP as usize).await;
+    assert!(
+        admitted[0] < CAP,
+        "node A alone settled {} of a budget of {CAP}: its own cell would not downgrade",
+        admitted[0]
+    );
+    a.prepare_fleet_caps(&cm, &k, "", NOW).await;
+    match a.try_admit(&cm, &k, "a", NOW).unwrap_err() {
+        LimitBlocked::Limit { downgrade_to, .. } => assert_eq!(
+            downgrade_to.as_deref(),
+            Some("b"),
+            "admission refuses naming the downgrade"
+        ),
+        other => panic!("expected the fleet's budget of the unit to block, got {other:?}"),
+    }
+    assert_eq!(
+        a.budget_downgrade(&cm, &k, "", "a", NOW).as_deref(),
+        Some("b"),
+        "the up-front read downgrades the walk admission would refuse"
+    );
+    assert_eq!(
+        a.budget_downgrade(&cm, &k, "", "b", NOW),
+        None,
+        "the scope downgraded to is outside the scoped budget"
+    );
+}
+
+/// [`a_unit_budget_spent_across_the_fleet_downgrades_before_admission`] for the money budget:
+/// a one-cent fee per unit of work against a scoped four-cent budget that downgrades.
+#[tokio::test]
+async fn a_money_budget_spent_across_the_fleet_downgrades_before_admission() {
+    const CAP_CENTS: u64 = 4;
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let mut groups = BTreeMap::new();
+    groups.insert(
+        String::from("fleet"),
+        GroupCfg {
+            parent: None,
+            enabled: true,
+            limits: vec![downgrading(CAP_CENTS, None)],
+            ..Default::default()
+        },
+    );
+    let cm = CostModel::resolve_parts(None, 1, &groups);
+    let k = key("vk_bfleet_money_downgrade_read");
+    let admitted = split_traffic_in([&a, &b], &cm, &k, "a", 4 * CAP_CENTS as usize).await;
+    assert!(
+        admitted[0] < CAP_CENTS,
+        "node A alone charged {} cents of a {CAP_CENTS}-cent budget: its own cell would not \
+         downgrade",
+        admitted[0]
+    );
+    assert!(
+        admitted[0] + admitted[1] <= CAP_CENTS,
+        "the fleet charged no more than its budget"
+    );
+    a.prepare_fleet_caps(&cm, &k, "", NOW).await;
+    match a.try_admit(&cm, &k, "a", NOW).unwrap_err() {
+        LimitBlocked::Limit {
+            metric,
+            of,
+            downgrade_to,
+            ..
+        } => {
+            assert_eq!((metric, of), ("budget", None));
+            assert_eq!(
+                downgrade_to.as_deref(),
+                Some("b"),
+                "admission refuses naming the downgrade"
+            );
+        }
+        other => panic!("expected the fleet's money budget to block, got {other:?}"),
+    }
+    assert_eq!(
+        a.budget_downgrade(&cm, &k, "", "a", NOW).as_deref(),
+        Some("b"),
+        "the up-front read downgrades the walk admission would refuse"
+    );
+}
+
+/// A unit both capped and budgeted is one fleet entry at the smaller cap. When the named cap is
+/// the smaller one, the fleet spending that entry reaches the CAP, not the budget: a child is
+/// not refused, as one node never refuses a child on a named cap.
+#[tokio::test]
+async fn a_child_is_not_refused_when_the_fleet_reaches_a_smaller_named_cap_of_the_unit() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let cm = rates(vec![
+        limit(LimitMetric::Unit(POINTS), CAP, None),
+        limit(LimitMetric::Budget, 1_000_000, Some(POINTS)),
+    ]);
+    let k = key("vk_bfleet_child_named_cap");
+    let admitted = split_traffic_in([&a, &b], &cm, &k, "", 4 * CAP as usize).await;
+    assert!(
+        admitted[0] + admitted[1] <= CAP + 1,
+        "the fleet holds the named cap"
+    );
+    a.prepare_fleet_caps(&cm, &k, "", NOW).await;
+    assert_eq!(
+        metric_of(&a.try_admit(&cm, &k, "", NOW).unwrap_err()),
+        POINTS,
+        "a parent is refused on the named cap"
+    );
+    assert_eq!(
+        a.budget_spent(&cm, &k, "", NOW),
+        None,
+        "the budget is far from spent: a child is not refused"
+    );
+}
