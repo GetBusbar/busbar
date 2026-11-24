@@ -11,21 +11,25 @@
 //! (predicates and mutations in one atomic domain), the primitive usage observations use. An
 //! ephemeral store is one node's own memory and never carries this ledger.
 //!
-//! NAMED UNITS. Besides requests, spend and the one count figure the record always held (the
-//! bucket's first named count cap, `tokens_micros`), a bucket may cap more units by name: a
-//! second named cap, or a budget of a unit. Each such unit is one more ENTRY of the record,
-//! (unit name, granted figure), judged against its own cap by the same rule. The caller lists a
-//! bucket's further units, (name, cap), beside its [`Caps`]; [`Figures::units`] holds their
-//! figures in that list's order.
+//! EVERY COUNT BY ITS UNIT'S NAME (2B-UNITS U2). Besides requests and spend, each capped unit is
+//! one ENTRY of the record, (unit name, granted figure), judged against its own cap by the same
+//! rule. The bucket's first named count cap (the [`Figures::tokens_micros`] figure, its unit named
+//! by the caller) and every further named unit (a second named cap, a budget of a unit: listed as
+//! (name, cap) beside the [`Caps`], their figures in [`Figures::units`] in that list's order) are
+//! entries alike. No figure is stored by POSITION: an operator who reorders or replaces a
+//! bucket's caps mid-window changes which unit the caller names first, never which unit an entry
+//! counts, so a spent cap stays spent and a cap newly listed first starts from its own entry.
 //!
-//! THE STORED FORMAT. A record with no named entry is written exactly as it always was,
-//! `{"granted":{"requests":..,"tokens_micros":..,"spend":..}}`, so a node of the release before
-//! named entries reads and writes it unchanged. A record with named entries is written as
-//! `{"version":2,"requests":..,"count":..,"spend":..,"units":[{"unit":..,"granted":..}]}`: it has
-//! no `granted` member, so that older node cannot decode it, grants nothing over it and refuses
-//! admission on the bucket until it is upgraded (it can never write back a record that drops the
-//! named entries other nodes were granted). A record in the old format reads as the record with
-//! no named entry: its one count figure is the entry of the bucket's first named cap.
+//! THE STORED FORMAT, version 3: `{"version":3,"requests":..,"spend":..,"units":[{"unit":..,
+//! "granted":..}]}`; a member this node does not know is refused. Fleet caps are born in 1.6.0:
+//! no 1.5.5 record exists. The two PRE-RELEASE (1.6.0-dev) formats, the single-figure
+//! `{"granted":{"requests":..,"tokens_micros":..,"spend":..}}` and version 2 (a `count` member
+//! beside the named entries), hold the first cap's count in a slot no unit name is attached to,
+//! so it cannot be attributed: such a record grants nothing ([`Error::PreRelease`]) and its
+//! bucket is refused at admission for the rest of that window (the ruling on pre-release
+//! records). The window's end retires it: the next window is a new record. A pre-release node
+//! that reads a version-3 record finds neither its `count` nor its `granted` member, refuses it as
+//! corrupt and grants nothing over it.
 
 use super::{commit::SubmitResult, facade::CoreStore};
 use busbar_contract::persistence::{
@@ -38,8 +42,15 @@ use std::sync::Arc;
 
 const NS: NamespaceId = NamespaceId(*b"busbar.fleetcap1");
 
-/// The `version` of a record that carries named entries.
-const UNITS_VERSION: u32 = 2;
+/// The `version` of the record this node writes: every count an entry under its unit's name.
+const RECORD_VERSION: u32 = 3;
+
+/// The `version` of the pre-release record whose first count sat in a positional slot.
+const PRE_RELEASE_VERSION: u32 = 2;
+
+/// The entry name of the count figure for a caller that does not name its unit ([`FleetCapStore::
+/// claim_units`], [`FleetCapStore::release_units`], [`FleetCapStore::granted`]).
+const UNNAMED_COUNT: &str = "count";
 
 /// The figures of a bucket's named units beyond its first count cap, in the order of the unit
 /// list the caller passes beside its [`Caps`]. A missing figure reads 0.
@@ -130,12 +141,36 @@ pub struct Ask {
     pub want: Figures,
 }
 
+/// A bucket's capped metrics as a claim judges them: its [`Caps`], the name of the unit its count
+/// figure counts (read only when the count is capped), and its further named units, (unit name,
+/// cap in micro-units), whose figures are at their position in [`Figures::units`].
+#[derive(Debug, Clone, Copy)]
+pub struct Capped<'a> {
+    pub caps: Caps,
+    pub count: &'static str,
+    pub units: &'a [(&'static str, u128)],
+}
+
+impl<'a> Capped<'a> {
+    /// `caps` and `units` with the count figure under the entry name of a caller that does not
+    /// name its unit.
+    #[must_use]
+    pub fn unnamed(caps: Caps, units: &'a [(&'static str, u128)]) -> Self {
+        Self {
+            caps,
+            count: UNNAMED_COUNT,
+            units,
+        }
+    }
+}
+
 /// A claim's answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Claimed {
     /// This much more credit was granted to the claiming node (each metric `>= need`).
     Granted(Figures),
-    /// The fleet has less room than `need` in this metric: nothing was granted.
+    /// The fleet has less room than `need` in this metric (a count by its unit's name): nothing
+    /// was granted.
     Exhausted(&'static str),
 }
 
@@ -143,6 +178,10 @@ pub enum Claimed {
 pub enum Error {
     /// The record's bytes do not decode: no credit is granted over a record nobody can read.
     Corrupt,
+    /// The record was written by a pre-release (1.6.0-dev) build: its first count sits in a slot
+    /// no unit name is attached to, so nothing is granted over it; its bucket is refused at
+    /// admission until the window ends.
+    PreRelease,
     /// The commit's outcome is unknown or was refused: treated as nothing granted (credit it may
     /// have recorded stays counted against the fleet, never handed out twice).
     Unsettled,
@@ -152,7 +191,13 @@ pub enum Error {
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "fleet cap ledger: {self:?}")
+        match self {
+            Self::PreRelease => f.write_str(
+                "fleet cap ledger: the record was written by a pre-release build and cannot be \
+                 attributed to its units; nothing is granted on this bucket until its window ends",
+            ),
+            _ => write!(f, "fleet cap ledger: {self:?}"),
+        }
     }
 }
 impl std::error::Error for Error {}
@@ -167,75 +212,69 @@ impl From<busbar_contract::persistence::Failure> for Error {
     }
 }
 
-/// The stored record: the fleet's granted total per metric, and per named unit beyond the
-/// bucket's first count cap.
+/// The stored record: the fleet's granted total in requests and spend, and per capped unit by
+/// the unit's name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Record {
     requests: u64,
-    /// The bucket's first named count cap's entry (the single-figure format's `tokens_micros`).
-    count: u128,
     spend: u128,
-    /// Every further named unit's entry, in the order first granted.
+    /// Every capped unit's entry, in the order first granted.
     units: Vec<UnitEntry>,
 }
 
 /// One named unit's entry of a stored record: the fleet's granted count of it (micro-units).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct UnitEntry {
     unit: Box<str>,
     granted: u128,
 }
 
-/// The single-figure format's figures, member for member as that format writes them.
-#[derive(Serialize, Deserialize)]
-struct SingleFigures {
-    requests: u64,
-    tokens_micros: u128,
-    spend: u128,
-}
-
-/// A record in the single-figure format: the only format before named entries, and the format
-/// of every record with no named entry.
-#[derive(Serialize, Deserialize)]
-struct SingleRecord {
-    granted: SingleFigures,
-}
-
-/// A record carrying named entries, as read.
+/// A version-3 record, as read.
 #[derive(Deserialize)]
-struct UnitsRecord {
+#[serde(deny_unknown_fields)]
+struct RecordIn {
     version: u32,
     requests: u64,
-    count: u128,
     spend: u128,
     units: Vec<UnitEntry>,
 }
 
-/// A record carrying named entries, as written (the entries borrowed).
+/// A version-3 record, as written (the entries borrowed).
 #[derive(Serialize)]
-struct UnitsRecordOut<'a> {
+struct RecordOut<'a> {
     version: u32,
     requests: u64,
-    count: u128,
     spend: u128,
     units: &'a [UnitEntry],
 }
 
+/// What a stored record says it is, before it is read as one: its `version`, and whether it has
+/// the pre-release single-figure format's `granted` member.
+#[derive(Deserialize)]
+struct Shape {
+    version: Option<u32>,
+    granted: Option<serde::de::IgnoredAny>,
+}
+
+/// The count figure's entry name, when the count is capped: `count` names the unit.
+fn count_entry(caps: &Caps, count: &'static str) -> Option<&'static str> {
+    caps.tokens_micros.map(|_| count)
+}
+
 impl Record {
-    /// A record opened at `floor`: one entry per unit of `units`, at its floor figure.
-    fn opened_at(floor: &Figures, units: &[(&'static str, u128)]) -> Record {
+    /// A record opened at `floor`: one entry per capped unit, at its floor figure.
+    fn opened_at(
+        floor: &Figures,
+        count: Option<&'static str>,
+        units: &[(&'static str, u128)],
+    ) -> Record {
         let mut record = Record {
             requests: floor.requests,
-            count: floor.tokens_micros,
             spend: floor.spend,
-            units: Vec::with_capacity(units.len()),
+            units: Vec::with_capacity(units.len() + 1),
         };
-        for (at, &(name, _)) in units.iter().enumerate() {
-            record.units.push(UnitEntry {
-                unit: Box::from(name),
-                granted: unit_at(&floor.units, at),
-            });
-        }
+        record.set_named(count, units, floor);
         record
     }
 
@@ -247,13 +286,19 @@ impl Record {
             .map(|entry| entry.granted)
     }
 
-    /// The fleet's granted figures, the named ones in the order of `units`. A unit the record has
-    /// no entry for (a record written before the bucket capped it) reads its `floor` figure, as
-    /// an absent record opens at the floor.
-    fn held(&self, units: &[(&'static str, u128)], floor: &Figures) -> Figures {
+    /// The fleet's granted figures: the count figure the entry of `count` (zero when the count is
+    /// not capped), the named ones in the order of `units`. A unit the record has no entry for (a
+    /// record written before the bucket capped it) reads its `floor` figure, as an absent record
+    /// opens at the floor.
+    fn held(
+        &self,
+        count: Option<&'static str>,
+        units: &[(&'static str, u128)],
+        floor: &Figures,
+    ) -> Figures {
         let mut held = Figures {
             requests: self.requests,
-            tokens_micros: self.count,
+            tokens_micros: count.map_or(0, |name| self.unit(name).unwrap_or(floor.tokens_micros)),
             spend: self.spend,
             units: UnitFigures::new(),
         };
@@ -264,69 +309,147 @@ impl Record {
         held
     }
 
-    /// Set the figures, the named ones in the order of `units`; every other unit's entry is kept.
-    fn set(&mut self, units: &[(&'static str, u128)], figures: &Figures) {
+    /// Set the entry of the unit named `name` to `granted`, adding it when absent.
+    fn set_unit(&mut self, name: &str, granted: u128) {
+        match self.units.iter_mut().find(|entry| &*entry.unit == name) {
+            Some(entry) => entry.granted = granted,
+            None => self.units.push(UnitEntry {
+                unit: Box::from(name),
+                granted,
+            }),
+        }
+    }
+
+    /// Set every figure: the count figure under `count`'s name (when capped), the named ones
+    /// under theirs; every other unit's entry is kept.
+    fn set_named(
+        &mut self,
+        count: Option<&'static str>,
+        units: &[(&'static str, u128)],
+        figures: &Figures,
+    ) {
         self.requests = figures.requests;
-        self.count = figures.tokens_micros;
         self.spend = figures.spend;
+        if let Some(name) = count {
+            self.set_unit(name, figures.tokens_micros);
+        }
         for (at, &(name, _)) in units.iter().enumerate() {
-            let granted = unit_at(&figures.units, at);
-            match self.units.iter_mut().find(|entry| &*entry.unit == name) {
-                Some(entry) => entry.granted = granted,
-                None => self.units.push(UnitEntry {
-                    unit: Box::from(name),
-                    granted,
-                }),
-            }
+            self.set_unit(name, unit_at(&figures.units, at));
         }
     }
 
-    /// Read either format. A single-figure record is the record with no named entry; a record of
-    /// a version this node does not know is refused (nothing is granted over it).
+    /// Take `unused` off the unit named `name`'s entry, never below zero (an entry the record
+    /// lacks has nothing to return to).
+    fn return_unit(&mut self, name: &str, unused: u128) {
+        if let Some(entry) = self.units.iter_mut().find(|entry| &*entry.unit == name) {
+            entry.granted = entry.granted.saturating_sub(unused);
+        }
+    }
+
+    /// Read a version-3 record. A pre-release record (single-figure or version 2) is refused as
+    /// [`Error::PreRelease`]; any other version, or a member this node does not know, as
+    /// [`Error::Corrupt`]. Nothing is granted over either.
     fn decode(bytes: &[u8]) -> Result<Record, Error> {
-        if let Ok(record) = busbar_contract::json::parse::<UnitsRecord>(bytes) {
-            if record.version != UNITS_VERSION {
-                return Err(Error::Corrupt);
+        let shape = busbar_contract::json::parse::<Shape>(bytes).map_err(|_| Error::Corrupt)?;
+        match (shape.version, shape.granted.is_some()) {
+            (Some(RECORD_VERSION), _) => {
+                let record =
+                    busbar_contract::json::parse::<RecordIn>(bytes).map_err(|_| Error::Corrupt)?;
+                debug_assert_eq!(record.version, RECORD_VERSION);
+                Ok(Record {
+                    requests: record.requests,
+                    spend: record.spend,
+                    units: record.units,
+                })
             }
-            return Ok(Record {
-                requests: record.requests,
-                count: record.count,
-                spend: record.spend,
-                units: record.units,
-            });
+            (Some(PRE_RELEASE_VERSION), _) | (None, true) => Err(Error::PreRelease),
+            _ => Err(Error::Corrupt),
         }
-        let single =
-            busbar_contract::json::parse::<SingleRecord>(bytes).map_err(|_| Error::Corrupt)?;
-        Ok(Record {
-            requests: single.granted.requests,
-            count: single.granted.tokens_micros,
-            spend: single.granted.spend,
-            units: Vec::new(),
-        })
     }
 
-    /// Write the single-figure format when the record has no named entry, else the format with
-    /// named entries (which a node of the single-figure release refuses to read).
+    /// Write the version-3 record.
     fn encode(&self) -> Result<Vec<u8>, Error> {
-        let bytes = if self.units.is_empty() {
-            busbar_contract::json::to_vec(&SingleRecord {
-                granted: SingleFigures {
-                    requests: self.requests,
-                    tokens_micros: self.count,
-                    spend: self.spend,
-                },
-            })
-        } else {
-            busbar_contract::json::to_vec(&UnitsRecordOut {
-                version: UNITS_VERSION,
-                requests: self.requests,
-                count: self.count,
-                spend: self.spend,
-                units: &self.units,
-            })
-        };
-        bytes.map_err(|_| Error::Corrupt)
+        busbar_contract::json::to_vec(&RecordOut {
+            version: RECORD_VERSION,
+            requests: self.requests,
+            spend: self.spend,
+            units: &self.units,
+        })
+        .map_err(|_| Error::Corrupt)
     }
+}
+
+/// One claim decided on the record as read (`None`: absent): the answer, the fleet's room once it
+/// settled, and the record to write (`None`: nothing to write). Each capped metric grants
+/// `min(want, cap - granted)`, and nothing at all unless every capped metric can grant at least
+/// `need`; an entry short of `need` refuses the whole claim under its unit's name (the count
+/// figure under `count`'s).
+fn decide(
+    record: Option<Record>,
+    capped: Capped<'_>,
+    ask: &Ask,
+    floor: &Figures,
+) -> (Claimed, Figures, Option<Record>) {
+    let Capped { caps, count, units } = capped;
+    let count = count_entry(&caps, count);
+    let mut record = record.unwrap_or_else(|| Record::opened_at(floor, count, units));
+    let mut held = record.held(count, units, floor);
+    // The count figure never reads below the floor this claim was given: a record opened while
+    // the bucket capped no count holds no entry for it, and the first claim under a count cap
+    // brings in the window's count of the newly capped unit. Raising it only shrinks the room, so
+    // it can never grant past a cap.
+    if caps.tokens_micros.is_some() {
+        held.tokens_micros = held.tokens_micros.max(floor.tokens_micros);
+    }
+    let mut room = Figures {
+        requests: caps
+            .requests
+            .map_or(0, |cap| cap.saturating_sub(held.requests)),
+        tokens_micros: caps
+            .tokens_micros
+            .map_or(0, |cap| cap.saturating_sub(held.tokens_micros)),
+        spend: caps.spend.map_or(0, |cap| cap.saturating_sub(held.spend)),
+        units: UnitFigures::new(),
+    };
+    for (at, &(_, cap)) in units.iter().enumerate() {
+        room.units
+            .push(cap.saturating_sub(unit_at(&held.units, at)));
+    }
+    let mut granted = Figures {
+        units: UnitFigures::from_elem(0, units.len()),
+        ..Figures::default()
+    };
+    macro_rules! grant {
+        ($field:ident, $cap:expr, $metric:expr) => {
+            if $cap.is_some() {
+                if room.$field < ask.need.$field {
+                    return (Claimed::Exhausted($metric), room, None);
+                }
+                granted.$field = ask.want.$field.max(ask.need.$field).min(room.$field);
+            }
+        };
+    }
+    grant!(requests, caps.requests, "requests");
+    grant!(
+        tokens_micros,
+        caps.tokens_micros,
+        count.unwrap_or(UNNAMED_COUNT)
+    );
+    for (at, &(name, _)) in units.iter().enumerate() {
+        let (left, need) = (unit_at(&room.units, at), unit_at(&ask.need.units, at));
+        if left < need {
+            return (Claimed::Exhausted(name), room, None);
+        }
+        granted.units[at] = unit_at(&ask.want.units, at).max(need).min(left);
+    }
+    grant!(spend, caps.spend, "budget");
+    if granted.is_zero() {
+        // Nothing more fits and nothing more is needed: no write.
+        return (Claimed::Granted(granted), room, None);
+    }
+    record.set_named(count, units, &held.plus(&granted));
+    let room = room.less(&granted);
+    (Claimed::Granted(granted), room, Some(record))
 }
 
 #[derive(Clone)]
@@ -355,32 +478,13 @@ impl FleetCapStore {
         ask: Ask,
         floor: Figures,
     ) -> Result<Claimed, Error> {
-        self.claim_with_room(bucket, window, caps, ask, floor)
+        self.claim_named(bucket, window, Capped::unnamed(caps, &[]), &ask, &floor)
             .await
             .map(|(claimed, _)| claimed)
     }
 
-    /// [`Self::claim`], also answering the fleet's ROOM once the claim settled: per capped metric,
-    /// the cap less everything the fleet has been granted (uncapped metrics read 0). Other nodes'
-    /// later claims only lower it, so a node may bound what it can still get by it.
-    async fn claim_with_room(
-        &self,
-        bucket: &str,
-        window: u64,
-        caps: Caps,
-        ask: Ask,
-        floor: Figures,
-    ) -> Result<(Claimed, Figures), Error> {
-        self.claim_units(bucket, window, caps, &[], &ask, &floor)
-            .await
-    }
-
-    /// `Self::claim_with_room` on a bucket that also caps the named `units`, (unit name, cap
-    /// in micro-units), each an entry of the record: an entry grants by the same rule as the
-    /// other capped metrics, its figures are at its position in `ask`, `floor` and the answer,
-    /// and an entry short of `need` refuses the whole claim under its unit's name. An entry the
-    /// stored record lacks opens at its `floor` figure, and the count figure is never read below
-    /// `floor`'s (a record opened before the bucket capped a count holds zero for it).
+    /// [`Self::claim_named`] for a caller that does not name the count figure's unit: its entry
+    /// is `count`.
     pub async fn claim_units(
         &self,
         bucket: &str,
@@ -390,64 +494,36 @@ impl FleetCapStore {
         ask: &Ask,
         floor: &Figures,
     ) -> Result<(Claimed, Figures), Error> {
+        self.claim_named(bucket, window, Capped::unnamed(caps, units), ask, floor)
+            .await
+    }
+
+    /// [`Self::claim`] on a bucket whose count cap counts the unit named `count` and that also
+    /// caps the named `units`, (unit name, cap in micro-units): every capped unit is an entry of
+    /// the record under its own name, granted by the same rule as the other capped metrics; the
+    /// further units' figures are at their position in `ask`, `floor` and the answer, and an entry
+    /// short of `need` refuses the whole claim under its unit's name. An entry the stored record
+    /// lacks opens at its `floor` figure, and the count figure is never read below `floor`'s (a
+    /// record opened before the bucket capped a count holds no entry for it). Also answers the
+    /// fleet's ROOM once the claim settled: per capped metric, the cap less everything the fleet
+    /// has been granted (uncapped metrics read 0). Other nodes' later claims only lower it.
+    pub async fn claim_named(
+        &self,
+        bucket: &str,
+        window: u64,
+        capped: Capped<'_>,
+        ask: &Ask,
+        floor: &Figures,
+    ) -> Result<(Claimed, Figures), Error> {
         let address = address(bucket, window);
         loop {
             let (current, record) = self.read(&address).await?;
-            let mut record = record.unwrap_or_else(|| Record::opened_at(floor, units));
-            let mut held = record.held(units, floor);
-            // The count figure never reads below the floor this claim was given: a record opened
-            // while the bucket capped no count holds zero for it, and the first claim under a
-            // count cap brings in the window's count of the newly capped unit. Raising it only
-            // shrinks the room, so it can never grant past a cap.
-            if caps.tokens_micros.is_some() {
-                held.tokens_micros = held.tokens_micros.max(floor.tokens_micros);
-            }
-            let mut room = Figures {
-                requests: caps
-                    .requests
-                    .map_or(0, |cap| cap.saturating_sub(held.requests)),
-                tokens_micros: caps
-                    .tokens_micros
-                    .map_or(0, |cap| cap.saturating_sub(held.tokens_micros)),
-                spend: caps.spend.map_or(0, |cap| cap.saturating_sub(held.spend)),
-                units: UnitFigures::new(),
+            let (claimed, room, write) = decide(record, capped, ask, floor);
+            let Some(record) = write else {
+                return Ok((claimed, room));
             };
-            for (at, &(_, cap)) in units.iter().enumerate() {
-                room.units
-                    .push(cap.saturating_sub(unit_at(&held.units, at)));
-            }
-            let mut granted = Figures {
-                units: UnitFigures::from_elem(0, units.len()),
-                ..Figures::default()
-            };
-            macro_rules! grant {
-                ($field:ident, $cap:expr, $metric:literal) => {
-                    if $cap.is_some() {
-                        if room.$field < ask.need.$field {
-                            return Ok((Claimed::Exhausted($metric), room));
-                        }
-                        granted.$field = ask.want.$field.max(ask.need.$field).min(room.$field);
-                    }
-                };
-            }
-            grant!(requests, caps.requests, "requests");
-            grant!(tokens_micros, caps.tokens_micros, "tokens");
-            for (at, &(name, _)) in units.iter().enumerate() {
-                let (left, need) = (unit_at(&room.units, at), unit_at(&ask.need.units, at));
-                if left < need {
-                    return Ok((Claimed::Exhausted(name), room));
-                }
-                granted.units[at] = unit_at(&ask.want.units, at).max(need).min(left);
-            }
-            grant!(spend, caps.spend, "budget");
-            if granted.is_zero() {
-                // Nothing more fits and nothing more is needed: no write.
-                return Ok((Claimed::Granted(granted), room));
-            }
-            record.set(units, &held.plus(&granted));
             if self.put(address.clone(), current, &record).await? {
-                let room = room.less(&granted);
-                return Ok((Claimed::Granted(granted), room));
+                return Ok((claimed, room));
             }
         }
     }
@@ -455,16 +531,31 @@ impl FleetCapStore {
     /// Return credit a node was granted and will never spend (graceful shutdown). Never takes
     /// the record below zero; a failed return only leaves the credit counted (under-admission).
     pub async fn release(&self, bucket: &str, window: u64, unused: Figures) -> Result<(), Error> {
-        self.release_units(bucket, window, &[], &unused).await
+        self.release_named(bucket, window, UNNAMED_COUNT, &[], &unused)
+            .await
     }
 
-    /// [`Self::release`] on a bucket that also caps the named `units`: each unit's unused figure
-    /// is at its position in `unused`, and is returned to that unit's entry (an entry the record
-    /// lacks has nothing to return to).
+    /// [`Self::release_named`] for a caller that does not name the count figure's unit.
     pub async fn release_units(
         &self,
         bucket: &str,
         window: u64,
+        units: &[(&'static str, u128)],
+        unused: &Figures,
+    ) -> Result<(), Error> {
+        self.release_named(bucket, window, UNNAMED_COUNT, units, unused)
+            .await
+    }
+
+    /// [`Self::release`] on a bucket whose count figure counts the unit named `count` and that
+    /// also caps the named `units`: each figure of `unused` is returned to its unit's entry, the
+    /// further units' at their position in `unused` (an entry the record lacks has nothing to
+    /// return to).
+    pub async fn release_named(
+        &self,
+        bucket: &str,
+        window: u64,
+        count: &'static str,
         units: &[(&'static str, u128)],
         unused: &Figures,
     ) -> Result<(), Error> {
@@ -478,12 +569,10 @@ impl FleetCapStore {
                 return Ok(());
             };
             record.requests = record.requests.saturating_sub(unused.requests);
-            record.count = record.count.saturating_sub(unused.tokens_micros);
             record.spend = record.spend.saturating_sub(unused.spend);
+            record.return_unit(count, unused.tokens_micros);
             for (at, &(name, _)) in units.iter().enumerate() {
-                if let Some(entry) = record.units.iter_mut().find(|entry| &*entry.unit == name) {
-                    entry.granted = entry.granted.saturating_sub(unit_at(&unused.units, at));
-                }
+                record.return_unit(name, unit_at(&unused.units, at));
             }
             if self.put(address.clone(), current, &record).await? {
                 return Ok(());
@@ -491,8 +580,9 @@ impl FleetCapStore {
         }
     }
 
-    /// The fleet's granted total on `(bucket, window)`, if the record exists (named entries
-    /// aside: see [`Self::granted_unit`]).
+    /// The fleet's granted total on `(bucket, window)`, if the record exists: requests, spend and
+    /// the unnamed count's entry ([`Self::claim`]); every named entry: see
+    /// [`Self::granted_unit`].
     pub async fn granted(&self, bucket: &str, window: u64) -> Result<Option<Figures>, Error> {
         Ok(self
             .read(&address(bucket, window))
@@ -500,7 +590,7 @@ impl FleetCapStore {
             .1
             .map(|record| Figures {
                 requests: record.requests,
-                tokens_micros: record.count,
+                tokens_micros: record.unit(UNNAMED_COUNT).unwrap_or(0),
                 spend: record.spend,
                 units: UnitFigures::new(),
             }))
@@ -609,3 +699,7 @@ fn address(bucket: &str, window: u64) -> Address {
 #[cfg(test)]
 #[path = "fleet_caps_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "fleet_caps_named_tests.rs"]
+mod named_tests;

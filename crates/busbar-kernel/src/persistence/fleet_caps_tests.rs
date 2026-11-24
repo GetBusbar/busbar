@@ -213,90 +213,86 @@ async fn a_named_unit_entry_opens_at_its_floor_and_returned_credit_is_granted_ag
     );
 }
 
+/// 2B-UNITS U2: the two pre-release (1.6.0-dev) formats held the first count cap's figure in a
+/// slot no unit name is attached to. Such a record cannot be attributed, so it grants and returns
+/// nothing and is left as it was: its bucket is refused for the rest of its window (the ruling on
+/// pre-release records). The next window is a new record, written by unit name.
 #[tokio::test]
-async fn a_stored_single_figure_record_reads_as_the_first_count_caps_entry() {
+async fn a_stored_pre_release_record_refuses_its_bucket_for_the_window() {
     let store = FleetCapStore::new(crate::real_store::core().await);
-    // The bytes a node of the release before named entries writes.
-    let old = br#"{"granted":{"requests":3,"tokens_micros":40,"spend":5}}"#.to_vec();
-    assert!(store
-        .put_bytes(address("group:bf-old@day", 1), None, old.clone())
-        .await
-        .unwrap());
-    assert_eq!(
-        store.granted("group:bf-old@day", 1).await.unwrap(),
-        Some(Figures {
-            requests: 3,
-            tokens_micros: 40,
-            spend: 5,
-            units: UnitFigures::new(),
-        }),
-        "the one count figure is read as the first count cap's entry"
-    );
-    // The first count cap continues from the stored figure: 60 of 100 remain.
     let first = Caps {
         requests: None,
         tokens_micros: Some(100),
         spend: None,
     };
-    let count = |n: u128| Figures {
-        tokens_micros: n,
-        ..Figures::default()
+    let ask = Ask {
+        need: Figures {
+            tokens_micros: 10,
+            units: UnitFigures::from_elem(1, 1),
+            ..Figures::default()
+        },
+        want: Figures {
+            tokens_micros: 10,
+            units: UnitFigures::from_elem(1, 1),
+            ..Figures::default()
+        },
     };
-    let (claimed, room) = store
-        .claim_units(
+    let formats: [(&str, &[u8]); 2] = [
+        (
             "group:bf-old@day",
-            1,
-            first,
-            &[],
-            &Ask {
-                need: count(10),
-                want: count(10),
-            },
-            &Figures::default(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(claimed, Claimed::Granted(count(10)));
-    assert_eq!(room.tokens_micros, 50);
-    // With no named entry the record is still written in the single-figure format: a node of the
-    // older release reads it as before.
-    let bytes = stored_bytes(&store, "group:bf-old@day", 1).await.unwrap();
-    assert!(busbar_contract::json::parse::<SingleRecord>(&bytes).is_ok());
-
-    // A further named unit the record lacks opens at the floor; the record now carries a named
-    // entry, which the older release cannot decode (it grants nothing over it, never writes it
-    // back without the entry).
-    let (claimed, _) = store
-        .claim_units(
-            "group:bf-old@day",
-            1,
-            first,
-            &UNITS,
-            &unit_ask(1, 1),
-            &unit_figures(4),
-        )
-        .await
-        .unwrap();
-    assert_eq!(claimed, Claimed::Granted(unit_figures(1)));
-    assert_eq!(
-        store
-            .granted_unit("group:bf-old@day", 1, UNIT)
+            br#"{"granted":{"requests":3,"tokens_micros":40,"spend":5}}"#,
+        ),
+        (
+            "group:bf-v2@day",
+            br#"{"version":2,"requests":3,"count":40,"spend":5,"units":[{"unit":"bfleet_widget_points","granted":4}]}"#,
+        ),
+    ];
+    for (bucket, old) in formats {
+        assert!(store
+            .put_bytes(address(bucket, 1), None, old.to_vec())
             .await
-            .unwrap(),
-        Some(5)
-    );
-    assert_eq!(
-        store.granted("group:bf-old@day", 1).await.unwrap(),
-        Some(Figures {
-            requests: 3,
-            tokens_micros: 50,
-            spend: 5,
-            units: UnitFigures::new(),
-        }),
-        "the other figures are kept as they were"
-    );
-    let bytes = stored_bytes(&store, "group:bf-old@day", 1).await.unwrap();
-    assert!(busbar_contract::json::parse::<SingleRecord>(&bytes).is_err());
+            .unwrap());
+        assert!(matches!(
+            store.granted(bucket, 1).await,
+            Err(Error::PreRelease)
+        ));
+        assert!(
+            matches!(
+                store
+                    .claim_units(bucket, 1, first, &UNITS, &ask, &Figures::default())
+                    .await,
+                Err(Error::PreRelease)
+            ),
+            "nothing is granted over a record whose count no unit name is attached to"
+        );
+        assert!(matches!(
+            store
+                .release_units(bucket, 1, &UNITS, &unit_figures(1))
+                .await,
+            Err(Error::PreRelease)
+        ));
+        assert_eq!(
+            stored_bytes(&store, bucket, 1).await.as_deref(),
+            Some(old),
+            "the pre-release record is left as it was"
+        );
+        let (claimed, _) = store
+            .claim_units(bucket, 2, first, &UNITS, &ask, &Figures::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            claimed,
+            Claimed::Granted(ask.want.clone()),
+            "the next window is a new record"
+        );
+        let bytes = stored_bytes(&store, bucket, 2).await.unwrap();
+        assert_eq!(
+            busbar_contract::json::parse::<RecordIn>(&bytes)
+                .expect("written by unit name")
+                .version,
+            RECORD_VERSION
+        );
+    }
 }
 
 #[tokio::test]
