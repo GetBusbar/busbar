@@ -196,7 +196,7 @@ pub enum InvalidCandidate {
     Allocation,
     /// The candidate codec is unknown.
     Version,
-    /// Dataset, writer or operation identity is zero, or its epoch is unregistered.
+    /// Dataset, writer, operation identity or epoch is zero.
     Identity,
     /// A transaction must contain at least one mutation.
     Empty,
@@ -271,7 +271,7 @@ impl<O> Candidate<O> {
                 }
             }
         }
-        predicates.sort();
+        predicates.sort_unstable();
         if predicates.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(E::DuplicatePredicate);
         }
@@ -307,8 +307,8 @@ impl<O> Candidate<O> {
                 }
             }
         }
-        points.sort();
-        ranges.sort();
+        points.sort_unstable();
+        ranges.sort_unstable();
         if points.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(E::Overlap);
         }
@@ -523,7 +523,8 @@ pub struct Scan {
     pub after: Option<Vec<u8>>,
     /// Expected namespace generation, absent on the first page.
     pub generation: Option<u64>,
-    /// Explicit display-only mode allowing changes between pages; no snapshot claim.
+    /// Explicit live mode allowing changes between pages; no snapshot claim.
+    /// Maintenance in this mode must revalidate mutations against current records.
     pub allow_change: bool,
     /// Maximum number of rows in this page.
     pub max_items: usize,

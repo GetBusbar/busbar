@@ -20,7 +20,7 @@
 //!    the member's sealed `base_url` and the plane's path spell. The connector judges and pins the
 //!    address and dials exactly it (CONNECTOR-19), so a name's refusal keeps 1.5.5's timing.
 //! 3. [`FarEnd::next`]: the connector's pieces, read through the task's own waker
-//!    ([`super::EgressConns::poll_read`]). On the first status the breaker classifies it (the step-24
+//!    ([`super::EgressConns::poll_read_fields`]). On the first status the breaker classifies it (the step-24
 //!    `Disposition`, 1.5.5's attempt classifier): a success is recorded and spends one unit of the
 //!    member's lifetime budget; a caller fault is relayed to the plane as it came; a hard failure
 //!    (a rejected key: 401/403) takes the member down across every member set and is relayed to the
@@ -36,7 +36,9 @@
 //! Deadlines are 1.5.5's: the walk's whole budget is the member set's request timeout, measured from the
 //! unit's start; the first answer is bounded by the member's attempt cap (never beyond what the walk
 //! has left); the whole send by the walk's remaining budget, or the stream ceiling for a streamed
-//! answer (the plane's stated one, else the deployment's). A plane that states a stream ceiling
+//! answer (the plane's stated one, else the deployment's). For a streamed send the ceiling covers the
+//! wait for the first header too: that wait is the shorter of the attempt cap and what the ceiling
+//! leaves, never past the walk's budget. A plane that states a stream ceiling
 //! also has it stamped as the unit's deadline once the route is known ([`Egress::deadline_ns`]).
 //!
 //! The kernel names no plane here and no plugin: the connection table is the kernel's own
@@ -65,7 +67,6 @@ use busbar_contract::kept::Text;
 use busbar_contract::secure::SecureVec;
 use busbar_contract::transport::wire::{WireFault, WireStatus, WireStatusClass};
 use busbar_kernel_egress::{
-    attempt::attempt_cap_ms,
     ports::{
         disposition, net, AttemptOutcome, Breaker, Classified, DestinationId, Dispatched,
         Disposition, Journal, MemberPermits, Outcome, Permit, StatedLabels, UpstreamStatus,
@@ -277,7 +278,8 @@ pub enum AuthBinding {
 }
 impl AuthBinding {
     pub(crate) fn passthrough(&self) -> bool {
-        matches!(self, Self::Configured(binding) if binding.passthrough)
+        matches!(self, Self::Caller(_))
+            || matches!(self, Self::Configured(binding) if binding.passthrough)
     }
 }
 
@@ -357,9 +359,8 @@ pub struct UnitRoute {
     /// caller-mode member presents ([`AuthBinding::Caller`]). `None` = no principal (and on every
     /// operator egress and probe): such a member then presents nothing and is never dialled.
     pub subject: Option<Arc<str>>,
-    /// The unit's operation is performed AT MOST ONCE (the plane's `ROUTE_ONCE`): a member that
-    /// ANSWERED with a failure is not retried on another; its answer reaches the plane as it came.
-    /// A walk still moves on before anything was answered.
+    /// After a possible dispatch, relay an available answer and issue no further candidate.
+    /// A proven pre-send refusal still allows the walk to choose another member.
     pub once: bool,
     /// The core-held `insecure_transport.accept` of the registration that owns this unit's exchanges
     /// (TRANSPORT-SECURITY-POLICY §3; #297 option A). Every dial this unit makes is judged by
@@ -527,7 +528,11 @@ impl Egress {
     }
 
     #[must_use]
-    pub fn unit(&self, route: UnitRoute) -> EgressFarEnd<'_> {
+    pub fn unit(&self, mut route: UnitRoute) -> EgressFarEnd<'_> {
+        route.once |= self
+            .member_sets
+            .get(route.member_set.as_str())
+            .is_some_and(|set| set.once);
         let breaker = (self.breaker)();
         let walk = Walk::start(
             &self.ports(breaker.as_ref()),
@@ -594,7 +599,7 @@ impl Egress {
         }
         let (name, found) = self.member_sets.get_key_value(member_set)?;
         let member = found
-            .members
+            .members()
             .iter()
             .find(|member| {
                 !member.passthrough
@@ -664,8 +669,13 @@ struct Live {
     passthrough: bool,
 
     anchor_ms: u128,
+    attempt_start_ms: u128,
+    journaled: bool,
 
     answered: bool,
+    plane_fault: bool,
+    /// A previous attempt or an accepted write proves this walk sent bytes.
+    sent_before_open: bool,
 
     spent: bool,
 
@@ -709,6 +719,16 @@ struct Live {
     call: CallId,
 }
 
+impl Live {
+    fn head_wait(&self, now: u128, remaining: u64) -> u64 {
+        self.member.attempt_timeout_ms.map_or(remaining, |cap| {
+            let elapsed =
+                u64::try_from(now.saturating_sub(self.attempt_start_ms)).unwrap_or(u64::MAX);
+            cap.saturating_sub(elapsed).min(remaining)
+        })
+    }
+}
+
 struct FrameWrite<'a, 'e> {
     far: &'a EgressFarEnd<'e>,
     attempt: u32,
@@ -739,6 +759,22 @@ struct Unjudged {
     /// The answer's head was already recorded as a success: a reading of the answer that is a
     /// success again records nothing more (one answer, one success).
     after_success: bool,
+}
+
+impl Unjudged {
+    fn success() -> Self {
+        Self {
+            classified: Classified {
+                disposition: Disposition::ClientFault,
+                outcome: Outcome::Success,
+                label: Disposition::ClientFault.label(),
+            },
+            class: Some(WireStatusClass::Success),
+            code: None,
+            retry_after: None,
+            after_success: true,
+        }
+    }
 }
 
 fn wire_code(piece: &busbar_contract::conn::Piece) -> Option<WireStatus> {
@@ -840,13 +876,13 @@ impl Retirement<'_, '_> {
                 secs_of(e.clock.now()),
             );
         }
-        if self.live.spent && !self.live.ended && !self.live.delivered && !self.live.taken {
+        if self.live.spent && !self.live.ended && !self.live.taken {
             self.live.spent = false;
             self.owner
                 .breaker()
                 .refund_budget(self.live.member.destination);
         }
-        if !self.live.answered && self.owner.probe_of.is_none() {
+        if self.live.journaled && !self.live.answered {
             self.live.answered = true;
             e.journal.abandoned(&self.live.record);
         }
@@ -1232,11 +1268,11 @@ fn join_into(out: &mut String, base: &str, target: &[u8]) {
         } else {
             out.push_str(base);
         }
-        let has_path = out
-            .split_once("://")
-            .is_none_or(|(_, rest)| rest.contains('/'));
-        if !has_path {
-            out.push('/');
+        if let Some((_, rest)) = out.split_once("://") {
+            let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            if rest.as_bytes().get(authority_end) != Some(&b'/') {
+                out.insert(out.len() - rest.len() + authority_end, '/');
+            }
         }
         return;
     }
@@ -1655,7 +1691,11 @@ impl EgressFarEnd<'_> {
             degraded,
             passthrough,
             anchor_ms: 0,
+            attempt_start_ms: 0,
+            journaled: false,
             answered: false,
+            plane_fault: false,
+            sent_before_open: false,
             spent: false,
             delivered: false,
             ended: false,
@@ -1708,13 +1748,15 @@ impl EgressFarEnd<'_> {
         self.settle();
         let ports = self.egress.ports(self.breaker());
         let at = self.egress.clock.now();
-        let now = secs_of(at);
         let probe = {
             let mut w = self.lock();
             if let Some(reason) = w.refused.take() {
                 return Pick::Refused(reason);
             }
-            if !walking.walk.ctx().expired(now) {
+            if self.route.once && w.sent && w.local.is_none() {
+                return exhausted(&Shed::empty_set());
+            }
+            if !walking.walk.ctx().elapsed(at) {
                 w.probe.take()
             } else {
                 None
@@ -1739,7 +1781,7 @@ impl EgressFarEnd<'_> {
                 Step::Shed(shed) => return shed_pick(&shed),
                 Step::Wait(wait) => wait,
             };
-        let parked = match walking.walk.park(&ports, &wait, token, at) {
+        let parked = match walking.walk.park_owned(&ports, wait, token, at) {
             Ok(parked) => parked,
             Err(shed) => return exhausted(&shed),
         };
@@ -1755,17 +1797,32 @@ impl EgressFarEnd<'_> {
         }
     }
 
-    fn no_answer(&self, token: &Pass<Route>, cause: NoAnswer, at: Clocked) -> FarPiece {
+    fn no_answer(
+        &self,
+        token: &Pass<Route>,
+        target: (u32, DestinationId),
+        cause: NoAnswer,
+        at: Clocked,
+    ) -> FarPiece {
         let e = self.egress;
         let _retirement = self.retiring();
-        let live = self.lock().live.take();
+        let live =
+            {
+                let mut w = self.lock();
+                if !w.live.as_ref().is_some_and(|l| {
+                    !l.answered && (l.record.attempt, l.member.destination) == target
+                }) {
+                    return fail_over();
+                }
+                w.live.take()
+            };
         if let Some(live) = live {
             let mut retirement = Retirement { owner: self, live };
             let live = &mut retirement.live;
             let now = at.secs;
             if matches!(cause, NoAnswer::Proxy) {
-                // The member was never reached: no breaker charge (and no probe verdict), no upstream
-                // failure stated against it. The failover is counted under its own reason.
+                // The final tunnel failed at the proxy. Earlier dials retain their send evidence.
+                // The proxy failure carries no member charge or probe verdict.
                 let member_set = Self::metric_member_set(&live.member_set, &live.member);
                 e.telemetry.failover(member_set, net::PROXY);
                 self.lock().failed = Some(net::PROXY);
@@ -1853,13 +1910,23 @@ impl EgressFarEnd<'_> {
     fn attempt_cap(&self, now: u128) -> u64 {
         let w = self.lock();
         let remaining = w.walk.ctx().remaining_ms(now);
-        match w.live.as_ref().and_then(|l| l.member.attempt_timeout_ms) {
-            Some(ms) => attempt_cap_ms(ms, remaining),
-            None if self.route.wants_stream => {
-                self.egress.send_ceiling_secs().max(1).saturating_mul(1000)
-            }
-            None => remaining.max(1),
+        w.live
+            .as_ref()
+            .map_or(remaining, |live| self.before_answer(live, now, remaining))
+    }
+
+    /// How long `live` may wait at `now` for its first answer: its head wait (the attempt cap,
+    /// never past the walk's `remaining`) and, for a streamed send, never past what the stream
+    /// ceiling leaves of the attempt. The ceiling bounds the whole streamed send, the wait for its
+    /// first header included, so a silent far end holds its place and socket for the ceiling.
+    fn before_answer(&self, live: &Live, now: u128, remaining: u64) -> u64 {
+        let head = live.head_wait(now, remaining);
+        if !self.route.wants_stream {
+            return head;
         }
+        let ceiling = self.egress.send_ceiling_secs().max(1).saturating_mul(1000);
+        let spent = u64::try_from(now.saturating_sub(live.attempt_start_ms)).unwrap_or(u64::MAX);
+        head.min(ceiling.saturating_sub(spent))
     }
 
     fn live_passthrough(&self) -> bool {
@@ -2153,33 +2220,40 @@ impl EgressFarEnd<'_> {
             .fields
             .iter()
             .all(|(n, _)| busbar_contract::header::is_header_name_token(n));
-        let unrecorded =
-            path && named && self.probe_of.is_none() && e.journal.dispatched(&record).is_err();
-        if !self.owns_attempt(record.attempt, destination) {
-            return false;
-        }
-        if !path || !named || unrecorded {
+        let journal = path && named && self.probe_of.is_none();
+        let unrecorded = journal && e.journal.dispatched(&record).is_err();
+        {
             let mut w = self.lock();
-            if let Some(live) = w.live.as_mut() {
-                live.answered = true;
-            }
-            w.unsent = Some(if !path {
-                RefusalCode::UnsentTargetNotPath
-            } else if !named {
-                RefusalCode::UnsentFieldName
-            } else {
-                RefusalCode::UnsentUnrecorded
-            });
-            if unrecorded {
-                if w.walking {
-                    w.walk_refusal = Some(Shed::internal());
-                } else {
-                    w.walk.refuse(Shed::internal());
+            let Some(live) = w.live.as_mut().filter(|l| {
+                (l.record.attempt, l.member.destination) == (record.attempt, destination)
+            }) else {
+                drop(w);
+                if journal && !unrecorded {
+                    e.journal.abandoned(&record);
                 }
+                return false;
+            };
+            live.journaled = journal && !unrecorded;
+            if !path || !named || unrecorded {
+                live.answered = true;
+                w.unsent = Some(if !path {
+                    RefusalCode::UnsentTargetNotPath
+                } else if !named {
+                    RefusalCode::UnsentFieldName
+                } else {
+                    RefusalCode::UnsentUnrecorded
+                });
+                if unrecorded {
+                    if w.walking {
+                        w.walk_refusal = Some(Shed::internal());
+                    } else {
+                        w.walk.refuse(Shed::internal());
+                    }
+                }
+                drop(w);
+                self.settle_attempt(&record);
+                return false;
             }
-            drop(w);
-            self.settle_attempt(&record);
-            return false;
         }
 
         let Some(within) = pin.as_deref().map_or(Some(Vec::new()), |v| {
@@ -2216,19 +2290,34 @@ impl EgressFarEnd<'_> {
 
         // The dial step's one reading: its cap, its credential's time and the auth calls' deadlines.
         let now = dialing(&e.clock);
-        let (located, carried) =
-            match e
-                .conns
-                .locate_head(e.caller, need, url, self.attempt_cap(now.millis))
-            {
-                Ok(located) => located,
-                Err(error) => {
-                    tracing::warn!(?error, "the upstream connection head could not be located");
-                    self.lock().unsent = Some(RefusalCode::UnsentOpenRefused);
-                    self.settle_attempt(&record);
-                    return false;
-                }
+        {
+            let mut w = self.lock();
+            let Some(live) = w.live.as_mut().filter(|l| {
+                l.record.attempt == record.attempt && l.member.destination == destination
+            }) else {
+                return false;
             };
+            live.attempt_start_ms = now.millis;
+        }
+        let head_ms = self.attempt_cap(now.millis);
+        if head_ms == 0 {
+            self.no_answer(
+                token,
+                (record.attempt, destination),
+                NoAnswer::Timeout,
+                clocked(&e.clock),
+            );
+            return false;
+        }
+        let (located, carried) = match e.conns.locate_head(e.caller, need, url, head_ms) {
+            Ok(located) => located,
+            Err(error) => {
+                tracing::warn!(?error, "the upstream connection head could not be located");
+                self.lock().unsent = Some(RefusalCode::UnsentOpenRefused);
+                self.settle_attempt(&record);
+                return false;
+            }
+        };
         let pending = self
             .route
             .authorization
@@ -2366,6 +2455,11 @@ impl EgressFarEnd<'_> {
             }
             let result = match bindings.select(&selected_set, &qualified_member, destination) {
                 Ok(crate::auth_bindings::native::SelectedCredential::None) => Ok(None),
+                Ok(crate::auth_bindings::native::SelectedCredential::Required(binding))
+                    if waived && !binding.framed() =>
+                {
+                    Ok(None)
+                }
                 Ok(crate::auth_bindings::native::SelectedCredential::Required(binding)) => {
                     if binding.framed() && ((!rides_messages && !request.open_body) || waived) {
                         tracing::warn!(provider = %route.provider, "a frame credential requires a held exchange and cannot be waived");
@@ -2646,6 +2740,12 @@ impl EgressFarEnd<'_> {
         // The send step resumes here, after the auth calls: one fresh reading for its cap and its anchors.
         let at = clocked(&e.clock);
         let cap_ms = self.attempt_cap(at.micros / 1000);
+        if cap_ms == 0 {
+            if self.owns_attempt(record.attempt, destination) {
+                self.no_answer(token, (record.attempt, destination), NoAnswer::Timeout, at);
+            }
+            return false;
+        }
         let (member_set, stated, degraded) = {
             let w = self.lock();
             w.live.as_ref().map_or_else(Default::default, |l| {
@@ -2728,9 +2828,11 @@ impl EgressFarEnd<'_> {
                         let _closed = e.conns.close(e.caller, conn);
                         return false;
                     }
+                    let sent_before_open = w.sent;
                     w.sent = true;
                     if let Some(live) = w.live.as_mut() {
                         live.need = Some(ride_named.unwrap_or(request.need));
+                        live.sent_before_open = sent_before_open;
                         live.messages = rides_messages;
                         live.open_body = request.open_body;
                         live.open_left = open_left.unwrap_or(0);
@@ -2741,7 +2843,7 @@ impl EgressFarEnd<'_> {
                 if request.text
                     && !request.body.is_empty()
                     && !self
-                        .write_message_bytes(request.body, true, false, true, true)
+                        .write_message_bytes(token, request.body, true, false, true, true)
                         .await
                 {
                     return false;
@@ -2765,7 +2867,7 @@ impl EgressFarEnd<'_> {
                 if !self.owns_attempt(record.attempt, destination) {
                     return false;
                 }
-                let _ = self.no_answer(token, NoAnswer::of(err), at);
+                let _ = self.no_answer(token, (record.attempt, destination), NoAnswer::of(err), at);
                 self.lock().unsent = Some(RefusalCode::UnsentOpenRefused);
                 false
             }
@@ -2849,17 +2951,18 @@ impl EgressFarEnd<'_> {
         Some(answer.out)
     }
 
-    async fn close_messages(&self, orderly: bool) -> bool {
+    async fn close_messages(&self, token: &Pass<Route>, orderly: bool) -> bool {
         if !orderly && self.lock().live.as_ref().is_some_and(|live| live.open_body) {
             self.cut_messages();
             return false;
         }
-        self.write_message_bytes(Vec::new(), false, true, false, orderly)
+        self.write_message_bytes(token, Vec::new(), false, true, false, orderly)
             .await
     }
 
     async fn write_message_bytes(
         &self,
+        token: &Pass<Route>,
         body: Vec<u8>,
         text: bool,
         last: bool,
@@ -2867,54 +2970,56 @@ impl EgressFarEnd<'_> {
         authenticate: bool,
     ) -> bool {
         let now = dialing(&self.egress.clock);
-        let (conn, framed, attempt, destination, wait_ms) =
-            {
-                let mut w = self.lock();
-                let remaining = w.walk.ctx().remaining_ms(now.millis);
-                let Some(live) = w.live.as_mut().filter(|l| {
-                    !l.ended && !l.write_closed && (l.open_body || l.answered || opening)
-                }) else {
-                    return false;
-                };
-                if last && !live.messages && !live.open_body {
-                    return false;
-                }
-                let Some(conn) = live.conn else {
-                    return false;
-                };
-                if live.open_body && !last {
-                    if body.is_empty() && live.frame_auth.is_none() {
-                        return false;
-                    }
-                    if !live.answered {
-                        let Some(left) = live.open_left.checked_sub(body.len()) else {
-                            return false;
-                        };
-                        live.open_left = left;
-                    }
-                }
-                let wait = if live.answered && (self.route.wants_stream || live.open_body) {
-                    self.egress
-                        .send_ceiling_secs()
-                        .max(1)
-                        .saturating_mul(1000)
-                        .saturating_sub(
-                            u64::try_from(now.millis.saturating_sub(live.anchor_ms))
-                                .unwrap_or(u64::MAX),
-                        )
-                } else if let Some(cap) = live.member.attempt_timeout_ms {
-                    attempt_cap_ms(cap, remaining)
-                } else {
-                    remaining
-                };
-                (
-                    conn,
-                    authenticate && live.frame_auth.is_some(),
-                    live.record.attempt,
-                    live.member.destination,
-                    wait,
-                )
+        let (conn, framed, attempt, destination, wait_ms, opening_body) = {
+            let mut w = self.lock();
+            let remaining = w.walk.ctx().remaining_ms(now.millis);
+            let Some(live) = w.live.as_mut().filter(|l| {
+                (!l.ended || l.open_body)
+                    && !l.write_closed
+                    && (l.open_body || l.answered || opening)
+            }) else {
+                return false;
             };
+            if last && !live.messages && !live.open_body {
+                return false;
+            }
+            let Some(conn) = live.conn else {
+                return false;
+            };
+            if live.open_body && !last {
+                if body.is_empty() && live.frame_auth.is_none() {
+                    return false;
+                }
+                if !live.answered {
+                    let Some(left) = live.open_left.checked_sub(body.len()) else {
+                        return false;
+                    };
+                    live.open_left = left;
+                }
+            }
+            let wait = if live.answered && (self.route.wants_stream || live.open_body) {
+                self.egress
+                    .send_ceiling_secs()
+                    .max(1)
+                    .saturating_mul(1000)
+                    .saturating_sub(
+                        u64::try_from(now.millis.saturating_sub(live.anchor_ms))
+                            .unwrap_or(u64::MAX),
+                    )
+            } else if !live.answered {
+                self.before_answer(live, now.millis, remaining)
+            } else {
+                remaining
+            };
+            (
+                conn,
+                authenticate && live.frame_auth.is_some(),
+                live.record.attempt,
+                live.member.destination,
+                wait,
+                live.open_body && !live.answered,
+            )
+        };
         let mut guard = FrameWrite {
             far: self,
             attempt,
@@ -2922,6 +3027,7 @@ impl EgressFarEnd<'_> {
             complete: false,
         };
         if wait_ms == 0 {
+            self.write_timed_out(token, attempt, destination);
             return false;
         }
         let deadline = now.at + Duration::from_millis(wait_ms);
@@ -2936,20 +3042,30 @@ impl EgressFarEnd<'_> {
             };
             if (!last || framed)
                 && (!framed || !wire.is_empty())
-                && !self.write_to(conn, &wire, text && !framed).await
+                && !self
+                    .write_to(
+                        conn,
+                        &wire,
+                        text && !framed,
+                        wire.is_empty() && !last,
+                        opening_body,
+                    )
+                    .await
             {
                 return false;
             }
-            if last && !self.write_to(conn, &[], false).await {
+            if last && !self.write_to(conn, &[], false, false, opening_body).await {
                 return false;
             }
             true
         };
-        if !tokio::time::timeout_at(deadline.into(), operation)
-            .await
-            .unwrap_or(false)
-        {
-            return false;
+        match tokio::time::timeout_at(deadline.into(), operation).await {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(_) => {
+                self.write_timed_out(token, attempt, destination);
+                return false;
+            }
         }
         if last {
             let mut w = self.lock();
@@ -2967,12 +3083,43 @@ impl EgressFarEnd<'_> {
         true
     }
 
-    async fn write_to(&self, conn: ConnId, body: &[u8], text: bool) -> bool {
+    fn write_timed_out(&self, token: &Pass<Route>, attempt: u32, destination: DestinationId) {
+        self.no_answer(
+            token,
+            (attempt, destination),
+            NoAnswer::Timeout,
+            clocked(&self.egress.clock),
+        );
+    }
+
+    async fn write_to(
+        &self,
+        conn: ConnId,
+        body: &[u8],
+        text: bool,
+        empty_message: bool,
+        opening_body: bool,
+    ) -> bool {
         let e = self.egress;
         let (mut at, mut pause_ms) = (0, 1);
         loop {
-            match e.conns.write(e.caller, conn, &body[at..], true, text) {
+            let wrote = if empty_message {
+                e.conns.write_empty_message(e.caller, conn, text)
+            } else {
+                e.conns.write(e.caller, conn, &body[at..], true, text)
+            };
+            match wrote {
                 Ok(n) if n != 0 || body.is_empty() => {
+                    if opening_body {
+                        if let Some(live) = self
+                            .lock()
+                            .live
+                            .as_mut()
+                            .filter(|live| live.conn == Some(conn))
+                        {
+                            live.sent_before_open = true;
+                        }
+                    }
                     at += n;
                     if at >= body.len() {
                         return true;
@@ -2983,7 +3130,25 @@ impl EgressFarEnd<'_> {
                     tokio::time::sleep(Duration::from_millis(pause_ms)).await;
                     pause_ms = (pause_ms * 2).min(WRITE_PAUSE_MAX_MS);
                 }
-                Err(_) => return false,
+                Err(err) => {
+                    let mut w = self.lock();
+                    if let Some(live) = w
+                        .live
+                        .as_ref()
+                        .filter(|live| live.conn == Some(conn) && live.open_body && !live.answered)
+                    {
+                        let sent_before_open = live.sent_before_open;
+                        if err == ConnError::Refused {
+                            w.sent = sent_before_open;
+                            w.unsent = Some(RefusalCode::UnsentOpenRefused);
+                        } else if err.is_auth() {
+                            w.sent = sent_before_open;
+                            w.unsent = Some(RefusalCode::UnsentAuthFailed);
+                            w.credential_refused = true;
+                        }
+                    }
+                    return false;
+                }
             }
         }
     }
@@ -3010,10 +3175,7 @@ impl EgressFarEnd<'_> {
                 (true, _) if self.route.wants_stream || live.open_body => stream_left(),
                 (true, _) => remaining.max(1),
 
-                (false, Some(ms)) => attempt_cap_ms(ms, remaining),
-
-                (false, None) if self.route.wants_stream => stream_left(),
-                (false, None) => remaining.max(1),
+                (false, _) => self.before_answer(live, now, remaining),
             };
             (
                 conn,
@@ -3023,10 +3185,17 @@ impl EgressFarEnd<'_> {
                 (live.record.attempt, live.member.destination),
             )
         };
+        if wait_ms == 0 && !answered {
+            return Some(self.no_answer(token, target, NoAnswer::Timeout, clocked(&e.clock)));
+        }
         let mut scratch = Scratch::lend(&self.scratch);
+        let mut fields = SecureVec::new();
         let read = tokio::time::timeout(
             Duration::from_millis(wait_ms),
-            std::future::poll_fn(|cx| e.conns.poll_read(e.caller, conn, cx, &mut scratch.buf)),
+            std::future::poll_fn(|cx| {
+                e.conns
+                    .poll_read_fields(e.caller, conn, cx, &mut scratch.buf, &mut fields)
+            }),
         )
         .await;
         if !self.owns_attempt(target.0, target.1) {
@@ -3034,6 +3203,20 @@ impl EgressFarEnd<'_> {
         }
         // The step resumes here, after its read: one reading for what it records.
         let at = clocked(&e.clock);
+        if self.route.once
+            && !answered
+            && matches!(&read, Ok(Err(_)))
+            && (e.conns.failed_before_send)(e.caller, conn)
+        {
+            let mut w = self.lock();
+            if let Some(live) = w
+                .live
+                .as_ref()
+                .filter(|l| (l.record.attempt, l.member.destination) == target)
+            {
+                w.sent = live.sent_before_open;
+            }
+        }
         let piece = match read {
             Err(_elapsed) if !answered => {
                 if open_body {
@@ -3041,7 +3224,7 @@ impl EgressFarEnd<'_> {
                         "no response head arrived within its budget while the request body was open; the attempt fails"
                     );
                 }
-                return Some(self.no_answer(token, NoAnswer::Timeout, at));
+                return Some(self.no_answer(token, target, NoAnswer::Timeout, at));
             }
             // The connector refused an open body before a byte of it was sent (its session does not
             // multiplex): the member is not charged, the walk moves on.
@@ -3052,14 +3235,19 @@ impl EgressFarEnd<'_> {
                 // The session opened, but not a byte of the request went out: it is unsent.
                 let mut w = self.lock();
                 w.unsent = Some(RefusalCode::UnsentOpenRefused);
-                w.sent = false;
+                w.sent = w.live.as_ref().is_some_and(|live| live.sent_before_open);
                 drop(w);
                 self.settle();
                 return Some(fail_over());
             }
 
             Ok(Err(err)) if !answered && err.is_auth() => {
-                self.lock().credential_refused = true;
+                {
+                    let mut w = self.lock();
+                    w.credential_refused = true;
+                    w.unsent = Some(RefusalCode::UnsentAuthFailed);
+                    w.sent = w.live.as_ref().is_some_and(|l| l.sent_before_open);
+                }
                 if let Some(route) = e.routes.get(&target.1) {
                     warn_credential_refused(&route.provider, &route.base_url, err);
                 }
@@ -3075,13 +3263,13 @@ impl EgressFarEnd<'_> {
                     // A proxy failure is the proxy's: v1.5.5 recorded it against the provider, so a proxy
                     // outage tripped every breaker. No member is charged; the walk moves on.
                     Some(cause) if cause.stage == CAUSE_PROXY => {
-                        self.no_answer(token, NoAnswer::Proxy, at)
+                        self.no_answer(token, target, NoAnswer::Proxy, at)
                     }
-                    _ => self.no_answer(token, NoAnswer::of(ConnError::Fault), at),
+                    _ => self.no_answer(token, target, NoAnswer::of(ConnError::Fault), at),
                 });
             }
             Ok(Err(err)) if !answered => {
-                return Some(self.no_answer(token, NoAnswer::of(err), at));
+                return Some(self.no_answer(token, target, NoAnswer::of(err), at));
             }
 
             Err(_) => return Some(self.cut(token, at)),
@@ -3096,7 +3284,11 @@ impl EgressFarEnd<'_> {
             }
             Ok(Ok(piece)) => piece,
         };
-        let buf = &scratch.buf;
+        let buf = if fields.is_empty() {
+            scratch.buf.as_slice()
+        } else {
+            fields.as_slice()
+        };
         let out = match piece.kind {
             PieceKind::Completion => self.end(true),
 
@@ -3123,13 +3315,15 @@ impl EgressFarEnd<'_> {
 
         drop(scratch);
 
-        let failing = self
-            .lock()
-            .live
-            .as_ref()
-            .is_some_and(|l| l.failing.is_some());
-        if out.fail_over && failing {
-            return Some(self.failed_over(token).await);
+        if out.fail_over {
+            let failing = self
+                .lock()
+                .live
+                .as_ref()
+                .is_some_and(|l| l.failing.is_some());
+            if failing {
+                return Some(self.failed_over(token));
+            }
         }
         Some(out)
     }
@@ -3155,7 +3349,7 @@ impl EgressFarEnd<'_> {
         // A failing answer's `location` names a destination the remote side chose after the guard judged
         // this one (a redirect's target): it never reaches the plane, whatever the walk does with the
         // answer (docs/security.md, "Redirects are refused, never followed").
-        let failing = !matches!(piece.status, Some(WireStatusClass::Success) | None);
+        let failing = !self.successful_head(piece);
         // A failing head while the request body is open: the body is shut, never ended (its stream is reset
         // when the attempt retires), and the walk or the plane decides as for a whole body.
         if failing {
@@ -3175,13 +3369,27 @@ impl EgressFarEnd<'_> {
             {
                 return answer;
             }
-            // Whether a `connection` line nominates the (lower-cased) `name`, asked of the head itself.
+            let connection_fields = || {
+                lines(block).filter_map(|(field, value)| {
+                    field.eq_ignore_ascii_case(b"connection").then_some(value)
+                })
+            };
+            // Zero or one Connection field needs one scan of the block. Repeated fields still
+            // participate in full, without allocating a per-response list.
+            let mut fields = connection_fields();
+            let first = fields.next();
+            let multiple = first.is_some() && fields.next().is_some();
             let nominated = |name: &[u8]| {
-                lines(block)
-                    .filter(|(line, _)| line.eq_ignore_ascii_case(b"connection"))
-                    .flat_map(|(_, value)| value.split(|b| *b == b','))
-                    .map(<[u8]>::trim_ascii)
-                    .any(|token| token.eq_ignore_ascii_case(name))
+                let names_field = |value: &[u8]| {
+                    value
+                        .split(|b| *b == b',')
+                        .any(|token| token.trim_ascii().eq_ignore_ascii_case(name))
+                };
+                if multiple {
+                    connection_fields().any(names_field)
+                } else {
+                    first.is_some_and(names_field)
+                }
             };
             for (n, v) in lines(block) {
                 let at = answer.head.len();
@@ -3330,7 +3538,7 @@ impl EgressFarEnd<'_> {
             .as_ref()
             .map(|l| (l.record.attempt, l.member.destination));
         if let Some(live) = w.live.as_mut() {
-            if !clean && live.spent && !live.delivered {
+            if !clean && live.spent && !live.taken {
                 refund = Some(live.member.destination);
             }
             live.kept = clean && live.spent;
@@ -3338,18 +3546,13 @@ impl EgressFarEnd<'_> {
             live.ended = true;
 
             let success = live.answered && live.error_left.is_none();
-            if clean && success && live.unjudged.is_none() && self.probe_of.is_none() {
-                live.unjudged = Some(Unjudged {
-                    classified: Classified {
-                        disposition: Disposition::ClientFault,
-                        outcome: Outcome::Success,
-                        label: Disposition::ClientFault.label(),
-                    },
-                    class: Some(WireStatusClass::Success),
-                    code: None,
-                    retry_after: None,
-                    after_success: true,
-                });
+            if clean
+                && success
+                && !live.plane_fault
+                && live.unjudged.is_none()
+                && self.probe_of.is_none()
+            {
+                live.unjudged = Some(Unjudged::success());
             }
         }
         drop(w);
@@ -3363,6 +3566,26 @@ impl EgressFarEnd<'_> {
             last: true,
             ..FarPiece::default()
         }
+    }
+
+    fn hold_plane_reading(&self) {
+        let mut w = self.lock();
+        if let Some(live) = w.live.as_mut().filter(|l| {
+            l.answered
+                && !l.ended
+                && l.failing.is_none()
+                && l.error_left.is_none()
+                && !l.plane_fault
+        }) {
+            live.unjudged.get_or_insert_with(Unjudged::success);
+        }
+    }
+
+    fn successful_head(&self, piece: &busbar_contract::conn::Piece) -> bool {
+        matches!(piece.status, Some(WireStatusClass::Success) | None)
+            || (piece.kind == PieceKind::Fields
+                && piece.status_code == Some(101)
+                && self.lock().live.as_ref().is_some_and(|live| live.messages))
     }
 
     fn first_piece(
@@ -3380,7 +3603,7 @@ impl EgressFarEnd<'_> {
             retry_after: piece.retry_after_secs,
         };
         let far_status = Some((piece.status_code.unwrap_or(0), class_code(piece.status)));
-        let success = matches!(status.class, Some(WireStatusClass::Success) | None);
+        let success = self.successful_head(piece);
         let target = {
             let mut w = self.lock();
             let Some(live) = w.live.as_mut() else {
@@ -3533,7 +3756,7 @@ impl EgressFarEnd<'_> {
         fail_over()
     }
 
-    async fn failed_over(&self, token: &Pass<Route>) -> FarPiece {
+    fn failed_over(&self, token: &Pass<Route>) -> FarPiece {
         let e = self.egress;
         let target = {
             let w = self.lock();
@@ -3542,46 +3765,6 @@ impl EgressFarEnd<'_> {
             };
             (live.record.attempt, live.member.destination)
         };
-        let mut left = e.error_body_max;
-        let mut scratch = Scratch::lend(&self.scratch);
-        while left > 0 {
-            let now = millis_of(e.clock.now());
-            let (conn, wait_ms) = {
-                let w = self.lock();
-                let Some(live) = w.live.as_ref().filter(|l| {
-                    l.failing.is_some() && (l.record.attempt, l.member.destination) == target
-                }) else {
-                    return fail_over();
-                };
-                let Some(conn) = live.conn else {
-                    break;
-                };
-                let wait = if self.route.wants_stream {
-                    let ceiling = e.send_ceiling_secs().max(1).saturating_mul(1000);
-                    let spent =
-                        u64::try_from(now.saturating_sub(live.anchor_ms)).unwrap_or(u64::MAX);
-                    ceiling.saturating_sub(spent)
-                } else {
-                    w.walk.ctx().remaining_ms(now).max(1)
-                };
-                (conn, wait)
-            };
-            let read = tokio::time::timeout(
-                Duration::from_millis(wait_ms),
-                std::future::poll_fn(|cx| e.conns.poll_read(e.caller, conn, cx, &mut scratch.buf)),
-            )
-            .await;
-            if !self.owns_attempt(target.0, target.1) {
-                return fail_over();
-            }
-            match read {
-                Ok(Ok(piece)) if !matches!(piece.kind, PieceKind::Completion) => {
-                    left = left.saturating_sub(piece.len.max(1));
-                }
-
-                _ => break,
-            }
-        }
         let _retirement = self.retiring();
         let live = {
             let mut w = self.lock();
@@ -3634,7 +3817,7 @@ impl FarEnd for EgressFarEnd<'_> {
     fn member_wait(&self, token: &Pass<Route>, member: &str) -> Option<u32> {
         let member_set = self.egress.member_sets.get(&self.route.member_set)?;
         let at = member_set
-            .members
+            .members()
             .iter()
             .find(|m| super::route::operator_name(m.name.as_bytes()) == member.as_bytes())?;
         let left = self.breaker().cooldown_remaining(
@@ -3666,6 +3849,9 @@ impl FarEnd for EgressFarEnd<'_> {
         reason: Option<&str>,
     ) {
         if let Some(wait) = retry_after_s {
+            if fault != FAULT_NONE {
+                self.hold_plane_reading();
+            }
             let mut w = self.lock();
             if let Some(held) = w.live.as_mut().and_then(|live| live.unjudged.as_mut()) {
                 held.retry_after = Some(held.retry_after.map_or(wait, |stated| stated.max(wait)));
@@ -3681,12 +3867,16 @@ impl FarEnd for EgressFarEnd<'_> {
     }
 
     fn judged_stating(&self, token: &Pass<Route>, fault: u8, reason: Option<&str>) {
+        if fault != FAULT_NONE {
+            self.hold_plane_reading();
+        }
         let (target, held, mut read, refund, ended) = {
             let mut w = self.lock();
             let Some(live) = w.live.as_mut() else {
                 return;
             };
             if fault != FAULT_NONE && live.unjudged.is_some() {
+                live.plane_fault = true;
                 match reason {
                     Some(reason) => {
                         let text = live.fault_reason.get_or_insert_with(String::new);
@@ -3696,14 +3886,13 @@ impl FarEnd for EgressFarEnd<'_> {
                     None => live.fault_reason = None,
                 }
             }
-            let refund =
-                if fault != FAULT_NONE && live.ended && live.kept && !live.delivered && !live.taken
-                {
-                    live.kept = false;
-                    Some(live.member.destination)
-                } else {
-                    None
-                };
+            let refund = if fault != FAULT_NONE && (live.spent || live.kept) && !live.taken {
+                live.kept = false;
+                live.spent = false;
+                Some(live.member.destination)
+            } else {
+                None
+            };
             let held = if fault != FAULT_NONE || live.ended {
                 live.unjudged.take()
             } else {
@@ -3849,7 +4038,7 @@ impl FarEnd for EgressFarEnd<'_> {
                 .continue_member(&ports, &member_set, destination, self, token, at)
         else {
             tracing::warn!(
-                expired = walking.walk.ctx().expired(secs_of(at)),
+                expired = walking.walk.ctx().elapsed(at),
                 previously_taken = walking.walk.ctx().is_excluded(destination),
                 "a further exchange was refused by member admission"
             );
@@ -3974,18 +4163,18 @@ impl FarEnd for EgressFarEnd<'_> {
 
     fn write<'a>(
         &'a self,
-        _token: &'a Pass<Route>,
+        token: &'a Pass<Route>,
         request: OutboundRequest,
     ) -> impl Future<Output = bool> + Send + 'a {
-        self.write_message_bytes(request.body, request.text, false, false, true)
+        self.write_message_bytes(token, request.body, request.text, false, false, true)
     }
 
     fn close<'a>(
         &'a self,
-        _token: &'a Pass<Route>,
+        token: &'a Pass<Route>,
         orderly: bool,
     ) -> impl Future<Output = bool> + Send + 'a {
-        self.close_messages(orderly)
+        self.close_messages(token, orderly)
     }
 }
 

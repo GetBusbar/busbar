@@ -1,22 +1,25 @@
 # The TLS lab's busbar config (scripts/release/tls-lab.sh): the released image's own default shape
 # (docker/config.yaml) plus native TLS. The lab assesses the TLS listener only; the provider key is
 # a placeholder, and nothing on the lab host holds a credential.
+config_version: 1
 listen: "0.0.0.0:8443"
+admin_listen: "127.0.0.1:17114"
+admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback-only admin listener inside TLS lab container" }
 tls:
   cert: { file: /etc/busbar/tls/fullchain.pem }
   key:  { file: /etc/busbar/tls/privkey.pem }
 identity-providers:
-  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+  admin-tokens: { module: admin-tokens, settings: { sha256: "${BUSBAR_ADMIN_TOKEN_SHA256}" } }
 auth:
   chain: [admin-tokens]
   admin_auth: [admin-tokens]
 providers:
   anthropic:
     api_key: { env: ANTHROPIC_KEY }
-models:
-  claude:
-    provider: anthropic
 pools:
+  models:
+    claude:
+      provider: anthropic
   default:
     members:
       - model: claude

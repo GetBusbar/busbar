@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// The type name, assembled so this file holds no literal of the form it scans for (members-rn renamed
 /// the budget-cell row type to its kind-generic name).
 const NAME: &str = concat!("Lane", "Cell");
-const SEAL_MODULE: &str = concat!("mod ", "model_cell_seal");
+const SEAL_MODULE: &str = concat!("mod ", "lane_cell_seal");
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
@@ -41,7 +41,7 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Byte range of the `mod model_cell_seal { .. }` body, if the file declares it.
+/// Byte range of the `mod lane_cell_seal { .. }` body, if the file declares it.
 fn seal_region(source: &str) -> Option<(usize, usize)> {
     let start = source.find(SEAL_MODULE)?;
     let open = start + source[start..].find('{')?;

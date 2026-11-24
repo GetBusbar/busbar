@@ -292,6 +292,25 @@ async fn records_scan_bounded() {
 }
 
 #[tokio::test]
+async fn records_scan_budget_includes_empty_windows() {
+    let bound = busbar_core_admin::v1::records::RECORDS_SCAN_BOUND;
+    let view = Memory::sealed((1..=bound + 1).map(|n| n * 1_000));
+    view.0.lock().unwrap().1.retain(|row| row.seq == bound + 1);
+
+    let (status, body) = page(&view, "").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(seqs(&body).is_empty());
+    assert_eq!(body["complete"], false);
+    let cursor = body["next_cursor"].as_str().unwrap();
+    assert_eq!(cursor, format!("rc1.{NODE:016x}.{}", bound + 1));
+
+    let (status, body) = page(&view, &format!("?cursor={cursor}")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(seqs(&body), vec![bound + 1]);
+    assert_eq!(body["complete"], true);
+}
+
+#[tokio::test]
 async fn records_from_ms_seeks() {
     let bound = busbar_core_admin::v1::records::RECORDS_SCAN_BOUND;
     let view = Memory::sealed((1..=bound + 100).map(|n| n * 1_000));
@@ -335,22 +354,47 @@ async fn records_from_ms_seek_clock_step() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn records_wait_wakes() {
-    let view = Arc::new(Memory::sealed([1_000]));
-    let (_, body) = page(&*view, "").await;
-    let cursor = body["next_cursor"].as_str().unwrap().to_string();
-    let waiting = Arc::clone(&view);
-    let started = std::time::Instant::now();
-    let read =
-        tokio::spawn(async move { page(&*waiting, &format!("?wait=20&cursor={cursor}")).await });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let view = Memory::sealed([1_000]);
+    let (status, body) = page(&view, "").await;
+    assert_eq!(status, 200, "{body}");
+    let cursor = body["next_cursor"].as_str().unwrap();
+    let query = format!("?wait=20&cursor={cursor}");
+    let read = page(&view, &query);
+    tokio::pin!(read);
+    assert!(
+        futures::poll!(&mut read).is_pending(),
+        "caught up before the new record"
+    );
+
     view.seal(2_000);
     crate::root::durability::records_pulse().notify_waiters();
-    let (status, body) = read.await.unwrap();
+    let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(1), read)
+        .await
+        .expect("the pulse wakes the read before its wait expires");
     assert_eq!(status, 200, "{body}");
     assert_eq!(seqs(&body), vec![2], "the confirmed record wakes the wait");
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn records_wait_returns_expired_when_the_resume_position_is_retired() {
+    let view = Memory::sealed([1_000]);
+    let (_, first) = page(&view, "").await;
+    let query = format!("?wait=20&cursor={}", first["next_cursor"].as_str().unwrap());
+    let mut read = std::pin::pin!(page(&view, &query));
+    tokio::select! {
+        biased;
+        _ = &mut read => panic!("a caught-up long poll should wait"),
+        () = std::future::ready(()) => {}
+    }
+    view.seal(2_000);
+    view.seal(3_000);
+    view.0.lock().unwrap().1.retain(|record| record.seq >= 3);
+    crate::root::durability::records_pulse().notify_waiters();
+
+    let (status, body) = read.await;
+    assert_eq!(status, 410, "{body}");
 }
 
 /// Admits the fallback plane: an unqualified (1.5.5) lane is served under its root term, read off
@@ -474,19 +518,19 @@ fn card(output: f64) -> busbar_kernel_ledger::cost::RateCard {
             "lane",
             [
                 (
-                    busbar_contract::records::UNIT_INPUT,
+                    busbar_contract::test_units::UNIT_INPUT,
                     representable_nano_rate(0.0),
                 ),
                 (
-                    busbar_contract::records::UNIT_OUTPUT,
+                    busbar_contract::test_units::UNIT_OUTPUT,
                     representable_nano_rate(output),
                 ),
                 (
-                    busbar_contract::records::UNIT_CACHE_READ,
+                    busbar_contract::test_units::UNIT_CACHE_READ,
                     representable_nano_rate(0.0),
                 ),
                 (
-                    busbar_contract::records::UNIT_CACHE_WRITE,
+                    busbar_contract::test_units::UNIT_CACHE_WRITE,
                     representable_nano_rate(0.0),
                 ),
             ],
@@ -518,7 +562,7 @@ fn records_price_through_amendments_and_voids() {
     inputs.usage.rate_card_version = Some(original.0);
     inputs.usage.fee_count = 0;
     inputs.usage.lines = vec![busbar_kernel_audit::UsageLine {
-        class: busbar_contract::MeterClassId::new(busbar_contract::records::UNIT_OUTPUT),
+        class: busbar_contract::MeterClassId::new(busbar_contract::test_units::UNIT_OUTPUT),
         quantity: 1_000u64.into(),
         source: busbar_contract::caps::QuantitySource::Count,
         estimated: false,
@@ -969,6 +1013,24 @@ mod live_stream {
         assert_eq!(closed_by(&again), "slow_reader");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_cut_after_open_closes_the_stream_before_emitting_later_rows() {
+        let memory = Arc::new(Memory::sealed((1..=4).map(|n| n * 1_000)));
+        let response = records_stream(
+            memory.clone(),
+            planes(),
+            Some("limit=1"),
+            &HeaderMap::new(),
+            STALL,
+            None,
+        )
+        .await;
+        memory.0.lock().unwrap().1.retain(|record| record.seq >= 4);
+        let received = tokio::time::timeout(STALL, events(response)).await.unwrap();
+        assert_eq!(record_seqs(&received), vec![1]);
+        assert_eq!(closed_by(&received), "cursor_expired");
+    }
+
     /// A reader that keeps reading is served every record, the ones sealed while it waits
     /// included, in chain order, until the node drains; the drain closes it as `draining`.
     #[tokio::test(start_paused = true)]
@@ -1028,4 +1090,45 @@ mod live_stream {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn seek_refuses_an_unavailable_midpoint() {
+    struct Missing;
+    #[async_trait::async_trait]
+    impl AuditView for Missing {
+        fn read(&self, _: &mut dyn FnMut(&AuditChain, Option<&[AuditRecord]>)) {}
+        async fn read_window(
+            &self,
+            _: u64,
+            _: u64,
+            _: &mut (dyn for<'chain, 'records> FnMut(
+                &'chain AuditChain,
+                Option<&'records [AuditRecord]>,
+            ) + Send),
+        ) {
+        }
+        fn keys(&self) -> AuditKeySet {
+            AuditKeySet::new()
+        }
+    }
+    assert_eq!(
+        crate::root::units_admin::records::seek(&Missing, 100, 5).await,
+        Err(())
+    );
+}
+
+#[tokio::test]
+async fn records_from_ms_does_not_skip_units_before_a_non_unit_position() {
+    let view = Memory::sealed([1_000, 2_000, 3_000, 4_000, 5_000]);
+    // Model the AuditView contract: a certificate occupies position 3 but is not
+    // a unit row. The chain head remains 6, making 3 the first seek midpoint.
+    view.0.lock().unwrap().1.retain(|record| record.seq != 3);
+    let (status, body) = page(&view, "?from_ms=2000").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(seqs(&body), vec![2, 4, 5]);
+    let (status, body) = page(&view, "?from_ms=6000").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(seqs(&body).is_empty());
+    assert_eq!(body["complete"], true);
 }

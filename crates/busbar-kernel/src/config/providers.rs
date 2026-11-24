@@ -1209,6 +1209,13 @@ impl ResolvedProvider {
             .unwrap_or("")
     }
 
+    /// Whether this provider names a command destination in its merged entries.
+    pub(crate) fn has_command(&self) -> bool {
+        self.table
+            .get(LIBRARY_COMMAND_KEY)
+            .is_some_and(|command| !command.is_null())
+    }
+
     pub fn error_map(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
         self.table
             .get(ERROR_MAP_KEY)

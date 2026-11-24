@@ -11,6 +11,7 @@ One binary and one YAML file. No interpreter, no database, no sidecar.
 curl -fsSL https://getbusbar.com/install.sh | sh      # busbar + providers.yaml into ./
 
 cat > config.yaml <<'EOF'
+config_version: 1
 listen: "127.0.0.1:8080"          # loopback: serves without TLS (one boot warning)
 store: { module: memory }
 identity-providers:               # the admin credential: SHA-256 of your admin token
@@ -23,17 +24,17 @@ auth:
       "*": { allowed_pools: [fast] }
 providers:
   anthropic: { api_key: { env: ANTHROPIC_KEY } }   # the NAME of the env var, never the key
-models:
-  claude: { provider: anthropic, upstream_model: claude-sonnet-4-5 }
 pools:
+  models:
+    claude: { provider: anthropic, upstream_model: claude-sonnet-4-5 }
   fast:
     members:
       - { model: claude, weight: 1 }
 EOF
 
 export ANTHROPIC_KEY=sk-ant-...
-export BUSBAR_ADMIN_TOKEN=$(openssl rand -base64 32)   # send as Authorization: Bearer
-export ADMIN_TOKEN_SHA256=$(printf %s "$BUSBAR_ADMIN_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
+export ADMIN_TOKEN=$(openssl rand -base64 32)   # send as Authorization: Bearer
+export ADMIN_TOKEN_SHA256=$(printf %s "$ADMIN_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
 ./busbar --config ./config.yaml --validate
 ./busbar --config ./config.yaml &
 
@@ -41,11 +42,15 @@ curl -s localhost:8080/v1/chat/completions -H 'content-type: application/json' \
   -d '{"model":"fast","messages":[{"role":"user","content":"Hello!"}]}'
 ```
 
-Or run the container with that configuration mounted over the image's default:
+For Docker, make a copy that listens on the container interface and publish the port on host loopback only:
 
 ```bash
-docker run --rm -p 8080:8080 -e ANTHROPIC_KEY -e ADMIN_TOKEN_SHA256 \
-  -v "$PWD/config.yaml:/etc/busbar/config.yaml:ro" getbusbar/busbar
+sed '/^listen:/c\
+listen: "0.0.0.0:8080"\
+listen_insecure_transport: { accept: [plaintext], reason: "local Docker trial" }
+' config.yaml > config.docker.yaml
+docker run --rm -p 127.0.0.1:8080:8080 -e ANTHROPIC_KEY -e ADMIN_TOKEN_SHA256 \
+  -v "$PWD/config.docker.yaml:/etc/busbar/config.yaml:ro" getbusbar/busbar
 ```
 
 `ADMIN_TOKEN_SHA256` is the SHA-256 (64 lower-case hex) of your admin token, computed as
@@ -54,7 +59,7 @@ above. A configuration with no `auth:` block, or `auth: { chain: [] }`, is refus
 admin API. A listener bound to anything but loopback needs `tls:` or an explicit
 `listen_insecure_transport` acceptance; see [operations](operations.md).
 
-Every configuration names its Store; there is no default. `memory` is compiled in and ephemeral, so
+Features that keep durable records, such as minted keys and group spend limits, require an explicit Store. Other configurations can omit it. `memory` is compiled in and ephemeral, so
 keys, usage counters, ledgers, the audit trail and rate-card history reset on restart, and one
 warning at boot says so. For durable state, name a durable Store plugin; see
 [configuration](configuration.md) and [plugins](plugins.md).

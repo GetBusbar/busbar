@@ -313,6 +313,28 @@ pub async fn initialize_lost_reply(subject: &impl Subject) {
         commit(b, &init, self_key(&init)).await,
         Decision::Fenced
     ));
+    assert_eq!(
+        value(b, writer_at(REGISTRAR)).await.as_deref(),
+        Some(&open().encode().unwrap()[..])
+    );
+}
+
+// Submit both candidates before awaiting either answer. A backend may serialize them internally.
+async fn competing_commits(
+    b: &dyn PersistenceBackend,
+    left: &PreparedCandidate,
+    right: &PreparedCandidate,
+) -> (Decision, Decision) {
+    for candidate in [left, right] {
+        assert_eq!(control::admit(candidate), Ok(()));
+    }
+    let left = b.commit(left.clone(), self_key(left));
+    let right = b.commit(right.clone(), self_key(right));
+    let (left, right) = futures::join!(left, right);
+    (
+        left.expect("definitive left answer"),
+        right.expect("definitive right answer"),
+    )
 }
 
 /// 8.2b Racing initializers: the loser's Initialize answers FENCED, as an evaluated
@@ -321,26 +343,26 @@ pub async fn initialize_race_lost_reply(subject: &impl Subject) {
     let b = subject.backend();
     let winner = initialization(b, [0xB1; 16], 1);
     let loser = initialization(b, [0xB2; 16], 2);
+    let (left, right) = competing_commits(b, &winner, &loser).await;
+    let (won, lost, lost_candidate) = match (left, right) {
+        (Decision::Applied(_), Decision::Fenced) => ([0xB1; 16], [0xB2; 16], &loser),
+        (Decision::Fenced, Decision::Applied(_)) => ([0xB2; 16], [0xB1; 16], &winner),
+        pair => panic!("expected one applied initialization and one fence, got {pair:?}"),
+    };
     assert!(matches!(
-        commit(b, &winner, self_key(&winner)).await,
-        Decision::Applied(_)
+        commit(b, lost_candidate, self_key(lost_candidate)).await,
+        Decision::Fenced
     ));
-    let expected = open().encode().expect("open");
     assert_eq!(
-        value(b, writer_at([0xB1; 16])).await.as_deref(),
-        Some(&expected[..])
+        value(b, writer_at(won)).await.as_deref(),
+        Some(&open().encode().unwrap()[..])
     );
-    for _ in 0..2 {
-        assert!(matches!(
-            commit(b, &loser, self_key(&loser)).await,
-            Decision::Fenced
-        ));
-    }
+    assert_eq!(value(b, writer_at(lost)).await, None);
     assert_eq!(
-        value(b, writer_at([0xB1; 16])).await.as_deref(),
-        Some(&expected[..])
+        value(b, control::epoch_row(won, 1)).await.as_deref(),
+        Some(control::EPOCH_VALUE)
     );
-    assert_eq!(value(b, writer_at([0xB2; 16])).await, None);
+    assert_eq!(value(b, control::epoch_row(lost, 1)).await, None);
 }
 
 /// 8.2c Racing first-start Register: the loser answers CONDITION_CONFLICT and the
@@ -382,24 +404,23 @@ pub async fn register_race(subject: &impl Subject) {
     };
     let winner = register([0xC1; 16], 21);
     let loser = register([0xC2; 16], 22);
-    assert!(matches!(
-        commit(b, &winner, self_key(&winner)).await,
-        Decision::Applied(_)
-    ));
-    assert!(matches!(
-        commit(b, &loser, self_key(&loser)).await,
-        Decision::ConditionConflict
-    ));
+    let (left, right) = competing_commits(b, &winner, &loser).await;
+    let (won, lost) = match (left, right) {
+        (Decision::Applied(_), Decision::ConditionConflict) => ([0xC1; 16], [0xC2; 16]),
+        (Decision::ConditionConflict, Decision::Applied(_)) => ([0xC2; 16], [0xC1; 16]),
+        pair => panic!("expected one applied registration and one conflict, got {pair:?}"),
+    };
+    assert_eq!(value(b, at(b"birth")).await.as_deref(), Some(&won[..]));
     assert_eq!(
-        value(b, writer_at([0xC1; 16])).await.as_deref(),
-        Some(&open().encode().expect("open")[..])
+        value(b, writer_at(won)).await.as_deref(),
+        Some(&open().encode().unwrap()[..])
     );
-    assert_eq!(value(b, writer_at([0xC2; 16])).await, None);
+    assert_eq!(value(b, writer_at(lost)).await, None);
     assert_eq!(
-        value(b, control::epoch_row([0xC1; 16], 1)).await.as_deref(),
+        value(b, control::epoch_row(won, 1)).await.as_deref(),
         Some(control::EPOCH_VALUE)
     );
-    assert_eq!(value(b, control::epoch_row([0xC2; 16], 1)).await, None);
+    assert_eq!(value(b, control::epoch_row(lost, 1)).await, None);
 }
 
 /// 8.3 Identical resends replay (one effect, including a concurrent race); a
@@ -445,7 +466,8 @@ pub async fn duplicate_and_conflict_replay(subject: &impl Subject) {
         // A first-use deadlock may abort one side as unknown; its retry replays.
         let answer = match answer {
             Ok(decision) => decision,
-            Err(_) => commit(b, &raced, slot(2, 1)).await,
+            Err(crate::persistence::Failure::Unknown) => commit(b, &raced, slot(2, 1)).await,
+            Err(error) => panic!("concurrent replay failed: {error:?}"),
         };
         assert!(
             matches!(answer, Decision::Applied(_)),
@@ -537,6 +559,9 @@ pub async fn no_growth(subject: &impl Subject, commits: usize, peak: u32) -> boo
         "{commits} commits do not cycle {peak} slots on both sides of the clock jump"
     );
     let bounded = |after: usize| {
+        if !subject.counts_slot_rows() {
+            return;
+        }
         let rows = subject.slot_rows(REGISTRAR);
         assert!(
             rows <= cycle,
@@ -611,12 +636,14 @@ pub async fn counter_wrap(subject: &impl Subject) {
             );
             passed = Some(seq);
         }
-        let rows = subject.slot_rows(REGISTRAR);
-        assert!(
-            rows <= s + 1,
-            "{rows} slot rows after {} wrapped slots",
-            s + 1
-        );
+        if subject.counts_slot_rows() {
+            let rows = subject.slot_rows(REGISTRAR);
+            assert!(
+                rows <= s + 1,
+                "{rows} slot rows after {} wrapped slots",
+                s + 1
+            );
+        }
     }
 }
 
@@ -664,21 +691,27 @@ pub async fn clean_exit_and_crash(subject: &impl Subject) {
             Decision::Applied(_)
         ));
     }
-    assert_eq!(subject.slot_rows(crashed), 5);
+    if subject.counts_slot_rows() {
+        assert_eq!(subject.slot_rows(crashed), 5);
+    }
     let close = closure(b, REGISTRAR, 80);
     assert!(matches!(
         commit(b, &close, self_key(&close)).await,
         Decision::Applied(_)
     ));
-    assert_eq!(subject.slot_rows(REGISTRAR), 0);
+    if subject.counts_slot_rows() {
+        assert_eq!(subject.slot_rows(REGISTRAR), 0);
+    }
     assert_eq!(value(b, control::epoch_row(REGISTRAR, 1)).await, None);
     assert_eq!(
         value(b, control::epoch_row(crashed, 1)).await.as_deref(),
         Some(control::EPOCH_VALUE)
     );
-    assert_eq!(
-        subject.slot_rows(crashed),
-        5,
-        "a crashed writer keeps its peak rows"
-    );
+    if subject.counts_slot_rows() {
+        assert_eq!(
+            subject.slot_rows(crashed),
+            5,
+            "a crashed writer keeps its peak rows"
+        );
+    }
 }

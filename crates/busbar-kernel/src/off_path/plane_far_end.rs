@@ -28,7 +28,7 @@ impl Egress {
         let member = self
             .member_sets
             .values()
-            .flat_map(|p| &p.members)
+            .flat_map(|p| p.members())
             .find(|m| m.destination == destination)?
             .clone();
         Some(self.probe_member(Text::EMPTY, member, timeout))

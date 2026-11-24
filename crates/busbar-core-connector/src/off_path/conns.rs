@@ -142,15 +142,15 @@ impl crate::Connector {
                     None => Ok(()),
                 }),
             _ => {
-                why = Some(NeedRefusal::Policy(if credentialed {
-                    refusal_text::CREDENTIALED
+                why = Some(if credentialed {
+                    NeedRefusal::Policy(refusal_text::CREDENTIALED)
                 } else if unresolved {
-                    refusal_text::UNRESOLVED
+                    NeedRefusal::Policy(refusal_text::UNRESOLVED)
                 } else if untrusted {
-                    refusal_text::TRUST
+                    NeedRefusal::TRUST_ANCHORS
                 } else {
-                    refusal_text::CHECKS
-                }));
+                    NeedRefusal::Policy(refusal_text::CHECKS)
+                });
                 self.set_native_need(owner, need, None);
                 Err(ConnError::Refused)
             }
@@ -203,7 +203,7 @@ impl crate::Connector {
                 Err(ConnError::Refused)
             }
             Err(_) => {
-                why = Some(NeedRefusal::Policy(refusal_text::TRUST));
+                why = Some(NeedRefusal::TRUST_ANCHORS);
                 self.set_native_need(owner, need, None);
                 Err(ConnError::Refused)
             }
@@ -628,12 +628,12 @@ impl<K: Eq + Hash, C> crate::conns::native_conns::shared::InUse<K, C> {
 impl crate::conns::native_conns::Idle {
     /// The per-core idle sets: made once, at the first native connection kept, and read as they
     /// stand by every later one (no allocation after the first).
-    pub(crate) fn made_cores(&self) -> &[crate::conns::native_conns::CoreIdle] {
+    pub(crate) fn made_cores(&self) -> &Arc<[crate::conns::native_conns::CoreIdle]> {
         self.cores.get_or_init(|| {
             let count = crate::reuse::shard_count().max(1);
             let mut cores = Vec::with_capacity(count);
             cores.resize_with(count, crate::conns::native_conns::CoreIdle::default);
-            cores.into_boxed_slice()
+            Arc::from(cores)
         })
     }
 }

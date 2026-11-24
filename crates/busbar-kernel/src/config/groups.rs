@@ -151,11 +151,13 @@ pub fn validate_groups_in(
         }
         if let Some(parent) = &group.parent {
             if !groups.contains_key(parent) {
+                // K3: the documented flow-style stub, its key escaped (operator text pasted into YAML).
+                let key = yaml_key(parent);
                 errors.push(
                     coded::config_group_invalid(format!(
                         "groups.{name} names parent '{parent}', which does not exist.\n\
                      Paste this under groups and set its limits:\n\n    \
-                     {parent}:\n      limits:\n        - {{ requests: 0, per: minute }}\n"
+                     {key}:\n      limits:\n        - {{ requests: 0, per: minute }}\n"
                     ))
                     .into(),
                 );
@@ -181,6 +183,19 @@ pub fn validate_groups_in(
             cursor = groups.get(cur).and_then(|g| g.parent.as_deref());
         }
     }
+}
+
+/// A group name as a one-line YAML mapping key for a paste-ready stub: the YAML scalar writer's
+/// form (quoted and escaped when the name needs it), so an operator's group name cannot inject
+/// structure into the block they paste. A name the writer refuses or spreads over several lines
+/// is written as a JSON string, a valid YAML double-quoted scalar: the stub is never dropped.
+fn yaml_key(name: &str) -> String {
+    busbar_contract::yaml::to_string(name)
+        .ok()
+        .map(|text| text.trim_end_matches('\n').to_owned())
+        .filter(|text| !text.is_empty() && !text.contains('\n'))
+        .or_else(|| serde_json::to_string(name).ok())
+        .unwrap_or_else(|| String::from("\"\""))
 }
 
 pub fn resolve_child_default<'a>(
@@ -637,7 +652,7 @@ fn unknown_unit<E: de::Error>(name: &str) -> E {
 
 /// Call `each` with every metric name, in the order the refusals list them: `requests`, every
 /// name of the one list of units (`units::each_unit_name`, read from the declarations), then
-/// `budget` and `concurrent`. With no unit declared beyond the bridged one this is 1.5.5's four.
+/// `budget` and `concurrent`. Every unit name comes from the admitted planes' declarations.
 fn each_metric_word(mut each: impl FnMut(&'static str)) {
     each(LimitMetric::Requests.as_str());
     crate::governance::units::each_unit_name(&mut each);

@@ -88,14 +88,17 @@ async fn a_txn_that_declares_no_plan_swaps_nothing() {
     }
     let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(app)));
 
-    let before = handle.load().config_version;
+    let before = handle.load();
     let seen: u64 = config_transaction::<_, _, AdminError>(&handle, |txn| {
         Ok(txn.done(txn.app().config_version))
     })
     .await
     .expect("read-only txn succeeds");
-    assert_eq!(seen, before, "the body reads the post-lock snapshot");
-    assert_eq!(handle.load().config_version, before, "no plan ⇒ no swap");
+    assert_eq!(
+        seen, before.config_version,
+        "the body reads the post-lock snapshot"
+    );
+    assert!(Arc::ptr_eq(&handle.load(), &before), "no plan ⇒ no swap");
     println!("{WITNESS}");
 }
 #[tokio::test]
@@ -173,10 +176,10 @@ async fn a_failed_persist_swaps_nothing() {
     }
     let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(app)));
 
-    let before = handle.load().config_version;
+    let before = handle.load();
     let err = config_transaction(&handle, |txn| {
         let mut next = (**txn.app()).clone();
-        next.config_version = before.wrapping_add(1);
+        next.config_version = before.config_version.wrapping_add(1);
         Ok(txn.commit(Arc::new(next), || Err("disk said no".to_string()), ()))
     })
     .await
@@ -185,9 +188,8 @@ async fn a_failed_persist_swaps_nothing() {
         matches!(&err, AdminError::Validation(m) if m == "disk said no"),
         "the persist closure owns the operator-facing message: {err:?}"
     );
-    assert_eq!(
-        handle.load().config_version,
-        before,
+    assert!(
+        Arc::ptr_eq(&handle.load(), &before),
         "persist failed ⇒ the live engine is untouched"
     );
     println!("{WITNESS}");

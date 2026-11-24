@@ -85,6 +85,31 @@ pub fn write_audit(
     Ok(())
 }
 
+/// [`write_audit`] for a row about unit `unit`: the sink may keep it in the unit's custody
+/// (PERF-1-AUDIT C.2).
+pub fn write_unit_audit(
+    sink: &dyn AuditSink,
+    unit: busbar_contract::UnitKey,
+    row: &AuditRow,
+    principal: Option<&str>,
+) -> Result<(), RowRefused> {
+    let outcome = outcome_of(row.verdict).ok_or(RowRefused)?;
+    if row.action.is_empty() {
+        return Err(RowRefused);
+    }
+    let anonymous = PrincipalId::anonymous();
+    sink.record_unit(
+        unit,
+        crate::audit::auditlog::UnitAuditRow::new(
+            &row.action,
+            &row.resource,
+            outcome,
+            principal.unwrap_or_else(|| anonymous.as_str()),
+        ),
+    );
+    Ok(())
+}
+
 /// A session's usage as the unit's counts.
 #[derive(Debug, Default)]
 pub struct Counted {
@@ -251,11 +276,14 @@ impl PortMoney {
                 }
                 let resource = crate::cold::money::usage_class_resource(ctx.key.get(), class);
                 let anonymous = PrincipalId::anonymous();
-                self.audit.record(
-                    action,
-                    &resource,
-                    OUTCOME_DEGRADED,
-                    principal.unwrap_or_else(|| anonymous.as_str()),
+                self.audit.record_unit(
+                    ctx.key,
+                    crate::audit::auditlog::UnitAuditRow::new(
+                        action,
+                        &resource,
+                        OUTCOME_DEGRADED,
+                        principal.unwrap_or_else(|| anonymous.as_str()),
+                    ),
                 );
             }
         }
@@ -402,11 +430,14 @@ impl PortMoney {
         let plane = busbar_kernel_ledger::cost::split_plane_lane(&lane).0;
         let resource = crate::cold::money::undeclared_class_resource(ctx.key.get(), plane, class);
         let anonymous = PrincipalId::anonymous();
-        self.audit.record(
-            ACTION_USAGE_CLASS_UNDECLARED,
-            &resource,
-            OUTCOME_REJECTED,
-            principal.unwrap_or_else(|| anonymous.as_str()),
+        self.audit.record_unit(
+            ctx.key,
+            crate::audit::auditlog::UnitAuditRow::new(
+                ACTION_USAGE_CLASS_UNDECLARED,
+                &resource,
+                OUTCOME_REJECTED,
+                principal.unwrap_or_else(|| anonymous.as_str()),
+            ),
         );
     }
 
@@ -446,11 +477,14 @@ impl PortMoney {
             }
         }
         let anonymous = PrincipalId::anonymous();
-        self.audit.record(
-            PLANE_USAGE_UNREAD.slug,
-            &resource,
-            OUTCOME_DEGRADED,
-            principal.unwrap_or_else(|| anonymous.as_str()),
+        self.audit.record_unit(
+            ctx.key,
+            crate::audit::auditlog::UnitAuditRow::new(
+                PLANE_USAGE_UNREAD.slug,
+                &resource,
+                OUTCOME_DEGRADED,
+                principal.unwrap_or_else(|| anonymous.as_str()),
+            ),
         );
         crate::diagnostics::diag_warn!(
             PLANE_USAGE_UNREAD,
@@ -463,6 +497,17 @@ impl PortMoney {
     /// One AUDIT row, under the request's verified principal (`None` = anonymous).
     pub fn audit(&self, row: &AuditRow, principal: Option<&str>) -> Result<(), RowRefused> {
         write_audit(&*self.audit, row, principal)
+    }
+
+    /// [`Self::audit`] for a row about unit `unit`: kept in the unit's custody when the root keeps
+    /// units (PERF-1-AUDIT C.2).
+    pub fn audit_for(
+        &self,
+        unit: busbar_contract::UnitKey,
+        row: &AuditRow,
+        principal: Option<&str>,
+    ) -> Result<(), RowRefused> {
+        write_unit_audit(&*self.audit, unit, row, principal)
     }
 }
 

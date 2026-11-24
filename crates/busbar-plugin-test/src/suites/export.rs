@@ -87,6 +87,19 @@ fn check_delivered(what: &str, got: &Delivered, lines: &[&[u8]], ceiling: Option
     }
 }
 
+fn check_optional_delivery(
+    what: &str,
+    got: Result<Delivered, PortError>,
+    lines: &[&[u8]],
+    ceiling: Option<u32>,
+) {
+    match got {
+        Ok(got) => check_delivered(what, &got, lines, ceiling),
+        Err(PortError::Call(fault)) => panic!("{what}: delivery faulted: {fault:?}"),
+        Err(_) => {}
+    }
+}
+
 pub(super) fn run(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
     let h = match Harness::admit(plugin, needs) {
         Ok(h) => h,
@@ -216,7 +229,12 @@ pub(super) fn run(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
         // The resend of a batch under its id: attempt 2 is the same call with one more attempt.
         let at = id;
         id += 1;
-        let _ = deliver(&h, &*port, stream, at, 1, &one);
+        check_optional_delivery(
+            &format!("stream {stream} before resend"),
+            deliver(&h, &*port, stream, at, 1, &one),
+            &one,
+            ceiling,
+        );
         match deliver(&h, &*port, stream, at, 2, &one) {
             Ok(got) => check_delivered(&format!("stream {stream} resend"), &got, &one, ceiling),
             Err(PortError::Call(fault)) => {
@@ -247,4 +265,22 @@ pub(super) fn run(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
         "export suite: unexpected refusals: {refusals:?}"
     );
     h.assert_needs_declared("export");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "delivery faulted")]
+    fn the_first_resend_attempt_cannot_hide_a_call_error() {
+        check_optional_delivery(
+            "before resend",
+            Err(PortError::Call(
+                busbar_plugin_abi::fail::CallError::Deadline,
+            )),
+            &[b"line"],
+            None,
+        );
+    }
 }

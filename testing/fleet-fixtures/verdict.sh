@@ -67,7 +67,7 @@ case "$EXPECTED_IDS" in
   *) owed_n="$(printf '%s' "$EXPECTED_IDS" | wc -w | tr -d ' ')" ;;
 esac
 
-fail_ids="" skip_ids="" missing_ids="" pass_n=0
+fail_ids="" skip_ids="" missing_ids="" pass_n=0 fail_n=0 skip_n=0 missing_n=0
 report="$(mktemp)"
 resolved="$(mktemp)"
 trap 'rm -f "$report" "$resolved"' EXIT
@@ -129,10 +129,10 @@ fi
 while IFS=$'\t' read -r id status detail; do
   [ -n "$id" ] || continue
   case "$status" in
-    __NOROW__) missing_ids="${missing_ids}${id} "; printf '%-12s %-40s\n' "DID NOT RUN" "$id" >> "$report" ;;
+    __NOROW__) missing_n=$((missing_n + 1)); missing_ids="${missing_ids}${id} "; printf '%-12s %-40s\n' "DID NOT RUN" "$id" >> "$report" ;;
     PASS) pass_n=$((pass_n + 1)); printf '%-12s %-40s\n' "PASS" "$id" >> "$report" ;;
-    SKIP) skip_ids="${skip_ids}${id} "; printf '%-12s %-40s %s\n' "SKIP" "$id" "$detail" >> "$report" ;;
-    *)    fail_ids="${fail_ids}${id} "; printf '%-12s %-40s %s\n' "FAIL" "$id" "$detail" >> "$report" ;;
+    SKIP) skip_n=$((skip_n + 1)); skip_ids="${skip_ids}${id} "; printf '%-12s %-40s %s\n' "SKIP" "$id" "$detail" >> "$report" ;;
+    *)    fail_n=$((fail_n + 1)); fail_ids="${fail_ids}${id} "; printf '%-12s %-40s %s\n' "FAIL" "$id" "$detail" >> "$report" ;;
   esac
 done < "$resolved"
 
@@ -143,9 +143,9 @@ echo
 # plausible.
 printf 'owed: %s   pass: %s   fail: %s   skip: %s   did not run: %s\n' \
   "$owed_n" "$pass_n" \
-  "$(printf '%s' "$fail_ids"    | wc -w | tr -d ' ')" \
-  "$(printf '%s' "$skip_ids"    | wc -w | tr -d ' ')" \
-  "$(printf '%s' "$missing_ids" | wc -w | tr -d ' ')"
+  "$fail_n" \
+  "$skip_n" \
+  "$missing_n"
 
 {
   echo "## ${GATE_NAME}"

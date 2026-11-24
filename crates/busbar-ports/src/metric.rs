@@ -14,8 +14,7 @@
 //! The loader opens an instance and decodes the METRIC records of its answers; it asks the process [`Recorder`]
 //! core made ([`installed`]) for the instance's [`InstanceMetrics`] at open and records every decoded observation
 //! into it. Core's audit log enters as a plain [`Audit`] fn when core makes the recorder ([`process`]). A process
-//! that made none (a test harness) records nothing, and an instance that declared no metric gets none, so it pays
-//! nothing per call.
+//! that made none (a test harness) records nothing. A metric-free answer skips recording.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -92,6 +91,8 @@ pub enum DeclareError {
     DuplicateId,
     /// Two declarations share a name.
     DuplicateName,
+    /// Two declarations would publish conflicting wire identities and labels.
+    DuplicateSample,
 }
 
 /// What became of one observation.
@@ -161,11 +162,63 @@ fn cut(value: &str) -> &str {
     &value[..at]
 }
 
+#[derive(Clone)]
 struct Series {
     kind: u32,
-    keys: Box<[Box<str>]>,
-    sets: BTreeMap<Box<[Box<str>]>, Value>,
+    keys: Arc<[Box<str>]>,
+    samples: Arc<Mutex<Samples>>,
+}
+
+#[derive(Default)]
+struct Samples {
+    sets: Vec<(Box<[Box<str>]>, Value)>,
     capped: bool,
+}
+
+/// Exact audit deduplication over u32 ids. Each high word starts sparse and
+/// switches to an 8 KiB bitmap once its sorted low words would use as much.
+#[derive(Default)]
+struct UndeclaredIds(BTreeMap<u16, IdPage>);
+
+enum IdPage {
+    Sparse(Vec<u16>),
+    Dense(Box<[u64; 1024]>),
+}
+
+impl UndeclaredIds {
+    fn insert(&mut self, id: u32) -> bool {
+        let high = (id >> 16) as u16;
+        let low = id as u16;
+        let page = self
+            .0
+            .entry(high)
+            .or_insert_with(|| IdPage::Sparse(Vec::new()));
+        let slot = usize::from(low) / 64;
+        let mask = 1 << (low % 64);
+        match page {
+            IdPage::Dense(bits) => {
+                let first = bits[slot] & mask == 0;
+                bits[slot] |= mask;
+                first
+            }
+            IdPage::Sparse(words) => {
+                let Err(index) = words.binary_search(&low) else {
+                    return false;
+                };
+                if words.len() < 4096 {
+                    words.insert(index, low);
+                } else {
+                    let mut bits = Box::new([0; 1024]);
+                    for &word in words.iter() {
+                        bits[usize::from(word) / 64] |= 1 << (word % 64);
+                    }
+                    bits[slot] |= mask;
+                    *page = IdPage::Dense(bits);
+                }
+                true
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -174,8 +227,9 @@ struct Book {
     ids: HashMap<u32, Box<str>>,
     /// name -> series, kept across describes while the name stays declared with the same kind and keys.
     series: BTreeMap<Box<str>, Series>,
-    /// The ids whose misfit observation was already logged (and, undeclared, audited): once per instance and id.
+    /// Declared ids whose malformed observation was already logged.
     misfits: HashSet<u32>,
+    undeclared: Arc<Mutex<UndeclaredIds>>,
 }
 
 /// One instance's metrics, by its configured name. The adapter keeps the `Arc` and records into it.
@@ -205,24 +259,55 @@ impl InstanceMetrics {
     /// a refused list changes nothing.
     pub fn declare(&self, decls: &[MetricDecl<'_>]) -> Result<(), DeclareError> {
         check(decls)?;
+        self.install_declarations(decls);
+        Ok(())
+    }
+
+    fn install_declarations(&self, decls: &[MetricDecl<'_>]) {
         let mut book = self.lock();
         let mut old = std::mem::take(&mut book.series);
         book.ids.clear();
         for d in decls {
-            let keys: Box<[Box<str>]> = d.label_keys.iter().map(|k| Box::from(*k)).collect();
-            let series = match old.remove(d.name) {
-                Some(s) if s.kind == d.kind && s.keys == keys => s,
-                _ => Series {
-                    kind: d.kind,
-                    keys,
-                    sets: BTreeMap::new(),
-                    capped: false,
-                },
+            let prior = old.remove_entry(d.name);
+            let (name, prior) = match prior {
+                Some((name, series)) => (name, Some(series)),
+                None => (Box::from(d.name), None),
             };
+            let series = prior
+                .filter(|s| {
+                    s.kind == d.kind
+                        && s.keys
+                            .iter()
+                            .map(Box::as_ref)
+                            .eq(d.label_keys.iter().copied())
+                })
+                .unwrap_or_else(|| Series {
+                    kind: d.kind,
+                    keys: d.label_keys.iter().map(|k| Box::from(*k)).collect(),
+                    samples: Arc::default(),
+                });
             book.ids.insert(d.id, d.name.into());
-            book.series.insert(d.name.into(), series);
+            book.series.insert(name, series);
         }
-        Ok(())
+        let Book { ids, misfits, .. } = &mut *book;
+        misfits.retain(|id| ids.contains_key(id));
+    }
+
+    /// Record a validated wire observation without allocating label references. One
+    /// extra label is sufficient to detect an observation that exceeds every declaration.
+    pub fn record_wire(&self, observation: busbar_plugin_abi::host_side::answer::MetricObsIn<'_>) {
+        let mut labels = [""; MAX_LABEL_KEYS + 1];
+        let mut count = 0;
+        for value in observation.labels().take(labels.len()) {
+            labels[count] = value;
+            count += 1;
+        }
+        self.record(
+            observation.id,
+            observation.op,
+            observation.value,
+            &labels[..count],
+        );
     }
 
     /// Records one METRIC observation of a plugin's answer (`MetricObs { id, op, value }` and its label values in
@@ -240,9 +325,8 @@ impl InstanceMetrics {
 
     /// Records one METRIC observation: `MetricObs { id, op, value }` and the label values, in declared key order.
     pub fn observe(&self, id: u32, op: u32, value: f64, labels: &[&str]) -> Observed {
-        let mut book = self.lock();
-        let Book { ids, series, .. } = &mut *book;
-        let Some(series) = ids.get(&id).and_then(|name| series.get_mut(name)) else {
+        let book = self.lock();
+        let Some(series) = book.ids.get(&id).and_then(|name| book.series.get(name)) else {
             return Observed::Undeclared;
         };
         let fits = matches!(
@@ -258,27 +342,48 @@ impl InstanceMetrics {
         if labels.len() != series.keys.len() {
             return Observed::LabelCount;
         }
-        let set: Box<[Box<str>]> = labels.iter().map(|v| Box::from(cut(v))).collect();
-        if !series.sets.contains_key(&set) && series.sets.len() >= MAX_LABEL_SETS {
-            let first = !series.capped;
-            series.capped = true;
-            drop(book);
-            if first {
-                self.cardinality_capped(id);
-            }
-            return Observed::Capped { first };
+        let kind = series.kind;
+        let samples = Arc::clone(&series.samples);
+        drop(book);
+        let mut samples = samples.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cut_labels = [""; MAX_LABEL_KEYS];
+        let cut_labels = &mut cut_labels[..labels.len()];
+        for (slot, label) in cut_labels.iter_mut().zip(labels) {
+            *slot = cut(label);
         }
-        let slot = series.sets.entry(set).or_insert(match series.kind {
-            MX_COUNTER => Value::Counter(0.0),
-            MX_GAUGE => Value::Gauge(0.0),
-            _ => Value::Summary {
-                sum: 0.0,
-                count: 0,
-                min: f64::INFINITY,
-                max: f64::NEG_INFINITY,
-            },
-        });
-        match slot {
+        let index = match samples.sets.binary_search_by(|(existing, _)| {
+            existing
+                .iter()
+                .map(Box::as_ref)
+                .cmp(cut_labels.iter().copied())
+        }) {
+            Ok(index) => index,
+            Err(_) if samples.sets.len() >= MAX_LABEL_SETS => {
+                let first = !samples.capped;
+                samples.capped = true;
+                drop(samples);
+                if first {
+                    self.cardinality_capped(id);
+                }
+                return Observed::Capped { first };
+            }
+            Err(index) => {
+                let set = cut_labels.iter().map(|&v| Box::from(v)).collect();
+                let initial = match kind {
+                    MX_COUNTER => Value::Counter(0.0),
+                    MX_GAUGE => Value::Gauge(0.0),
+                    _ => Value::Summary {
+                        sum: 0.0,
+                        count: 0,
+                        min: f64::INFINITY,
+                        max: f64::NEG_INFINITY,
+                    },
+                };
+                samples.sets.insert(index, (set, initial));
+                index
+            }
+        };
+        match &mut samples.sets[index].1 {
             Value::Counter(v) => *v += value,
             Value::Gauge(v) => *v = value,
             Value::Summary {
@@ -313,7 +418,17 @@ impl InstanceMetrics {
     /// An observation that does not fit the declarations: dropped, and audited once per (instance, id).
     #[cold]
     fn misfit(&self, id: u32, observed: Observed) {
-        if !self.lock().misfits.insert(id) {
+        let mut book = self.lock();
+        let first = if observed == Observed::Undeclared {
+            book.undeclared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id)
+        } else {
+            book.ids.contains_key(&id) && book.misfits.insert(id)
+        };
+        drop(book);
+        if !first {
             return;
         }
         let kind = self.kind.word();
@@ -342,28 +457,73 @@ impl InstanceMetrics {
         Ok(staged)
     }
 
-    /// Takes over `live`'s series of every declaration this instance holds unchanged (same name, kind and keys).
+    /// Shares `live`'s sample state of every declaration this instance holds unchanged (same name, kind and keys).
     /// `self` is unpublished, so no request records into it while both books are held.
     fn adopt(&self, live: &Self) {
-        let mut old = live.lock();
+        let old = live.lock();
         let mut book = self.lock();
+        book.undeclared = Arc::clone(&old.undeclared);
         for (name, series) in &mut book.series {
             if let Some(kept) = old
                 .series
-                .get_mut(name)
+                .get(name)
                 .filter(|kept| kept.kind == series.kind && kept.keys == series.keys)
             {
-                series.sets = std::mem::take(&mut kept.sets);
-                series.capped = kept.capped;
+                series.samples = Arc::clone(&kept.samples);
             }
         }
     }
 }
 
+/// The family name used for this scalar in OpenMetrics.
+#[must_use]
+pub fn scalar_family_name((name, counter): (&str, bool)) -> &str {
+    if counter {
+        name.strip_suffix("_total").unwrap_or(name)
+    } else {
+        name
+    }
+}
+
+/// Plain text uses the original name. In OpenMetrics a counter occupies both
+/// its family name (without one trailing `_total`) and its suffixed sample name.
+#[must_use]
+pub fn scalar_names_overlap(left: (&str, bool), right: (&str, bool)) -> bool {
+    let left_family = scalar_family_name(left);
+    let right_family = scalar_family_name(right);
+    left_family == right_family
+        || (left.1 && right_family.strip_suffix("_total") == Some(left_family))
+        || (right.1 && left_family.strip_suffix("_total") == Some(right_family))
+}
+
+/// Includes the four scalar families published for a summary.
+#[must_use]
+pub fn declared_names_overlap(left: (&str, u32), right: (&str, u32)) -> bool {
+    if !left.0.starts_with(right.0) && !right.0.starts_with(left.0) {
+        return false;
+    }
+    fn any(name: &str, kind: u32, mut test: impl FnMut((&str, bool)) -> bool) -> bool {
+        if kind != MX_SUMMARY {
+            return test((name, kind == MX_COUNTER));
+        }
+        [
+            ("sum", true),
+            ("count", true),
+            ("min", false),
+            ("max", false),
+        ]
+        .into_iter()
+        .any(|(suffix, counter)| test((&format!("{name}_{suffix}"), counter)))
+    }
+    any(left.0, left.1, |a| {
+        any(right.0, right.1, |b| scalar_names_overlap(a, b))
+    })
+}
+
 fn check(decls: &[MetricDecl<'_>]) -> Result<(), DeclareError> {
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
-    for d in decls {
+    for (index, d) in decls.iter().enumerate() {
         if !valid_word(d.name) {
             return Err(DeclareError::Name);
         }
@@ -387,6 +547,13 @@ fn check(decls: &[MetricDecl<'_>]) -> Result<(), DeclareError> {
         }
         if !names.insert(d.name) {
             return Err(DeclareError::DuplicateName);
+        }
+        if decls[..index].iter().any(|previous| {
+            declared_names_overlap((d.name, d.kind), (previous.name, previous.kind))
+                && previous.label_keys.len() == keys.len()
+                && previous.label_keys.iter().all(|key| keys.contains(key))
+        }) {
+            return Err(DeclareError::DuplicateSample);
         }
     }
     Ok(())
@@ -435,7 +602,7 @@ impl Recorder {
     ) -> Result<Arc<InstanceMetrics>, DeclareError> {
         check(decls)?;
         let metrics = self.instance(kind, name);
-        metrics.declare(decls)?;
+        metrics.install_declarations(decls);
         Ok(metrics)
     }
 
@@ -448,9 +615,18 @@ impl Recorder {
         instance: &str,
         decls: &[MetricDecl<'_>],
     ) -> Result<Option<Arc<InstanceMetrics>>, DeclareError> {
-        if decls.is_empty() {
-            return Ok(None);
-        }
+        let sink = self.open_sink(kind, instance, decls)?;
+        Ok((!decls.is_empty()).then_some(sink))
+    }
+
+    /// Retains the declaration set even when empty, so an adapter can audit an
+    /// unexpected METRIC without looking up a newer generation's declarations.
+    pub fn open_sink(
+        &self,
+        kind: KindCode,
+        instance: &str,
+        decls: &[MetricDecl<'_>],
+    ) -> Result<Arc<InstanceMetrics>, DeclareError> {
         let staged = STAGE.try_with(|stage| {
             InstanceMetrics::staged(kind, instance, self.audit, decls).map(|staged| {
                 let staged = Arc::new(staged);
@@ -459,8 +635,8 @@ impl Recorder {
             })
         });
         match staged {
-            Ok(staged) => staged.map(Some),
-            Err(_outside_staging) => self.declare(kind, instance, decls).map(Some),
+            Ok(staged) => staged,
+            Err(_outside_staging) => self.declare(kind, instance, decls),
         }
     }
 
@@ -473,8 +649,45 @@ impl Recorder {
     /// drops every other instance's series at once, so the next scrape no longer carries them. A name dropped here
     /// and opened again later starts from zero. Equivalent to `forget` for each instance the reload no longer names.
     pub fn reconfigure(&self, live: &[(KindCode, &str)]) {
+        let live: HashSet<_> = live.iter().copied().collect();
         self.lock()
-            .retain(|(kind, name), _| live.iter().any(|(k, n)| k == kind && *n == &**name));
+            .retain(|(kind, name), _| live.contains(&(*kind, name.as_ref())));
+    }
+
+    /// Lends live samples to a projection, without copying label sets. The callback
+    /// runs under the registry and sample locks and must not reenter the recorder.
+    pub fn try_visit_samples<E>(
+        &self,
+        scope: Scope,
+        live: impl Fn(&str) -> bool,
+        mut visit: impl FnMut(&str, &[(&str, &str)], Value) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let table = self.lock();
+        for instance in table
+            .values()
+            .filter(|i| Scope::of(i.kind) == scope && live(&i.name))
+        {
+            let book = instance.lock();
+            for (name, series) in &book.series {
+                let samples = series
+                    .samples
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for (values, value) in &samples.sets {
+                    let mut labels = [("", ""); MAX_LABEL_KEYS + 2];
+                    labels[0] = (KIND_LABEL, instance.kind.word());
+                    labels[1] = (INSTANCE_LABEL, &instance.name);
+                    for (slot, (key, value)) in labels[2..]
+                        .iter_mut()
+                        .zip(series.keys.iter().zip(values.iter()))
+                    {
+                        *slot = (key, value);
+                    }
+                    visit(name, &labels[..2 + values.len()], *value)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Every family in `scope`, ordered by name, then type; samples ordered by instance, then label values.
@@ -489,12 +702,16 @@ impl Recorder {
         instances.sort_by(|a, b| (a.kind.word(), &a.name).cmp(&(b.kind.word(), &b.name)));
         let mut families: BTreeMap<(String, u32), Vec<Sample>> = BTreeMap::new();
         for inst in &instances {
-            let book = inst.lock();
-            for (name, series) in &book.series {
+            let series = inst.lock().series.clone();
+            for (name, series) in series {
                 let samples = families
-                    .entry((String::from(&**name), series.kind))
+                    .entry((String::from(name), series.kind))
                     .or_default();
-                for (values, value) in &series.sets {
+                let values = series
+                    .samples
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for (values, value) in &values.sets {
                     let mut labels = Vec::with_capacity(2 + values.len());
                     labels.push((String::from(KIND_LABEL), String::from(inst.kind.word())));
                     labels.push((String::from(INSTANCE_LABEL), String::from(&*inst.name)));
@@ -541,6 +758,7 @@ pub fn installed() -> Option<&'static Recorder> {
 #[derive(Default)]
 pub struct StagedMetrics {
     instances: Vec<Arc<InstanceMetrics>>,
+    configured: Option<HashSet<(KindCode, Box<str>)>>,
 }
 
 tokio::task_local! {
@@ -556,26 +774,90 @@ pub async fn staging<F: std::future::Future>(opens: F) -> (F::Output, StagedMetr
         .scope(std::cell::RefCell::new(Vec::new()), async {
             let out = opens.await;
             let instances = STAGE.with(std::cell::RefCell::take);
-            (out, StagedMetrics { instances })
+            (
+                out,
+                StagedMetrics {
+                    instances,
+                    configured: None,
+                },
+            )
         })
         .await
 }
 
 impl StagedMetrics {
+    /// Restricts a full generation publication to its configured instance identities.
+    /// A retained instance that did not reopen keeps its current sink.
+    #[must_use]
+    pub fn configured<'a>(mut self, instances: impl Iterator<Item = (KindCode, &'a str)>) -> Self {
+        self.configured = Some(instances.map(|(kind, name)| (kind, name.into())).collect());
+        self
+    }
+
     /// Publishes the staged instances into `recorder`, once the generation they belong to serves: each adopts
     /// the live series of every declaration whose name, kind and label keys are unchanged, then replaces the live
     /// entry of its (kind, name), in one step under the table lock.
     pub fn publish(self, recorder: &Recorder) {
-        if self.instances.is_empty() {
+        if self.instances.is_empty() && self.configured.is_none() {
             return;
         }
         let mut table = recorder.lock();
+        if let Some(configured) = &self.configured {
+            table.retain(|key, _| configured.contains(key));
+        }
         for staged in self.instances {
             let key = (staged.kind, staged.name.clone());
+            if self
+                .configured
+                .as_ref()
+                .is_some_and(|keys| !keys.contains(&key))
+            {
+                continue;
+            }
             if let Some(live) = table.get(&key) {
                 staged.adopt(live);
             }
             table.insert(key, staged);
         }
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    #[test]
+    fn sparse_and_dense_ids_remain_exact_across_pages() {
+        let mut ids = UndeclaredIds::default();
+        for id in 0..=4096 {
+            assert!(ids.insert(id));
+        }
+        assert!(!ids.insert(4096));
+        assert!(!ids.insert(2));
+        assert!(ids.insert(u32::MAX));
+        assert!(ids.insert(0xffff));
+        assert!(!ids.insert(u32::MAX));
+    }
+
+    #[test]
+    fn declared_observation_refusals_do_not_suppress_undeclared_audits() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let r = Recorder::new(|_, _, reason| {
+            assert_eq!(reason, UNDECLARED_REASON);
+            CALLS.fetch_add(1, Ordering::Relaxed);
+        });
+        let metric = MetricDecl {
+            id: 1,
+            kind: MX_COUNTER,
+            name: "reads",
+            label_keys: &[],
+        };
+        let m = r.declare(KindCode::Hook, "test", &[metric]).unwrap();
+        m.record(1, MX_SET, 1.0, &[]);
+        m.declare(&[]).unwrap();
+        m.record(1, MX_SET, 1.0, &[]);
+        m.record(1, MX_SET, 1.0, &[]);
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
     }
 }

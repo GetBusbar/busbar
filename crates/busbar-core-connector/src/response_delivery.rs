@@ -127,6 +127,12 @@ impl DeliveryWatch {
         lock(&self.0.state).cancel
     }
 
+    /// Read cancellation and terminal progress at the same instant.
+    pub fn cancellation_and_snapshot(&self) -> (Option<ResponseStop>, DeliverySnapshot) {
+        let state = lock(&self.0.state);
+        (state.cancel, state.snapshot)
+    }
+
     /// Await the one frozen verdict; cancelling this waiter changes no delivery fact.
     pub async fn terminal(&self) -> DeliverySnapshot {
         loop {

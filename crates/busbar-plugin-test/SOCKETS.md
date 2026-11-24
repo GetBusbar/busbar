@@ -1,6 +1,6 @@
 # Live database tests through the SDK host
 
-Enable `target-sockets` on the plugin's **dev-dependency** on `busbar-plugin-test`. Use the plugin's existing linked/admitted image and `Harness`; do not create a test plugin or bring the production kernel/connector into its dependency graph.
+Enable `target-sockets` and `test-seal` on the plugin's **dev-dependency** on `busbar-plugin-test`. Use the plugin's existing linked/admitted image and `Harness`; do not create a test plugin or bring the production kernel/connector into its dependency graph.
 
 The target performs real asynchronous TCP and verified TLS against explicitly registered numeric loopback endpoints. It does not implement a database protocol, simulate authentication, or claim kernel policy coverage. `socket_report().subject()` identifies it as `host target; kernel not present`.
 
@@ -29,7 +29,7 @@ needs.secret("/password", password.as_bytes());
 let h = Harness::admit_linked(&PLUGIN, needs.with_sockets(sockets)?)?;
 // config contains the service endpoint, original CA PEM at /tls_ca_pem,
 // and the plugin's ordinary secret reference at /password.
-let store = h.block_on(h.registry().open_store(&h.spec("db", &config)))?;
+let store = h.open_store("db", &config)?;
 // Drive the typed store API here, including commit/readback and pooled reuse.
 drop(store);
 h.needs().socket_report().unwrap().finish()?;
@@ -45,6 +45,6 @@ OPEN creates a fresh chain-owned connection id. Reusable CLOSE preserves the phy
 
 All network phases honor the earlier of the caller deadline and explicit target budget. Dropping an operation or releasing its chain revokes ownership, shuts down established TCP synchronously and prevents a pending operation from publishing its result or rejoining the pool. The physical reservation remains counted until it is actually dropped. Expired callers cannot check out idle sockets.
 
-`events()` reports ids, endpoint and lifecycle categories, never payloads or credentials. `finish()` requires no active/pending operations, checks exact expected failure counts and closes idle sockets. Omitting finish with unresolved failures or live operations panics on target drop (unless already unwinding). Negative host-capability tests may register an exact `expect_failure(category, count)` before the action; this does not suppress returned Need errors or allow unexpected failures.
+`events()` reports ids, endpoint and lifecycle categories, never payloads or credentials. It retains at most 16,384 events; overflow records `event-history-limit` and makes the default finish verdict fail. `finish()` requires no active/pending operations, checks exact expected failure counts and closes idle sockets. An explicit failed `finish()` returns the typed error without a second panic during drop. Omitting finish with unresolved failures or live operations panics on target drop (unless already unwinding). Negative host-capability tests may register an exact `expect_failure(category, count)` before the action; this does not suppress returned Need errors or allow unexpected failures.
 
 The Enterprise CI service jobs own database provisioning. Restore the live Oracle/MSSQL suites against this API, run an instrumented plugin pipeline, and record its exact SDK/plugin SHAs and coverage. SDK unit tests and historical coverage do not establish the current plugin's coverage percentage. A configured live-service job must fail if its service environment is missing.

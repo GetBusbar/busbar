@@ -193,10 +193,9 @@ fn red_a_refusal_names_its_position() {
 #[test]
 fn a_rewrite_keeps_the_operators_positions() {
     let mut d = doc(DOC);
-    if let Some(root) = d.value_mut().as_object_mut() {
-        root.remove("listen");
-        root.insert("rewritten".into(), json!(true));
-    }
+    let root = d.value_mut().as_object_mut().expect("a mapping");
+    assert!(root.remove("listen").is_some());
+    root.insert("rewritten".into(), json!(true));
     let tools = deal(&d, Seat::Verbs(&verbs(&["tools"]))).expect("dealt");
     assert_eq!(d.refuse(&tools, "bad"), "tools: bad at line 16 column 3");
 }
@@ -352,7 +351,7 @@ fn red_a_value_plainly_not_its_knob_names_an_entry() {
         ("affinity", "{mode: session, header_name: x}"),
         ("work", "{max_live: 2, retain_s: 3}"),
         ("fees", "{per_request: 1}"),
-        ("rate_card", "{lane: {input_utok: 1}}"),
+        ("rate_card", "{lane: {units: {widgets: 1}}}"),
         ("timeout", "10s"),
         ("hooks", "a"),
         ("work", "5"),

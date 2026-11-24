@@ -203,17 +203,21 @@ fn no_ledger_series_and_no_keyset_lines_without_data_dir() {
 
 fn snapshot(dir: &Path) -> BTreeSet<String> {
     fn walk(base: &Path, at: &Path, out: &mut BTreeSet<String>) {
-        let Ok(entries) = std::fs::read_dir(at) else {
-            return;
-        };
-        for entry in entries.flatten() {
+        let entries = std::fs::read_dir(at)
+            .unwrap_or_else(|err| panic!("cannot snapshot {}: {err}", at.display()));
+        for entry in entries {
+            let entry =
+                entry.unwrap_or_else(|err| panic!("cannot read entry in {}: {err}", at.display()));
             let path = entry.path();
             let rel = path
                 .strip_prefix(base)
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            let is_dir = path.is_dir();
+            let is_dir = entry
+                .file_type()
+                .unwrap_or_else(|err| panic!("cannot classify {}: {err}", path.display()))
+                .is_dir();
             out.insert(if is_dir { format!("{rel}/") } else { rel });
             if is_dir {
                 walk(base, &path, out);

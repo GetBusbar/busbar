@@ -336,7 +336,7 @@ impl Script {
 fn says(flags: u32, bytes: &[u8]) -> Step {
     Step::Caller(ClientEvent::Message {
         flags,
-        bytes: bytes.to_vec(),
+        bytes: bytes::Bytes::copy_from_slice(bytes),
     })
 }
 
@@ -2165,4 +2165,19 @@ fn ending_record_carries_an_additive_drain_window_tail() {
         plane.handed(),
         vec![(FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, expected)]
     );
+}
+
+#[tokio::test]
+async fn continuously_ready_caller_and_far_end_take_turns() {
+    use super::{next_stream_event, Event};
+    let mut prefer_far = false;
+    for caller_turn in [true, false, true, false] {
+        let event = next_stream_event(
+            &mut prefer_far,
+            std::future::ready(Event::Client(ClientEvent::Closed)),
+            std::future::ready(Event::Up(Ok(None))),
+        )
+        .await;
+        assert_eq!(matches!(event, Event::Client(_)), caller_turn);
+    }
 }

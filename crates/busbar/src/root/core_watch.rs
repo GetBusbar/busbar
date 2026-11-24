@@ -48,6 +48,7 @@ impl CoreWatch {
     }
 
     /// Enrol the calling data core: its listener's stop, on its own runtime.
+    #[cfg(any(unix, test))]
     pub(crate) fn enrol(&self, stop: ListenStop) {
         self.cores
             .lock()
@@ -62,7 +63,13 @@ impl CoreWatch {
     /// The housekeeping tick's hook.
     pub(crate) fn tick(self: &Arc<Self>) -> Tick {
         let watch = Arc::clone(self);
-        Box::new(move || watch.check())
+        let mut idle_at = Some(0);
+        Box::new(move || {
+            let hung = (watch.hung_total)();
+            if idle_at != Some(hung) {
+                idle_at = watch.check(hung).then_some(hung);
+            }
+        })
     }
 
     /// The watch's own wake, for an engine with no housekeeping tick (no governance: the budget flusher does not
@@ -71,7 +78,7 @@ impl CoreWatch {
         busbar_kernel::core_watch::tick_alone(self.tick()).await;
     }
 
-    fn check(&self) {
+    fn check(&self, hung: u64) -> bool {
         let mut beats = self.beats.lock().unwrap_or_else(PoisonError::into_inner);
         beats.clear();
         beats.extend(
@@ -81,14 +88,14 @@ impl CoreWatch {
                 .iter()
                 .map(|core| core.beat.load(Ordering::Relaxed)),
         );
-        let step = self
-            .verdicts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .check(&beats, (self.hung_total)());
+        let (step, idle) = {
+            let mut verdicts = self.verdicts.lock().unwrap_or_else(PoisonError::into_inner);
+            let step = verdicts.check(&beats, hung);
+            (step, verdicts.is_idle())
+        };
         drop(beats);
         if step == busbar_kernel::core_watch::Step::default() {
-            return;
+            return idle;
         }
         let cores = self.cores.lock().unwrap_or_else(PoisonError::into_inner);
         for &i in &step.stop {
@@ -118,5 +125,6 @@ impl CoreWatch {
                 }));
             }
         }
+        idle
     }
 }

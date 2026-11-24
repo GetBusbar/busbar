@@ -208,6 +208,7 @@ impl GovState {
             unit_checkpoints.terminal_counter(),
         ));
         Ok(Self {
+            observation_claims: claims::AsyncClaimSet::new(),
             observation_view: RwLock::default(),
             core,
             identity_claims: claims::AsyncClaimSet::new(),
@@ -701,6 +702,8 @@ impl GovState {
         Ok(())
     }
 
+    /// Test and embedder-test entry only: it reads the legacy usage shape no production path builds.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn record_metering(
         &self,
         key_id: &str,
@@ -738,6 +741,7 @@ impl GovState {
         self.record_metered_request(key_id, "", lane, provider, add, now);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn record_metered_request(
         &self,
         key_id: &str,
@@ -759,6 +763,7 @@ impl GovState {
         );
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn record_metered_request_dated<E: Into<RawRateEra>>(
         &self,
         key_id: &str,
@@ -774,6 +779,7 @@ impl GovState {
         self.record_metered_request_in_era(key_id, key_group_at_use, lane, provider, add, now, era);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn record_metered_request_in_era(
         &self,
         key_id: &str,
@@ -1035,10 +1041,11 @@ impl GovState {
         include_request_fee: bool,
         cell: &BudgetCell,
     ) -> RecordStoreResult<Result<DerivedUsage, MoneyError>> {
+        #[cfg(test)]
         self.money_view.priced();
 
         let spend = cell.spend(cost, include_request_fee);
-        let (tokens, units) = native_runtime::sum_counts(
+        let units = native_runtime::sum_counts(
             cell,
             &crate::persistence::observations::BudgetTotal::default(),
         )?;
@@ -1046,7 +1053,6 @@ impl GovState {
             .and_then(Money::minor_i64)
             .map(|spend_cents| DerivedUsage {
                 spend_cents,
-                tokens,
                 requests: cell.requests,
                 units,
             }))
@@ -1101,11 +1107,10 @@ impl GovState {
         let ordinary = self.ordinary_budget_state_on(cost, &chain, now);
         for bucket in chain.iter().filter(|b| b.applies_to(plane, set)) {
             let window = budget_window(bucket.window, now);
+            let id = crate::plane_driver::observation_budget_id(bucket.bucket_id, window);
+            let _claim = self.observation_claims.claim_async(id.clone()).await;
             let total = store
-                .budget(&crate::plane_driver::observation_budget_id(
-                    bucket.bucket_id,
-                    window,
-                ))
+                .budget(&id)
                 .await
                 .map_err(|_| blocked(bucket, "budget"))?;
             self.cache_observation_total(bucket.bucket_id, window, total.clone());
@@ -1196,6 +1201,17 @@ impl GovState {
             .observation_view
             .write()
             .unwrap_or_else(|e| e.into_inner());
+        // Synchronous views consult only spent and reserved money. A missing cell
+        // represents both as zero, including when a close releases the last reserve.
+        if total.spent_nanos == 0 && total.reserved_nanos == 0 {
+            if let Some(windows) = view.get_mut(bucket) {
+                windows.remove(&window);
+                if windows.is_empty() {
+                    view.remove(bucket);
+                }
+            }
+            return;
+        }
         match view.get_mut(bucket) {
             Some(windows) => {
                 windows.insert(window, total);
@@ -1435,7 +1451,7 @@ impl GovState {
     /// 2. `concurrent` gauges (instantaneous): each capped group's gauge is compare-and-incremented
     ///    innermost-first; on any full gauge the already-taken holds are released and the request
     ///    is rejected naming that group. The holds ride the returned [`AdmitGrant`] (RAII release).
-    /// 3. Windowed limits (`requests` / `tokens` / `budget`): every involved shard lock is
+    /// 3. Windowed limits (`requests` / a named unit / `budget`): every involved shard lock is
     ///    acquired in ASCENDING shard-index order (canonical = deadlock-free), every bucket is
     ///    CHECKED against each of its caps for its OWN current window, and only if all pass is
     ///    every bucket CHARGED one request in the SAME critical section - all-or-nothing. On any
@@ -1444,16 +1460,16 @@ impl GovState {
     ///
     /// Metric semantics per bucket:
     /// - `requests`: precise - the +1 charge is synchronous with the check.
-    /// - `tokens`: every token-family class any plane declares, not only the reserved four.
-    ///   BEST-EFFORT (the old TPM posture) - tokens land post-response, so the cap
-    ///   blocks the NEXT request once the ledgered total has crossed it; in-flight requests'
-    ///   tokens are invisible to admissions racing them.
+    /// - a named unit (`<unit>: N`): the cell's count of that unit of the one list (a class, or a
+    ///   sum over its plane's classes, as the planes declare). BEST-EFFORT - counts land
+    ///   post-response, so the cap blocks the NEXT request once the ledgered count has crossed it;
+    ///   in-flight requests' counts are invisible to admissions racing them.
     /// - `budget`: derived at check time from the cell's token ledger, each era at the rate card in
     ///   force when it was earned, PLUS the flat per-request fee x its request count per
     ///   admission era; the prospective post-charge spend
     ///   (one more fee) must stay within the cap, and a bucket already at/over cap blocks. The
     ///   fee component is hard; token overshoot past a cap is bounded by the tokens of every
-    ///   in-flight admitted request (as with TPM, a hard token cap would need admit-time
+    ///   in-flight admitted request (as with a unit-rate cap, a hard cap would need admit-time
     ///   reservation - out of scope).
     ///
     /// SYNCHRONOUS and INFALLIBLE (in-memory cells; no store round-trip, no await). The flat fee
@@ -1468,7 +1484,7 @@ impl GovState {
     /// PER-PLANE FEES (#47): a `member_set` qualified `"<plane>\u{1f}<set>"` is a request of THAT
     /// plane — the member set predicate reads the unqualified part — and it charges that plane's
     /// own `fees.per_request`, counted on the plane's fee lane (dated, durable, never the flat
-    /// fee base). An unqualified member set charges `per_request_fee:`.
+    /// fee base). An unqualified member set names no plane and charges `per_request_fee:`.
     pub fn try_admit(
         &self,
         cost: &crate::cost::CostBasis,
@@ -2449,7 +2465,7 @@ impl GovState {
         let mut map = self.budget.write(bucket_id);
         if let Some(cell) = map.get_mut(bucket_id) {
             cell.mutate(|cell| {
-                if cell.window_start >= window {
+                if cell.window_start == window {
                     let held = (cell.lanes.iter_mut())
                         .filter(|m| {
                             &*m.lane == lane
@@ -2462,6 +2478,52 @@ impl GovState {
                         take_one(&mut m.cur, unit);
                     }
                     cell.dirty = true;
+                } else if cell.window_start > window {
+                    // Without a charge witness the synchronous compatibility API can return
+                    // only a unit still represented in this window's parked balances.
+                    let plain_available = cell
+                        .rolled
+                        .iter()
+                        .filter(|(at, _)| *at == window)
+                        .flat_map(|(_, debt)| debt.lanes())
+                        .any(|row| {
+                            row.lane() == lane
+                                && row
+                                    .usage_units
+                                    .get(unit)
+                                    .is_some_and(|count| *count >= Count::ONE.micros())
+                        });
+                    if !plain_available {
+                        return;
+                    }
+                    let paid = cell
+                        .rolled_eras
+                        .iter()
+                        .filter(|(at, _)| *at == window)
+                        .flat_map(|(_, debt)| debt.lanes())
+                        .filter_map(|row| {
+                            let (tag, name) = row.lane().split_once(ERA_LANE_SEP)?;
+                            if name != lane
+                                || row.usage_units.get(unit).copied().unwrap_or_default()
+                                    < Count::ONE.micros()
+                            {
+                                return None;
+                            }
+                            let cohort = parse_cohort_tag(tag).ok()??;
+                            (cohort.day == Some(day)
+                                && era.is_none_or(|required| required == cohort.raw))
+                            .then_some(cohort)
+                        })
+                        .max();
+                    if let Some(paid) = paid {
+                        let (plain, dated) = crate::cold::governance::state::state_refund_debt(
+                            Some((lane, unit)),
+                            paid,
+                        );
+                        park_window(&mut cell.rolled, window, plain);
+                        park_window(&mut cell.rolled_eras, window, dated);
+                        cell.dirty = true;
+                    }
                 }
             });
         }
@@ -2529,7 +2591,13 @@ impl GovState {
                             if unflagged {
                                 report_unflagged_dirty_cell(id);
                             }
-                            self.capture_budget_flushes(id, cell, &foreign_settled, drop);
+                            self.capture_budget_flushes(
+                                id,
+                                cell,
+                                &foreign_settled,
+                                &mut errors,
+                                drop,
+                            );
                         }
                     }
                 }
@@ -2559,9 +2627,15 @@ impl GovState {
                         if self.budget_bucket_deleting(id) {
                             return true;
                         }
-                        self.capture_budget_flushes(id, cell, &foreign_settled, |flight| {
-                            flights.push(flight);
-                        });
+                        self.capture_budget_flushes(
+                            id,
+                            cell,
+                            &foreign_settled,
+                            &mut errors,
+                            |flight| {
+                                flights.push(flight);
+                            },
+                        );
                         cell.mutate(|cell| {
                             cell.dirty = cell.correction.is_some()
                                 || !ExactUsageDelta::of(cell, false).is_zero()
@@ -3111,5 +3185,37 @@ pub(crate) mod admit_pause {
         if let Some(step) = STEP.with(|slot| slot.borrow_mut().take()) {
             step();
         }
+    }
+}
+
+#[cfg(test)]
+mod historical_fee_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_explicit_fee_refund_uses_only_the_original_minute() {
+        let gov = GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .unwrap();
+        let mut cell = BudgetCell::fresh(60);
+        let counts = std::collections::BTreeMap::from([("fee".to_owned(), Count::ONE)]);
+        let era = BudgetEra::at(RawRateEra::legacy(1), 70);
+        cell.accrue_cohort("lane", era, &counts).unwrap();
+        cell.roll(120);
+        cell.accrue_cohort("lane", era, &counts).unwrap();
+        super::super::sharded::put(&mut gov.budget.write("bucket"), "bucket", cell);
+        for _ in 0..2 {
+            gov.refund_bucket(
+                "bucket",
+                super::super::WINDOW_MINUTE,
+                70,
+                ("lane", "fee"),
+                Some(era.raw),
+            );
+        }
+        let map = gov.budget.read("bucket");
+        let cell = &map["bucket"];
+        assert!(cell.rolled.is_empty() && cell.rolled_eras.is_empty());
+        assert_eq!(cell.lanes[0].cur["fee"], Count::ONE);
     }
 }

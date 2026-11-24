@@ -90,6 +90,12 @@ struct Args {
     proto: Proto,
 }
 
+fn text(value: std::ffi::OsString) -> Result<String, String> {
+    value
+        .into_string()
+        .map_err(|_| "option requires Unicode text".into())
+}
+
 fn parse() -> Result<Args, String> {
     let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
     let quarter = (cpus / 4).clamp(2, 8);
@@ -114,32 +120,36 @@ fn parse() -> Result<Args, String> {
         concurrency: 128,
         proto: Proto::H1,
     };
-    let mut it = std::env::args().skip(1);
+    let mut it = std::env::args_os().skip(1);
     while let Some(arg) = it.next() {
-        let mut val = || it.next().ok_or(format!("{arg} needs a value"));
-        match arg.as_str() {
+        let mut val = || it.next().ok_or(format!("{arg:?} needs a value"));
+        match arg.to_str().ok_or("non-Unicode option name")? {
             "selftest" => a.selftest = true,
             "--list" => a.list = true,
             "--bin" => a.bin = Some(PathBuf::from(val()?)),
-            "--suite" => a.suite = val()?,
-            "--scenario" => a.scenarios.push(val()?),
+            "--suite" => a.suite = text(val()?)?,
+            "--scenario" => a.scenarios.push(text(val()?)?),
             "--long" => a.long = true,
             "--out" => a.out = PathBuf::from(val()?),
-            "--label" => a.label = val()?,
-            "--busbar-sha" => a.sha = Some(val()?),
+            "--label" => a.label = text(val()?)?,
+            "--busbar-sha" => a.sha = Some(text(val()?)?),
             "--plugins-dir" => a.plugins_dir = Some(PathBuf::from(val()?)),
             "--scenarios" => a.scenarios_dir = PathBuf::from(val()?),
             "--work" => a.work = PathBuf::from(val()?),
             "--keep-work" => a.keep_work = true,
             "--no-ceiling" => a.ceiling = false,
             "--driver-threads" => {
-                a.driver_threads = val()?.parse().map_err(|_| "--driver-threads N")?
+                a.driver_threads = text(val()?)?.parse().map_err(|_| "--driver-threads N")?
             }
-            "--mock-threads" => a.mock_threads = val()?.parse().map_err(|_| "--mock-threads N")?,
-            "--seconds" => a.seconds = parse_seconds(&val()?)?,
-            "--concurrency" => a.concurrency = val()?.parse().map_err(|_| "--concurrency N")?,
+            "--mock-threads" => {
+                a.mock_threads = text(val()?)?.parse().map_err(|_| "--mock-threads N")?
+            }
+            "--seconds" => a.seconds = parse_seconds(&text(val()?)?)?,
+            "--concurrency" => {
+                a.concurrency = text(val()?)?.parse().map_err(|_| "--concurrency N")?
+            }
             "--proto" => {
-                a.proto = match val()?.as_str() {
+                a.proto = match text(val()?)?.as_str() {
                     "h1" => Proto::H1,
                     "h2c" => Proto::H2c,
                     p => return Err(format!("--proto {p}: h1 or h2c")),
@@ -166,19 +176,75 @@ fn parse_seconds(v: &str) -> Result<f64, String> {
     }
 }
 
-/// Write the JSON and text reports under `out` as `<stem>.json` and `<stem>.txt`.
+/// Stage both reports, then publish fresh flat names without replacing a prior run.
 fn write_report(
     out: &Path,
     stem: &str,
     json: &str,
     table: &str,
 ) -> Result<(PathBuf, PathBuf), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let json_path = out.join(format!("{stem}.json"));
-    let txt_path = out.join(format!("{stem}.txt"));
-    std::fs::write(&json_path, json).map_err(|e| format!("{}: {e}", json_path.display()))?;
-    std::fs::write(&txt_path, table).map_err(|e| format!("{}: {e}", txt_path.display()))?;
+    let (staging, json_path, txt_path) = loop {
+        let suffix = format!(
+            "{stem}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let json_path = out.join(format!("{suffix}.json"));
+        let txt_path = out.join(format!("{suffix}.txt"));
+        if json_path.try_exists().map_err(|e| e.to_string())?
+            || txt_path.try_exists().map_err(|e| e.to_string())?
+        {
+            continue;
+        }
+        let staging = out.join(format!(".{suffix}.partial"));
+        match std::fs::create_dir(&staging) {
+            Ok(()) => break (staging, json_path, txt_path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", staging.display())),
+        }
+    };
+    let result = (|| -> std::io::Result<()> {
+        for (name, bytes) in [
+            ("report.json", json.as_bytes()),
+            ("report.txt", table.as_bytes()),
+        ] {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(staging.join(name))?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        // Hard links publish each complete file without clobbering an existing entry. Both are
+        // staged before publication; the first owned link is rolled back if the second fails.
+        publish_pair(&staging, &json_path, &txt_path)?;
+        #[cfg(unix)]
+        std::fs::File::open(out)?.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = std::fs::remove_dir_all(&staging) {
+        eprintln!("report staging retained at {}: {e}", staging.display());
+    }
+    result.map_err(|e| format!("report {} and {}: {e}; a complete published pair may have unconfirmed directory durability", json_path.display(), txt_path.display()))?;
     Ok((json_path, txt_path))
+}
+
+fn publish_pair(staging: &Path, json: &Path, text: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(staging.join("report.json"), json)?;
+    if let Err(error) = std::fs::hard_link(staging.join("report.txt"), text) {
+        if let Err(cleanup) = std::fs::remove_file(json) {
+            eprintln!(
+                "incomplete report link retained at {}: {cleanup}",
+                json.display()
+            );
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn driver_rt(threads: usize) -> tokio::runtime::Runtime {
@@ -231,8 +297,8 @@ fn ceiling(
 
 /// Takes the work root for this run. The hammer deletes it when done, so it
 /// must only ever delete a directory it created itself.
-fn claim_work(dir: &std::path::Path) -> Result<(), String> {
-    if let Some(p) = dir.parent() {
+fn claim_work(dir: &std::path::Path) -> Result<PathBuf, String> {
+    if let Some(p) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
     std::fs::create_dir(dir).map_err(|e| {
@@ -240,11 +306,17 @@ fn claim_work(dir: &std::path::Path) -> Result<(), String> {
             "--work {}: {e}; the hammer deletes its work dir, so it must not already exist",
             dir.display()
         )
+    })?;
+    std::fs::canonicalize(dir).map_err(|e| {
+        format!(
+            "created work directory {} but cannot resolve it: {e}",
+            dir.display()
+        )
     })
 }
 
 fn main() {
-    let a = match parse() {
+    let mut a = match parse() {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -262,11 +334,25 @@ fn main() {
         for (k, v) in &suites {
             println!("suite {k}: {}", v.join(" "));
         }
-        for n in scenario::all_names(&a.scenarios_dir) {
+        let names = match scenario::all_names(&a.scenarios_dir) {
+            Ok(names) => names,
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        };
+        let mut unreadable = false;
+        for n in names {
             match scenario::load(&a.scenarios_dir, &n) {
                 Ok(s) => println!("{n:<28} [{}] {}", s.group, s.description),
-                Err(e) => println!("{n:<28} UNREADABLE {e}"),
+                Err(e) => {
+                    unreadable = true;
+                    println!("{n:<28} UNREADABLE {e}");
+                }
             }
+        }
+        if unreadable {
+            std::process::exit(2);
         }
         return;
     }
@@ -319,10 +405,13 @@ fn main() {
     if let Some(c) = driver_ceiling {
         eprintln!("driver ceiling: {:.0} rps (echo, c=64, h1)", c.rps);
     }
-    if let Err(e) = claim_work(&a.work) {
-        eprintln!("{e}");
-        std::process::exit(2);
-    }
+    a.work = match claim_work(&a.work) {
+        Ok(work) => work,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
     let env = run::Env {
         bin: bin.clone(),
         version,
@@ -384,7 +473,9 @@ fn main() {
         results.extend(rs);
     }
     if !a.keep_work {
-        let _ = std::fs::remove_dir_all(&a.work);
+        if let Err(e) = std::fs::remove_dir_all(&a.work) {
+            eprintln!("work directory retained at {}: {e}", a.work.display());
+        }
     }
     let label = if a.label.is_empty() {
         format!("busbar {}.{}.{}", version.0, version.1, version.2)
@@ -409,7 +500,11 @@ fn main() {
         results,
     };
     let table = report::table(&rep);
-    print!("{table}");
+    // A closed stdout must not prevent durable report publication.
+    use std::io::Write as _;
+    if let Err(e) = std::io::stdout().lock().write_all(table.as_bytes()) {
+        eprintln!("stdout: {e}");
+    }
     let stem = format!(
         "hammer-{}-{}-{}",
         rep.started_unix,
@@ -510,5 +605,36 @@ mod tests {
         let fresh = d.join("fresh");
         assert!(claim_work(&fresh).is_ok() && fresh.is_dir());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn reports_with_the_same_stem_keep_distinct_complete_pairs() {
+        let root = std::env::temp_dir().join(format!("hammer-pairs-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let first = write_report(&root, "same", "first json", "first table").unwrap();
+        let second = write_report(&root, "same", "second json", "second table").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read_to_string(first.0).unwrap(), "first json");
+        assert_eq!(std::fs::read_to_string(first.1).unwrap(), "first table");
+        assert_eq!(std::fs::read_to_string(second.0).unwrap(), "second json");
+        assert_eq!(std::fs::read_to_string(second.1).unwrap(), "second table");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn second_report_publication_failure_preserves_the_existing_entry() {
+        let root =
+            std::env::temp_dir().join(format!("hammer-publish-failure-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let staging = root.join("staging");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join("report.json"), "new json").unwrap();
+        std::fs::write(staging.join("report.txt"), "new table").unwrap();
+        let json = root.join("report.json");
+        let text = root.join("report.txt");
+        std::fs::write(&text, "previous table").unwrap();
+        assert!(publish_pair(&staging, &json, &text).is_err());
+        assert!(!json.exists());
+        assert_eq!(std::fs::read_to_string(text).unwrap(), "previous table");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use super::native_chain::NativeChain;
 use super::native_data::DataRefused;
 use crate::limits::process_admission::RequestLease;
+use crate::plane_driver::port::{AdmittedLineCaller, LineCaller};
 
 /// A line session's admission. The session's credential is moved in, in its wiping holder, and
 /// is wiped when the admission task ends: the head it is presented on is charged to `request` and
@@ -27,6 +28,36 @@ pub async fn admit_session(
     token: Option<busbar_contract::secure::SecureString>,
     audience: Option<String>,
 ) -> Result<(super::AuthPrincipal, crate::governance::PlaneRequestCtx), super::IdentityRefusal> {
+    admit_caller(app, request, token, audience)
+        .await
+        .map(|(principal, from)| {
+            (
+                principal,
+                crate::governance::PlaneRequestCtx {
+                    key: from.caller.admitted,
+                },
+            )
+        })
+}
+
+/// Admit a stdio caller with the credential class required to serve its lines.
+pub async fn admit_line_session(
+    app: Arc<crate::state::App>,
+    request: RequestLease,
+    token: Option<busbar_contract::secure::SecureString>,
+    audience: Option<String>,
+) -> Result<AdmittedLineCaller, super::IdentityRefusal> {
+    admit_caller(app, request, token, audience)
+        .await
+        .map(|(_, from)| from)
+}
+
+async fn admit_caller(
+    app: Arc<crate::state::App>,
+    request: RequestLease,
+    token: Option<busbar_contract::secure::SecureString>,
+    audience: Option<String>,
+) -> Result<(super::AuthPrincipal, AdmittedLineCaller), super::IdentityRefusal> {
     tokio::spawn(async move {
         let chain = app
             .native_data
@@ -46,7 +77,7 @@ async fn session(
     request: &RequestLease,
     token: Option<busbar_contract::secure::SecureString>,
     audience: Option<&str>,
-) -> Result<(super::AuthPrincipal, crate::governance::PlaneRequestCtx), DataRefused> {
+) -> Result<(super::AuthPrincipal, AdmittedLineCaller), DataRefused> {
     use crate::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
     // The operation's one wall reading and one monotonic reading.
     let now = crate::store::now();
@@ -108,7 +139,14 @@ async fn session(
     };
     Ok((
         super::AuthPrincipal(Some(principal)),
-        crate::governance::PlaneRequestCtx { key: Some(key) },
+        AdmittedLineCaller {
+            caller: LineCaller {
+                principal: Arc::from(key.id.as_str()),
+                authenticated: true,
+                admitted: Some(key),
+            },
+            delegated: prepared.delegate().is_some(),
+        },
     ))
 }
 

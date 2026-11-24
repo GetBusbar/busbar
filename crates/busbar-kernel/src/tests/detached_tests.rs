@@ -117,6 +117,7 @@ async fn drained_waits_for_completion_and_settles_on_abort() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn untracked_thread_spawns_plainly() {
+    assert!(crate::detached::worker_detached().is_none());
     let h = spawn_detached(async { 7 });
     assert_eq!(h.await.unwrap(), 7);
     let t = DetachedTasks::new();
@@ -129,38 +130,63 @@ async fn untracked_thread_spawns_plainly() {
 async fn worker_shutdown_registers_and_fires_and_none_never_does() {
     use crate::detached::{set_worker_shutdown, shutdown_fired, worker_shutdown};
 
+    use std::future::Future as _;
+    use std::pin::pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::task::{Context, Wake, Waker};
+
+    struct WakeFlag(AtomicBool);
+
+    impl Wake for WakeFlag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let flag = Arc::new(WakeFlag(AtomicBool::new(false)));
+    let waker = Waker::from(Arc::clone(&flag));
+    let mut context = Context::from_waker(&waker);
+
+    let mut absent = pin!(shutdown_fired(None));
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), shutdown_fired(None))
-            .await
-            .is_err(),
-        "with no watch registered the shutdown arm must be inert, never instantly fired"
+        absent.as_mut().poll(&mut context).is_pending(),
+        "with no watch registered the shutdown arm must be inert"
     );
 
     let (tx, rx) = tokio::sync::watch::channel(false);
     set_worker_shutdown(rx);
     let captured = worker_shutdown().expect("the registered watch is readable on this thread");
-
+    let mut pending = pin!(shutdown_fired(Some(captured)));
     assert!(
-        tokio::time::timeout(
-            Duration::from_millis(50),
-            shutdown_fired(Some(captured.clone()))
-        )
-        .await
-        .is_err(),
+        pending.as_mut().poll(&mut context).is_pending(),
         "shutdown_fired must wait while the level is false"
     );
+    assert!(!flag.0.load(Ordering::SeqCst), "false watch stays asleep");
 
-    let _ = tx.send(true);
-    tokio::time::timeout(Duration::from_secs(1), shutdown_fired(Some(captured)))
-        .await
-        .expect("shutdown_fired must resolve once the level flips true");
-    tokio::time::timeout(Duration::from_secs(1), shutdown_fired(worker_shutdown()))
-        .await
-        .expect("a receiver captured after the flip observes the level, not just the edge");
+    tx.send(true)
+        .expect("the shutdown receivers are still alive");
+    assert!(
+        flag.0.load(Ordering::SeqCst),
+        "the pending waiter was woken"
+    );
+    assert!(
+        pending.as_mut().poll(&mut context).is_ready(),
+        "the woken future resolves once the level flips true"
+    );
+    assert!(
+        pin!(shutdown_fired(worker_shutdown()))
+            .poll(&mut context)
+            .is_ready(),
+        "a receiver captured after the flip observes the current level"
+    );
 
     let (tx2, rx2) = tokio::sync::watch::channel(false);
     drop(tx2);
-    tokio::time::timeout(Duration::from_secs(1), shutdown_fired(Some(rx2)))
-        .await
-        .expect("a closed watch counts as fired");
+    assert!(
+        pin!(shutdown_fired(Some(rx2)))
+            .poll(&mut context)
+            .is_ready(),
+        "a closed watch counts as fired"
+    );
 }

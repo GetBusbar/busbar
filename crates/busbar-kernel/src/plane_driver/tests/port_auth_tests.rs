@@ -752,6 +752,7 @@ mod carriers {
     /// refuses (a live plane session is an ffi handle), its `render` answers 200 "rendered".
     struct Recording {
         routes: Vec<RouteInfo>,
+        catalog_error: Mutex<Option<PortError>>,
         crossed: Mutex<Vec<Crossed>>,
     }
 
@@ -759,6 +760,7 @@ mod carriers {
         fn new(routes: Vec<RouteInfo>) -> Arc<Self> {
             Arc::new(Self {
                 routes,
+                catalog_error: Mutex::default(),
                 crossed: Mutex::new(Vec::new()),
             })
         }
@@ -852,6 +854,11 @@ mod carriers {
                 .lock()
                 .unwrap()
                 .push(Crossed::of("render", req, what, &[], arg));
+            if what == RENDER_CATALOG {
+                if let Some(error) = self.catalog_error.lock().unwrap().take() {
+                    return Err(error);
+                }
+            }
             sink(PlaneOut::Respond { status: 200 });
             sink(PlaneOut::Body(b"rendered"));
             sink(PlaneOut::End);
@@ -1250,6 +1257,44 @@ mod carriers {
         assert_eq!(budget.used(), (0, 0));
     }
 
+    #[test]
+    fn a_catalog_refusal_is_rendered_with_its_original_code() {
+        use busbar_plugin_abi::fail::refused::R_RATE_LIMITED;
+        let plane = Recording::new(vec![route(
+            CATALOG,
+            ROUTE_CATALOG,
+            route_who::PRINCIPAL,
+            "/v1/models",
+        )]);
+        *plane.catalog_error.lock().unwrap() = Some(PortError::Refused {
+            code: R_RATE_LIMITED,
+            text: "limited".into(),
+            error: None,
+        });
+        let driver = driver_of(&plane);
+        let budget = ProcessAdmission::with_limits(4, 64, 8);
+        let served = core().block_on(driver.serve(serve_in(
+            &budget,
+            CATALOG,
+            "/v1/models",
+            keyed("key-alice"),
+            None,
+        )));
+        let Ok(Served::Refused(refused)) = served else {
+            panic!("expected a rendered refusal");
+        };
+        assert_eq!(
+            (refused.decision.status, refused.decision.code),
+            (429, R_RATE_LIMITED)
+        );
+        assert!(!refused.failed);
+        let calls = plane.take();
+        assert_eq!(
+            calls.iter().map(|c| c.what).collect::<Vec<_>>(),
+            [RENDER_CATALOG, busbar_plugin_abi::plane::RENDER_REFUSAL]
+        );
+    }
+
     /// OWED-095 F:138 (cut-root/TESTS.tsv:407): a native line is handed no head field at all, so
     /// no external field (a forged session field, a credential) survives into it: whatever the
     /// line's bytes say, they are its body, and the only session id the plane is handed is the
@@ -1294,6 +1339,37 @@ mod carriers {
         line.extend_from_slice(SECRET);
         line.extend_from_slice(b"\r\n{\"op\":1}");
         let carrier = NonZeroU64::new(41).unwrap();
+        let refused_body = br#"{"jsonrpc":"2.0","id":"wire-id"}"#;
+        core()
+            .block_on(seat.refuse_line(
+                carrier,
+                9,
+                crate::plane_driver::SessionInput {
+                    bytes: refused_body.to_vec(),
+                    custody: None,
+                },
+                &LineCaller {
+                    principal: Arc::from("key-alice"),
+                    authenticated: true,
+                    admitted: None,
+                },
+                crate::refusal::ClientRefusal {
+                    status: 429,
+                    code: busbar_plugin_abi::fail::refused::R_RATE_LIMITED,
+                    text: "limit".into(),
+                },
+            ))
+            .unwrap();
+        let crossed = plane.take();
+        assert_eq!(crossed.len(), 1);
+        assert_eq!(crossed[0].what, busbar_plugin_abi::plane::RENDER_REFUSAL);
+        assert!(
+            busbar_plugin_abi::records::Records::new(&crossed[0].arg).any(|item| {
+                item.is_ok_and(|record| {
+                    record.tag == busbar_plugin_abi::plane::tag::BODY && record.body == refused_body
+                })
+            })
+        );
         for authenticated in [true, false] {
             let from = LineCaller {
                 principal: Arc::from("key-alice"),
@@ -1503,7 +1579,7 @@ mod carriers {
     }
 
     /// A plane whose one session answers 200 at once and, at its end, writes one AUDIT row.
-    struct Audited;
+    struct Audited(std::thread::ThreadId);
 
     impl Calls for Audited {
         type Session = ();
@@ -1514,6 +1590,7 @@ mod carriers {
             _: &[u8],
             sink: &mut dyn FnMut(PlaneOut<'_>),
         ) -> Result<(), PortError> {
+            assert_eq!(std::thread::current().id(), self.0);
             sink(PlaneOut::Respond { status: 200 });
             sink(PlaneOut::End);
             Ok(())
@@ -1538,6 +1615,7 @@ mod carriers {
             Err(refused())
         }
         fn end(&self, _: (), sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
+            assert_eq!(std::thread::current().id(), self.0);
             sink(PlaneOut::Audit {
                 verdict: AUDIT_APPLIED,
                 action: "acted",
@@ -1660,8 +1738,13 @@ mod carriers {
                     books,
                     carrier: None,
                 };
-                finish(run_session(&Audited, &req, b"", drive))
-                    .unwrap_or_else(|_| panic!("{case} {which}: the session ran"));
+                finish(run_session(
+                    &Audited(std::thread::current().id()),
+                    &req,
+                    b"",
+                    drive,
+                ))
+                .unwrap_or_else(|_| panic!("{case} {which}: the session ran"));
                 assert_eq!(
                     *sink.0.lock().unwrap(),
                     vec![("acted".to_owned(), expected.to_owned())],

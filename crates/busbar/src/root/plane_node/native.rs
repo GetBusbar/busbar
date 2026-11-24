@@ -11,11 +11,12 @@ use busbar_contract::storage::StorageCredit;
 use busbar_contract::UnitKey;
 use busbar_kernel::auth::native_data::{NativeDataAllocation, NativeDataPending};
 use busbar_kernel::inbound::native::StreamOwner;
-use busbar_kernel::limits::process_admission::AdmissionClass;
+use busbar_kernel::limits::process_admission::{AdmissionClass, RequestLease};
 use busbar_kernel::plane_driver::port::Unit;
 use busbar_kernel::plane_driver::port_billing::{NativeOrdinaryTerminalSlot, PortBilling};
 use busbar_kernel::teller::native_data_audit::{NativeAuditOwner, NativeAuditTerminal};
 
+use super::retire_queue::{Item, Queued, RetireQueue};
 use super::{Node, NodeEndPost, RetainedState, RetainedUnit};
 use crate::root::listener_native::{InputError, NativeCarrierRetired};
 
@@ -46,6 +47,12 @@ pub(super) struct NativeUnit {
     // The original funded ordinary slot; its Open transfers only through this Node owner.
     ordinary: Arc<NativeOrdinaryTerminalSlot>,
     billing: PortBilling,
+    // The request this unit answers: its flight ends (its place goes back) at physical
+    // retirement with a terminal elected, while its bytes stay charged (PERF-1 B).
+    request: RequestLease,
+    // The unit's own audit rows (PERF-1-AUDIT C.2): held here until the retirement join hands
+    // them to the admin audit queue (the fifth join); never dropped with the entry.
+    audit_rows: busbar_kernel::audit::auditlog::UnitAuditRows,
 }
 
 /// A loan to one installed original. It neither owns Node nor creates a second entry.
@@ -67,17 +74,40 @@ impl NativeNodeHandle {
             .lost
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = book
+        let (entry, queue) = book
             .as_mut()
-            .and_then(|book| book.get_mut(self.class, self.key))
+            .and_then(|book| book.get_mut_queued(self.class, self.key))
             .ok_or(InputError::Invalid)?;
         if entry.call != self.call {
             return Err(InputError::Invalid);
         }
-        let Some(native) = entry.state.native_mut() else {
+        let RetainedUnit { state, queued, .. } = entry;
+        let Some(native) = state.native_mut() else {
             return Err(InputError::Invalid);
         };
-        action(native)
+        let done = action(&mut *native);
+        // PERF-1 A: an elected terminal whose line is not staged is due for the pulse's stage
+        // (its worker usually seals it first, which takes it out again).
+        if native.terminal.is_some() && native.staged.is_none() {
+            queue.end(queued, self.item());
+        }
+        // PERF-1 B: the answer was delivered, or its carrier retired, with a terminal elected:
+        // the flight is over and its place goes back now. Its bytes stay charged, and the unit
+        // stays retained for its other joins (shutdown still waits for the book).
+        if native.terminal.is_some() && native.physical_retired() {
+            native.request.end_flight();
+        }
+        done
+    }
+
+    /// This unit as the retirement pipeline names it (no line staged yet).
+    fn item(&self) -> Item {
+        Item {
+            class: self.class,
+            key: self.key,
+            call: self.call,
+            seq: 0,
+        }
     }
 
     pub(crate) fn carrier_retired(&self, receipt: NativeCarrierRetired) -> Result<(), InputError> {
@@ -166,6 +196,7 @@ impl Node {
         )
         .map_err(|_| failure(InputError::Capacity))?;
         let class = owner.binding().request().class();
+        let request = owner.binding().request().clone();
         let key = owner.context().key;
         let call = owner.context().call;
         let arrived = self
@@ -203,7 +234,10 @@ impl Node {
                     receipt_credit: Some(receipt_credit),
                     ordinary: ordinary.clone(),
                     billing: billing.clone(),
+                    request,
+                    audit_rows: busbar_kernel::audit::auditlog::UnitAuditRows::default(),
                 }),
+                queued: Queued::Out,
             },
         )
         .map_err(|_| failure(InputError::Capacity))?;
@@ -296,8 +330,12 @@ fn original_fields(state: &mut RetainedState) -> Option<OriginalFields<'_>> {
     }
 }
 
-/// One funding slice of the charged table for the original notary. No subscriber or retry
-/// queue is added.
+/// One funding slice of the charged table for the original notary, over the retirement
+/// pipeline's chain order (PERF-1 A) instead of the book: it starts after the lines every earlier
+/// page decided and after its own previous slice, so a page costs the lines it covers (and the
+/// lines below its first, passed once), never the units held below them. The cursor's `last` is
+/// the chain seq last examined and its `upper` the page's last seq. Still at most the adopted 64
+/// lines a slice. No subscriber or retry queue is added.
 pub(crate) fn fund_original_page(
     retained: &super::RetainedBook,
     target: &OriginalPageTarget,
@@ -314,41 +352,55 @@ pub(crate) fn fund_original_page(
     };
     let mut position = cursor.unwrap_or_else(|| OriginalPageCursor {
         last: None,
-        upper: book.max_key(),
+        upper: target.to_seq(),
     });
-    // This newly adopted bound counts every examined entry, including legacy/nonmembers.
+    let mut at = book.queue().receipt_from(position.last);
     for _ in 0..64 {
-        let Some((class, key)) = book.next(position.last, position.upper) else {
+        let Some(item) = book.queue().staged_at(at) else {
             return PageFunding::Empty(position.upper);
         };
-        position.last = Some(key.get());
-        let Some(entry) = book.get_mut(class, key) else {
-            return PageFunding::Refused(Some(position));
-        };
-        let Some(fields) = original_fields(&mut entry.state) else {
-            continue;
-        };
-        let Some(staged) = fields.staged else {
-            continue;
-        };
-        if !target.covers(staged) {
+        if item.seq > position.upper {
+            return PageFunding::Empty(position.upper);
+        }
+        #[cfg(test)]
+        {
+            book.examined += 1;
+        }
+        position.last = Some(item.seq);
+        // Below the page's first line: an earlier page passed it (its delivery is complete before
+        // this page is funded), so no page covers it any more. Decided, its entry unread.
+        if item.seq < target.from_seq() {
+            book.queue_mut().receipt_decided(at);
+            at += 1;
             continue;
         }
-        let Some(held) = fields.credit.as_ref() else {
-            continue;
-        };
-        if held.len() < bytes {
+        let Some(entry) = book.get_mut(item.class, item.key) else {
             return PageFunding::Refused(Some(position));
+        };
+        if let Some(fields) = original_fields(&mut entry.state) {
+            if let Some(staged) = fields.staged {
+                if target.covers(staged) {
+                    if let Some(held) = fields.credit.as_ref() {
+                        if held.len() < bytes {
+                            return PageFunding::Refused(Some(position));
+                        }
+                        return PageFunding::Reserved(
+                            fields.credit.take().expect("validated retained credit"),
+                            position.upper,
+                        );
+                    }
+                }
+            }
         }
-        return PageFunding::Reserved(
-            fields.credit.take().expect("validated retained credit"),
-            position.upper,
-        );
+        at += 1;
     }
     PageFunding::Pending(position)
 }
 
-/// One delivery slice of the charged table for the original notary.
+/// One delivery slice of the charged table for the original notary, over the retirement
+/// pipeline's chain order (PERF-1 A): from the lines every earlier page decided and after its own
+/// previous slice, while the line is within the page; it binds the receipt of each line the page
+/// covers and decides every line it passes (no later page covers it). A page costs its lines.
 pub(crate) fn deliver_original_page(
     retained: &super::RetainedBook,
     page: &OriginalPageReceipt,
@@ -365,30 +417,38 @@ pub(crate) fn deliver_original_page(
     let Some(mut position) = cursor else {
         return PageDelivery::Refused;
     };
+    let mut at = book.queue().receipt_from(position.last);
     for _ in 0..64 {
-        let Some((class, key)) = book.next(position.last, position.upper) else {
+        let Some(item) = book.queue().staged_at(at) else {
             return PageDelivery::Complete;
         };
-        position.last = Some(key.get());
-        let Some(entry) = book.get_mut(class, key) else {
+        if item.seq > position.upper {
+            return PageDelivery::Complete;
+        }
+        #[cfg(test)]
+        {
+            book.examined += 1;
+        }
+        position.last = Some(item.seq);
+        let Some(entry) = book.get_mut(item.class, item.key) else {
             return PageDelivery::Refused;
         };
-        let Some(fields) = original_fields(&mut entry.state) else {
-            continue;
-        };
-        let Some(staged) = fields.staged else {
-            continue;
-        };
-        if let Some(receipt) = page.bind(staged) {
-            if fields
-                .receipt
-                .as_ref()
-                .is_some_and(|held| !held.confirms(staged))
-            {
-                return PageDelivery::Refused;
+        if let Some(fields) = original_fields(&mut entry.state) {
+            if let Some(staged) = fields.staged {
+                if let Some(receipt) = page.bind(staged) {
+                    if fields
+                        .receipt
+                        .as_ref()
+                        .is_some_and(|held| !held.confirms(staged))
+                    {
+                        return PageDelivery::Refused;
+                    }
+                    *fields.receipt = Some(receipt);
+                }
             }
-            *fields.receipt = Some(receipt);
         }
+        book.queue_mut().receipt_decided(at);
+        at += 1;
     }
     PageDelivery::Pending(position)
 }
@@ -424,6 +484,16 @@ impl MoneyJoin {
 
 /// The adopted bound on candidates one native pulse examines, irrelevant entries included.
 pub(crate) const NATIVE_PULSE_CANDIDATES: usize = 64;
+
+/// The bytes one finished unit keeps charged to the process byte account while it waits for its
+/// last joins, at most (PERF-1 B): its notary receipt retention, its ordinary terminal slot, its
+/// rooms in the terminal book and the retirement pipeline, and whatever request credits its
+/// custody still holds. After PERF-1 B this is all a slow notary can exhaust: retained units are
+/// bounded by the Data byte share over this figure, never by `max_inbound` places. A ceiling, not
+/// the exact figure: PERF-2 M2 reserves the exact sum as one credit at install and sizes it from
+/// its counting allocator.
+#[cfg(test)]
+pub(crate) const RETAINED_UNIT_BYTES: usize = 16 * 1024;
 
 impl NativeNodeHandle {
     /// Registered output: its genuine terminal reader snapshot is the physical retirement proof.
@@ -537,12 +607,13 @@ impl NativeNodeHandle {
             .lost
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(native) = native_mut(&mut guard, self.class, self.key, self.call)
-            .filter(|native| native.terminal.is_some())
+        let Some((native, queued, queue)) =
+            native_queued(&mut guard, self.class, self.key, self.call)
+                .filter(|(native, ..)| native.terminal.is_some())
         else {
             return Ok(None);
         };
-        if !node.stage_terminal(&durability, native, self.key) {
+        if !node.stage_terminal(&durability, native, queued, queue, self.item()) {
             return Err(InputError::TerminalStage);
         }
         // A staged entry holds its frozen line (`stage_terminal` stages only a frozen one).
@@ -608,6 +679,11 @@ impl NativeUnit {
         self.delivered || self.carrier.is_some()
     }
 
+    /// The chain seq of this unit's staged line, once staged.
+    pub(super) fn staged_seq(&self) -> Option<u64> {
+        self.staged.as_ref().map(|staged| staged.line().chain_seq)
+    }
+
     /// The original money owner's report, borrowed from the transferred ordinary terminal.
     /// Lines are named by the Open's own meter classes; nothing is repriced or re-admitted.
     fn ordinary_report(&self) -> Option<super::Report> {
@@ -664,20 +740,414 @@ fn native_mut(
     entry.state.native_mut()
 }
 
+/// [`native_mut`], with the entry's retirement mark and the pipeline beside it.
+fn native_queued(
+    book: &mut Option<super::terminal_book::TerminalBook>,
+    class: AdmissionClass,
+    key: UnitKey,
+    call: CallId,
+) -> Option<(&mut NativeUnit, &mut Queued, &mut RetireQueue)> {
+    let (entry, queue) = book.as_mut()?.get_mut_queued(class, key)?;
+    if entry.call != call {
+        return None;
+    }
+    let RetainedUnit { state, queued, .. } = entry;
+    Some((state.native_mut()?, queued, queue))
+}
+
+/// Why the join of one staged entry did not retire it. (When every join held, the join answers
+/// the entry it took out of the book: None when the removal found nothing.)
+enum Unjoined {
+    /// The entry is gone, or is another call's.
+    Gone,
+    /// A join still holds it: money, its carrier, or its terminal's own completion.
+    Held,
+}
+
+/// A unit taken for its join, with the money owners its fee transfers resolve against.
+type JoinOwner = (Item, Arc<NativeOrdinaryTerminalSlot>, PortBilling);
+
+/// Where the journal marking of the chain order's front stopped.
+enum JournalFront {
+    /// Every staged line is marked confirmed.
+    Marked,
+    /// The lock hold's bound was reached with more to mark.
+    More,
+    /// The front line's run is not confirmed: the one to drive.
+    Unconfirmed(crate::root::durability::NativeStagedAudit),
+}
+
+/// Mark, under the book's lock, at most the adopted 64 front lines of the chain order the
+/// journal has confirmed (a read of the journal's watermark, no await).
+fn journal_marks(book: &mut super::terminal_book::TerminalBook) -> JournalFront {
+    for _ in 0..NATIVE_PULSE_CANDIDATES {
+        let Some(item) = book.queue().journal_next() else {
+            return JournalFront::Marked;
+        };
+        let unconfirmed = match book.get_mut(item.class, item.key) {
+            Some(entry) if entry.call == item.call => match &mut entry.state {
+                RetainedState::Native(native) => {
+                    if !native.journal_confirmed
+                        && native.staged.as_ref().is_some_and(
+                            crate::root::durability::NativeStagedAudit::journal_applied,
+                        )
+                    {
+                        native.journal_confirmed = true;
+                    }
+                    if native.journal_confirmed {
+                        None
+                    } else {
+                        native.staged.clone()
+                    }
+                }
+                #[cfg(test)]
+                RetainedState::Original { staged, .. } => staged
+                    .as_ref()
+                    .filter(|staged| !staged.journal_applied())
+                    .cloned(),
+            },
+            // Gone, or another's: nothing of it waits for the journal.
+            _ => None,
+        };
+        match unconfirmed {
+            None => book.queue_mut().journal_confirmed(),
+            Some(staged) => return JournalFront::Unconfirmed(staged),
+        }
+    }
+    JournalFront::More
+}
+
+/// Move at most the adopted 64 front units of the chain order decided on both chain joins (the
+/// journal confirmed the line; every page that could cover it was delivered) to `joinable`.
+fn promote(book: &mut super::terminal_book::TerminalBook) {
+    for _ in 0..NATIVE_PULSE_CANDIDATES {
+        let Some(item) = book.queue_mut().promote() else {
+            return;
+        };
+        if let Some(entry) = book.get_mut(item.class, item.key) {
+            entry.queued = Queued::Joinable;
+        }
+    }
+}
+
+/// The popped unit `item`, re-joined, out of the pipeline while its join runs; its money owners
+/// when it holds its receipt. A line the notary passed without a receipt can never get one (no
+/// later page covers it): the entry keeps its exact custody and no pass works for it again.
+fn join_owner(book: &mut super::terminal_book::TerminalBook, item: Item) -> Option<JoinOwner> {
+    let entry = book.get_mut(item.class, item.key)?;
+    if entry.call != item.call {
+        return None;
+    }
+    entry.queued = Queued::Out;
+    let native = entry.state.native_mut()?;
+    let receipted = native
+        .staged
+        .as_ref()
+        .zip(native.original_receipt.as_ref())
+        .is_some_and(|(staged, receipt)| receipt.confirms(staged));
+    if !receipted {
+        tracing::warn!(
+            unit = item.key.get(),
+            "native line passed by the notary without its receipt; custody retained"
+        );
+        return None;
+    }
+    Some((item, native.ordinary.clone(), native.billing.clone()))
+}
+
 impl Node {
+    /// KEEP ONE AUDIT ROW IN ITS UNIT'S CUSTODY (PERF-1-AUDIT C.2): appended to the native entry
+    /// of `key`, handed to the queue by its retirement (the fifth join). `Err(row)` when no native
+    /// entry holds `key` (the unit already left the book, or is no native unit): the caller hands
+    /// it to the queue's own hold, so does a book lock already held (a row written under the
+    /// entry lock, on this thread or another): the row is never waited for and never dropped,
+    /// and no caller can deadlock on it. Never waits on the audit queue.
+    pub(crate) fn hold_unit_row(
+        &self,
+        key: UnitKey,
+        row: busbar_kernel::audit::auditlog::UnitAuditRow,
+    ) -> Result<(), busbar_kernel::audit::auditlog::UnitAuditRow> {
+        let mut guard = match self.lost.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Err(row),
+        };
+        let Some(book) = guard.as_mut() else {
+            return Err(row);
+        };
+        for class in [AdmissionClass::Data, AdmissionClass::Operator] {
+            if let Some(native) = book
+                .get_mut(class, key)
+                .and_then(|entry| entry.state.native_mut())
+            {
+                native.audit_rows.push(row);
+                return Ok(());
+            }
+        }
+        Err(row)
+    }
+
+    /// The terminal book's lock, as a retirement pass takes it (counted under test: T-A2).
+    fn retire_lock(&self) -> std::sync::MutexGuard<'_, Option<super::terminal_book::TerminalBook>> {
+        #[cfg(test)]
+        self.retire_locks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.lost
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// ONE RETIREMENT PASS of the control runtime's upkeep (`LeaseTick`, on a journal pulse), over
+    /// the retirement pipeline (PERF-1 A) instead of the book: the units whose end the pulse
+    /// stages, the journal confirmations of the chain order's front, then the units both of
+    /// whose chain joins hold. It touches a unit only when one of its joins changed; a held unit
+    /// waiting for any join costs it nothing. The whole-book sweep stays the shutdown drain's.
+    pub(crate) async fn drive_retire(&self) -> usize {
+        self.retire_ended();
+        self.retire_journal().await;
+        self.retire_joined(false).await
+    }
+
+    /// The upkeep tick's pass: [`Self::drive_retire`], then the units money (or their carrier)
+    /// held at their join, each re-examined once. A journal pulse never re-examines them.
+    pub(crate) async fn drive_retire_tick(&self) -> usize {
+        let retired = self.drive_retire().await;
+        retired + self.retire_joined(true).await
+    }
+
+    /// Stage the units whose terminal was elected and whose worker did not stage their line, at
+    /// most the adopted 64 per lock hold, each one there when the pass began. A refused stage
+    /// keeps its exact custody and goes to the back, for the next pass.
+    fn retire_ended(&self) {
+        let Some(durability) = self.book.get().cloned() else {
+            return;
+        };
+        let mut remaining = None;
+        loop {
+            let mut guard = self.retire_lock();
+            let Some(book) = guard.as_mut() else {
+                return;
+            };
+            let left = remaining.get_or_insert(book.queue().ended_len());
+            if *left == 0 {
+                return;
+            }
+            for _ in 0..NATIVE_PULSE_CANDIDATES {
+                if *left == 0 {
+                    break;
+                }
+                *left -= 1;
+                let Some(item) = book.queue_mut().pop_ended() else {
+                    *left = 0;
+                    break;
+                };
+                let Some((entry, queue)) = book.get_mut_queued(item.class, item.key) else {
+                    continue;
+                };
+                if entry.call != item.call || entry.queued != Queued::Ended {
+                    continue;
+                }
+                entry.queued = Queued::Out;
+                let RetainedUnit { state, queued, .. } = entry;
+                let Some(native) = state.native_mut() else {
+                    continue;
+                };
+                if !self.stage_terminal(&durability, native, queued, queue, item) {
+                    queue.end(queued, item);
+                }
+            }
+        }
+    }
+
+    /// Mark the staged lines the journal confirmed, from the front of the chain order. Where the
+    /// front is not confirmed its run is driven ONCE, outside every lock (the group commit that
+    /// confirms it confirms the lines staged with it), and the marking goes on: one await per
+    /// group commit, never one per unit. A refused drive, or one after which the same front is
+    /// still unconfirmed, ends the pass; the next pulse retries it.
+    async fn retire_journal(&self) {
+        let mut driven = None;
+        loop {
+            let front = {
+                let mut guard = self.retire_lock();
+                let Some(book) = guard.as_mut() else {
+                    return;
+                };
+                journal_marks(book)
+            };
+            match front {
+                JournalFront::Marked => return,
+                JournalFront::More => {}
+                JournalFront::Unconfirmed(staged) => {
+                    if driven == Some(staged.line()) {
+                        return;
+                    }
+                    driven = Some(staged.line());
+                    #[cfg(test)]
+                    self.retire_awaits
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if staged.confirm_journal().await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Join the units both of whose chain joins hold (`joinable`, after the decided front of the
+    /// chain order is moved there) or, on the tick (`awaiting`), the units money or their carrier
+    /// held at their join: at most the adopted 64 per lock hold. Each unit's fee transfers
+    /// resolve ONCE, outside every lock (after its journal confirmation, before its retirement),
+    /// then the join block of the sweep, unchanged; a unit a join still holds waits in
+    /// `awaiting` for the next tick.
+    async fn retire_joined(&self, awaiting: bool) -> usize {
+        let mut retired = 0;
+        // The tick re-examines each unit held when it began once: a unit held again goes back.
+        let mut remaining = None;
+        loop {
+            let mut owners: [Option<JoinOwner>; NATIVE_PULSE_CANDIDATES] =
+                std::array::from_fn(|_| None);
+            {
+                let mut guard = self.retire_lock();
+                let Some(book) = guard.as_mut() else {
+                    return retired;
+                };
+                if !awaiting {
+                    promote(book);
+                }
+                let left = remaining.get_or_insert(if awaiting {
+                    book.queue().awaiting_len()
+                } else {
+                    usize::MAX
+                });
+                let mut popped = false;
+                for owner in &mut owners {
+                    if *left == 0 {
+                        break;
+                    }
+                    *left -= 1;
+                    let item = if awaiting {
+                        book.queue_mut().pop_awaiting()
+                    } else {
+                        book.queue_mut().pop_joinable()
+                    };
+                    let Some(item) = item else {
+                        break;
+                    };
+                    popped = true;
+                    *owner = join_owner(book, item);
+                }
+                if !popped {
+                    return retired;
+                }
+            }
+            for (_, ordinary, billing) in owners.iter().flatten() {
+                #[cfg(test)]
+                self.retire_awaits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                billing.resolve_fee_transfers(ordinary).await;
+            }
+            let mut released = Vec::new();
+            {
+                let mut guard = self.retire_lock();
+                for (item, ..) in owners.into_iter().flatten() {
+                    match self.join_native(&mut guard, item.class, item.key, item.call) {
+                        Ok(unit) => {
+                            retired += 1;
+                            released.push((item.key, unit));
+                        }
+                        Err(Unjoined::Held) => {
+                            if let Some((_, queued, queue)) =
+                                native_queued(&mut guard, item.class, item.key, item.call)
+                            {
+                                queue.await_money(queued, item);
+                            }
+                        }
+                        Err(Unjoined::Gone) => {}
+                    }
+                }
+            }
+            // Releases happen after the book lock; the original facts retire with the entry.
+            for (key, unit) in released {
+                Self::release_retired(key, unit);
+            }
+        }
+    }
+
+    /// EVERY ORIGINAL JOIN of one staged entry, then the single retirement of this exact entry,
+    /// under the book's lock: the join block both the pipeline and the sweep run.
+    fn join_native(
+        &self,
+        guard: &mut Option<super::terminal_book::TerminalBook>,
+        class: AdmissionClass,
+        key: UnitKey,
+        call: CallId,
+    ) -> Result<Option<RetainedUnit>, Unjoined> {
+        let Some(native) = native_mut(guard, class, key, call) else {
+            return Err(Unjoined::Gone);
+        };
+        let Some(terminal) = native.terminal.as_ref() else {
+            return Err(Unjoined::Held);
+        };
+        let admitted = terminal.admission().is_some();
+        let money = MoneyJoin {
+            admitted,
+            checkpoint_confirmed: admitted
+                && native
+                    .billing
+                    .ordinary_checkpoint_confirmed(&native.ordinary)
+                    .unwrap_or(false),
+            fee_join_complete: admitted && native.ordinary.fee_join_complete(),
+        }
+        .complete();
+        let notary = native
+            .staged
+            .as_ref()
+            .zip(native.original_receipt.as_ref())
+            .is_some_and(|(staged, receipt)| receipt.confirms(staged));
+        if !(money && notary && native.journal_confirmed && native.physical_retired()) {
+            return Err(Unjoined::Held);
+        }
+        // THE FIFTH JOIN (PERF-1-AUDIT C.2): the unit's own audit rows reach the admin audit queue
+        // before it may leave the book. A full queue keeps the unit (and its rows) retained for the
+        // next tick; nothing waits and nothing is dropped.
+        if !native.audit_rows.transfer() {
+            return Err(Unjoined::Held);
+        }
+        if native
+            .terminal
+            .as_mut()
+            .is_none_or(|terminal| terminal.complete(&self.inflight, &self.gauge).is_err())
+        {
+            return Err(Unjoined::Held);
+        }
+        Ok(guard.as_mut().and_then(|book| book.remove(class, key)))
+    }
+
+    /// A retired entry's releases, after the book's lock: its original facts retire with it.
+    fn release_retired(key: UnitKey, removed: Option<RetainedUnit>) {
+        if let Some(RetainedUnit {
+            state: RetainedState::Native(native),
+            ..
+        }) = removed
+        {
+            native.post.close(key);
+            drop(native);
+        }
+    }
+
     /// One bounded native pulse driven by the retained process upkeep. It examines at most the
     /// adopted 64 candidates, resuming from `cursor` across pulses; no retry queue or timer.
     pub(crate) async fn drive_native(&self, cursor: &mut Option<u64>) -> usize {
+        self.drive_native_through(cursor, u64::MAX).await
+    }
+
+    pub(super) async fn drive_native_through(&self, cursor: &mut Option<u64>, upper: u64) -> usize {
         let mut candidates = [None; NATIVE_PULSE_CANDIDATES];
         {
-            let guard = self
-                .lost
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = self.retire_lock();
             let Some(book) = guard.as_ref() else {
                 return 0;
             };
-            let upper = book.max_key();
             for candidate in &mut candidates {
                 let Some((class, key)) = book.next(*cursor, upper) else {
                     *cursor = None;
@@ -685,7 +1155,8 @@ impl Node {
                 };
                 *cursor = Some(key.get());
                 if let Some(entry) = book.get(class, key) {
-                    if matches!(entry.state, RetainedState::Native(_)) {
+                    if matches!(&entry.state, RetainedState::Native(native) if native.terminal.is_some())
+                    {
                         *candidate = Some((class, key, entry.call));
                     }
                 }
@@ -725,13 +1196,21 @@ impl Node {
     /// calls a second, each holding its request's admission until then: a faster caller filled
     /// the data listeners' places with finished calls and was answered 503 "at capacity".
     pub(crate) async fn drive_native_sweep(&self, cursor: &mut Option<u64>) -> usize {
-        let pulses = self
-            .terminal_pending()
-            .div_ceil(NATIVE_PULSE_CANDIDATES)
-            .saturating_add(1);
+        let (upper, count) = {
+            let guard = self
+                .lost
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(book) = guard.as_ref() else {
+                *cursor = None;
+                return 0;
+            };
+            (book.max_key(), book.len())
+        };
+        let pulses = count.div_ceil(NATIVE_PULSE_CANDIDATES).saturating_add(1);
         let mut retired = 0;
         for _ in 0..pulses {
-            retired += self.drive_native(cursor).await;
+            retired += self.drive_native_through(cursor, upper).await;
             if cursor.is_none() {
                 break;
             }
@@ -771,12 +1250,17 @@ impl Node {
     /// checkpoint (SHUTDOWN-HANG F1a). The transfer makes the checkpoint terminal; the line is
     /// staged in the same synchronous step, so it exists before the checkpoint is judged. `true`
     /// once the line is staged. Every failure leaves the entry's exact custody for the next pulse.
+    /// The line just staged joins the retirement pipeline's chain order (PERF-1 A).
     fn stage_terminal(
         &self,
         durability: &Arc<std::sync::Mutex<crate::root::durability::Durability>>,
         native: &mut NativeUnit,
-        key: UnitKey,
+        queued: &mut Queued,
+        queue: &mut RetireQueue,
+        item: Item,
     ) -> bool {
+        let key = item.key;
+        let was_staged = native.staged.is_some();
         let Some(terminal) = native.terminal.as_ref() else {
             return false;
         };
@@ -832,6 +1316,11 @@ impl Node {
                 staged.note_on_checkpoint(durability, key);
             }
         }
+        if !was_staged {
+            if let Some(seq) = native.staged_seq() {
+                queue.stage(queued, Item { seq, ..item });
+            }
+        }
         true
     }
 
@@ -844,24 +1333,24 @@ impl Node {
         key: UnitKey,
         call: CallId,
     ) -> bool {
-        let mut guard = self
-            .lost
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(native) = native_mut(&mut guard, class, key, call) else {
+        let mut guard = self.retire_lock();
+        let Some((native, queued, queue)) = native_queued(&mut guard, class, key, call) else {
             return false;
         };
-        self.stage_terminal(durability, native, key)
+        let item = Item {
+            class,
+            key,
+            call,
+            seq: 0,
+        };
+        self.stage_terminal(durability, native, queued, queue, item)
     }
 
     /// Advance one STAGED original entry. Every failure leaves it installed with its exact
     /// custody; it is rejoined by class, key and original call after each unlocked step.
     async fn advance_native(&self, class: AdmissionClass, key: UnitKey, call: CallId) -> bool {
         let unconfirmed = {
-            let mut guard = self
-                .lost
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.retire_lock();
             let Some(native) = native_mut(&mut guard, class, key, call) else {
                 return false;
             };
@@ -873,13 +1362,13 @@ impl Node {
         };
         // Drive only the retained original journal run, outside every lock.
         if let Some(staged) = unconfirmed {
+            #[cfg(test)]
+            self.retire_awaits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if staged.confirm_journal().await.is_err() {
                 return false;
             }
-            let mut guard = self
-                .lost
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.retire_lock();
             let Some(native) = native_mut(&mut guard, class, key, call) else {
                 return false;
             };
@@ -892,67 +1381,55 @@ impl Node {
             }
             native.journal_confirmed = true;
         }
+        // Whether a receipt can still arrive: a stopped, exited or invalidated notary delivers none
+        // (the shutdown drain's case), and then fees resolve as before, receipt or not.
+        let receipts_live = self.book.get().is_some_and(|book| {
+            book.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .head
+                .original_ready()
+                .is_some()
+        });
         // Transferred fee obligations resolve against their exact pinned owners, outside locks.
         let money_owner = {
-            let mut guard = self
-                .lost
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.retire_lock();
             let Some(native) = native_mut(&mut guard, class, key, call) else {
                 return false;
             };
-            (native.ordinary.clone(), native.billing.clone())
-        };
-        money_owner.1.resolve_fee_transfers(&money_owner.0).await;
-        // Every original join, then the single retirement of this exact entry.
-        let removed = {
-            let mut guard = self
-                .lost
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(native) = native_mut(&mut guard, class, key, call) else {
-                return false;
-            };
-            let Some(terminal) = native.terminal.as_ref() else {
-                return false;
-            };
-            let admitted = terminal.admission().is_some();
-            let money = MoneyJoin {
-                admitted,
-                checkpoint_confirmed: admitted
-                    && native
-                        .billing
-                        .ordinary_checkpoint_confirmed(&native.ordinary)
-                        .unwrap_or(false),
-                fee_join_complete: admitted && native.ordinary.fee_join_complete(),
-            }
-            .complete();
-            let notary = native
+            // PERF-1b: the notary's original receipt is a join this entry cannot retire without,
+            // and nothing this sweep does produces it. Until it arrives the entry is left exactly
+            // as it is, before any awaited money work: a sweep then costs a lock per waiting entry,
+            // not a fee resolution per held entry. Its fee transfers resolve on the first sweep
+            // after the receipt, still after its journal confirmation and before its retirement.
+            let receipted = native
                 .staged
                 .as_ref()
                 .zip(native.original_receipt.as_ref())
                 .is_some_and(|(staged, receipt)| receipt.confirms(staged));
-            if !(money && notary && native.journal_confirmed && native.physical_retired()) {
+            if receipts_live && !receipted {
                 return false;
             }
-            if native
-                .terminal
-                .as_mut()
-                .is_none_or(|terminal| terminal.complete(&self.inflight, &self.gauge).is_err())
-            {
-                return false;
+            #[cfg(test)]
+            if native.original_receipt.is_none() {
+                self.fees_resolved_unreceipted
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
-            guard.as_mut().and_then(|book| book.remove(class, key))
+            (native.ordinary.clone(), native.billing.clone())
+        };
+        #[cfg(test)]
+        self.retire_awaits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        money_owner.1.resolve_fee_transfers(&money_owner.0).await;
+        // Every original join, then the single retirement of this exact entry.
+        let removed = {
+            let mut guard = self.retire_lock();
+            match self.join_native(&mut guard, class, key, call) {
+                Ok(removed) => removed,
+                Err(Unjoined::Gone | Unjoined::Held) => return false,
+            }
         };
         // Releases happen after the book lock; the original facts retire with the entry.
-        if let Some(RetainedUnit {
-            state: RetainedState::Native(native),
-            ..
-        }) = removed
-        {
-            native.post.close(key);
-            drop(native);
-        }
+        Self::release_retired(key, removed);
         true
     }
 }
@@ -1037,6 +1514,7 @@ pub(crate) mod retained_fixture {
             let unit = RetainedUnit {
                 call: self.kernel.next_call(),
                 state,
+                queued: super::super::retire_queue::Queued::Out,
             };
             let inserted = self.book.lock().unwrap().as_mut().unwrap().insert(
                 AdmissionClass::Data,
@@ -1082,6 +1560,15 @@ pub(crate) mod retained_fixture {
                 RetainedState::Original { receipt, .. } => receipt.clone(),
                 _ => None,
             }
+        }
+
+        /// Retained entries the notary's funding and delivery slices examined so far.
+        pub(crate) fn examined(&self) -> u64 {
+            self.book
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map_or(0, |book| book.examined)
         }
 
         /// Whether the original at `key` still holds its retention credit.

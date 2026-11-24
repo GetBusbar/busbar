@@ -369,7 +369,8 @@ impl PlaneCfg for DoorSection {
 
 /// The refusal for a secret reference a door section holds outside the paths its plane declared,
 /// judged against `sugars` (the shorthand admission published), the same rule every other kind's
-/// settings meet (`Settings::undeclared_reference`).
+/// settings meet (`Settings::undeclared_reference`). A door section is a settings object (its keys
+/// name settings), so it goes to the object walker.
 pub(crate) fn undeclared_in(
     value: &busbar_contract::yaml::Value,
     section: &str,
@@ -381,7 +382,7 @@ pub(crate) fn undeclared_in(
     if let Err(why) = busbar_contract::plugin_settings::canonicalize(&mut tree, sugars) {
         return Some(format!("{section}: {why}"));
     }
-    busbar_contract::secret_fields::undeclared_reference(&tree, declared).map(|at| {
+    busbar_contract::secret_fields::undeclared_settings_reference(&tree, declared).map(|at| {
         busbar_contract::secret_fields::undeclared_refusal(&format!("{section}.{at}"), owner)
     })
 }

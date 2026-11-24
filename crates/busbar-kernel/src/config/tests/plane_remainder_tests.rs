@@ -242,6 +242,17 @@ fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
 
 #[test]
 fn a_plane_entry_named_after_a_reserved_key_is_refused_at_its_position() {
+    // `pools` is core's in the tools block because the tools plane declares its member sets at
+    // `/pools/*` (core spells no set key of its own): bind that declaration, as the deal tests do.
+    crate::test_hooks::member_sets::bind(&[crate::test_hooks::member_sets::Described {
+        key: "card-plane",
+        fallback: false,
+        root_term: "tools",
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        scope_kinds: &[],
+        member_paths: &[],
+        member_set_paths: &["/pools/*"],
+    }]);
     let mut observed = Vec::new();
     use busbar_contract::section::reserved_name_refusal;
     let head = "providers: {}\ntools:\n  srv: { url: \"https://x.example/srv\" }\n";

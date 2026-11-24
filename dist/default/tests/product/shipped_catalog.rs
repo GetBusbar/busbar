@@ -56,9 +56,9 @@ fn every_shipped_entry_is_judged_by_the_one_linked_plane_declaring_its_word() {
         .collect();
 
     for (name, entry) in catalog.iter() {
-        let Some(entry) = entry.as_object() else {
-            continue;
-        };
+        let entry = entry
+            .as_object()
+            .unwrap_or_else(|| panic!("`{name}` must be a provider entry map"));
         let word = entry
             .get(&"protocol")
             .and_then(|v| v.as_str())
@@ -119,4 +119,74 @@ fn the_llm_section_still_holds_every_name_of_the_v1_5_5_file() {
         .filter(|name| shipped.get(name).is_none())
         .collect();
     assert!(missing.is_empty(), "names dropped since 1.5.5: {missing:?}");
+}
+
+/// RULING (c), condition C1 (pm/designs/UNITS-CACHE-WRITE.md): the upgrade converts each 1.5.5 rate
+/// field by the legacy plane's row for the lane's 1.5.5 protocol (`D_LEGACY_CLASS`
+/// `<field>.<protocol>`), and refuses a lane whose protocol has none. So the linked plane that
+/// declares the 1.5.5 names states such a row for every rate field it maps and every 1.5.5 protocol
+/// word: each word the v1.5.5 shipped catalog resolves, and each word v1.5.5 spoke
+/// (crates/busbar/src/proto/mod.rs `protocol_for`). This test reads the PINNED plane: it is red until
+/// the distribution pins the llm plane commit that states the rows, so the engine change and that pin
+/// bump land in one join.
+#[test]
+fn the_linked_legacy_plane_states_a_conversion_for_every_1_5_5_protocol() {
+    crate::dist_root_install::install();
+    let process = crate::root::boot::images::process().expect("the process plugin resources");
+    let plugins = busbar_kernel::config::PluginsCfg {
+        enabled: false,
+        ..Default::default()
+    };
+    let files = crate::root::boot::images::prepare(
+        &process,
+        &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
+    )
+    .map_err(|refusal| refusal.0)
+    .expect("the linked images prepare as the start stage prepares them");
+    let moves = crate::root::migrate::moves_of(&files).expect("the linked planes' moves");
+    let legacy = moves
+        .legacy
+        .expect("a linked plane declares the 1.5.5 names");
+    let mut words: Vec<String> = [
+        "anthropic",
+        "openai",
+        "gemini",
+        "bedrock",
+        "cohere",
+        "responses",
+    ]
+    .iter()
+    .map(|word| (*word).to_owned())
+    .collect();
+    for (_, entry) in read(V155).iter() {
+        if let Some(word) = entry
+            .as_object()
+            .and_then(|entry| entry.get(&"protocol"))
+            .and_then(|v| v.as_str())
+        {
+            if !words.iter().any(|known| known == word) {
+                words.push(word.to_owned());
+            }
+        }
+    }
+    let fields = [
+        "input_utok",
+        "output_utok",
+        "cache_read_utok",
+        "cache_write_utok",
+    ];
+    for field in fields {
+        if !legacy.classes.iter().any(|(from, _)| from == field) {
+            continue;
+        }
+        for word in &words {
+            let qualified = format!("{field}.{word}");
+            assert!(
+                legacy.classes.iter().any(|(from, _)| *from == qualified),
+                "the linked plane `{}` states no `D_LEGACY_CLASS` row `{qualified}`: an upgraded \
+                 lane on `{word}` would refuse; pin the llm plane release that states it",
+                legacy.term
+            );
+        }
+    }
 }

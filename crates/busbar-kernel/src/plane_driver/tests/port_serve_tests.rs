@@ -2018,6 +2018,8 @@ impl metrics::Recorder for Counted {
 /// `busbar_route_policy_rejections_total` counts a VERB_REJECT at the client refusal's status.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn route_policy_selections_and_rejections_counters_move() {
+    // The member set label key is the fallback plane's stated word (D_METRIC_LABEL): `pool`.
+    crate::test_hooks::bind_metric_words_plane();
     use crate::config::{PromptAccess, UserAccess};
     use crate::plane_driver::hooks::{CandidateFacts, Constraint};
     use crate::plane_driver::port_hooks::tests::{configured, Fixture};

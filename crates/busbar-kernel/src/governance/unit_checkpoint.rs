@@ -427,20 +427,29 @@ impl GovState {
     /// The money owner publishes the returned same revision into Open while retaining its lock.
     pub fn stage_selected_checkpoint(
         &self,
-        mut snapshot: UnitCheckpoint,
+        snapshot: UnitCheckpoint,
         expected_revision: Option<u64>,
     ) -> RecordStoreResult<Arc<UnitCheckpoint>> {
+        self.stage_selected_checkpoint_with(snapshot, expected_revision, || Ok(()))
+    }
+
+    /// Run the preparation's hold resize after custody accepts its candidate, while the
+    /// book lock still excludes other revisions. Only infallible publication follows.
+    pub(crate) fn stage_selected_checkpoint_with<E: From<RecordStoreError>>(
+        &self,
+        mut snapshot: UnitCheckpoint,
+        expected_revision: Option<u64>,
+        before_publish: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Arc<UnitCheckpoint>, E> {
         if snapshot.ended || snapshot.terminal.is_some() || snapshot.partitions.is_none() {
-            return Err(error(
-                "selected running publication requires a running selected snapshot",
-            ));
+            return Err(
+                error("selected running publication requires a running selected snapshot").into(),
+            );
         }
         let mut pending = self.unit_checkpoints.pending.lock();
         let previous = pending.get(&snapshot.id);
         if previous.map(|entry| entry.snapshot().revision) != expected_revision {
-            return Err(error(
-                "selected running publication has a stale predecessor",
-            ));
+            return Err(error("selected running publication has a stale predecessor").into());
         }
         if let Some(entry) = previous {
             snapshot.revision = entry.snapshot().revision;
@@ -464,6 +473,7 @@ impl GovState {
         }
         self.validate_selected_terminal_capacity(&snapshot)?;
         let accepted = Arc::new(snapshot.clone());
+        before_publish()?;
         match pending.edit(&snapshot.id) {
             Some(mut entry) => entry.replace_snapshot(snapshot),
             None => {
@@ -832,7 +842,7 @@ impl GovState {
             Ok(()) => Pending::terminal(snapshot, persisted),
             Err(failed) => {
                 tracing::error!(unit = snapshot.unit, error = %failed,
-                    "terminal unit hot accounting failed; exact durable custody retained");
+                    "terminal unit hot accounting failed; local terminal snapshot retained pending persistence");
                 Pending::recovered(snapshot, persisted)
             }
         };
@@ -956,6 +966,7 @@ impl GovState {
             snapshot: entry.snapshot().clone(),
             persisted: entry.persisted(),
             recovered: entry.is_recovered(),
+            sealed_here: entry.sealed_here(),
             awaiting_terminal_reader: entry.awaiting_terminal_reader(),
             ordinary_signal: entry.ordinary_signal().cloned(),
             failed: None,
@@ -1015,6 +1026,9 @@ pub(crate) struct UnitFlushItem {
     pub(crate) snapshot: UnitCheckpoint,
     pub(crate) persisted: Option<u64>,
     pub(crate) recovered: bool,
+    /// K4A: this process sealed the snapshot's terminal vector, so its revision-0 Intents were
+    /// first sent here (see `Pending::sealed_here`). False for a terminal replayed from the Store.
+    pub(crate) sealed_here: bool,
     pub(crate) awaiting_terminal_reader: bool,
     pub(crate) ordinary_signal: Option<Arc<ordinary_completion::OrdinarySignal>>,
     pub(crate) failed: Option<RecordStoreError>,

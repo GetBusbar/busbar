@@ -161,3 +161,33 @@ fn an_unreadable_or_newer_overlay_refusal_names_config_only_not_the_removed_flag
         );
     }
 }
+
+#[tokio::test]
+async fn maintenance_reclaims_an_unpublished_overlay_only_after_its_generation_retires() {
+    let core = crate::real_store::core().await;
+    let overlay = NativeOverlay::new(core.clone(), Default::default()).unwrap();
+    let held = core.record_op().await.unwrap();
+    let generation = held.bytes();
+    let stages = stage_chunks(&held, b"unpublished");
+    assert!(matches!(
+        overlay.store.conditional_native(&stages[0]).await,
+        Ok(Outcome::Applied)
+    ));
+    let chunk = chunk_key(&generation, 0);
+    let marker = staging_key(&generation);
+    core.seed_record_ops(crate::persistence::record_ops::GEN_OPS);
+    core.maintain_record_ops().await.unwrap();
+    let rotated = core.record_op().await.unwrap();
+    assert_ne!(held.gen8(), rotated.gen8());
+    core.maintain_record_ops().await.unwrap();
+    assert_eq!(
+        overlay.get(&chunk).await.unwrap().as_deref(),
+        Some(b"unpublished".as_slice())
+    );
+    assert!(overlay.get(&marker).await.unwrap().is_some());
+    drop(stages);
+    drop(held);
+    core.maintain_record_ops().await.unwrap();
+    assert!(overlay.get(&chunk).await.unwrap().is_none());
+    assert!(overlay.get(&marker).await.unwrap().is_none());
+}

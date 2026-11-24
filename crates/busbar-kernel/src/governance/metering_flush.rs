@@ -229,7 +229,7 @@ impl GovState {
                     }
                     Err(error) => {
                         diag_warn!(METERING_FLUSH_PARTIAL_FAILURE, key = %write.delta.key_id,
-                            error = %error, "metering operation remains in durable recovery custody");
+                            error = %error, "metering operation remains in the local flush queue for retry");
                     }
                 }
                 return flushed;

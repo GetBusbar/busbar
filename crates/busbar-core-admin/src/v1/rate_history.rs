@@ -196,8 +196,7 @@ pub struct RateHistoryLane {
     /// `<lane>` for another plane's (the spelling the amend verb takes).
     #[serde(rename = "rate_card_lane")]
     pub rate_card_lane: String,
-    /// Each lane's rates, including any inherited legacy cache-write rate. An omitted class is
-    /// unpriced.
+    /// Every class the lane prices, under its name. A class the lane does not list is unpriced.
     pub rates: Vec<RateHistoryRate>,
 }
 
@@ -207,12 +206,12 @@ pub struct RateHistoryLane {
 pub struct RateHistoryRate {
     /// The billable class.
     pub class: String,
-    /// The stored or inherited rate, in micro-units of the cost unit per unit of the class, as
-    /// exact decimal text.
+    /// The rate as stored, in micro-units of the cost unit per unit of the class, as exact
+    /// decimal text: it reads back to the stored figure exactly.
     pub micro_per_unit: String,
     /// The rate the rate card prices with, in nano-units of the cost unit per unit of the class, as
-    /// decimal text. Null when the stored rate is unrepresentable or conflicting figures
-    /// resolve to the same class, so the rate card refuses to price it.
+    /// decimal text. Null: the stored figure is finer than one nano-unit, so the rate card cannot
+    /// hold it and refuses to price the class.
     pub nanos_per_unit: Option<String>,
 }
 
@@ -252,15 +251,15 @@ pub fn window(query: &HashMap<String, String>) -> Result<Window, Box<Response>> 
 #[must_use]
 pub fn page(snapshot: &Snapshot, window: &Window) -> RateHistoryPage {
     let listed = cursor::keyset(
-        entries(snapshot),
+        snapshot.entries.values().collect(),
         window,
         RATE_HISTORY_OP,
         "",
-        |entry| entry.key.clone(),
+        |entry| entry.key.hex(),
         false,
     );
     RateHistoryPage {
-        items: listed.items,
+        items: project_rows(snapshot, listed.items),
         next_cursor: listed.next_cursor,
         generation: snapshot.generation.map(|generation| generation.to_string()),
     }
@@ -270,13 +269,19 @@ pub fn page(snapshot: &Snapshot, window: &Window) -> RateHistoryPage {
 /// resolves them and its spans in force computed over the whole stored history.
 #[must_use]
 pub fn entries(snapshot: &Snapshot) -> Vec<RateHistoryEntry> {
+    project_rows(snapshot, snapshot.entries.values())
+}
+
+fn project_rows<'a>(
+    snapshot: &Snapshot,
+    entries: impl IntoIterator<Item = &'a StoredEntry>,
+) -> Vec<RateHistoryEntry> {
     // The spans depend on dates, voids and keys only, never on a figure: no rate card is built.
     let history = snapshot.history(|_| RateCard::absent(0));
     let view = history.current();
     let mut spans = in_force(&view);
-    snapshot
-        .entries
-        .values()
+    entries
+        .into_iter()
         .map(|stored| {
             let resolved = view.entry_keyed(&stored.key);
             row(
@@ -434,55 +439,17 @@ fn rate_card(fields: &RateCardFields) -> RateHistoryRateCard {
     }
 }
 
-/// Read each class once, retaining the source figure of an unpriced legacy tier.
+/// A lane's rates: every unit the entry prices, under its name, with the figure the rate card prices
+/// it at.
 fn lane_rates(lane: &str, rate_card_lane: String, rates: &RateEntryCfg) -> RateHistoryLane {
-    let token_units = rates.prices_tokens_by_units();
-    let micro_rates = [
-        rates.input_utok,
-        rates.output_utok,
-        rates.cache_read_utok,
-        rates.cache_write_rate(),
-    ];
-    let priced = rates.class_rates();
-    let mut out = Vec::new();
-    for (((fallback, legacy_nanos), field), micro) in rates
-        .legacy_raw_tier_rates()
-        .units()
-        .into_iter()
-        .zip(RateEntryCfg::LEGACY_RATE_FIELDS)
-        .zip(micro_rates)
-    {
-        let class = busbar_kernel::governance::units::legacy_class(field).unwrap_or(fallback);
-        if out.iter().any(|row: &RateHistoryRate| row.class == class) {
-            continue;
-        }
-        if token_units {
-            if let Some(rate) = rates.units.get(class) {
-                out.push(exact_rate(class, rate.nanos_per_unit()));
-                continue;
-            }
-            // An amendment can move the representable tiers to units while leaving
-            // the original, unrepresentable figure in the legacy field.
-            if legacy_nanos.is_some() {
-                continue;
-            }
-        }
-        out.push(RateHistoryRate {
-            class: class.to_string(),
-            micro_per_unit: micro.to_string(),
-            nanos_per_unit: priced.get(class).flatten().map(|nanos| nanos.to_string()),
-        });
-    }
-    let legacy_len = out.len();
-    for (class, rate) in &rates.units {
-        if !out[..legacy_len].iter().any(|row| row.class == *class) {
-            out.push(exact_rate(class, rate.nanos_per_unit()));
-        }
-    }
     RateHistoryLane {
         lane: lane.to_string(),
         rate_card_lane,
-        rates: out,
+        rates: rates
+            .units
+            .iter()
+            .map(|(class, rate)| exact_rate(class, rate.nanos_per_unit()))
+            .collect(),
     }
 }
 

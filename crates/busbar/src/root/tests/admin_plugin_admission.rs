@@ -19,13 +19,17 @@ async fn isolated_card_case(name: &str) -> bool {
         println!("{witness}");
         return true;
     }
-    let output = tokio::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &test, "--nocapture"])
-        .env(CHILD, &test)
-        .kill_on_drop(true)
-        .output()
-        .await
-        .expect("the isolated native fixture starts");
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env(CHILD, &test)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("the isolated native fixture timed out")
+    .expect("the isolated native fixture starts");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -53,13 +57,17 @@ async fn isolated_card_phase(name: &str, phases: &[&'static str]) -> Option<&'st
     }
     for &phase in phases {
         let witness = format!("native card fixture entered: {test} phase {phase}");
-        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &test, "--nocapture"])
-            .env(CHILD, format!("{test}#{phase}"))
-            .kill_on_drop(true)
-            .output()
-            .await
-            .expect("the isolated native fixture phase starts");
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test, "--nocapture"])
+                .env(CHILD, format!("{test}#{phase}"))
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("the isolated native fixture timed out")
+        .expect("the isolated native fixture phase starts");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
@@ -1506,18 +1514,17 @@ async fn test_admin_v1_plugin_schema_round_trips_from_manifest() {
             let registry2 = scanned_registry(&dir);
             let (addr2, handle2) =
                 serve_with_plugins_dir_and_registry(dir.clone(), registry2).await;
-            let got2: serde_json::Value = client
+            let response = client
                 .get(format!(
                     "http://{addr2}/api/v1/admin/plugins/acme-store-junk/schema"
                 ))
                 .header("authorization", "Bearer admintok")
                 .send()
                 .await
-                .unwrap()
-                .json()
-                .await
                 .unwrap();
-            assert_eq!(got2["schema"], serde_json::Value::Null);
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+            let got2: serde_json::Value = response.json().await.unwrap();
+            assert_eq!(got2.get("schema"), Some(&serde_json::Value::Null));
 
             let got1_again: serde_json::Value = client
                 .get(format!(

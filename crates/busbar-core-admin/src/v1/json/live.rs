@@ -20,8 +20,9 @@ pub const STREAM_READS: [(&str, &str); 2] = [
     ("/api/v1/admin/records/stream", "/api/v1/admin/records"),
 ];
 
-/// The `reason` a stream's closing `close` event names, and what it means. Each ends that stream
-/// only: the caller reconnects with `Last-Event-ID` and misses nothing.
+/// The reason a stream’s closing `close` event gives. Each reason ends only that stream. A caller
+/// can resume with `Last-Event-ID` while its position is retained. After `cursor_expired`, a new
+/// stream can read retained events, but events that have aged out are unavailable.
 pub const CLOSE_REASONS: [(&str, &str); 4] = [
     (
         "slow_reader",

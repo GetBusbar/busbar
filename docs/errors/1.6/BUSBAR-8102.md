@@ -12,7 +12,7 @@ The request reached `/api/v1/admin` without a credential the `admin_auth:` chain
 
 ## How to fix it
 
-Send the operator admin token (or a credential your admin auth plugin accepts) in `Authorization: Bearer <token>`. docs/admin-api.md covers the auth chain.
+Send the operator admin credential (or a credential your admin auth plugin accepts) in `Authorization: Bearer <token>`. docs/admin-api.md covers the auth chain.
 
 ---
 

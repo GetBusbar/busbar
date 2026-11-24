@@ -48,8 +48,8 @@ pub struct Door {
     pub(crate) layout: u64,
 }
 
-/// A door's fields, plain: what [`Door::__from_parts`] takes and `Door::read_parts` answers. A
-/// `DoorParts` is no door: nothing admits one, so building one is safe.
+/// Construction fields for [`Door::__from_parts`]. [`Door::parts`] returns these fields.
+/// Read the optional migration callback separately with [`Door::migrate`].
 #[derive(Debug, Clone, Copy)]
 pub struct DoorParts {
     /// `super::DOOR_MAGIC`.
@@ -77,8 +77,7 @@ pub struct DoorParts {
 }
 
 impl Door {
-    /// THE ONE CONSTRUCTOR, `unsafe` and `#[doc(hidden)]`: the contract's door macro reaches it
-    /// by hand; a loader's or a test's hand-laid door names it.
+    /// Constructs a door with the supplied fields and no migration callback.
     ///
     /// # Safety
     ///
@@ -104,7 +103,8 @@ impl Door {
         }
     }
 
-    /// The door's fields, plain.
+    /// Returns the construction fields. To retain every callback when copying a door, copy
+    /// the [`Door`] itself.
     #[must_use]
     pub const fn parts(&self) -> DoorParts {
         DoorParts {

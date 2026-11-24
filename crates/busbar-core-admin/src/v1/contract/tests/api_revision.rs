@@ -98,6 +98,10 @@ const API_REVISION_DIGESTS: &[(u32, &str)] = &[
         22,
         "2bbe7bc18365bfb7bff91fcbf2551500a6aa2e339def55dfa9b9acac82b6c68e",
     ),
+    (
+        23,
+        "06a0c0eca9eb4c8195a1273b26a4e06617efcb352e3f7a4a93c082506babf81a",
+    ),
 ];
 
 /// The committed document, published by the default distribution, which embeds and installs it
@@ -108,7 +112,7 @@ const COMMITTED_OPENAPI: &str = concat!(
 );
 
 /// Members that are prose wherever they are a schema or operation keyword. Inside a
-/// `properties` map the same words are member names, which are shape.
+/// named schema or component map the same words are member names, which are shape.
 fn prose(key: &str, value: &Value) -> bool {
     match key {
         "description" | "summary" | "title" => value.as_str().is_some(),
@@ -117,29 +121,57 @@ fn prose(key: &str, value: &Value) -> bool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShapeContext {
+    Root,
+    Components,
+    Names,
+    Keywords,
+}
+
+impl ShapeContext {
+    fn child(self, key: &str) -> Self {
+        match (self, key) {
+            (Self::Root, "components") => Self::Components,
+            // OpenAPI component maps contain user-chosen names, not keywords. The examples
+            // component map remains prose and is omitted before descending into it.
+            (
+                Self::Components,
+                "schemas" | "responses" | "parameters" | "requestBodies" | "headers"
+                | "securitySchemes" | "links" | "callbacks" | "pathItems",
+            ) => Self::Names,
+            (Self::Keywords, "properties" | "patternProperties" | "$defs" | "definitions") => {
+                Self::Names
+            }
+            // A named entry starts a fresh keyword object, even when its name is "properties".
+            _ => Self::Keywords,
+        }
+    }
+}
+
 /// The document's structure as one canonical text: object members in sorted order, prose
 /// dropped, the `info` block (the release version and the document's own blurb) left out.
-fn shape(value: &Value, parent: Option<&str>, out: &mut String) {
+fn shape(value: &Value, context: ShapeContext, out: &mut String) {
     if let Some(members) = value.as_object() {
-        let names_members = matches!(parent, Some("properties" | "patternProperties"));
         let mut sorted: Vec<(&str, &Value)> = members
             .iter()
             .filter(|(key, member)| {
-                !(parent == Some("") && *key == "info") && (names_members || !prose(key, member))
+                !(context == ShapeContext::Root && *key == "info")
+                    && (context == ShapeContext::Names || !prose(key, member))
             })
             .collect();
         sorted.sort_by(|a, b| a.0.cmp(b.0));
         out.push('{');
         for (key, member) in sorted {
             out.push_str(&format!("{key:?}:"));
-            shape(member, Some(key), out);
+            shape(member, context.child(key), out);
             out.push(',');
         }
         out.push('}');
     } else if let Some(items) = value.as_array() {
         out.push('[');
         for item in items.iter() {
-            shape(item, None, out);
+            shape(item, ShapeContext::Keywords, out);
             out.push(',');
         }
         out.push(']');
@@ -152,7 +184,7 @@ fn committed_shape_digest() -> String {
     let bytes = std::fs::read(COMMITTED_OPENAPI).expect("read the committed openapi.json");
     let tree = busbar_contract::json::parse_value(&bytes).expect("the committed document parses");
     let mut canonical = String::new();
-    shape(&tree, Some(""), &mut canonical);
+    shape(&tree, ShapeContext::Root, &mut canonical);
     busbar_contract::redacted::sha256_hex(canonical.as_bytes())
 }
 
@@ -212,7 +244,7 @@ fn prose_does_not_move_the_revision_but_shape_does() {
     .unwrap();
     let of = |tree: &Value| {
         let mut out = String::new();
-        shape(tree, Some(""), &mut out);
+        shape(tree, ShapeContext::Root, &mut out);
         out
     };
     assert_eq!(of(&base), of(&reworded), "prose and info never move it");
@@ -221,6 +253,65 @@ fn prose_does_not_move_the_revision_but_shape_does() {
         of(&base),
         of(&renamed_member),
         "a member named like a prose keyword is shape"
+    );
+}
+
+#[test]
+fn named_components_are_shape_even_when_named_like_prose() {
+    let of = |text: &str| {
+        let tree = busbar_contract::json::parse_value(text.as_bytes()).unwrap();
+        let mut out = String::new();
+        shape(&tree, ShapeContext::Root, &mut out);
+        out
+    };
+    for name in [
+        "example",
+        "examples",
+        "description",
+        "summary",
+        "title",
+        "properties",
+    ] {
+        let base = format!(
+            r#"{{"components":{{"schemas":{{"{name}":{{"type":"string","description":"old","example":"a"}}}}}}}}"#
+        );
+        let reworded = base
+            .replace("old", "new")
+            .replace(r#""example":"a""#, r#""example":"b""#);
+        let changed = base.replace(r#""type":"string""#, r#""type":"integer""#);
+        assert_eq!(of(&base), of(&reworded), "{name}: annotations remain prose");
+        assert_ne!(
+            of(&base),
+            of(&changed),
+            "{name}: the component type is shape"
+        );
+        assert_ne!(
+            of(&base),
+            of(r#"{"components":{"schemas":{}}}"#),
+            "{name}: the component exists"
+        );
+    }
+    // Reusable responses and parameters are named component maps too.
+    for map in [
+        "responses",
+        "parameters",
+        "requestBodies",
+        "headers",
+        "securitySchemes",
+        "links",
+        "callbacks",
+        "pathItems",
+    ] {
+        let base = format!(
+            r##"{{"components":{{"{map}":{{"examples":{{"$ref":"#/components/{map}/A"}}}}}}}}"##
+        );
+        let changed = base.replace("/A", "/B");
+        assert_ne!(of(&base), of(&changed), "{map}: a named reference is shape");
+    }
+    assert_eq!(
+        of(r#"{"components":{"examples":{"sample":{"value":"old"}}}}"#),
+        of(r#"{"components":{"examples":{"sample":{"value":"new"}}}}"#),
+        "reusable examples remain prose"
     );
 }
 

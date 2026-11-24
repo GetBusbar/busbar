@@ -35,12 +35,34 @@ pub(crate) const ROOT_HOST: &str = "RootHost";
 /// Metadata key prefixes that belonged to the root migration table.
 const RETIRED_KEYS: [&str; 3] = ["former.", "retired.", "name_1_5_5"];
 
-/// The † anchors of MIGRATE-ON-BOOT §7: (file, the fn's `impl` type or "" for a free fn, fn name).
-pub(crate) const ANCHORS: [(&str, &str, &str); 1] = [(
-    "crates/busbar-kernel/src/persistence/startup.rs",
-    "Manifest",
-    "decode",
-)];
+/// Source location and demangled symbol of each migration size anchor.
+pub(crate) struct Anchor {
+    file: &'static str,
+    owner: &'static str,
+    name: &'static str,
+    pub(crate) symbol: &'static str,
+}
+
+pub(crate) const ANCHORS: &[Anchor] = &[
+    Anchor {
+        file: "crates/busbar-migrate/src/lib.rs",
+        owner: "",
+        name: "plan",
+        symbol: "busbar_migrate::plan",
+    },
+    Anchor {
+        file: "crates/busbar/src/root/migrate.rs",
+        owner: "",
+        name: "run",
+        symbol: "busbar::root::migrate::run",
+    },
+    Anchor {
+        file: "crates/busbar-kernel/src/persistence/startup.rs",
+        owner: "Manifest",
+        name: "decode",
+        symbol: "busbar_kernel::persistence::startup::Manifest::decode",
+    },
+];
 
 pub(crate) fn flag_text(root: &Path) -> Result<Vec<String>, String> {
     let mut files = Vec::new();
@@ -187,15 +209,17 @@ impl<'ast> Visit<'ast> for WordScan<'_> {
 /// production `RootHost`.
 pub(crate) fn retired_words(root: &Path) -> Result<Vec<String>, String> {
     let mut findings = Vec::new();
-    let mut manifests = vec![root.join("dist/default/Cargo.toml")];
+    let mut manifests = vec![(root.join("dist/default/Cargo.toml"), true)];
     for dir in sorted_entries(&root.join("crates"))? {
         if dir.is_dir() {
-            manifests.push(dir.join("Cargo.toml"));
+            manifests.push((dir.join("Cargo.toml"), false));
         }
     }
-    for manifest in manifests {
-        let Ok(text) = std::fs::read_to_string(&manifest) else {
-            continue;
+    for (manifest, required) in manifests {
+        let text = match std::fs::read_to_string(&manifest) {
+            Ok(text) => text,
+            Err(error) if !required && error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", rel(root, &manifest))),
         };
         for line in retired_key_sites(&text) {
             findings.push(format!(
@@ -267,7 +291,10 @@ pub(crate) fn retired_key_sites(text: &str) -> Vec<usize> {
 
 pub(crate) fn anchors(root: &Path) -> Result<Vec<String>, String> {
     let mut findings = Vec::new();
-    for (file, owner, name) in ANCHORS {
+    for &Anchor {
+        file, owner, name, ..
+    } in ANCHORS
+    {
         let path: PathBuf = root.join(file);
         let text = std::fs::read_to_string(&path).map_err(|error| format!("{file}: {error}"))?;
         if let Some(finding) = anchor_finding(file, &text, owner, name) {

@@ -789,26 +789,6 @@ impl Drop for HeldExpected {
     }
 }
 
-struct Decoding(Request);
-impl Decoding {
-    fn take(mut self) -> Request {
-        let candidate = &mut self.0.candidate;
-        Request {
-            capability: self.0.capability,
-            candidate: ConditionalCandidate {
-                correlation: candidate.correlation,
-                predicates: std::mem::take(&mut candidate.predicates),
-                mutations: std::mem::take(&mut candidate.mutations),
-                chains: std::mem::take(&mut candidate.chains),
-            },
-        }
-    }
-}
-impl Drop for Decoding {
-    fn drop(&mut self) {
-        wipe_candidate(&mut self.0.candidate);
-    }
-}
 /// Decode and own every candidate byte before returning the plugin's answer lease.
 pub fn read_request(bytes: &[u8]) -> Result<Option<Request>, &'static str> {
     if bytes.len() > crate::abi::mechanism::check::HARD_MAX_BYTES as usize {
@@ -823,7 +803,7 @@ pub fn read_request(bytes: &[u8]) -> Result<Option<Request>, &'static str> {
     if correlation == 0 {
         return Err(INVALID);
     }
-    let mut decoded = Decoding(Request {
+    let mut decoded = Request {
         capability,
         candidate: ConditionalCandidate {
             correlation,
@@ -831,14 +811,14 @@ pub fn read_request(bytes: &[u8]) -> Result<Option<Request>, &'static str> {
             mutations: Vec::new(),
             chains: Vec::new(),
         },
-    });
+    };
     for _ in 0..r.u32()? {
         let kind = r.u32()?;
         let key = held_bytes(r.bytes()?);
         let mut expected = HeldExpected::new(r.expected()?);
 
-        decoded.0.candidate.predicates.reserve(1);
-        decoded.0.candidate.predicates.push(RecordPredicate {
+        decoded.candidate.predicates.reserve(1);
+        decoded.candidate.predicates.push(RecordPredicate {
             kind,
             key: key.into_vec(),
             expected: expected.take(),
@@ -853,8 +833,8 @@ pub fn read_request(bytes: &[u8]) -> Result<Option<Request>, &'static str> {
             1 => held_bytes(r.bytes()?),
             _ => return Err(INVALID),
         };
-        decoded.0.candidate.mutations.reserve(1);
-        decoded.0.candidate.mutations.push(match tag {
+        decoded.candidate.mutations.reserve(1);
+        decoded.candidate.mutations.push(match tag {
             0 => RecordMutation::Delete {
                 kind,
                 key: key.into_vec(),
@@ -877,10 +857,10 @@ pub fn read_request(bytes: &[u8]) -> Result<Option<Request>, &'static str> {
             1 => held_bytes(r.bytes()?),
             _ => return Err(INVALID),
         };
-        decoded.0.candidate.chains.reserve(1);
+        decoded.candidate.chains.reserve(1);
         let scope = scope.into_vec();
         let life = life.take();
-        decoded.0.candidate.chains.push(match tag {
+        decoded.candidate.chains.push(match tag {
             2 => ChainMutation::Check { kind, scope, life },
             0 => ChainMutation::Drop { kind, scope, life },
             1 => ChainMutation::Append {
@@ -893,7 +873,7 @@ pub fn read_request(bytes: &[u8]) -> Result<Option<Request>, &'static str> {
         });
     }
     r.end()?;
-    Ok(Some(decoded.take()))
+    Ok(Some(decoded))
 }
 /// Encode a definitive result bound to its actual ticket and epoch.
 pub fn encode_result(
@@ -1036,7 +1016,10 @@ pub fn read_settlement(bytes: &[u8]) -> Result<Option<Settlement>, &'static str>
     }))
 }
 
-/// Acknowledge only an exact receipt consumed by outcome-only settlement. This is not a request.
+/// Acknowledge an exact receipt consumed by outcome-only settlement.
+///
+/// # Panics
+/// Panics if the fixed-size acknowledgement buffer cannot be allocated.
 pub fn encode_settlement_ack(settlement: &Settlement) -> Vec<u8> {
     entry_of(
         SETTLEMENT_ACK,

@@ -19,7 +19,8 @@ pub fn supported(extensions: &[u8]) -> bool {
     )
 }
 
-/// Encode the local GET target for `Services::work_open`.
+/// Encode the local GET target for `Services::work_open`. The caller supplies a credential-free
+/// path and query because the recovery record persists the target verbatim.
 pub fn poll_record(target: &str) -> Result<Vec<u8>, &'static str> {
     if !valid_target(target)
         || PREFIX.len() + target.len() > crate::abi::host::service::MAX_WORK_RECORD

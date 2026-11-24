@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE EXPORT BOUNDARY'S ONE CATCH: every slot a plugin image exports runs under a mandatory
+//! Every exported plugin slot runs under the same panic boundary.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-/// Run `f` under the MANDATORY `catch_unwind` every export boundary shares, answering `None` for a
+/// Returns `Some` with the result of `f`, or `None` if a panic unwinds out of `f`.
 pub fn caught<T>(f: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(f)).ok()
 }

@@ -23,7 +23,7 @@ config_version: 1
 # ── Listen address ───────────────────────────────────────────────────────────────────────────────
 listen: "0.0.0.0:8080"
 
-# A listener without TLS refuses to boot unless its plaintext is accepted explicitly, loopback included
+# A non-loopback listener without TLS refuses to boot unless its plaintext is accepted explicitly
 # (BUSBAR-3172). This example serves plaintext; for production add `tls:` (cert and key) and remove the
 # acceptance:
 #   tls:
@@ -49,8 +49,8 @@ listen_insecure_transport: { accept: [plaintext], reason: "example config: TLS t
 #   client_ca: { file: /etc/busbar/admin-client-ca.pem }   # present ⇒ mTLS required on the admin plane
 # admin_require_mtls: true                               # false ⇒ waive the exposed-admin mTLS guard
 #
-# The admin listener without `admin_tls` serves plaintext and needs its own explicit acceptance, loopback
-# included (BUSBAR-3172). Remove it once `admin_tls` is set.
+# The loopback admin listener can serve plaintext by default. This optional acceptance records why.
+# A non-loopback admin listener without TLS requires its own plaintext acceptance (BUSBAR-3172).
 admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback-only admin plane on this host" }
 
 # ── busbar AS an OAuth 2.1 authorization server (issuer:) ──────────────────────────────────────
@@ -135,7 +135,8 @@ identity-providers:
 
 # auth.chain - an ORDERED list of identity-provider NAMES identifying the caller. `keys` is the
 # built-in signed-key verifier: clients present busbar-minted keys (POST /api/v1/admin/keys).
-# An EMPTY chain is an open relay (no client auth; dev only). admin_auth gates /api/v1/admin/*
+# An empty chain is refused. For a local trial, name anonymous and grant it the intended pools.
+# admin_auth gates /api/v1/admin/*
 # (default [admin-tokens]); role_bindings map a provider's asserted ROLES to policy (allowed_pools /
 # group / admin_scope), NESTED BY PROVIDER NAME. Whose key hits the provider is
 # `pools.upstream_credentials` (see the pools section), not an auth concern.
@@ -296,14 +297,14 @@ pools:
       - model: claude-haiku      # fallback lane picks the request up in-flight
 
   # 6) Exhaustion policy + fallback pool: when every member is tripped/at-capacity, choose what to do.
-  #    on_exhausted: reject | least_bad | { fallback_pool: <name> }
+  #    on_exhausted: reject | least_bad | { fallback_set: <name> }
   #      least_bad      — serve the member whose cooldown expires soonest rather than 503.
-  #      fallback_pool  - route to another pool entirely (loop-guarded; a structured reference).
+  #      fallback_set   - route to another pool entirely (loop-guarded; a structured reference).
   primary:
     members:
       - model: claude-sonnet
       - model: gpt-4o
-    on_exhausted: { fallback_pool: overflow }   # when primary is fully exhausted, spill to `overflow`
+    on_exhausted: { fallback_set: overflow }   # when primary is fully exhausted, spill to `overflow`
 
   # The fallback pool referenced above. Its own exhaustion policy serves the soonest-healthy member.
   overflow:
@@ -424,35 +425,30 @@ pools:
 #       - { concurrent: 50 }
 
 # ── Pricing: the ONE cost source (optional) ──────────────────────────────────────────────────────
-# Per-model token pricing in MICRO-units per token (abstract cost units - busbar attaches no
-# currency). ALL-OR-NOTHING at two levels: absent = billing off (tokens price 0); present = EVERY
-# configured model needs an entry (--validate prints a paste-ready stub otherwise), AND every
-# billable class the LLM plane declares must be configured on some entry — the four reserved
-# *_utok tiers below count as configured just by the card's presence (an omitted tier is 0), but
-# the OPEN classes are not reserved and each needs an explicit `units: { <class>: <rate> }` on at
-# least one entry; `0` makes one free but still counts as configured. The LLM plane ledgers every
-# count a provider reports beside its tokens under its own open class: `search_units` (a rerank's
-# search units, an Anthropic turn's web searches), `classifications` (Cohere), `web_fetch_requests`
-# (Anthropic), `unitemized_tokens` (the tokens a provider's stated total counts above its itemized
-# buckets), `images` (per-image answers), `audio_ms` (a transcription's reported duration) and the
-# nine Bedrock `guardrail_*` policy-unit classes. A card silent about a declared class fails boot
-# naming it. Keys are the CONFIG model names above.
+# The LLM plane's card is `rate_card:` and its flat fee `fees:`, both written inside the `pools:`
+# block above. Each entry prices every unit the plane ledgers under `units: { <unit>: <rate> }`, in
+# MICRO-units per unit (abstract cost units - busbar attaches no currency): an integer, or an exact
+# decimal STRING ("0.3"; a bare float is refused). ALL-OR-NOTHING: absent = billing off (tokens
+# price 0); present = EVERY configured model needs an entry (--validate prints a paste-ready stub
+# otherwise), and every entry prices every unit the LLM plane declares: its token units `input`,
+# `output`, `cache_read`, `cache_write`, and each count a provider reports beside its tokens, under
+# its own unit: `search_units` (a rerank's search units, an Anthropic turn's web searches),
+# `classifications` (Cohere), `web_fetch_requests` (Anthropic), `unitemized_tokens` (the tokens a
+# provider's stated total counts above its itemized buckets), `images` (per-image answers),
+# `audio_ms` (a transcription's reported duration), the cache-write TTL units, the Bedrock
+# `guardrail_*` policy units and the rest the stub lists. A unit an entry leaves out is unpriced and
+# fails boot naming it; `0` makes one free. Keys are the CONFIG model names above.
 #
-# UPGRADING FROM 1.5.5: a card that priced only the four reserved tiers (no `units:` at all) now
-# fails boot. Add the `units:` below to any one entry (0 keeps each free, as 1.5.5 billed them).
-# rate_card:
-#   claude-sonnet: { input_utok: 3.0, output_utok: 15.0, cache_read_utok: 0.3, cache_write_utok: 3.75,
-#                    units: { search_units: 0, classifications: 0, web_fetch_requests: 0,
-#                             unitemized_tokens: 0, images: 0, audio_ms: 0,
-#                             guardrail_automated_reasoning_policies: 0,
-#                             guardrail_automated_reasoning_policy_units: 0,
-#                             guardrail_content_policy_image_units: 0, guardrail_content_policy_units: 0,
-#                             guardrail_contextual_grounding_policy_units: 0,
-#                             guardrail_sensitive_information_policy_free_units: 0,
-#                             guardrail_sensitive_information_policy_units: 0,
-#                             guardrail_topic_policy_units: 0, guardrail_word_policy_units: 0 } }
-#   gpt-4o:        { input_utok: 2.5, output_utok: 10.0 }
-# per_request_fee: 0                       # flat per-request budget charge (default 0)
+# UPGRADING FROM 1.5.5: the first 1.6.0 boot converts a 1.5.5 root `rate_card:` once (its
+# `*_utok` fields become `units`, an absent or 0 `cache_write_utok` the input rate, every unit 1.5.5
+# did not price at 0) and moves it, with `per_request_fee:`, into this block.
+#   rate_card:
+#     claude-sonnet:
+#       units: { input: 3, output: 15, cache_read: "0.3", cache_write: "3.75",
+#                search_units: 0, classifications: 0, web_fetch_requests: 0, ... }
+#     gpt-4o:
+#       units: { input: "2.5", output: 10, cache_read: 0, cache_write: "2.5", ... }
+#   fees: { per_request: 0 }               # flat per-request budget charge (default 0)
 #
 # Non-LLM planes take the SAME reserved `rate_card` key under their OWN section instead — e.g.
 # `tools.rate_card` (MCP, keyed by tool name, prices `tool_calls`/`bytes`) or `agents.rate_card`

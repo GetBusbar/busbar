@@ -12,7 +12,7 @@ An admin apply tried to read-modify-write the config overlay but found the exist
 
 ## How to fix it
 
-Fix or remove the corrupt Store overlay (or restore it from backup) to restore durability, then re-apply. Until then admin config mutations cannot be persisted (they are refused, not silently lost).
+Preserve a copy of the existing Store overlay, then repair it or recover a known-good backup before re-applying. Check that the recovered overrides and deletion tombstones are intact. Remove the overlay only deliberately after reconciling the lost overrides and tombstones against config.yaml: removal can resurrect deleted hooks or groups. Until recovery, admin config mutations are refused rather than persisted.
 
 ---
 

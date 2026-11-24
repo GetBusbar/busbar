@@ -227,3 +227,38 @@ fn public_catalog_readback_keeps_urls_references_and_options_hidden() {
     assert_eq!(view["opaque_keys"], json!(["opaque"]));
     assert!(!view.to_string().contains("SECRET_CANARY"));
 }
+
+#[test]
+fn command_only_connections_report_no_base_url_in_both_views() {
+    let grammar = crate::config::Grammar::empty();
+    let catalog = crate::config::providers::catalog_from_str(
+        "local:\n  protocol: mcp\n  command: /usr/local/bin/tools-server\n\nremote:\n  protocol: mcp\n  url: https://example.test/mcp\n",
+        &grammar,
+    )
+    .unwrap();
+    let deploy = crate::config::deploy_from_deserializer(
+        json!({"providers": {}, "auth": {"chain": [], "admin_auth": []}}),
+        &grammar,
+    )
+    .unwrap();
+    let mut root = crate::config::resolve(&deploy, &Default::default()).unwrap();
+    let settings: crate::config::ProviderDeploy =
+        serde_json::from_value(json!({"api_key": "none"})).unwrap();
+    for (name, def) in &catalog {
+        root.providers.insert(
+            name.clone(),
+            crate::config::ResolvedProvider::merge(def, &settings),
+        );
+    }
+    let view = ConfiguredView::from_root(&root, &deploy.plugins);
+    for (name, expected) in [("local", false), ("remote", true)] {
+        assert_eq!(
+            catalog_provider_view(&catalog[name])["base_url"],
+            presence(expected)
+        );
+        assert_eq!(
+            view.sections["providers"][name]["base_url"],
+            presence(expected)
+        );
+    }
+}

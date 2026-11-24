@@ -117,19 +117,15 @@ impl MemberSetCfg {
     /// The set's own knobs folded into its members, as core's member-set grammar defines them,
     /// every plane alike: its `weights` give a member written without its own weight its weight,
     /// and its `tier` and `attempt_timeout_ms` reach every member that states none.
+    /// For parsed configuration, use [`read_sets_folded`] to preserve an explicitly written 1.
     pub fn fold_members(&mut self) {
         for member in &mut self.members {
-            if let Some(&weight) = self.weights.get(&member.name) {
-                if member.weight == default_weight() {
-                    member.weight = weight;
-                }
-            }
-            if member.tier.is_none() {
-                member.tier.clone_from(&self.tier);
-            }
-            if member.attempt_timeout_ms.is_none() {
-                member.attempt_timeout_ms = self.attempt_timeout_ms;
-            }
+            let weight = if member.weight == default_weight() {
+                self.weights.get(&member.name).copied()
+            } else {
+                None
+            };
+            member.inherit_set_defaults(weight, &self.tier, self.attempt_timeout_ms);
         }
     }
 }
@@ -154,6 +150,23 @@ pub struct MemberRef {
 }
 
 impl MemberRef {
+    fn inherit_set_defaults(
+        &mut self,
+        weight: Option<u32>,
+        tier: &Option<String>,
+        attempt_timeout_ms: Option<u64>,
+    ) {
+        if let Some(weight) = weight {
+            self.weight = weight;
+        }
+        if self.tier.is_none() {
+            self.tier.clone_from(tier);
+        }
+        if self.attempt_timeout_ms.is_none() {
+            self.attempt_timeout_ms = attempt_timeout_ms;
+        }
+    }
+
     /// A member written as its bare name: weight 1, nothing else.
     #[must_use]
     pub fn named(name: impl Into<String>) -> Self {
@@ -512,9 +525,9 @@ fn read_member(
     member: &Value,
     decl: &MemberSetDecl,
     owns: &dyn Fn(&str) -> bool,
-) -> Result<MemberRef, Refused> {
+) -> Result<(MemberRef, bool), Refused> {
     if let Some(name) = member.as_str() {
-        return Ok(MemberRef::named(name));
+        return Ok((MemberRef::named(name), false));
     }
     if member.as_mapping().is_some() && !names_entry(member, decl.words) {
         return Err(Refused {
@@ -528,6 +541,7 @@ fn read_member(
     let noun = decl.words.member;
     let mut name: Option<String> = None;
     let mut out = MemberRef::named(String::new());
+    let mut has_weight = false;
     for (key, value) in pairs {
         let key = key
             .as_str()
@@ -544,6 +558,7 @@ fn read_member(
             MEMBER_WEIGHT_KEY => {
                 out.weight = busbar_contract::yaml::from_value(value.clone())
                     .map_err(|why| format!("`{MEMBER_WEIGHT_KEY}`: {why}"))?;
+                has_weight = true;
             }
             // A key written as null is unwritten, as the earlier typed reader read it.
             MEMBER_TIER_KEY | MEMBER_ATTEMPT_TIMEOUT_KEY if value.is_null() => {}
@@ -599,7 +614,7 @@ fn read_member(
         why: unnamed_member(decl.words),
         unnamed: true,
     })?;
-    Ok(out)
+    Ok((out, has_weight))
 }
 
 /// One member set entry, read: its policy words through the shared policy types and its members
@@ -608,6 +623,7 @@ fn read_set(
     entry: &Value,
     decl: &MemberSetDecl,
     owns: &dyn Fn(&str) -> bool,
+    fold_defaults: bool,
 ) -> Result<MemberSetCfg, Refused> {
     let raw: RawSet =
         busbar_contract::yaml::from_value(entry.clone()).map_err(|why| why.to_string())?;
@@ -621,12 +637,22 @@ fn read_set(
             .iter()
             .enumerate()
             .map(|(at, member)| {
-                read_member(member, decl, owns).map_err(|refused| Refused {
-                    why: format!("`{SET_MEMBERS_KEY}` {at}: {}", refused.why),
-                    unnamed: refused.unnamed,
-                })
+                let (mut member, has_weight) =
+                    read_member(member, decl, owns).map_err(|refused| Refused {
+                        why: format!("`{SET_MEMBERS_KEY}` {at}: {}", refused.why),
+                        unnamed: refused.unnamed,
+                    })?;
+                if fold_defaults {
+                    let weight = if has_weight {
+                        None
+                    } else {
+                        raw.weights.get(&member.name).copied()
+                    };
+                    member.inherit_set_defaults(weight, &raw.tier, raw.attempt_timeout_ms);
+                }
+                Ok(member)
             })
-            .collect::<Result<Vec<_>, _>>()?,
+            .collect::<Result<Vec<_>, Refused>>()?,
     };
     Ok(MemberSetCfg {
         members,
@@ -690,13 +716,35 @@ pub fn read_sets(
     decl: &MemberSetDecl,
     owns: &dyn Fn(&str) -> bool,
 ) -> Result<BTreeMap<String, MemberSetCfg>, Vec<String>> {
+    read_sets_with_defaults(block, decl, owns, false)
+}
+
+/// Read member sets and apply their defaults while the reader still knows which weights
+/// were explicitly written. In particular, a member's explicit weight of 1 takes precedence.
+///
+/// # Errors
+/// See [`read_sets`].
+pub fn read_sets_folded(
+    block: &Value,
+    decl: &MemberSetDecl,
+    owns: &dyn Fn(&str) -> bool,
+) -> Result<BTreeMap<String, MemberSetCfg>, Vec<String>> {
+    read_sets_with_defaults(block, decl, owns, true)
+}
+
+fn read_sets_with_defaults(
+    block: &Value,
+    decl: &MemberSetDecl,
+    owns: &dyn Fn(&str) -> bool,
+    fold_defaults: bool,
+) -> Result<BTreeMap<String, MemberSetCfg>, Vec<String>> {
     let root = decl.root_term;
     let entries = group_entries(block, decl.set_paths, decl.member_paths)
         .map_err(|why| vec![format!("{root}: {why}")])?;
     let mut sets = BTreeMap::new();
     let mut errors = Vec::new();
     for (name, at, entry) in entries {
-        match read_set(entry, decl, owns) {
+        match read_set(entry, decl, owns, fold_defaults) {
             Ok(set) => {
                 sets.insert(name, set);
             }
@@ -811,6 +859,33 @@ mod tests {
         );
         assert_eq!(t3.tags, ["night"]);
         assert_eq!(t3.attempt_timeout_ms, Some(50));
+    }
+
+    #[test]
+    fn inherited_weights_do_not_replace_an_explicit_weight_of_one() {
+        let written = block(
+            "convoys:
+  north:
+    members:
+      - { name: inline, weight: 1 }
+      - inherited
+      - { name: mapped }
+      - { name: custom, weight: 3 }
+    weights: { inline: 9, inherited: 8, mapped: 7, custom: 6 }
+    tier: fallback
+    attempt_timeout_ms: 90
+",
+        );
+        let sets = read_sets_folded(&written, &CONVOYS, &nothing).unwrap();
+        let north = &sets["north"];
+        let weights: Vec<_> = north.members.iter().map(|member| member.weight).collect();
+        assert_eq!(weights, [1, 8, 7, 3]);
+        assert_eq!(north.members[0].tier.as_deref(), Some("fallback"));
+        assert_eq!(north.members[0].attempt_timeout_ms, Some(90));
+
+        let unfolded = read_sets(&written, &CONVOYS, &nothing).unwrap();
+        assert_eq!(unfolded["north"].members[1].weight, 1);
+        assert_eq!(unfolded["north"].members[0].tier, None);
     }
 
     #[test]

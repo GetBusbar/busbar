@@ -5,6 +5,8 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
+import zipfile
 
 import build_closure as b
 import native_provenance as p
@@ -109,6 +111,18 @@ class BuildClosureTests(unittest.TestCase):
             "artifact_name": self.artifact.name,
             "artifact_sha256": p.digest(self.artifact),
         }
+
+    def test_zip_intake_checks_directory_limits_before_loading_members(self):
+        archive = self.root / "example.zip"
+        with zipfile.ZipFile(archive, "w") as output:
+            output.writestr("one", b"first")
+            output.writestr("two", b"second")
+        self.assertEqual(set(b.archive_members(archive)), {"one", "two"})
+        for limit in ("MAX_FILES", "MAX_ZIP_DIRECTORY"):
+            with self.subTest(limit=limit), mock.patch.object(b, limit, 1), \
+                    mock.patch.object(zipfile, "ZipFile", side_effect=AssertionError("directory already loaded")), \
+                    self.assertRaisesRegex(ValueError, "ZIP directory exceeds limit"):
+                b.archive_members(archive)
 
     def collect(self):
         return b.collect(

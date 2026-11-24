@@ -358,18 +358,18 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Per-virtual-key accumulated all-time spend in cents (all-time attribution bucket), plus the key's mint labels (scrape-time)",
     ),
     row(
-        KEY_TOKENS_TOTAL,
+        KEY_UNITS_TOTAL,
         Gauge,
-        &["key"],
+        &["key", "unit"],
         Some(Unit::Count),
-        "Per-virtual-key accumulated all-time tokens consumed (all-time attribution bucket), plus the key's mint labels (scrape-time)",
+        "Per-(virtual key, unit) accumulated all-time count of each unit of the one list the key consumed (all-time attribution bucket), plus the key's mint labels (scrape-time)",
     ),
     row(
-        BUCKET_TOKENS,
+        BUCKET_UNITS,
         Gauge,
-        &["bucket", MEMBER, "tier"],
+        &["bucket", MEMBER, "unit"],
         None,
-        "Per-(bucket, {member}, tier) tokens in the bucket's current budget window (key buckets add the key's mint labels, budget-group buckets add group and window; derived from the token ledger at scrape time)",
+        "Per-(bucket, {member}, unit) count of each unit of the one list in the bucket's current budget window (key buckets add the key's mint labels, budget-group buckets add group and window; derived from the ledger at scrape time)",
     ),
     row(
         BUCKET_SPEND_CENTS,
@@ -463,6 +463,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         &[],
         None,
         "Terminal audit originals refused before native confirmation",
+    ),
+    row(
+        AUDIT_QUEUE_REFUSALS_TOTAL,
+        Counter,
+        &["class"],
+        None,
+        "Admin audit rows the bounded queue refused, by class: an operator mutation refused before it acted, or a unit, engine or background row its owner holds; never a loss",
     ),
     // Export.
     row(

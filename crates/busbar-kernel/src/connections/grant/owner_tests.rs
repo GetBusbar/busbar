@@ -96,6 +96,11 @@ impl Rotating {
             update,
         }
     }
+    async fn wait_for_entry(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), self.entered.notified())
+            .await
+            .expect("fixture outbound call reached the port");
+    }
 }
 impl AuthPort for Rotating {
     fn facts(&self) -> u64 {
@@ -166,7 +171,7 @@ async fn distinct_replicas_and_scopes_cannot_lend_the_same_rotating_grant() {
     let port = Arc::new(Rotating::new(true, true));
     let task_port = port.clone();
     let mint = tokio::spawn(async move { winner.mint(task_port.as_ref(), cx(), request()).await });
-    port.entered.notified().await;
+    port.wait_for_entry().await;
     assert!(a.load(&key()).await.is_err());
     assert!(b.load(&key()).await.is_err());
     // A second selected scope/replica cannot reach even a grace-period issuer.
@@ -187,7 +192,7 @@ async fn remote_rotation_then_cancellation_never_reuses_the_predecessor() {
     let port = Arc::new(Rotating::new(true, true));
     let task_port = port.clone();
     let task = tokio::spawn(async move { permit.mint(task_port.as_ref(), cx(), request()).await });
-    port.entered.notified().await;
+    port.wait_for_entry().await;
     task.abort();
     assert!(matches!(task.await, Err(error) if error.is_cancelled()));
     assert!(a.load(&key()).await.is_err());
@@ -218,7 +223,7 @@ async fn revoke_wins_while_remote_mint_is_parked_without_resurrection() {
     let port = Arc::new(Rotating::new(true, true));
     let task_port = port.clone();
     let task = tokio::spawn(async move { permit.mint(task_port.as_ref(), cx(), request()).await });
-    port.entered.notified().await;
+    port.wait_for_entry().await;
     b.revoke(&key()).await.unwrap();
     port.release.notify_one();
     assert!(task.await.unwrap().is_err());
@@ -261,7 +266,7 @@ async fn failed_store_completion_never_returns_a_credential() {
     let port = Arc::new(Rotating::new(true, true));
     let task_port = port.clone();
     let task = tokio::spawn(async move { permit.mint(task_port.as_ref(), cx(), request()).await });
-    port.entered.notified().await;
+    port.wait_for_entry().await;
     backend.lose_reply.store(true, Ordering::SeqCst);
     port.release.notify_one();
     assert!(task.await.unwrap().is_err());
@@ -298,7 +303,7 @@ async fn restart_after_lost_remote_rotation_never_replays_mint_or_reuses_old_gra
     let port = Arc::new(Rotating::new(true, true));
     let task_port = port.clone();
     let task = tokio::spawn(async move { permit.mint(task_port.as_ref(), cx(), request()).await });
-    port.entered.notified().await;
+    port.wait_for_entry().await;
     task.abort();
     assert!(matches!(task.await, Err(error) if error.is_cancelled()));
     drop(first);

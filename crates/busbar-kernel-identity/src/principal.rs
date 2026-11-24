@@ -3,5 +3,5 @@
 
 //! The one caller who is nobody.
 
-/// The literal an unauthenticated caller renders as, on every surface that names an actor: the
+/// The actor label displayed for an unauthenticated caller.
 pub const ANONYMOUS: &str = "anonymous";

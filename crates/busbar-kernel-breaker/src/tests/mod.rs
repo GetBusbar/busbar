@@ -200,13 +200,9 @@ fn the_armed_cooldown_is_a_function_of_the_now_the_caller_supplied() {
     let cell = BreakerCell::new();
     let now = 1_700_000_000_u64;
 
-    let arm = || {
-        cell.open(now, &cfg, Some(7), 86_400);
-        let BreakerState::Open { until } = cell.state() else {
-            panic!("expected Open immediately after the trip");
-        };
-        until
-    };
+    // Compare the raw duration: rearming an Open cell takes the maximum deadline, which
+    // could hide a smaller second draw if jitter accidentally started using wall time.
+    let arm = || cell.compute_cooldown_with_retry_after(now, &cfg, Some(7), 86_400);
 
     let first = arm();
 
@@ -282,7 +278,8 @@ fn a_verdict_never_pairs_a_stale_cooldown_with_a_fresh_state() {
         });
         scope.spawn(|| {
             for cell in &cells {
-                loop {
+                // Keep the concurrent sample bounded even if a regression always returns Ready.
+                for _ in 0..1_000 {
                     match cell.verdict(now) {
                         BreakerVerdict::Ready => continue,
                         BreakerVerdict::ProbeWinnable => {
@@ -295,6 +292,14 @@ fn a_verdict_never_pairs_a_stale_cooldown_with_a_fresh_state() {
             }
         });
     });
+
+    for cell in &cells {
+        assert_eq!(
+            cell.verdict(now),
+            BreakerVerdict::Open { until: now + 3_600 },
+            "a completed hard-down must publish its deadline"
+        );
+    }
 
     assert_eq!(
         violations.load(AtomicOrdering::Relaxed),
@@ -408,6 +413,17 @@ fn budget_spend_never_drives_the_counter_negative() {
 }
 
 #[test]
+fn concurrent_admitted_success_consumes_a_refunded_slot() {
+    let budget = LifetimeBudget::limited(1);
+    budget.debit_admitted();
+    budget.debit_admitted();
+    budget.refund();
+    assert_eq!(budget.remaining(), Some(0));
+    budget.refund();
+    assert_eq!(budget.remaining(), Some(1));
+}
+
+#[test]
 fn applying_a_cap_only_lowers_a_finite_balance() {
     let budget = LifetimeBudget::limited(1);
     budget.cap_remaining(5);
@@ -419,8 +435,10 @@ fn applying_a_cap_only_lowers_a_finite_balance() {
     assert_eq!(unlimited.remaining(), None);
 }
 
+/// AUDIT-RING-AND-SPEND-BUDGET: a raised cap is a freshly installed cap. Units spent under an
+/// earlier cap are never refunded into it; it does not refill either.
 #[test]
-fn a_higher_cap_creates_room_for_outstanding_refunds_without_refilling() {
+fn a_higher_cap_neither_refills_nor_takes_refunds_spent_under_an_earlier_cap() {
     let budget = LifetimeBudget::limited(4);
     assert!(budget.spend());
     assert!(budget.spend());
@@ -431,7 +449,94 @@ fn a_higher_cap_creates_room_for_outstanding_refunds_without_refilling() {
     budget.cap_remaining(3);
     assert_eq!(budget.remaining(), Some(1));
     budget.refund();
+    assert_eq!(budget.remaining(), Some(1));
+}
+
+/// AUDIT-RING-AND-SPEND-BUDGET (1): two admitted requests racing for the last slot both count.
+/// One takes the slot, the other is debited past it; a refund of the first is absorbed by the
+/// second's debit, so the slot stays spent.
+#[test]
+fn two_admitted_requests_racing_for_the_last_slot_both_count() {
+    for _ in 0..64 {
+        let budget = LifetimeBudget::limited(1);
+        let start = std::sync::Barrier::new(2);
+        let (a, b) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                start.wait();
+                budget.debit_admitted()
+            });
+            start.wait();
+            let mine = budget.debit_admitted();
+            (mine, other.join().unwrap())
+        });
+        assert_ne!(a, b, "exactly one admitted request took the last slot");
+        assert_eq!(budget.remaining(), Some(0));
+        budget.refund();
+        assert_eq!(
+            budget.remaining(),
+            Some(0),
+            "the request debited past the last slot still counts"
+        );
+    }
+}
+
+/// AUDIT-RING-AND-SPEND-BUDGET (2): a retired generation's refund does not credit a freshly
+/// installed cap, raised or lowered: the units it spent were spent under the cap it served.
+#[test]
+fn a_retired_generation_refund_does_not_credit_a_freshly_installed_cap() {
+    let lowered = LifetimeBudget::limited(10);
+    for _ in 0..10 {
+        assert!(lowered.debit_admitted());
+    }
+    lowered.cap_remaining(2);
+    for _ in 0..10 {
+        lowered.refund();
+    }
+    assert_eq!(
+        lowered.remaining(),
+        Some(0),
+        "old refunds do not fill the lowered cap"
+    );
+
+    let raised = LifetimeBudget::limited(1);
+    assert!(raised.debit_admitted());
+    raised.cap_remaining(5);
+    raised.refund();
+    assert_eq!(
+        raised.remaining(),
+        Some(0),
+        "an old refund does not reach the raised cap"
+    );
+    assert!(!raised.debit_admitted());
+}
+
+/// AUDIT-RING-AND-SPEND-BUDGET (3): a refund within the same generation still credits its own
+/// budget, including after an apply that republishes the same cap and under a new cap for a unit
+/// spent after it was installed.
+#[test]
+fn a_refund_within_the_same_generation_credits_its_own_budget() {
+    let budget = LifetimeBudget::limited(2);
+    assert!(budget.debit_admitted());
+    budget.refund();
     assert_eq!(budget.remaining(), Some(2));
+
+    assert!(budget.debit_admitted());
+    budget.cap_remaining(2);
+    budget.refund();
+    assert_eq!(
+        budget.remaining(),
+        Some(2),
+        "republishing the same cap installs nothing new"
+    );
+
+    budget.cap_remaining(3);
+    assert!(budget.debit_admitted());
+    budget.refund();
+    assert_eq!(
+        budget.remaining(),
+        Some(2),
+        "a unit spent under the new cap is refunded to it"
+    );
 }
 
 #[test]
@@ -718,7 +823,7 @@ fn a_long_failure_streak_saturates_the_cooldown_instead_of_wrapping_it_to_zero()
 /// The consecutive-failure streak bump happens UNDER the transition lock, serialized with the
 #[test]
 fn streak_bump_is_serialized_under_the_transition_lock() {
-    use std::sync::{Arc, Barrier};
+    use std::sync::Arc;
     let cell = Arc::new(BreakerCell::new());
     let cfg = BreakerCfg {
         base_cooldown_secs: 10,
@@ -734,22 +839,26 @@ fn streak_bump_is_serialized_under_the_transition_lock() {
         },
     };
     let guard = cell.transition_guard();
-    let barrier = Arc::new(Barrier::new(2));
+    let (attempted, acquisition) = std::sync::mpsc::channel();
     let handle = {
-        let (cell, cfg, barrier) = (Arc::clone(&cell), cfg.clone(), Arc::clone(&barrier));
+        let (cell, cfg) = (Arc::clone(&cell), cfg.clone());
         std::thread::spawn(move || {
-            barrier.wait();
+            cell.observe_transition_lock(move || attempted.send(()).unwrap());
             cell.record_failure(1000, &cfg, None, 3600)
         })
     };
-    barrier.wait();
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    let reached_lock = acquisition.recv_timeout(std::time::Duration::from_secs(5));
+    let streak_while_locked = cell.streak();
+    // Release before asserting so a failed observation cannot strand the worker.
+    drop(guard);
+    assert!(
+        reached_lock.is_ok(),
+        "the worker must attempt the transition lock"
+    );
     assert_eq!(
-        cell.streak(),
-        0,
+        streak_while_locked, 0,
         "while the transition lock is held, a concurrent failure must NOT advance the streak"
     );
-    drop(guard);
     assert!(
         !handle.join().expect("record thread").tripped(),
         "streak 1 < n=2 must not trip"
@@ -804,6 +913,16 @@ fn dropping_armed_guard_releases_probe() {
         Some(epoch + 1),
         "and the next caller wins a fresh probe"
     );
+}
+
+#[test]
+fn releasing_retired_probe_preserves_retirement() {
+    let unit = BreakerUnit::new();
+    let d = DestinationId::new(0);
+    let epoch = win_probe(&unit, d);
+    unit.retire_destination(d);
+    unit.release_probe("", d, epoch);
+    assert_eq!(unit.lifetime(d), None);
 }
 
 /// A STALLED guard (it won an earlier probe, whose outcome was since recorded, and a newer probe
@@ -867,6 +986,85 @@ fn snapshot_restore_round_trips_and_normalizes_a_mid_probe_capture() {
     ));
 }
 
+#[test]
+fn a_restored_maximum_streak_still_trips_a_closed_cell() {
+    let cfg = consecutive_cfg(10, 300);
+    let cell = BreakerCell::new();
+    cell.restore(crate::cell::CellSnapshot {
+        streak: u32::MAX,
+        ..cell.snapshot()
+    });
+
+    assert!(cell.record_failure(NOW, &cfg, None, 3600).tripped());
+    assert_eq!(cell.streak(), u32::MAX);
+}
+
+#[test]
+fn a_failed_recovery_probe_keeps_the_escalated_cooldown_at_maximum_streak() {
+    let cfg = consecutive_cfg(10, 300);
+    let cell = BreakerCell::new();
+    assert!(cell.hard_down(NOW, 1));
+    cell.restore(crate::cell::CellSnapshot {
+        streak: u32::MAX,
+        ..cell.snapshot()
+    });
+    let now = NOW + 1;
+    assert!(matches!(cell.acquire(now), ProbeAdmit::ProbeWon(_)));
+
+    let expected = cell.compute_cooldown_with_retry_after(now, &cfg, None, 3600);
+    assert_eq!(
+        cell.record_failure(now, &cfg, None, 3600),
+        FailureEffect::Reopened
+    );
+    assert_eq!(cell.cooldown_until(), now + expected);
+    assert_eq!(cell.streak(), u32::MAX);
+}
+
+#[test]
+fn restored_lifetime_counts_saturate_after_concurrent_outcomes() {
+    let cfg = consecutive_cfg(10, 300);
+    let unit = BreakerUnit::new();
+    let dest = DestinationId::new(9);
+    let cell = unit.cell("", dest);
+    cell.restore(crate::cell::CellSnapshot {
+        ok: u64::MAX - 2,
+        err: u64::MAX - 2,
+        ..cell.snapshot()
+    });
+    unit.restore_client_faults(dest, u64::MAX - 2);
+
+    for _ in 0..2 {
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    cell.count_ok();
+                    let _ = cell.record_failure(NOW, &cfg, None, 3600);
+                    unit.count_client_fault(dest);
+                });
+            }
+        });
+        assert_eq!(unit.lifetime(dest), Some((u64::MAX, u64::MAX)));
+        assert_eq!(unit.client_faults(dest), u64::MAX);
+    }
+}
+
+#[test]
+fn fan_out_holds_the_destination_map_across_the_default_and_named_cells() {
+    let unit = BreakerUnit::new();
+    let dest = DestinationId::new(9);
+    let pool = unit.cell("pool", dest);
+    unit.fan_out(dest, None, |_, cell| {
+        assert!(matches!(
+            unit.destinations.try_read(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        cell.count_ok();
+    });
+
+    assert_eq!(pool.ok_count(), 1);
+    assert_eq!(unit.lifetime(dest), Some((2, 0)));
+}
+
 /// A served success is counted on its cell, carried across a rebuild like the error count, and
 /// never by the FSM's own success; the unit's lifetime sums every cell of the destination with the
 /// count it keeps for pools no cell covers.
@@ -913,9 +1111,10 @@ fn a_shared_budget_is_the_units_budget() {
     assert_eq!(unit.budget_remaining(dest), Some(0));
     assert!(!unit.spend_budget(dest));
     held.restore(7);
-    assert_eq!(unit.budget_remaining(dest), Some(7));
-    held.cap_remaining(2);
     assert_eq!(unit.budget_remaining(dest), Some(2));
+    held.cap_remaining(1);
+    held.restore(7);
+    assert_eq!(unit.budget_remaining(dest), Some(1));
     let unlimited = LifetimeBudget::unlimited();
     unlimited.restore(7);
     assert_eq!(unlimited.remaining(), None);
@@ -938,14 +1137,153 @@ fn with_limits_drives_the_hard_down_cooldown() {
 fn a_background_success_sample_preserves_a_probe_won_after_a_newer_cooldown() {
     let cell = BreakerCell::new();
     assert!(cell.hard_down(NOW, 1));
-    let observed = cell.cooldown_until();
+    let dispatch = crate::ProbeDispatch::begin();
     assert!(!cell.hard_down(NOW, 2));
     let now = NOW + 2;
     assert!(matches!(cell.acquire(now), ProbeAdmit::ProbeWon(_)));
 
-    cell.record_background_success(now, Some(observed));
+    cell.record_background_success(now, dispatch);
     assert_eq!(cell.state(), BreakerState::HalfOpen);
     assert!(cell.probe_in_flight());
     assert_eq!(cell.outcomes_in_window(now, 1), (1, 0));
     assert_eq!(cell.ok_count(), 0);
+}
+
+/// K3 standing ruling (2950f235de): a failed recovery probe changes the active diagnostic to
+/// transient. The reopened suppression is the probe's failure, no longer the stated hard-down.
+#[test]
+fn a_failed_half_open_probe_changes_the_stated_hard_down_to_transient() {
+    let unit = BreakerUnit::new().with_limits(1, 3600);
+    let dest = DestinationId::new(9);
+    let pool = unit.cell("pool", dest);
+    assert!(unit.hard_down_stated(dest, Some("operator detail"), NOW));
+    assert!(unit.reported_hard_down("pool", dest).pool);
+    assert!(matches!(pool.acquire(NOW + 1), ProbeAdmit::ProbeWon(_)));
+    let cfg = consecutive_cfg(10, 300);
+    assert_eq!(
+        pool.record_failure(NOW + 1, &cfg, None, 3600),
+        FailureEffect::Reopened
+    );
+    assert!(!unit.reported_hard_down("pool", dest).pool);
+
+    let deadline = pool.cooldown_until();
+    assert!(matches!(pool.acquire(deadline), ProbeAdmit::ProbeWon(_)));
+    assert!(pool.record_success(deadline));
+    assert!(!unit.reported_hard_down("pool", dest).pool);
+}
+
+#[test]
+fn a_seeded_cell_inherits_the_live_suppression_start() {
+    let unit = BreakerUnit::new();
+    let dest = DestinationId::new(9);
+    assert!(unit.hard_down_all(dest, NOW));
+    let default = unit.cell("", dest);
+    let pool = unit.cell_seeded("pool", dest, |fresh| fresh.inherit_health(&default));
+
+    assert_eq!(pool.suppressed_since(), NOW);
+    assert_eq!(unit.suppressed_since(dest, NOW), Some(NOW));
+}
+
+#[test]
+fn an_unknown_restored_state_is_reported_as_suppressed() {
+    use crate::cell::{BreakerVerdict, CellSnapshot, DeniedBy};
+    let cell = BreakerCell::new();
+    let snapshot = CellSnapshot {
+        state: 3,
+        ..CellSnapshot::default()
+    };
+    cell.restore(snapshot);
+
+    let until = u64::MAX;
+    assert_eq!(cell.state(), BreakerState::Open { until });
+    assert_eq!(cell.verdict(NOW), BreakerVerdict::Open { until });
+    assert_eq!(cell.verdict(NOW), snapshot.verdict(NOW));
+    assert!(matches!(
+        cell.acquire(NOW),
+        ProbeAdmit::Denied(DeniedBy::Cooling { until: u64::MAX })
+    ));
+}
+
+#[test]
+fn a_fresh_recovered_or_restored_ready_cell_does_not_lock_its_transition() {
+    use crate::cell::{BreakerVerdict, CellSnapshot};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let cell = BreakerCell::new();
+    let assert_fast_reads = || {
+        let guard = cell.transition_guard();
+        std::thread::scope(|scope| {
+            let (send, receive) = mpsc::channel();
+            let cell = &cell;
+            scope.spawn(move || {
+                send.send((cell.verdict(NOW), cell.state(), cell.suppression_start(NOW)))
+                    .expect("send read observations");
+            });
+            let observed = receive.recv_timeout(Duration::from_secs(2));
+            drop(guard);
+            assert_eq!(
+                observed,
+                Ok((BreakerVerdict::Ready, BreakerState::Closed, None))
+            );
+        });
+    };
+
+    assert_fast_reads();
+    assert!(cell.hard_down(NOW, 30));
+    assert_eq!(cell.verdict(NOW), BreakerVerdict::Open { until: NOW + 30 });
+    cell.close();
+    assert_fast_reads();
+
+    cell.restore(CellSnapshot {
+        cooldown_until: u64::MAX,
+        ..CellSnapshot::default()
+    });
+    assert_eq!(cell.verdict(NOW), BreakerVerdict::Open { until: u64::MAX });
+    assert_eq!(cell.verdict(u64::MAX), BreakerVerdict::Ready);
+    cell.restore(CellSnapshot::default());
+    assert_fast_reads();
+}
+
+#[test]
+fn a_soft_cooldown_keeps_fast_verdicts_for_historical_and_current_times() {
+    use crate::cell::BreakerVerdict;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let mut cfg = consecutive_cfg(10, 300);
+    cfg.trip.consecutive_n = 2;
+    let cell = BreakerCell::new();
+    assert_eq!(
+        cell.record_failure(NOW, &cfg, Some(60), 3600),
+        FailureEffect::Benched
+    );
+    let until = NOW + 60;
+    assert!(!cell.record_success(until));
+
+    let guard = cell.transition_guard();
+    std::thread::scope(|scope| {
+        let (send, receive) = mpsc::channel();
+        let cell = &cell;
+        scope.spawn(move || {
+            let observations = (
+                cell.verdict(until - 1),
+                cell.verdict(until),
+                cell.verdict(until - 1),
+                cell.suppression_start(until),
+            );
+            let _ = send.send(observations);
+        });
+        let observed = receive.recv_timeout(Duration::from_secs(2));
+        drop(guard);
+        assert_eq!(
+            observed,
+            Ok((
+                BreakerVerdict::Open { until },
+                BreakerVerdict::Ready,
+                BreakerVerdict::Open { until },
+                None,
+            )),
+        );
+    });
 }

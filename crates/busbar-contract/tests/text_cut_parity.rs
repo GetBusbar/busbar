@@ -10,9 +10,11 @@ use busbar_contract::hook_wire::reply::{
     MAX_METRIC_LABEL_CHARS, MAX_METRIC_UNIT_CHARS, REJECT_MESSAGE_MAX_CHARS,
 };
 
-/// The length the cap counts: chars left after control and format characters are removed.
-fn sanitised_len(raw: &str) -> usize {
-    sanitize_cap(raw, usize::MAX).chars().count()
+/// Independent expected text for the fixture alphabet below.
+fn retained(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| matches!(c, 'a' | 'é' | '€' | '😀' | ' ' | 'Z' | 'x' | 'y'))
+        .collect()
 }
 
 /// A deterministic mix of plain, multibyte, control and format characters.
@@ -47,13 +49,14 @@ fn the_counted_cap_keeps_the_bytes_and_reports_exactly_the_over_cap_inputs() {
     for raw in inputs() {
         for n in [0usize, 1, 16, 64, 200, 300] {
             let (value, cut) = sanitize_cap_counted(&raw, n);
+            assert_eq!(value, retained(&raw).chars().take(n).collect::<String>());
             assert_eq!(value, sanitize_cap(&raw, n), "{raw:?} at {n}");
-            let len = sanitised_len(&raw);
+            let len = retained(&raw).chars().count();
             assert_eq!(cut, (len > n).then_some(len), "{raw:?} at {n}");
         }
         let (message, cut) = sanitize_reject_message_counted(&raw);
         assert_eq!(message, sanitize_reject_message(&raw), "{raw:?}");
-        let len = sanitised_len(&raw);
+        let len = retained(&raw).chars().count();
         assert_eq!(
             cut,
             (len > REJECT_MESSAGE_MAX_CHARS).then_some(len),
@@ -79,7 +82,7 @@ fn an_at_cap_or_shorter_value_reports_no_cut() {
 #[test]
 fn an_all_whitespace_over_cap_reject_falls_back_and_still_reports_the_cut() {
     let (message, cut) = sanitize_reject_message_counted(&" ".repeat(400));
-    assert_eq!(message, sanitize_reject_message(&" ".repeat(400)));
+    assert_eq!(message, "Request rejected by the routing policy.");
     assert_eq!(cut, Some(400));
 }
 
@@ -107,6 +110,12 @@ fn the_counted_metric_parse_keeps_the_metrics_and_counts_each_cut_field() {
         format!("{counted:?}"),
         format!("{:?}", parse_status_metrics(&raw))
     );
+    assert_eq!(counted.len(), 3);
+    let metric = &counted[1];
+    assert_eq!(metric.help, Some("h".repeat(MAX_METRIC_HELP_CHARS)));
+    assert_eq!(metric.label, Some("b".repeat(MAX_METRIC_LABEL_CHARS)));
+    assert_eq!(metric.unit, Some("u".repeat(MAX_METRIC_UNIT_CHARS)));
+    assert_eq!(metric.labels.as_ref().unwrap()["a"], "v".repeat(64));
     let got: Vec<_> = cuts.iter().collect();
     assert_eq!(
         got,

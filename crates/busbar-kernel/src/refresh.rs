@@ -42,6 +42,7 @@ struct Kept {
 
 #[derive(Default)]
 struct Book {
+    startup_aborted: bool,
     kept: Vec<Kept>,
 }
 
@@ -57,18 +58,43 @@ pub struct Refresher {
 
 impl Refresher {
     /// A refresher with `workers` threads named `<name>-<n>`; a thread that cannot start is an
-    /// error the caller must not ignore (the process refresher exits 2 on it).
+    /// error returned to the caller.
     pub fn start(name: &str, workers: usize) -> Result<Self, String> {
+        Self::start_with(name, workers, |thread_name, inner| {
+            std::thread::Builder::new()
+                .name(thread_name)
+                .spawn(move || work(&inner))
+        })
+    }
+
+    fn start_with(
+        name: &str,
+        workers: usize,
+        mut spawn: impl FnMut(String, Arc<Inner>) -> std::io::Result<std::thread::JoinHandle<()>>,
+    ) -> Result<Self, String> {
         let inner = Arc::new(Inner {
             book: Mutex::new(Book::default()),
             woken: Condvar::new(),
         });
+        let mut started = Vec::new();
         for n in 0..workers.max(1) {
-            let inner = Arc::clone(&inner);
-            std::thread::Builder::new()
-                .name(format!("{name}-{n}"))
-                .spawn(move || work(&inner))
-                .map_err(|e| format!("the refresher thread {name}-{n} did not start: {e}"))?;
+            match spawn(format!("{name}-{n}"), inner.clone()) {
+                Ok(handle) => started.push(handle),
+                Err(error) => {
+                    inner
+                        .book
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .startup_aborted = true;
+                    inner.woken.notify_all();
+                    for worker in started {
+                        let _ = worker.join();
+                    }
+                    return Err(format!(
+                        "the refresher thread {name}-{n} did not start: {error}"
+                    ));
+                }
+            }
         }
         Ok(Self { inner })
     }
@@ -105,6 +131,9 @@ impl Refresher {
 fn work(inner: &Inner) {
     let mut book = inner.book.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
+        if book.startup_aborted {
+            return;
+        }
         let now = Instant::now();
         book.kept.retain(|k| k.running || k.item.strong_count() > 0);
         let picked = if stopping() {

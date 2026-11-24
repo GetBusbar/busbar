@@ -172,14 +172,11 @@ fn malformed_partition_identities_and_estimated_bills_are_refused() {
     invalid.partitions[1].scope = invalid.partitions[0].scope;
     assert!(PartitionedBillingV1::new(invalid).is_err());
     let mut invalid = facts(1);
-    invalid.partitions[0]
-        .classes
-        .get_mut("tokens")
-        .unwrap()
-        .billed
-        .as_mut()
-        .unwrap()
-        .source = UsageSource::Estimated;
+    let class = invalid.partitions[0].classes.get_mut("tokens").unwrap();
+    class.billed = Some(SelectedQuantity {
+        count: class.estimated.unwrap(),
+        source: UsageSource::Estimated,
+    });
     assert!(PartitionedBillingV1::new(invalid).is_err());
     let mut invalid = facts(1);
     invalid.final_target = Some(99);

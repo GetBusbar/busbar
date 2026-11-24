@@ -12,7 +12,6 @@
 //! on it.
 
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
 use busbar_contract::count::Count;
@@ -185,7 +184,16 @@ impl EndPost for Posted {
 
 /// Group `g` with a hard monthly budget of `cap` of the sum, through the limit grammar.
 fn budget(cap: u64) -> Arc<CostBasis> {
-    let limit = format!("{{ budget: {cap}, of: {SUM}, per: month }}");
+    budget_mode(cap, "cut")
+}
+
+fn budget_mode(cap: u64, mode: &str) -> Arc<CostBasis> {
+    let suffix = if mode == "finish" {
+        ", on_exhaustion: finish"
+    } else {
+        ""
+    };
+    let limit = format!("{{ budget: {cap}, of: {SUM}, per: month{suffix} }}");
     let groups = std::collections::BTreeMap::from([(
         "g".to_string(),
         GroupCfg {
@@ -380,6 +388,20 @@ async fn each_attempt_resizes_the_selected_units_one_hold() {
 }
 
 #[tokio::test]
+async fn refused_attempt_custody_preserves_the_original_hold() {
+    let rig = rig("sel-reserve-custody", 10).await;
+    let (first, _lease) = context(&rig, 315);
+    let admitted = admit(&rig, &first, 6).unwrap();
+    for estimate in [3, 8] {
+        let result = admitted.stage_stale_attempt_for_test(&attempt(known(estimate)));
+        assert!(matches!(result, Err(NativeAttemptError::Custody)));
+        assert_eq!(used(&rig.gov), (n(0), n(6)));
+    }
+    let (second, _second_lease) = context(&rig, 316);
+    let _second = admit(&rig, &second, 4).expect("the original four units of headroom remain");
+}
+
+#[tokio::test]
 async fn a_pending_fee_keeps_the_selected_hold_until_the_counts_post() {
     let rig = rig("sel-reserve-pending", 10).await;
     let (first, _first_lease) = context(&rig, 321);
@@ -428,7 +450,10 @@ async fn a_cancelled_selected_unit_gives_its_hold_back() {
         })
         .unwrap();
     drop(rollback);
-    terminal.wait().await.unwrap();
+    let snapshot = terminal.wait().await.unwrap();
+    assert!(matches!(&snapshot.partitions.as_ref().unwrap().disposition,
+        crate::governance::unit_checkpoint::partitions::Disposition::Cancel { reason }
+        if reason.as_str() == busbar_contract::caps::ReasonCode::ClientGone.as_str()));
     let _ = rig.gov.flush_unit_checkpoints().await;
     assert_eq!(
         used(&rig.gov),
@@ -447,47 +472,214 @@ async fn a_cancelled_selected_unit_gives_its_hold_back() {
 async fn racing_selected_admissions_never_hold_past_the_cap() {
     const RACERS: usize = 8;
     let rig = rig("sel-reserve-race", 10).await;
-    let admitted = AtomicUsize::new(0);
-    let refused = AtomicUsize::new(0);
     let start = Barrier::new(RACERS);
-    let done = Barrier::new(RACERS + 1);
-    let release = Barrier::new(RACERS + 1);
+    // Prepare before spawning: a fixture panic cannot strand a worker at the start barrier.
+    let inputs: Vec<_> = (0..RACERS)
+        .map(|at| {
+            let (context, lease) = context(&rig, 341 + at as u64);
+            let request = committing(&rig, &context, 3);
+            let declared = declaration(&context);
+            (context, lease, request, declared)
+        })
+        .collect();
     std::thread::scope(|scope| {
-        for at in 0..RACERS {
-            let (rig, admitted, refused) = (&rig, &admitted, &refused);
-            let (start, done, release) = (&start, &done, &release);
-            scope.spawn(move || {
-                let (context, _lease) = context(rig, 341 + at as u64);
-                let request = committing(rig, &context, 3);
-                let declared = declaration(&context);
-                start.wait();
-                let outcome = rig.money.admit_existing_selected(
-                    request,
-                    declared,
-                    context.generation().routing_generation().unwrap(),
-                    NonZeroU32::new(2).unwrap(),
-                    FeeRefund::CallerStatus,
-                );
-                match &outcome {
-                    Ok(_) => {
-                        admitted.fetch_add(1, Ordering::SeqCst);
-                    }
-                    Err(error) => {
-                        assert!(refused_on_the_sum(error), "{error:?}");
-                        refused.fetch_add(1, Ordering::SeqCst);
-                    }
-                }
-                // Every admitted unit stays live until the window is read.
-                done.wait();
-                release.wait();
-                drop(outcome);
-            });
+        let workers: Vec<_> = inputs
+            .into_iter()
+            .map(|(context, lease, request, declared)| {
+                let (rig, start) = (&rig, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    let outcome = rig.money.admit_existing_selected(
+                        request,
+                        declared,
+                        context.generation().routing_generation().unwrap(),
+                        NonZeroU32::new(2).unwrap(),
+                        FeeRefund::CallerStatus,
+                    );
+                    (outcome, context, lease)
+                })
+            })
+            .collect();
+        // Retain every result and invocation while inspecting the reservation window. No worker
+        // waits for an assertion to succeed, so an admission failure cannot deadlock unwind.
+        let results: Vec<_> = workers.into_iter().map(|worker| worker.join()).collect();
+        let results: Vec<_> = results.into_iter().map(Result::unwrap).collect();
+        let admitted = results
+            .iter()
+            .filter(|(result, _, _)| result.is_ok())
+            .count();
+        for (result, _, _) in &results {
+            if let Err(error) = result {
+                assert!(refused_on_the_sum(error), "{error:?}");
+            }
         }
-        done.wait();
-        // 3 + 3 + 3 fits the cap of 10; a fourth 3 never does, however the admissions race.
-        assert_eq!(admitted.load(Ordering::SeqCst), 3);
-        assert_eq!(refused.load(Ordering::SeqCst), RACERS - 3);
+        assert_eq!(admitted, 3);
         assert_eq!(used(&rig.gov), (n(0), n(9)));
-        release.wait();
     });
+}
+
+#[tokio::test]
+async fn selected_unit_budget_cuts_live_work_but_allows_an_admitted_request_to_finish() {
+    use crate::plane_driver::cancel::Checkpoint;
+    use crate::plane_driver::usage::SessionUsage;
+    use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED};
+    let rig = rig("sel-session-cut", 10).await;
+    let (context, _lease) = context(&rig, 391);
+    let descriptor = declaration(&context);
+    let selected = rig
+        .money
+        .admit_existing_selected(
+            committing(&rig, &context, 6),
+            descriptor.clone(),
+            context.generation().routing_generation().unwrap(),
+            NonZeroU32::new(2).unwrap(),
+            FeeRefund::CallerStatus,
+        )
+        .unwrap();
+    let mut usage = SessionUsage::declaring(&["gadgets"]);
+    usage
+        .answer(
+            "gadgets",
+            UsageRec {
+                amount: 11,
+                scale: 0,
+                source: SRC_REPORTED,
+            },
+        )
+        .unwrap();
+    selected.observe_session(&descriptor, &usage).unwrap();
+    assert_eq!(selected.checkpoint().unwrap(), Checkpoint::Continue);
+    rig.money
+        .shard(selected.request().unit())
+        .get_mut(&selected.request().unit())
+        .unwrap()
+        .session = true;
+    assert_eq!(selected.checkpoint().unwrap(), Checkpoint::Cut);
+}
+
+#[tokio::test]
+async fn selected_finish_unit_budget_records_overshoot_without_cutting() {
+    use crate::plane_driver::cancel::Checkpoint;
+    use crate::plane_driver::usage::SessionUsage;
+    use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED};
+    let mut rig = rig("sel-session-finish", 10).await;
+    rig.cost = budget_mode(10, "finish");
+    let (context, _lease) = context(&rig, 392);
+    let descriptor = declaration(&context);
+    let selected = rig
+        .money
+        .admit_existing_selected(
+            committing(&rig, &context, 6),
+            descriptor.clone(),
+            context.generation().routing_generation().unwrap(),
+            NonZeroU32::new(2).unwrap(),
+            FeeRefund::CallerStatus,
+        )
+        .unwrap();
+    rig.money
+        .shard(selected.request().unit())
+        .get_mut(&selected.request().unit())
+        .unwrap()
+        .session = true;
+    let mut usage = SessionUsage::declaring(&["gadgets"]);
+    usage
+        .answer(
+            "gadgets",
+            UsageRec {
+                amount: 11,
+                scale: 0,
+                source: SRC_REPORTED,
+            },
+        )
+        .unwrap();
+    selected.observe_session(&descriptor, &usage).unwrap();
+    assert_eq!(selected.checkpoint().unwrap(), Checkpoint::Continue);
+    let all = rig.money.shard(selected.request().unit());
+    let overshoot = &all.get(&selected.request().unit()).unwrap().unit_overshoot;
+    assert_eq!(overshoot.len(), 1);
+    assert_eq!((overshoot[0].1, overshoot[0].2), (SUM, n(1)));
+}
+
+#[tokio::test]
+async fn selected_priced_session_checks_the_exact_hard_and_finish_boundaries() {
+    use crate::plane_driver::cancel::Checkpoint;
+    use crate::plane_driver::usage::SessionUsage;
+    use busbar_kernel_ledger::cost::UnitRate;
+    use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED};
+    for (at, finish) in [(393, false), (394, true)] {
+        let mut rig = rig("sel-priced-boundary", 10).await;
+        let limit = if finish {
+            "{ budget: 1, per: month, on_exhaustion: finish }"
+        } else {
+            "{ budget: 1, per: month }"
+        };
+        let groups = std::collections::BTreeMap::from([(
+            "g".to_string(),
+            GroupCfg {
+                enabled: true,
+                limits: vec![busbar_contract::yaml::from_str::<LimitCfg>(limit).unwrap()],
+                ..Default::default()
+            },
+        )]);
+        let rates = std::collections::BTreeMap::from([(
+            crate::plane_driver::port::PortSeat::instance_lane(INSTANCE).to_string(),
+            crate::config::RateEntryCfg {
+                units: std::collections::BTreeMap::from([(
+                    "gadgets".into(),
+                    UnitRate::from_whole_micros(10_000).unwrap(),
+                )]),
+            },
+        )]);
+        rig.cost = Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &groups));
+        let (context, _lease) = context(&rig, at);
+        let descriptor = declaration(&context);
+        let selected = rig
+            .money
+            .admit_existing_selected(
+                committing(&rig, &context, 0),
+                descriptor.clone(),
+                context.generation().routing_generation().unwrap(),
+                NonZeroU32::new(2).unwrap(),
+                FeeRefund::CallerStatus,
+            )
+            .unwrap();
+        rig.money
+            .shard(selected.request().unit())
+            .get_mut(&selected.request().unit())
+            .unwrap()
+            .session = true;
+        for amount in 0..=2 {
+            let mut usage = SessionUsage::declaring(&["gadgets"]);
+            usage
+                .answer(
+                    "gadgets",
+                    UsageRec {
+                        amount,
+                        scale: 0,
+                        source: SRC_REPORTED,
+                    },
+                )
+                .unwrap();
+            selected.observe_session(&descriptor, &usage).unwrap();
+            assert_eq!(
+                selected.checkpoint().unwrap(),
+                if finish || amount == 0 {
+                    Checkpoint::Continue
+                } else {
+                    Checkpoint::Cut
+                },
+                "finish={finish}, gadgets={amount}: one gadget costs exactly the one-cent cap"
+            );
+            let all = rig.money.shard(selected.request().unit());
+            let overshoot = &all.get(&selected.request().unit()).unwrap().overshoot;
+            if finish && amount >= 1 {
+                assert_eq!(
+                    overshoot.as_ref().map(|(_, over)| *over),
+                    Some((amount - 1) * 10_000)
+                );
+            } else {
+                assert!(overshoot.is_none());
+            }
+        }
+    }
 }

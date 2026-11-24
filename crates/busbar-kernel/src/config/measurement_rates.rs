@@ -30,7 +30,11 @@ pub fn validate(cards: &PluginRateCards) -> Result<(), String> {
                 ));
             }
             for class in classes.keys() {
-                valid_name(class, "class")?;
+                if !busbar_contract::abi::measurement::valid_name(class.as_bytes()) {
+                    return Err(format!(
+                        "plugin_rate_cards.{kind}.{namespace}: invalid measurement class '{class}'"
+                    ));
+                }
             }
         }
     }
@@ -67,7 +71,6 @@ pub fn compose(
                 measurement_lane(kind, namespace),
                 RateEntryCfg {
                     units: classes.clone(),
-                    ..RateEntryCfg::default()
                 },
             );
         }

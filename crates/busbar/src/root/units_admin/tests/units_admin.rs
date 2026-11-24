@@ -809,6 +809,14 @@ async fn a_replayed_amendment_key_appends_nothing_and_answers_the_first_answer()
             panic!("the production caller answers a keyed amendment, refused {refused:?}")
         })
     };
+    let input_price = || {
+        let pinned = history.pin().expect("the history is present");
+        let view = pinned.view();
+        let (_, card) = view
+            .rate_card_at(5_000)
+            .expect("the corrected window is priced");
+        card.lane_pricing("gpt").class_price("input")
+    };
     let cache = Arc::new(bound::ReplayCache::new());
     let first_request = amend("amend-march", a_correction_body());
 
@@ -820,6 +828,10 @@ async fn a_replayed_amendment_key_appends_nothing_and_answers_the_first_answer()
         String::from_utf8_lossy(&first.body)
     );
     assert_eq!(history.len(), 2, "the first call appends one correction");
+    assert_eq!(
+        input_price(),
+        busbar_kernel_ledger::cost::ClassPrice::Nanos(1_000)
+    );
     let sealed = journal.sealed_through();
 
     let mut marked = first.headers.clone();
@@ -868,6 +880,8 @@ async fn a_replayed_amendment_key_appends_nothing_and_answers_the_first_answer()
         3,
         "a newer correction under its own key applies"
     );
+    let newer_price = busbar_kernel_ledger::cost::ClassPrice::Nanos(3_000);
+    assert_eq!(input_price(), newer_price);
     let sealed = journal.sealed_through();
     let late = ask(Arc::clone(&cache), &first_request).await;
     assert_eq!(late.status, first.status, "a late retry: the first status");
@@ -878,7 +892,12 @@ async fn a_replayed_amendment_key_appends_nothing_and_answers_the_first_answer()
     assert_eq!(
         history.len(),
         3,
-        "a late retry does not re-assert the stale rates over the newer correction"
+        "a late retry does not append a correction"
+    );
+    assert_eq!(
+        input_price(),
+        newer_price,
+        "a late retry keeps the newer rate"
     );
     assert_eq!(
         journal.sealed_through(),
@@ -1865,17 +1884,19 @@ async fn answer_over_seeded_ledger(request: AdminRequest) -> AdminAnswer {
 
 fn one_lane_rates() -> std::collections::BTreeMap<String, busbar_kernel::config::RateEntryCfg> {
     crate::dist_root_install::install();
-    let mut entry = busbar_kernel::config::RateEntryCfg {
-        input_utok: 2.5,
-        ..Default::default()
-    };
+    let mut entry = busbar_kernel::config::RateEntryCfg::of([
+        (busbar_contract::test_units::UNIT_INPUT, 2500),
+        (busbar_contract::test_units::UNIT_OUTPUT, 0),
+        (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+        (busbar_contract::test_units::UNIT_CACHE_WRITE, 2500),
+    ]);
     let plane = busbar_kernel::plane_driver::registry::plane_decl_for(
         busbar_kernel::plane_driver::dispatch::fallback_key(),
     )
     .expect("the actual fallback plane declares its billable classes");
     let zero = json::from_value(&json::json!(0)).expect("an exact free unit rate");
     for class in plane.billable_classes {
-        if !busbar_contract::records::RESERVED_UNITS.contains(&class.class)
+        if !busbar_contract::test_units::RESERVED_UNITS.contains(&class.class)
             && !plane.fee_units.contains(&class.class)
         {
             entry.units.insert(class.class.to_owned(), zero);
@@ -1884,24 +1905,11 @@ fn one_lane_rates() -> std::collections::BTreeMap<String, busbar_kernel::config:
     std::collections::BTreeMap::from([("m".to_string(), entry)])
 }
 
-/// [`one_lane_rates`] as the llm plane's block writes it (ROOT-TERM-CUT): each tier rate an entry
-/// of `units:` at the identical figure (the cache write at the rate it prices at, the input's), the
-/// open classes kept.
+/// [`one_lane_rates`] as the llm plane's block writes it (ROOT-TERM-CUT): every class under `units:`
+/// at the identical figure.
 fn one_lane_plane_card() -> json::Value {
     let rates = one_lane_rates();
-    let entry = &rates["m"];
-    let mut units = entry.units.clone();
-    for (class, rate) in [
-        ("input", entry.input_utok),
-        ("output", entry.output_utok),
-        ("cache_read", entry.cache_read_utok),
-        ("cache_write", entry.cache_write_rate()),
-    ] {
-        units.insert(
-            class.to_owned(),
-            json::from_value(&json::json!(rate)).expect("an exact unit rate"),
-        );
-    }
+    let units = rates["m"].units.clone();
     json::json!({"m": {"units": units}})
 }
 
@@ -2051,7 +2059,7 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
     );
     let now = busbar_kernel::store::now();
     let input = std::collections::BTreeMap::from([(
-        busbar_contract::records::UNIT_INPUT.to_string(),
+        busbar_contract::test_units::UNIT_INPUT.to_string(),
         1_000u64,
     )]);
     gov.record_usage(&app.cost, &key, "", &lane, &input, now);
@@ -3190,7 +3198,10 @@ fn a_seeded_history() -> crate::root::kernel::RootHistory {
     let history = crate::root::kernel::RootHistory::default();
     let opening = busbar_kernel_ledger::cost::RateCard::from_micro_rates(
         [(
-            busbar_kernel_ledger::cost::LaneClass::new("gpt", busbar_contract::records::UNIT_INPUT),
+            busbar_kernel_ledger::cost::LaneClass::new(
+                "gpt",
+                busbar_contract::test_units::UNIT_INPUT,
+            ),
             2.0,
         )],
         0,
@@ -3402,10 +3413,7 @@ async fn amend_rate_history_reports_a_durable_base_change_as_conflict() {
     let card = RateCardFields {
         rate_card: Some(std::collections::BTreeMap::from([(
             "gpt".into(),
-            RateEntryCfg {
-                input_utok: 2.0,
-                ..RateEntryCfg::default()
-            },
+            RateEntryCfg::of([(busbar_contract::test_units::UNIT_INPUT, 2_000)]),
         )])),
         ..RateCardFields::default()
     };
@@ -3648,33 +3656,66 @@ fn a_full_card_history() -> crate::root::kernel::RootHistory {
         Some([
             (
                 "gpt",
-                busbar_contract::billing::RawTierRates {
-                    input: busbar_kernel_ledger::cost::representable_nano_rate(2.0),
-                    output: busbar_kernel_ledger::cost::representable_nano_rate(8.0),
-                    cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.5),
-                    cache_write: busbar_kernel_ledger::cost::representable_nano_rate(2.5),
-                }
-                .units(),
+                [
+                    (
+                        busbar_contract::test_units::UNIT_INPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(2.0),
+                    ),
+                    (
+                        busbar_contract::test_units::UNIT_OUTPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(8.0),
+                    ),
+                    (
+                        busbar_contract::test_units::UNIT_CACHE_READ,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.5),
+                    ),
+                    (
+                        busbar_contract::test_units::UNIT_CACHE_WRITE,
+                        busbar_kernel_ledger::cost::representable_nano_rate(2.5),
+                    ),
+                ],
             ),
             (
                 "claude",
-                busbar_contract::billing::RawTierRates {
-                    input: busbar_kernel_ledger::cost::representable_nano_rate(3.0),
-                    output: busbar_kernel_ledger::cost::representable_nano_rate(15.0),
-                    cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.3),
-                    cache_write: busbar_kernel_ledger::cost::representable_nano_rate(3.75),
-                }
-                .units(),
+                [
+                    (
+                        busbar_contract::test_units::UNIT_INPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(3.0),
+                    ),
+                    (
+                        busbar_contract::test_units::UNIT_OUTPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(15.0),
+                    ),
+                    (
+                        busbar_contract::test_units::UNIT_CACHE_READ,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.3),
+                    ),
+                    (
+                        busbar_contract::test_units::UNIT_CACHE_WRITE,
+                        busbar_kernel_ledger::cost::representable_nano_rate(3.75),
+                    ),
+                ],
             ),
             (
                 "plane-b\u{1f}search",
-                busbar_contract::billing::RawTierRates {
-                    input: busbar_kernel_ledger::cost::representable_nano_rate(5.0),
-                    output: busbar_kernel_ledger::cost::representable_nano_rate(6.0),
-                    cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                    cache_write: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                }
-                .units(),
+                [
+                    (
+                        busbar_contract::test_units::UNIT_INPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(5.0),
+                    ),
+                    (
+                        busbar_contract::test_units::UNIT_OUTPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(6.0),
+                    ),
+                    (
+                        busbar_contract::test_units::UNIT_CACHE_READ,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                    (
+                        busbar_contract::test_units::UNIT_CACHE_WRITE,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                ],
             ),
         ]),
         3,
@@ -3779,7 +3820,10 @@ async fn a_fee_or_plane_correction_moves_only_what_it_names() {
 fn a_card_at(micro_per_unit: f64, fee_minor: i64) -> busbar_kernel_ledger::cost::RateCard {
     busbar_kernel_ledger::cost::RateCard::from_micro_rates(
         [(
-            busbar_kernel_ledger::cost::LaneClass::new("gpt", busbar_contract::records::UNIT_INPUT),
+            busbar_kernel_ledger::cost::LaneClass::new(
+                "gpt",
+                busbar_contract::test_units::UNIT_INPUT,
+            ),
             micro_per_unit,
         )],
         fee_minor,
@@ -4722,7 +4766,12 @@ async fn a_keyed_commit_with_a_late_store_ack_seals_one_policy() {
     }
     slots.pause(true);
     let release = Unpause(&slots);
-    let first = ask(Arc::clone(&cache), &request, Some(Arc::clone(&journal))).await;
+    let first = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        ask(Arc::clone(&cache), &request, Some(Arc::clone(&journal))),
+    )
+    .await
+    .expect("the commit answers while the Store is still paused");
     assert_eq!(
         first.status,
         503,
@@ -5136,13 +5185,12 @@ fn a_plane_card_history(fee: i64) -> crate::root::kernel::RootHistory {
     let card = busbar_kernel_ledger::cost::RateCard::from_config(
         Some([(
             "llm\u{1f}m",
-            busbar_contract::billing::RawTierRates {
-                input: nanos(2.0),
-                output: nanos(8.0),
-                cache_read: nanos(0.5),
-                cache_write: nanos(2.5),
-            }
-            .units(),
+            [
+                (busbar_contract::test_units::UNIT_INPUT, nanos(2.0)),
+                (busbar_contract::test_units::UNIT_OUTPUT, nanos(8.0)),
+                (busbar_contract::test_units::UNIT_CACHE_READ, nanos(0.5)),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, nanos(2.5)),
+            ],
         )]),
         0,
     )
@@ -5302,4 +5350,160 @@ fn the_canonical_amend_payload_signs_the_plane_it_names() {
         Some(flat.as_str()),
         "naming the plane adds exactly that line"
     );
+}
+
+#[tokio::test]
+async fn cancelled_client_keeps_its_restart_guard_until_the_operation_finishes() {
+    let unit = a_fresh_unit();
+    let client = Arc::new(ExitPath { unit });
+    let operation = Arc::clone(&client);
+    drop(client);
+    busbar_core_admin::restart::UnitDrain::of_unit(unit)
+        .scoping(async {
+            busbar_core_admin::restart::begin_drain();
+        })
+        .await;
+    drop(operation);
+    assert!(!busbar_core_admin::restart::UnitDrain::of_unit(unit).release());
+}
+
+// AMENDSUM: the admin verb judges an amendment's cells by the rule the amendment applies (a sum
+// it names expands through the base entry's recorded members, else the installed sums), so a
+// retry is recognised whatever it names, and a name that is no unit of the lane is refused.
+
+/// Declare `plane`'s sum `widget_points` of `[widgets, gadgets]` (once per plane per process).
+fn amendsum_install(plane: &str) {
+    busbar_kernel::governance::units::install_unit_sums(vec![
+        busbar_kernel::governance::units::UnitSum {
+            name: "widget_points".into(),
+            plane: plane.into(),
+            fallback: false,
+            classes: vec![Box::<str>::from("widgets"), Box::<str>::from("gadgets")]
+                .into_boxed_slice(),
+        },
+    ])
+    .expect("the plane's sum installs");
+}
+
+/// A store-kept history whose opening entry prices `plane`'s sum `widget_points` at 7 on lane `m`.
+async fn amendsum_history(plane: &str) -> crate::root::kernel::RootHistory {
+    use busbar_kernel::config::{rate_card::RateCardFields, RateEntryCfg};
+    let core = crate::root::real_store::core().await;
+    let history = crate::root::kernel::RootHistory::default();
+    history.keep_in_store(Arc::clone(&core), 7).unwrap();
+    let card = RateCardFields {
+        plane_rate_cards: std::collections::BTreeMap::from([(
+            plane.to_string(),
+            std::collections::BTreeMap::from([(
+                "m".to_string(),
+                RateEntryCfg::of([("widget_points", 7)]),
+            )]),
+        )]),
+        ..RateCardFields::default()
+    };
+    history.rate_card_applied(&card, "fixture boot");
+    history.boot_in_store(None).await.unwrap();
+    history
+        .rate_card_store()
+        .unwrap()
+        .stop_background()
+        .await
+        .unwrap();
+    history
+}
+
+/// A correction of `[0, 86_400_000)` setting each `(class, micro_per_unit)` on `plane`'s lane `m`.
+fn amendsum_body(plane: &str, rates: &[(&str, f64)]) -> Vec<u8> {
+    let rows: Vec<String> = rates
+        .iter()
+        .map(|(class, micro)| {
+            format!(r#"{{"lane":"{plane}\u001fm","class":"{class}","micro_per_unit":{micro}}}"#)
+        })
+        .collect();
+    format!(
+        r#"{{"effective_from":0,"effective_until":86400000,"rates":[{}],"reason":"vendor corrected the widget price sheet"}}"#,
+        rows.join(",")
+    )
+    .into_bytes()
+}
+
+/// The entries the history's store keeps.
+fn amendsum_stored(history: &crate::root::kernel::RootHistory) -> usize {
+    history
+        .rate_card_store()
+        .expect("the history is kept in the store")
+        .entries()
+        .len()
+}
+
+/// A retried correction naming a sum, one of its members, or both is recognised as applied and
+/// appends nothing. Base: the member shape was recognised (the amended card prices the member by
+/// name), but a correction naming the sum never was: the judgment looked the sum's name up as a
+/// class of the class-priced card, found nothing, and the retry appended a second amendment.
+#[tokio::test]
+async fn a_retried_correction_of_a_sum_or_its_member_is_recognised_and_appends_nothing() {
+    const PLANE: &str = "amendsum_retry";
+    amendsum_install(PLANE);
+    let shapes: [&[(&str, f64)]; 3] = [
+        &[("widget_points", 0.013)],
+        &[("widgets", 0.011)],
+        &[("widget_points", 0.013), ("widgets", 0.011)],
+    ];
+    for rates in shapes {
+        let history = amendsum_history(PLANE).await;
+        let body = amendsum_body(PLANE, rates);
+        amend_rate_history_effect(&history, None, &body, ARRIVED, &an_attribution())
+            .await
+            .unwrap_or_else(|refused| panic!("{rates:?}: the correction applies: {refused:?}"));
+        let applied = amendsum_stored(&history);
+        let retried =
+            amend_rate_history_effect(&history, None, &body, ARRIVED + 1, &an_attribution()).await;
+        assert!(
+            matches!(retried, Err(busbar_core_admin::GovernanceError::Conflict)),
+            "{rates:?}: the retry is recognised as applied: {retried:?}"
+        );
+        assert_eq!(
+            amendsum_stored(&history),
+            applied,
+            "{rates:?}: a retry appends nothing"
+        );
+    }
+}
+
+/// A cell naming a unit that is neither a class the base entry names on the lane, nor a billable
+/// class the lane's plane declares, nor a sum it declares is refused (as a configured rate card
+/// naming an undeclared unit is): it would price a name no usage is ledgered under. Base: no check
+/// existed; the correction applied, writing a price under `sprongs`.
+#[tokio::test]
+async fn a_correction_naming_no_class_or_sum_of_the_lane_is_refused_and_appends_nothing() {
+    const PLANE: &str = "amendsum_unknown";
+    amendsum_install(PLANE);
+    let history = amendsum_history(PLANE).await;
+    let before = amendsum_stored(&history);
+    let refused = amend_rate_history_effect(
+        &history,
+        None,
+        &amendsum_body(PLANE, &[("sprongs", 0.013)]),
+        ARRIVED,
+        &an_attribution(),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(busbar_core_admin::GovernanceError::Validation)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        amendsum_stored(&history),
+        before,
+        "a refusal appends nothing"
+    );
+    amend_rate_history_effect(
+        &history,
+        None,
+        &amendsum_body(PLANE, &[("widgets", 0.011)]),
+        ARRIVED,
+        &an_attribution(),
+    )
+    .await
+    .expect("a class the entry prices through its sum is a unit of the lane");
 }

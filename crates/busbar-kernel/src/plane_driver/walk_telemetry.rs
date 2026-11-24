@@ -182,12 +182,13 @@ impl WalkTelemetry {
     /// `/stats`, the scrape and the gauge read) counts every egress generation's waiters, so the
     /// change is fed into it, and the gauge is set to the node's depth after it.
     pub fn queued(&self, set: &str, delta: i64) {
-        let node = crate::plane_driver::route_tables::change_member_set_queued_depth(set, delta);
-        crate::telemetry::member_set_queued_on(
-            self.plane_key(),
-            set,
-            i64::try_from(node).unwrap_or(i64::MAX),
-        );
+        crate::plane_driver::route_tables::publish_queued_depth(set, delta, |depth| {
+            crate::telemetry::member_set_queued_on(
+                self.plane_key(),
+                set,
+                i64::try_from(depth).unwrap_or(i64::MAX),
+            );
+        });
     }
 
     /// One waiter's place in the depth, for as long as the wait it is held across: counted in

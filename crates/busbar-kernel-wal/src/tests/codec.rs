@@ -11,6 +11,19 @@ use crate::{
     QUARANTINE_BODY_TAG,
 };
 
+#[test]
+fn journal_encoding_length_boundaries() {
+    use crate::journal::{encoding_lengths, JournalLengthError};
+
+    let max = (u32::MAX as usize).min(isize::MAX as usize - JOURNAL_HEADER_BYTES);
+    assert_eq!(
+        encoding_lengths(max),
+        Ok((max as u32, max + JOURNAL_HEADER_BYTES))
+    );
+    assert_eq!(encoding_lengths(max + 1), Err(JournalLengthError));
+    assert_eq!(encoding_lengths(usize::MAX), Err(JournalLengthError));
+}
+
 /// Chain `entry` onto `prev` as record `node_seq` of `node`, the way the store journal seals.
 fn seal(node: u64, node_seq: u64, prev: [u8; 32], entry: Entry) -> JournalRecord {
     let mut record = JournalRecord {

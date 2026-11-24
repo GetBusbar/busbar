@@ -257,7 +257,7 @@ impl ConditionalAppend {
         };
         let mut state = self.owner.state.lock().map_err(|_| RuntimeError::Corrupt)?;
         self.slot(&state)?;
-        if outcome == ConditionalOutcome::Applied {
+        let indices = if outcome == ConditionalOutcome::Applied {
             let id = prepared.candidate.candidate().id;
             if state.seq_map.is_empty() {
                 state
@@ -280,13 +280,22 @@ impl ConditionalAppend {
             if let Some(heads) = &prepared.heads {
                 state.heads = Some(heads.applied());
             }
-        }
+            state.active_indices()
+        } else {
+            Vec::new()
+        };
         state
             .conditional
             .as_mut()
             .ok_or(RuntimeError::Corrupt)?
             .outcome = Some(outcome);
         self.owner.publish(&state);
+        drop(state);
+        update_indices(
+            &indices,
+            std::iter::once(prepared.original.as_ref()),
+            prepared.next.sequence,
+        );
         Ok(outcome)
     }
 

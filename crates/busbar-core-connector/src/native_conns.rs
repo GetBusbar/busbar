@@ -314,6 +314,7 @@ pub(crate) struct Exchange {
 struct Slot {
     exchange: Option<Exchange>,
     out: bool,
+    closed: bool,
     /// The calls that found it out, woken when it is back: one entry per waker, keyed by what
     /// `Waker::will_wake` compares (its data and vtable addresses).
     missed: HashMap<(usize, usize), Waker>,
@@ -341,6 +342,7 @@ impl NativeHeld {
             slot: Mutex::new(Slot {
                 exchange: Some(exchange),
                 out: false,
+                closed: false,
                 missed: HashMap::new(),
             }),
             core,
@@ -361,6 +363,12 @@ impl NativeHeld {
     pub(crate) fn begin(&self, waker: &Waker) -> Option<Exchange> {
         let incoming = waker.clone();
         let mut slot = self.slot.lock().expect("native slot");
+        if slot.closed {
+            drop(slot);
+            // This caller obtained the entry before its removal. Its next poll sees Closed.
+            waker.wake_by_ref();
+            return None;
+        }
         if slot.out {
             slot.missed
                 .entry((
@@ -375,17 +383,27 @@ impl NativeHeld {
         Some(exchange)
     }
 
-    /// Put the exchange back and wake the calls that found it out, with no lock held.
+    /// Return the exchange, or release it when the table entry closed while it was out.
     pub(crate) fn end(&self, exchange: Exchange) {
+        let mut exchange = Some(exchange);
         let missed = {
             let mut slot = self
                 .slot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            slot.exchange = Some(exchange);
+            if !slot.closed {
+                slot.exchange = exchange.take();
+            }
             slot.out = false;
             std::mem::take(&mut slot.missed)
         };
+        if let Some(exchange) = exchange {
+            // The entry is gone. Release its lane, and close any connection it owns alone.
+            match exchange.release() {
+                Ok((_, conn)) | Err(Some(conn)) => conn.close(),
+                Err(None) => {}
+            }
+        }
         for w in missed.into_values() {
             w.wake();
         }
@@ -403,20 +421,20 @@ impl NativeHeld {
                 .slot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            return !slot.out;
+            return slot.closed || !slot.out;
         };
         let ready = exchange.read_ready(&mut Context::from_waker(waker));
         self.end(exchange);
         ready
     }
 
-    /// The exchange for good (the entry is closing); `None` while a call has it out (that call's exchange is
-    /// dropped with the entry).
+    /// Close the slot and take its exchange. If a call has it out, `end` releases it.
     pub(crate) fn take(&self) -> Option<Exchange> {
         let mut slot = self
             .slot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.closed = true;
         slot.exchange.take()
     }
 }
@@ -744,6 +762,7 @@ impl Exchange {
         &mut self,
         cx: &mut Context<'_>,
         buf: &mut [u8],
+        fields: Option<&mut busbar_contract::secure::SecureVec>,
         storage: &StorageSource,
     ) -> Poll<Result<Piece, ConnError>> {
         if self.ended {
@@ -756,7 +775,7 @@ impl Exchange {
         let Some(mut conn) = shared::riding(&mut self.state) else {
             return Poll::Ready(Err(ConnError::Closed));
         };
-        match conn.poll_read(cx, stream, buf) {
+        match conn.poll_read(cx, stream, buf, fields) {
             Poll::Pending => {
                 self.let_go_of_head(false);
                 Poll::Pending
@@ -812,7 +831,7 @@ impl Exchange {
             // A message-framing upstream carries messages after its open (a binary piece that ends its message;
             // the connection table's typed write is `Connector::write_native_message`).
             Poll::Ready(Ok(_)) if self.upgraded.is_some() => {
-                self.write_message(cx, bytes, (false, true), storage)
+                self.write_message(cx, bytes, (false, true), false, storage)
             }
             Poll::Ready(Ok(_)) => Err(ConnError::Closed),
         }
@@ -941,6 +960,10 @@ pub(crate) struct CoreIdle {
     pub(crate) map: Mutex<HashMap<ReuseKey, Vec<(Kept, Instant)>>>,
     /// In nanoseconds since [`Idle::epoch`]; `u64::MAX` = none due.
     pub(crate) sweep_due: AtomicU64,
+    /// The posture's idle timeout in nanoseconds, as of the last park: what the sweep timer sweeps by.
+    timeout_ns: AtomicU64,
+    /// Whether a sweep timer task is running for this core (one at most; it ends when nothing is parked).
+    timer: std::sync::atomic::AtomicBool,
 }
 
 impl Default for CoreIdle {
@@ -950,6 +973,8 @@ impl Default for CoreIdle {
             shared_under: AtomicU64::new(0),
             map: Mutex::new(HashMap::new()),
             sweep_due: AtomicU64::new(u64::MAX),
+            timeout_ns: AtomicU64::new(0),
+            timer: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -975,7 +1000,7 @@ impl CoreIdle {
 /// framed reuse set holds), each for at most its idle timeout; an empty key is removed with its list, so
 /// nothing is held for a destination with no idle connection.
 pub(crate) struct Idle {
-    pub(crate) cores: std::sync::OnceLock<Box<[CoreIdle]>>,
+    pub(crate) cores: std::sync::OnceLock<Arc<[CoreIdle]>>,
     /// The instant the store was made: what each core's `sweep_due` counts from.
     pub(crate) epoch: Instant,
 }
@@ -1111,6 +1136,10 @@ impl Idle {
         if let Some(conn) = refused {
             conn.close();
         }
+        held.timeout_ns.store(
+            u64::try_from(posture.idle_timeout.as_nanos()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
         let at =
             u64::try_from(now.saturating_duration_since(self.epoch).as_nanos()).unwrap_or(u64::MAX);
         let due = held.sweep_due.load(Ordering::Acquire);
@@ -1121,6 +1150,52 @@ impl Idle {
         } else if at >= due {
             crate::off_path::conns::sweep_native_idle(held, self.epoch, now, posture);
         }
+        // Lines parked now are swept when they lapse even if nothing is ever parked again.
+        Self::arm_sweep(cores, core, self.epoch);
+    }
+
+    /// Start `core`'s sweep timer unless one runs: one task per core that holds parked lines, sleeping until the
+    /// next line lapses, sweeping that core's set (the sweep a park runs, with no lock held while it closes), and
+    /// ending when the set is empty (a later park starts it again). It holds the core sets alive only while it
+    /// runs. Outside a runtime there is nothing to start: the next park sweeps, as before.
+    fn arm_sweep(cores: &Arc<[CoreIdle]>, core: usize, epoch: Instant) {
+        let Some(held) = cores.get(core) else {
+            return;
+        };
+        if held.timer.load(Ordering::Acquire) || held.timer.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            held.timer.store(false, Ordering::Release);
+            return;
+        };
+        let cores = Arc::clone(cores);
+        runtime.spawn(async move {
+            let held = &cores[core];
+            loop {
+                let due = held.sweep_due.load(Ordering::Acquire);
+                if due == u64::MAX {
+                    held.timer.store(false, Ordering::Release);
+                    // A park between the read and the release saw the timer running and started none.
+                    if held.sweep_due.load(Ordering::Acquire) == u64::MAX
+                        || held.timer.swap(true, Ordering::AcqRel)
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                let at = epoch + Duration::from_nanos(due);
+                tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
+                let now = crate::clock::now();
+                if now.saturating_duration_since(epoch) >= Duration::from_nanos(due) {
+                    let posture = ReusePosture {
+                        max_idle_per_host: 0,
+                        idle_timeout: Duration::from_nanos(held.timeout_ns.load(Ordering::Relaxed)),
+                    };
+                    crate::off_path::conns::sweep_native_idle(held, epoch, now, posture);
+                }
+            }
+        });
     }
 }
 
@@ -1324,24 +1399,28 @@ impl super::Connector {
         // The open's one read of the guard's publication generation, before any lend or judgement: what a dialled
         // connection is recorded as judged under, and what a lent one must have been judged under (or after).
         let generation = crate::guard::generation();
-        let key = (posture.max_idle_per_host > 0 && desc.within.is_empty()).then(|| {
-            self.reuse_sets.keyed(ReuseKey {
-                owner: caller,
-                need,
-                door: Arc::as_ptr(&carrier.port).cast::<()>() as usize,
-                authority,
-                secure: located.secure,
-                name: crate::off_path::conns::owned_name(located.name()),
-                class: (judged_class, native.egress_class),
-                reach,
-                anchored_as,
-                trust: tls.clone().map(super::reuse::Same::of),
-                sealed: anchors.clone().map(super::reuse::Same::of),
-                hash: 0,
-            })
-        });
         let plain = self.plaintext_accepted(caller, desc)
             || self.plaintext_admitted(located.authority.as_str());
+        // A connection that is never lent again (a credential in clear rides only the one dialled for it) is
+        // given no reuse key: it is closed when its answer is read, never parked in the idle set to idle forever.
+        let lendable = located.secure || (plain && !credential_in_clear);
+        let key =
+            (lendable && posture.max_idle_per_host > 0 && desc.within.is_empty()).then(|| {
+                self.reuse_sets.keyed(ReuseKey {
+                    owner: caller,
+                    need,
+                    door: Arc::as_ptr(&carrier.port).cast::<()>() as usize,
+                    authority,
+                    secure: located.secure,
+                    name: crate::off_path::conns::owned_name(located.name()),
+                    class: (judged_class, native.egress_class),
+                    reach,
+                    anchored_as,
+                    trust: tls.clone().map(super::reuse::Same::of),
+                    sealed: anchors.clone().map(super::reuse::Same::of),
+                    hash: 0,
+                })
+            });
         // A message-framing upstream (its transport declares it): the open is the upgrade; after its 101 the
         // exchange carries messages both ways and its connection is never kept or shared.
         let upgraded = carrier.messages;
@@ -1413,7 +1492,6 @@ impl super::Connector {
         // credential in clear is never lent a connection: it rides only one dialled for it, its addresses judged
         // loopback ([`loopback_clear`]). Nor is one judged before the guard's last publication: an operator's
         // addition holds at the next exchange, and the open dials afresh through the guard.
-        let lendable = secure || (plain && !credential_in_clear);
         if let Some(shared) = key.as_ref().filter(|_| lendable).and_then(|key| {
             self.native_idle
                 .lend_stream(core, key, started, posture, generation)
@@ -1491,6 +1569,7 @@ impl super::Connector {
         native: &NativeHeld,
         waker: &Waker,
         buf: &mut [u8],
+        fields: Option<&mut busbar_contract::secure::SecureVec>,
     ) -> Result<Piece, ConnError> {
         let Some(storage) = self.native.get().map(|natives| &natives.storage) else {
             return Err(ConnError::Closed);
@@ -1498,7 +1577,7 @@ impl super::Connector {
         let Some(mut exchange) = native.begin(waker) else {
             return Err(ConnError::Pending);
         };
-        let read = exchange.read(&mut Context::from_waker(waker), buf, storage);
+        let read = exchange.read(&mut Context::from_waker(waker), buf, fields, storage);
         // A message-framing upstream: what this read stated is kept in the entry for the reader's next question
         // (the kind of the piece it was handed; the code the far end closed with).
         if native.carries_messages() {
@@ -1554,6 +1633,7 @@ impl super::Connector {
         waker: &Waker,
         bytes: &[u8],
         (text, end): (bool, bool),
+        close_on_empty: bool,
     ) -> Result<usize, ConnError> {
         let Some(storage) = self.native.get().map(|natives| &natives.storage) else {
             return Err(ConnError::Closed);
@@ -1561,8 +1641,13 @@ impl super::Connector {
         let Some(mut exchange) = native.begin(waker) else {
             return Err(ConnError::Pending);
         };
-        let wrote =
-            exchange.write_message(&mut Context::from_waker(waker), bytes, (text, end), storage);
+        let wrote = exchange.write_message(
+            &mut Context::from_waker(waker),
+            bytes,
+            (text, end),
+            close_on_empty,
+            storage,
+        );
         let again = self.redial_native(&mut exchange, waker);
         // A connection whose session states that it multiplexes is shared from here on: later opens to the
         // same key on this core ride it.

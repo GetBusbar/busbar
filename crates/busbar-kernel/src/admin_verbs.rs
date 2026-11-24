@@ -1,13 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use std::future::Future;
-use std::sync::Arc;
-
-use axum::body::Bytes;
-
-use crate::plane_driver::EngineHost;
-
 /// THE NEUTRAL PLANE-VERB ERROR — the typed shapes a plane's `resolve`/`look` ever
 /// produce (a validation refusal with or without its named condition). A plane never produces a
 /// `Forbidden`/`Scope` answer: authorization is enforced by the admin auth middleware BEFORE the
@@ -36,71 +29,8 @@ pub enum PlaneVerbError {
     Unavailable,
 }
 
-pub trait PlaneTrust: Send + Sync + 'static {
-    const PLANE: &'static str;
-
-    type Subject: Send + 'static;
-
-    type View: serde::Serialize;
-
-    fn resolve(host: &Arc<dyn EngineHost>, name: &str) -> Result<Self::Subject, PlaneVerbError>;
-
-    fn look(
-        subject: Self::Subject,
-        host: Arc<dyn EngineHost>,
-        name: String,
-    ) -> impl Future<Output = Result<Self::View, PlaneVerbError>> + Send;
-}
-
 pub fn registered<T>(lookup: impl FnOnce() -> Option<T>) -> Result<T, PlaneVerbError> {
     lookup().ok_or(PlaneVerbError::NotFound)
-}
-
-pub struct AdminReqCtx {
-    pub host: Arc<dyn EngineHost>,
-
-    pub name: String,
-
-    pub body: Bytes,
-
-    pub headers: crate::inbound::http_projection::AdminHeaders,
-
-    pub principal: Option<busbar_contract::auth::AuthPrincipal>,
-
-    pub consumed: Option<crate::auth::ConsumedCredentials>,
-
-    pub query: Option<String>,
-
-    /// The trust decision authority the admin gate built from its admission verdict and the caller's
-    /// verb grant; `None` = the plane may not decide trust (TRUST-ADMIN-PRODUCER-DESIGN r3 §4.2a).
-    pub trust_authority: Option<crate::host_services::TrustDecisionAuthority>,
-}
-
-pub enum AdminReply {
-    Refused(PlaneVerbError),
-
-    Applied(String),
-
-    Rejected(PlaneVerbError),
-}
-
-pub async fn connect_reply<P: PlaneTrust>(ctx: AdminReqCtx) -> AdminReply {
-    let subject = match P::resolve(&ctx.host, &ctx.name) {
-        Ok(v) => v,
-
-        Err(e) => return AdminReply::Refused(e),
-    };
-    match P::look(subject, ctx.host, ctx.name).await {
-        Ok(view) => match busbar_contract::json::to_string(&view) {
-            Ok(body) => AdminReply::Applied(body),
-            Err(e) => AdminReply::Rejected(PlaneVerbError::Internal(format!(
-                "the {} view did not serialize: {e}",
-                P::PLANE
-            ))),
-        },
-
-        Err(e) => AdminReply::Rejected(e),
-    }
 }
 
 /// THE CONDITION TAGS a plane attaches to a validation refusal ([`PlaneVerbError::ValidationOf`]) —
@@ -113,7 +43,3 @@ pub enum PlaneAdminCond {
     /// The request contradicts the operator's configured state → core's `Cond::InvalidConfig`.
     InvalidConfig,
 }
-
-#[cfg(test)]
-#[path = "tests/admin_verbs.rs"]
-mod tests;

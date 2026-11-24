@@ -110,6 +110,15 @@ fn a_config_stamped_by_a_peer_is_not_written_again() {
     std::fs::write(&path, &peer).unwrap();
     assert_eq!(write(&plan, &accept), Ok(Written::StampedByPeer));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), peer);
+    let future = patch::stamp(CONFIG_1_5_5, CONFIG_FORMAT + 1).unwrap();
+    std::fs::write(&path, &future).unwrap();
+    assert_eq!(
+        write(&plan, &accept),
+        Err(Refusal::Newer {
+            found: CONFIG_FORMAT + 1
+        })
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), future);
     assert!(!backup_path(&path).exists());
 }
 
@@ -648,4 +657,21 @@ fn a_1_5_5_network_plaintext_listener_gains_its_acceptance_and_a_warning() {
         busbar_kernel::config::listener_acceptance::refusals(&cfg).is_empty(),
         "the migrated file boots"
     );
+}
+
+#[test]
+fn conflicting_backup_created_during_conversion_preserves_source_and_cleans_stage() {
+    let scratch = Scratch::new();
+    let path = scratch.deployment(CONFIG_1_5_5);
+    let plan = plan(&Inputs::new(&path, &facts(), &accept)).unwrap();
+    let backup = backup_path(&path);
+    let _held = crate::lock::Held::take(&path).unwrap();
+    let result = crate::write_attempted(&plan, &[], &accept, None, |_| {
+        std::fs::write(&backup, "another backup").unwrap();
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), CONFIG_1_5_5);
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), "another backup");
+    assert!(!crate::files::sibling(&path, &format!(".busbar-new.{}", std::process::id())).exists());
 }

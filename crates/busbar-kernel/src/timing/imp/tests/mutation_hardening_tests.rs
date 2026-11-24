@@ -20,3 +20,21 @@ fn a_cached_disabled_gate_does_not_resample_the_environment() {
          would have said otherwise"
     );
 }
+
+#[test]
+fn an_explicit_setting_during_the_environment_probe_takes_precedence() {
+    let _gate = gate_lock();
+    let previous = ENABLED.load(Ordering::Relaxed);
+
+    let observed = [false, true].map(|explicit| {
+        ENABLED.store(0, Ordering::Relaxed);
+        let during_probe = enabled_from(|| {
+            set_enabled(explicit);
+            !explicit
+        });
+        (during_probe, enabled())
+    });
+
+    ENABLED.store(previous, Ordering::Relaxed);
+    assert_eq!(observed, [(false, false), (true, true)]);
+}

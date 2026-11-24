@@ -16,15 +16,15 @@
 # QA requires an explicit launch RC pin and never reads latest.json or the production host:
 #   curl -fsSL https://getbusbar.qa/install.sh | BUSBAR_STAGE=qa BUSBAR_VERSION=1.6.0-rc.1 sh
 # BUSBAR_STAGE defaults to main (final releases only); qa accepts only 1.6.0-rc.N, N >= 1.
-# QA also requires a nonempty catalog covered by the signed archive, or a versioned
-# providers.yaml listed in the signed SHA256SUMS. No site-wide catalog fallback is used.
+# QA requires a signed catalog. Production prefers the same signed inputs, then reads
+# providers.yaml over HTTPS from the release source for older binary-only packages.
 #
 # WHAT IT VERIFIES, before anything is installed (any failure refuses; nothing is replaced):
 #   1. the release's SHA256SUMS carries a valid signature by the Busbar release key below (the
 #      cosign bundle SHA256SUMS.sigstore.json): `cosign verify-blob` when cosign is installed, else
 #      openssl checks the same ECDSA P-256 signature over SHA256SUMS against the same key;
 #   2. the archive's SHA-256 is the one SHA256SUMS lists for it;
-#   3. the binary starts (`--version`).
+#   3. the binary starts (`--version`) and reports the requested version for an explicit pin.
 # Neither cosign nor openssl on the machine: it refuses. The SLSA provenance
 # (busbar-vX.Y.Z.provenance.sigstore.json) is published beside the archive for a full check:
 # https://getbusbar.com/docs/deploy/binary/#verify-it-yourself
@@ -132,8 +132,32 @@ valid_tag() {
 
 tmp="$(mktemp -d)"
 staged=""
-trap 'find "$tmp" -depth -delete; [ -z "$staged" ] || rm -f "$staged"' EXIT
-# EXIT alone does not fire on a signal under dash; exiting from these traps runs the EXIT cleanup.
+publishing=false
+cleanup() {
+  status=$?
+  trap - 0
+  trap '' HUP INT TERM
+  if [ -n "$staged" ]; then
+    # Both files were staged on this filesystem. If only the catalog was renamed,
+    # put back its previous directory entry (or remove the new one on a fresh install).
+    if [ "$publishing" = true ] && [ ! -e "$staged/providers.yaml" ] && [ -e "$staged/busbar" ]; then
+      if [ -e "$staged/old-catalog" ] || [ -L "$staged/old-catalog" ]; then
+        mv -f "$staged/old-catalog" "$INSTALL_DIR/providers.yaml" || {
+          printf 'catalog rollback failed; previous entry preserved in %s/old-catalog\n' "$staged" >&2
+          staged=""
+          status=1
+        }
+      else
+        rm -f "$INSTALL_DIR/providers.yaml" || status=1
+      fi
+    fi
+    [ -z "$staged" ] || rm -rf "$staged"
+  fi
+  rm -rf "$tmp"
+  exit "$status"
+}
+trap cleanup 0
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -218,30 +242,21 @@ tar -xzf "$tmp/busbar.tar.gz" -C "$tmp/x"
 bin="$(find "$tmp/x" -type f -name busbar | head -1)"
 [ -n "$bin" ] || err "binary not found in archive"
 
-# Resolve the QA catalog before touching either installed file. Its bytes must be
-# authenticated by this candidate's sums, either inside the archive or as a sidecar.
-cat_in_archive="$(find "$tmp/x" -type f -name providers.yaml | head -1)"
-qa_catalog="$cat_in_archive"
-if [ "$stage" = "qa" ]; then
-  if [ -z "$qa_catalog" ]; then
-    want_catalog="$(listed providers.yaml)"
-    printf '%s' "$want_catalog" | grep -Eq '^[0-9a-f]{64}$' \
-      || err "providers.yaml is absent from the archive and signed SHA256SUMS of $tag. Refusing to install."
-    qa_catalog="$tmp/providers.yaml"
-    fetch "$base/providers.yaml" "$qa_catalog" || err "could not fetch $base/providers.yaml"
-    [ "$(sum_of "$qa_catalog")" = "$want_catalog" ] \
-      || err "checksum mismatch for providers.yaml of $tag. Refusing to install."
-  fi
-  [ -s "$qa_catalog" ] || err "providers.yaml of $tag is empty. Refusing to install."
-fi
-
 mkdir -p "$INSTALL_DIR"
-staged="$(mktemp "$INSTALL_DIR/.busbar-install.XXXXXX")"
-install -m 0755 "$bin" "$staged" 2>/dev/null || { cp "$bin" "$staged"; chmod 0755 "$staged"; }
+# A private directory on the destination filesystem stages both files and serializes installers.
+work="$INSTALL_DIR/.busbar-install"
+mkdir -m 700 "$work" || err "could not create $work; check for another or an interrupted installation"
+staged="$work"
+for destination in "$INSTALL_DIR/busbar" "$INSTALL_DIR/providers.yaml"; do
+  [ ! -d "$destination" ] || err "$destination is a directory"
+  if [ -e "$destination" ] && [ ! -f "$destination" ]; then
+    err "$destination must be a regular file"
+  fi
+done
+cp "$bin" "$staged/busbar"
+chmod 0755 "$staged/busbar"
 
-# --- prove it RUNS before claiming it is installed -----------------------------------
-if ! "$staged" --version >/dev/null 2>&1; then
-  smoke="$("$staged" --version 2>&1 || true)"
+if ! smoke="$("$staged/busbar" --version 2>&1)"; then
   err "downloaded busbar $tag for $target, but it does not run on this machine, so it has
   not been installed. Any previous installation is unchanged.
 
@@ -257,57 +272,112 @@ if ! "$staged" --version >/dev/null 2>&1; then
     docker run --rm getbusbar/busbar:latest --version"
 fi
 
-# Replace only after validation. Staging in this directory keeps rename on one filesystem.
-mv -f "$staged" "$INSTALL_DIR/busbar"
-staged=""
+if [ -n "${BUSBAR_VERSION:-}" ]; then
+  reported="$(printf '%s\n' "$smoke" | awk 'NR == 1 && $1 == "busbar" { print $2 }')"
+  [ "$reported" = "${tag#v}" ] || err "expected busbar ${tag#v} but downloaded binary reported '${reported:-unknown}'"
+fi
 
-# --- the provider catalog (needed at runtime) ------------------------------------------
-# The archive's own copy (covered by the checksum above) when it carries one, else the site's.
-# QA has already authenticated its catalog above and never uses the site's copy.
-staged="$(mktemp "$INSTALL_DIR/.providers-install.XXXXXX")"
-if [ "$stage" = "qa" ]; then
-  cp "$qa_catalog" "$staged"
-  chmod 0644 "$staged"
-  mv -f "$staged" "$INSTALL_DIR/providers.yaml"
-elif [ -n "$cat_in_archive" ] && cp "$cat_in_archive" "$staged"; then
-  chmod 0644 "$staged"
-  mv -f "$staged" "$INSTALL_DIR/providers.yaml"
-else
-  say "downloading providers.yaml..."
-  if curl -fsSL "https://getbusbar.com/providers.yaml" -o "$staged" && [ -s "$staged" ]; then
-    chmod 0644 "$staged"
-    mv -f "$staged" "$INSTALL_DIR/providers.yaml"
+# Prefer catalog bytes covered by the release signature. A listed sidecar must verify.
+catalog="$(find "$tmp/x" -type f -name providers.yaml | head -1)"
+provenance="signed archive"
+if [ -z "$catalog" ]; then
+  catalog="$tmp/providers.yaml"
+  want_catalog="$(listed providers.yaml)"
+  if [ -n "$want_catalog" ]; then
+    printf '%s' "$want_catalog" | grep -Eq '^[0-9a-f]{64}$' || err "invalid signed catalog digest for $tag"
+    fetch "$base/providers.yaml" "$catalog" || err "could not fetch $base/providers.yaml"
+    [ "$(sum_of "$catalog")" = "$want_catalog" ] || err "checksum mismatch for providers.yaml of $tag"
+    provenance="signed release checksum"
+  elif [ "$stage" = "qa" ]; then
+    err "providers.yaml is absent from the archive and signed SHA256SUMS of $tag"
   else
-    say "warning: could not fetch providers.yaml; get it from https://getbusbar.com/providers.yaml before running"
+    # Current signed binaries identify their clean source checkout. Older ones only identify a tag.
+    source_commit="$(printf '%s\n' "$smoke" | awk '$1 == "build:" {
+      for (i = 2; i <= NF; i++) {
+        if ($i == "source-clean=true") clean = 1
+        if ($i ~ /^source-commit=/) commit = substr($i, 15)
+      }
+      if (clean && length(commit) == 40 && commit ~ /^[0-9a-f]+$/) print commit
+      exit
+    }')"
+    found=false
+    for source_ref in "$source_commit" "refs/tags/$tag"; do
+      [ -n "$source_ref" ] || continue
+      url="https://raw.githubusercontent.com/GetBusbar/busbar/$source_ref/providers.yaml"
+      # Only a confirmed absent file permits a weaker source. A transport failure or
+      # unexpected status leaves the installed files alone.
+      code="$(curl -sS --proto '=https' -o "$catalog" -w '%{http_code}' "$url")" || err "could not fetch $url"
+      case "$code" in
+        200)
+          provenance="GitHub HTTPS source $source_ref; catalog has no separate release checksum"
+          found=true
+          break
+          ;;
+        404|410) ;;
+        *) err "could not fetch $url (HTTP $code)" ;;
+      esac
+    done
+    if [ "$found" = false ]; then
+      fetch "https://getbusbar.com/providers.yaml" "$catalog" || err "could not fetch the legacy site catalog"
+      provenance="legacy site-wide HTTPS catalog; version and checksum are not bound to $tag"
+    fi
   fi
 fi
-rm -f "$staged"
-staged=""
+[ -s "$catalog" ] || err "providers.yaml of $tag is empty"
+cp "$catalog" "$staged/providers.yaml"
+chmod 0644 "$staged/providers.yaml"
 
-say "installed busbar $tag → $INSTALL_DIR/busbar (signature and checksum verified)"
+# Preserve the catalog's inode, permissions, and symlink identity for rollback.
+if [ -e "$INSTALL_DIR/providers.yaml" ] || [ -L "$INSTALL_DIR/providers.yaml" ]; then
+  ln -P "$INSTALL_DIR/providers.yaml" "$staged/old-catalog" || err "could not back up providers.yaml"
+fi
+publishing=true
+mv -f "$staged/providers.yaml" "$INSTALL_DIR/providers.yaml" || err "could not install providers.yaml"
+mv -f "$staged/busbar" "$INSTALL_DIR/busbar" || err "could not install busbar"
+publishing=false
+
+say "installed busbar $tag → $INSTALL_DIR/busbar (binary signature and checksum verified)"
+say "installed providers.yaml ($provenance)"
 cat <<EOF
 
 Next steps:
-  1. Write a config.yaml (see https://getbusbar.com/getting-started/). Minimal:
+  1. In the installation directory ($INSTALL_DIR), save this as config.yaml:
 
+       config_version: 1
+       listen: "127.0.0.1:8080"
+       listen_insecure_transport: { accept: [plaintext], reason: "local trial" }
+       admin_listen: "127.0.0.1:8081"
+       admin_listen_insecure_transport: { accept: [plaintext], reason: "local admin" }
        store: { module: memory }
-       providers_file: $INSTALL_DIR/providers.yaml  # the catalog this installer fetched
+       identity-providers:
+         admin-tokens: { module: admin-tokens, settings: { sha256: "\${ADMIN_TOKEN_SHA256}" } }
+       auth:
+         chain: [anonymous]
+         admin_auth: [admin-tokens]
+         role_bindings:
+           anonymous:
+             "*": { allowed_pools: [fast] }
        providers:
-         anthropic:
-           api_key: { env: ANTHROPIC_KEY }  # the NAME of the env var holding your key
-       models:
-         claude-sonnet-4-5: { provider: anthropic, max_concurrent: 10 }
+         anthropic: { api_key: { env: ANTHROPIC_KEY } }
+       pools:
+         models:
+           claude: { provider: anthropic, upstream_model: claude-sonnet-4-5 }
+         fast:
+           members: [{ model: claude, weight: 1 }]
 
-  2. Export your provider key and run:
+  2. Set your provider key and create a local admin token:
 
        export ANTHROPIC_KEY=sk-ant-...
-       $INSTALL_DIR/busbar --config ./config.yaml --providers $INSTALL_DIR/providers.yaml
+       export BUSBAR_ADMIN_TOKEN="\$(openssl rand -base64 32)"
+       export ADMIN_TOKEN_SHA256="\$(printf %s "\$BUSBAR_ADMIN_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)"
+       ./busbar --config ./config.yaml --validate
+       ./busbar --config ./config.yaml
 
-  3. Send a request (OpenAI-style):
+  3. From another terminal, send a request:
 
-       curl http://localhost:8080/v1/chat/completions \\
+       curl http://127.0.0.1:8080/v1/chat/completions \\
          -H 'content-type: application/json' \\
-         -d '{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"Hello!"}]}'
+         -d '{"model":"fast","messages":[{"role":"user","content":"Hello!"}]}'
 
 Docs: https://getbusbar.com  ·  Agent-readable: https://getbusbar.com/llms.txt
 EOF

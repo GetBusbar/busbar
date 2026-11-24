@@ -120,7 +120,7 @@ pub fn sse_line_spans(bytes: &[u8]) -> Vec<(usize, usize)> {
 /// the framed prefix is dropped once per [`push`](Self::push), not once per frame. A frame is copied nowhere: [`next_frame`](Self::next_frame) lends it, and
 /// [`next_span`](Self::next_span) names it in [`buffer`](Self::buffer), which holds until the next
 /// push.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct SseFrames {
     buf: Vec<u8>,
     /// The end of the last frame yielded.
@@ -129,6 +129,15 @@ pub struct SseFrames {
     scanned: usize,
     /// The start of the first line not yet complete (the frame's lines before it hold no blank line).
     line: usize,
+}
+
+impl std::fmt::Debug for SseFrames {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SseFrames")
+            .field("buffered_bytes", &self.buf.len())
+            .field("consumed", &self.consumed)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SseFrames {

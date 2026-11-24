@@ -238,19 +238,19 @@ fn flat_cost(fee: i64) -> crate::cost::CostBasis {
     crate::cost::CostBasis::flat(fee)
 }
 
+/// One lane pricing input at `input_nanos` nano-units per unit and the other three classes at 0.
 fn one_entry_card(
     model: &str,
-    input_utok: f64,
+    input_nanos: u64,
 ) -> std::collections::BTreeMap<String, crate::config::RateEntryCfg> {
     std::collections::BTreeMap::from([(
         model.to_string(),
-        crate::config::RateEntryCfg {
-            input_utok,
-            output_utok: 0.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, input_nanos),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
+        ]),
     )])
 }
 
@@ -281,9 +281,9 @@ fn budget_group_cfg(cap: i64, period: &str, parent: Option<&str>) -> crate::conf
     }
 }
 
-fn card_cost(model: &str, input_utok: f64) -> crate::cost::CostBasis {
+fn card_cost(model: &str, input_nanos: u64) -> crate::cost::CostBasis {
     crate::cost::CostBasis::resolve_parts(
-        Some(&one_entry_card(model, input_utok)),
+        Some(&one_entry_card(model, input_nanos)),
         0,
         &std::collections::BTreeMap::new(),
     )
@@ -301,7 +301,7 @@ fn group_cost(fee: i64, groups: &[(&str, i64, &str, Option<&str>)]) -> crate::co
 
 fn card_and_group_cost(
     model: &str,
-    input_utok: f64,
+    input_nanos: u64,
     groups: &[(&str, i64, &str, Option<&str>)],
 ) -> crate::cost::CostBasis {
     let groups_cfg: std::collections::BTreeMap<String, crate::config::GroupCfg> = groups
@@ -310,13 +310,13 @@ fn card_and_group_cost(
             (name.to_string(), budget_group_cfg(*cap, period, *parent))
         })
         .collect();
-    crate::cost::CostBasis::resolve_parts(Some(&one_entry_card(model, input_utok)), 0, &groups_cfg)
+    crate::cost::CostBasis::resolve_parts(Some(&one_entry_card(model, input_nanos)), 0, &groups_cfg)
 }
 
 fn tt(n: u64) -> std::collections::BTreeMap<String, u64> {
     let mut m = std::collections::BTreeMap::new();
     if n != 0 {
-        m.insert(busbar_contract::records::UNIT_INPUT.to_string(), n);
+        m.insert(busbar_contract::test_units::UNIT_INPUT.to_string(), n);
     }
     m
 }
@@ -331,7 +331,9 @@ async fn ledger_tokens(
         .get_usage(bucket, window)
         .await
         .unwrap()
-        .total_whole_tokens_for_test()
+        .total_whole_tokens_for_test(|class| {
+            busbar_contract::test_units::RESERVED_UNITS.contains(&class)
+        })
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1482,7 +1484,7 @@ async fn test_record_usage_derives_spend_and_reprices_on_read() {
         store.identity().put_key(&k).await.unwrap();
         k
     };
-    let cost = card_cost("gpt-5", 500.0);
+    let cost = card_cost("gpt-5", 500_000);
     gov.record_usage(&cost, &k, "", "gpt-5", &tt(2000), 1_700_000_000);
     gov.flush_budgets().await;
     let ledger = store.ledger().get_usage("k1", 0).await.unwrap();
@@ -1493,9 +1495,9 @@ async fn test_record_usage_derives_spend_and_reprices_on_read() {
         .unwrap()
         .unwrap();
     assert_eq!(u.spend_cents, 100, "2000 x 500 micro = 100 cents derived");
-    assert_eq!(u.tokens.whole_for_test(), 2000);
+    assert_eq!(u.unit_count("tokens").whole_for_test(), 2000);
 
-    let corrected = card_cost("gpt-5", 250.0);
+    let corrected = card_cost("gpt-5", 250_000);
     let u = gov
         .usage_for_async(&corrected, "k1", 1_700_000_000)
         .await
@@ -1506,7 +1508,7 @@ async fn test_record_usage_derives_spend_and_reprices_on_read() {
         "historical derived spend halves on the next read under the corrected rate"
     );
     assert_eq!(
-        u.tokens.whole_for_test(),
+        u.unit_count("tokens").whole_for_test(),
         2000,
         "tokens never changed - they are the truth"
     );
@@ -1523,7 +1525,7 @@ async fn test_sub_cent_precision_via_ledger_no_carry() {
         store.identity().put_key(&k).await.unwrap();
         k
     };
-    let cost = card_cost("m", 10.0);
+    let cost = card_cost("m", 10_000);
 
     gov.record_usage(&cost, &k, "", "m", &tt(500), 1_700_000_000);
     let u1 = gov
@@ -1533,7 +1535,7 @@ async fn test_sub_cent_precision_via_ledger_no_carry() {
         .unwrap();
     assert_eq!(u1.spend_cents, 0, "0.5 cents derives to 0 whole cents");
     assert_eq!(
-        u1.tokens.whole_for_test(),
+        u1.unit_count("tokens").whole_for_test(),
         500,
         "but every token is recorded - nothing truncated"
     );
@@ -1548,7 +1550,7 @@ async fn test_sub_cent_precision_via_ledger_no_carry() {
         u2.spend_cents, 1,
         "two 0.5-cent requests derive a whole cent from the raw ledger - no carry needed"
     );
-    assert_eq!(u2.tokens.whole_for_test(), 1000);
+    assert_eq!(u2.unit_count("tokens").whole_for_test(), 1000);
 }
 
 #[tokio::test]
@@ -1563,7 +1565,7 @@ async fn test_ledger_windows_are_isolated_across_days() {
         store.identity().put_key(&k).await.unwrap();
         k
     };
-    let cost = card_and_group_cost("m", 10.0, &[("g", 1_000_000, "day", None)]);
+    let cost = card_and_group_cost("m", 10_000, &[("g", 1_000_000, "day", None)]);
     let day1 = 1_700_000_000;
     let day2 = day1 + 86_400;
     let w1 = budget_window(WINDOW_DAY, day1);
@@ -1599,7 +1601,7 @@ async fn test_record_usage_write_behind_under_runtime() {
         store.identity().put_key(&k).await.unwrap();
         k
     };
-    let cost = card_cost("gpt-5", 500.0);
+    let cost = card_cost("gpt-5", 500_000);
     gov.record_usage(&cost, &k, "", "gpt-5", &tt(2000), 1_700_000_000);
     assert_eq!(
         store.ledger().get_usage("k1", 0).await.unwrap(),
@@ -2016,7 +2018,28 @@ async fn test_negative_fee_and_rate_clamp_to_zero() {
     assert_eq!(u.spend_cents, 0, "negative fee clamps to 0 derived spend");
     assert_eq!(u.requests, 5, "requests are still counted");
 
-    let neg_rate = card_cost("m", -100.0);
+    // A negative rate never reaches the card: the entry refuses it where it is written. A card
+    // whose lane cannot price the token class (it names no rate for it) is what the old float
+    // intake made of one, and the read refuses.
+    let negative = busbar_contract::yaml::from_str::<crate::config::RateEntryCfg>(&format!(
+        "units: {{ {}: -100 }}\n",
+        busbar_contract::test_units::UNIT_INPUT
+    ))
+    .expect_err("a negative rate is refused")
+    .to_string();
+    assert!(negative.contains("cannot be negative"), "{negative}");
+    let neg_rate = crate::cost::CostBasis::resolve_parts(
+        Some(&std::collections::BTreeMap::from([(
+            "m".to_string(),
+            crate::config::RateEntryCfg::of([
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
+            ]),
+        )])),
+        0,
+        &std::collections::BTreeMap::new(),
+    );
     gov.record_usage(&neg_rate, &k, "", "m", &tt(5000), 1_700_000_000);
     let refused = gov.usage_for_async(&neg_rate, "k1", 1_700_000_000).await;
     assert!(
@@ -2479,7 +2502,7 @@ async fn test_group_token_spend_blocks_chain_admission() {
         .await
         .unwrap();
 
-    let cost = card_and_group_cost("gpt-5", 100.0, &[("team", 100, "total", None)]);
+    let cost = card_and_group_cost("gpt-5", 100_000, &[("team", 100, "total", None)]);
 
     let mut k = sample_key("vk_t", "h_t");
     k.group = Some("team".to_string());
@@ -2510,7 +2533,7 @@ async fn test_boundary_straddle_charge_never_rewinds_the_live_cell() {
         .await
         .unwrap();
 
-    let cost = card_and_group_cost("m", 100.0, &[("g", 150, "day", None)]);
+    let cost = card_and_group_cost("m", 100_000, &[("g", 150, "day", None)]);
     let mut k = sample_key("vk_straddle", "h_s");
     k.group = Some("g".to_string());
     let w0_late = 3 * crate::governance::SECS_PER_DAY - 5;
@@ -2525,7 +2548,10 @@ async fn test_boundary_straddle_charge_never_rewinds_the_live_cell() {
         .await
         .unwrap();
     assert_eq!(
-        (before.tokens.whole_for_test(), before.requests),
+        (
+            before.unit_count("tokens").whole_for_test(),
+            before.requests
+        ),
         (10_000, 1)
     );
 
@@ -2536,7 +2562,7 @@ async fn test_boundary_straddle_charge_never_rewinds_the_live_cell() {
         .await
         .unwrap();
     assert_eq!(
-        (after.tokens.whole_for_test(), after.requests),
+        (after.unit_count("tokens").whole_for_test(), after.requests),
         (10_000, 2),
         "the live window's ledger survives a straddling charge (no rewind); the straddler's \
          request lands in the live cell"
@@ -2633,7 +2659,7 @@ async fn test_new_window_admission_rolls_the_stale_cell_fresh() {
     let gov = GovState::new_with_core(store.core(), None, None)
         .await
         .unwrap();
-    let cost = card_and_group_cost("m", 100.0, &[("g", 150, "day", None)]);
+    let cost = card_and_group_cost("m", 100_000, &[("g", 150, "day", None)]);
     let mut k = sample_key("vk_roll", "h_r");
     k.group = Some("g".to_string());
     let bucket = "group:g@day";
@@ -2658,7 +2684,7 @@ async fn test_new_window_admission_rolls_the_stale_cell_fresh() {
         .await
         .unwrap();
     assert_eq!(
-        (after.tokens.whole_for_test(), after.requests),
+        (after.unit_count("tokens").whole_for_test(), after.requests),
         (0, 1),
         "the rolled cell must carry ONLY the new window's charge, not day 0's leftover spend"
     );
@@ -2694,7 +2720,7 @@ async fn test_missing_group_fails_closed() {
 #[tokio::test]
 async fn test_hydrate_budgets_restores_group_buckets() {
     let store: Arc<crate::persistence::facade::CoreStore> = crate::real_store::core().await;
-    let card = || card_and_group_cost("m", 100.0, &[("team", 25, "total", None)]);
+    let card = || card_and_group_cost("m", 100_000, &[("team", 25, "total", None)]);
     let mut k = sample_key("vk_h", "h_h");
     k.group = Some("team".to_string());
     store.identity().put_key(&k).await.unwrap();
@@ -2765,7 +2791,7 @@ async fn test_hydrate_budgets_propagates_store_error() {
 
 #[tokio::test]
 async fn hydrate_budgets_never_writes_a_read_only_store_boots_like_a_writable_one() {
-    let card = || card_and_group_cost("m", 100.0, &[("team", 25, "total", None)]);
+    let card = || card_and_group_cost("m", 100_000, &[("team", 25, "total", None)]);
     let mem = Arc::new(FlakyStore::new().await);
     let mut k = sample_key("vk_ro", "ro_h");
     k.group = Some("team".to_string());
@@ -5892,7 +5918,11 @@ async fn a_planes_request_fee_charges_its_requests_and_the_pools_fee_charges_the
         u.requests, 5,
         "every admission still counts toward a requests cap"
     );
-    assert_eq!(u.tokens.whole_for_test(), 0, "a fee unit is not a token");
+    assert_eq!(
+        u.unit_count("tokens").whole_for_test(),
+        0,
+        "a fee unit is not a token"
+    );
 
     gov.flush_budgets().await;
     let ledger = store.ledger().get_usage("k1", 0).await.unwrap();
@@ -6696,7 +6726,7 @@ async fn exhausted_unit_checkpoint_adds_no_lane_row() {
         .unwrap();
     let key = sample_key("vk_a04c_exhausted", "a04c-exhausted");
     store.identity().put_key(&key).await.unwrap();
-    let cost = card_cost(A04C_CARD_LANE, 500.0);
+    let cost = card_cost(A04C_CARD_LANE, 500_000);
     let at = 1_700_000_000u64;
     let grant = gov.try_admit(&cost, &key, "", at).expect("admitted");
     gov.apply_unit_checkpoint_live(&exhausted_unit(&key, grant.charge().raw_era(), at, 1))
@@ -6752,7 +6782,7 @@ async fn exhausted_terminal_checkpoint_records_custody() {
         gov.attach_unit_checkpoint_sink(sink.clone()).await.unwrap();
         let key = sample_key(&format!("vk_a04c_terminal_{id}"), "a04c-terminal");
         store.identity().put_key(&key).await.unwrap();
-        let cost = card_cost(A04C_CARD_LANE, 500.0);
+        let cost = card_cost(A04C_CARD_LANE, 500_000);
         let at = 1_700_000_000u64;
         let grant = gov.try_admit(&cost, &key, "", at).expect("admitted");
         if correction_open {
@@ -6856,7 +6886,7 @@ async fn flusher_observes_halt_between_batches() {
 /// `advanced.usage_flush_interval_ms` is patchable on a running engine, so a writer that is
 /// already running must take the applied value on its next tick: here the interval goes from 20 ms
 /// to an hour while the writer runs, and spend admitted afterwards must wait for the shutdown flush.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_applied_flush_interval_reaches_the_running_writer() {
     let guard = LimitsGuard::take();
     applied_flush_interval_scenario(&guard).await;
@@ -6864,7 +6894,7 @@ async fn an_applied_flush_interval_reaches_the_running_writer() {
 
 /// The installing test's body must hand the process-wide limits back: a flusher test that starts
 /// later in the same process would otherwise inherit the hour and wait for its first tick.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn flusher_tests_do_not_inherit_an_installed_interval() {
     let guard = LimitsGuard::take();
     let interval = || crate::limits::usage_flush_interval_ms();
@@ -6892,19 +6922,16 @@ async fn applied_flush_interval_scenario(guard: &LimitsGuard) {
     };
     crate::config::limits::install(&limits(20));
     let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
-    let flusher = crate::governance::spawn_budget_flusher(gov.clone(), shutdown_rx, None);
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-
-    crate::config::limits::install(&limits(3_600_000));
-    // The wait already running ends within 20 ms; the one after it is an hour.
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-
+    let mut flusher = std::pin::pin!(crate::governance::run_budget_flusher(
+        gov.clone(),
+        shutdown_rx,
+        None,
+        None,
+        None,
+    ));
+    let millis = std::time::Duration::from_millis;
     let cost = flat_cost(1);
     let key = sample_key("k_live_interval", "h_live_interval");
-    for _ in 0..3 {
-        assert!(gov.try_admit(&cost, &key, "", 1_700_000_000).is_ok());
-    }
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     let durable = || async {
         records
             .ledger()
@@ -6913,12 +6940,33 @@ async fn applied_flush_interval_scenario(guard: &LimitsGuard) {
             .unwrap()
             .requests
     };
+    assert!(gov.try_admit(&cost, &key, "", 1_700_000_000).is_ok());
+    assert!(tokio::time::timeout(millis(150), &mut flusher)
+        .await
+        .is_err());
     assert_eq!(
         durable().await,
-        0,
-        "the writer kept the interval it started with and flushed on it"
+        1,
+        "the running writer used the original short interval before reload"
+    );
+
+    crate::config::limits::install(&limits(3_600_000));
+    // Allow the wait already in progress on the old interval to complete.
+    assert!(tokio::time::timeout(millis(150), &mut flusher)
+        .await
+        .is_err());
+    for _ in 0..3 {
+        assert!(gov.try_admit(&cost, &key, "", 1_700_000_000).is_ok());
+    }
+    assert!(tokio::time::timeout(millis(400), &mut flusher)
+        .await
+        .is_err());
+    assert_eq!(
+        durable().await,
+        1,
+        "the writer must use the new interval and leave the later spend pending"
     );
     shutdown_tx.send(()).unwrap();
-    flusher.await.unwrap();
-    assert_eq!(durable().await, 3, "the shutdown flush loses nothing");
+    flusher.await;
+    assert_eq!(durable().await, 4, "the shutdown flush loses nothing");
 }

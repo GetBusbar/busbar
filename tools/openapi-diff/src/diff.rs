@@ -92,13 +92,13 @@ impl<'a> Walk<'a> {
     }
 
     fn operation(&mut self, at: &str, old: &json::Value, new: &json::Value) {
-        if let (Some(was), Some(now)) = (
-            old.get("operationId").and_then(|v| v.as_str()),
-            new.get("operationId").and_then(|v| v.as_str()),
-        ) {
-            if was != now {
-                self.out
-                    .push(format!("{at}: operationId changed from {was} to {now}"));
+        if let Some(was) = old.get("operationId").and_then(|v| v.as_str()) {
+            match new.get("operationId").and_then(|v| v.as_str()) {
+                Some(now) if now != was => self
+                    .out
+                    .push(format!("{at}: operationId changed from {was} to {now}")),
+                None => self.out.push(format!("{at}: operationId {was} removed")),
+                _ => {}
             }
         }
         if let (Some(was), Some(now)) = (
@@ -173,14 +173,17 @@ impl<'a> Walk<'a> {
     }
 
     fn request_body(&mut self, at: &str, old: &json::Value, new: &json::Value) {
-        let (Some(was), Some(now)) = (old.get("requestBody"), new.get("requestBody")) else {
+        let Some(now) = new.get("requestBody") else {
             return;
         };
         let required = |b: &json::Value| b.get("required").and_then(|v| v.as_bool()) == Some(true);
-        if required(now) && !required(was) {
+        let was = old.get("requestBody");
+        if required(now) && !was.is_some_and(required) {
             self.out.push(format!("{at}: request body became required"));
         }
-        self.content(&format!("{at}: request body"), was, now, Direction::Request);
+        if let Some(was) = was {
+            self.content(&format!("{at}: request body"), was, now, Direction::Request);
+        }
     }
 
     fn responses(&mut self, at: &str, old: &json::Value, new: &json::Value) {
@@ -294,10 +297,30 @@ impl<'a> Walk<'a> {
             self.schema(&format!("{at}[]"), was, now, dir);
         }
         for combinator in ["allOf", "anyOf", "oneOf"] {
-            if let (Some(was), Some(now)) = (
-                old.get(combinator).and_then(|v| v.as_array()),
-                new.get(combinator).and_then(|v| v.as_array()),
-            ) {
+            let was = old.get(combinator).and_then(|v| v.as_array());
+            let now = new.get(combinator).and_then(|v| v.as_array());
+            let restricted = match (was, now) {
+                (None, Some(_)) => Some(Direction::Request),
+                (Some(_), None) => Some(Direction::Response),
+                (Some(a), Some(b)) if a.len() != b.len() => {
+                    let narrows = if combinator == "allOf" {
+                        b.len() > a.len()
+                    } else {
+                        b.len() < a.len()
+                    };
+                    Some(if narrows {
+                        Direction::Request
+                    } else {
+                        Direction::Response
+                    })
+                }
+                _ => None,
+            };
+            if restricted == Some(dir) {
+                self.out
+                    .push(format!("{at}: {combinator} branches changed incompatibly"));
+            }
+            if let (Some(was), Some(now)) = (was, now) {
                 for (index, (was, now)) in was.into_iter().zip(now).enumerate() {
                     self.schema(&format!("{at}.{combinator}[{index}]"), was, now, dir);
                 }

@@ -47,13 +47,14 @@ fn the_host_metric_catalogue_matches_its_golden() {
 
 const GOLDEN: &str = "\
 busbar_admission_denied_total counter [gate] - -\n\
+busbar_audit_queue_refusals_total counter [class] - -\n\
 busbar_audit_stage_failures_total counter [] - -\n\
 busbar_billing_tap_decode_fail_total counter [protocol,reason] - plane_carried\n\
 busbar_billing_truncated_total counter [] - plane_carried\n\
 busbar_breaker_trips_total counter [lane,pool] - plane_carried\n\
 busbar_bucket_budget_remaining_cents gauge [bucket,group,window] count -\n\
 busbar_bucket_spend_cents gauge [bucket,group,window] count -\n\
-busbar_bucket_tokens gauge [bucket,model,tier] - -\n\
+busbar_bucket_units gauge [bucket,model,unit] - -\n\
 busbar_budget_overshoot_micros_total counter [limit] - -\n\
 busbar_build_info gauge [version] - -\n\
 busbar_card_history_alarms_total counter [] - -\n\
@@ -73,7 +74,7 @@ busbar_hook_project_over_cap_total counter [part] - -\n\
 busbar_insecure_transport_admitted_total counter [accept,instance,kind] - -\n\
 busbar_journal_quarantined_total counter [] - -\n\
 busbar_key_spend_cents gauge [key] count -\n\
-busbar_key_tokens_total gauge [key] count -\n\
+busbar_key_units_total gauge [key,unit] count -\n\
 busbar_lane_available gauge [lane,pool] count -\n\
 busbar_lane_available_permits gauge [lane,pool] count -\n\
 busbar_lane_inflight gauge [lane,pool] count -\n\
@@ -241,7 +242,7 @@ fn a_plane_carried_family_with_a_wrong_label_set_is_refused() {
 /// window; their help text must say so.
 #[test]
 fn the_key_spend_and_token_help_says_all_time_not_budget_window() {
-    for name in [KEY_SPEND_CENTS, KEY_TOKENS_TOTAL] {
+    for name in [KEY_SPEND_CENTS, KEY_UNITS_TOTAL] {
         let d = HOST_METRICS.iter().find(|d| d.name == name).expect(name);
         assert!(d.help.contains("all-time"), "{name}: {}", d.help);
         assert!(!d.help.contains("budget window"), "{name}: {}", d.help);

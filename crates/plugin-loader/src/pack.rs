@@ -39,8 +39,9 @@ use busbar_plugin_loader::release_trust::{self, wire, ReleaseKey};
 #[cfg(test)]
 use busbar_plugin_loader::settings_schema::validate_secret_fields;
 use busbar_plugin_loader::sign::{
-    canonical_manifest_bytes, embedded_release_keys, first_party_signer_for, parse_release_keys,
-    sha256_hex, sign, FirstPartyKey, Manifest, NeedLevel, SigningKey, FIRST_PARTY_PUBLISHER,
+    canonical_manifest_bytes, first_party_signer_for, parse_release_keys, sha256_hex, sign,
+    try_embedded_release_keys, FirstPartyKey, Manifest, NeedLevel, SigningKey,
+    FIRST_PARTY_PUBLISHER,
 };
 use std::collections::HashMap;
 use std::process::ExitCode;
@@ -200,7 +201,7 @@ fn read_file(path: &str) -> Result<Vec<u8>, String> {
 fn release_keys(flags: &[(String, String)]) -> Result<Vec<FirstPartyKey>, String> {
     match flag(flags, "keys") {
         Some(spec) => parse_release_keys(spec).map_err(|e| format!("--keys: {e}")),
-        None => Ok(embedded_release_keys()),
+        None => try_embedded_release_keys(),
     }
 }
 
@@ -229,12 +230,12 @@ fn canonical_cli(args: &[String]) -> Result<String, String> {
     ))
 }
 
-fn release_checks() -> release_trust::Checks {
-    release_trust::Checks {
-        now: release_trust::now(),
+fn release_checks() -> Result<release_trust::Checks, String> {
+    Ok(release_trust::Checks {
+        now: release_trust::try_now().map_err(|error| error.to_string())?,
         keys_floor: 0,
         enforce_expiry: true,
-    }
+    })
 }
 
 fn public_key(spec: &str) -> Result<ReleaseKey, String> {
@@ -545,7 +546,7 @@ pub(crate) fn verify_first_party(
         return Err("the manifest carries no seal or signature".to_string());
     }
 
-    first_party_signer_for(m, &up.lib_bytes, roots, release_checks(), target)
+    first_party_signer_for(m, &up.lib_bytes, roots, release_checks()?, target)
         .map(|k| k.id.clone())
         .map_err(|unverified| unverified.naming_trusted_keys())
 }
@@ -600,7 +601,13 @@ fn keygen() -> ExitCode {
         eprintln!("error: OS RNG unavailable: {e}");
         return ExitCode::FAILURE;
     }
-    let key = SigningKey::from_bytes(&seed);
+    let key = match SigningKey::try_from_seed(&seed) {
+        Ok(key) => key,
+        Err(_) => {
+            eprintln!("error: crypto backend refused the signing seed");
+            return ExitCode::FAILURE;
+        }
+    };
     println!(
         "private (BUSBAR_SIGN_KEY, keep secret): {}",
         hex::encode(seed)
@@ -792,7 +799,9 @@ fn pack(args: &[String]) -> ExitCode {
                     .as_slice()
                     .try_into()
                     .map_err(|_| format!("{SIGN_KEY_ENV} must be 32 bytes (64 hex chars)"))?;
-                sign(&SigningKey::from_bytes(&seed), manifest, &lib_bytes)
+                let key = SigningKey::try_from_seed(&seed)
+                    .map_err(|_| "crypto backend refused the signing seed".to_string())?;
+                sign(&key, manifest, &lib_bytes)
             }
             Err(std::env::VarError::NotUnicode(_)) => {
                 return Err(format!(

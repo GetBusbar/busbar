@@ -140,12 +140,14 @@ fn hold_console_events() -> impl Sized {
     )
 }
 
+type SignalAction = Box<dyn FnOnce() + Send>;
+
 /// The first statement of `run`: until the listener's own handler owns signals, SIGTERM, SIGINT,
 /// Ctrl+Break and a console close exit through [`exit`] (status 143), so an armed owner hands over.
-/// Send on the returned handoff (or drop it) once the listener's handler is installed. On Windows,
+/// Send the serving action on the handoff to retain the original signal subscription. On Windows,
 /// while [`exec`] waits on its child, the signal is left to the child and this process does not
 /// exit.
-pub(crate) fn exit_on_signal() -> tokio::sync::oneshot::Sender<()> {
+pub(crate) fn exit_on_signal() -> tokio::sync::oneshot::Sender<SignalAction> {
     exit_on(crate::shutdown_signal(), |code| {
         #[cfg(windows)]
         if WAITING_ON_CHILD.load(Ordering::SeqCst) {
@@ -155,17 +157,23 @@ pub(crate) fn exit_on_signal() -> tokio::sync::oneshot::Sender<()> {
     })
 }
 
-fn exit_on<S, L>(signal: S, leave: L) -> tokio::sync::oneshot::Sender<()>
+fn exit_on<S, L>(signal: S, leave: L) -> tokio::sync::oneshot::Sender<SignalAction>
 where
     S: Future<Output = ()> + Send + 'static,
     L: FnOnce(i32) + Send + 'static,
 {
-    let (handoff, released) = tokio::sync::oneshot::channel::<()>();
+    let (handoff, released) = tokio::sync::oneshot::channel::<SignalAction>();
     tokio::spawn(async move {
+        tokio::pin!(signal);
         tokio::select! {
             biased;
-            _ = released => {}
-            () = signal => leave(EXIT_SIGNALLED),
+            action = released => {
+                if let Ok(action) = action {
+                    signal.await;
+                    action();
+                }
+            }
+            () = &mut signal => leave(EXIT_SIGNALLED),
         }
     });
     handoff

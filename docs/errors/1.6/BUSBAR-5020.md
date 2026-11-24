@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-5020
 
 ## What it means
 
-A decision gate's restrict left no eligible lane, and its `on_empty` policy is `weighted`, so busbar skips that restriction and falls back to weighted selection across the full pool. Normal advisory-restrict behavior.
+A decision gate's restrict left no eligible lane, and its `on_empty` policy is `weighted`, so busbar skips that restriction and falls back to weighted selection across the full member set. Normal advisory-restrict behavior.
 
 ## How to fix it
 

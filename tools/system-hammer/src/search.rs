@@ -13,7 +13,7 @@ mod tests {
 
     #[test]
     fn memfind_matches_driver_semantics() {
-        assert!(memfind(b"abc", b"")); // red today: windows(0) panics
+        assert!(memfind(b"abc", b""));
         assert!(memfind(b"", b""));
         assert!(memfind(b"xx\"tools\"", b"\"tools\""));
         assert!(!memfind(b"ab", b"abc"));

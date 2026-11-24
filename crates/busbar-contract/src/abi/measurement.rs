@@ -172,4 +172,5 @@ pub unsafe fn check_declarations(classes: &[BillableClass]) -> Result<(), Fault>
     Ok(())
 }
 
-pub(crate) use busbar_artifact_metadata::measurement::valid_name;
+/// Whether these bytes are a valid class name in a plugin measurement declaration.
+pub use busbar_artifact_metadata::measurement::valid_name;

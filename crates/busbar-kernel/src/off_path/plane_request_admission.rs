@@ -19,6 +19,7 @@ use busbar_contract::member_set::{
     SET_MEMBER_GRANTED_KEY as GRANTED_KEY,
 };
 
+use crate::config::sets::FALLBACK_KEY;
 use crate::governance::PLANE_LANE_SEP;
 use crate::plane_driver::port_egress::SeatMemberSet;
 use crate::plane_driver::provider_catalog::CatalogPlan;
@@ -218,10 +219,10 @@ fn section_lanes(
         .collect())
 }
 
-/// A group's `on_exhausted:` setting and, inside it, the group it falls back to: core's group
+/// A group's `on_exhausted:` setting (the group it falls back to sits under the shared
+/// [`FALLBACK_KEY`] inside it): core's group
 /// settings (`docs/configuration.md` "Reserved settings Busbar owns").
 const ON_EXHAUSTED_KEY: &str = "on_exhausted";
-const FALLBACK_KEY: &str = "fallback_set";
 
 /// THE ONE READER of a plane's member groups (ONE-PATH step 5, every plane alike; D_GROUP_PATH).
 /// `block` is the plane's whole root block, `group_paths` its D_GROUP_PATH pointers and

@@ -590,7 +590,8 @@ impl HistoryView<'_> {
         by_key(self.entries, self.index.ids.get(id)?)
     }
 
-    /// Resolve counts served by one exact entry, then apply deliberate later amendments at their
+    /// Resolve the original entry by identity, including a voided original, and apply later
+    /// amendments that cover `wall_at`.
     pub fn rate_card_for_entry_era(
         &self,
         id: EntryId,
@@ -600,7 +601,8 @@ impl HistoryView<'_> {
         Some(self.rate_card_after_amendments(original, wall_at))
     }
 
-    /// Resolve a historical timestamp era. Zero retains its undated wall lookup; a nonzero era
+    /// Resolve a legacy timestamp era. Zero looks up the card covering `wall_at`. A nonzero era
+    /// must identify exactly one original entry before later amendments can apply.
     pub fn rate_card_for_config_era(
         &self,
         era: u64,
@@ -622,7 +624,8 @@ impl HistoryView<'_> {
         Some(self.rate_card_after_amendments(original, wall_at))
     }
 
-    /// Resolve raw provenance without losing the distinction between a known opening and legacy
+    /// Resolve a recorded entry by identity and verify its effective start, including zero.
+    /// Without an identity, use the legacy timestamp rules.
     pub fn rate_card_for_raw_era(
         &self,
         era: RawRateEra,
@@ -716,6 +719,7 @@ impl<'a> HistoryView<'a> {
         let outranked = later.iter().any(|e| {
             !e.voided
                 && e.seq > base.seq
+                && e.effective_until.is_none_or(|ends| e.effective_from < ends)
                 && e.effective_until.is_none_or(|ends| from < ends)
                 && until.is_none_or(|until| e.effective_from < until)
         });

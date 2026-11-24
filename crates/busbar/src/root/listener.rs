@@ -119,6 +119,7 @@ impl Admits for SocketAdmits {
         loop {
             match self.listener.accept().await {
                 Ok((stream, peer)) => {
+                    let accepted_at = std::time::Instant::now();
                     self.backoff.reset();
                     // TCP_NODELAY on every accepted connection, as 1.5.5 set it; a socket that refuses
                     // it is served anyway.
@@ -127,6 +128,7 @@ impl Admits for SocketAdmits {
                     }
                     if let Ok(stream) = stream.into_std() {
                         return Admitted {
+                            accepted_at,
                             stream,
                             peer,
                             hold: None,
@@ -141,10 +143,15 @@ impl Admits for SocketAdmits {
 
 const REBALANCE_MARGIN: u32 = 2;
 
+// Only the unix thread-per-core data plane (main.rs serve_cores) and the tests use these.
+#[cfg(any(unix, test))]
 pub(crate) const HANDOFF_CHANNEL_DEPTH: usize = 16;
 
 #[repr(align(64))]
-pub(crate) struct PaddedCount(pub(crate) std::sync::atomic::AtomicU32);
+pub(crate) struct PaddedCount(
+    pub(crate) std::sync::atomic::AtomicU32,
+    pub(crate) std::sync::OnceLock<busbar_core_connector::listen::ListenStop>,
+);
 
 pub struct ConnBalancer {
     pub(crate) counts: Arc<[PaddedCount]>,
@@ -154,16 +161,25 @@ pub struct ConnBalancer {
 }
 
 impl ConnBalancer {
+    /// Consult the same stop that controls this worker's listener, including its rejoin.
+    #[cfg(any(unix, test))]
+    pub(crate) fn watch_listener(&self, stop: busbar_core_connector::listen::ListenStop) {
+        let _ = self.counts[self.me].1.set(stop);
+    }
+
     pub(crate) fn try_hand_off(&self, admitted: Admitted) -> Option<Admitted> {
         use std::sync::atomic::Ordering;
         let mine = self.counts[self.me].0.load(Ordering::Relaxed);
-        let (min_idx, min_val) = self
+        let Some((min_idx, min_val)) = self
             .counts
             .iter()
             .enumerate()
+            .filter(|(_, c)| !c.1.get().is_some_and(|stop| stop.is_stopped()))
             .map(|(i, c)| (i, c.0.load(Ordering::Relaxed)))
             .min_by_key(|&(_, v)| v)
-            .expect("at least one worker");
+        else {
+            return Some(admitted);
+        };
         if min_idx == self.me || mine < min_val.saturating_add(REBALANCE_MARGIN) {
             return Some(admitted);
         }

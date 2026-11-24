@@ -378,6 +378,33 @@ fn a_reported_metric_name_keeps_one_type_across_plugins_and_label_sets() {
 }
 
 #[test]
+fn a_dropped_negative_counter_leaves_series_capacity_and_type_available() {
+    let plugin = "negative-counter-capacity";
+    let recorder = Registered::default();
+    forget_cardinality(plugin);
+    metrics::with_local_recorder(&recorder, || {
+        let emit = |name: &str, kind: &str, value: i32| {
+            let entry = serde_json::json!({"name": name, "type": kind, "value": value});
+            fold_metrics(&TEST_GRANTS, plugin, &[entry]);
+        };
+        emit("invalid_counter_unrecorded", "counter", -1);
+        emit("invalid_counter_retyped", "counter", -1);
+        emit("invalid_counter_retyped", "gauge", -1);
+        for i in 1..MAX_SERIES_PER_PLUGIN {
+            emit(&format!("negative_counter_control_{i}"), "counter", 1);
+        }
+    });
+    let seen = recorder.0.lock().unwrap();
+    assert_eq!(seen.len(), MAX_SERIES_PER_PLUGIN);
+    assert!(seen[0].starts_with("invalid_counter_retyped{"));
+    assert!(seen.last().unwrap().starts_with(&format!(
+        "negative_counter_control_{}{{",
+        MAX_SERIES_PER_PLUGIN - 1
+    )));
+    forget_cardinality(plugin);
+}
+
+#[test]
 fn the_reserved_namespace_is_refused() {
     let recorder = Registered::default();
     metrics::with_local_recorder(&recorder, || {
@@ -1056,125 +1083,6 @@ impl Grants for OneOwner {
     }
     fn first_party_series(&self, name: &str, kind: &str) -> bool {
         self.first_party && name == "busbar_typed_lane_total" && kind == "counter"
-    }
-}
-
-/// A back-channel metric handed over as the entry it is reaches the sink exactly as its JSON form
-/// in a one-entry `observe` does: kept, cut, stripped or refused alike, for every kind.
-#[test]
-fn a_typed_metric_is_folded_exactly_as_its_json_form_is() {
-    use busbar_contract::kinds::codes::KindCode;
-    use busbar_contract::observe::PluginMetric;
-    let observer = KernelPluginObserver::lent(crate::diagnostics::Catalogue::NEUTRAL);
-    let mut rich = PluginMetric::gauge("typed_lane_rich", 3.5).label("sink", "audit");
-    rich.help = Some("h".repeat(300));
-    rich.unit = Some("u".repeat(30));
-    let cases = [
-        PluginMetric::counter("typed_lane_total", 2.0).label("outcome", "ok"),
-        PluginMetric::counter("typed_lane_total", 2.0).label("outcome", "v".repeat(100)),
-        PluginMetric::counter("typed_lane_total", 1.0)
-            .label("kind", "forged")
-            .label("instance", "forged")
-            .label("sink", "audit"),
-        PluginMetric::new("typed_lane_seconds", "histogram", 4.0).label("quantile", "0.5"),
-        PluginMetric::counter("busbar_typed_lane_total", 1.0),
-        PluginMetric::counter("busbar_reserved_total", 1.0),
-        PluginMetric::counter("Bad Name", 1.0),
-        PluginMetric::new("typed_lane_total", "summary", 1.0),
-        PluginMetric::counter("typed_lane_total", f64::NAN),
-        PluginMetric::counter("typed_lane_total", f64::INFINITY),
-        PluginMetric::counter("typed_lane_total", -1.0),
-        PluginMetric::gauge("typed_lane_level", -0.0),
-        rich,
-    ];
-    for first_party in [false, true] {
-        for kind in [KindCode::Export, KindCode::Store, KindCode::Hook] {
-            for metric in &cases {
-                let as_json = Told::default();
-                let json = serde_json::to_value(metric).expect("the entry renders");
-                observer.observe(
-                    &OneOwner {
-                        owner: ObservationOwner::default(),
-                        first_party,
-                    },
-                    &as_json,
-                    kind,
-                    &[json],
-                    &[],
-                );
-                let typed = Told::default();
-                observer.observe_metric(
-                    &OneOwner {
-                        owner: ObservationOwner::default(),
-                        first_party,
-                    },
-                    &typed,
-                    kind,
-                    metric.clone(),
-                );
-                assert_eq!(
-                    *typed.0.lock().unwrap(),
-                    *as_json.0.lock().unwrap(),
-                    "{metric:?} as {kind:?}, first party {first_party}"
-                );
-            }
-        }
-    }
-}
-
-/// A back-channel diagnostic handed over as the entry it is reaches the sink exactly as its JSON
-/// form in a one-entry `observe` does.
-#[test]
-fn a_typed_diagnostic_is_folded_exactly_as_its_json_form_is() {
-    use busbar_contract::kinds::codes::KindCode;
-    use busbar_contract::observe::{DiagLevel, PluginDiagnostic};
-    let observer = KernelPluginObserver::lent(crate::diagnostics::Catalogue::NEUTRAL);
-    let known = format!(
-        "BUSBAR-{}",
-        crate::diagnostics::PLUGINS_DIR_FINGERPRINT_FAILED.code
-    );
-    let cases = [
-        PluginDiagnostic::warn(known.clone(), "a plain line"),
-        PluginDiagnostic::new(known.clone(), DiagLevel::Error, "m".repeat(400))
-            .field("zeta", "w".repeat(100))
-            .field("alpha", "second")
-            .field("Bad Key", "dropped"),
-        PluginDiagnostic::new(known.clone(), DiagLevel::Debug, ""),
-        PluginDiagnostic::new(known, DiagLevel::Info, "info")
-            .field("a", "1")
-            .field("b", "2"),
-        PluginDiagnostic::warn("BUSBAR-65535", "not in the catalogue"),
-        PluginDiagnostic::warn("nonsense", "not a code"),
-    ];
-    for first_party in [false, true] {
-        for diagnostic in &cases {
-            let as_json = Told::default();
-            let json = serde_json::to_value(diagnostic).expect("the entry renders");
-            observer.observe(
-                &OneOwner {
-                    owner: ObservationOwner::default(),
-                    first_party,
-                },
-                &as_json,
-                KindCode::Export,
-                &[],
-                &[json],
-            );
-            let typed = Told::default();
-            observer.observe_diagnostic(
-                &OneOwner {
-                    owner: ObservationOwner::default(),
-                    first_party,
-                },
-                &typed,
-                diagnostic,
-            );
-            assert_eq!(
-                *typed.0.lock().unwrap(),
-                *as_json.0.lock().unwrap(),
-                "{diagnostic:?}, first party {first_party}"
-            );
-        }
     }
 }
 

@@ -43,8 +43,9 @@ where
     C: busbar_contract::conn::PollConns + ?Sized + 'static,
 {
     use busbar_contract::conn::{ConnId, InstanceId, LocatedTarget, NeedId, OpenDesc, OwnedHead};
-    use std::task::Context;
 
+    let evidence = Arc::clone(table);
+    let empty_message = Arc::clone(table);
     let (locate, open, write, read) = (
         Arc::clone(table),
         Arc::clone(table),
@@ -78,11 +79,15 @@ where
                 write.write(caller, conn, bytes, end, text)
             },
         ),
-        poll_read: Box::new(
-            move |caller: InstanceId, conn: ConnId, cx: &mut Context<'_>, buf: &mut [u8]| {
-                read.poll_read(caller, conn, cx, buf)
-            },
-        ),
+        write_empty_message: Box::new(move |caller, conn, text| {
+            empty_message.write_empty_message(caller, conn, text)
+        }),
+        poll_read_fields: Box::new(move |caller, conn, cx, buf, fields| {
+            read.poll_read_fields(caller, conn, cx, buf, fields)
+        }),
+        failed_before_send: Box::new(move |caller, conn| {
+            failed_before_send(|each| evidence.attempt_evidence(caller, conn, each))
+        }),
         failure_cause: Box::new(move |caller: InstanceId, conn: ConnId| {
             cause.failure_cause(caller, conn)
         }),
@@ -92,6 +97,24 @@ where
         close_code: Box::new(move |caller: InstanceId, conn: ConnId| code.close_code(caller, conn)),
         close: Box::new(move |caller: InstanceId, conn: ConnId| close.close(caller, conn)),
     })
+}
+
+/// Whether every attempt sent zero bytes and the evidence includes a terminal attempt.
+fn failed_before_send(
+    evidence: impl FnOnce(&mut dyn FnMut(busbar_contract::conn::AttemptEvidence)),
+) -> bool {
+    use busbar_contract::conn::{AttemptEnd, Sent};
+
+    let mut all_unsent = true;
+    let mut terminal = false;
+    evidence(&mut |attempt| {
+        all_unsent &= attempt.sent == Sent::None;
+        terminal = matches!(
+            attempt.end,
+            AttemptEnd::Failed | AttemptEnd::AtProxy | AttemptEnd::Local
+        );
+    });
+    terminal && all_unsent
 }
 
 pub fn install(connector: Arc<Connector>) -> Result<&'static Arc<Connector>, Arc<Connector>> {

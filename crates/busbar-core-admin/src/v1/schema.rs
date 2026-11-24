@@ -243,7 +243,7 @@ pub struct RotatedKeyView {
 
 /// `GET /keys/{id}/usage`: the key's all-time attribution counters (a 1.5.0 key bucket accrues in
 /// the `total` window; limits live on the bound group's own windows) plus the fraction of the
-/// tightest `requests`/`tokens` limit across the group chain remaining (`null` = no such limit).
+/// tightest `requests` or unit limit across the group chain remaining (`null` = no such limit).
 #[derive(Serialize, JsonSchema)]
 pub struct KeyMeteringView {
     pub id: String,
@@ -258,9 +258,9 @@ pub struct KeyMeteringView {
     /// in force when it was earned, plus the flat per-request fee), in minor units (hundredths of
     /// the cost unit), as a JSON integer truncated toward zero from the exact sum.
     pub spend_cents: i64,
-    /// Exact scale-6 decimal quantity, serialized as a JSON number.
-    #[schemars(with = "f64", extend("x-busbar-count-scale" = 6))]
-    pub tokens: busbar_contract::count::Count,
+    /// The key's count of each sum a plane declares, in the unit list's order, under the name the
+    /// plane declares it.
+    pub units: Vec<crate::v1::contract::UnitCountView>,
     pub requests: u64,
     pub rate_headroom: Option<f64>,
 }
@@ -424,19 +424,17 @@ pub struct AdminAuthPutView {
     pub note: String,
 }
 
-/// `GET /hooks/{name}/schema`: the hook's self-described settings JSON Schema (proxied over the
-/// `describe` wire message), or `null` when the hook/transport does not answer.
+/// `GET /hooks/{name}/schema` returns the settings JSON Schema from the configured hook's plugin
+/// registry entry. The schema is null when no usable declaration is available.
 #[derive(Serialize, JsonSchema)]
 pub struct HookSchemaView {
     pub name: String,
-    /// The hook's settings JSON Schema verbatim (an arbitrary JSON object), or `null`.
+    /// The settings JSON Schema as stored in the registry, or null.
     pub schema: Option<serde_json::Value>,
 }
 
-/// `GET /plugins/{name}/schema`: the generalized, all-kinds sibling of [`HookSchemaView`].
-/// Carries `trust`/`source`/`schema_error` on top of
-/// `{name, schema}` so busbar-ui never has to infer trust state or the describe/manifest
-/// precedence rule from context; the server always picks exactly one source and reports which.
+/// `GET /plugins/{file}/schema` returns a settings schema from the current registry or a named
+/// installed archive. It also reports schema errors, trust, and the source of the response.
 #[derive(Serialize, JsonSchema)]
 pub struct PluginSchemaView {
     /// Ownership metadata; lifecycle settings schemas do not replace authored input grammar.
@@ -460,13 +458,9 @@ pub struct PluginSchemaView {
     pub schema_error: Option<String>,
     /// The signed image trust object; presence is distinct from verified signer evidence.
     pub trust: crate::v1::contract::PluginTrustView,
-    /// `"describe"` when a currently-loaded `kind: hook` answered its live `describe` wire
-    /// message; `"statement"` for a linked plugin; `"manifest"` for a dropped-in plugin
-    /// (its signed Statement schema, or the legacy manifest fallback); "installed_archive" for
-    /// an explicit archive lookup bound to the returned archive_sha256. source=linked_statement
-    /// requests read the startup cache and return "statement" here. Lets
-    /// busbar-ui explain "why does this form look different from what I expected" without
-    /// implementing the describe/manifest precedence rule itself.
+    /// `"statement"` for a linked registry entry, `"manifest"` for a dropped-in registry entry
+    /// or manifest inspection, and `"installed_archive"` for an explicit archive lookup
+    /// bound to the returned archive_sha256. A configured hook uses its module’s registry entry.
     pub source: String,
     /// Present for explicit installed_archive lookup; a bare archive filename.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -499,13 +493,8 @@ pub struct HookDesiredStatus {
     pub settings_version: u64,
 }
 
-/// The REPORTED settings side of `hooks/{name}/status`: what the hook says it is actually running
-/// (present only when the hook answered `status`).
-///
-/// KEY NAMES only, and for a sharper reason than the desired side: the reported bag is the hook's
-/// ECHO of the SECRET-RESOLVED settings busbar pushed it, i.e. the PLAINTEXT of every `SecretRef`,
-/// and this read is reachable at READ-ONLY admin scope. `null` when the hook answered `status` but
-/// reported no settings.
+/// The reported settings shape is retained in the schema. Native hooks do not echo running
+/// settings, so this response field is null.
 #[derive(Serialize, JsonSchema)]
 pub struct HookReportedStatus {
     /// Sorted KEY NAMES of the observed settings bag, never its values.
@@ -513,18 +502,16 @@ pub struct HookReportedStatus {
     pub settings_version: Option<u64>,
 }
 
-/// `GET /hooks/{name}/status`, the hook's OBSERVED state: desired vs reported settings with a
-/// `drift` verdict, plus the hook's self-reported metrics. `reported`/`drift` are `null` and `note`
-/// is present when the hook did not answer (fail-open); `metrics` is invariantly an array.
+/// `GET /hooks/{name}/status` returns the hook's desired settings metadata and recorded metrics.
+/// Native hooks do not echo running settings. `reported` and `drift` are null, `drift_keys` is
+/// empty, and `note` explains the unavailable settings.
 #[derive(Serialize, JsonSchema)]
 pub struct HookStatusView {
     pub name: String,
     pub desired: HookDesiredStatus,
     pub reported: Option<HookReportedStatus>,
     pub drift: Option<bool>,
-    /// The DESIRED settings KEY NAMES the hook is not actually running: the actionable half of
-    /// `drift`, carrying names this body already serves and no value from either bag. Invariantly an
-    /// array (empty on the no-answer branch, where no drift is known).
+    /// Always empty because running settings are unavailable.
     pub drift_keys: Vec<String>,
     /// Validated + bounded self-reported metrics; each entry carries `{name, type, value}` and, when
     /// the hook sent them, optional `labels`/`quantiles`/`estimated`/`ci_low`/`ci_high`/`help`/
@@ -544,9 +531,9 @@ pub struct HookStatusView {
     #[schemars(schema_with = "hook_status_metrics_schema")]
     pub metrics: Vec<serde_json::Value>,
     pub as_of: u64,
-    /// Always `"live"` (the read is a live transport query).
+    /// Always `"live"`. The response uses current core configuration and recorded metrics.
     pub source: String,
-    /// A short human note present only on the fail-open (no-answer) branch.
+    /// A note explaining that native hooks do not echo running settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }

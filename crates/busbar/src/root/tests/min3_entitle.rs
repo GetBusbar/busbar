@@ -2,8 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! ENTITLE judges a grant the way request admission does (ONE-PATH step 3, ARCH-DECISIONS 7): deny
-//! by default, and a grant the data path admits is the grant ENTITLE answers yes to. `pool` is the
-//! kind every build declares, so these run without a plane loaded.
+//! by default, and a grant the data path admits is the grant ENTITLE answers yes to. Core declares no
+//! kind of its own: each test declares `pool` as the plane whose root term is `pools` would (its
+//! describe's `D_CHECKED_KIND`), so these run without a plane image loaded.
 
 use std::time::Instant;
 
@@ -42,6 +43,7 @@ fn identity(subject: &str) -> Reply {
 
 /// A registry holding `key` under [`SUBJECT`], and nothing else.
 fn grants_of(key: VirtualKey) -> CoreGrants {
+    busbar_kernel::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let key = Arc::new(VirtualKey {
         id: SUBJECT.to_owned(),
         ..key
@@ -172,6 +174,7 @@ fn seat_services() -> Services {
 
 #[test]
 fn the_seat_answers_entitle_from_the_standing_re_check_it_is_given() {
+    busbar_kernel::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let key = Arc::new(VirtualKey {
         id: SUBJECT.to_owned(),
         ..scoped(&[("pool", "gpt-x")])

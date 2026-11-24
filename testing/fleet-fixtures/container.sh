@@ -63,5 +63,14 @@ if (obj.get("Config", {}).get("Labels") or {}).get("dev.getbusbar.fixture.owner"
 print(obj["Id"])
 PY
 )" || return 1
-  [ -z "$id" ] || docker rm -f -v "$id" >/dev/null
+  [ -z "$id" ] || python3 -I - "$id" <<'PYREMOVE'
+import subprocess, sys
+try:
+    result = subprocess.run(["docker", "rm", "-f", "-v", sys.argv[1]], timeout=30,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+except (OSError, subprocess.TimeoutExpired):
+    raise SystemExit("fixture-container: bounded removal failed") from None
+if result.returncode:
+    raise SystemExit("fixture-container: container removal failed")
+PYREMOVE
 }

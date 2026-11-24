@@ -654,7 +654,10 @@ impl GovState {
         }
         let (at, events): (Vec<usize>, Vec<RecoveryEvent>) = events.into_iter().unzip();
         let mut kept = Vec::with_capacity(at.len());
-        let mut results = self.keep_recovery_events(&events).await.into_iter();
+        let mut results = self
+            .keep_recovery_events(&events, &vec![false; events.len()])
+            .await
+            .into_iter();
         for at in at {
             match results.next() {
                 Some(Ok(())) => kept.push(at),

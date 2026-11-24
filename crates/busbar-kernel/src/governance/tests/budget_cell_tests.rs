@@ -9,7 +9,7 @@ fn prune_dead_models_drops_only_zero_token_fully_flushed_entries() {
     let tok = |n: u64| -> std::collections::BTreeMap<String, u64> {
         let mut m = std::collections::BTreeMap::new();
         if n != 0 {
-            m.insert(busbar_contract::records::UNIT_INPUT.to_string(), n);
+            m.insert(busbar_contract::test_units::UNIT_INPUT.to_string(), n);
         }
         m
     };
@@ -106,7 +106,7 @@ fn fractional_counts_remain_exact_through_debt_and_mixed_scale_hydration() {
     let mut cell = BudgetCell::fresh(0);
     cell.accrue_raw("model", era, &units).unwrap();
     cell.accrue_raw("model", era, &units).unwrap();
-    assert_eq!(cell.total_tokens(), Count::parse("2.000002").unwrap());
+    assert_eq!(cell.unit_total("tokens"), Count::parse("2.000002").unwrap());
     let plain = cell.unflushed();
     assert_eq!(plain.lanes[0].scale, COUNT_SCALE);
     assert_eq!(plain.lanes[0].usage_units["input"], 2_000_002);
@@ -139,7 +139,7 @@ fn fractional_counts_remain_exact_through_debt_and_mixed_scale_hydration() {
         ..Default::default()
     };
     let hydrated = durable_cell("", aggregate, era_row, 0).unwrap();
-    assert_eq!(hydrated.total_tokens(), whole_count(3));
+    assert_eq!(hydrated.unit_total("tokens"), whole_count(3));
     assert_eq!(hydrated.requests, 3);
     assert_eq!(hydrated.billable_requests, 3);
     assert_eq!(hydrated.fee_eras.dated(), &[(BudgetEra::from(era), 3)]);
@@ -280,7 +280,7 @@ fn model_cell_new_refuses_only_an_unnamed_lane_with_no_count() {
     let none = std::collections::BTreeMap::new;
     let one = || {
         std::collections::BTreeMap::from([(
-            busbar_contract::records::UNIT_INPUT.to_string(),
+            busbar_contract::test_units::UNIT_INPUT.to_string(),
             Count::ONE,
         )])
     };
@@ -309,7 +309,7 @@ fn model_cell_new_refuses_only_an_unnamed_lane_with_no_count() {
 fn an_all_zero_accrual_interns_no_row() {
     let mut cell = BudgetCell::fresh(0);
     let zero = std::collections::BTreeMap::from([(
-        busbar_contract::records::UNIT_INPUT.to_string(),
+        busbar_contract::test_units::UNIT_INPUT.to_string(),
         Count::ZERO,
     )]);
     cell.accrue_raw("", RawRateEra::legacy(0), &zero).unwrap();

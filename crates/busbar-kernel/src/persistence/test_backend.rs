@@ -38,8 +38,11 @@ pub struct State {
     pub pause_next_read: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 pub struct Backend {
+    pub fail_next_scan: AtomicBool,
     pub state: Mutex<State>,
     pub lose_reply: AtomicBool,
+    pub fail_read_after_apply: AtomicBool,
+    pub fail_next_read: AtomicBool,
     pub hang: AtomicBool,
     /// The next commit is answered as unknown *without* applying, and its operation is bound to
     /// other bytes, so a retry of that exact attempt is decided `OpIdConflict`: provably never
@@ -54,6 +57,9 @@ impl Default for Backend {
         Self {
             state: Mutex::default(),
             lose_reply: AtomicBool::new(false),
+            fail_read_after_apply: AtomicBool::new(false),
+            fail_next_read: AtomicBool::new(false),
+            fail_next_scan: AtomicBool::new(false),
             hang: AtomicBool::new(false),
             never_applies: AtomicBool::new(false),
             refuse_next: AtomicBool::new(false),
@@ -74,6 +80,9 @@ impl PersistenceBackend for Backend {
     }
     fn read(&self, request: Arc<Read>) -> Call<'_, ReadResult> {
         Box::pin(async move {
+            if self.fail_next_read.swap(false, Ordering::SeqCst) {
+                return Err(Failure::Refused);
+            }
             let (hang, pause) = {
                 let mut state = self.state.lock().unwrap();
                 let width = request.addresses.len();
@@ -144,6 +153,9 @@ impl PersistenceBackend for Backend {
     }
     fn scan(&self, request: Arc<Scan>) -> Call<'_, busbar_contract::persistence::Page> {
         Box::pin(async move {
+            if self.fail_next_scan.swap(false, Ordering::SeqCst) {
+                return Err(Failure::Unavailable);
+            }
             let state = self.state.lock().unwrap();
             let generation = state
                 .generations
@@ -166,6 +178,9 @@ impl PersistenceBackend for Backend {
                 }
                 bytes += at.key.len() + value.expose(&seal).len();
                 if rows.len() == request.max_items || bytes > request.max_bytes {
+                    if rows.is_empty() {
+                        return Err(Failure::Refused);
+                    }
                     more = true;
                     break;
                 }
@@ -276,6 +291,9 @@ impl PersistenceBackend for Backend {
             state
                 .receipts
                 .insert(candidate.id.operation, prepared.fingerprint());
+            if self.fail_read_after_apply.swap(false, Ordering::SeqCst) {
+                self.fail_next_read.store(true, Ordering::SeqCst);
+            }
             if self.lose_reply.swap(false, Ordering::SeqCst) {
                 return Err(Failure::Unknown);
             }

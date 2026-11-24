@@ -37,17 +37,19 @@ fn a_serving_gateway_logs_to_stderr_and_writes_nothing_to_stdout() {
 
     let stdout_path = dir.join("stdout.log");
     let stderr_path = dir.join("stderr.log");
-    let mut child = Command::new(common::boot::exe())
-        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
-        .env_remove("BUSBAR_PROVIDERS")
-        .env_remove("RUST_LOG")
-        .arg("--log")
-        .arg("info")
-        .stdin(Stdio::null())
-        .stdout(std::fs::File::create(&stdout_path).unwrap())
-        .stderr(std::fs::File::create(&stderr_path).unwrap())
-        .spawn()
-        .expect("spawn busbar");
+    let mut child = common::boot::Reap(
+        Command::new(common::boot::exe())
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env_remove("BUSBAR_PROVIDERS")
+            .env_remove("RUST_LOG")
+            .arg("--log")
+            .arg("info")
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(&stdout_path).unwrap())
+            .stderr(std::fs::File::create(&stderr_path).unwrap())
+            .spawn()
+            .expect("spawn busbar"),
+    );
     let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap_or_default();
 
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -111,17 +113,19 @@ fn a_bad_log_flag_and_a_set_rust_log_warn_once_and_the_node_serves_at_info() {
     .unwrap();
 
     let stderr_path = dir.join("stderr.log");
-    let mut child = Command::new(common::boot::exe())
-        .arg("--log")
-        .arg("debgu")
-        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
-        .env_remove("BUSBAR_PROVIDERS")
-        .env("RUST_LOG", "trace,secret-looking-value")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(std::fs::File::create(&stderr_path).unwrap())
-        .spawn()
-        .expect("spawn busbar");
+    let mut child = common::boot::Reap(
+        Command::new(common::boot::exe())
+            .arg("--log")
+            .arg("debgu")
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env_remove("BUSBAR_PROVIDERS")
+            .env("RUST_LOG", "trace,secret-looking-value")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&stderr_path).unwrap())
+            .spawn()
+            .expect("spawn busbar"),
+    );
     let read = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
 
     let deadline = Instant::now() + Duration::from_secs(30);

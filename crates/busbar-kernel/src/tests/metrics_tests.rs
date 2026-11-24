@@ -126,7 +126,7 @@ async fn test_scrape_gauges_key_spend_and_remaining() {
                     scale: 0,
                     lane: "m".to_string(),
                     usage_units: std::collections::BTreeMap::from([(
-                        busbar_contract::records::UNIT_INPUT.to_string(),
+                        busbar_contract::test_units::UNIT_INPUT.to_string(),
                         5000i128,
                     )]),
                 }],
@@ -167,10 +167,14 @@ async fn test_scrape_gauges_key_spend_and_remaining() {
     assert!(
         out.iter()
             .flat_map(|family| &family.samples)
-            .any(|sample| sample.name == KEY_TOKENS_TOTAL
-                && sample.labels == [("key".to_string(), key.id.clone())]
+            .any(|sample| sample.name == KEY_UNITS_TOTAL
+                && sample.labels
+                    == [
+                        ("key".to_string(), key.id.clone()),
+                        ("unit".to_string(), "tokens".to_string())
+                    ]
                 && sample.value == "5000"),
-        "the seeded key's tokens gauge must carry its actual value; got:\n{out:?}"
+        "the seeded key's unit gauge must carry its actual value; got:\n{out:?}"
     );
 
     assert!(
@@ -284,10 +288,10 @@ async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
         "",
         "gpt-5",
         &std::collections::BTreeMap::from([
-            (busbar_contract::records::UNIT_INPUT.to_string(), 100u64),
-            (busbar_contract::records::UNIT_OUTPUT.to_string(), 40),
-            (busbar_contract::records::UNIT_CACHE_READ.to_string(), 7),
-            (busbar_contract::records::UNIT_CACHE_WRITE.to_string(), 3),
+            (busbar_contract::test_units::UNIT_INPUT.to_string(), 100u64),
+            (busbar_contract::test_units::UNIT_OUTPUT.to_string(), 40),
+            (busbar_contract::test_units::UNIT_CACHE_READ.to_string(), 7),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE.to_string(), 3),
         ]),
         1_700_000_000,
     );
@@ -302,7 +306,7 @@ async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
         .iter()
         .flat_map(|family| &family.samples)
         .find(|sample| {
-            sample.name == BUCKET_TOKENS
+            sample.name == BUCKET_UNITS
                 && sample
                     .labels
                     .iter()
@@ -314,9 +318,9 @@ async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
                 && sample
                     .labels
                     .iter()
-                    .any(|(label, value)| label == "tier" && value == "input")
+                    .any(|(label, value)| label == "unit" && value == "tokens")
         })
-        .unwrap_or_else(|| panic!("key-bucket input-tier series missing: {out:?}"));
+        .unwrap_or_else(|| panic!("key-bucket unit series missing: {out:?}"));
     assert!(
         key_line
             .labels
@@ -324,11 +328,11 @@ async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
             .any(|(label, value)| label == "team" && value == "growth"),
         "mint labels echo onto metric series: {key_line:?}"
     );
-    assert!(key_line.value == "100", "input tier value: {key_line:?}");
+    assert!(key_line.value == "150", "the sum's value: {key_line:?}");
     assert!(
         out.iter()
             .flat_map(|family| &family.samples)
-            .any(|sample| sample.name == BUCKET_TOKENS
+            .any(|sample| sample.name == BUCKET_UNITS
                 && sample
                     .labels
                     .iter()
@@ -344,8 +348,8 @@ async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
                 && sample
                     .labels
                     .iter()
-                    .any(|(label, value)| label == "tier" && value == "output")),
-        "group-bucket token series missing: {out:?}"
+                    .any(|(label, value)| label == "unit" && value == "tokens")),
+        "group-bucket unit series missing: {out:?}"
     );
     assert!(
         out.iter()
@@ -414,7 +418,7 @@ async fn test_key_gauge_limit_truncation() {
                         scale: 0,
                         lane: "m".to_string(),
                         usage_units: std::collections::BTreeMap::from([(
-                            busbar_contract::records::UNIT_INPUT.to_string(),
+                            busbar_contract::test_units::UNIT_INPUT.to_string(),
                             10i128,
                         )]),
                     }],
@@ -485,7 +489,7 @@ async fn gov_with_n_keys(n: usize) -> Arc<GovState> {
                         scale: 0,
                         lane: "m".to_string(),
                         usage_units: std::collections::BTreeMap::from([(
-                            busbar_contract::records::UNIT_INPUT.to_string(),
+                            busbar_contract::test_units::UNIT_INPUT.to_string(),
                             1i128,
                         )]),
                     }],
@@ -643,8 +647,8 @@ fn phase_cells_survive_actual_pending_and_failed_recorder_installation() {
     if failing {
         metrics::set_global_recorder(metrics::NoopRecorder).unwrap();
     }
-    // The member set label is the bound fallback plane's word (D298).
-    crate::test_hooks::bind_metric_words_plane();
+    // The member set label is the word of the plane the series names (D287, D298).
+    crate::test_hooks::bind_metric_words_plane_as("synthetic");
     let phase = crate::telemetry::histogram_slot(
         crate::telemetry::REQUEST_PHASE_DURATION,
         &[
@@ -802,7 +806,7 @@ fn money_gauge_bytes_are_the_1_5_5_bytes() {
         }
     }
     for (i, &v) in counts.iter().enumerate() {
-        for family in [KEY_TOKENS_TOTAL, BUCKET_TOKENS] {
+        for family in [KEY_UNITS_TOTAL, BUCKET_UNITS] {
             let old = format!("vk_pin24_old_t{i}");
             let new = format!("vk_pin24_new_t{i}");
             metrics::gauge!(family, "key" => old.clone()).set(v as f64);
@@ -847,7 +851,7 @@ async fn seed_viewed_key(store: &CoreStore, id: &str, input: u64) -> VirtualKey 
             scale: 0,
             lane: "m".to_string(),
             usage_units: std::collections::BTreeMap::from([(
-                busbar_contract::records::UNIT_INPUT.to_string(),
+                busbar_contract::test_units::UNIT_INPUT.to_string(),
                 i128::from(input),
             )]),
         }],
@@ -856,13 +860,17 @@ async fn seed_viewed_key(store: &CoreStore, id: &str, input: u64) -> VirtualKey 
     key
 }
 
-fn priced_at(input_utok: f64, fee: i64) -> crate::cost::CostBasis {
+/// `input` at `input_nanos` nano-units per unit, `output` and `cache_read` at 0, `cache_write` at the
+/// input rate.
+fn priced_at(input_nanos: u64, fee: i64) -> crate::cost::CostBasis {
     let card = std::collections::BTreeMap::from([(
         "m".to_string(),
-        crate::config::RateEntryCfg {
-            input_utok,
-            ..Default::default()
-        },
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, input_nanos),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, input_nanos),
+        ]),
     )]);
     crate::cost::CostBasis::resolve_parts(Some(&card), fee, &Default::default())
 }
@@ -901,7 +909,7 @@ async fn a_scrape_reprices_only_the_buckets_whose_facts_moved() {
     for id in ids {
         keys.push(seed_viewed_key(store.as_ref(), id, 10_000).await);
     }
-    let cost = priced_at(100.0, 0);
+    let cost = priced_at(100_000, 0);
 
     money::refresh_governance_gauges(&gov, &cost, crate::store::now())
         .await
@@ -927,7 +935,7 @@ async fn a_scrape_reprices_only_the_buckets_whose_facts_moved() {
     gov.try_admit(&cost, &keys[0], "", now)
         .expect("an uncapped key admits");
     let units = std::collections::BTreeMap::from([(
-        busbar_contract::records::UNIT_INPUT.to_string(),
+        busbar_contract::test_units::UNIT_INPUT.to_string(),
         5_000u64,
     )]);
     gov.record_usage(&cost, &keys[0], "", "m", &units, now);
@@ -950,7 +958,7 @@ async fn a_scrape_reprices_only_the_buckets_whose_facts_moved() {
         &snapshot().expect("the actual recorder is installed"),
         "vk_view_b",
     );
-    let swapped_cost = priced_at(300.0, 0);
+    let swapped_cost = priced_at(300_000, 0);
     money::refresh_governance_gauges(&gov, &swapped_cost, crate::store::now())
         .await
         .unwrap();
@@ -1062,10 +1070,10 @@ gauge_plane!(
     "gauge-fallback",
     true,
     &[
-        gauge_class("input", crate::plane_driver::registry::TOKEN_FAMILY),
-        gauge_class("output", crate::plane_driver::registry::TOKEN_FAMILY),
-        gauge_class("cache_read", crate::plane_driver::registry::TOKEN_FAMILY),
-        gauge_class("cache_write", crate::plane_driver::registry::TOKEN_FAMILY),
+        gauge_class("input", "token"),
+        gauge_class("output", "token"),
+        gauge_class("cache_read", "token"),
+        gauge_class("cache_write", "token"),
         gauge_class("search_units", "units"),
     ]
 );
@@ -1075,14 +1083,8 @@ gauge_plane!(
     "gauge-audio",
     false,
     &[
-        gauge_class(
-            "audio_tokens_in",
-            crate::plane_driver::registry::TOKEN_FAMILY
-        ),
-        gauge_class(
-            "audio_tokens_out",
-            crate::plane_driver::registry::TOKEN_FAMILY
-        ),
+        gauge_class("audio_tokens_in", "token"),
+        gauge_class("audio_tokens_out", "token"),
         gauge_class("audio_seconds_in", "duration"),
     ]
 );
@@ -1132,14 +1134,13 @@ async fn bucket_token_and_spend_gauges_are_the_1_5_5_lines() {
     let gov = gov_with_key(key.clone()).await;
     let card = std::collections::BTreeMap::from([(
         "m".to_string(),
-        crate::config::RateEntryCfg {
-            input_utok: 100.0,
-            units: std::collections::BTreeMap::from([(
-                "search_units".to_string(),
-                busbar_kernel_ledger::cost::UnitRate::from_whole_micros(0).expect("0 is a rate"),
-            )]),
-            ..Default::default()
-        },
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 100_000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 100_000),
+            ("search_units", 0),
+        ]),
     )]);
     let cost = crate::cost::CostBasis::resolve_parts(Some(&card), 0, &Default::default());
     gov.record_usage(
@@ -1159,47 +1160,27 @@ async fn bucket_token_and_spend_gauges_are_the_1_5_5_lines() {
         .unwrap();
     let out = snapshot().expect("the actual recorder is installed");
     let needle = "vk_gauge_bytes";
-    assert_eq!(
-        samples_of(&out, BUCKET_TOKENS, needle),
-        [
-            busbar_contract::export_calls::Sample {
-                name: "busbar_bucket_tokens".to_string(),
-                labels: vec![
-                    ("bucket".to_string(), "vk_gauge_bytes".to_string()),
-                    ("model".to_string(), "m".to_string()),
-                    ("tier".to_string(), "cache_read".to_string())
-                ],
-                value: "0".to_string()
-            },
-            busbar_contract::export_calls::Sample {
-                name: "busbar_bucket_tokens".to_string(),
-                labels: vec![
-                    ("bucket".to_string(), "vk_gauge_bytes".to_string()),
-                    ("model".to_string(), "m".to_string()),
-                    ("tier".to_string(), "cache_write".to_string())
-                ],
-                value: "0".to_string()
-            },
-            busbar_contract::export_calls::Sample {
-                name: "busbar_bucket_tokens".to_string(),
-                labels: vec![
-                    ("bucket".to_string(), "vk_gauge_bytes".to_string()),
-                    ("model".to_string(), "m".to_string()),
-                    ("tier".to_string(), "input".to_string())
-                ],
-                value: "10000".to_string()
-            },
-            busbar_contract::export_calls::Sample {
-                name: "busbar_bucket_tokens".to_string(),
-                labels: vec![
-                    ("bucket".to_string(), "vk_gauge_bytes".to_string()),
-                    ("model".to_string(), "m".to_string()),
-                    ("tier".to_string(), "output".to_string())
-                ],
-                value: "7".to_string()
-            },
+    // The 1.5.5 per-class `tier` family is retired (BREAKING-RELEASE): the generic family has one
+    // series per unit of the one list the lane holds a count of, the plane's sum and its classes
+    // alike, each under the name its plane declares.
+    let bucket_line = |unit: &str, value: &str| busbar_contract::export_calls::Sample {
+        name: "busbar_bucket_units".to_string(),
+        labels: vec![
+            ("bucket".to_string(), "vk_gauge_bytes".to_string()),
+            ("model".to_string(), "m".to_string()),
+            ("unit".to_string(), unit.to_string()),
         ],
-        "the fallback plane's token series are 1.5.5's, line for line; got:\n{out:?}"
+        value: value.to_string(),
+    };
+    assert_eq!(
+        samples_of(&out, BUCKET_UNITS, needle),
+        [
+            bucket_line("input", "10000"),
+            bucket_line("output", "7"),
+            bucket_line("search_units", "3"),
+            bucket_line("tokens", "10007"),
+        ],
+        "every unit the fallback lane holds a count of, line for line; got:\n{out:?}"
     );
     assert_eq!(
         samples_of(&out, KEY_SPEND_CENTS, needle),
@@ -1210,14 +1191,23 @@ async fn bucket_token_and_spend_gauges_are_the_1_5_5_lines() {
         }],
         "10,000 input tokens at 100 micro-units each is 100 cents; got:\n{out:?}"
     );
+    let key_line = |unit: &str, value: &str| busbar_contract::export_calls::Sample {
+        name: "busbar_key_units_total".to_string(),
+        labels: vec![
+            ("key".to_string(), "vk_gauge_bytes".to_string()),
+            ("unit".to_string(), unit.to_string()),
+        ],
+        value: value.to_string(),
+    };
     assert_eq!(
-        samples_of(&out, KEY_TOKENS_TOTAL, needle),
-        [busbar_contract::export_calls::Sample {
-            name: "busbar_key_tokens_total".to_string(),
-            labels: vec![("key".to_string(), "vk_gauge_bytes".to_string())],
-            value: "10007".to_string()
-        }],
-        "the key's token total counts the token family only; got:\n{out:?}"
+        samples_of(&out, KEY_UNITS_TOTAL, needle),
+        [
+            key_line("input", "10000"),
+            key_line("output", "7"),
+            key_line("search_units", "3"),
+            key_line("tokens", "10007"),
+        ],
+        "the key's sum counts only the sum's member classes; got:\n{out:?}"
     );
 }
 
@@ -1264,28 +1254,30 @@ async fn bucket_token_gauges_follow_the_lane_planes_declared_token_classes() {
         .await
         .unwrap();
     let out = snapshot().expect("the actual recorder is installed");
-    let tiers: Vec<(String, String)> = samples_of(&out, BUCKET_TOKENS, "vk_gauge_audio")
+    let units: Vec<(String, String)> = samples_of(&out, BUCKET_UNITS, "vk_gauge_audio")
         .iter()
         .map(|sample| {
             (
                 sample
                     .labels
                     .iter()
-                    .find(|(label, _)| label == "tier")
-                    .expect("a tier label")
+                    .find(|(label, _)| label == "unit")
+                    .expect("a unit label")
                     .1
                     .clone(),
                 sample.value.clone(),
             )
         })
         .collect();
+    // The fixed token classification is retired: every unit the lane's plane ledgers is a unit by
+    // its own name, and the fallback plane's sum adds nothing on another plane's lane.
     assert_eq!(
-        tiers,
+        units,
         [
+            ("audio_seconds_in".to_string(), "4".to_string()),
             ("audio_tokens_in".to_string(), "9".to_string()),
-            ("audio_tokens_out".to_string(), "0".to_string()),
         ],
-        "the lane's plane's token classes, and only those; got:\n{out:?}"
+        "the units the lane holds, and only those; got:\n{out:?}"
     );
 }
 

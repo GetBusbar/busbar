@@ -1,5 +1,5 @@
 ---
-title: "BUSBAR-3127: A plane section's failover pool is invalid"
+title: "BUSBAR-3127: A plane section's member set is invalid"
 description: "What Busbar error BUSBAR-3127 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-3127
 ---
@@ -14,24 +14,24 @@ BUSBAR-3127: <detail>. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3127
 
 ## What it means
 
-A failover pool inside a plane section (`tools.pools`, `agents.pools`, ...) cannot fail over as written: it has fewer than two members or more than the breaker's lane table holds, it shares its name with a registration, it names a member twice, a member belongs to another plane or is not defined, a member sits in two pools, or a `repeatable:` entry is empty.
+A member set in a plane section (at a set path the plane declares) is not one its walk can be built from: under a set key the plane declared, the key holds no map of named sets, a set is no map, writes no `members:` list, has a `member_granted` that is neither true nor false, or a `breaker:` block with a field the breaker does not have; a member's `tier` is neither a word nor an unsigned integer that fits u32; one set name is held by two of the plane's set paths; a set writes a key core does not read and the plane's schema does not state; a set writes `hooks:`, which no section set honours; or a set shares its name with a registration of the section, or a member is another plane's registration or no registration of the section.
 
 ## How to fix it
 
-Fix the pool the message names: list two or more distinct members defined in the same plane section, give the pool its own name, and keep each registration in at most one pool.
+Fix the member set the message names: write it under the set path the plane declares as `<name>: { members: [..] }`, name only members registered in the same plane section, give the set its own name, and attach ordering and gating hooks through the section's `hooks:`.
 
 ## Example
 
 ```text
-tools:
-  pools:
-    search: { members: [brave] }
+<root term>:
+  <set key>:
+    search: { members: [missing] }
 ```
 
 Busbar reports:
 
 ```text
-BUSBAR-3127: tools.search: a failover pool needs at least TWO members (it has 1). A pool with one member has nowhere to fail over to, so it changes nothing; remove it or add the second registration. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3127
+BUSBAR-3127: <root term>: member group `search`: member `missing` names no registration of the `<root term>:` section. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3127
 ```
 
 ---

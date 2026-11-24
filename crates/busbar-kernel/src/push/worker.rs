@@ -35,16 +35,19 @@ pub async fn run(
     let wake = queue.waker(&who.caller());
     let mut failed_reads = 0;
     loop {
-        let wait = match once(&queue, &who, &sink).await {
+        let wait = match once(&queue, &who, &sink, async |round| {
+            report(&who, round);
+            for finished in &round.finished {
+                outcome::audit(&who.caller(), finished);
+                if let Some(driver) = &driver {
+                    driver.push_outcome(finished).await;
+                }
+            }
+        })
+        .await
+        {
             Ok((round, next)) => {
                 failed_reads = 0;
-                report(&who, &round);
-                for finished in &round.finished {
-                    outcome::audit(&who.caller(), finished);
-                    if let Some(driver) = &driver {
-                        driver.push_outcome(finished).await;
-                    }
-                }
                 match next {
                     // Due now, yet the round moved nothing (a row another writer holds): the store is asked
                     // again on its own schedule rather than at once.
@@ -75,13 +78,17 @@ pub async fn run(
 }
 
 /// One round, then how long until the next one is due.
-async fn once(
+pub(super) async fn once(
     queue: &StorePushQueue,
     who: &Namespace,
     sink: &ConnectorPushSink,
+    completed: impl std::ops::AsyncFnOnce(&Round),
 ) -> Result<(Round, Option<Duration>), RecordsDenied> {
     let caller = who.caller();
     let round = queue.deliver_due(&caller, sink).await?;
+    // The completed round owns outcomes for rows already removed. Hand them off
+    // before the independent scheduling read can fail or be cancelled.
+    completed(&round).await;
     let next = queue.next_due(&caller).await?;
     Ok((round, next))
 }

@@ -192,6 +192,11 @@ pub struct InstanceBudget {
 }
 
 impl InstanceBudget {
+    /// Another generation, unit, link or outstanding charge retains this instance account.
+    pub fn is_shared(&self) -> bool {
+        Arc::strong_count(&self.account) > 1
+    }
+
     /// One actual admitted unit. Clones retain this account; constructing another is not admission.
     pub fn unit(&self) -> UnitBudget {
         let scope = Scope {
@@ -490,5 +495,20 @@ impl StorageAccount for ChannelStorage {
             },
             Class::General,
         );
+    }
+}
+
+#[cfg(test)]
+mod retained_instance_tests {
+    use super::ChannelBudget;
+
+    #[test]
+    fn draining_unit_keeps_an_instance_account_live() {
+        let account = ChannelBudget::new().instance();
+        assert!(!account.is_shared());
+        let unit = account.unit();
+        assert!(account.is_shared());
+        drop(unit);
+        assert!(!account.is_shared());
     }
 }

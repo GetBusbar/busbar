@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Busbar Inc and contributors
 #
 # Script-driver cell for the PB-71 `documented` family: README.md:188-192's container one-liner
-# (`docker run --rm -p 8080:8080 -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN getbusbar/busbar`) boots the
+# (`docker run --rm -p 127.0.0.1:8080:8080 -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN_SHA256 getbusbar/busbar`) boots the
 # EXACT shipped default config (`docker/config.yaml`, byte-for-byte except the `listen:` port, which
 # is rewritten off 8080 so the recorder never fights another test for that port) with only the two
 # named env vars set, and answers /healthz — proving the file this repo ships is not merely a
@@ -48,7 +48,7 @@ step() { eff="$(jq -c --arg k "$1" --arg v "$2" '. + {($k): $v}' <<<"$eff")"; }
 fail() { jq -n --argjson st "$1" --argjson eff "$eff" --arg body "$2" '{status:$st, headers:{}, body:$body, effects:($eff + {harness_error: $body})}' >"$RAW/captured.json"; exit 0; }
 
 ( exec env BUSBAR_CONFIG="$W/config.yaml" BUSBAR_PROVIDERS="$W/providers.yaml" \
-    ANTHROPIC_KEY=unused BUSBAR_ADMIN_TOKEN=shadow-oracle-admin RUST_LOG=warn "$BIN" ) \
+    ANTHROPIC_KEY=unused BUSBAR_ADMIN_TOKEN_SHA256=63629a15e682bffdf640d8a7a41c9e10d3b93a0a7d029a8d2ad3d2148a5bc09b RUST_LOG=warn "$BIN" ) \
   >"$W/stdout.log" 2>"$W/stderr.log" &
 pid=$!; track_pid $pid
 if wait_for_http "http://127.0.0.1:${LP}/healthz" 30; then

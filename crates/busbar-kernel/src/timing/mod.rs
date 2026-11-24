@@ -119,18 +119,8 @@ mod imp {
         crate::store::monotonic_ns()
     }
 
-    /// One method's accumulated stats. `count`/`total_ns`/`min_ns`/`max_ns` are exact; the histogram
-    /// gives coarse p50/p99. No heap per sample — a fixed `[u64; 65]` of bucket hit counts.
-    ///
-    /// The buckets are `u64`, the same width as `count`, and that is not spare capacity. They were
-    /// `u32` while `count` was already `u64`, so a hot method whose samples cluster in one bucket
-    /// overflows a bucket long before it overflows the count — at roughly a million samples a second
-    /// on one thread, in about seventy minutes. This crate is debug-only by design, and in a debug
-    /// build that overflow is an arithmetic PANIC inside `record`, i.e. the measurement kills the
-    /// request it was measuring. In release it silently wraps, and `percentile` then walks the whole
-    /// histogram without its cumulative sum ever reaching a `target` derived from the exact `u64`
-    /// count, so p50 and p99 both collapse to `max_ns` with nothing saying they are wrong. `merge`
-    /// folds the per-thread histograms with the same `+=` and had the same exposure.
+    /// One method's accumulated stats. `count`, `total_ns`, `min_ns` and `max_ns` track
+    /// exact values. The summary estimates quantiles, which are clamped to the recorded range.
     #[derive(Clone)]
     pub(crate) struct MethodStat {
         pub(crate) count: u64,
@@ -267,8 +257,16 @@ mod imp {
             1 => false,
             _ => {
                 let on = env_says_on();
-                ENABLED.store(if on { 2 } else { 1 }, Ordering::Relaxed);
-                on
+                // The environment supplies the default only while the gate is unresolved.
+                match ENABLED.compare_exchange(
+                    0,
+                    if on { 2 } else { 1 },
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => on,
+                    Err(current) => current == 2,
+                }
             }
         }
     }

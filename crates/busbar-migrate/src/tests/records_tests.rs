@@ -377,7 +377,7 @@ fn a_run_killed_after_a_page_resumes_with_no_duplicate_and_no_gap() {
     mem.crash_at.set(None);
     let report = run(&mem, &inputs).unwrap().unwrap();
     assert_eq!(mem.natives.borrow().len(), 5001);
-    assert_eq!(report.rows[usize::from(table::KEY)], 5001 - PAGE as u64);
+    assert_eq!(report.rows[usize::from(table::KEY)], 5001);
     assert!(mem.import().is_empty());
     let natives = mem.natives.borrow();
     let Some(Native::Key(alice)) = natives.get(&format!("key/{}", self_id("alice", 1))) else {
@@ -1413,4 +1413,23 @@ fn an_unscoped_1_5_5_key_converts_to_every_item_of_the_legacy_kind_only() {
         assert!(!grants.permits(kind, "x"), "{kind}");
         assert!(!grants.reaches_every(kind), "{kind}");
     }
+}
+
+#[test]
+fn final_report_includes_committed_gateway_rows_and_headless_cells() {
+    let mem = Mem::default();
+    let mut summary = Summary {
+        physical_from: 6,
+        physical_to: 7,
+        last: ROW,
+        tags: [[0; 4]; 9],
+        headless_cells: 3,
+        ignored: 0,
+        digest: vec![0xab; 32],
+    };
+    summary.tags[usize::from(ROW)] = [4, 4, 4, 4];
+    mem.put(IMPORT_NS, SUMMARY_KEY.to_vec(), summary.encode().to_vec());
+    let report = run(&mem, &NONE).unwrap().unwrap();
+    assert_eq!(report.legacy_rows, 4);
+    assert_eq!(report.headless_cells, 3);
 }

@@ -676,7 +676,14 @@ async fn native_cost_terms_price_exact_lanes_and_keep_unpriced_expectations() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sync_native_calls_do_not_block_each_others_deadlines() {
-    struct Slow;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    struct Slow {
+        entered: Arc<tokio::sync::Notify>,
+        release: Mutex<mpsc::Receiver<()>>,
+        finished: Arc<AtomicBool>,
+    }
     impl HookPort for Slow {
         fn points(&self) -> u32 {
             1 << abi::POINT_ROUTE
@@ -685,22 +692,48 @@ async fn sync_native_calls_do_not_block_each_others_deadlines() {
             0
         }
         fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
-            std::thread::sleep(Duration::from_millis(150));
+            self.entered.notify_one();
+            let released = self
+                .release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+            self.finished.store(true, Ordering::Release);
+            released.expect("the test releases the slow hook");
             HookCall::Done(Ok(abstain()))
         }
     }
     let fixture = Fixture::new();
-    let mut slow = configured(Arc::new(Slow), PromptAccess::No, UserAccess::No);
-    Arc::get_mut(&mut slow).unwrap().timeout = Duration::from_millis(15);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let finished = Arc::new(AtomicBool::new(false));
+    let (release, waiting) = mpsc::channel();
+    let mut slow = configured(
+        Arc::new(Slow {
+            entered: entered.clone(),
+            release: Mutex::new(waiting),
+            finished: finished.clone(),
+        }),
+        PromptAccess::No,
+        UserAccess::No,
+    );
+    Arc::get_mut(&mut slow).unwrap().timeout = Duration::from_millis(250);
     let spy = Arc::new(Spy {
         facts: 0,
         seen: Mutex::default(),
     });
     let fast = configured(spy.clone(), PromptAccess::No, UserAccess::No);
     let projection = Projection::default();
-    let (slow_result, fast_result) = tokio::join!(
-        fixture.invoke(&slow, &projection),
-        fixture.invoke(&fast, &projection)
+    let (slow_result, fast_result) = tokio::join!(fixture.invoke(&slow, &projection), async {
+        tokio::time::timeout(Duration::from_secs(2), entered.notified())
+            .await
+            .expect("the slow hook entered");
+        fixture.invoke(&fast, &projection).await
+    });
+    let was_blocked = !finished.load(Ordering::Acquire);
+    let _ = release.send(());
+    assert!(
+        was_blocked,
+        "both results arrived while the slow hook waited"
     );
     assert!(matches!(slow_result, Err(call::Failed::Port)));
     assert!(fast_result.is_ok());

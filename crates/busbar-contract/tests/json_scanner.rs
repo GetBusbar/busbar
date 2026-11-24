@@ -31,7 +31,7 @@ fn an_empty_pointer_names_the_whole_document() {
 #[test]
 fn a_truncated_document_asks_for_more_rather_than_answering() {
     let whole = br#"{"a": {"b": "value"}, "lane": "gold"}"#;
-    for cut in 1..whole.len() - 1 {
+    for cut in 1..whole.len() {
         match resolve_pointer(&whole[..cut], "/lane") {
             Resolved::NeedMore => {}
             Resolved::Missing => {
@@ -45,7 +45,7 @@ fn a_truncated_document_asks_for_more_rather_than_answering() {
 }
 
 #[test]
-fn escapes_are_decoded_on_both_sides_without_allocating_anything() {
+fn escapes_are_decoded_on_both_sides() {
     let body = "{\"a/b\": 1, \"c~d\": 2, \"e\\\"f\": 3, \"g\u{e9}h\": 4}".as_bytes();
     assert_eq!(found(body, "/a~1b"), b"1");
     assert_eq!(found(body, "/c~0d"), b"2");

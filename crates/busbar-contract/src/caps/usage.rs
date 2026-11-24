@@ -8,7 +8,7 @@ use crate::caps::step::MeterClassId;
 use crate::caps::token::Grant;
 use crate::ClassDirection;
 
-/// The most lines one unit's usage report may carry. A bound, not a guess: the record the journal
+/// The most lines one unit's usage report may carry. The journal record enforces this bound.
 pub use crate::MAX_USAGE_LINES;
 
 /// Where in a decoded payload a locator found its value.
@@ -76,7 +76,7 @@ pub enum QuantitySource {
 }
 
 impl QuantitySource {
-    /// Whether the kernel derived this figure itself, rather than reading it from something
+    /// Whether the kernel derived this figure from its own measurements or counts.
     pub fn is_kernel_derived(&self) -> bool {
         matches!(
             self,
@@ -87,7 +87,7 @@ impl QuantitySource {
         )
     }
 
-    /// Whether this figure was reported by somebody other than the kernel, and therefore wants a
+    /// Whether this figure came from a locator, a transport, or a plane.
     pub fn is_reported(&self) -> bool {
         !self.is_kernel_derived()
     }
@@ -152,10 +152,8 @@ impl Usage {
         {
             return Err(UsageError::InvalidCount);
         }
-        Ok(Usage {
-            lines,
-            estimated: false,
-        })
+        let estimated = lines.iter().any(|line| line.estimated);
+        Ok(Usage { lines, estimated })
     }
 
     /// Report the kernel's own floor, because the destination reported nothing.
@@ -176,7 +174,7 @@ impl Usage {
             .expect("report validated the exact total")
     }
 
-    /// Whether this is the kernel's floor rather than a reported figure.
+    /// Whether the report includes an estimated quantity or was produced as a kernel floor.
     pub fn is_estimated(&self) -> bool {
         self.estimated
     }

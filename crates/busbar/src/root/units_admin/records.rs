@@ -858,7 +858,17 @@ pub(crate) struct Scanned {
     pub(crate) first: Option<u64>,
 }
 
-/// SCAN FORWARD FROM `at`: at most [`RECORDS_SCAN_BOUND`] sealed records, stopping at `limit`
+impl Scanned {
+    /// Certificates also consume an audit position. A gap in the unit rows alone
+    /// cannot expire a cursor when the native journal supplies its retention floor.
+    pub(crate) fn expired(&self, view: &dyn AuditView, next: u64) -> Option<u64> {
+        view.retained_from()
+            .or(self.first)
+            .filter(|&floor| floor > next)
+    }
+}
+
+/// SCAN FORWARD FROM `at`: at most [`RECORDS_SCAN_BOUND`] journal positions, stopping at `limit`
 /// matches or at the head. `Err(())` when the store did not answer.
 pub(crate) async fn scan(
     view: &dyn AuditView,
@@ -867,16 +877,15 @@ pub(crate) async fn scan(
     at: u64,
     head: u64,
 ) -> Result<Scanned, ()> {
+    let mut at = at.max(view.retained_from().unwrap_or(at));
+    let end = head.min(at.saturating_add(RECORDS_SCAN_BOUND));
     let mut out = Scanned {
         items: Vec::new(),
         next: at,
         first: None,
     };
-    let mut scanned = 0u64;
-    let mut at = at;
-    while scanned < RECORDS_SCAN_BOUND && out.items.len() < query.limit && at < head {
-        let room = (RECORDS_SCAN_BOUND - scanned).min(AUDIT_RING as u64);
-        let to = at.saturating_add(room - 1).min(head - 1);
+    while out.items.len() < query.limit && at < end {
+        let to = at.saturating_add(AUDIT_RING as u64 - 1).min(end - 1);
         let mut read = Read::Unavailable;
         let (items, next) = (&mut out.items, &mut out.next);
         let limit = query.limit;
@@ -891,7 +900,6 @@ pub(crate) async fn scan(
                     break;
                 }
                 first.get_or_insert(record.seq);
-                scanned += 1;
                 *next = record.seq.saturating_add(1);
                 let (unit, priceable) = project(record, planes);
                 if filters.admits(&unit) {
@@ -922,25 +930,59 @@ pub(crate) async fn scan(
 /// THE SEEK (C1): the first position `p` with `arrived_at_ms(p) >= from_ms`, by binary search
 /// over positions with point reads, outside the scan bound. A backward clock step still yields
 /// such a boundary; the feed serves everything from it on.
-pub(crate) async fn seek(view: &dyn AuditView, from_ms: u64, head: u64) -> u64 {
+pub(crate) async fn seek(view: &dyn AuditView, from_ms: u64, head: u64) -> Result<u64, ()> {
     let (mut lo, mut hi) = (1u64, head);
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        let mut arrived = None;
+        let mut arrived = Err(());
         view.read_window(mid, mid, &mut |_chain, records| {
             arrived = records
-                .and_then(|records| records.iter().find(|r| r.seq == mid))
-                .map(arrived_at_ms);
+                .ok_or(())
+                .map(|records| records.iter().find(|r| r.seq == mid).map(arrived_at_ms));
         })
         .await;
-        match arrived {
+        match arrived? {
             Some(ms) if ms < from_ms => lo = mid + 1,
             Some(_) => hi = mid,
-            // A position not retained is before every retained one: search above it.
-            None => lo = mid + 1,
+            // Certificates use positions without a unit. Resolve the missing midpoint
+            // against the nearest preceding retained unit, then resume binary search.
+            None => match preceding_unit(view, lo, mid).await? {
+                Some((seq, ms)) if ms >= from_ms => hi = seq,
+                _ => lo = mid + 1,
+            },
         }
     }
-    lo
+    Ok(lo)
+}
+
+/// Find the nearest unit in [lo, end), skipping certificate-only windows.
+async fn preceding_unit(
+    view: &dyn AuditView,
+    lo: u64,
+    mut end: u64,
+) -> Result<Option<(u64, u64)>, ()> {
+    loop {
+        let floor = lo.max(view.retained_from().unwrap_or(lo));
+        if end <= floor {
+            return Ok(None);
+        }
+        let start = end.saturating_sub(AUDIT_RING as u64).max(floor);
+        let mut found = Err(());
+        view.read_window(start, end - 1, &mut |_chain, records| {
+            found = records.ok_or(()).map(|records| {
+                records
+                    .iter()
+                    .filter(|row| row.seq >= start && row.seq < end)
+                    .max_by_key(|row| row.seq)
+                    .map(|row| (row.seq, arrived_at_ms(row)))
+            });
+        })
+        .await;
+        if let Some(unit) = found? {
+            return Ok(Some(unit));
+        }
+        end = start;
+    }
 }
 
 fn json_answer(status: u16, body: Vec<u8>) -> AdminAnswer {
@@ -949,6 +991,17 @@ fn json_answer(status: u16, body: Vec<u8>) -> AdminAnswer {
         headers: vec![("content-type".to_string(), "application/json".to_string())],
         body,
     }
+}
+
+fn expired_cursor_answer(node: u64, first: u64) -> AdminAnswer {
+    let oldest = Cursor { node, next: first }.encode();
+    refused(
+        410,
+        "invalid_request",
+        Some("cursor_expired"),
+        "the cursor's position is no longer retained",
+        Some(("oldest_available", oldest.as_str())),
+    )
 }
 
 fn refused(
@@ -1003,6 +1056,9 @@ pub(crate) async fn records_answer(
             Some(("attribute", name.as_str())),
         );
     }
+    // Arm before capturing the head: a run confirmed after that snapshot must wake the wait.
+    let mut pulse = std::pin::pin!(records_pulse().notified());
+    let _ = pulse.as_mut().enable();
     let (node, head) = bounds(view);
     let cursor = match query.cursor.as_deref().map(Cursor::decode) {
         None => None,
@@ -1028,27 +1084,18 @@ pub(crate) async fn records_answer(
     };
     let start = match (cursor, query.from_ms) {
         (Some(cursor), _) => cursor.next,
-        (None, Some(from_ms)) => seek(view, from_ms, head).await,
+        (None, Some(from_ms)) => match seek(view, from_ms, head).await {
+            Ok(start) => start,
+            Err(()) => return refused(503, "unavailable", None, "the chain did not answer", None),
+        },
         (None, None) => 1,
     };
-    // Armed before the scan, so a run confirmed between the scan and the wait still wakes it.
-    let mut pulse = std::pin::pin!(records_pulse().notified());
-    let _ = pulse.as_mut().enable();
     let mut scanned = match scan(view, planes, &query, start, head).await {
         Ok(scanned) => scanned,
         Err(()) => return refused(503, "unavailable", None, "the chain did not answer", None),
     };
-    if let (Some(cursor), Some(first)) = (cursor, scanned.first) {
-        if first > cursor.next {
-            let oldest = Cursor { node, next: first }.encode();
-            return refused(
-                410,
-                "invalid_request",
-                Some("cursor_expired"),
-                "the cursor's position is no longer retained",
-                Some(("oldest_available", oldest.as_str())),
-            );
-        }
+    if let Some(first) = cursor.and_then(|cursor| scanned.expired(view, cursor.next)) {
+        return expired_cursor_answer(node, first);
     }
     let mut head = head;
     if query.wait > 0 && scanned.items.is_empty() && scanned.next >= head {
@@ -1059,6 +1106,11 @@ pub(crate) async fn records_answer(
             Ok(scanned) => scanned,
             Err(()) => return refused(503, "unavailable", None, "the chain did not answer", None),
         };
+        if cursor.is_some() {
+            if let Some(first) = scanned.expired(view, at) {
+                return expired_cursor_answer(node, first);
+            }
+        }
     }
     let items = priced(scanned.items);
     let page = RecordsPage {

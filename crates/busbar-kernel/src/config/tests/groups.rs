@@ -83,6 +83,7 @@ fn selected_rule_ids_are_unique_across_metrics_in_each_group() {
 
 #[test]
 fn the_unknown_field_list_is_1_5_5s() {
+    crate::tests::bind_llm_plane();
     let got = refusal("{ requests: 1, per: day, bogus: 1 }");
     assert!(
         got.contains(
@@ -112,6 +113,7 @@ fn the_no_metric_key_refusal_is_1_5_5s() {
 
 #[test]
 fn the_expecting_line_is_1_5_5s() {
+    crate::tests::bind_llm_plane();
     let got = refusal("requests");
     assert!(
         got.contains(
@@ -219,6 +221,7 @@ fn declare_sum(name: &str) {
 
 #[test]
 fn a_declared_sum_is_a_limit_metric_and_round_trips() {
+    crate::tests::bind_llm_plane();
     declare_sum("gadget_points");
     let parsed: LimitCfg =
         busbar_contract::yaml::from_str("{ gadget_points: 50, per: minute }").unwrap();
@@ -263,6 +266,7 @@ fn a_1_5_5_limit_writes_back_byte_identically() {
 
 #[test]
 fn an_undeclared_unit_name_is_refused_as_an_unknown_key() {
+    crate::tests::bind_llm_plane();
     let got = refusal("{ gizmo_points: 5, per: hour }");
     assert!(
         got.contains(
@@ -275,6 +279,7 @@ fn an_undeclared_unit_name_is_refused_as_an_unknown_key() {
 
 #[test]
 fn a_sum_named_like_a_setting_key_never_takes_the_setting_key() {
+    crate::tests::bind_llm_plane();
     // `pool` is a valid sum name to the declaration, but in a limit map it stays the scope key.
     declare_sum("pool");
     let parsed: LimitCfg =
@@ -370,6 +375,7 @@ fn a_budget_of_no_declared_unit_is_refused_listing_the_units() {
 
 #[test]
 fn a_budget_of_a_unit_validates_its_exhaustion_settings_as_money_does() {
+    crate::tests::bind_llm_plane();
     declare_budget_unit();
     let got = refusal("{ budget: 5, of: widget_points, per: day, on_exhaust: downgrade }");
     assert!(got.contains("requires `downgrade_to: <pool>`"), "{got}");

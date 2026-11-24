@@ -34,6 +34,14 @@ enum It {
             busbar_plugin_abi::fallback_usage::EstimateValue,
         )],
     ),
+    /// [`It::Prepared`] stated for attempt `n`: a retry's preparation names its own attempt.
+    PreparedAt(
+        u32,
+        &'static [(
+            &'static str,
+            busbar_plugin_abi::fallback_usage::EstimateValue,
+        )],
+    ),
     /// UP_NEW: opens upstream exchange `n` on the session's current target.
     UpNew(u32),
     UpMethod,
@@ -44,6 +52,8 @@ enum It {
     UpCarrier(u32),
     AttemptUsage,
     SelectedResource,
+    /// [`It::SelectedResource`] stated for attempt `n`.
+    SelectedResourceAt(u32),
     ResourceEcho,
     Respond(u16),
     Header(&'static str, &'static [u8]),
@@ -68,8 +78,12 @@ enum It {
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
     for it in items {
         sink(match it {
-            It::Prepared(entries) => {
+            It::Prepared(entries) | It::PreparedAt(_, entries) => {
                 use busbar_plugin_abi::fallback_usage as wire;
+                let attempt = match it {
+                    It::PreparedAt(attempt, _) => *attempt,
+                    _ => 1,
+                };
                 let mut records = busbar_plugin_abi::records::Reply::new();
                 let entries: Vec<_> = entries
                     .iter()
@@ -81,7 +95,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 wire::write_prepared_estimates(
                     &mut records,
                     wire::SelectedResource {
-                        attempt: 1,
+                        attempt,
                         exchange: 0,
                         resource: "configured",
                     },
@@ -118,9 +132,12 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                     source: busbar_plugin_abi::fallback_usage::UsageSource::Reported,
                 })
             }
-            It::SelectedResource => {
+            It::SelectedResource | It::SelectedResourceAt(_) => {
                 PlaneOut::SelectedResource(busbar_plugin_abi::fallback_usage::SelectedResource {
-                    attempt: 1,
+                    attempt: match it {
+                        It::SelectedResourceAt(attempt) => *attempt,
+                        _ => 1,
+                    },
                     exchange: 0,
                     resource: "configured",
                 })
@@ -1680,6 +1697,10 @@ mod ticks {
         }
         assert!(!task.is_finished(), "a ticking plane's task runs on");
         task.abort();
+        assert!(task
+            .await
+            .expect_err("a ticking plane's task must be aborted")
+            .is_cancelled());
 
         for none in [None, Some(0)] {
             let (silent, plane) = seat(none);
@@ -1689,6 +1710,7 @@ mod ticks {
                 task.is_finished(),
                 "a plane declaring {none:?} has no tick task: it returns at once"
             );
+            task.await.expect("a plane without a period exits normally");
             assert_eq!(
                 plane.ticks.load(Ordering::SeqCst),
                 0,
@@ -2223,4 +2245,32 @@ fn a_data_unit_issues_once_after_a_successful_walk_for_its_own_verified_caller_o
         assert!(!once.data_issue(&answer, caller, &rows), "{what}");
         assert_eq!(rows.taken(), [refused_row], "{what}: audited");
     }
+}
+
+#[test]
+fn rounding_audits_only_classes_stated_in_this_answer() {
+    let mut first = super::Answer::default();
+    first.usage.push(super::UsageItem {
+        class: "first".into(),
+        amount: 35,
+        scale: 7,
+        source: busbar_plugin_abi::plane::SRC_REPORTED,
+    });
+    first.audit_session_rounding(1);
+    assert_eq!(first.audits.len(), 1);
+    let mut second = super::Answer::default();
+    second.audit_session_rounding(1);
+    assert!(second.audits.is_empty());
+    second.usage.push(super::UsageItem {
+        class: "second".into(),
+        amount: 25,
+        scale: 7,
+        source: busbar_plugin_abi::plane::SRC_REPORTED,
+    });
+    second.audit_session_rounding(1);
+    assert_eq!(second.audits.len(), 1);
+    assert_eq!(
+        second.audits[0].resource,
+        crate::cold::plane_driver::rounded_class_resource(1, "second")
+    );
 }

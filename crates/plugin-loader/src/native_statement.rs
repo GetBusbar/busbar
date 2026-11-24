@@ -12,9 +12,9 @@
 //! sections and no URL-scheme claims (no describe tag states either), no door needs (a native
 //! image's egress is its describe's, judged at open), no kind tail, no extensions and no answers.
 //! `max_inflight` is zero (the empty declaration's; the host bounds in-flight calls itself). The
-//! settings schema is the describe's D_SCHEMA as admission accepted it, as public JSON: a
-//! Statement's schema is authoritative (`Manifest::settings_schema_text`), so the rendering
-//! carries it.
+//! rendering carries the admitted D_SCHEMA as public JSON when present.
+//! `Manifest::settings_schema_text` prefers the Statement schema and falls back to the legacy
+//! manifest schema when the Statement contains none.
 
 //! The rendering itself is [`crate::sign::native_statement`]: pack signs it, manifest validation
 //! and admission rebuild it and compare byte for byte.

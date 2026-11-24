@@ -44,17 +44,49 @@ BIG_PATH=/big
 BIG_BYTES=300000
 PER_CASE_TIMEOUT=5
 
-mkdir -p "$OUT"
+mkdir -p "$OUT" || exit 1
 say() { printf 'h2: %s\n' "$*" >&2; }
 PIDS=()
 CONTAINER=""
-cleanup() {
-  local p
-  for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
-  [ -n "$CONTAINER" ] && docker rm -f "$CONTAINER" >/dev/null 2>&1
-  return 0
+remove_control() {
+  [ -n "$CONTAINER" ] || return 0
+  python3 -I - "$CONTAINER" <<'PYREMOVE'
+import subprocess, sys
+try:
+    result = subprocess.run(["docker", "rm", "-f", sys.argv[1]], timeout=30,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+except (OSError, subprocess.TimeoutExpired):
+    raise SystemExit(1)
+raise SystemExit(result.returncode)
+PYREMOVE
+  local rc=$?
+  if [ "$rc" -eq 0 ]; then CONTAINER=""; fi
+  return "$rc"
 }
-trap cleanup EXIT
+cleanup() {
+  local p active n failed=0
+  active=" $(jobs -pr | tr '\n' ' ') "
+  for p in "${PIDS[@]:-}"; do
+    [ -n "$p" ] || continue
+    case "$active" in *" $p "*) kill "$p" 2>/dev/null || true ;; esac
+  done
+  for p in "${PIDS[@]:-}"; do
+    [ -n "$p" ] || continue
+    case "$active" in *" $p "*)
+      n=0
+      while kill -0 "$p" 2>/dev/null && [ "$n" -lt 40 ]; do sleep 0.1; n=$((n+1)); done
+      kill -KILL "$p" 2>/dev/null || true
+      n=0
+      while kill -0 "$p" 2>/dev/null && [ "$n" -lt 40 ]; do sleep 0.1; n=$((n+1)); done
+      if kill -0 "$p" 2>/dev/null; then say "child $p could not be reaped"; failed=1; continue; fi
+      ;;
+    esac
+    wait "$p" 2>/dev/null || true
+  done
+  remove_control || { say "control container cleanup failed: $CONTAINER"; failed=1; }
+  return "$failed"
+}
+trap 'cleanup_status=$?; cleanup || { [ "$cleanup_status" -ne 0 ] || cleanup_status=1; }; exit "$cleanup_status"' EXIT
 
 # fetch_h2spec: the pinned h2spec on H2SPEC, or return 1.
 fetch_h2spec() {
@@ -86,8 +118,26 @@ free_port() {
 
 # h2spec_run <port> <path> <report>: the full generic+http2+hpack battery over TLS, JUnit to <report>.
 h2spec_run() {
+  # Only evidence created by this invocation may be judged.
+  rm -f "$3" "$3.log" || return 1
   "$H2SPEC" -t -k -h 127.0.0.1 -p "$1" -P "$2" -o "$PER_CASE_TIMEOUT" -j "$3" >"$3.log" 2>&1
   local rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+    say "h2spec instrument exited $rc; refusing its report"
+    return 1
+  fi
+  if [ "$rc" -eq 1 ]; then
+    # Exit 1 is valid only for a newly written report naming case failures.
+    python3 -I - "$3" <<'PYREPORT' || return 1
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except (OSError, ET.ParseError):
+    raise SystemExit(1)
+raise SystemExit(0 if any(c.find("failure") is not None or c.find("error") is not None
+                         for c in root.iter("testcase")) else 1)
+PYREPORT
+  fi
   # h2spec's own account of what failed, in the check's log.
   sed -n '/^Failures:/,$p' "$3.log" | head -120 >&2
   [ -s "$3" ] || tail -5 "$3.log" >&2
@@ -127,7 +177,7 @@ leg_control() {
   h2spec_run "$port" "$BIG_PATH" "$d/report.xml" || { LEG_REASON="h2spec wrote no report against the control"; return 1; }
   python3 -I "$PARSER" --report "$d/report.xml" --role control --baseline "$HERE/baselines/nghttpd-control.json" --out "$OUT/control.json" >&2
   local rc=$?
-  docker rm -f "$CONTAINER" >/dev/null 2>&1; CONTAINER=""
+  remove_control || { LEG_REASON="control container removal failed"; return 1; }
   LEG_REASON="$(python3 -I -c "import json;print(json.load(open('$OUT/control.json'))['reason'])")"
   return $rc
 }
@@ -203,6 +253,7 @@ PY
 }
 
 main() {
+  rm -f "$OUT/control.json" "$OUT/negative.json" "$OUT/subject.json" "$OUT/verdict.json" || return 1
   fetch_h2spec || { write_verdict fail true "h2spec v$H2SPEC_VERSION could not be fetched and verified on this host"; return 1; }
   local c_ok=0 n_ok=0 s_ok=0 c_why n_why s_why
   LEG_REASON=""; leg_control && c_ok=1; c_why="$LEG_REASON"
@@ -213,7 +264,7 @@ main() {
   say "subject: $([ $s_ok = 1 ] && echo PASS || echo FAIL): $s_why"
   local reason="control: $c_why | negative control: $n_why | subject: $s_why"
   if [ $c_ok = 1 ] && [ $n_ok = 1 ] && [ $s_ok = 1 ]; then
-    write_verdict pass true "$reason"; return 0
+    write_verdict pass true "$reason" || return 1; return 0
   fi
   write_verdict fail true "$reason"; return 1
 }

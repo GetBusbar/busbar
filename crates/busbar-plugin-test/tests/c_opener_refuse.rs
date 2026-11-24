@@ -663,6 +663,15 @@ mod fixed_piece {
 
     #[tokio::test]
     async fn actual_native_reply_crosses_the_real_saturated_channel_writer() {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            saturated_channel_writer_arm(),
+        )
+        .await
+        .expect("saturated channel writer fixture exceeded its deadline");
+    }
+
+    async fn saturated_channel_writer_arm() {
         use busbar_contract::secure::SecureVec;
         use busbar_kernel::channels::budget::{ChannelBudget, Claim, REPLY_BYTES, UNIT_BYTES};
         use busbar_kernel::channels::frame::{Framing, MAX_MESSAGE};

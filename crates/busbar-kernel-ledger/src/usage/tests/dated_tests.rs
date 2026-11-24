@@ -478,7 +478,7 @@ fn exact_provenance_missing_entry_and_overflow_still_refuse() {
             &live,
             Some(DatedHistory::of(&history))
         ),
-        Err(MoneyError::NoRateCardInForce { at })
+        Err(MoneyError::UnresolvedRateEra { era: missing, at })
     );
     let expensive = rate_card(1.0, 0).with_unit_rates([(LaneClass::new("m", "input"), u64::MAX)]);
     let history = History::opening(expensive.clone(), 0);

@@ -413,6 +413,34 @@ async fn checkpoint_persist_opens_no_journal_replay() {
     stop(&book);
 }
 
+#[tokio::test]
+async fn batch_recovery_appends_and_locates_each_distinct_original() {
+    let fixture = ActualStore::new();
+    let store = fixture.open().await;
+    let host = format!(
+        "unit-checkpoint-batch-{}",
+        hex::encode(busbar_kernel::door::op_id().0)
+    );
+    let book = opened(store.clone(), &host).await;
+    let first = unit();
+    let mut second = first.clone();
+    second.id = busbar_kernel::door::op_id().0;
+    second.unit += 1;
+    for report in [&first, &second] {
+        book.sink.persist(report).await.unwrap();
+    }
+    let _gov = governor(store, &book).await;
+    for report in [&first, &second] {
+        let (_, audit) = book
+            .evidence
+            .find_audit(report.unit, 7)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(audit.what.unit_key.get(), report.unit);
+    }
+}
+
 async fn assert_recovered_audit(book: &TestBook, report: &UnitCheckpoint) {
     let (_node_seq, audit) = book
         .evidence
@@ -526,6 +554,12 @@ impl RecoverySink for LoseAppliedAck {
 
 #[tokio::test]
 async fn actual_store_terminal_replay_after_apply_before_ack_does_not_double_charge() {
+    // The count read back is the `checkpoint` plane's sum over its lane (the fixture plane's sum,
+    // declared for that plane); a plane image declares its own sum in production.
+    busbar_kernel::governance::units::install_unit_sums(vec![
+        busbar_kernel::governance::units::fixture_unit_sum("checkpoint", false),
+    ])
+    .expect("the checkpoint plane's sum installs");
     let fixture = ActualStore::new();
     let store = fixture.open().await;
     let host = format!(
@@ -662,7 +696,7 @@ async fn actual_store_terminal_replay_after_apply_before_ack_does_not_double_cha
         gov.derived_bucket_usage_async(&cost, &report.principal, "total", true, report.arrived)
             .await
             .unwrap()
-            .tokens,
+            .unit_count("tokens"),
         Count::parse("0.25").unwrap(),
         "late recovery refreshes the exact hot budget counts"
     );

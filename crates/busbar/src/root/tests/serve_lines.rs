@@ -125,7 +125,7 @@ async fn a_unit_in_flight_when_the_serve_stops_finishes_and_answers() {
         flag.store(true, std::sync::atomic::Ordering::SeqCst);
     });
     let deadline = tokio::time::Instant::now() + busbar_kernel::detached::DETACHED_DRAIN_GRACE;
-    let ended = drain_units(&mut units, deadline).await;
+    let ended = drain_units(&mut units, deadline, &IoFailure::default()).await;
     assert_eq!(ended, 0, "no unit is ended inside the grace");
     assert!(answered.load(std::sync::atomic::Ordering::SeqCst));
 }
@@ -137,7 +137,7 @@ async fn a_unit_still_running_past_the_drain_grace_is_ended() {
         tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
     });
     let deadline = tokio::time::Instant::now() + busbar_kernel::detached::DETACHED_DRAIN_GRACE;
-    let ended = drain_units(&mut units, deadline).await;
+    let ended = drain_units(&mut units, deadline, &IoFailure::default()).await;
     assert_eq!(ended, 1, "the unit past the grace is ended");
     assert!(units.is_empty());
 }
@@ -326,7 +326,10 @@ async fn eof_and_stop_retire_a_writer_stuck_in_write_or_flush() {
                 stop,
                 move |caller| {
                     *observed_failure = Some(Arc::clone(&caller.failure));
-                    caller.out.try_send(output_line(QUEUED_LINE)).unwrap();
+                    caller
+                        .out
+                        .try_send(output_line(QUEUED_LINE).into())
+                        .unwrap();
                     (
                         |_| std::future::ready(()),
                         move || {
@@ -367,8 +370,11 @@ async fn queued_lines_and_a_units_answer_drain_whole_and_in_order() {
         ProcessAdmission::new(0),
         std::future::pending::<()>(),
         |caller| {
-            caller.out.try_send(output_line(b"first")).unwrap();
-            caller.out.try_send(output_line(b"second\n")).unwrap();
+            caller.out.try_send(output_line(b"first").into()).unwrap();
+            caller
+                .out
+                .try_send(output_line(b"second\n").into())
+                .unwrap();
             (
                 move |line: OwnedInput| {
                     let caller = Arc::clone(&caller);
@@ -512,7 +518,10 @@ async fn writer_errors_and_panics_end_the_serve_without_repolling_a_finished_joi
                 std::future::pending::<()>(),
                 |caller| {
                     failure = Some(Arc::clone(&caller.failure));
-                    caller.out.try_send(output_line(QUEUED_LINE)).unwrap();
+                    caller
+                        .out
+                        .try_send(output_line(QUEUED_LINE).into())
+                        .unwrap();
                     (|_| std::future::ready(()), || {})
                 },
             ))
@@ -554,7 +563,10 @@ async fn an_existing_input_error_survives_the_output_drain_timeout() {
         std::future::pending::<()>(),
         |caller| {
             failure = Some(Arc::clone(&caller.failure));
-            caller.out.try_send(output_line(QUEUED_LINE)).unwrap();
+            caller
+                .out
+                .try_send(output_line(QUEUED_LINE).into())
+                .unwrap();
             (|_| std::future::ready(()), || {})
         },
     ))
@@ -620,19 +632,23 @@ async fn a_blocked_output_backpressures_answer_futures() {
     });
     // One line can sit in the writer and sixteen in the bounded queue. The next
     // answer must remain pending while stdout cannot make progress.
+    let mut completed = 0;
     let overflow = tokio::time::timeout(std::time::Duration::from_millis(1), async {
-        for _ in 0..18 {
+        for _ in 0..LINE_OUTPUT_QUEUE_CAPACITY + 2 {
             completions.recv().await.expect("answer completion");
+            completed += 1;
         }
     })
     .await;
     let _ = stop.send(());
     let code = service.await.unwrap();
     assert_ne!(code, 0, "the blocked writer cannot report a clean drain");
-    assert!(
-        overflow.is_err(),
-        "an unbounded output queue lets every answer complete"
+    assert_eq!(
+        completed,
+        LINE_OUTPUT_QUEUE_CAPACITY + 1,
+        "the writer and the bounded queue both accepted answers"
     );
+    assert!(overflow.is_err(), "the next answer waits for capacity");
 }
 
 #[tokio::test]
@@ -773,18 +789,32 @@ async fn closing_output_wakes_an_async_sender_blocked_on_capacity() {
     let (out, receiver) = mpsc::channel(1);
     caller.out = out;
     assert!(caller.write(b"first".to_vec()).await);
-    let pending = caller.write(b"second".to_vec());
-    tokio::pin!(pending);
-    assert!(
-        std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(
-            pending.as_mut(),
-            cx
-        )))
+    let (waiting, blocked) = tokio::sync::oneshot::channel();
+    let sender = tokio::spawn(async move {
+        let pending = caller.write(b"second".to_vec());
+        tokio::pin!(pending);
+        let mut waiting = Some(waiting);
+        std::future::poll_fn(|cx| {
+            let state = std::future::Future::poll(pending.as_mut(), cx);
+            if state.is_pending() {
+                if let Some(waiting) = waiting.take() {
+                    waiting.send(()).unwrap();
+                }
+            }
+            state
+        })
         .await
-        .is_pending()
-    );
+    });
+    let timeout = std::time::Duration::from_secs(1);
+    tokio::time::timeout(timeout, blocked)
+        .await
+        .expect("the sender waits for capacity")
+        .expect("the sender reported a pending write");
     drop(receiver);
-    assert!(!pending.await);
+    assert!(!tokio::time::timeout(timeout, sender)
+        .await
+        .expect("closing the receiver wakes the blocked sender")
+        .unwrap());
 }
 
 #[tokio::test]
@@ -1050,7 +1080,10 @@ async fn output_failure_cancels_a_global_waiter_without_local_units() {
             writer,
             std::future::pending::<()>(),
             |caller| {
-                caller.out.try_send(output_line(QUEUED_LINE)).unwrap();
+                caller
+                    .out
+                    .try_send(output_line(QUEUED_LINE).into())
+                    .unwrap();
                 (
                     |_| async {
                         panic!("a network-owned slot does not admit stdio");
@@ -1072,4 +1105,23 @@ async fn output_failure_cancels_a_global_waiter_without_local_units() {
         budget.try_enter(AdmissionClass::Data).is_ok(),
         "the cancelled waiter retained no permit"
     );
+}
+
+#[tokio::test]
+async fn a_panicked_line_returns_failure_after_input_ends() {
+    let code = run_io(
+        TEST_CARRIER,
+        &b"one\n"[..],
+        tokio::io::sink(),
+        ProcessAdmission::new(0),
+        std::future::pending::<()>(),
+        |_| {
+            (
+                |_: OwnedInput| async { panic!("fixture worker panic") },
+                || {},
+            )
+        },
+    )
+    .await;
+    assert_eq!(code, 1);
 }

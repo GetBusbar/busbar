@@ -191,10 +191,13 @@ fn expand(
             return;
         };
         if let Some(items) = node.as_array() {
-            for (index, child) in items.iter().enumerate() {
-                if head == "*" || head == &index.to_string() {
+            if head == "*" {
+                for (index, child) in items.iter().enumerate() {
                     walk(child, rest, format!("{path}/{index}"), out);
                 }
+            } else if let Some(child) = json::pointer_index(head).and_then(|index| items.get(index))
+            {
+                walk(child, rest, format!("{path}/{head}"), out);
             }
         } else if let Some(child) = node.get(head.as_str()) {
             let escaped = head.replace('~', "~0").replace('/', "~1");
@@ -338,4 +341,28 @@ pub(super) fn at<'v>(value: &'v json::Value, pointer: &str) -> Option<&'v json::
         };
     }
     Some(node)
+}
+
+#[cfg(test)]
+mod expansion_tests {
+    use super::*;
+
+    #[test]
+    fn array_positions_use_canonical_indexes_and_wildcards() {
+        let input = json::parse_value(br#"["a","b"]"#).unwrap();
+        for (pattern, expected) in [
+            ("/1", vec!["/1"]),
+            ("/01", vec![]),
+            ("/+1", vec![]),
+            ("/2", vec![]),
+            ("/*", vec!["/0", "/1"]),
+        ] {
+            let mut paths = std::collections::BTreeSet::new();
+            expand(&input, pattern, &mut paths).unwrap();
+            assert_eq!(
+                paths.iter().map(String::as_str).collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
 }

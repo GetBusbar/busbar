@@ -309,7 +309,7 @@ fn every_crossing_of_a_served_request_is_on_the_caller_thread() {
     let driver = driver(&plane);
     let budget = ProcessAdmission::with_limits(2, 64, 8);
     let served = core().block_on(driver.serve(serve_in(&budget)));
-    assert!(!matches!(served, Err(ServeError::Cancelled)));
+    assert!(matches!(served, Ok(super::Served::Refused(_))));
     let (crossings, handed) = plane.counts(std::thread::current().id());
     assert!(crossings >= 1, "the request crossed into the plane");
     assert_eq!(handed, 0, "{crossings} crossings, no thread hand-off");
@@ -327,7 +327,7 @@ fn a_panicking_crossing_ends_only_its_own_request() {
     let first = core.block_on(driver.serve(serve_in(&budget)));
     assert!(matches!(first, Err(ServeError::Cancelled)));
     let next = core.block_on(driver.serve(serve_in(&budget)));
-    assert!(!matches!(next, Err(ServeError::Cancelled)));
+    assert!(matches!(next, Ok(super::Served::Refused(_))));
     assert!(
         plane.counts(std::thread::current().id()).0 >= 2,
         "the next request crossed into the same plane"

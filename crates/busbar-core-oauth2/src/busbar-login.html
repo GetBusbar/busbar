@@ -240,8 +240,10 @@
     }
   }
   function bbCopyFallback(text, done) {
+    var ta;
+    var copied = false;
     try {
-      var ta = document.createElement('textarea');
+      ta = document.createElement('textarea');
       ta.value = text;
       ta.setAttribute('readonly', '');
       ta.style.position = 'fixed';
@@ -249,10 +251,12 @@
       document.body.appendChild(ta);
       ta.focus();
       ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-      done();
+      copied = document.execCommand('copy');
     } catch (e) { /* clipboard unavailable — leave the value visible for manual copy */ }
+    finally {
+      if (ta && ta.parentNode) ta.parentNode.removeChild(ta);
+    }
+    if (copied) done();
   }
 </script>
 </head><body><div class="stack"><div class="card">

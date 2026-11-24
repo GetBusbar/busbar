@@ -60,11 +60,29 @@ fn declared_metrics_survive_reconfigure() {
         .all(|s| s.labels.iter().all(|(k, _)| k != "plugin")));
 
     // A hook's metrics are served at SCOPE_HOOKS only.
-    recorder
+    let hook = recorder
         .declare(KindCode::Hook, "gate", &[HITS])
         .expect("declare hook");
+    assert_eq!(
+        hook.observe(1, MX_ADD, 1.0, &["hook-route"]),
+        Observed::Recorded
+    );
+    let hooks = recorder.snapshot(Scope::Hooks);
+    let hook_hits = hooks
+        .iter()
+        .find(|family| family.name == "hits_total")
+        .expect("hook family exists");
+    assert_eq!(hook_hits.samples.len(), 1);
+    assert_eq!(hook_hits.samples[0].value, Value::Counter(1.0));
     assert!(recorder
-        .snapshot(Scope::Hooks)
+        .snapshot(Scope::Metrics)
+        .iter()
+        .flat_map(|family| &family.samples)
+        .all(|sample| sample
+            .labels
+            .iter()
+            .all(|(key, value)| key != "kind" || value != "hook")));
+    assert!(hooks
         .iter()
         .flat_map(|f| &f.samples)
         .all(|s| s.labels.iter().any(|(k, v)| k == "kind" && v == "hook")));

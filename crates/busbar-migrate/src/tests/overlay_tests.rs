@@ -537,11 +537,50 @@ fn a_dead_holders_building_directory_is_swept() {
     let o = scratch.file(DEFAULT_OVERLAY_FILENAME, OVERLAY_G);
     let dead = scratch.dir().join("busbar-overlay.json.busbar-p.4194304.0");
     std::fs::create_dir(&dead).unwrap();
-    std::fs::write(dead.join(MARKER), "x").unwrap();
+    std::fs::write(dead.join(MARKER), &super::MARKER_TEXT[..5]).unwrap();
     let plan = planned(&path).unwrap();
     assert_eq!(write(&plan, &accept), Ok(Written::Stamped));
     assert!(!dead.exists());
     assert!(is_poison(&o));
+}
+
+#[test]
+fn overlay_sweep_preserves_operator_files_and_nested_directories() {
+    let scratch = Scratch::new();
+    let kept = [
+        "other.json.busbar-p.77.0",
+        "busbar-overlay.json.busbar-p.notes",
+        "busbar-overlay.json.busbar-p.77.0.notes",
+        "busbar-overlay.json.busbar-p.77.00",
+        "busbar-overlay.json.busbar-p.4294967296.0",
+        "busbar-overlay.json.busbar-p.1.18446744073709551616",
+    ];
+    for name in kept {
+        let dir = scratch.dir().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(MARKER), super::MARKER_TEXT).unwrap();
+    }
+    let nested = scratch.dir().join("busbar-overlay.json.busbar-p.77.1");
+    std::fs::create_dir_all(nested.join("notes")).unwrap();
+    std::fs::write(nested.join("notes/copy"), "operator copy").unwrap();
+    std::fs::write(nested.join(MARKER), super::MARKER_TEXT).unwrap();
+    let regular = scratch.file("busbar-overlay.json.busbar-p.77.2", "operator copy");
+    let empty = scratch.dir().join("busbar-overlay.json.busbar-p.77.3");
+    std::fs::create_dir(&empty).unwrap();
+    super::sweep(&super::Selected {
+        path: scratch.dir().join(DEFAULT_OVERLAY_FILENAME),
+        by: super::SelectedBy::Default,
+    });
+    for name in kept {
+        assert!(scratch.dir().join(name).join(MARKER).is_file());
+    }
+    assert!(nested.join(MARKER).is_file());
+    assert_eq!(
+        std::fs::read(nested.join("notes/copy")).unwrap(),
+        b"operator copy"
+    );
+    assert_eq!(std::fs::read(regular).unwrap(), b"operator copy");
+    assert!(!empty.exists());
 }
 
 // ---- (o3), (o4) a running 1.5.5 against the guard -------------------------------------------------
@@ -823,4 +862,22 @@ fn on_windows_the_file_id_changes_when_the_overlay_is_rewritten() {
     assert_eq!(rewritten.len(), OVERLAY_G.len());
     std::fs::write(&o, &rewritten).unwrap();
     assert_ne!(id(&o), read, "a rewrite of the same length");
+}
+
+#[test]
+fn a_failed_recovery_read_names_the_file_that_needs_repair() {
+    for point in [2, 5] {
+        let scratch = Scratch::new();
+        let path = scratch.deployment(BASE);
+        let o = scratch.file(DEFAULT_OVERLAY_FILENAME, OVERLAY_G);
+        killed_at(&path, point);
+        let source = if point == 2 {
+            super::sibling(&o, FOLDING_SUFFIX)
+        } else {
+            overlay_backup(&o)
+        };
+        std::fs::write(&source, b"{").unwrap();
+        let error = planned(&path).unwrap_err().to_string();
+        assert!(error.contains(&source.display().to_string()), "{error}");
+    }
 }

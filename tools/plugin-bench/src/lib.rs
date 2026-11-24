@@ -19,7 +19,7 @@ pub mod stats;
 mod store;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Barrier};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub use alloc::CountingAlloc;
@@ -235,59 +235,82 @@ fn run_with(cfg: &Config, target: &Target) -> Result<bool, String> {
 
 fn run_spec(cfg: &Config, spec: &Spec, threads: usize) -> Outcome {
     let per_thread = cfg.ops.div_ceil(threads as u64);
-    let barrier = Barrier::new(threads + 1);
     let rss_start = stats::rss_bytes();
-    let mut results: Vec<Result<Recorder, String>> = Vec::new();
-    let mut wall = Duration::ZERO;
-    let mut cpu = 0;
-    std::thread::scope(|s| {
-        let handles: Vec<_> = (0..threads)
-            .map(|t| {
-                let barrier = &barrier;
-                let spec = &spec;
-                s.spawn(move || {
-                    let made = (spec.make)(t);
-                    barrier.wait();
-                    let mut scenario = made?;
-                    let deadline = Instant::now() + cfg.budget;
-                    let mut rec = Recorder::new(
-                        spec.ops.len(),
-                        spec.primary,
-                        per_thread,
-                        deadline,
-                        threads as u64,
-                        t == 0,
-                    );
-                    while !rec.done() {
-                        scenario.unit(&mut rec)?;
+    let (results, wall) = std::thread::scope(|scope| {
+        let (ready, prepared) = mpsc::channel::<()>();
+        let mut workers = Vec::with_capacity(threads);
+        let mut starters = Vec::with_capacity(threads);
+        for t in 0..threads {
+            let ready = ready.clone();
+            let (start, signal) = mpsc::channel();
+            starters.push(start);
+            workers.push(std::thread::Builder::new().spawn_scoped(scope, move || {
+                let mut scenario = (spec.make)(t)?;
+                // Setup failure or unwind also drops this sender. The coordinator waits for
+                // every sender to drop, so a missing worker cannot strand its peers.
+                drop(ready);
+                let deadline = signal
+                    .recv()
+                    .map_err(|_| "benchmark start cancelled".to_string())?;
+                let mut rec = Recorder::new(
+                    spec.ops.len(),
+                    spec.primary,
+                    per_thread,
+                    deadline,
+                    threads as u64,
+                    t == 0,
+                );
+                let cpu0 = stats::thread_cpu_ns();
+                let mut error = None;
+                while !rec.done() {
+                    if let Err(reason) = scenario.unit(&mut rec) {
+                        error = Some(reason);
+                        break;
                     }
-                    Ok(rec)
-                })
+                }
+                let cpu1 = stats::thread_cpu_ns();
+                let cpu = (cpu0 != 0 && cpu1 >= cpu0).then(|| cpu1 - cpu0);
+                Ok((rec, cpu, error))
+            }));
+        }
+        drop(ready);
+        // Each worker owns one sender until its setup finishes.
+        let _ = prepared.recv();
+        let start = Instant::now();
+        let deadline = start + cfg.budget;
+        for worker in starters {
+            let _ = worker.send(deadline);
+        }
+        let results: Vec<Result<_, String>> = workers
+            .into_iter()
+            .map(|worker| {
+                worker
+                    .map_err(|e| format!("could not spawn benchmark worker: {e}"))?
+                    .join()
+                    .unwrap_or_else(|_| Err("a bench thread panicked".into()))
             })
             .collect();
-        barrier.wait();
-        let (c0, t0) = (stats::cpu_ns(), Instant::now());
-        for h in handles {
-            results.push(
-                h.join()
-                    .unwrap_or_else(|_| Err("a bench thread panicked".into())),
-            );
-        }
-        (wall, cpu) = (t0.elapsed(), stats::cpu_ns().saturating_sub(c0));
+        (results, start.elapsed())
     });
     let mut merged: Vec<(&'static str, OpStats)> =
         spec.ops.iter().map(|&n| (n, OpStats::default())).collect();
     let mut error = None;
     let mut stopped_by_budget = false;
+    let mut cpu = Some(0u64);
     for r in results {
         match r {
-            Ok(rec) => {
+            Ok((rec, worker_cpu, failure)) => {
+                cpu = cpu.zip(worker_cpu).map(|(total, worker)| total + worker);
+                error = error.or(failure);
                 stopped_by_budget |= rec.stopped_by_budget;
                 for (m, s) in merged.iter_mut().zip(rec.ops.iter()) {
                     m.1.merge(s);
                 }
             }
-            Err(e) => error = error.or(Some(e)),
+            Err(e) => {
+                cpu = None;
+                error = error.or(Some(e));
+            }
         }
     }
     let busy = wall.as_nanos() as f64 * threads as f64;
@@ -296,7 +319,9 @@ fn run_spec(cfg: &Config, spec: &Spec, threads: usize) -> Outcome {
         threads,
         ops: merged,
         wall,
-        off_cpu: (cpu != 0 && busy > 0.0).then(|| (1.0 - cpu as f64 / busy).clamp(0.0, 1.0)),
+        off_cpu: cpu
+            .filter(|_| busy > 0.0)
+            .map(|cpu| (1.0 - cpu as f64 / busy).clamp(0.0, 1.0)),
         rss_start,
         stopped_by_budget,
         error,
@@ -309,4 +334,44 @@ pub(crate) fn block<T>(f: impl std::future::Future<Output = T>) -> T {
         .build()
         .expect("a setup runtime")
         .block_on(f)
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+
+    struct Sample;
+    impl Scenario for Sample {
+        fn unit(&mut self, rec: &mut Recorder) -> Result<(), String> {
+            rec.time(0, || ());
+            Err("fixture error".to_owned())
+        }
+    }
+
+    #[test]
+    fn failed_setup_releases_peers_and_operation_errors_keep_samples() {
+        let cfg = Config {
+            kind: "fixture".into(),
+            ops: 10,
+            threads: vec![2],
+            budget: Duration::from_secs(10),
+            json: None,
+            only: vec![],
+            settings: None,
+        };
+        let spec = Spec {
+            name: "fixture".into(),
+            ops: vec!["sample"],
+            primary: 0,
+            make: Box::new(|index| {
+                if index == 0 {
+                    panic!("fixture setup panic");
+                }
+                Ok(Box::new(Sample))
+            }),
+        };
+        let outcome = run_spec(&cfg, &spec, 2);
+        assert!(outcome.error.is_some());
+        assert_eq!(outcome.ops[0].1.all.n, 1);
+    }
 }

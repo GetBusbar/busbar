@@ -434,6 +434,7 @@ dependencies = [
  "busbar-plugin-abi",
  "flate2",
  "hex",
+ "http-body-util",
  "schemars",
  "serde",
  "serde_json",
@@ -492,6 +493,7 @@ dependencies = [
  "form_urlencoded",
  "hex",
  "http",
+ "http-body-util",
  "oauth-as",
  "percent-encoding",
  "psl",
@@ -815,7 +817,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-models"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=d6b985950e58f917df1da4299930c47e079c9ca9#d6b985950e58f917df1da4299930c47e079c9ca9"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=1eca3f67df27f8ea80f13cc185a375bef4518619#1eca3f67df27f8ea80f13cc185a375bef4518619"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
@@ -937,6 +939,7 @@ dependencies = [
  "busbar-plugin-abi",
  "tokio",
  "tracing",
+ "zerocopy",
  "zeroize",
 ]
 

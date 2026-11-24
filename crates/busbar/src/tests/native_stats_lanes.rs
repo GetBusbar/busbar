@@ -77,6 +77,10 @@ async fn stats_reports_hard_down_with_a_public_label_and_no_dead_latch() {
         retired(&fixture.node).await;
 
         let mut operator_reason = None;
+        // DIAG-K4B-BREAKER-REASON (remove once the cause is pinned): every lane the breaker
+        // visits, so a red run says whether the hard-down was not recorded (suppressed_since
+        // None) or was recorded without the plane's reason (suppressed_since Some, reason None).
+        let mut diag_lanes: Vec<String> = Vec::new();
         for upstream in fixture
             .app
             .load()
@@ -85,13 +89,27 @@ async fn stats_reports_hard_down_with_a_public_label_and_no_dead_latch() {
             .filter_map(|seat| seat.upstream.as_ref())
         {
             upstream.lane_breakers(busbar_kernel::store::now(), &mut |lane| {
+                diag_lanes.push(format!(
+                    "set={} lane={} suppressed_since={:?} ready={} cooldown_remaining_s={} reason={:?}",
+                    lane.set,
+                    lane.lane,
+                    lane.suppressed_since,
+                    lane.ready,
+                    lane.cooldown_remaining_s,
+                    lane.reason
+                ));
                 // The breaker keys a set by its qualified id (`<plane>:pool:<n>:<name>`); match its name.
                 if lane.lane == MODEL && lane.set.rsplit(':').next() == Some(SERVING_POOL) {
                     operator_reason = lane.reason;
                 }
             });
         }
-        let operator_reason = operator_reason.expect("the breaker keeps the plane's reason");
+        eprintln!("DIAG-K4B-BREAKER-REASON lanes after the refused call: {diag_lanes:#?}");
+        let operator_reason = operator_reason.unwrap_or_else(|| {
+            panic!(
+                "the breaker keeps the plane's reason (DIAG-K4B-BREAKER-REASON lanes: {diag_lanes:#?})"
+            )
+        });
 
         let stats = client
             .get(format!("http://{addr}/stats"))
@@ -426,12 +444,13 @@ async fn test_admin_v1_pool_detail_reports_the_per_pool_breaker_cell() {
     )]);
     document["providers"] =
         json::json!({ "test-provider": { "api_key": { "file": upstream_key } } });
-    let rate = busbar_kernel::config::RateEntryCfg {
-        input_utok: 1.0,
-        output_utok: 1.0,
-        cache_write_utok: Some(1.0),
-        ..Default::default()
-    };
+    // Input, output and cache writes at 1 micro-unit (1 000 nano-units), cache reads at 0.
+    let rate = busbar_kernel::config::RateEntryCfg::of([
+        (busbar_contract::test_units::UNIT_INPUT, 1_000),
+        (busbar_contract::test_units::UNIT_OUTPUT, 1_000),
+        (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+        (busbar_contract::test_units::UNIT_CACHE_WRITE, 1_000),
+    ]);
     document["pools"] = json::json!({
         "models": { "m0": { "provider": "test-provider", "max_concurrent": 4 } },
         SERVING_POOL: { "members": [{ "model": "m0" }] },

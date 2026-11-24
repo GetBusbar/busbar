@@ -49,7 +49,8 @@ fn the_facade_and_backend_build_no_third_party_rng() {
     assert!(findings.is_empty(), "{}", findings.join("\n"));
 }
 
-/// A random source beneath the seam is named with its path, once (a `(*)` repeat is not listed again).
+/// A random source beneath the seam is named with each path that reaches it: a `(*)` repeat elides
+/// only its children, so its own edge is named (23bd28398a), and an identical finding only once.
 #[test]
 fn a_third_party_rng_beneath_the_seam_is_named_with_its_path() {
     const SEAM: &str = "0busbar-crypto v1.6.0 (/r/crates/busbar-crypto)\n\
@@ -66,6 +67,8 @@ fn a_third_party_rng_beneath_the_seam_is_named_with_its_path() {
              backend's DRBG: busbar-crypto -> dimpl -> rand -> rand_chacha",
             "rand_core v0.9.5 is built beneath busbar-crypto*, a random source outside the \
              backend's DRBG: busbar-crypto -> dimpl -> rand -> rand_chacha -> rand_core",
+            "rand_core v0.9.5 is built beneath busbar-crypto*, a random source outside the \
+             backend's DRBG: busbar-crypto -> dimpl -> rand -> rand_core",
         ]
     );
     let clean = SEAM
@@ -155,7 +158,10 @@ const TREE: &str = "0app v1.0.0 (/r/app)\n1reqwest v0.12.28\n2rustls v0.23.46\n3
 fn seam_only_crypto_built_outside_the_seam_is_named_with_its_path() {
     assert_eq!(
         seam_only_reached(TREE),
-        ["ring v0.17.14 is built outside busbar-crypto*: app -> reqwest -> rustls -> ring"]
+        [
+            "ring v0.17.14 is built outside busbar-crypto*: app -> reqwest -> rustls -> ring",
+            "ring v0.17.14 is built outside busbar-crypto*: app -> tokio -> ring"
+        ]
     );
 }
 
@@ -238,7 +244,7 @@ fn an_unrecorded_crate_fails_and_a_recorded_one_passes_and_is_listed() {
                            2postgres-protocol v0.6.12\n\
                            3hmac v0.12.1\n3sha2 v0.10.9\n\
                            1busbar-transport-example v0.1.0\n2aes v0.8.4\n\
-                           1other-plugin v0.1.0\n2hmac v0.12.1\n2ring v0.17.14\n";
+                           1other-plugin v0.1.0\n2hmac v0.12.1 (*)\n2ring v0.17.14\n";
     let recorded = recorded_exceptions(RECORDED_DENY);
     let (failures, tracked) = reached(SHIPPED, &SEAM_ONLY, "outside busbar-crypto*", &recorded);
     assert_eq!(

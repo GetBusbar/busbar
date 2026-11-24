@@ -168,3 +168,13 @@ fn dependency_sources_under_a_repository_local_cargo_home_are_not_scanned() {
     );
     assert_eq!(t.findings(), [("c/tests/a.rs".to_string(), Rule::Unsafe)]);
 }
+
+#[test]
+fn invalid_source_reports_the_path_and_an_incomplete_scan() {
+    let t = Tree::new("invalid-source", &[("c/tests/example.rs", "")]);
+    let path = t.0.join("c/tests/example.rs");
+    std::fs::write(&path, [0xff]).unwrap();
+    let error = super::try_r131(&t.0).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("example.rs"));
+}

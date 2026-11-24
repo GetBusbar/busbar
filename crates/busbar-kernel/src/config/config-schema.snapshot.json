@@ -731,11 +731,11 @@
           "optional": true,
           "type": "usize"
         },
-        "pool_idle_timeout_secs": {
+        "idle_conn_timeout_secs": {
           "optional": true,
           "type": "u64"
         },
-        "pool_max_idle_per_host": {
+        "idle_conns_per_host": {
           "optional": true,
           "type": "usize"
         },
@@ -775,10 +775,6 @@
     "MintCeilingCfg": {
       "deny_unknown_fields": true,
       "fields": {
-        "allowed_pools": {
-          "optional": true,
-          "type": "Vec<String>"
-        },
         "binding_modes": {
           "optional": true,
           "type": "Vec<BindingMode>"
@@ -1276,23 +1272,8 @@
     },
     "RateEntryCfg": {
       "deny_unknown_fields": true,
+      "deserialize": "manual",
       "fields": {
-        "cache_read_utok": {
-          "optional": true,
-          "type": "f64"
-        },
-        "cache_write_utok": {
-          "optional": true,
-          "type": "f64"
-        },
-        "input_utok": {
-          "optional": true,
-          "type": "f64"
-        },
-        "output_utok": {
-          "optional": true,
-          "type": "f64"
-        },
         "units": {
           "optional": true,
           "type": "std::collections::BTreeMap<String, UnitRate>"
@@ -1346,10 +1327,6 @@
         "admin_scope": {
           "optional": true,
           "type": "String"
-        },
-        "allowed_pools": {
-          "optional": true,
-          "type": "Vec<String>"
         },
         "group": {
           "optional": true,

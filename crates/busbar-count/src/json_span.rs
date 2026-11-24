@@ -235,7 +235,7 @@ fn skip_value(b: &[u8], i: usize, depth: usize) -> Result<usize, ScanErr> {
     }
 }
 
-/// Skip a whole object or array, matching brackets and stepping over strings so a brace inside a
+/// Skip an object or array, matching brackets outside quoted strings.
 fn skip_container(b: &[u8], start: usize, depth: usize) -> Result<usize, ScanErr> {
     let mut stack = [0u8; MAX_JSON_DEPTH];
     let mut level = 0usize;
@@ -405,7 +405,7 @@ fn next_json_char(raw: &[u8], at: &mut usize) -> Decoded {
     })
 }
 
-/// How many bytes the character starting with this byte occupies, or nothing if it is not a
+/// UTF-8 width for a leading byte, or None for an invalid lead.
 fn utf8_width(lead: u8) -> Option<usize> {
     match lead {
         0x00..=0x7F => Some(1),
@@ -456,7 +456,7 @@ fn next_token_char(token: &mut &[u8]) -> Decoded {
     Decoded::Char(ch)
 }
 
-/// One past the last byte of the document that starts the input, or the whole input if there is no
+/// End of the first complete value, or the input length if no boundary can be determined.
 pub fn scan_frontier(input: &[u8]) -> usize {
     let start = skip_ws(input, 0);
     match skip_value(input, start, 0) {

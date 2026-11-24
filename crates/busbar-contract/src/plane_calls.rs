@@ -21,7 +21,8 @@ pub struct DoorFacing {
     pub listed: Vec<String>,
 }
 
-/// A door's facing for a section, its other owned sections (one JSON object keyed by section name,
+/// Compute the door's facing using its section bytes, its other owned sections as a JSON object
+/// keyed by section name, the optional public URL, and provider protocol facts.
 pub type FacingProbe = Arc<
     dyn Fn(&[u8], &[u8], Option<&str>, &[ProtocolFacts]) -> Result<DoorFacing, String>
         + Send
@@ -54,7 +55,8 @@ pub fn protocol_facts(
     lookup: impl Fn(&str) -> Option<(String, std::collections::BTreeMap<String, String>)>,
 ) -> Vec<ProtocolFacts> {
     use crate::yaml::{MappingExt as _, ValueExt as _};
-    let mut out: Vec<ProtocolFacts> = Vec::new();
+    let mut out = Vec::new();
+    let mut found = std::collections::HashSet::new();
     let referenced = section
         .as_mapping()
         .into_iter()
@@ -63,12 +65,13 @@ pub fn protocol_facts(
         .flat_map(|m| m.values())
         .filter_map(|entry| entry.get(ENTRY_PROVIDER_KEY)?.as_str());
     for name in referenced {
-        if out.iter().any(|f| f.name == name) {
+        if found.contains(name) {
             continue;
         }
         let Some((protocol, error_map)) = lookup(name) else {
             continue;
         };
+        found.insert(name);
         out.push(ProtocolFacts {
             name: name.to_string(),
             protocol,

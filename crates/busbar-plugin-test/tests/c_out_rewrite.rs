@@ -35,17 +35,18 @@ fn fixture_library() -> &'static [u8] {
         let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("libbusbar_out_rewrite_c_fixture.so");
         let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
-        let run = std::process::Command::new(&compiler)
+        let mut command = std::process::Command::new(&compiler);
+        command
             .args(["-std=c11", "-Wall", "-Werror", "-shared", "-fPIC", "-I"])
             .arg(abi.join("include"))
             .arg(format!("-DBB_FIXTURE_TARGET=\"{target}\""))
             .arg(abi.join("tests/c_header/out_rewrite.c"))
             .arg("-o")
-            .arg(&out)
-            .output()
-            .unwrap_or_else(|e| {
-                panic!("C-OUT-REWRITE needs a C compiler ({compiler:?}, set CC): {e}")
-            });
+            .arg(&out);
+        let run = crate::arena_rig::output_with_deadline(
+            &mut command,
+            std::time::Duration::from_secs(120),
+        );
         assert!(
             run.status.success(),
             "{compiler:?} -shared -fPIC out_rewrite.c failed:\n{}{}",

@@ -125,11 +125,12 @@ pub fn own_process(env: &str, name: &str, arm: impl FnOnce()) {
         arm();
         return;
     }
-    let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+    let mut command =
+        std::process::Command::new(std::env::current_exe().expect("this test binary"));
+    command
         .args(["--exact", name, "--test-threads=1", "--nocapture"])
-        .env(env, name)
-        .output()
-        .expect("run this test in its own process");
+        .env(env, name);
+    let out = output_with_deadline(&mut command, std::time::Duration::from_secs(120));
     let (stdout, stderr) = (
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
@@ -140,3 +141,7 @@ pub fn own_process(env: &str, name: &str, arm: impl FnOnce()) {
         out.status
     );
 }
+
+#[path = "support/process.rs"]
+mod fixture_process;
+pub use fixture_process::output_with_deadline;

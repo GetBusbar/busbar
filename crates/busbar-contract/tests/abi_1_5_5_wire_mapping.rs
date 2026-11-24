@@ -62,7 +62,15 @@ fn was() -> Vec<(&'static str, &'static str, &'static str)> {
     data_lines(WAS)
         .filter_map(|line| {
             let mut cols = line.split('\t');
-            let (table, name, number) = (cols.next()?, cols.next()?, cols.next()?);
+            let (Some(table), Some(name), Some(number), None) =
+                (cols.next(), cols.next(), cols.next(), cols.next())
+            else {
+                panic!("expected three TSV columns: {line:?}");
+            };
+            assert!(
+                !table.is_empty() && !name.is_empty() && !number.is_empty(),
+                "empty column: {line:?}"
+            );
             let kind = match table {
                 "signal" => "hook-signal",
                 "stream" => "export-stream",

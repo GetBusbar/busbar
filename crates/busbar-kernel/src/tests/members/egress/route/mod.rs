@@ -72,6 +72,8 @@ pub(crate) struct Served {
     pub pool: String,
     /// The answer's status, as its first piece carried it: the number and its class.
     pub status: Option<(u32, u32)>,
+    /// The pieces of the answer's body, in the order they reached the plane.
+    pub body: Vec<Vec<u8>>,
     /// How many pieces of the answer's body reached the plane.
     pub pieces: usize,
 }
@@ -315,6 +317,7 @@ impl Node {
                 destination,
                 pool: member_set.as_str().to_owned(),
                 status: None,
+                body: Vec::new(),
                 pieces: 0,
             };
             loop {
@@ -329,7 +332,14 @@ impl Node {
                     served.status = piece.status;
                 }
                 if !piece.fields && !piece.bytes.is_empty() {
+                    served.body.push(piece.bytes);
                     served.pieces += 1;
+                    // The caller asked for a stream: each piece goes straight out to its sink, so the
+                    // first one releases the response (the plane's `response_released`), as on the
+                    // serve path; a buffered answer releases nothing before its end.
+                    if self.wants_stream && served.pieces == 1 {
+                        far.taken(&token);
+                    }
                 }
                 if piece.last {
                     return Routed::Delivered(served);
@@ -375,6 +385,10 @@ impl Node {
             assert!(far.send(&token, request(&name, &member_set, 1)).await);
             let first = far.next(&token).await.expect("the answer's first piece");
             assert!(!first.fail_over && !first.last, "{first:?}");
+            // A streamed first piece is handed to the caller's sink at once: the response is released.
+            if self.wants_stream && !first.bytes.is_empty() {
+                far.taken(&token);
+            }
             let waker = std::task::Waker::noop();
             let mut cx = std::task::Context::from_waker(waker);
             let mut next = Box::pin(far.next(&token));
@@ -391,7 +405,7 @@ impl Node {
     fn destination_of(&self, pool: &str, name: &str) -> DestinationId {
         self.pools
             .get(pool)
-            .and_then(|p| p.members.iter().find(|m| m.name == name))
+            .and_then(|p| p.members().iter().find(|m| m.name == name))
             .map(|m| m.destination)
             .expect("the far end picked a member of the pool")
     }

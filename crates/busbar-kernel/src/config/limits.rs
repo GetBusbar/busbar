@@ -152,8 +152,7 @@ pub struct LimitsCfg {
     /// 300s (vs reqwest's implicit 90s) rationale.
     #[serde(default = "default_idle_conn_timeout_secs")]
     pub idle_conn_timeout_secs: u64,
-    /// Inbound concurrency cap. `0` (default) = unlimited: NO layer is added (a true no-op). When
-    /// `>0`, a `tower` global concurrency limit wraps the router as the outermost layer.
+    /// Process-wide inbound concurrency cap. Omission uses 8192. Set `0` for unlimited request count.
     #[serde(default = "default_max_inbound_concurrent")]
     pub max_inbound_concurrent: usize,
     /// Cap on how many keys may be BOUND TO ONE GROUP — the anti-sprawl mitigation for self-service
@@ -291,12 +290,8 @@ impl Default for RoutingCfg {
     }
 }
 
-/// The limit that comes from the resolved `export:` block rather than from `limits:` itself: the
-/// per-scrape gauge cap. The `export:` block is
-/// lowered in busbar-core (its typed settings carry a core-owned projection), so the resolver hands
-/// just these two numbers across; `Default` is the historical pair an export-less config resolves
-/// to. busbar-core implements `From<&ExportCfg>` for this so its callers pass the resolved block
-/// straight through.
+/// The per-scrape key gauge cap projected from the resolved `export:` block.
+/// `Default` supplies the cap used when no metrics export instance configures it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExportLimits {
     /// Max per-key gauge series emitted per `/metrics` scrape: the metrics export instance's `key_gauge_limit` setting,

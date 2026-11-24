@@ -341,10 +341,10 @@ fn bb_fail_cuts_at_a_char_boundary_and_masks_the_same() {
     }
 
     let host = crate::c_header::cc::cc("c_fail_cut", &["fail_cut.c"], true);
-    let run = std::process::Command::new(&host)
-        .args(texts.iter().map(|(_, text)| text.as_str()))
-        .output()
-        .expect("the C host runs");
+    let mut command = std::process::Command::new(&host);
+    command.args(texts.iter().map(|(_, text)| text.as_str()));
+    let run =
+        crate::arena_rig::output_with_deadline(&mut command, std::time::Duration::from_secs(30));
     assert!(run.status.success(), "C host exit {:?}", run.status);
     let seen = String::from_utf8(run.stdout).expect("UTF-8 lines");
     let lines: Vec<&str> = seen.lines().collect();

@@ -71,7 +71,7 @@ fn read_bridge(r: &mut crate::journal::BodyReader<'_>) -> Option<Bridge> {
     Some(Bridge { before, after })
 }
 
-/// The first field of a quarantine's `ChainBreak` body, which tells it apart from the break an
+/// The first field of a quarantine `ChainBreak` body.
 pub const QUARANTINE_BODY_TAG: &str = "journal-quarantine";
 
 #[cfg(test)]

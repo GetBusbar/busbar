@@ -28,31 +28,6 @@ pub(crate) fn group_bucket_id(name: &str, window: &str, scope: Option<&ScopeRef>
     }
 }
 
-/// One member's per-token rates in integer NANO-units per token (config micro-units x 1000, rounded
-/// once at resolve). All hot-path math is integer over these.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RateNanos {
-    pub input: u64,
-    pub output: u64,
-    pub cache_read: u64,
-    pub cache_write: u64,
-}
-
-impl RateNanos {
-    pub fn from_raw(raw: &busbar_contract::billing::RawTierRates) -> Self {
-        Self {
-            input: raw.input.unwrap_or(0),
-            output: raw.output.unwrap_or(0),
-            cache_read: raw.cache_read.unwrap_or(0),
-            cache_write: raw.cache_write.unwrap_or(0),
-        }
-    }
-
-    pub fn from_cfg(r: &crate::config::RateEntryCfg) -> Self {
-        Self::from_raw(&r.raw_tier_rates())
-    }
-}
-
 fn unit_counts(
     units: &BTreeMap<String, u64>,
 ) -> impl Iterator<Item = (&str, busbar_kernel_ledger::cost::Count)> + '_ {
@@ -63,8 +38,8 @@ fn unit_counts(
 
 /// One (group, window, member set?) ENFORCEMENT BUCKET, resolved from the group's windowed limits:
 /// every limit of the group that shares this window AND member set scope enforces against this one
-/// ledger cell. The three windowed metrics are independent caps on the same cell's counters
-/// (requests / total tokens / derived spend).
+/// ledger cell. The windowed metrics are independent caps on the same cell's counters
+/// (requests / each named unit's count / derived spend).
 #[derive(Debug, Clone, Default)]
 pub struct GroupBucket {
     /// The store/ledger bucket id: `group:<name>@<window>`, or `group:<name>@<window>#<member set>`
@@ -75,12 +50,9 @@ pub struct GroupBucket {
     pub window: &'static str,
     /// Request-count cap per window (`{ requests: N, per: <window> }`), if any.
     pub requests_cap: Option<u64>,
-    /// Total-token cap per window (`{ tokens: N, per: <window> }`), if any. Best-effort: tokens
-    /// land post-response, so the cap blocks the NEXT request once crossed.
-    pub tokens_cap: Option<u64>,
-    /// Every count cap this bucket enforces, keyed by the limit metric's own word (minimum per
-    /// name when several limits name it). The bridged sum's entry mirrors [`Self::tokens_cap`]; a
-    /// cap on any other unit is held here only.
+    /// Every count cap this bucket enforces (`{ <unit>: N, per: <window> }`), keyed by the unit's
+    /// name as the limit names it (minimum per name when several limits name it). Best-effort: a
+    /// count lands post-response, so a cap blocks the NEXT request once crossed.
     pub unit_caps: smallvec::SmallVec<[(&'static str, u64); 2]>,
     /// Spend cap per window (`{ budget: N, per: <window> }`) in abstract cents, if any. Derived at
     /// check time from the cell's token ledger x the current rate card (+ the flat per-request
@@ -122,17 +94,6 @@ fn unit_cap_in(caps: &[(&'static str, u64)], total: &str) -> Option<u64> {
     caps.iter()
         .find(|(name, _)| *name == total)
         .map(|&(_, cap)| cap)
-}
-
-/// The bridged sum's name: the first name `units::each_unit_name` gives (its documented order).
-/// Only a limit on it still fills the dedicated [`GroupBucket::tokens_cap`] slot, so a cap on any
-/// other unit never stands in for that slot's count; every unit's cap is in `unit_caps`.
-fn bridged_unit() -> &'static str {
-    let mut first: Option<&'static str> = None;
-    crate::governance::units::each_unit_name(|name| {
-        first.get_or_insert(name);
-    });
-    first.unwrap_or_default()
 }
 
 /// Fold one limit into `caps`: the first limit naming `name` sets its cap, each later one keeps the
@@ -235,7 +196,6 @@ pub(crate) struct ChainBucket<'a> {
     /// compile-time sentinels.
     pub window: &'static str,
     pub requests_cap: Option<u64>,
-    pub tokens_cap: Option<u64>,
     /// The group bucket's [`GroupBucket::unit_caps`], borrowed; empty for the key's own bucket.
     pub unit_caps: &'a [(&'static str, u64)],
     /// The group bucket's [`GroupBucket::unit_budgets`], borrowed; empty for the key's own bucket.
@@ -327,12 +287,12 @@ impl CostBasis {
         per_request_fee: i64,
         groups_cfg: &std::collections::BTreeMap<String, crate::config::GroupCfg>,
     ) -> Self {
-        // Every unit each lane prices, under the name its plane declared (`class_rates`).
+        // Every class each lane prices, a sum priced as its members (`class_rates_on`).
         let rates = busbar_kernel_ledger::cost::RateCard::from_config(
             rate_card.map(|table| {
                 table
                     .iter()
-                    .map(|(lane, r)| (lane.as_str(), r.class_rates()))
+                    .map(|(lane, r)| (lane.as_str(), r.class_rates_on(lane)))
             }),
             per_request_fee,
         );
@@ -350,7 +310,7 @@ impl CostBasis {
                         // micro-units per unit. A rate the rate card cannot hold has no entry: it
                         // refuses that class, so `routing_price` answers None for it either way.
                         let prices = entry
-                            .class_rates()
+                            .class_rates_on(lane)
                             .iter()
                             .filter_map(|(class, nanos)| {
                                 nanos.map(|nanos| (class.to_owned(), nanos as f64 / 1_000.0))
@@ -386,7 +346,6 @@ impl CostBasis {
             .flat_map(|g| g.buckets.iter())
             .filter(|b| {
                 b.requests_cap.is_some()
-                    || b.tokens_cap.is_some()
                     || !b.unit_caps.is_empty()
                     || !b.unit_budgets.is_empty()
                     || b.budget_cap.is_some()
@@ -402,19 +361,14 @@ impl CostBasis {
     fn project_groups(
         groups_cfg: &std::collections::BTreeMap<String, crate::config::GroupCfg>,
     ) -> (Vec<GroupRuntime>, HashMap<String, usize>) {
-        let bridged = bridged_unit();
-        let mut group_names: Vec<&String> = groups_cfg.keys().collect();
-        group_names.sort();
-        let group_idx: HashMap<String, usize> = group_names
-            .iter()
+        let group_idx: HashMap<String, usize> = groups_cfg
+            .keys()
             .enumerate()
-            .map(|(i, n)| ((*n).clone(), i))
+            .map(|(i, name)| (name.clone(), i))
             .collect();
-        let groups: Vec<GroupRuntime> = group_names
+        let groups: Vec<GroupRuntime> = groups_cfg
             .iter()
-            .map(|name| {
-                let g = &groups_cfg[name.as_str()];
-
+            .map(|(name, g)| {
                 let mut buckets: Vec<GroupBucket> = Vec::new();
                 let mut concurrent_cap: Option<u64> = None;
                 for l in &g.limits {
@@ -452,9 +406,6 @@ impl CostBasis {
                                     bucket.requests_cap = min_u(bucket.requests_cap)
                                 }
                                 LimitMetric::Unit(name) => {
-                                    if name == bridged {
-                                        bucket.tokens_cap = min_u(bucket.tokens_cap);
-                                    }
                                     min_unit_cap(&mut bucket.unit_caps, name, l.amount);
                                 }
                                 // A budget of a unit is a count, never money.
@@ -500,7 +451,7 @@ impl CostBasis {
                 }
                 GroupRuntime {
                     name_text: text(name),
-                    name: (*name).clone(),
+                    name: name.clone(),
                     enabled: g.enabled,
                     concurrent_cap,
                     buckets,
@@ -662,7 +613,6 @@ impl CostBasis {
                     group_name: Some(&g.name),
                     window: b.window,
                     requests_cap: b.requests_cap,
-                    tokens_cap: b.tokens_cap,
                     unit_caps: &b.unit_caps,
                     unit_budgets: &b.unit_budgets,
                     budget_cap: b.budget_cap,
@@ -673,8 +623,6 @@ impl CostBasis {
                     downgrade_text: b.downgrade_text.as_ref(),
                     budget_finish: b.budget_finish,
                 };
-                // The named caps mirror the dedicated slot until a reader moves over to them.
-                debug_assert_eq!(bucket.unit_cap(bridged_unit()), bucket.tokens_cap);
                 buckets.push(bucket);
             }
         }
@@ -718,13 +666,16 @@ impl CostBasis {
         if groups.len() > self.groups.len() {
             return false;
         }
-        let mut expected = match key.group.as_deref() {
-            None => return groups.is_empty(),
-            Some(name) => groups
-                .first()
-                .copied()
-                .filter(|&i| self.groups.get(i).is_some_and(|g| g.name == name)),
+        let Some(name) = key.group.as_deref() else {
+            return groups.is_empty();
         };
+        let Some(&first) = groups.first() else {
+            return false;
+        };
+        if self.groups.get(first).is_none_or(|g| g.name != name) {
+            return false;
+        }
+        let mut expected = Some(first);
         for &i in groups {
             if expected != Some(i) {
                 return false;

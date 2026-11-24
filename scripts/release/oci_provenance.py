@@ -144,10 +144,11 @@ def image_binary(archive, layers, config, image_path, expected):
             for key, value in sorted(
                 additions.items(), key=lambda item: (item[0].count("/"), item[0])
             ):
-                if (
-                    value["kind"] != "directory"
-                    or filesystem.get(key, {}).get("kind") != "directory"
-                ):
+                # Every ancestor is recorded below, including implicit directories.
+                # Only replacing a directory with a leaf can leave descendants to clear.
+                if value["kind"] != "directory" and filesystem.get(key, {}).get(
+                    "kind"
+                ) == "directory":
                     remove(key)
                 for parent in PurePosixPath(key).parents:
                     if str(parent) != ".":

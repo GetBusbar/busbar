@@ -17,13 +17,17 @@ fn nonnegative(value: i128, scale: u32) -> Result<i128, CountError> {
 }
 
 impl LaneTokens {
+    pub(super) fn validate_quantities(&self) -> Result<(), CountError> {
+        signed(0, self.scale)?;
+        self.usage_units
+            .values()
+            .try_for_each(|value| nonnegative(*value, self.scale).map(|_| ()))
+    }
+
     /// Convert a legacy row exactly once. Failure leaves the entire row unchanged.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
         if self.scale == COUNT_SCALE {
-            return self
-                .usage_units
-                .values()
-                .try_for_each(|n| nonnegative(*n, COUNT_SCALE).map(|_| ()));
+            return self.validate_quantities();
         }
         let values = self
             .usage_units
@@ -148,14 +152,22 @@ macro_rules! metering {
         impl $ty {
             /// Normalize every class count atomically; request counters are unscaled.
             pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
-                let mut row = self.clone();
-                if let Some(pricing) = &row.pricing {
+                // Validate the declared scale even if the row has no class quantities.
+                Count::from_stored(0, self.scale)?;
+                if let Some(pricing) = &self.pricing {
                     pricing.validate_counts(
-                        row.requests,
-                        row.billable_requests,
-                        row.usage_units.values().any(|n| *n != 0),
+                        self.requests,
+                        self.billable_requests,
+                        self.usage_units.values().any(|n| *n != 0),
                     )?;
                 }
+                if self.scale == COUNT_SCALE {
+                    return self
+                        .usage_units
+                        .values()
+                        .try_for_each(|value| nonnegative(*value, COUNT_SCALE).map(|_| ()));
+                }
+                let mut row = self.clone();
                 for value in row.usage_units.values_mut() {
                     *value = nonnegative(*value, row.scale)?;
                 }

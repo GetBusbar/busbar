@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE WALK: the one stepper that answers, attempt by attempt, which member is next or what the
+//! Choose the next member for a request or report its final refusal.
 
 use std::time::Duration;
 
 use busbar_contract::caps::{Pass, Route};
-use busbar_contract::clock::{Deadline, HostClock, Reading};
+use busbar_contract::clock::{Deadline, HostClock, Reading, Wake};
 use busbar_contract::kept::Text;
 use foldhash::HashMap;
 
 use crate::exhaustion::{least_bad, retry_after_secs};
 use crate::member_set::{Member, MemberSet, OnExhausted};
 use crate::ports::{Breaker, DestinationId, MemberPermits, Permit, Unavailable};
-use crate::select::{pick_among, PickInput, RequestCtx};
+use crate::select::{pick_unexpired, PickInput, ProbeGuard, RequestCtx};
 use crate::wire::Shed;
 
-/// Everything the walk reads, borrowed for one step. Shared across every unit of the generation;
+/// Everything the walk borrows for a step from the serving generation.
 pub struct WalkPorts<'p> {
     /// The breaker unit.
     pub breaker: &'p dyn Breaker,
@@ -29,9 +29,9 @@ pub struct WalkPorts<'p> {
     pub sets: &'p HashMap<Text, MemberSet>,
 }
 
-/// THE SHAPE A UNIT'S HOOKS PUT ON ITS PICKS (the design's route pump, "Hooks": the routing-stage policy
+/// Routing hooks may restrict, re-tier or order the members offered for one pick.
 pub trait Shape {
-    /// `members` of a pick, as the unit's hooks leave them: the walk's own member set (`primary`) or a
+    /// Shape a primary or fallback member set.
     /// The members are lent: a unit whose hooks leave them as they are answers
     /// [`Shaped::AsLent`] and copies nothing; a narrowed or re-tiered list is written into
     /// `kept`, the walk's own list, lent empty, and the answer is [`Shaped::Kept`]. `order` is the
@@ -67,7 +67,7 @@ impl Shaped {
     }
 }
 
-/// The walk's whole budget over `set`, seconds: the member set's request timeout, `0` for a member set that is
+/// The walk's whole budget over `set`, seconds: the configured timeout, or zero for an unknown set.
 #[must_use]
 pub fn budget_secs(sets: &HashMap<Text, MemberSet>, set: &str) -> u64 {
     sets.get(set).map_or(0, |p| p.failover().timeout_secs)
@@ -85,6 +85,13 @@ enum Phase {
     Spill(Text),
     /// Every path is spent: every step from here answers this shed.
     Shed(Shed),
+    /// One terminal dispatch was admitted. Only that completed exchange may continue on its member.
+    Served {
+        shed: Shed,
+        set: Text,
+        primary: bool,
+        destination: DestinationId,
+    },
 }
 
 /// A member the walk took for the next attempt. It is excluded from every pick of the unit after it,
@@ -160,8 +167,9 @@ pub enum Step {
     Wait(Wait),
 }
 
-/// A parked wait: the members passed over AT CAPACITY on the last pick, the bound, and when it
+/// A parked wait: the members passed over AT CAPACITY on the last pick, the bounded deadline, and its starting reading.
 pub struct Parked<'p> {
+    breaker: &'p dyn Breaker,
     /// The member set's name, as the walk keys it.
     name: Text,
     set: &'p MemberSet,
@@ -174,12 +182,12 @@ pub struct Parked<'p> {
     at: Reading,
 }
 
-/// What a wait came back with: the member that freed a slot, its permit and the probe its breaker
+/// What a wait came back with: the member that freed a slot, its permit and any recovery probe its breaker granted.
 pub struct Waited<'p> {
     name: Text,
     set: &'p MemberSet,
     members: Kept,
-    won: Option<(Member, Permit, Option<u64>)>,
+    won: Option<(Member, Permit, Option<ProbeGuard<'p>>)>,
     /// The reading of the wake that ended the wait: the wake's own, or the deadline's time when it ran out.
     at: Reading,
 }
@@ -200,6 +208,7 @@ pub struct Walk {
     ctx: RequestCtx,
     phase: Phase,
     hops: usize,
+    max_hops: usize,
     /// Members taken so far, every path counted.
     taken: u32,
     /// The hooks' order of the current pick's members ([`Shape::shape`]): one list, cleared and
@@ -216,8 +225,13 @@ impl Walk {
     #[must_use]
     pub fn start(ports: &WalkPorts<'_>, set: &Text, at: Reading) -> Self {
         Self {
-            ctx: RequestCtx::new(budget_secs(ports.sets, set), secs(at), millis(at)),
-            phase: Phase::Primary(set.clone()),
+            ctx: RequestCtx::from_reading(budget_secs(ports.sets, set), at),
+            phase: if ports.sets.contains_key(set) {
+                Phase::Primary(set.clone())
+            } else {
+                Phase::Shed(Shed::empty_set())
+            },
+            max_hops: ports.sets.get(set).map_or(0, |set| set.failover().max_hops),
             hops: 0,
             taken: 0,
             order: Vec::new(),
@@ -225,12 +239,13 @@ impl Walk {
         }
     }
 
-    /// A walk with no member set to walk, bounded by `budget_secs` from now: one health probe's. Its one
+    /// A walk with no member set to walk, bounded by `budget_secs` from now: for one health probe.
     #[must_use]
     pub fn pinned(budget_secs: u64, at: Reading) -> Self {
         Self {
-            ctx: RequestCtx::new(budget_secs, secs(at), millis(at)),
+            ctx: RequestCtx::from_reading(budget_secs, at),
             phase: Phase::Shed(Shed::empty_set()),
+            max_hops: 0,
             hops: 0,
             taken: 0,
             order: Vec::new(),
@@ -244,13 +259,14 @@ impl Walk {
         &self.ctx
     }
 
-    /// The member set the walk is in and whether it is the walk's own (`true`) rather than a spill;
+    /// The member set the walk is in and whether it is the walk's own (`true`) rather than a spill.
     #[must_use]
     pub fn walking(&self) -> Option<(&str, bool)> {
         match &self.phase {
             Phase::Primary(name) => Some((name.as_str(), true)),
-            Phase::Spill(name) | Phase::Terminal(name, _) => Some((name.as_str(), false)),
-            Phase::Shed(_) => None,
+            Phase::Spill(name) => Some((name.as_str(), false)),
+            Phase::Terminal(name, primary) => Some((name.as_str(), *primary)),
+            Phase::Shed(_) | Phase::Served { .. } => None,
         }
     }
 
@@ -303,37 +319,37 @@ impl Walk {
     ) -> Step {
         let now = secs(at);
         loop {
-            if self.ctx.expired(now) {
-                return Step::Shed(Shed::request_timeout());
-            }
             match self.phase.clone() {
-                Phase::Shed(shed) => return Step::Shed(shed),
+                Phase::Shed(shed) | Phase::Served { shed, .. } => return Step::Shed(shed),
+                _ if self.ctx.elapsed(at) => return Step::Shed(Shed::request_timeout()),
                 Phase::Primary(name) => {
                     let Some(set) = ports.sets.get(&name) else {
                         return Step::Shed(Shed::empty_set());
                     };
-                    if set.members.is_empty() {
+                    if set.members().is_empty() {
                         return Step::Shed(Shed::empty_set());
                     }
-                    if self.hops <= set.failover().max_hops {
-                        match self.pick(
-                            ports,
-                            set,
-                            PickAt {
-                                affinity,
-                                shape,
-                                primary: true,
-                                now,
-                            },
-                            token,
-                        ) {
-                            Ok(Some(taken)) => {
-                                self.hops += 1;
-                                return Step::Take(taken);
-                            }
-                            Ok(None) => {}
-                            Err(shed) => return Step::Shed(shed),
+                    if self.hops > self.max_hops {
+                        self.phase = Phase::Terminal(name, true);
+                        continue;
+                    }
+                    match self.pick(
+                        ports,
+                        set,
+                        PickAt {
+                            affinity,
+                            shape,
+                            primary: true,
+                            now,
+                        },
+                        token,
+                    ) {
+                        Ok(Some(taken)) => {
+                            self.hops = self.hops.saturating_add(1);
+                            return Step::Take(taken);
                         }
+                        Ok(None) => {}
+                        Err(shed) => return Step::Shed(shed),
                     }
                     self.phase = Phase::Terminal(name, true);
                 }
@@ -341,6 +357,10 @@ impl Walk {
                     let Some(set) = ports.sets.get(&name) else {
                         return Step::Shed(set_shed(ports, &name, &[], now, token));
                     };
+                    if self.hops > self.max_hops {
+                        self.phase = Phase::Terminal(name, false);
+                        continue;
+                    }
                     match self.pick(
                         ports,
                         set,
@@ -352,7 +372,10 @@ impl Walk {
                         },
                         token,
                     ) {
-                        Ok(Some(taken)) => return Step::Take(taken),
+                        Ok(Some(taken)) => {
+                            self.hops = self.hops.saturating_add(1);
+                            return Step::Take(taken);
+                        }
                         Ok(None) => {}
                         Err(shed) => return Step::Shed(shed),
                     }
@@ -366,6 +389,20 @@ impl Walk {
 
                     let kept = |walk: &mut Self| walk.shaped(set, shape, primary);
                     let admissible = set.admissible_members();
+                    if self.hops > self.max_hops {
+                        let shed = match kept(self) {
+                            Ok(shaped) => set_shed(
+                                ports,
+                                &name,
+                                shaped.of(admissible, &self.kept),
+                                now,
+                                token,
+                            ),
+                            Err(shed) => shed,
+                        };
+                        self.refuse(shed.clone());
+                        return Step::Shed(shed);
+                    }
                     match &set.on_exhausted {
                         OnExhausted::Status503 => {
                             return Step::Shed(match kept(self) {
@@ -400,6 +437,12 @@ impl Walk {
                             self.phase = Phase::Shed(shed.clone());
                             return match least_bad(ports, set.name.as_str(), members, now, token) {
                                 Some((member, permit)) => {
+                                    self.phase = Phase::Served {
+                                        shed,
+                                        set: name,
+                                        primary,
+                                        destination: member.destination,
+                                    };
                                     Step::Take(self.take(&set.name, member, permit, None, true))
                                 }
                                 None => Step::Shed(shed),
@@ -436,14 +479,23 @@ impl Walk {
         at: Reading,
     ) -> Option<Taken> {
         let now = secs(at);
-        if matches!(self.phase, Phase::Shed(_))
-            || self.ctx.expired(now)
-            || !self.ctx.is_excluded(destination)
-        {
+        if self.ctx.elapsed(at) || !self.ctx.is_excluded(destination) {
             return None;
         }
         let set = ports.sets.get(set_name)?;
-        let primary = matches!(&self.phase, Phase::Primary(name) if *name == set_name);
+        let (primary, degraded) = match &self.phase {
+            Phase::Shed(_) => return None,
+            Phase::Served {
+                set,
+                primary,
+                destination: served,
+                ..
+            } if set.as_str() == set_name && *served == destination => (*primary, true),
+            Phase::Served { .. } => return None,
+            Phase::Primary(name) => (name.as_str() == set_name, name.as_str() != set_name),
+            Phase::Terminal(_, primary) => (*primary, !*primary),
+            Phase::Spill(_) => (false, true),
+        };
         let members = self
             .shaped(set, Some(shape), primary)
             .ok()?
@@ -452,8 +504,8 @@ impl Walk {
             .iter()
             .find(|m| m.destination == destination)?
             .clone();
-        let mut ctx = self.ctx.continuing(destination);
-        let mut picked = pick_among(
+        let mut ctx = self.ctx.single_member_continuation();
+        let mut picked = pick_unexpired(
             &PickInput {
                 breaker: ports.breaker,
                 capacity: ports.capacity,
@@ -468,10 +520,10 @@ impl Walk {
             &mut ctx,
         )?;
         let probe = picked.take_probe_epoch();
-        Some(self.take(&set.name, member.clone(), picked.permit, probe, !primary))
+        Some(self.take(&set.name, member.clone(), picked.permit, probe, degraded))
     }
 
-    /// THE ONE PICK, over `set`'s members this unit has not tried: the walk's own member set
+    /// Pick from the untried members of the shaped set.
     fn pick(
         &mut self,
         ports: &WalkPorts<'_>,
@@ -490,7 +542,7 @@ impl Walk {
             .of(set.admissible_members(), &self.kept);
         // The hooks' order is lent to the pick out of the walk, and handed back after it.
         let order = std::mem::take(&mut self.order);
-        let picked = pick_among(
+        let picked = pick_unexpired(
             &PickInput {
                 breaker: ports.breaker,
                 capacity: ports.capacity,
@@ -519,7 +571,7 @@ impl Walk {
         Ok(Some(self.take(&set.name, member, permit, probe, !primary)))
     }
 
-    /// `set`'s admissible members as the unit's hooks `shape` them for a pick of the walk's own
+    /// Shape the set for a primary or fallback pick.
     /// The member set's own list is lent: a pick with no shape, or one whose hooks leave the members as
     /// they are, copies no member.
     /// The answer names the member set's own list or the walk's `kept` ([`Shaped::of`]).
@@ -570,7 +622,7 @@ impl Walk {
         }
     }
 
-    /// Park the queue terminal's wait: the members the last pick passed over AT CAPACITY (a held
+    /// Park on members that the last pick passed over because all their concurrency slots were held.
     pub fn park<'p>(
         &mut self,
         ports: &WalkPorts<'p>,
@@ -578,44 +630,66 @@ impl Walk {
         token: &Pass<Route>,
         at: Reading,
     ) -> Result<Parked<'p>, Shed> {
+        self.park_wait(ports, std::borrow::Cow::Borrowed(wait), token, at)
+    }
+
+    /// Park with an owned wait, moving any shaped member list into the parked state.
+    pub fn park_owned<'p>(
+        &mut self,
+        ports: &WalkPorts<'p>,
+        wait: Wait,
+        token: &Pass<Route>,
+        at: Reading,
+    ) -> Result<Parked<'p>, Shed> {
+        self.park_wait(ports, std::borrow::Cow::Owned(wait), token, at)
+    }
+
+    fn park_wait<'p>(
+        &mut self,
+        ports: &WalkPorts<'p>,
+        wait: std::borrow::Cow<'_, Wait>,
+        token: &Pass<Route>,
+        at: Reading,
+    ) -> Result<Parked<'p>, Shed> {
         let now = secs(at);
         let Some(set) = ports.sets.get(&wait.set) else {
             return Err(set_shed(ports, &wait.set, &[], now, token));
         };
-        let mut seen: std::collections::BTreeSet<DestinationId> = std::collections::BTreeSet::new();
-        let waiting: Vec<DestinationId> = self
+        let members = wait.members.members(set.admissible_members());
+        let mut eligible: std::collections::BTreeSet<_> = members
+            .iter()
+            .filter(|member| member.weight != 0)
+            .map(|member| member.destination)
+            .collect();
+        let waiting = self
             .ctx
             .excluded_reasons()
             .iter()
-            .filter(|(destination, reason)| {
-                matches!(reason, Unavailable::AtCapacity { .. }) && seen.insert(*destination)
+            .filter_map(|(destination, reason)| {
+                (matches!(reason, Unavailable::AtCapacity { .. }) && eligible.remove(destination))
+                    .then_some(*destination)
             })
-            .map(|(destination, _)| *destination)
-            .collect();
+            .collect::<Vec<_>>();
         if waiting.is_empty() {
-            let shed = set_shed(
-                ports,
-                &wait.set,
-                wait.members.members(set.admissible_members()),
-                now,
-                token,
-            );
+            let shed = set_shed(ports, &wait.set, members, now, token);
             self.phase = Phase::Shed(shed.clone());
             return Err(shed);
         }
         let until =
             Deadline::after(at, Duration::from_millis(wait.max_ms)).min(self.ctx.deadline());
+        let wait = wait.into_owned();
         Ok(Parked {
-            name: wait.set.clone(),
+            breaker: ports.breaker,
+            name: wait.set,
             set,
-            members: wait.members.clone(),
+            members: wait.members,
             waiting,
             until,
             at,
         })
     }
 
-    /// The wait is over: a member it won is taken (degraded), and from here every step
+    /// Take a queued member as a degraded dispatch. Subsequent picks return the terminal shed.
     pub fn waited(
         &mut self,
         ports: &WalkPorts<'_>,
@@ -623,8 +697,23 @@ impl Walk {
         token: &Pass<Route>,
         at: Reading,
     ) -> Result<Taken, Shed> {
+        if let Phase::Shed(shed) | Phase::Served { shed, .. } = &self.phase {
+            return Err(shed.clone());
+        }
+        if waited.won.is_some() && self.ctx.elapsed(ports.clock.now()) {
+            let shed = Shed::request_timeout();
+            self.refuse(shed.clone());
+            return Err(shed);
+        }
+        let primary = matches!(&self.phase, Phase::Terminal(_, true));
         let taken = waited.won.map(|(member, permit, probe)| {
-            self.take(&waited.set.name, member, permit, probe, true)
+            self.take(
+                &waited.set.name,
+                member,
+                permit,
+                probe.map(|mut guard| guard.take_epoch()),
+                true,
+            )
         });
         let shed = set_shed(
             ports,
@@ -633,8 +722,18 @@ impl Walk {
             secs(at),
             token,
         );
-        self.phase = Phase::Shed(shed.clone());
-        taken.ok_or(shed)
+        if let Some(taken) = taken {
+            self.phase = Phase::Served {
+                shed,
+                set: waited.name,
+                primary,
+                destination: taken.member.destination,
+            };
+            Ok(taken)
+        } else {
+            self.refuse(shed.clone());
+            Err(shed)
+        }
     }
 }
 
@@ -646,11 +745,11 @@ impl<'p> Parked<'p> {
         &set.name
     }
 
-    /// THE BOUNDED WAIT for a slot on a member passed over AT CAPACITY, then the breaker re-asked
+    /// THE BOUNDED WAIT for a slot on a member passed over AT CAPACITY, then the breaker rechecked.
     /// The caller holds the waiter's place in the node's depth across it: the walk counts nothing.
     pub async fn wait(mut self, ports: &WalkPorts<'_>) -> Waited<'p> {
         let set = self.set;
-        let members = set.admissible_members();
+        let members = self.members.members(set.admissible_members());
         let mut at = self.at;
         let won = loop {
             if self.waiting.is_empty() {
@@ -668,21 +767,20 @@ impl<'p> Parked<'p> {
                 break None;
             };
             at = woke.at;
-            let Some((destination, permit)) = woke.value else {
+            let Some((destination, permit)) = timely_permit(woke, self.until) else {
                 break None;
             };
-            let now = secs(woke.at);
-            match ports.breaker.try_admit(&set.name, destination, now) {
+            let Some(member) = members.iter().find(|m| m.destination == destination) else {
+                crate::cold::drop_waiting(&mut self.waiting, destination);
+                continue;
+            };
+            let now = secs(at);
+            match self.breaker.try_admit(&set.name, destination, now) {
                 Ok(admit) => {
-                    let Some(member) = members.iter().find(|m| m.destination == destination) else {
-                        if let Some(epoch) = admit.probe_epoch {
-                            ports
-                                .breaker
-                                .release_probe(&set.name, destination, epoch, now);
-                        }
-                        break None;
-                    };
-                    break Some((member.clone(), permit, admit.probe_epoch));
+                    let probe = admit.probe_epoch.map(|epoch| {
+                        ProbeGuard::new(self.breaker, &set.name, destination, epoch, now)
+                    });
+                    break Some((member.clone(), permit, probe));
                 }
                 Err(_) => {
                     drop(permit);
@@ -698,6 +796,14 @@ impl<'p> Parked<'p> {
             at,
         }
     }
+}
+
+/// The timer and permit are polled in order. The wake reading includes time spent acquiring the permit.
+fn timely_permit(
+    wake: Wake<Option<(DestinationId, Permit)>>,
+    deadline: Deadline,
+) -> Option<(DestinationId, Permit)> {
+    wake.value.filter(|_| !deadline.passed(wake.at))
 }
 
 /// The time a deadline names, as a reading: its monotonic point, and the wall clock moved on from `from` by as much.
@@ -719,7 +825,7 @@ struct PickAt<'s> {
     now: u64,
 }
 
-/// The shed for `set`: refuse, with the wait its `members` justify (the ones the unit's hooks
+/// Refuse the set with a wait computed from its shaped members.
 fn set_shed(
     ports: &WalkPorts<'_>,
     set: &str,
@@ -730,12 +836,11 @@ fn set_shed(
     Shed::overloaded(retry_after_secs(ports.breaker, members, set, now, token))
 }
 
-/// A reading's whole wall seconds: the scale every deadline of the walk is stated in.
+/// A reading's whole wall seconds: used by the breaker for cooldowns and probe ownership.
 fn secs(at: Reading) -> u64 {
     at.wall_ns / 1_000_000_000
 }
 
-/// A reading's monotonic milliseconds: the scale the walk's bounded wait is measured in.
-fn millis(at: Reading) -> u128 {
-    u128::from(at.mono_ns / 1_000_000)
-}
+#[cfg(test)]
+#[path = "tests/queue_deadline_tests.rs"]
+mod queue_deadline_tests;

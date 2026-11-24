@@ -136,6 +136,18 @@ impl NativeStagedAudit {
         }
     }
 
+    /// Whether the journal has already applied this exact run, read without driving it: what
+    /// [`Self::confirm_journal`] would answer at once (PERF-1 A: the retirement pulse marks the
+    /// lines a group commit confirmed without an await per line).
+    pub(crate) fn journal_applied(&self) -> bool {
+        self.journal.is_confirmed(&self.run) == Ok(true)
+            && self
+                .run
+                .records()
+                .iter()
+                .all(|record| record.node == self.journal.node())
+    }
+
     /// Drive only the retained original. Success means journal Applied, never a notary receipt.
     pub(crate) async fn confirm_journal(
         &self,
@@ -280,15 +292,11 @@ impl Durability {
             });
         }
         // This ring is a unit-facts projection, never a complete mixed-chain authority proof.
-        self.audit_ring = AuditRing::from_sealed(
-            sealed
-                .into_iter()
-                .filter_map(|row| match row {
-                    AuditChainRecord::Unit(record) => Some(*record),
-                    AuditChainRecord::NotaryKey(_) => None,
-                })
-                .collect(),
-        );
+        self.audit_ring
+            .restore(sealed.into_iter().filter_map(|row| match row {
+                AuditChainRecord::Unit(record) => Some(*record),
+                AuditChainRecord::NotaryKey(_) => None,
+            }));
         Ok(())
     }
 

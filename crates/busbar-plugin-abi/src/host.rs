@@ -543,7 +543,10 @@ impl HostExt for Host {
         Ok(out)
     }
     fn random_vec(&self, len: usize) -> Result<Vec<u8>, CryptoErr> {
-        let mut out = vec![0u8; len.min(RANDOM_MAX + 1)];
+        if !(1..=RANDOM_MAX).contains(&len) {
+            return Err(CryptoErr::Invalid);
+        }
+        let mut out = vec![0u8; len];
         self.random_into(&mut out)?;
         Ok(out)
     }

@@ -106,19 +106,54 @@ pub fn write_with_attempt(
     check: Check<'_>,
     config: &Path,
 ) -> Result<Written, Refusal> {
+    write_with_records(store, plan, settled, check, config, |_| Ok(()))
+}
+
+/// Convert legacy records under the upgrade lock after validating the settled plan.
+/// The same lock protects the ensuing document write and local marker cleanup.
+///
+/// # Errors
+/// Returns a document, record conversion, or publication refusal.
+pub fn write_with_records(
+    store: &dyn RecordStore,
+    plan: &Plan,
+    settled: &[Settled],
+    check: Check<'_>,
+    config: &Path,
+    convert: impl FnOnce(&[(String, String)]) -> Result<(), Refusal>,
+) -> Result<Written, Refusal> {
+    if config != plan.path {
+        return Err(Refusal::Config(
+            "the upgrade plan belongs to another config".into(),
+        ));
+    }
+    let _held = crate::lock::Held::take(config)?;
     let mut attempt = Attempt {
         store,
         config,
         begun: None,
     };
-    let written = crate::write_attempted(plan, settled, check, Some(&mut attempt));
+    let written = crate::write_attempted(plan, settled, check, Some(&mut attempt), convert);
     if let Some(begun) = attempt.begun {
         let settled = match &written {
             Ok(Written::Stamped) => attempts::complete(store, &begun),
             Ok(Written::StampedByPeer) => Ok(false),
-            Err(refusal) => attempts::refuse(store, &begun, &refusal.to_string()),
+            Err(refusal) => match crate::files::read_bounded(config) {
+                // A post-rename directory sync can fail after the stamp is visible.
+                // Keep both pieces of evidence for the next boot to reconcile.
+                Ok(text)
+                    if busbar_contract::crypto::sha256_parts(&[text.as_bytes()])
+                        != begun.written_sha256 =>
+                {
+                    attempts::refuse(store, &begun, &refusal.to_string())
+                }
+                Ok(_) | Err(_) => Ok(false),
+            },
         };
-        if matches!(settled, Ok(true)) {
+        if matches!(settled, Ok(true))
+            && std::fs::read_to_string(attempt_file(config))
+                .is_ok_and(|marker| marker.trim() == attempts::hex(&begun.nonce))
+        {
             let _ = std::fs::remove_file(attempt_file(config));
         }
     }

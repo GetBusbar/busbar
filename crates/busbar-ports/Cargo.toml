@@ -16,6 +16,9 @@ zeroize = { workspace = true }
 # The staged metric instances of a candidate generation's opens (metric::staging) and the recorder's WARNs.
 tokio = { workspace = true, features = ["rt"] }
 tracing = { workspace = true }
+# The POD heads of plane records written as borrowed parts (codec::plane: put_parts, no staging copy); the same
+# zerocopy 0.8 busbar-plugin-abi derives them with.
+zerocopy = { version = "0.8", default-features = false }
 
 [dev-dependencies]
 busbar-contract = { path = "../busbar-contract", features = ["test-seal"] }

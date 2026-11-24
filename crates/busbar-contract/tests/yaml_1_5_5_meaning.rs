@@ -26,7 +26,7 @@
 //! the whole-input read those records also hold, a refusal, is checked). A tagged node is
 //! compared with its tag, as 1.5.5's `Value::Tagged` kept it (row 19; 1 record,
 //! `mutated-oracle-config#117`, with a non-specific `!` key tag). `ACCEPTED_DIFFERENCES` names any
-//! recorded case the owner accepts reading differently; it is empty.
+//! five records the owner accepts reading differently because they contain U+0085.
 //!
 //! Also ported, as ordinary tests below, the meaning cases of serde_yaml_ng's own suite that
 //! busbar-yaml carried (`test_de.rs`, `test_value.rs`, `test_error.rs`, `test_serde.rs`): what
@@ -37,43 +37,10 @@
 //! output, seeds, `apply_merge`, the multi-document iterator and bytes (APIs this module does not
 //! offer). The typed `0644` case is pinned by `leading_zero_into_an_integer_field_is_refused`.
 //!
-//! PROPOSED ACCEPTS, awaiting the owner. Each is still asserted as 1.5.5 read it, so each is red
-//! until the owner approves it (then the assertion flips to the new reading) or it is fixed.
-//! Each test or record concerned carries a `// PROPOSED ACCEPT:` comment. None is skipped.
-//!
-//! Typed reads go straight to serde-saphyr's deserializer, which decides these before any code
-//! of ours runs; untyped reads are not affected. They could be fixed only by a forwarding layer
-//! between serde and serde-saphyr that reads each scalar's source text through `Spanned`
-//! byte spans (granit-parser reports an empty node as the scalar `~`; only its span says it was
-//! empty). That layer is not built.
-//! 1. `empty:\ntilde: ~\n` into `{ empty: String, tilde: String }`: 1.5.5 read `""` and `"~"`
-//!    (its `deserialize_str` took any scalar's text); now refused, `cannot deserialize null into
-//!    string; use Option<String>`. Likewise `null` into a `String` (1.5.5: `"null"`).
-//! 2. `- !String\n` into `Vec<Enum>` with `String(String)`: 1.5.5 read `[String("")]`; now
-//!    refused, the same null-into-string error on the variant's empty payload.
-//! 3. `thing:\n` into `{ thing: Vec<_> }` or `{ thing: BTreeMap<_, _> }`: 1.5.5 read an empty
-//!    collection (an empty plain scalar was an empty sequence or mapping); now refused, `expected
-//!    sequence start` / `expected mapping start`. Likewise the explicit empty document `---\n`
-//!    into a struct, `Vec` or map (1.5.5: empty; now refused). `""` and `# comment` still match.
-//! 4. `{}` into a unit struct: 1.5.5 refused it (`invalid type: map, expected unit struct ..`); now
-//!    read as the unit struct (serde-saphyr allows an empty mapping for one).
-//! 5. `0XFF`, `0O17`, `0B1` (upper-case radix prefixes): 1.5.5 read strings untyped and refused
-//!    them for integer fields (its prefixes were lower-case only); now the integers 255, 15, 1.
-//!    Lower-case `0x`/`0o`/`0b`, signed or not (`+0xF0`, `-0o70`, `-0b10`), read alike.
-//! 6. The alias bomb in fields a struct ignores (`an_alias_bomb_is_refused_even_in_ignored_fields`,
-//!    owner ACCEPT 2026-11-15: "accept sounds correct, 1.5.5 was broken"): 1.5.5 read it (it
-//!    skipped ignored events without following aliases); now refused by serde-saphyr's alias
-//!    replay budget, as serde-saphyr walks an ignored value with `deserialize_any`. serde has no
-//!    skip, so no forwarding layer could fix it either.
-//! 7. U+2028 / U+2029: libyaml read them as line breaks, YAML 1.2 (granit-parser) as content.
-//!    Recorded inputs 1.5.5 refused for that break inside an implicit key or indentation
-//!    (`mutated-oracle-config#211` `st\u{2028}ore:`, `#249` `  \u{2028}  limits:`) are expected
-//!    to read now (as maps with those keys). `#147` and `#269` also hold one, but are expected to
-//!    be refused alike for their other corruption (`~{` after a key; a leading backtick). The
-//!    recorded inputs 1.5.5 accepted with one inside a multi-line scalar (`#91`, `#234`) read
-//!    alike.
-//! 8. Typed reads only: a byte order mark that starts a token (`k: \u{feff}[x]`): 1.5.5 read the
-//!    string `"\u{feff}[x]"`; now refused, `BomInsideDocument`. Untyped reads are fixed (below).
+//! The pinned reader enables the legacy scalar, empty collection, unit struct, radix and
+//! interior byte-order-mark options. Tests below pin these readings. The alias replay
+//! budget and the five U+0085 cases are approved differences. Two recorded U+2028
+//! cases remain proposed differences and are checked against the recorded expectations.
 //!
 //! FIXED in `busbar_contract::yaml` (each with a test below): a character outside YAML's
 //! printable set anywhere in the text is refused, as libyaml's reader refused it (the 12 recorded
@@ -504,7 +471,7 @@ const ACCEPTED_DIFFERENCES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Recorded cases proposed to the owner as accepted differences (item 7 in the module docs), not
+/// Recorded cases proposed to the owner as accepted differences, not
 /// yet approved: still checked and still failing when they differ. This list only labels their
 /// failures `PROPOSED ACCEPT`; it skips nothing.
 // PROPOSED ACCEPT: U+2028 / U+2029 are content in YAML 1.2, line breaks to libyaml.
@@ -817,8 +784,6 @@ fn numbers_into_string_fields_keep_their_spelling() {
 }
 
 /// test_de `test_empty_string`: into a `String` field an empty node is `""` and `~` is `"~"`.
-// PROPOSED ACCEPT (item 1): 1.5.5 read `""` and `"~"`; serde-saphyr refuses both, `cannot
-// deserialize null into string; use Option<String>`. Red until approved or fixed.
 #[test]
 fn empty_and_tilde_into_string_fields() {
     #[derive(Debug, Deserialize, PartialEq)]
@@ -984,8 +949,6 @@ fn empty_documents_are_null() {
 }
 
 /// test_de `test_empty_scalar`: an empty node into a sequence or mapping field is empty.
-// PROPOSED ACCEPT (item 3): 1.5.5 read empty collections; serde-saphyr refuses `thing:` for a
-// `Vec` (`expected sequence start`) and a map (`expected mapping start`). Red until approved.
 #[test]
 fn empty_node_into_collection_fields_is_empty() {
     #[derive(Debug, Deserialize, PartialEq)]
@@ -1082,8 +1045,6 @@ fn tags_select_enum_variants() {
             Enum::Number(0.0),
         ]
     );
-    // PROPOSED ACCEPT (item 2): 1.5.5 read `[String("")]`; serde-saphyr refuses the empty payload,
-    // `cannot deserialize null into string`. Red until approved or fixed.
     assert_eq!(
         yaml::from_str::<Vec<Enum>>("- !String\n").unwrap(),
         [Enum::String(String::new())]
@@ -1604,9 +1565,6 @@ fn an_explicit_empty_document_is_empty() {
     }
     assert_eq!(yaml::from_str::<Option<String>>("---\n").unwrap(), None);
     assert_eq!(yaml::from_str::<Value>("---\n").unwrap(), Value::Null);
-    // PROPOSED ACCEPT (item 3): 1.5.5 read these as empty; serde-saphyr refuses `---` for a
-    // struct, a `Vec` and a map (its own port of `test_no_required_fields` asserts the refusal).
-    // Red until approved or fixed.
     assert_eq!(
         yaml::from_str::<NoRequiredFields>("---\n").unwrap(),
         NoRequiredFields { optional: None }
@@ -1624,14 +1582,11 @@ fn an_empty_mapping_is_not_a_unit_struct() {
     #[derive(Debug, Deserialize, PartialEq)]
     struct Foo;
     assert!(yaml::from_value::<Foo>(tree("{}\n")).is_err());
-    // PROPOSED ACCEPT (item 4): serde-saphyr reads `{}` as the unit struct. Red until approved.
     assert!(yaml::from_str::<Foo>("{}\n").is_err());
 }
 
 /// 1.5.5's radix prefixes were lower-case only (`0x`, `0o`, `0b`): an upper-case one was a
 /// string untyped and refused for an integer field.
-// PROPOSED ACCEPT (item 5): serde-saphyr also takes `0X`, `0O`, `0B`, so `0XFF` is 255, `0O17` 15,
-// `0B1` 1 and `-0XFF` -255, untyped and typed. Red until approved or fixed.
 #[test]
 fn upper_case_radix_prefixes_are_not_numbers() {
     for word in ["0XFF", "0O17", "0B1", "+0XFF", "-0XFF"] {
@@ -1665,6 +1620,12 @@ fn control_characters_are_refused() {
     );
     let at = error.location().expect("the refusal names a position");
     assert_eq!((at.line(), at.column()), (2, 5), "{error}");
+    for newline in ["\r", "\r\n"] {
+        let doc = format!("k: v{newline}l: a\u{7}b");
+        let error = yaml::from_str::<Value>(&doc).unwrap_err();
+        let at = error.location().expect("the refusal names a position");
+        assert_eq!((at.line(), at.column()), (2, 5), "{doc:?}");
+    }
     // A tab, a line break and the rest of Unicode are printable.
     assert_eq!(
         tree("k: a\tb \u{e9}\u{1f389}\n").at("k"),
@@ -1686,9 +1647,6 @@ fn an_inner_byte_order_mark_is_content() {
 }
 
 /// The same byte order mark, read into a typed field.
-// PROPOSED ACCEPT (item 8): 1.5.5 read `"\u{feff}[x]"`; serde-saphyr refuses a mark that starts a
-// token (`BomInsideDocument`). Untyped reads are fixed; typed reads would need the forwarding
-// layer. Red until approved or fixed.
 #[test]
 fn an_inner_byte_order_mark_is_content_in_typed_reads() {
     #[derive(Debug, Deserialize, PartialEq)]

@@ -21,7 +21,7 @@ use crate::host_side::out_bufs::HostOut;
 use crate::records::{FactRec, FailRec, MetricObs, RecErr, RecHead, Records, U32Rec, tag};
 use crate::types::Status;
 
-/// Where a validated answer's parts lie in its bytes (offsets, so an `OwnedAnswer` re-borrows them in O(1)).
+/// Where a validated answer's parts lie in its bytes (offsets let an `OwnedAnswer` re-borrow without walking the records again).
 #[derive(Clone, Copy, Debug, Default)]
 struct Layout {
     /// OK: where the records start (after a leading TOKEN). REFUSED/FAILED: the end (no records).
@@ -30,6 +30,7 @@ struct Layout {
     fail: Option<(u32, usize, usize)>,
     error: u32,
     facts: [Option<u64>; 2],
+    has_metrics: bool,
 }
 
 /// The bytes one record takes: head, body, zero padding to 8.
@@ -80,6 +81,7 @@ fn layout_ok(bytes: &[u8], caller: Caller) -> Result<Layout, FaultReason> {
             }
             // The kind ranges (interface revision D.2): 0x0100..=0x01FF, extended to 0x4FFF. Which of
             // them a kind declares, and which it has retired, is the kind decoder's to judge.
+            tag::METRIC => layout.has_metrics = true,
             0x0100..=0x4FFF => {}
             t if t < 0x0100 && !tag::RETIRED.contains(&t) && ok_generic(t) => {}
             t => return Err(FaultReason::UnknownTag(t)),
@@ -119,6 +121,7 @@ fn layout_fail(status: Status, bytes: &[u8]) -> Result<Layout, FaultReason> {
         fail: Some((head.code, start, text.len())),
         error: 0,
         facts: [None; 2],
+        has_metrics: false,
     };
     let mut seen_error = false;
     let mut seen_fact = false;
@@ -171,6 +174,7 @@ pub struct Answer<'o> {
     fail: Option<(u32, &'o str)>,
     error: u32,
     facts: [Option<u64>; 2],
+    has_metrics: bool,
 }
 impl<'o> Answer<'o> {
     /// Validates a terminal answer (module doc) and borrows it. Every proxy and the driver build answers here.
@@ -208,6 +212,7 @@ impl<'o> Answer<'o> {
             fail,
             error: layout.error,
             facts: layout.facts,
+            has_metrics: layout.has_metrics,
         }
     }
 
@@ -292,20 +297,19 @@ impl<'a> MetricObsIn<'a> {
 }
 
 /// One METRIC body, checked: Pod `MetricObs`, then only nested PAIRs with an empty name and a UTF-8 value.
-fn metric(body: &[u8]) -> Result<MetricObsIn<'_>, FaultReason> {
-    let (obs, tail) =
-        MetricObs::read_from_prefix(body).map_err(|_| FaultReason::BadRecords(RecErr::Size))?;
+pub fn decode_metric(body: &[u8]) -> Result<MetricObsIn<'_>, RecErr> {
+    let (obs, tail) = MetricObs::read_from_prefix(body).map_err(|_| RecErr::Size)?;
     let labels = Records::new(tail);
     for rec in labels {
-        let rec = rec.map_err(FaultReason::BadRecords)?;
+        let rec = rec?;
         if rec.tag != tag::PAIR {
-            return Err(FaultReason::BadRecords(RecErr::Unknown(rec.tag)));
+            return Err(RecErr::Unknown(rec.tag));
         }
-        let (name, value) = rec.pair().map_err(FaultReason::BadRecords)?;
+        let (name, value) = rec.pair()?;
         if !name.is_empty() {
-            return Err(FaultReason::BadRecords(RecErr::Reserved));
+            return Err(RecErr::Reserved);
         }
-        core::str::from_utf8(value).map_err(|_| FaultReason::BadRecords(RecErr::Utf8))?;
+        core::str::from_utf8(value).map_err(|_| RecErr::Utf8)?;
     }
     Ok(MetricObsIn {
         id: obs.id,
@@ -323,6 +327,9 @@ pub fn decode_metrics(
     answer: &Answer<'_>,
     f: &mut impl FnMut(MetricObsIn<'_>),
 ) -> Result<(), FaultReason> {
+    if !answer.has_metrics {
+        return Ok(());
+    }
     let metrics = || {
         answer
             .records()
@@ -330,10 +337,10 @@ pub fn decode_metrics(
             .filter(|rec| rec.tag == tag::METRIC)
     };
     for rec in metrics() {
-        metric(rec.body)?;
+        decode_metric(rec.body).map_err(FaultReason::BadRecords)?;
     }
     for rec in metrics() {
-        f(metric(rec.body)?);
+        f(decode_metric(rec.body).map_err(FaultReason::BadRecords)?);
     }
     Ok(())
 }
