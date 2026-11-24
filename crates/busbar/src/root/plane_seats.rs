@@ -545,6 +545,7 @@ impl UpstreamHttp {
         upstream: &UpstreamDef,
         request: &HeldRequest<'_>,
         target: &str,
+        owned: &[Box<str>],
     ) -> Result<Option<NativeCredential>, RecordsDenied> {
         use busbar_kernel::auth_bindings::native::SelectedCredential;
         use busbar_kernel::plane_driver::AuthBinding;
@@ -581,10 +582,12 @@ impl UpstreamHttp {
                 "its registration's auth binding selects no credential",
             ));
         };
-        // The head the binding is lent: the plane's lines, read in place (a held channel has no defaults).
+        // The head the binding is lent: the plane's lines, read in place (a held channel has no defaults),
+        // less the lines the carrying transport declares it writes itself.
         let head = busbar_kernel::auth::upstream_binding::UpstreamHead::<_, Pair<'_>> {
             plane: request.headers.as_slice(),
             defaults: &[],
+            owned,
         };
         // A held request carries no body.
         let input = busbar_ports::auth::UpstreamIn {
@@ -615,10 +618,14 @@ impl UpstreamHttp {
 }
 
 /// The head a held request opens with: the credential's lines first, then the plane's own lines,
-/// less any the credential names, any line a framer owns (when a credential rides) and any
-/// sealed-fields line the plane wrote; then the credential's names on the one sealed-fields line,
-/// as a walked route's head carries them. Answers whether the head requires a secured connection.
-fn held_head(request: &HeldRequest<'_>, credential: Option<NativeCredential>) -> (OwnedHead, bool) {
+/// less any the credential names, any line the carrying transport declares it writes itself (`owned`,
+/// its `D_OWNED_HEAD`; when a credential rides) and any sealed-fields line the plane wrote; then the
+/// credential's names on the one sealed-fields line, as a walked route's head carries them. Answers whether the head requires a secured connection.
+fn held_head(
+    request: &HeldRequest<'_>,
+    owned: &[Box<str>],
+    credential: Option<NativeCredential>,
+) -> (OwnedHead, bool) {
     use busbar_contract::conn::{is_sealed_fields_field, SEALED_FIELDS_FIELD};
     let mut head = OwnedHead::with_capacity(request.headers.len() + 2);
     let bound = credential.is_some();
@@ -631,7 +638,7 @@ fn held_head(request: &HeldRequest<'_>, credential: Option<NativeCredential>) ->
     for (name, value) in &request.headers {
         let dropped = is_sealed_fields_field(name.as_bytes())
             || (bound
-                && (busbar_kernel::auth::upstream_binding::framer_owned(name)
+                && (busbar_kernel::auth::upstream_binding::framer_owned(owned, name)
                     || sealed.iter().any(|own| own.eq_ignore_ascii_case(name))));
         if !dropped {
             head.push((*name).to_owned(), value.to_vec());
@@ -673,8 +680,17 @@ impl HeldHttp for UpstreamHttp {
                 );
                 return Err(RecordsDenied::Unavailable);
             }
-            let credential = self.credential(upstream, &request, &target).await?;
-            let (head, require_secure) = held_head(&request, credential);
+            // The lines the transport carrying this need declares it writes itself (`D_OWNED_HEAD`): never
+            // signed, never sent from the plane's head.
+            let (located, _) = self
+                .table
+                .conns
+                .locate_head(self.owner, need, &target, HELD_OPEN_MS)
+                .map_err(|_| RecordsDenied::Unavailable)?;
+            let credential = self
+                .credential(upstream, &request, &target, &located.owned)
+                .await?;
+            let (head, require_secure) = held_head(&request, &located.owned, credential);
             let conn = self
                 .table
                 .conns

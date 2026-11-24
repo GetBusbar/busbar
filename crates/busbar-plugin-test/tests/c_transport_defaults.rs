@@ -5,8 +5,9 @@
 //! transport-ws ROLE_CLIENT arm (rounds 22, 23).
 //!
 //! W1-K8B's arm is the head a binding's `outbound` sees (`busbar_kernel::auth::upstream_binding`): the plane's
-//! lines, then each transport default the head lacks, never one of the four framer-owned handshake names, and
-//! the authority with no default port. The transport, sigv4 and ws image arms are the transport switch-over's.
+//! lines, then each transport default the head lacks, never one of the handshake names the carrying transport
+//! declares it writes itself (`D_OWNED_HEAD`), and the authority with no default port. The transport, sigv4
+//! and ws image arms are the transport switch-over's.
 //!
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
@@ -24,16 +25,31 @@ fn pair<'a>(name: &'a str, value: &'a str) -> Pair<'a> {
     }
 }
 
+/// The four handshake lines the message-upgrade transport declares it writes itself (`D_OWNED_HEAD`).
+const OWNED: [&str; 4] = [
+    "upgrade",
+    "connection",
+    "sec-websocket-key",
+    "sec-websocket-version",
+];
+
 fn lines(head: &[(String, Vec<u8>)]) -> Vec<(&str, &[u8])> {
     head.iter()
         .map(|(name, value)| (name.as_str(), value.as_slice()))
         .collect()
 }
 
-/// The head `UpstreamHead` lends for `plane` and `defaults`, as the binding reads it.
+/// The head `UpstreamHead` lends for `plane` and `defaults` on the message-upgrade transport (`OWNED`), as the
+/// binding reads it.
 fn merged(plane: &[Pair<'_>], defaults: &[Pair<'_>]) -> Vec<(String, Vec<u8>)> {
+    let owned: Vec<Box<str>> = OWNED.map(Box::from).into();
     let mut head = Vec::new();
-    let read = UpstreamHead { plane, defaults }.each(&mut |p| {
+    let read = UpstreamHead {
+        plane,
+        defaults,
+        owned: &owned,
+    }
+    .each(&mut |p| {
         head.push((p.name.get().to_owned(), p.value.get().to_vec()));
         ControlFlow::Continue(())
     });
@@ -90,9 +106,13 @@ fn the_four_handshake_names_never_reach_outbound() {
         "sec-websocket-key",
         "Sec-WebSocket-Version",
     ] {
-        assert!(framer_owned(name));
+        assert!(framer_owned(&OWNED, name));
     }
-    assert!(!framer_owned("sec-websocket-protocol"));
+    assert!(!framer_owned(&OWNED, "sec-websocket-protocol"));
+    assert!(
+        !framer_owned::<&str>(&[], "upgrade"),
+        "a transport that declares no owned line owns none"
+    );
 }
 
 #[test]
