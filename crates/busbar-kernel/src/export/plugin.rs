@@ -351,11 +351,6 @@ impl PluginHttpDispatch for Unopened {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn served(sink: Arc<super::pump::PortDoor>) -> Arc<dyn PluginHttpDispatch> {
-    Arc::new(Served(sink))
-}
-
 pub(crate) struct Served(pub(crate) Arc<super::pump::PortDoor>);
 
 impl PluginHttpDispatch for Served {

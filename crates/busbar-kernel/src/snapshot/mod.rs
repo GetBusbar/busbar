@@ -495,7 +495,7 @@ pub fn member_set_queued() -> &'static str {
     if let Some(&(_, name)) = names.iter().find(|(word, _)| *word == set) {
         return name;
     }
-    let segment = set.replace(|c: char| c == ' ' || c == '-', "_");
+    let segment = set.replace([' ', '-'], "_");
     let name: &'static str = Box::leak(format!("busbar_{segment}_queued").into_boxed_str());
     names.push((set, name));
     name

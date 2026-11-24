@@ -620,6 +620,12 @@ pub fn admin_core_lines() -> Vec<(
 #[path = "tests/real_store.rs"]
 pub(crate) mod real_store;
 
+/// Backup and restore of the in-tree memory store, for the unit tests only: the integration tests
+/// that include `real_store.rs` never restore.
+#[cfg(test)]
+#[path = "tests/memory_backup.rs"]
+mod memory_backup;
+
 #[cfg(test)]
 #[path = "tests/store_conformance_tests.rs"]
 mod store_conformance_tests;
