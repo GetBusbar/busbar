@@ -312,7 +312,15 @@ impl GovState {
     ) -> RecordStoreResult<Result<(), AdjustRefused>> {
         use crate::off_path::governance::correction_candidate::{
             apply_correction_candidate, correction_op_id, correction_targets, CorrectionOutcome,
-            StoreCorrectionCells,
+        };
+        use crate::off_path::governance::correction_cells::NodeCorrectionCells;
+        // The correction writes THIS node's correction rows (C2): the node boot took and
+        // published. Before boot has published one, nothing can be written: refused, unapplied.
+        let Some(node) = crate::persistence::boot_identity::live().map(|live| live.node()) else {
+            return Ok(Err(AdjustRefused::Preparation {
+                reason: "usage correction refused: this process has no node yet (boot takes one)"
+                    .into(),
+            }));
         };
         // The caller checked the epoch, the delta, the key's existence and the rate-card entry;
         // the key is read again for its chain (the correction's targets).
@@ -328,7 +336,7 @@ impl GovState {
         let epoch = adj.rate_card_epoch_ms / 1_000;
         let targets = correction_targets(cost, &key, adj.set, epoch);
         let history = crate::rate_apply::dated_history();
-        let cells = StoreCorrectionCells::new(self.core_store()?);
+        let cells = NodeCorrectionCells::new(self.core_store_handle()?, node);
         match apply_correction_candidate(
             &cells,
             correction_op_id(action_id),
@@ -339,7 +347,11 @@ impl GovState {
         )
         .await?
         {
-            Ok(CorrectionOutcome::Applied(_) | CorrectionOutcome::AlreadyApplied) => Ok(Ok(())),
+            Ok(CorrectionOutcome::Applied(deltas)) => {
+                tracing::debug!(node, deltas = deltas.len(), "usage correction applied");
+                Ok(Ok(()))
+            }
+            Ok(CorrectionOutcome::AlreadyApplied) => Ok(Ok(())),
             Err(refused) => Ok(Err(refused)),
         }
     }

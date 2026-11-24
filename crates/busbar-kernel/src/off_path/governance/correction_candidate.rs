@@ -256,6 +256,7 @@ pub(crate) async fn apply_correction_candidate<C: CorrectionCells>(
 
 /// The one candidate `apply_correction_candidate` would send first (or its refusal), unsent: for
 /// a caller that drives the store crossing itself (the retry-safety tests at store level).
+#[cfg(test)]
 pub(crate) async fn plan_correction<C: CorrectionCells>(
     cells: &C,
     op: OpId,

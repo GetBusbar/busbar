@@ -182,22 +182,18 @@ pub(crate) fn decode_usage_row(bytes: &Secret<Vec<u8>>) -> RecordStoreResult<Usa
     read().map_err(Into::into)
 }
 /// The shared metering rows' partition of one UTC day.
-#[cfg(test)]
 pub(crate) fn metering_partition(day: u64) -> NamespaceId {
     time_namespace(METERING, day)
 }
 /// The logical receipt's address of `op` (`busbar.logical1`).
-#[cfg(test)]
 pub(crate) fn receipt_row_address(op: OpId) -> RecordStoreResult<Address> {
     receipt_address(op).map_err(Into::into)
 }
 /// A logical receipt's stored bytes.
-#[cfg(test)]
 pub(crate) fn receipt_row(digest: [u8; 32], result: u8) -> RecordStoreResult<Secret<Vec<u8>>> {
     Ok(Secret::new(encode(&Receipt { digest, result })?))
 }
 /// The intent digest a stored logical receipt holds.
-#[cfg(test)]
 pub(crate) fn receipt_digest(bytes: &Secret<Vec<u8>>) -> RecordStoreResult<[u8; 32]> {
     let found: Receipt = decode(bytes)?;
     if found.result > 1 {
