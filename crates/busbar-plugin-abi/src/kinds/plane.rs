@@ -1280,9 +1280,12 @@ crate::kind! {
             W_AFFINITY: u32 = 0x105;
         /// protocol facts. 0x201..=0x205 and 0x20A (round 2's token counts and F_REQUESTS) are retired: usage is
         /// USAGE records now. F_PROBE_OK: `end` of a probe session, 1 = the member answered correctly.
+        /// F_NAMED_UNIT (FACT_TEXT): the name of the unit of work the request asks the far end to run, in the
+        /// protocol's own vocabulary (a callable's name, an operation's name); core reads no word of it. The
+        /// number was F_TOOL's; only the name changed.
             F_MEMBER: u32 = 0x200;
             F_TASK_ID: u32 = 0x206;
-            F_TOOL: u32 = 0x207;
+            F_NAMED_UNIT: u32 = 0x207;
             F_UPSTREAM_REQUEST_ID: u32 = 0x208;
             F_UPSTREAM_STATUS: u32 = 0x209;
             F_PROBE_OK: u32 = 0x20B;
