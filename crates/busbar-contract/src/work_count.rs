@@ -4,8 +4,9 @@
 //! Per-request work counters for the CI work-budget gate (`perf/work-budget.toml`).
 //!
 //! A deterministic count of work, not a timing. The host bumps one counter at each boundary it
-//! owns: [`Work::Crossing`] where the loader calls into a plugin, [`Work::StoreRoundTrip`] where
-//! the loader submits one request to the store plugin, [`Work::SharedLock`] where the host takes a lock
+//! owns: [`Work::Crossing`] where the loader calls into a plugin, [`Work::StoreRoundTrip`] (and, for a commit,
+//! also [`Work::StoreCommit`], read by [`store_commits`]) where the loader submits one request to
+//! the store plugin, [`Work::SharedLock`] where the host takes a lock
 //! (or a shared queue slot) that every core contends for. The heap allocations are read from the test binary's own
 //! `#[global_allocator]` (a `stats_alloc::StatsAlloc` over jemalloc), which it names through
 //! [`count_allocations_through`].
@@ -28,6 +29,9 @@ pub enum Work {
     CrossingOf(u32),
     /// One request submitted to the store plugin and answered.
     StoreRoundTrip,
+    /// One of those store requests that was a commit (`Op::Commit`), answered. Every commit is also
+    /// counted as a [`Work::StoreRoundTrip`]; this kind tells commits from reads and scans.
+    StoreCommit,
     /// One reading taken by the host clock (`crate::clock::HostClock`).
     ClockRead,
     /// One take of a lock, or one pop or push of a queue, shared by every core of the process (one
@@ -44,6 +48,8 @@ pub const KIND_SLOTS: usize = 8;
 static CROSSINGS_OF: [AtomicU64; KIND_SLOTS] = [const { AtomicU64::new(0) }; KIND_SLOTS];
 #[cfg(feature = "test-support")]
 static STORE_ROUND_TRIPS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "test-support")]
+static STORE_COMMITS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static CLOCK_READS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
@@ -71,6 +77,7 @@ pub fn tally(work: Work) {
                 &CROSSINGS_OF[slot]
             }
             Work::StoreRoundTrip => &STORE_ROUND_TRIPS,
+            Work::StoreCommit => &STORE_COMMITS,
             Work::ClockRead => &CLOCK_READS,
             Work::SharedLock => &SHARED_LOCKS,
         };
@@ -126,5 +133,41 @@ impl Tally {
             clock_reads: self.clock_reads.wrapping_sub(earlier.clock_reads),
             shared_locks: self.shared_locks.wrapping_sub(earlier.shared_locks),
         }
+    }
+}
+
+/// Store commits submitted and answered, process-wide ([`Work::StoreCommit`]); take the difference
+/// of two readings for the commits in between.
+///
+/// A separate reader and not a [`Tally`] field: `Tally` is built field by field outside this crate,
+/// so a new field would break those builders. Every commit here is also in `Tally::store_round_trips`.
+#[cfg(feature = "test-support")]
+pub fn store_commits() -> u64 {
+    STORE_COMMITS.load(Ordering::Relaxed)
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use super::{store_commits, tally, Tally, Work};
+
+    /// One test, not two: the counters are process-wide and tests in one binary run in parallel.
+    #[test]
+    fn a_store_commit_is_counted_apart_from_round_trips() {
+        let commits = store_commits();
+        let before = Tally::now();
+        tally(Work::StoreRoundTrip);
+        assert_eq!(
+            store_commits(),
+            commits,
+            "a read round trip is not a commit"
+        );
+        tally(Work::StoreRoundTrip);
+        tally(Work::StoreCommit);
+        assert_eq!(store_commits().wrapping_sub(commits), 1);
+        assert_eq!(
+            Tally::now().since(before).store_round_trips,
+            2,
+            "the commit kind does not add to the round-trip total; the adapter bumps both"
+        );
     }
 }

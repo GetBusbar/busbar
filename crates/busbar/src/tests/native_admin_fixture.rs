@@ -34,6 +34,15 @@ use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::JsonValueTrait as _;
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 
+/// The stored audit chain verified end to end as a third party would (hash links, stamp signatures).
+#[path = "support/audit_chain.rs"]
+pub(crate) mod audit_chain;
+
+/// The 2 s stall rule (BUSBAR-2060) driven on tokio virtual time over a real node and flusher.
+#[cfg(test)]
+#[path = "support/flusher_stall.rs"]
+pub(crate) mod flusher_stall;
+
 /// An edit applied to the built boot App before its admin authority and listener slots are
 /// assembled over it (what the files it was started from say, a section it serves).
 type Edit = Box<dyn FnOnce(&mut busbar_kernel::state::App)>;
@@ -327,12 +336,63 @@ pub(crate) struct Kept {
     _owners: Vec<Box<dyn std::any::Any>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     shutdown: tokio::sync::broadcast::Sender<()>,
+    /// The one drain clock the budget flusher and the audit notary were started with (as `main`
+    /// shares one clock between them and its `ShutdownDrain`).
+    drain_clock: Arc<busbar_kernel::governance::drain::DrainClock>,
+    /// The readiness probes bound on the handle (the drain's coordinator marks them stopping).
+    probes: Arc<busbar_kernel::endpoints::ProbeState>,
+    /// The core audit flusher (`Node::run_core_flusher`); taken by [`ServedAdmin::stop_gracefully`].
+    core_flusher: Option<tokio::task::JoinHandle<()>>,
+    /// The budget flusher (the money driver in drain mode); taken by
+    /// [`ServedAdmin::stop_gracefully`].
+    budget_flusher: Option<tokio::task::JoinHandle<()>>,
+    /// The stops the core flusher and the upkeep tick watch (main's control and worker shutdown
+    /// watches). Never dropped, so they fire only through [`ServedAdmin::stop_gracefully`].
+    stops: &'static WorkerStops,
+}
+
+/// The two worker-shutdown watches `main` registers on its control runtime
+/// (`busbar_kernel::detached::set_worker_shutdown`): the control drain's (the core flusher reads
+/// it) and the drain coordinator's worker stop (the native upkeep tick reads it). The fixture
+/// runs on a multi-thread runtime, so each task registers its watch on its own first poll
+/// ([`under_worker_shutdown`]).
+pub(crate) struct WorkerStops {
+    control: tokio::sync::watch::Sender<bool>,
+    workers: tokio::sync::watch::Sender<bool>,
+}
+
+impl WorkerStops {
+    /// Leaked: a dropped sender would fire every watcher (`shutdown_fired` ends on a closed
+    /// watch), and only the graceful stop may fire them.
+    fn leaked() -> &'static Self {
+        Box::leak(Box::new(Self {
+            control: tokio::sync::watch::channel(false).0,
+            workers: tokio::sync::watch::channel(false).0,
+        }))
+    }
+}
+
+/// `task` with `stop` registered as the worker-shutdown watch of the thread that first polls it.
+/// The task reads that watch synchronously on its first poll (`run_core_flusher`,
+/// `LeaseTick::ticks`), so it reads `stop`.
+async fn under_worker_shutdown<F: std::future::Future>(
+    stop: tokio::sync::watch::Receiver<bool>,
+    task: F,
+) -> F::Output {
+    busbar_kernel::detached::set_worker_shutdown(stop);
+    task.await
 }
 
 impl Drop for Kept {
     fn drop(&mut self) {
         let _ = self.shutdown.send(());
         for task in &self.tasks {
+            task.abort();
+        }
+        for task in [&self.core_flusher, &self.budget_flusher]
+            .into_iter()
+            .flatten()
+        {
             task.abort();
         }
     }
@@ -527,6 +587,112 @@ impl ServedAdmin {
         self.handle.abort();
         self.kept.stop().await;
     }
+
+    /// THE GRACEFUL STOP `main` makes, in-process: an operator shutdown request (SIGTERM) to the
+    /// drain coordinator (`ShutdownDrain::start_deregister`, zero deregistration delay), then
+    /// `root::shutdown::finish`, the one shutdown sequence `main` runs, over this deployment's
+    /// owners: the listeners' joins, the generation workers, `DrainClock::stop_money` and the
+    /// money driver's join, the notary's stop and the journal's final flush, then retirement of
+    /// the Store writer. Nothing is aborted. Returns the exit code `main` would exit with (0: the
+    /// writer retired).
+    ///
+    /// What the fixture does not have and `main` does, passed as `finish`'s idle values (as
+    /// `native_export_lifecycle` passes them): no line server, no data threads (the data listener
+    /// is a task here, joined with the admin listener), no work-recovery scanner, no node lease
+    /// task, no predecessor task, and a control drain that only fires the control stop (the
+    /// fixture registers no detached-task set).
+    pub(crate) async fn stop_gracefully(self) -> i32 {
+        use crate::root::shutdown::{ExportRetry, PostServe, ShutdownDrain, ShutdownSignals};
+        let ServedAdmin {
+            handle: admin,
+            mut kept,
+            ..
+        } = self;
+        let mut owners = std::mem::take(&mut kept._owners);
+        let exports = take_owner::<crate::root::exports::ports::Exports>(&mut owners);
+        let startup = take_owner::<busbar_kernel::persistence::startup::Startup>(&mut owners);
+        let observers = kept_owner::<Arc<crate::root::export_observer::ExportObservers>>(&owners);
+        let services = kept_owner::<Arc<crate::root::serve::Services>>(&owners);
+        let listeners = std::mem::take(&mut kept.tasks);
+        let stops = kept.stops;
+        let (export_captures, governance) = {
+            let app = kept.app.load();
+            (app.exports.clone(), app.governance.clone())
+        };
+
+        let drain = ShutdownDrain::on_node(Arc::clone(&kept.drain_clock), Arc::clone(&kept.node));
+        // Persistence's safety input: held open, so only the operator request below starts the
+        // drain (as a SIGTERM does in `main`).
+        let (_safety_tx, safety) = tokio::sync::watch::channel(false);
+        let request = drain.start_deregister(
+            Duration::ZERO,
+            Arc::clone(&kept.probes),
+            ShutdownSignals {
+                safety,
+                support: stops.control.clone(),
+                workers: stops.workers.clone(),
+                listeners: kept.shutdown.clone(),
+            },
+        );
+        request.request(busbar_kernel::governance::drain::ShutdownIntent::Operator);
+
+        let post = PostServe {
+            admin: Some(Box::pin(async move {
+                let _ = admin.await;
+                for listener in listeners {
+                    let _ = listener.await;
+                }
+            })),
+            lines: None,
+            threads: Vec::new(),
+            work_recovery: tokio::spawn(async {}),
+            generation_workers: Arc::clone(&kept.workers),
+            exports,
+            export_captures,
+            export_observer_retry: ExportRetry::start(Arc::clone(&observers)),
+            export_observers: observers,
+            control_drain: Box::pin(async move {
+                stops.control.send_replace(true);
+                true
+            }),
+            node_lease: None,
+            core_flusher: kept
+                .core_flusher
+                .take()
+                .expect("the deployment runs its core audit flusher"),
+            flusher: kept.budget_flusher.take(),
+            governance,
+            late: services,
+            book: kept.book.take(),
+            startup,
+            predecessor: None,
+        };
+        let code = crate::root::shutdown::finish(post, &drain).await;
+        drop(owners);
+        drop(kept);
+        code
+    }
+}
+
+/// Move the one owner of type `T` out of a deployment's kept owners.
+fn take_owner<T: 'static>(owners: &mut Vec<Box<dyn std::any::Any>>) -> T {
+    let at = owners
+        .iter()
+        .position(|owner| (**owner).is::<T>())
+        .unwrap_or_else(|| panic!("the deployment keeps a {}", std::any::type_name::<T>()));
+    *owners
+        .remove(at)
+        .downcast::<T>()
+        .unwrap_or_else(|_| unreachable!("the owner's type was checked"))
+}
+
+/// A clone of the one owner of type `T` among a deployment's kept owners.
+fn kept_owner<T: Clone + 'static>(owners: &[Box<dyn std::any::Any>]) -> T {
+    owners
+        .iter()
+        .find_map(|owner| (**owner).downcast_ref::<T>())
+        .unwrap_or_else(|| panic!("the deployment keeps a {}", std::any::type_name::<T>()))
+        .clone()
 }
 
 /// The deployment booted up to its built boot App (its Store admitted, every instance prepared,
@@ -1039,7 +1205,13 @@ impl Prepared {
             )
             .expect("bind the same Store, journal and incarnation");
         }
-        let flusher = tokio::spawn(Arc::clone(&node).run_core_flusher());
+        // The core flusher stops on the control drain's watch, as `main`'s does (registered on its
+        // control runtime before the spawn); only the graceful stop fires it.
+        let stops = WorkerStops::leaked();
+        let flusher = tokio::spawn(under_worker_shutdown(
+            stops.control.subscribe(),
+            Arc::clone(&node).run_core_flusher(),
+        ));
 
         let services = crate::root::serve::compose(
             crate::root::connector::dest_judge(&cfg)
@@ -1153,7 +1325,7 @@ impl Prepared {
             resolution.deploy.telemetry.response_headers.server_timing,
             crate::root::units_admin::live::admin_dispatch_layer,
         )
-        .layer(axum::Extension(probes));
+        .layer(axum::Extension(Arc::clone(&probes)));
         let workers = crate::root::min3_candidate::Workers::start(&handle.load(), workers)
             .expect("start the native generation's workers");
         workers.bind(&handle);
@@ -1223,13 +1395,19 @@ impl Prepared {
                 Arc::clone(&book.durability),
             );
         }
-        served.spawn_ticks();
+        // `served.spawn_ticks()`, with the drain's worker stop registered for the upkeep tick (it
+        // ends at the listeners' stop, as in `main`; only the graceful stop fires it).
+        if let Some(node) = served.post.as_ref().and_then(|post| post.node()) {
+            tokio::spawn(under_worker_shutdown(
+                stops.workers.subscribe(),
+                crate::root::serve::LeaseTick { node }.ticks(),
+            ));
+        }
 
         // One native listener per planned bind, each on a fresh loopback socket.
         let mut admin = None;
         let mut data = None;
-        let mut tasks = vec![flusher];
-        tasks.extend(budget_flusher);
+        let mut tasks = Vec::new();
         for bind in plan.binds() {
             let supplier = plan
                 .supplier(&bind.at)
@@ -1320,6 +1498,11 @@ impl Prepared {
                 ],
                 tasks,
                 shutdown,
+                drain_clock,
+                probes,
+                core_flusher: Some(flusher),
+                budget_flusher,
+                stops,
             },
         }
     }
@@ -1416,5 +1599,252 @@ mod native_candidate_factory_tests {
             "a native deployment's rules carry a candidate preparation producer"
         );
         served.stop().await;
+    }
+}
+
+/// The graceful stop of [`ServedAdmin::stop_gracefully`] flushes every count: a deployment over a
+/// Store directory serves a few billable requests under a 30 s usage interval (no timed flush
+/// falls inside the run), stops gracefully, and a second process booted over the same Store counts
+/// every one of them. Each phase is its own process (a deployment boots once per process).
+///
+/// This is sentence 6 of the durability contract ("A graceful shutdown flushes fully") on the
+/// seam the contract tests need; it may be RED on today's dev if the shutdown sequence itself
+/// leaves counts unflushed. That would be a product finding, not a fixture one.
+#[cfg(test)]
+pub(crate) mod graceful_stop_tests {
+    use super::*;
+    use busbar_contract::json::{self, JsonValueTrait as _};
+
+    /// Which phase a child process runs (`serve` or `restart`).
+    const PHASE: &str = "BUSBAR_FIXTURE_GRACEFUL_PHASE";
+    /// The Store directory both phases share.
+    const STORE: &str = "BUSBAR_FIXTURE_GRACEFUL_STORE";
+    /// What the first phase answered, handed to the second.
+    const ANSWERED: &str = "BUSBAR_FIXTURE_GRACEFUL_ANSWERED";
+    /// The first phase reports `<MARK><answered> code=<exit code>`.
+    const MARK: &str = "graceful-stop: answered=";
+    /// A phase that ran its body to the end prints this.
+    const DONE: &str = "graceful-stop: done";
+    pub(crate) const OPERATOR: &str = "admintok";
+    /// A made-up pool; every call on it pays a flat per-request fee, so every answer is billable.
+    const POOL: &str = "widgets";
+    const ANSWER: &str = r#"{"id":"chatcmpl-graceful","object":"chat.completion","created":1,"model":"m0","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#;
+    const BODY: &str = r#"{"model":"widgets","messages":[{"role":"user","content":"hi"}]}"#;
+
+    /// A loopback upstream answering every call with [`ANSWER`]; its base URL.
+    fn upstream() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the upstream");
+        let url = format!(
+            "http://127.0.0.1:{}",
+            listener.local_addr().expect("its address").port()
+        );
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    if crate::test_common::upstream::read_request(&mut conn).is_some() {
+                        crate::test_common::upstream::respond(&mut conn, 200, &ANSWER);
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    /// Serve a priced deployment (pool [`POOL`], a flat per-request fee, a 30 s usage interval)
+    /// over the Store in `store` (staged again on a restart). Operator token: [`OPERATOR`].
+    pub(crate) async fn deploy(store: &std::path::Path) -> ServedAdmin {
+        crate::dist_root_install::install();
+        let [module] = <[String; 1]>::try_from(crate::root::test_plugins::stage(
+            store,
+            &[crate::root::test_plugins::STORE_IMAGE],
+        ))
+        .expect("one staged Store");
+        let settings = crate::root::test_plugins::application_store_settings(store);
+        let (signing_key, operator_token, provider_key) = (
+            store.join("signing-key"),
+            store.join("operator-token"),
+            store.join("provider-key"),
+        );
+        std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the signing key");
+        std::fs::write(&operator_token, OPERATOR).expect("write the operator token");
+        std::fs::write(&provider_key, "unused").expect("write the provider key");
+        let trusted = crate::root::test_plugins::trusted_config(store);
+        let operator = bind_operator(&trusted);
+        let protocol = crate::dist_root_install::llm_dialects()
+            .into_iter()
+            .find(|protocol| *protocol == "openai")
+            .expect("the distribution declares its OpenAI provider dialect");
+        let definitions = std::collections::HashMap::from([(
+            "test-provider".to_owned(),
+            json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
+                "protocol": protocol, "base_url": upstream(),
+            }))
+            .expect("the provider definition parses"),
+        )]);
+        let rate = busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 1_000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 1_000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 1_000),
+        ]);
+        let mut document = json::json!({
+            "providers": { "test-provider": { "api_key": { "file": provider_key } } },
+            "auth": operator_auth(operator, &signing_key),
+            "store": { "module": module, "settings": settings },
+            "plugins": crate::root::test_plugins::config_document(&trusted),
+            "advanced": { "usage_flush_interval_ms": 30_000 },
+            "identity-providers": {},
+            "pools": {
+                "models": { "m0": { "provider": "test-provider", "max_concurrent": 16 } },
+                POOL: { "members": [{ "model": "m0" }] },
+                "rate_card": json::to_value(&std::collections::BTreeMap::from([("m0", rate)]))
+                    .expect("serialize the card"),
+                "fees": { "per_request": 1 },
+                "insecure_transport": { "accept": "plaintext", "reason": "loopback upstream" },
+            },
+        });
+        document["identity-providers"][operator] = json::json!({
+            "module": operator,
+            "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+        });
+        serve(AdminServing::new(document, trusted).providers(definitions)).await
+    }
+
+    /// A data key granted [`POOL`], minted through the admin API.
+    pub(crate) async fn mint(client: &reqwest::Client, served: &ServedAdmin) -> String {
+        let response = client
+            .post(format!("http://{}/api/v1/admin/keys", served.addr))
+            .bearer_auth(OPERATOR)
+            .header("content-type", "application/json")
+            .body(json::json!({ "name": "graceful", "allowed_pools": [POOL] }).to_string())
+            .send()
+            .await
+            .expect("the admin API answers the mint");
+        let status = response.status().as_u16();
+        let body = response.bytes().await.expect("the mint body reads");
+        assert_eq!(status, 201, "{}", String::from_utf8_lossy(&body));
+        let minted = json::parse_value(&body[..]).expect("the mint answer is JSON");
+        minted["token"]
+            .as_str()
+            .expect("the mint's token")
+            .to_owned()
+    }
+
+    /// One billable call on [`POOL`] that must be answered 200.
+    pub(crate) async fn chat_ok(client: &reqwest::Client, served: &ServedAdmin, bearer: &str) {
+        let response = client
+            .post(format!("http://{}/v1/chat/completions", served.data_addr))
+            .bearer_auth(bearer)
+            .header("content-type", "application/json")
+            .body(BODY)
+            .send()
+            .await
+            .expect("the data listener answers");
+        let status = response.status().as_u16();
+        let body = response.text().await.unwrap_or_default();
+        assert_eq!(status, 200, "the billable call is served: {body}");
+    }
+
+    /// The requests the admin usage view counts.
+    async fn usage_requests(client: &reqwest::Client, served: &ServedAdmin) -> u64 {
+        let response = client
+            .get(format!("http://{}/api/v1/admin/usage", served.addr))
+            .bearer_auth(OPERATOR)
+            .send()
+            .await
+            .expect("the admin API answers the usage read");
+        assert_eq!(response.status().as_u16(), 200, "the usage read answers");
+        let body = response.bytes().await.expect("the usage body reads");
+        let usage = json::parse_value(&body[..]).expect("the usage answer is JSON");
+        usage["total"]["requests"].as_u64().unwrap_or(0)
+    }
+
+    /// Run this test's `phase` in a child process over `store`; its standard output.
+    fn run_phase(phase: &str, store: &std::path::Path, answered: &str) -> String {
+        let name = std::thread::current()
+            .name()
+            .expect("the test runner names the test's thread")
+            .to_owned();
+        let output = std::process::Command::new(std::env::current_exe().expect("this binary"))
+            .args(["--exact", &name, "--nocapture"])
+            .env(PHASE, phase)
+            .env(STORE, store)
+            .env(ANSWERED, answered)
+            .output()
+            .expect("run the phase in its own process");
+        let out = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(
+            output.status.success() && out.contains(DONE),
+            "phase {phase} failed ({}):\n{out}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        out
+    }
+
+    #[test]
+    fn a_graceful_stop_then_a_restart_on_the_same_store_counts_every_request() {
+        let Some(phase) = std::env::var(PHASE).ok() else {
+            let store = crate::root::test_plugins::scratch(&format!(
+                "fixture-graceful-{}",
+                std::process::id()
+            ));
+            let out = run_phase("serve", &store, "");
+            let answered = out
+                .lines()
+                .find_map(|line| line.strip_prefix(MARK))
+                .and_then(|rest| rest.split_whitespace().next())
+                .expect("the serve phase reports what it answered")
+                .to_owned();
+            run_phase("restart", &store, &answered);
+            let _ = std::fs::remove_dir_all(&store);
+            return;
+        };
+        let store = std::path::PathBuf::from(std::env::var_os(STORE).expect("the phase's Store"));
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .try_init();
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("the phase's runtime")
+            .block_on(async move {
+                let client = reqwest::Client::new();
+                let served = deploy(&store).await;
+                if phase == "restart" {
+                    let answered: u64 = std::env::var(ANSWERED)
+                        .ok()
+                        .and_then(|n| n.parse().ok())
+                        .expect("the restart is given what was answered");
+                    let until = std::time::Instant::now() + Duration::from_secs(5);
+                    let mut counted = usage_requests(&client, &served).await;
+                    while counted < answered && std::time::Instant::now() < until {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        counted = usage_requests(&client, &served).await;
+                    }
+                    assert_eq!(
+                        counted, answered,
+                        "A GRACEFUL STOP DID NOT FLUSH EVERY COUNT: {answered} answered before \
+                         the stop, {counted} counted after the restart"
+                    );
+                    return;
+                }
+                const N: u64 = 3;
+                let bearer = mint(&client, &served).await;
+                for _ in 0..N {
+                    chat_ok(&client, &served, &bearer).await;
+                }
+                let code = tokio::time::timeout(Duration::from_secs(40), served.stop_gracefully())
+                    .await
+                    .expect("the graceful stop ends within the drain budget");
+                println!("{MARK}{N} code={code}");
+            });
+        println!("{DONE}");
+        use std::io::Write as _;
+        let _ = std::io::stdout().flush();
+        // No teardown: the deployment's process-wide rows belong to this one boot.
+        std::process::exit(0);
     }
 }
