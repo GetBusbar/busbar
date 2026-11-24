@@ -92,7 +92,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
@@ -2747,13 +2747,17 @@ impl PlaneBilling {
 }
 
 /// CHECK 6. One unit sealed, billing exactly the case's units for this upstream: each stated class
-/// at its count, the stated fee units in `usage.fee_count`, and every measured class of the plane
-/// above 0. A case stating a measured class is a bad case: no case can know its count.
+/// at its count, `usage.fee_count` the sum of the stated fee units (0 when the case states none:
+/// a case whose unit carries a fee states it), and every measured class of the plane above 0 and
+/// at most `observed`, the wall time the harness measured around the call it opened and closed
+/// (a [`MEASURED`] class is whole milliseconds of that call). A case stating a measured class is a
+/// bad case: no case can know its count.
 pub fn bill_holds(
     cell: &Cell,
     case: &Case,
     records: &[Value],
     billing: &PlaneBilling,
+    observed: Duration,
 ) -> Vec<Fault> {
     if records.len() != 1 {
         return vec![Fault::product(
@@ -2778,12 +2782,24 @@ pub fn bill_holds(
         }
     }
     let mut got = classes(record);
+    // The observed call in whole milliseconds, rounded up: the host's measure of a session inside
+    // it can reach, never pass, it.
+    let observed_ms = u64::try_from(observed.as_micros().div_ceil(1000)).unwrap_or(u64::MAX);
     for class in &billing.measured {
-        match got.remove(class) {
-            Some(count) if count.parse::<u64>().is_ok_and(|n| n > 0) => {}
+        match got.remove(class).map(|count| (count.parse::<u64>(), count)) {
+            Some((Ok(n), _)) if n > 0 && n <= observed_ms => {}
+            Some((Ok(n), _)) if n > 0 => faults.push(Fault::product(
+                6,
+                format!(
+                    "the unit billed `{class}` {n}; the harness observed the call for {observed_ms} ms, so a measured class bills at most that"
+                ),
+            )),
             count => faults.push(Fault::product(
                 6,
-                format!("the unit billed `{class}` {count:?}; the plane measures it, so a served unit bills it above 0"),
+                format!(
+                    "the unit billed `{class}` {:?}; the plane measures it, so a served unit bills it above 0",
+                    count.map(|(_, text)| text)
+                ),
             )),
         }
     }
@@ -2793,17 +2809,16 @@ pub fn bill_holds(
             format!("the unit billed {got:?}; the case bills {want:?}"),
         ));
     }
-    if !fees.is_empty() {
-        let stated: u64 = fees.values().sum();
-        if record["usage"]["fee_count"].as_u64() != Some(stated) {
-            faults.push(Fault::product(
-                6,
-                format!(
-                    "the unit charged {} fee(s); the case bills {fees:?}",
-                    record["usage"]["fee_count"]
-                ),
-            ));
-        }
+    // Judged always: a case that states no fee unit bills 0 fees.
+    let stated: u64 = fees.values().sum();
+    if record["usage"]["fee_count"].as_u64() != Some(stated) {
+        faults.push(Fault::product(
+            6,
+            format!(
+                "the unit charged {} fee(s); the case bills {stated} ({fees:?})",
+                record["usage"]["fee_count"]
+            ),
+        ));
     }
     faults
 }
@@ -4398,7 +4413,11 @@ impl<'t> Matrix<'t> {
 
         // Call, as a key of this run's own.
         let before = self.counts();
+        // The wall time around the call the harness opens and closes: a measured class of its unit
+        // (check 6) is bounded by it.
+        let called = Instant::now();
         let answered = self.call(caller_transport, &out, key, signer, &caller["sigv4"]);
+        let observed = called.elapsed();
         // The envelope the caller sent: its `{call_id}` is the member's own call id.
         let caller_env = match answered.as_ref().ok().and_then(|a| a.call_id.as_deref()) {
             Some(id) => bind_call_id(&out.envelope, id),
@@ -4759,7 +4778,7 @@ impl<'t> Matrix<'t> {
             };
             match billing {
                 Ok(billing) => {
-                    faults.extend(bill_holds(cell, case, &records, &billing));
+                    faults.extend(bill_holds(cell, case, &records, &billing, observed));
                     if let Some(record) = one {
                         let label = match run {
                             Run::Stream(cut) => format!("{} ({})", cell.label(), cut.word()),

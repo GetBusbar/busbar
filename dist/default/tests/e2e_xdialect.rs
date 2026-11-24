@@ -21,6 +21,7 @@ mod common;
 mod e2e_support;
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use busbar_contract::json::{self, JsonValueTrait as _, Value};
 use busbar_plugin_test::spec::{self, Cell, Expect, MessageKind, Mode, Shapes};
@@ -106,6 +107,10 @@ const DOCUMENTED: &str = r#"{"id":"documented","op":"chat",
  "units":{"input":2,"output":1}}"#;
 
 const UNIT: &str = "node_0000000000000001.00000000000000000000000000000001.1";
+
+/// An observed call far longer than any planted measured class: check 6's upper bound is not what
+/// the bill plants judge.
+const AMPLE: Duration = Duration::from_secs(60);
 
 fn tree(text: &str) -> Value {
     json::parse_value(text.as_bytes()).expect("self-test JSON")
@@ -295,14 +300,20 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
     let plain = PlaneBilling::default();
     reported(
         &gamma,
-        &bill_holds(&cell, &planted, std::slice::from_ref(&sealed), &plain),
+        &bill_holds(
+            &cell,
+            &planted,
+            std::slice::from_ref(&sealed),
+            &plain,
+            AMPLE,
+        ),
         6,
         &["output"],
     );
     let right = tree(
         r#"{"usage":{"classes":{"input":"2","output":"1","request_bytes":"40"},"fee_count":0}}"#,
     );
-    assert!(bill_holds(&cell, &planted, std::slice::from_ref(&right), &plain).is_empty());
+    assert!(bill_holds(&cell, &planted, std::slice::from_ref(&right), &plain, AMPLE).is_empty());
     // An unstated fee is 0 (designer 1A, XD-STACK-HARNESS CHANGE 1): a case that states no fee unit
     // is judged against `fee_count` all the same, so a fee charged where none is due is reported.
     let unstated_fee = tree(
@@ -310,7 +321,13 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
     );
     reported(
         &cell,
-        &bill_holds(&cell, &planted, std::slice::from_ref(&unstated_fee), &plain),
+        &bill_holds(
+            &cell,
+            &planted,
+            std::slice::from_ref(&unstated_fee),
+            &plain,
+            AMPLE,
+        ),
         6,
         &["charged", "fee"],
     );
@@ -345,7 +362,14 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
     };
     let held = session(r#""input":"2","session_ms":"41""#, 1);
     assert!(
-        bill_holds(&cell, &fee_case, std::slice::from_ref(&held), &billing).is_empty(),
+        bill_holds(
+            &cell,
+            &fee_case,
+            std::slice::from_ref(&held),
+            &billing,
+            AMPLE
+        )
+        .is_empty(),
         "a stated fee in fee_count and a measured class above 0 hold"
     );
     reported(
@@ -355,13 +379,20 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
             &fee_case,
             &[session(r#""input":"2","session_ms":"41""#, 0)],
             &billing,
+            AMPLE,
         ),
         6,
         &["fee", "per_session"],
     );
     reported(
         &cell,
-        &bill_holds(&cell, &fee_case, &[session(r#""input":"2""#, 1)], &billing),
+        &bill_holds(
+            &cell,
+            &fee_case,
+            &[session(r#""input":"2""#, 1)],
+            &billing,
+            AMPLE,
+        ),
         6,
         &["session_ms", "above 0"],
     );
@@ -372,6 +403,7 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
             &fee_case,
             &[session(r#""input":"2","session_ms":"0""#, 1)],
             &billing,
+            AMPLE,
         ),
         6,
         &["session_ms", "above 0"],
@@ -383,9 +415,36 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
             &fee_case,
             &[session(r#""input":"3","session_ms":"41""#, 1)],
             &billing,
+            AMPLE,
         ),
         6,
         &["input"],
+    );
+    // A measured class is bounded above by the wall time the harness observed around the call
+    // (designer 1A, CHANGE 2): 41 ms in a call observed for 41 ms holds, in one observed for 40 ms
+    // (a doubled or invented duration) it is reported.
+    assert!(
+        bill_holds(
+            &cell,
+            &fee_case,
+            std::slice::from_ref(&held),
+            &billing,
+            Duration::from_millis(41),
+        )
+        .is_empty(),
+        "a measured class at the observed time holds"
+    );
+    reported(
+        &cell,
+        &bill_holds(
+            &cell,
+            &fee_case,
+            std::slice::from_ref(&held),
+            &billing,
+            Duration::from_millis(40),
+        ),
+        6,
+        &["session_ms", "41", "observed", "40 ms"],
     );
     let later = session(r#""input":"2","session_ms":"47""#, 1);
     let measured_bills = vec![
