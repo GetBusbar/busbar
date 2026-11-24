@@ -72,7 +72,7 @@ pub enum RefusalReason {
     ChallengeExhausted,
     /// The principal may not reach the member set it named at all. Answered before pricing, and distinct
     /// from a plain scope denial, so the two do not become one refusal in the record.
-    PoolNotPermitted,
+    MemberSetNotPermitted,
     /// The name the caller supplied has no configured rate: nothing is wrong with the caller's
     /// budget, the name simply cannot be billed.
     NoRate,

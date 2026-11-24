@@ -51,8 +51,8 @@ pub struct Caps {
 pub struct Bounds {
     /// `op_classes_len`.
     pub op_classes: u64,
-    /// `dialects_len`.
-    pub dialects: u64,
+    /// `protocols_len`.
+    pub protocols: u64,
     /// `billable_classes_len`.
     pub billable_classes: u64,
     /// `record_kinds_len`.
@@ -65,7 +65,7 @@ impl Bounds {
     pub fn of(t: &PlaneTail) -> Self {
         Self {
             op_classes: t.op_classes_len as u64,
-            dialects: t.dialects_len as u64,
+            protocols: t.protocols_len as u64,
             billable_classes: t.billable_classes_len as u64,
             record_kinds: t.record_kinds_len as u64,
         }
@@ -182,7 +182,7 @@ pub const fn check_cancel(outcome: Outcome, disposition: u32) -> Result<(), Faul
 }
 
 /// Every snapshot claim: a verb, a target, a carrier, known flags, never EXACT with PATTERN, and a
-pub fn check_claims(claims: &[Claim], dialects_len: u64) -> Result<(), Fault> {
+pub fn check_claims(claims: &[Claim], protocols_len: u64) -> Result<(), Fault> {
     for c in claims {
         named(c.verb, "claim.verb")?;
         named(c.target, "claim.target")?;
@@ -201,11 +201,11 @@ pub fn check_claims(claims: &[Claim], dialects_len: u64) -> Result<(), Fault> {
             ),
             "claim.flags",
         )?;
-        if dialects_len > 0 || c.refusal_dialect != 0 {
+        if protocols_len > 0 || c.refusal_protocol != 0 {
             index(
-                u32::from(c.refusal_dialect),
-                dialects_len,
-                "claim.refusal_dialect",
+                u32::from(c.refusal_protocol),
+                protocols_len,
+                "claim.refusal_protocol",
             )?;
         }
         if c.flags & CLAIM_EXACT != 0 && c.flags & CLAIM_PATTERN != 0 {
@@ -333,8 +333,7 @@ pub fn check_tail(t: &PlaneTail) -> Result<(), Fault> {
     ] {
         text(s, field)?;
     }
-    listed(t.dialects, t.dialects_len, "tail.dialects")?;
-    listed(t.dialect_auth, t.dialect_auth_len, "tail.dialect_auth")?;
+    listed(t.protocols, t.protocols_len, "tail.protocols")?;
     listed(t.scope_kinds, t.scope_kinds_len, "tail.scope_kinds")?;
     listed(t.op_classes, t.op_classes_len, "tail.op_classes")?;
     listed(

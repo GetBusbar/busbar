@@ -1285,7 +1285,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => flow,
         t::WORK | t::RENDEZVOUS | t::OBS_SCOPE | t::CH_READY | t::I_ISSUE_FOR_RESOURCE => flow,
-        t::POOL_HEALTH | t::CREDENTIAL => flow,
+        t::MEMBER_SET_HEALTH | t::CREDENTIAL => flow,
         t::DEMUX => call == Call::Demux && !core::mem::replace(&mut s.demux, true),
         _ => return Err(FaultReason::UnknownTag(tag)),
     };
@@ -1351,7 +1351,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => s.intent = true,
         t::WORK | t::CHANNEL | t::RENDEZVOUS | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
-        t::I_ISSUE_FOR_RESOURCE | t::POOL_HEALTH | t::CREDENTIAL => s.intent = true,
+        t::I_ISSUE_FOR_RESOURCE | t::MEMBER_SET_HEALTH | t::CREDENTIAL => s.intent = true,
         t::ATTEMPT => {
             let a: p::AttemptRec = rec.pod_tail::<p::AttemptRec>().map_err(fault)?.0;
             let decline = a.verdict == p::ATT_DECLINE;
@@ -1690,12 +1690,12 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 argument,
             }
         }
-        t::POOL_HEALTH => {
+        t::MEMBER_SET_HEALTH => {
             // The pool name: 1..=128 bytes of UTF-8 (the bound of the IF's other key texts). Core checks the pool is
             // one of this instance's when it answers.
-            let (pr, pool) = rec.pod_tail::<p::PoolRec>()?;
+            let (pr, pool) = rec.pod_tail::<p::MemberSetRec>()?;
             check(pr._r == 0 && (1..=128).contains(&pool.len()))?;
-            PlaneOut::PoolHealth {
+            PlaneOut::MemberSetHealth {
                 check: pr.check,
                 pool: utf8(pool)?,
             }
@@ -2394,8 +2394,8 @@ fn target<'a>(x: &'a TargetIn<'a>) -> Target<'a> {
     Target {
         attempt: x.attempt,
         flags: x.flags,
-        dialect: Str::new(x.dialect),
-        model: Str::new(x.model),
+        protocol: Str::new(x.dialect),
+        member: Str::new(x.model),
         base_path: Str::new(x.base_path),
         upstream: Str::new(x.upstream),
         provider: Str::new(x.provider),
@@ -3804,7 +3804,7 @@ mod tests {
     fn forward_comes_with_wants_and_never_beside_an_intent_or_from_the_client() {
         let mut r = Reply::new();
         forward(&mut r);
-        r.put_fact(p::W_MODEL, 1).unwrap();
+        r.put_fact(p::W_MEMBER, 1).unwrap();
         r.put_pod_tail(
             t::EXPECT,
             &p::UsageRec {
@@ -3817,7 +3817,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             run(Call::Request, &r).unwrap(),
-            ["forward false", "want 0x100", "expect tokens 10"]
+            ["forward false", "want 0x106", "expect tokens 10"]
         );
         assert!(run(Call::Piece(p::FROM_CORE), &r).is_ok());
         assert_eq!(run(Call::Piece(p::FROM_CLIENT), &r), Err(bad(t::FORWARD)));
@@ -3827,7 +3827,7 @@ mod tests {
             .unwrap();
         assert_eq!(run(Call::Request, &r2), Err(bad(t::FORWARD)));
         let mut r3 = Reply::new();
-        r3.put_fact(p::W_MODEL, 1).unwrap();
+        r3.put_fact(p::W_MEMBER, 1).unwrap();
         assert_eq!(run(Call::Request, &r3), Err(bad(g::FACT)));
     }
 
@@ -3894,7 +3894,7 @@ mod tests {
             None,
             Records::new(r.as_bytes()),
             &mut |o: PlaneOut<'_>| {
-                if let PlaneOut::PoolHealth { check, pool } = o {
+                if let PlaneOut::MemberSetHealth { check, pool } = o {
                     pools.push((check, pool.to_owned()));
                 }
             },
@@ -3905,19 +3905,34 @@ mod tests {
     #[test]
     fn pool_health_decodes_in_request_and_piece_answers_only() {
         let mut r = Reply::new();
-        r.put_pod_tail(t::POOL_HEALTH, &p::PoolRec { check: 4, _r: 0 }, b"fast")
-            .unwrap();
-        r.put_pod_tail(t::POOL_HEALTH, &p::PoolRec { check: 5, _r: 0 }, b"slow")
-            .unwrap();
+        r.put_pod_tail(
+            t::MEMBER_SET_HEALTH,
+            &p::MemberSetRec { check: 4, _r: 0 },
+            b"fast",
+        )
+        .unwrap();
+        r.put_pod_tail(
+            t::MEMBER_SET_HEALTH,
+            &p::MemberSetRec { check: 5, _r: 0 },
+            b"slow",
+        )
+        .unwrap();
         let want = vec![(4, "fast".to_owned()), (5, "slow".to_owned())];
         assert_eq!(pool_health(Call::Request, &r), Ok(want.clone()));
         assert_eq!(pool_health(Call::Piece(p::FROM_CORE), &r), Ok(want));
-        assert_eq!(pool_health(Call::End, &r), Err(bad(t::POOL_HEALTH)));
-        assert_eq!(pool_health(Call::Upstream, &r), Err(bad(t::POOL_HEALTH)));
+        assert_eq!(pool_health(Call::End, &r), Err(bad(t::MEMBER_SET_HEALTH)));
+        assert_eq!(
+            pool_health(Call::Upstream, &r),
+            Err(bad(t::MEMBER_SET_HEALTH))
+        );
         for name in [&b""[..], &[b'p'; 129][..], &[0xFF][..]] {
             let mut r = Reply::new();
-            r.put_pod_tail(t::POOL_HEALTH, &p::PoolRec { check: 6, _r: 0 }, name)
-                .unwrap();
+            r.put_pod_tail(
+                t::MEMBER_SET_HEALTH,
+                &p::MemberSetRec { check: 6, _r: 0 },
+                name,
+            )
+            .unwrap();
             assert!(
                 pool_health(Call::Request, &r).is_err(),
                 "a pool name of {} bytes or not UTF-8 is the plane's fault",
@@ -3925,8 +3940,12 @@ mod tests {
             );
         }
         let mut r = Reply::new();
-        r.put_pod_tail(t::POOL_HEALTH, &p::PoolRec { check: 7, _r: 1 }, b"fast")
-            .unwrap();
+        r.put_pod_tail(
+            t::MEMBER_SET_HEALTH,
+            &p::MemberSetRec { check: 7, _r: 1 },
+            b"fast",
+        )
+        .unwrap();
         assert!(
             pool_health(Call::Request, &r).is_err(),
             "a reserved word that is not 0 is the plane's fault"
@@ -3950,7 +3969,7 @@ mod tests {
             Err(bad(t::EMIT))
         );
         let mut r = Reply::new();
-        r.put_fact(p::F_MODEL, 1).unwrap();
+        r.put_fact(p::F_MEMBER, 1).unwrap();
         assert_eq!(
             admin_answer(p::ADMIN_TICK, declaration, Records::new(r.as_bytes())),
             Err(bad(g::FACT))

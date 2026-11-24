@@ -167,7 +167,7 @@ fn wipe_field(field: Option<(Box<str>, Box<str>)>) {
 impl Projection {
     fn absorb(&mut self, answer: &Answer) {
         for (key, value) in &answer.facts {
-            if (busbar_plugin_abi::fail::fact::PJ_MODEL
+            if (busbar_plugin_abi::fail::fact::PJ_MEMBER
                 ..=busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE)
                 .contains(key)
             {
