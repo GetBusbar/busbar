@@ -199,10 +199,11 @@ mod grow_class_tests {
         assert_eq!((buf.len(), len), (64 << 10, 63 * CHUNK));
     }
 
-    /// A grown block goes back to the pool, so what `grow` exposed past the stated length leaves it zeroed: a
-    /// plugin that grew by 8 KiB, wrote there and stated 3 bytes hands back a block holding only those 3.
+    /// A grown block goes back to the pool, so it leaves the entry zeroed over its whole capacity past the stated
+    /// length: a plugin that grew by 8 KiB, wrote anywhere in the block it was handed and stated 3 bytes hands
+    /// back a block holding only those 3 (a pooled block is all zero whatever the plugin wrote).
     #[test]
-    fn what_a_grow_exposed_past_the_answer_is_zeroed_before_the_block_leaves() {
+    fn a_grown_block_leaves_zeroed_over_its_whole_capacity_past_the_answer() {
         let mut lease = OutLease::new(vec![0u8; 4 << 10], 64 << 20).expect("a lease");
         {
             let mut out = Out::new(lease.arm(), &HOST);
@@ -219,16 +220,55 @@ mod grow_class_tests {
             else {
                 panic!("an owned block");
             };
-            // A raw write past the stated length, inside what the grow granted.
-            buf[3..(8 << 10)].fill(0xEE);
+            // Raw writes past the stated length: inside what the grow granted, and past it to the capacity.
+            buf[3..].fill(0xEE);
         });
         let (buf, len) = lease.into_buf();
         assert_eq!(len, 3);
         assert_eq!(&buf[..3], b"abc");
         assert!(
             buf[3..].iter().all(|&byte| byte == 0),
-            "the exposed bytes are zero"
+            "every byte past the answer is zero"
         );
+    }
+
+    std::thread_local! {
+        /// This thread's takes from and gives to the test pool, and whether every block given back was zero.
+        static POOLED: Cell<(u32, u32, bool)> = const { Cell::new((0, 0, true)) };
+    }
+
+    fn take(size: usize) -> Option<Vec<u8>> {
+        let (taken, given, zero) = POOLED.get();
+        POOLED.set((taken + 1, given, zero));
+        Some(vec![0u8; size])
+    }
+
+    fn give(block: Vec<u8>) {
+        let (taken, given, zero) = POOLED.get();
+        POOLED.set((
+            taken,
+            given + 1,
+            zero && block.iter().all(|&byte| byte == 0),
+        ));
+    }
+
+    /// With a pool installed, a grow takes its block of the target class from it (no allocation of its own)
+    /// and gives the block it outgrew back, wiped whole.
+    #[test]
+    fn a_grow_takes_its_block_from_the_pool_and_gives_the_old_one_back() {
+        pool_blocks(BlockPool { take, give });
+        let (taken, given, _) = POOLED.get();
+        let mut lease = OutLease::new(vec![0u8; 4 << 10], 64 << 20).expect("a lease");
+        {
+            let mut out = Out::new(lease.arm(), &HOST);
+            assert!(out.append(&[0x11u8; 3 << 10]));
+            assert!(out.append(&[0x22u8; 2 << 10]), "grows");
+        }
+        assert_eq!(lease.raw.cap(), 64 << 10);
+        let now = POOLED.get();
+        assert_eq!((now.0 - taken, now.1 - given), (1, 1), "one take, one give");
+        assert!(now.2, "the block given back is all zero");
+        drop(lease);
     }
 
     /// A grow is clamped to `max_out` even when the class above is larger, and refused past it.
@@ -692,6 +732,22 @@ fn grown_cap(want: usize, had: usize) -> usize {
         .copied()
         .find(|&class| class >= want)
         .unwrap_or_else(|| want.max(had.saturating_mul(2)))
+}
+
+/// Where [`grow`] takes the block it grows into and gives the one it outgrew: the host's buffer store
+/// (busbar-plugin-abi installs its queues once). `take(size)` answers an all-zero block of exactly `size` bytes, one
+/// of [`CLASSES`] (None: grow allocates its own); `give` takes back a block `grow` has zeroed whole.
+#[derive(Clone, Copy)]
+pub struct BlockPool {
+    pub take: fn(usize) -> Option<Vec<u8>>,
+    pub give: fn(Vec<u8>),
+}
+
+static POOL: std::sync::OnceLock<BlockPool> = std::sync::OnceLock::new();
+
+/// Installs the process's one [`BlockPool`]; the first call wins, later ones are ignored.
+pub fn pool_blocks(pool: BlockPool) {
+    let _ = POOL.set(pool);
 }
 
 /// How many blocks [`grow`] allocated on this thread so far (a local counter: the steady-state checks read it
