@@ -507,7 +507,9 @@ fn push_str(out: &mut dyn std::io::Write, value: &str) -> std::io::Result<()> {
     crate::json::to_writer(out, value).map_err(std::io::Error::other)
 }
 
-/// A success response: `{"id":<id>,"jsonrpc":"2.0","result":<result>}`. `id` and `result` are
+/// Write a JSON-RPC success response.
+///
+/// Supply `id` and `result` as serialized JSON values. The writer copies those bytes verbatim.
 #[must_use]
 pub fn result_bytes(id: &[u8], result: &[u8]) -> Vec<u8> {
     envelope_bytes(|out| {
@@ -519,7 +521,10 @@ pub fn result_bytes(id: &[u8], result: &[u8]) -> Vec<u8> {
     })
 }
 
-/// An error response:
+/// Write a JSON-RPC error response.
+///
+/// Supply `id` and any `data` as serialized JSON values. The writer copies those bytes verbatim
+/// and encodes `message` as a JSON string. Passing `None` omits the `error.data` member.
 #[must_use]
 pub fn error_bytes(id: &[u8], code: i64, message: &str, data: Option<&[u8]>) -> Vec<u8> {
     envelope_bytes(|out| {
@@ -537,7 +542,10 @@ pub fn error_bytes(id: &[u8], code: i64, message: &str, data: Option<&[u8]>) -> 
     })
 }
 
-/// A request: `{"id":<id>,"jsonrpc":"2.0","method":<method>,"params":<params>}`, with no `params`
+/// Write a JSON-RPC request with an ID.
+///
+/// Supply `id` and any `params` as serialized JSON values. The writer copies those bytes verbatim
+/// and encodes `method` as a JSON string. Passing `None` omits the `params` member.
 #[must_use]
 pub fn request_bytes(id: &[u8], method: &str, params: Option<&[u8]>) -> Vec<u8> {
     envelope_bytes(|out| {
@@ -548,7 +556,10 @@ pub fn request_bytes(id: &[u8], method: &str, params: Option<&[u8]>) -> Vec<u8> 
     })
 }
 
-/// A notification: `{"jsonrpc":"2.0","method":<method>,"params":<params>}`, with no `params`
+/// Write a JSON-RPC notification.
+///
+/// Supply any `params` as a serialized JSON value. The writer copies those bytes verbatim and
+/// encodes `method` as a JSON string. Passing `None` omits the `params` member.
 #[must_use]
 pub fn notification_bytes(method: &str, params: Option<&[u8]>) -> Vec<u8> {
     envelope_bytes(|out| {

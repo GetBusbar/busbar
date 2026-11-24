@@ -366,7 +366,9 @@ impl From<crate::observe::PluginMetric> for HookMetric {
 
 use crate::hooks::RewriteReply;
 
-/// Parse the untyped `rewrite` value fail-closed. A well-formed rewrite is `{"messages": [...],
+/// Parse the legacy `rewrite` value. It must contain a nonempty `messages` array.
+/// The optional `tools` field accepts an array or `null`. If either field fails these checks,
+/// the parser returns `None`.
 pub fn parse_rewrite(value: &serde_json::Value) -> Option<RewriteReply> {
     crate::stage_probe::tick(crate::stage_probe::Derive::ProjectCopy);
     let messages: Vec<serde_json::Value> = value.get("messages")?.as_array()?.clone();
