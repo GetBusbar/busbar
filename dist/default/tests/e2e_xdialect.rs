@@ -26,8 +26,9 @@ use std::time::Duration;
 use busbar_contract::json::{self, JsonValueTrait as _, Value};
 use busbar_plugin_test::spec::{self, Cell, Expect, MessageKind, Mode, Shapes};
 use e2e_support::xdialect::{
-    self, answer_valid, bill_holds, billing_identity, bind_call_id, caller_request_valid,
-    cell_line, crc32, door_entries, ends_failed, ends_whole, semantics, stream_holds, tool_call_id,
+    self, aip193_refusal_holds, answer_valid, bare_refusal_holds, bill_holds, billing_identity,
+    bind_call_id, caller_request_valid, carriers_declared, cell_line, crc32, door_entries,
+    ends_failed, ends_whole, semantics, stream_holds, tool_call_id, unheld_admitted, Aftermath,
     AnswerExpect, Answered, Cut, Entries, Exchange, Fault, Framing, Messages, PlaneBilling, Rule,
     Run, StreamEvent, StreamExpect,
 };
@@ -125,6 +126,7 @@ fn selftest_cell(caller: &str) -> Cell {
         mode: Mode::Whole,
         case: "planted".to_owned(),
         expect: Expect::Served,
+        unheld: false,
     }
 }
 
@@ -544,6 +546,169 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
         5,
         &["whole row"],
     );
+}
+
+/// RULING XD-A2A-GRPC-REST: an AIP-193 caller's refusal is `{"error": Status}` with an ErrorInfo
+/// only for an A2A error (none invented for the gateway's own 503); a 0.3 HTTP+JSON caller's is its
+/// status, words and Content-Type; an `unheld` row stands only while the build assigns its far
+/// end's carrier nothing, and their count is pinned.
+#[test]
+fn e2e_xdialect_selftest_judges_aip193_bare_refusals_and_the_unheld_outcome() {
+    let record = tree(r#"{"unit":"u-1","usage":{"classes":{},"fee_count":0}}"#);
+    let after = Aftermath {
+        dialled: 0,
+        records: std::slice::from_ref(&record),
+        audit: &[],
+    };
+    let refusal = |status: u16, kind: &str, words: &str| spec::Refusal {
+        status,
+        kind: kind.to_owned(),
+        words: words.to_owned(),
+        audit: None,
+    };
+    let answered = |status: u16, media: &str, body: &str| Answered {
+        status,
+        headers: vec![("content-type".to_owned(), media.to_owned())],
+        body: body.as_bytes().to_vec(),
+        complete: true,
+        ..Answered::default()
+    };
+    let none_words = "no upstream is available for this request";
+    let google_rpc = tree(
+        r#"{"503 UNAVAILABLE": {"status": "UNAVAILABLE"},
+            "404 TASK_NOT_FOUND": {"status": "NOT_FOUND", "reason": "TASK_NOT_FOUND", "domain": "a2a-protocol.org"}}"#,
+    );
+    let v10 = selftest_cell("http_json-v10");
+    let unavailable = refusal(503, "UNAVAILABLE", none_words);
+    // The gateway's own 503, as ruled: no details, so no invented reason.
+    let ruled = answered(
+        503,
+        "application/json",
+        r#"{"error":{"code":503,"status":"UNAVAILABLE","message":"no upstream is available for this request"}}"#,
+    );
+    assert!(
+        aip193_refusal_holds(&v10, &unavailable, &ruled, &google_rpc, &after).is_empty(),
+        "the ruled AIP-193 503 holds"
+    );
+    // The same 503 with an invented ErrorInfo (what the pinned plane renders today, loop 40394).
+    let invented = answered(
+        503,
+        "application/json",
+        r#"{"error":{"code":503,"status":"UNAVAILABLE","message":"no upstream is available for this request","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"UNAVAILABLE","domain":"a2a-protocol.org"}]}}"#,
+    );
+    reported(
+        &v10,
+        &aip193_refusal_holds(&v10, &unavailable, &invented, &google_rpc, &after),
+        4,
+        &["no A2A error", "ErrorInfo"],
+    );
+    // A2A's TaskNotFound: NOT_FOUND with exactly one ErrorInfo, reason TASK_NOT_FOUND.
+    let not_found = refusal(404, "TASK_NOT_FOUND", "task not found: t-0");
+    let with_info = answered(
+        404,
+        "application/json",
+        r#"{"error":{"code":404,"status":"NOT_FOUND","message":"task not found: t-0","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TASK_NOT_FOUND","domain":"a2a-protocol.org"}]}}"#,
+    );
+    assert!(
+        aip193_refusal_holds(&v10, &not_found, &with_info, &google_rpc, &after).is_empty(),
+        "an A2A error with its ErrorInfo holds"
+    );
+    let bare_404 = answered(
+        404,
+        "application/json",
+        r#"{"error":{"code":404,"status":"NOT_FOUND","message":"task not found: t-0"}}"#,
+    );
+    reported(
+        &v10,
+        &aip193_refusal_holds(&v10, &not_found, &bare_404, &google_rpc, &after),
+        4,
+        &["A2A error", "TASK_NOT_FOUND"],
+    );
+    let wrong_status = answered(
+        404,
+        "application/json",
+        r#"{"error":{"code":404,"status":"INVALID_ARGUMENT","message":"task not found: t-0","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TASK_NOT_FOUND","domain":"a2a-protocol.org"}]}}"#,
+    );
+    reported(
+        &v10,
+        &aip193_refusal_holds(&v10, &not_found, &wrong_status, &google_rpc, &after),
+        4,
+        &["error.status", "NOT_FOUND"],
+    );
+    let unmapped = aip193_refusal_holds(
+        &v10,
+        &refusal(429, "RESOURCE_EXHAUSTED", "slow down"),
+        &ruled,
+        &google_rpc,
+        &after,
+    );
+    assert!(
+        unmapped
+            .iter()
+            .any(|f| f.bad_case && f.why.contains("maps no")),
+        "a refusal the case maps nowhere is a bad case: {unmapped:?}"
+    );
+
+    // A 0.3 HTTP+JSON caller: status, words and Content-Type; the table states no kind.
+    let v03 = selftest_cell("http_json-v03");
+    let error =
+        tree(r#"{"document":"none","words":"/error/message","content_type":"application/json"}"#);
+    let bare = refusal(503, "-", none_words);
+    assert!(
+        bare_refusal_holds(&v03, &bare, &invented, &error, &after).is_empty(),
+        "status, words and Content-Type hold"
+    );
+    let as_text = answered(
+        503,
+        "text/plain",
+        std::str::from_utf8(&invented.body).expect("text"),
+    );
+    reported(
+        &v03,
+        &bare_refusal_holds(&v03, &bare, &as_text, &error, &after),
+        4,
+        &["content type"],
+    );
+    reported(
+        &v03,
+        &bare_refusal_holds(
+            &v03,
+            &refusal(503, "-", "another reason"),
+            &invented,
+            &error,
+            &after,
+        ),
+        4,
+        &["another reason"],
+    );
+    let kinded = bare_refusal_holds(&v03, &unavailable, &invented, &error, &after);
+    assert!(
+        kinded
+            .iter()
+            .any(|f| f.bad_case && f.why.contains("no kind")),
+        "a kind stated for a caller with no error document is a bad case: {kinded:?}"
+    );
+
+    // The build's carrier line, read once; an `unheld` row stands only while its carrier is unassigned.
+    let log = "2026-11-24T22:49:04.143656Z  INFO outbound carriers (assigned by the build): \
+               http=busbar-transport-http framed-messages=none framed-duplex=none rtc=busbar-transport-webrtc\n";
+    let declared = carriers_declared(log).expect("the carrier line");
+    assert_eq!(declared.get("http"), Some(&true));
+    assert_eq!(declared.get("framed-messages"), Some(&false));
+    assert!(carriers_declared("no such line\n").is_none());
+    assert!(unheld_admitted("grpc-v10", Some("framed-messages"), Some(&declared)).is_ok());
+    let carried = carriers_declared(
+        "outbound carriers (assigned by the build): http=a framed-messages=busbar-transport-grpc\n",
+    )
+    .expect("the carrier line");
+    let refused = unheld_admitted("grpc-v10", Some("framed-messages"), Some(&carried))
+        .expect_err("a build that carries the far end's carrier");
+    assert!(refused.contains("runs in full as served"), "{refused}");
+    assert!(unheld_admitted("grpc-v10", None, Some(&declared)).is_err());
+    assert!(unheld_admitted("grpc-v10", Some("grpc"), Some(&declared)).is_err());
+    assert!(unheld_admitted("grpc-v10", Some("framed-messages"), None).is_err());
+    assert_eq!(xdialect::unheld_pinned("a2a"), 12);
+    assert_eq!(xdialect::unheld_pinned("llm"), 0);
 }
 
 #[test]
