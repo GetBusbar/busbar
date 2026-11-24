@@ -118,7 +118,7 @@ async fn a_cell_changed_after_the_committed_watermark_survives_a_group_delete_un
     );
     assert!(gov.budget.read(id).get(id).is_some_and(|cell| cell.dirty));
     // A commit that took every tail handed after the change.
-    seam::mark_committed(crate::store::now_ms().saturating_add(1));
+    seam::mark_committed(seam::generation().saturating_add(1));
     assert_eq!(gov.release_tailed_budgets(), 1);
     assert!(gov.budget.read(id).get(id).is_some_and(|cell| !cell.dirty));
     assert_eq!(
@@ -355,4 +355,324 @@ async fn ported_a_cold_host_measurement_empty_terminal_frees_capacity_and_an_und
         ),
         Err(Refusal::Malformed)
     ));
+}
+
+/// Counters recorded on this thread, by `name{label=value,..}` (the money_tests recorder).
+#[derive(Default)]
+struct Counters(std::sync::Mutex<BTreeMap<String, std::sync::Arc<std::sync::atomic::AtomicU64>>>);
+impl Counters {
+    fn get(&self, series: &str) -> u64 {
+        self.0
+            .lock()
+            .unwrap()
+            .get(series)
+            .map_or(0, |n| n.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+impl metrics::Recorder for Counters {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let labels = key
+            .labels()
+            .map(|l| format!("{}={}", l.key(), l.value()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let cell = std::sync::Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(format!("{}{{{labels}}}", key.name()))
+                .or_default(),
+        );
+        metrics::Counter::from_arc(cell)
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// The diagnostics emitted on this thread while `run` runs, as the fmt layer prints them.
+fn diagnostics_of<T>(run: impl FnOnce() -> T) -> (T, String) {
+    #[derive(Clone, Default)]
+    struct Buf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buf = Buf::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    let out = run();
+    drop(guard);
+    let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    (out, text)
+}
+
+/// A key minted on `gov` and one fee-charged admission on it (fee 1, no groups).
+async fn admitted_key(
+    gov: &GovState,
+) -> (
+    busbar_contract::records::VirtualKey,
+    crate::cost::CostBasis,
+    crate::governance::AdmitGrant,
+) {
+    gov.set_signing_key(Some(
+        crate::governance::signing::TokenSigner::from_secret_bytes(
+            &[3u8; 32],
+            crate::governance::signing::DEFAULT_KID,
+        ),
+    ));
+    let (key, _token) = gov
+        .mint_signed_async(
+            crate::governance::NewKeySpec {
+                name: "live".into(),
+                ..Default::default()
+            },
+            4_000_000_000,
+            1_700_000_000,
+        )
+        .await
+        .unwrap();
+    let cost = crate::cost::CostBasis::resolve_parts(None, 1, &BTreeMap::new());
+    let grant = gov
+        .try_admit(&cost, &key, "", 1_700_000_000)
+        .expect("admitted");
+    (key, cost, grant)
+}
+
+/// THE TRIPWIRE (designer 1 ruling F2): once the cold path is on, a release that finds no cell
+/// is coded and counted, never silent: BUSBAR-8034 once, site `release_without_cell`, and
+/// `busbar_money_results_refused_total{site=release_without_cell}` counts 1.
+#[tokio::test]
+async fn a_release_that_finds_no_cell_logs_8034_once_and_counts_one() {
+    let gov = gov().await;
+    let _cold = seam::capture();
+    let (key, _cost, grant) = admitted_key(&gov).await;
+    gov.budget.write(&key.id).remove(key.id.as_str());
+    let counters = Counters::default();
+    let ((), logged) = diagnostics_of(|| {
+        metrics::with_local_recorder(&counters, || gov.release_request(grant.charge()))
+    });
+    assert_eq!(
+        counters.get("busbar_money_results_refused_total{site=release_without_cell}"),
+        1
+    );
+    let banner = crate::diagnostics::MONEY_RESULT_REFUSED
+        .banner()
+        .to_string();
+    assert_eq!(logged.matches(banner.as_str()).count(), 1, "{logged}");
+    assert!(logged.contains("release_without_cell"), "{logged}");
+}
+
+/// PARALLEL REVIEW (fees net at end): an in-flight admission's charge is in no tail until it
+/// ends, so neither a key delete, nor the sweep, nor a group cleanup may drop its cell while it
+/// lives. The request then ends refused: its refund applies once against the kept cell, and the
+/// cell goes only after the admission ended AND the money commit passed that end.
+#[tokio::test]
+async fn a_key_deleted_while_a_fee_charged_request_is_in_flight_keeps_its_cell_until_the_refund_and_its_commit(
+) {
+    use crate::governance::batch::Segment;
+    let gov = gov().await;
+    let cold = seam::capture();
+    let (key, cost, grant) = admitted_key(&gov).await;
+    let id = key.id.clone();
+    // No commit has passed anything yet; the release pass may even clear `dirty`: the live
+    // admission alone must hold the cell.
+    seam::mark_committed(seam::generation().saturating_add(1));
+    gov.release_tailed_budgets();
+    gov.delete_key_outcome_async(&id).await.unwrap();
+    let far = 1_700_000_000 + 400 * crate::governance::SECS_PER_DAY;
+    for mut map in gov.budget.sweep_each() {
+        crate::off_path::governance::state::state_sweep_budget_shard(&mut map, &cost, far);
+    }
+    crate::off_path::governance::state::state_reclaim_group_cells(gov.budget.sweep_each(), "any");
+    assert!(
+        gov.budget.read(&id).get(id.as_str()).is_some(),
+        "a cell is never removed while an admission charged on it is live"
+    );
+    let _ = cold.take();
+    gov.refund_charge(grant.charge());
+    gov.release_request(grant.charge());
+    let refunded: i128 = cold
+        .take()
+        .iter()
+        .filter_map(|built| built.tail.as_ref().ok())
+        .flat_map(|tail| tail.cells())
+        .filter(|(cell, _)| cell.bucket == id && matches!(cell.segment, Segment::Fee { .. }))
+        .map(|(_, delta)| *delta)
+        .sum();
+    assert_eq!(
+        refunded, -1,
+        "the refund applied once, against the kept cell"
+    );
+    drop(grant);
+    // Ended, but no commit has passed its end yet: still kept.
+    for mut map in gov.budget.sweep_each() {
+        crate::off_path::governance::state::state_sweep_budget_shard(&mut map, &cost, far);
+    }
+    assert!(
+        gov.budget.read(&id).get(id.as_str()).is_some(),
+        "kept until the money commit passed the admission's end"
+    );
+    seam::mark_committed(seam::generation().saturating_add(1));
+    gov.release_tailed_budgets();
+    for mut map in gov.budget.sweep_each() {
+        crate::off_path::governance::state::state_sweep_budget_shard(&mut map, &cost, far);
+    }
+    assert!(
+        gov.budget.read(&id).get(id.as_str()).is_none(),
+        "removed only after the end committed"
+    );
+}
+
+/// THE CONDITION OF THE SWITCH (designer 1 point 6): A DIFFERENTIAL BILL. Over one request mix
+/// (admissions; usage settled on two lanes; a refused request refunded and released; a delivered
+/// one keeping its fee), the OLD bill (what the deleted budget flush wrote: each cell's
+/// unacknowledged delta, `ExactUsageDelta::of`, the exact bytes its flight carried) equals the
+/// COLD bill (the fold of every tail the seam built) for every cell: requests, the fee base and
+/// every (lane, unit) count, summed over eras exactly as the old undated row summed them.
+#[tokio::test]
+async fn differential_the_cold_bill_equals_the_old_bill_for_every_cell_over_one_request_mix() {
+    use crate::governance::batch::{fold, Segment};
+    use crate::governance::exact_debt::ExactUsageDelta;
+    let gov = gov().await;
+    let cold = seam::capture();
+    let (key, cost, first) = admitted_key(&gov).await;
+    let at = 1_700_000_000;
+    let mut grants = vec![first];
+    for _ in 0..5 {
+        grants.push(gov.try_admit(&cost, &key, "", at).expect("admitted"));
+    }
+    for (i, grant) in grants.iter().enumerate() {
+        let units: BTreeMap<String, Count> = match i % 3 {
+            0 => BTreeMap::from([("widgets".into(), Count::from_micros(1_500_000))]),
+            1 => {
+                // Refused: the fee comes back and the request is released.
+                gov.refund_charge(grant.charge());
+                gov.release_request(grant.charge());
+                continue;
+            }
+            _ => BTreeMap::from([("gadgets".into(), Count::from_micros(1))]),
+        };
+        let lane = if i % 2 == 0 { "m" } else { "n" };
+        gov.record_counts_served_on(
+            &cost,
+            &key,
+            grant.charge().chain(),
+            "",
+            lane,
+            None,
+            &units,
+            at,
+            grant.charge().raw_era(),
+        )
+        .expect("settled");
+    }
+    drop(grants);
+    let built = cold.take();
+    let tails: Vec<_> = built
+        .iter()
+        .map(|built| built.tail.clone().expect("every tail built"))
+        .collect();
+    let batch = fold(tails.iter()).expect("folds");
+    // The old bill, per cell the mix touched.
+    let cells = gov.budget.read(&key.id);
+    let cell = cells.get(key.id.as_str()).expect("the key's cell");
+    let old = ExactUsageDelta::of(cell, false);
+    // The cold bill for the same bucket, summed as the old undated row sums.
+    let (mut requests, mut fee) = (0i128, 0i128);
+    let mut units: BTreeMap<(String, String), i128> = BTreeMap::new();
+    for (cell_key, delta) in batch.cells() {
+        if cell_key.bucket != key.id {
+            continue;
+        }
+        match &cell_key.segment {
+            Segment::Requests => requests += delta,
+            Segment::Fee { .. } => fee += delta,
+            Segment::Unit { lane, unit, .. } => {
+                *units.entry((lane.clone(), unit.clone())).or_default() += delta;
+            }
+        }
+    }
+    assert_eq!(
+        requests, old.requests,
+        "requests: cold {requests}, old {}",
+        old.requests
+    );
+    assert_eq!(
+        fee, old.billable_requests,
+        "fee base: cold {fee}, old {}",
+        old.billable_requests
+    );
+    let old_units: BTreeMap<(String, String), i128> = old
+        .lanes()
+        .iter()
+        .flat_map(|lane| {
+            lane.usage_units
+                .iter()
+                .map(|(unit, micros)| ((lane.lane.clone(), unit.clone()), *micros))
+        })
+        .filter(|(_, micros)| *micros != 0)
+        .collect();
+    units.retain(|_, micros| *micros != 0);
+    assert_eq!(
+        units, old_units,
+        "every (lane, unit) count is the old bill's"
+    );
+    assert!(
+        batch.cells().all(|(cell_key, _)| cell_key.bucket == key.id),
+        "the mix touched one bucket: nothing else billed"
+    );
+}
+
+/// DESIGNER 1 POINT 1 (one-way): with NO flag on (no capture, no sink) the old flushes still
+/// write nothing and a dirty cell is still not unsaved spend: there is no old path left to run.
+#[tokio::test]
+async fn one_way_with_no_flag_the_old_flushes_write_nothing_and_a_dirty_cell_is_not_unsaved() {
+    let gov = gov().await;
+    accrue(&gov, "vk_widgets");
+    assert_eq!(gov.flush_budgets().await, 0);
+    assert_eq!(gov.flush_metering().await, 0);
+    assert_eq!(flushed_widgets(&gov, "vk_widgets"), None);
+    assert!(!gov.has_unsettled_persistence());
+    assert!(!gov.spend_custody().spend_unsaved());
 }
