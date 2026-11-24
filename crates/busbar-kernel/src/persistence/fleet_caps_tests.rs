@@ -114,13 +114,15 @@ fn unit_ask(need: u128, want: u128) -> Ask {
     }
 }
 
-/// The record's stored bytes on `(bucket, window)`.
+/// The record's stored bytes on `(bucket, window)`, as stored: read raw, never decoded, so the
+/// bytes of a record no claim can read (a pre-release one) are read too.
 async fn stored_bytes(store: &FleetCapStore, bucket: &str, window: u64) -> Option<Vec<u8>> {
     store
-        .read(&address(bucket, window))
+        .read_values(vec![address(bucket, window)])
         .await
         .unwrap()
-        .0
+        .pop()
+        .flatten()
         .map(|bytes| bytes.expose(&crate::seal::lend()).clone())
 }
 

@@ -71,6 +71,10 @@ struct Lease {
     /// Reported once, when it is first answered; no further claim is made in this window, and
     /// admission refuses on the lease (it holds no credit the ledger did not grant).
     refused: bool,
+    /// What the leases this one replaced in the same window judged and this one does not, by
+    /// metric key ([`CarriedMetric`]): kept in memory until the window rolls, so a cap removed and
+    /// restored inside the window comes back with its node's base and grant ([`Lease::reopened`]).
+    dropped: Carry,
 }
 
 /// Why the lease refused one admission: the metric it is short in, and whether the fleet has
@@ -370,9 +374,10 @@ impl GovState {
                 let (base, granted, exhausted, refused) = match leases.get_mut(bucket_id) {
                     Some(lease) => {
                         if !lease.serves(window, caps, unit, &extras) {
-                            // A new window, or a changed cap: credit restarts from here. What
-                            // the old lease left unspent stays counted against the fleet.
-                            *lease = Lease::open_with(
+                            // A new window, or a changed cap list: the lease restarts. In the
+                            // same window each metric keeps its base, a count by its unit's name,
+                            // and its grant up to what the new cap allows ([`Lease::reopened`]).
+                            *lease = lease.reopened(
                                 window,
                                 bucket.window,
                                 caps,
@@ -516,9 +521,9 @@ impl GovState {
 
     /// M10 COLD PATH (dark until the switch): admission's half with NO store call. Open, in
     /// memory, this node's lease on every capped bucket on `key`'s chain for the window `now`
-    /// falls in (a lease of another window or of changed caps restarts, its unspent credit left
-    /// counted against the fleet). A lease opens holding nothing: admission ([`FleetCaps::check`])
-    /// spends only credit a tick renewed into it ([`Self::renew_fleet_grants`]), so a node holding
+    /// falls in (a lease of another window or of changed caps restarts as [`Lease::reopened`]
+    /// says, unspent credit it drops left counted against the fleet). A lease opens holding
+    /// nothing: admission ([`FleetCaps::check`]) spends only credit a tick renewed into it ([`Self::renew_fleet_grants`]), so a node holding
     /// no grant refuses rather than overshoots.
     pub fn open_fleet_leases(
         &self,
@@ -557,7 +562,7 @@ impl GovState {
             match leases.get_mut(bucket.bucket_id) {
                 Some(lease) if lease.serves(window, caps, unit, &extras) => {}
                 Some(lease) => {
-                    *lease = Lease::open_with(window, bucket.window, caps, unit, extras, current);
+                    *lease = lease.reopened(window, bucket.window, caps, unit, extras, current);
                 }
                 None => {
                     let lease =
@@ -836,6 +841,7 @@ impl Lease {
             exhausted_on: None,
             room_spend: None,
             refused: false,
+            dropped: Carry::new(),
         }
     }
 
@@ -844,7 +850,155 @@ impl Lease {
     fn serves(&self, window: u64, caps: Caps, unit: &str, extras: &[(&'static str, u128)]) -> bool {
         self.window == window && self.caps == caps && self.unit == unit && *self.extras == *extras
     }
+
+    /// The lease that replaces this one for `window` under `caps`, `unit` and `extras` (a new
+    /// window, or a changed cap list). A new window starts from `current` holding nothing. In the
+    /// SAME window every metric the new lease judges that this lease judged, or that a lease this
+    /// one replaced judged ([`Lease::dropped`]), keeps its `base`, a count by its unit's NAME
+    /// wherever either list places it: what this node consumed past its grant before the change
+    /// stays consumed. Restarting such a metric at `current` would forget the unit of work this
+    /// node already settled past its grant, and the next one-micro-unit need would fit the
+    /// fleet's leftover room: every reorder, or removal and restoration, of a cap would let each
+    /// node cross a spent cap once more. The metric keeps its whole grant only under the SAME cap
+    /// value (the window's ledger record still holds it under the same key); under a changed cap
+    /// it keeps no more than it has consumed, so credit granted under a higher cap is never spent
+    /// under a lower one, and any further need is claimed against the new cap. A metric no lease
+    /// of the window judged opens at `current`, granted nothing (its first claim reads the floor).
+    /// Whatever a lease drops stays counted against the fleet, unspent; the metrics the new lease
+    /// does not judge are kept as [`Lease::dropped`] until the window rolls.
+    fn reopened(
+        &self,
+        window: u64,
+        kind: &'static str,
+        caps: Caps,
+        unit: &'static str,
+        extras: Extras,
+        current: Figures,
+    ) -> Self {
+        let mut lease = Self::open_with(window, kind, caps, unit, extras, current);
+        if self.window != window || self.kind != kind {
+            return lease;
+        }
+        // This lease's own metrics first: a key found here is newer than one it dropped.
+        let mut carry = self.judged();
+        carry.extend(self.dropped.iter().copied());
+        let keep = |key: &str, cap: u128, current: u128| -> Option<(u128, u128)> {
+            let carried = carry.iter().find(|carried| carried.key == key)?;
+            let granted = if carried.cap == cap {
+                carried.granted
+            } else {
+                carried.granted.min(current.saturating_sub(carried.base))
+            };
+            Some((carried.base, granted))
+        };
+        lease.granted.units = UnitFigures::from_elem(0, lease.extras.len());
+        if let Some(cap) = caps.requests {
+            if let Some((base, granted)) = keep(
+                REQUESTS_KEY,
+                u128::from(cap),
+                u128::from(lease.base.requests),
+            ) {
+                lease.base.requests = u64::try_from(base).unwrap_or(u64::MAX);
+                lease.granted.requests = u64::try_from(granted).unwrap_or(u64::MAX);
+            }
+        }
+        if let Some(cap) = caps.tokens_micros {
+            if let Some((base, granted)) = keep(unit, cap, lease.base.tokens_micros) {
+                lease.base.tokens_micros = base;
+                lease.granted.tokens_micros = granted;
+            }
+        }
+        for (at, &(name, cap)) in lease.extras.iter().enumerate() {
+            let now = lease.base.units.get(at).copied().unwrap_or(0);
+            let Some((base, granted)) = keep(name, cap, now) else {
+                continue;
+            };
+            if let Some(slot) = lease.base.units.get_mut(at) {
+                *slot = base;
+            }
+            if let Some(slot) = lease.granted.units.get_mut(at) {
+                *slot = granted;
+            }
+        }
+        if let Some(cap) = caps.spend {
+            if let Some((base, granted)) = keep(SPEND_KEY, cap, lease.base.spend) {
+                lease.base.spend = base;
+                lease.granted.spend = granted;
+            }
+        }
+        for carried in &carry {
+            if !lease.judges(carried.key) && !lease.dropped.iter().any(|d| d.key == carried.key) {
+                lease.dropped.push(*carried);
+            }
+        }
+        lease
+    }
+
+    /// Every metric this lease judges, by its key, with its cap, base and grant.
+    fn judged(&self) -> Carry {
+        let mut judged = Carry::new();
+        if let Some(cap) = self.caps.requests {
+            judged.push(CarriedMetric {
+                key: REQUESTS_KEY,
+                cap: u128::from(cap),
+                base: u128::from(self.base.requests),
+                granted: u128::from(self.granted.requests),
+            });
+        }
+        if let Some(cap) = self.caps.tokens_micros {
+            judged.push(CarriedMetric {
+                key: self.unit,
+                cap,
+                base: self.base.tokens_micros,
+                granted: self.granted.tokens_micros,
+            });
+        }
+        for (at, &(name, cap)) in self.extras.iter().enumerate() {
+            judged.push(CarriedMetric {
+                key: name,
+                cap,
+                base: self.base.units.get(at).copied().unwrap_or(0),
+                granted: self.granted.units.get(at).copied().unwrap_or(0),
+            });
+        }
+        if let Some(cap) = self.caps.spend {
+            judged.push(CarriedMetric {
+                key: SPEND_KEY,
+                cap,
+                base: self.base.spend,
+                granted: self.granted.spend,
+            });
+        }
+        judged
+    }
+
+    /// Whether this lease judges the metric of `key` ([`CarriedMetric::key`]).
+    fn judges(&self, key: &str) -> bool {
+        (key == REQUESTS_KEY && self.caps.requests.is_some())
+            || (key == SPEND_KEY && self.caps.spend.is_some())
+            || (self.caps.tokens_micros.is_some() && self.unit == key)
+            || self.extras.iter().any(|&(name, _)| name == key)
+    }
 }
+
+/// One metric a lease judged, as a later lease of the same window carries it
+/// ([`Lease::reopened`]): its key (a count by its unit's name; requests and spend under
+/// [`REQUESTS_KEY`] and [`SPEND_KEY`]), its cap in ledger units, and the lease's base and grant.
+#[derive(Debug, Clone, Copy)]
+struct CarriedMetric {
+    key: &'static str,
+    cap: u128,
+    base: u128,
+    granted: u128,
+}
+
+/// The metrics a lease carries ([`CarriedMetric`]).
+type Carry = smallvec::SmallVec<[CarriedMetric; 2]>;
+
+/// The carry key of the requests figure, and of the spend figure. Each starts with `#`, a byte
+/// outside the unit grammar `[a-z0-9_.:]{1,64}`, so no unit, whatever it is named, shares it.
+const REQUESTS_KEY: &str = "#requests";
+const SPEND_KEY: &str = "#spend";
 
 /// A bucket's further named units beyond its first count cap, as (unit name, cap in
 /// micro-units): every named cap after the first, then every budget of a unit, one entry per
