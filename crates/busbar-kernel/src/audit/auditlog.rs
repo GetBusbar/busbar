@@ -420,6 +420,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "datagram_denied_then_heard",
     "datagram_session_ended",
     "datagram_target_denied",
+    "datagram_targets_refused_unjudged",
     "diagnostic.raised",
     "dtls_fingerprint_mismatch",
     "egress.credential_in_clear_admitted",
