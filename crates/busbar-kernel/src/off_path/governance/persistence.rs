@@ -6,6 +6,7 @@
 //! replay, the background budget and metering flush, rate-card publication or an operator-issued
 //! control-plane write, never inline with a request; runtime attachment is a separate cutover.
 //! The public paths stay `crate::governance::persistence::*` (re-exported there).
+pub mod custody_leftover;
 pub mod identity;
 pub mod ledger;
 #[cfg_attr(not(test), expect(dead_code, reason = "M10 cold path, wired at SW"))]
