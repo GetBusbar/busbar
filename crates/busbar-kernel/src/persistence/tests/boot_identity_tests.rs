@@ -590,3 +590,125 @@ async fn a_replay_key_spent_after_the_backup_is_not_won_again_after_the_restore(
     );
     let _ = std::fs::remove_file(&witness);
 }
+
+fn keyset_keys(secret: u8) -> Option<Arc<crate::governance::at_rest::AtRestKeys>> {
+    Some(Arc::new(
+        crate::governance::at_rest::AtRestKeys::from_signing_secret(&[secret; 32]),
+    ))
+}
+
+async fn raw_keyset_row(owner: &BootIdentity) -> Vec<u8> {
+    owner
+        .records
+        .records
+        .get(KEYSET_SCHEMA, KEYSET_KEY)
+        .await
+        .unwrap()
+        .expect("the keyset row is kept")
+        .expose(&crate::seal::lend())
+        .clone()
+}
+
+fn holds(row: &[u8], needle: &[u8]) -> bool {
+    row.windows(needle.len()).any(|w| w == needle)
+}
+
+/// SECRETS-AUDIT SA-1: with an at-rest key the deployment seed is kept SEALED. The stored row
+/// holds neither the seed's hex nor its raw bytes, and it opens only under the at-rest key
+/// derived from the same `auth.signing_key`: a node with none, or with another, reads nothing.
+#[tokio::test]
+async fn the_deployment_keyset_row_holds_no_plain_seed_and_needs_the_signing_key() {
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend).await);
+    let owner = BootIdentity::new(core.clone())
+        .unwrap()
+        .sealing_keyset_under(keyset_keys(7));
+    let seed = "c3".repeat(32);
+    assert_eq!(owner.keep_keyset(&seed).await.unwrap(), seed);
+    let row = raw_keyset_row(&owner).await;
+    assert!(
+        !holds(&row, seed.as_bytes()),
+        "the row holds the seed's hex"
+    );
+    assert!(
+        !holds(&row, &hex::decode(&seed).unwrap()),
+        "the row holds the seed's bytes"
+    );
+    assert!(
+        crate::governance::at_rest::sealed_kid(std::str::from_utf8(&row).unwrap()).is_some(),
+        "the row is an at-rest sealed envelope"
+    );
+    assert!(
+        BootIdentity::new(core.clone())
+            .unwrap()
+            .stored_keyset()
+            .await
+            .is_err(),
+        "a node with no signing key cannot read the sealed seed"
+    );
+    assert!(
+        BootIdentity::new(core.clone())
+            .unwrap()
+            .sealing_keyset_under(keyset_keys(8))
+            .stored_keyset()
+            .await
+            .is_err(),
+        "a node with another signing key cannot read the sealed seed"
+    );
+    let restarted = BootIdentity::new(core)
+        .unwrap()
+        .sealing_keyset_under(keyset_keys(7));
+    assert_eq!(
+        restarted.stored_keyset().await.unwrap().as_deref(),
+        Some(seed.as_str()),
+        "the same signing key opens the seed on every node and restart"
+    );
+}
+
+/// SECRETS-AUDIT SA-1 migration: a plain-hex row an earlier build kept is read once by the first
+/// boot with an at-rest key, re-written sealed, and never readable in plain again.
+#[tokio::test]
+async fn a_plain_keyset_row_is_sealed_on_the_first_keyed_boot() {
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend).await);
+    let seed = "5e".repeat(32);
+    let earlier = BootIdentity::new(core.clone()).unwrap();
+    assert_eq!(earlier.keep_keyset(&seed).await.unwrap(), seed);
+    assert_eq!(raw_keyset_row(&earlier).await, seed.as_bytes());
+    let keyed = BootIdentity::new(core.clone())
+        .unwrap()
+        .sealing_keyset_under(keyset_keys(7));
+    assert_eq!(
+        keyed.stored_keyset().await.unwrap().as_deref(),
+        Some(seed.as_str()),
+        "the migrated seed is the one kept"
+    );
+    let row = raw_keyset_row(&keyed).await;
+    assert!(
+        !holds(&row, seed.as_bytes()),
+        "the plain row was not re-sealed"
+    );
+    assert!(
+        BootIdentity::new(core.clone())
+            .unwrap()
+            .stored_keyset()
+            .await
+            .is_err(),
+        "the seed is never read in plain again"
+    );
+    assert_eq!(
+        BootIdentity::new(core)
+            .unwrap()
+            .sealing_keyset_under(keyset_keys(7))
+            .stored_keyset()
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(seed.as_str())
+    );
+    assert_eq!(
+        raw_keyset_row(&keyed).await,
+        row,
+        "a sealed row is not re-written"
+    );
+}
