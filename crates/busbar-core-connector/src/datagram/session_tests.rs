@@ -1877,3 +1877,65 @@ fn red_a_path_heard_but_never_sent_to_cannot_be_proven() {
     assert_eq!(r.told(wire::PATH_VERIFIED), vec![(1, far(1).to_string())]);
     assert_eq!(r.told(wire::PATH_REJECTED).len(), 2);
 }
+
+#[test]
+fn a_far_side_naming_heard_spoofed_sources_as_targets_cannot_fill_the_table() {
+    // 64 spoofed sources the egress judge refuses: each is heard, then the far side names it as a target.
+    let spoofs: Vec<SocketAddr> = (0..64_u16).map(spoof).collect();
+    let mut r = rig(Setup {
+        refuse: spoofs.clone(),
+        ..Setup::default()
+    });
+    for (n, addr) in spoofs.iter().enumerate() {
+        let text: &'static str = Box::leak(addr.to_string().into_boxed_str());
+        r.reply(When::Datagram, vec![Out::Target(text)]);
+        r.hear(*addr, b"x", u64::try_from(n / 32).unwrap());
+    }
+    // Every naming went through the judge, was refused and audited (64 rows, S4's cap), and made no target.
+    assert_eq!(r.judge.asked.lock().unwrap().len(), 64);
+    assert_eq!(r.told(wire::PATH_DENIED).len(), 64);
+    assert_eq!(r.s.paths.targeted_made(), 0);
+    // The heard paths stayed heard-only: they gave way to each other and never hold more than their slots.
+    assert_eq!(r.s.paths.len(), crate::datagram::HEARD_MAX_PATHS);
+    assert!(spoofs
+        .iter()
+        .filter_map(|a| r.s.paths.by_addr(*a))
+        .all(|p| !p.targeted && p.grant == 0));
+    // The real caller still becomes a path.
+    let caller = far(9);
+    r.hear(caller, b"hello", 2);
+    assert!(r
+        .told(wire::PATH_NEW)
+        .iter()
+        .any(|(_, a)| *a == caller.to_string()));
+}
+
+#[test]
+fn heard_addresses_named_as_targets_count_toward_the_lifetime_cap() {
+    use crate::datagram::MAX_TARGETED_PATHS;
+    let mut r = rig(Setup::default());
+    // The session already made 255 targeted paths in its life (each forgotten again).
+    let t0 = r.t0;
+    for n in 0..MAX_TARGETED_PATHS - 1 {
+        let id = r.s.paths.make(many(n as usize), true, t0).unwrap();
+        r.s.paths.remove(id);
+    }
+    // A heard source named as a target and admitted: the 256th targeted path, once, with no grant.
+    r.reply(When::Datagram, vec![Out::Target("198.51.100.1:20000")]);
+    r.hear(spoof(0), b"x", 0);
+    let named = r.s.paths.by_addr(spoof(0)).unwrap();
+    assert!(named.targeted);
+    assert_eq!(named.grant, 0);
+    assert_eq!(r.s.paths.targeted_made(), MAX_TARGETED_PATHS);
+    assert_eq!(*r.judge.asked.lock().unwrap(), vec![(ROUTE, spoof(0))]);
+    // The 257th naming, of another heard source: refused before it is judged, and the path stays heard-only.
+    r.reply(When::Datagram, vec![Out::Target("198.51.100.1:20001")]);
+    r.hear(spoof(1), b"x", 0);
+    assert!(r
+        .told(wire::PATH_REJECTED)
+        .iter()
+        .any(|(_, a)| a == "198.51.100.1:20001"));
+    assert!(!r.s.paths.by_addr(spoof(1)).unwrap().targeted);
+    assert_eq!(r.judge.asked.lock().unwrap().len(), 1, "not judged");
+    assert_eq!(r.s.paths.targeted_made(), MAX_TARGETED_PATHS);
+}
