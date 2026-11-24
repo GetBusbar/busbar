@@ -2895,7 +2895,7 @@ async fn the_trailers_status_is_judged_plane_first_and_a_success_ends_as_it_ends
 
 #[tokio::test]
 async fn a_stated_scope_reaches_the_auth_call_and_never_the_wire() {
-    use busbar_contract::abi::auth::{EXT_SCOPE, SCOPE_REQUEST_FIELD};
+    use busbar_contract::auth_calls::codes::{EXT_SCOPE, SCOPE_REQUEST_FIELD};
     use busbar_contract::kinds::codes::extensions;
     let r = rig(
         &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
@@ -2936,7 +2936,7 @@ async fn a_stated_scope_reaches_the_auth_call_and_never_the_wire() {
 /// the plane wrote in its head is still read first.
 #[tokio::test]
 async fn a_scope_member_reaches_the_auth_call_as_the_field_did_and_the_head_is_unchanged() {
-    use busbar_contract::abi::auth::{EXT_SCOPE, SCOPE_REQUEST_FIELD};
+    use busbar_contract::auth_calls::codes::{EXT_SCOPE, SCOPE_REQUEST_FIELD};
     use busbar_contract::kinds::codes::extensions;
     let r = rig(
         &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
@@ -4135,7 +4135,7 @@ async fn an_unavailable_credential_refuses_the_unit_before_the_dial() {
 
 #[tokio::test]
 async fn a_waived_request_carries_no_member_auth_and_the_waiver_never_reaches_the_wire() {
-    use busbar_contract::abi::auth::NO_MEMBER_AUTH_FIELD;
+    use busbar_contract::auth_calls::codes::NO_MEMBER_AUTH_FIELD;
     let mut r = rig(
         &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
         OnExhausted::Status503,
@@ -4179,7 +4179,7 @@ async fn a_waived_request_carries_no_member_auth_and_the_waiver_never_reaches_th
 /// asked of the binding, no sealed-fields line. A request that does not waive it sends it.
 #[tokio::test]
 async fn a_waived_member_sends_no_credential_and_the_same_head_the_waiver_field_sent() {
-    use busbar_contract::abi::auth::NO_MEMBER_AUTH_FIELD;
+    use busbar_contract::auth_calls::codes::NO_MEMBER_AUTH_FIELD;
     let mut r = rig(
         &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
         OnExhausted::Status503,
@@ -4817,7 +4817,7 @@ async fn a_framer_that_states_its_length_has_the_bodys_length_last_in_the_head()
 
 #[tokio::test]
 async fn a_far_request_names_its_auth_fields_sealed_to_the_connector() {
-    use busbar_contract::abi::auth::NO_MEMBER_AUTH_FIELD;
+    use busbar_contract::auth_calls::codes::NO_MEMBER_AUTH_FIELD;
     let mut r = rig(
         &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
         OnExhausted::Status503,
