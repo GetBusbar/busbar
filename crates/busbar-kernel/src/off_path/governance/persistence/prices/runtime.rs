@@ -1246,6 +1246,50 @@ mod retry_tests {
     use super::*;
 
     #[tokio::test]
+    async fn a_void_of_an_effective_price_does_not_leave_retry_work() {
+        let (_, book) = runtime_book(Arc::new(Backend::default())).await;
+        book.stop_background().await.unwrap();
+        let key = book.own().unwrap().0;
+        assert!(book.void(key, "already effective").await.is_err());
+        assert!(!book.lock().voiding.contains_key(&key));
+        book.retry_pending().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn two_waiters_for_one_applied_void_publish_it_once() {
+        let (store, book) = runtime_book(Arc::new(Backend::default())).await;
+        book.stop_background().await.unwrap();
+        let future = entry(now_ms() + 60_000, Some(book.own().unwrap().0));
+        let key = future.key;
+        let mut prepare = store.prices().prepare(future, false).await.unwrap();
+        assert_eq!(
+            store.prices().submit(&mut prepare).await.unwrap(),
+            Outcome::Applied
+        );
+        let original = Arc::new(PendingVoid {
+            record: VoidRecord {
+                voided: key.hex(),
+                voider: book.node,
+                at_ms: now_ms(),
+                actor: "original".into(),
+                why: "void".into(),
+            },
+            plan: tokio::sync::Mutex::new(None),
+        });
+        book.lock().voiding.insert(key, original.clone());
+        let gate = original.plan.lock().await;
+        let mut first = Box::pin(book.void(key, "first waiter"));
+        let mut second = Box::pin(book.void(key, "second waiter"));
+        assert!(futures::poll!(first.as_mut()).is_pending());
+        assert!(futures::poll!(second.as_mut()).is_pending());
+        drop(gate);
+        let (first, second) = tokio::join!(first, second);
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(book.lock().snapshot.voids, vec![original.record.clone()]);
+    }
+
+    #[tokio::test]
     async fn commit_keeps_its_confirmed_entry_while_maintenance_holds_the_flow() {
         let (_, book) = runtime_book(Arc::new(Backend::default())).await;
         book.stop_background().await.unwrap();
