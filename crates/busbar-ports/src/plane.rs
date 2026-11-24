@@ -595,6 +595,13 @@ pub trait PlanePort: Send + Sync + 'static {
     fn mount(&self) -> Option<&str> {
         None
     }
+    /// D_HEAD_READ: the client head field names the plane reads, lowercase exact names or a name ending in
+    /// one `*` (a prefix). Core lends the plane a client head field only if one matches AND the field is not a
+    /// declared credential carrier. Empty (the default, and a port that predates the item): the plane is lent
+    /// no client head field.
+    fn head_read(&self) -> &[Box<str>] {
+        &[]
+    }
     /// D_REFUSAL_ENVELOPE: whether the plane renders every refusal on `route` in its dialect, those
     /// core decides before any caller is verified included. Additive: a port that predates the item
     /// renders none of them, and core writes its own envelope there.

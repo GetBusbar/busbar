@@ -5,6 +5,7 @@
 
 mod formats;
 mod growth_describe;
+mod head_read;
 mod head_span;
 mod metric_labels;
 mod mount;
