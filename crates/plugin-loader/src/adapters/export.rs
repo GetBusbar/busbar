@@ -29,8 +29,9 @@ use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, BufQueues};
 use busbar_plugin_abi::host_side::scrub::fail_text;
 use busbar_plugin_abi::kinds::export::export::{
     tag, CustodyRec, RecorderRec, ScopeRec, CUSTODY_ACCEPTED, FB_SPAN_RECORDS, M_CONFIRM, M_RENDER,
-    STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT, STREAM_EVENTS, STREAM_IDENTITY, STREAM_LOGS,
-    STREAM_METRICS, STREAM_REQUEST_CONTENT, STREAM_RESPONSE_CONTENT, STREAM_ROUTING, STREAM_TRACES,
+    STREAM_AUDIT, STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT, STREAM_EVENTS, STREAM_IDENTITY,
+    STREAM_LOGS, STREAM_METRICS, STREAM_REQUEST_CONTENT, STREAM_RESPONSE_CONTENT, STREAM_ROUTING,
+    STREAM_TRACES,
 };
 use busbar_plugin_abi::records::Records;
 use busbar_plugin_abi::records::{tag as generic, RecErr};
@@ -38,11 +39,13 @@ use busbar_plugin_abi::types::{KindCode, Status};
 
 use crate::instance::ErrorBook;
 use busbar_ports::codec::export::{
-    decode_ceiling, decode_confirmed, decode_delivered, decode_delivery, encode_batch,
-    encode_snapshot,
+    decode_audit_bounds, decode_audit_heads, decode_audit_reply, decode_ceiling, decode_confirmed,
+    decode_delivered, decode_delivery, encode_audit_batch, encode_batch, encode_snapshot,
+    AuditReply,
 };
 use busbar_ports::export::{
-    Custody, Delivered, ExportPort, FamilyIn, RecorderNeeds, ScopeInfo, PRODUCER_SCOPES,
+    AuditAnswer, AuditBatch, AuditBounds, AuditMark, Custody, Delivered, ExportPort, FamilyIn,
+    NotDurable, RecorderNeeds, ScopeInfo, PRODUCER_SCOPES,
 };
 use busbar_ports::{CallCx, PortError};
 
@@ -74,6 +77,8 @@ pub struct Described {
     pub confirm: bool,
     /// The declared bound retained for the core custody scheduler.
     pub pending_capacity: Option<u64>,
+    /// Row 21: D_AUDIT, the image carries the audit stream with these bounds; None = it never holds the record.
+    pub audit: Option<AuditBounds>,
 }
 
 /// D_STREAMS: one ascending `u8` STREAM_* id per byte, 1..=STREAM_COUNT bytes. Anything else is `Size`.
@@ -95,7 +100,8 @@ fn streams_mask(body: &[u8]) -> Result<u32, RecErr> {
 
 /// The export describe (§8.5): D_STREAMS (at most one, valid body), D_SCOPE*, D_RECORDER (at most one),
 /// FB_SPAN_RECORDS only with STREAM_TRACES declared, and round 33's D_DELIVERY rules (`decode_delivery`, validation
-/// only in 1.6.0). Every violation is a `RecErr` the registry turns into DescribeInvalid.
+/// only in 1.6.0), and row 21's D_AUDIT (`decode_audit_bounds`). Every violation is a `RecErr` the registry turns
+/// into DescribeInvalid.
 pub fn decode_describe(
     describe: Records<'_>,
     methods: u64,
@@ -177,6 +183,7 @@ pub fn decode_describe(
         return Err(RecErr::Size);
     }
     let pending_capacity = decode_delivery(describe, methods)?;
+    let audit = decode_audit_bounds(describe, methods)?;
     Ok(Described {
         streams,
         scopes,
@@ -184,6 +191,7 @@ pub fn decode_describe(
         span_records,
         confirm: methods & M_CONFIRM != 0,
         pending_capacity,
+        audit,
     })
 }
 
@@ -224,6 +232,48 @@ pub fn delivered_from(
     }
 }
 
+/// Row 21: a decoded audit answer judged against the batch it answers (designer 2 (b)-(d)). An AUDIT_ACK must
+/// repeat exactly (node, last, last_hash): anything else is a fault of the instance, never durable. APPEND (a file
+/// sink) names a bound destination (1..=`dest_count`) with an empty tail (the lines stored verbatim, opaque) and
+/// is durable only after core's synced append. AUDIT_GAP names the batch's node and a head other than the one the
+/// batch continues (a "gap" at the batch's own predecessor is a contradiction, a fault).
+pub fn audit_answer(
+    batch: &AuditBatch<'_>,
+    reply: AuditReply<'_>,
+    dest_count: u32,
+) -> Result<AuditAnswer, RecErr> {
+    let expected = batch.acknowledged();
+    match reply {
+        AuditReply::Ack(ack) if ack == expected => Ok(AuditAnswer::Durable),
+        AuditReply::Append { dest, tail, ack } if ack == expected => {
+            if dest == 0 || dest > dest_count || !tail.is_empty() {
+                return Err(RecErr::Size);
+            }
+            Ok(AuditAnswer::Append { dest })
+        }
+        AuditReply::Ack(_) | AuditReply::Append { .. } => Err(RecErr::Size),
+        AuditReply::Gap(head) => {
+            if head.node != batch.node || batch.continues() == Some(head) {
+                return Err(RecErr::Size);
+            }
+            Ok(AuditAnswer::Gap(head))
+        }
+        AuditReply::NotDurable => Ok(AuditAnswer::NotDurable(NotDurable::Stated)),
+    }
+}
+
+/// Core's own words for an audit batch core built wrong (not contiguous, or past the stated bounds): the caller
+/// must build or split it again; nothing was sent.
+fn audit_unsendable(text: &str) -> PortError {
+    PortError::Failed {
+        code: F_LIMIT,
+        text: text.into(),
+        retry_after_s: None,
+        backend_status: None,
+        error: None,
+    }
+}
+
 fn bad_records(e: RecErr) -> PortError {
     PortError::Call(CallError::Fault(FaultReason::BadRecords(e)))
 }
@@ -253,6 +303,8 @@ pub struct ExportAdapter<N: Needs> {
     described: Described,
     dest_count: u32,
     ceiling: Option<u32>,
+    /// Row 21: the heads the instance stated at open (AUDIT_HEAD), empty when it states none.
+    heads: Vec<AuditMark>,
 }
 
 impl<N: Needs> ExportAdapter<N> {
@@ -270,6 +322,8 @@ impl<N: Needs> ExportAdapter<N> {
     ) -> Result<Self, CallError> {
         let ceiling =
             decode_ceiling(opened).map_err(|e| CallError::Fault(FaultReason::BadRecords(e)))?;
+        let heads = decode_audit_heads(opened, described.audit.is_some())
+            .map_err(|e| CallError::Fault(FaultReason::BadRecords(e)))?;
         Ok(Self {
             proxy,
             metrics: None,
@@ -279,6 +333,7 @@ impl<N: Needs> ExportAdapter<N> {
             described,
             dest_count,
             ceiling,
+            heads,
         })
     }
 
@@ -389,6 +444,86 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
             let result =
                 delivered_from(accepted, append, custody, self.dest_count).map_err(bad_records)?;
             super::accepted(&a, self.metrics.as_deref(), result)
+        })
+    }
+
+    fn audit_bounds(&self) -> Option<AuditBounds> {
+        self.described.audit
+    }
+
+    fn audit_heads(&self) -> &[AuditMark] {
+        &self.heads
+    }
+
+    fn audit<'a>(
+        &'a self,
+        cx: CallCx,
+        batch: &'a AuditBatch<'a>,
+    ) -> BoxFut<'a, Result<AuditAnswer, PortError>> {
+        Box::pin(async move {
+            let Some(bounds) = self.described.audit else {
+                return Err(PortError::Call(CallError::NotDeclared));
+            };
+            if batch.continues().is_none() {
+                return Err(audit_unsendable(
+                    "the audit batch is not one contiguous run of positions",
+                ));
+            }
+            let count = u32::try_from(batch.lines.len()).unwrap_or(u32::MAX);
+            if count > bounds.max_lines || batch.bytes() > bounds.max_bytes {
+                return Err(audit_unsendable(
+                    "the audit batch exceeds the bounds the exporter stated",
+                ));
+            }
+            let inst = self.proxy.instance();
+            let mut req = BufQueues::global().acquire(inst.max_out);
+            encode_audit_batch(&mut req, batch).map_err(|_| too_big())?;
+            let caller = Caller {
+                plugin: &inst.identity,
+                kind: KindCode::Export,
+                name: &inst.name,
+                instance: inst.id,
+                slot: inst.slot,
+                chain: 0,
+                deadline: cx.deadline,
+                stack: cx.stack,
+                out_of_process: false,
+                mono_ns: cx.mono_ns,
+                limits: inst.limits,
+            };
+            let mut drv = Driver::new(&*self.needs, caller);
+            // `delivery` and `attempt` are 0 on STREAM_AUDIT: the batch is named by (node, first) and a retry is the
+            // same bytes.
+            let owned = self
+                .proxy
+                .deliver(
+                    &mut drv,
+                    crate::call::at(&cx),
+                    req,
+                    STREAM_AUDIT,
+                    0,
+                    0,
+                    count,
+                )
+                .await
+                .map_err(PortError::Call)?;
+            let a = owned.answer();
+            if !a.is_ok() {
+                // Not durable: the caller keeps the batch. Only the code is kept; no plugin text reaches a record.
+                let (code, _) = a.fail().unwrap_or((0, ""));
+                let not = if a.status == Status::REFUSED {
+                    NotDurable::Refused { code }
+                } else {
+                    NotDurable::Failed {
+                        code,
+                        retry_after_s: a.fail_fact(fact::FACT_RETRY_AFTER_S),
+                    }
+                };
+                return Ok(AuditAnswer::NotDurable(not));
+            }
+            let reply = decode_audit_reply(&a).map_err(bad_records)?;
+            let answer = audit_answer(batch, reply, self.dest_count).map_err(bad_records)?;
+            super::accepted(&a, self.metrics.as_deref(), answer)
         })
     }
 
