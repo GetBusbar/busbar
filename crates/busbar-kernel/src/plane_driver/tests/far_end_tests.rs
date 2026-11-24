@@ -6235,3 +6235,82 @@ fn test_a_slash_target_leaves_the_configured_endpoint_path_unchanged() {
 
 #[path = "frame_auth_tests.rs"]
 mod frame_auth_tests;
+
+/// E3 (R3): the two meanings `passthrough` once carried apart. A caller-mode binding presents a grant
+/// core holds for the verified caller: the upstream credential is the caller's (the breaker's reading),
+/// but it never forwards the credential the caller presented to Busbar.
+mod credential_owner_split {
+    use super::*;
+
+    struct NoUpstreams;
+
+    impl crate::upstreams::Upstreams for NoUpstreams {
+        fn get(&self, _: &str) -> Option<Arc<crate::upstreams::UpstreamDef>> {
+            None
+        }
+    }
+
+    async fn caller_mode() -> AuthBinding {
+        let no_logins: Vec<(&str, Arc<dyn busbar_ports::auth::AuthPort>)> = Vec::new();
+        let connections = crate::connections::StoreConnections::new(
+            Arc::new(crate::plugin_records::StoreRecords::new(
+                crate::real_store::core().await,
+            )),
+            &[9u8; 32],
+            Arc::new(NoUpstreams),
+            Arc::new(crate::connections::ConnectLogins::new(no_logins)),
+            "https://busbar.example",
+        )
+        .expect("a 32-byte at-rest key");
+        AuthBinding::Caller(crate::auth_bindings::native::CallerRouteBinding {
+            upstream: "upstream-x".into(),
+            grants: Arc::new(crate::connections::SeatGrants::new(
+                Arc::new(connections),
+                crate::plane_driver::port_intents::Namespace {
+                    plugin: Arc::from("plane-a"),
+                    name: Arc::from("tools"),
+                    instance: 3,
+                    slot: 0,
+                },
+            )),
+        })
+    }
+
+    fn configured(passthrough: bool) -> AuthBinding {
+        AuthBinding::Configured(crate::plane_driver::ConfiguredAuthBinding {
+            auth: Arc::new(ByHandle::default()) as Arc<dyn OutboundAuth>,
+            handle: 1,
+            style_flags: 0,
+            points: AuthPoints::HEAD,
+            passthrough,
+            per_request: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn a_caller_mode_binding_holds_the_callers_credential_but_forwards_none() {
+        let binding = caller_mode().await;
+        assert!(
+            binding.credential_is_callers(),
+            "a caller-mode attempt presents the caller's own grant: its 401/403 is the caller's"
+        );
+        assert!(
+            !binding.forwards_caller_credential(),
+            "a caller-mode member never forwards the credential the caller presented to Busbar"
+        );
+    }
+
+    #[test]
+    fn a_configured_passthrough_binding_is_both() {
+        let binding = configured(true);
+        assert!(binding.credential_is_callers());
+        assert!(binding.forwards_caller_credential());
+    }
+
+    #[test]
+    fn a_configured_binding_not_passthrough_is_neither() {
+        let binding = configured(false);
+        assert!(!binding.credential_is_callers());
+        assert!(!binding.forwards_caller_credential());
+    }
+}
