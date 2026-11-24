@@ -7,14 +7,14 @@
 
 use std::collections::TryReserveError;
 
-/// An empty `Vec` whose capacity is exactly `capacity`, or the allocator's refusal.
+/// An empty `Vec` with room for at least `capacity` elements, or the allocator's refusal.
 pub(crate) fn vec_exact<T>(capacity: usize) -> Result<Vec<T>, TryReserveError> {
     let mut values = Vec::new();
     values.try_reserve_exact(capacity)?;
     Ok(values)
 }
 
-/// A copy of `text` in a `String` whose capacity is exactly `text.len()`, or the allocator's refusal.
+/// A copy of `text` in a `String` reserved for at least `text.len()` bytes, or the allocator's refusal.
 pub(crate) fn string_exact(text: &str) -> Result<String, TryReserveError> {
     let mut owned = String::new();
     owned.try_reserve_exact(text.len())?;

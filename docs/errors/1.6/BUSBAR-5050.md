@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-5050
 
 ## What it means
 
-The pool's ordering policy made no choice and no member has a known routing cost; the pool uses weighted round-robin. Gates never report this. Warned once per policy and pool until the policy ranks that pool again.
+The member set's ordering policy made no choice and no member has a known routing cost; the set uses weighted round-robin. Gates never report this. Warned once per policy and member set until the policy orders that set again.
 
 ## How to fix it
 

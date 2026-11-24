@@ -2,8 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! `GET /metrics` and `GET /metrics/hooks` on the admin listener (ADMIN-API-1.6 section 12): one
-//! registry, three representations chosen by `Accept`. The text forms come from core's own encoder
-//! (`crate::metrics_text`); the JSON form is the same families, generalised from `/telemetry`.
+//! registry, three representations chosen by `Accept`. Text requests first use an admitted
+//! scrape route if it answers. Otherwise core encodes the metric families with
+//! `crate::metrics_text`. Core always renders the JSON form.
 
 use std::sync::Arc;
 
@@ -354,19 +355,21 @@ impl Serialize for Series<'_> {
         let mut seq = serializer.serialize_seq(None)?;
         let mut group: Option<Group<'_>> = None;
         for sample in &family.samples {
-            let labels: Vec<(&str, &str)> = sample
+            let labels = sample
                 .labels
                 .iter()
                 .filter(|(k, _)| k != "le")
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect();
-            if group.as_ref().is_some_and(|g| g.labels.0 != labels) {
+                .map(|(k, v)| (k.as_str(), v.as_str()));
+            if group
+                .as_ref()
+                .is_some_and(|g| !g.labels.0.iter().copied().eq(labels.clone()))
+            {
                 if let Some(done) = group.take() {
                     seq.serialize_element(&done)?;
                 }
             }
             let g = group.get_or_insert_with(|| Group {
-                labels: Labels(labels),
+                labels: Labels(labels.collect()),
                 buckets: Vec::new(),
                 sum: "0",
                 count: "0",

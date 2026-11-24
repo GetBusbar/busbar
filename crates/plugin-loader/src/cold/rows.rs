@@ -27,7 +27,7 @@ static DECLARED: Mutex<DeclaredSlots> = Mutex::new(BTreeMap::new());
 /// (`ImagesBuilder::admit`, the one describe every admitted image passes through).
 #[cold]
 pub(crate) fn record_declared(sha256: &[u8; 32], described: &crate::instance::Described) {
-    let positions = [tag::D_SECRET_PATH, tag::D_REF_PATH]
+    let positions: Vec<_> = [tag::D_SECRET_PATH, tag::D_REF_PATH]
         .into_iter()
         .flat_map(|wanted| {
             described
@@ -36,10 +36,14 @@ pub(crate) fn record_declared(sha256: &[u8; 32], described: &crate::instance::De
                 .map(move |path| (wanted, path))
         })
         .collect();
-    DECLARED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(*sha256, positions);
+    {
+        let mut declared = DECLARED.lock().unwrap_or_else(PoisonError::into_inner);
+        if positions.is_empty() {
+            declared.remove(sha256);
+        } else {
+            declared.insert(*sha256, positions);
+        }
+    }
     let mut schemas = SCHEMAS.lock().unwrap_or_else(PoisonError::into_inner);
     match described.schema.as_deref() {
         Some(schema) => schemas.insert(*sha256, schema.to_owned()),
@@ -105,10 +109,8 @@ pub(crate) fn settings_path(pointer: &str) -> Option<String> {
 /// for a native image (which carries no Statement), the D_SECRET_PATH positions its describe declared.
 #[cold]
 pub(crate) fn secret_slots(p: &LoadablePlugin) -> Vec<String> {
-    match p.statement() {
-        Some(bytes) => busbar_contract::rendering::read(&bytes)
-            .map(|stated| stated.secret_refs)
-            .unwrap_or_default(),
+    match p.door_configuration_statement() {
+        Some(stated) => stated.secret_refs.clone(),
         None => declared(&p.manifest.sha256, tag::D_SECRET_PATH),
     }
 }
@@ -117,11 +119,10 @@ pub(crate) fn secret_slots(p: &LoadablePlugin) -> Vec<String> {
 /// reference fields, or, for a native image, the D_REF_PATH positions its describe declared.
 #[cold]
 pub(crate) fn reference_slots(p: &LoadablePlugin) -> Vec<String> {
-    match p.statement() {
-        Some(bytes) => busbar_contract::rendering::read(&bytes)
-            .ok()
-            .and_then(|stated| stated.reference_fields().ok())
-            .unwrap_or_default(),
+    match p.door_configuration_statement() {
+        Some(stated) => stated
+            .reference_fields()
+            .expect("reference fields validated at admission"),
         None => declared(&p.manifest.sha256, tag::D_REF_PATH),
     }
 }

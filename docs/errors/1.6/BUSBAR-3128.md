@@ -23,8 +23,9 @@ Define the provider, fix the spelling, or point the reference at a provider of t
 ## Example
 
 ```text
-models:
-  fast: { provider: example-eu }   # not in providers.yaml
+<root term>:
+  <members key>:
+    fast: { provider: example-eu }   # not in providers.yaml
 ```
 
 Busbar reports:

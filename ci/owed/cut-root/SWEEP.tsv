@@ -143,7 +143,7 @@ operator_slot_refuses_missing_actual_admin_authority	crates/busbar/src/root/test
 (file) serve_tests	crates/busbar/src/root/tests/serve_tests.rs	unmounted (root-min3b)	none-named		
 (file) door_rig	crates/busbar/src/root/tests/door_rig.rs	unmounted (root-min3b)	none-named		
 (file) serve_door_far	crates/busbar/src/root/tests/serve_door_far.rs	unmounted (root-min3b)	none-named		
-crates/busbar/src/root/tests/{node_door_rig,work_budget,node_arrival,node_door_cells}.rs	(file) node_door_rig/work_budget/node_arrival/node_door_cells	linked_driver_proofs door cells; per-test rows owed	kept		
+(file) node_door_rig/work_budget/node_arrival/node_door_cells	crates/busbar/src/root/tests/{node_door_rig,work_budget,node_arrival,node_door_cells}.rs	unmounted (root-min3b)	none-named		
 (file) serve_framed	crates/busbar/src/root/tests/serve_framed.rs	unmounted (root-min3b)	none-named		
 (file) secret_source	crates/busbar/src/root/tests/secret_source.rs	unmounted (root-min3b)	none-named		
 (file) usage_fold	crates/busbar/src/root/tests/usage_fold.rs	unmounted (root-min3b)	none-named		

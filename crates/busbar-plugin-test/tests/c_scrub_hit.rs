@@ -192,8 +192,23 @@ fn window(round: usize) -> Duration {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_publish_waits_for_register_and_the_publish_first_control_is_red() {
+#[test]
+fn a_publish_waits_for_register_and_the_publish_first_control_is_red() {
+    crate::arena_rig::own_process(
+        "BUSBAR_C_SCRUB_PUBLISH_OWN_PROCESS",
+        "c_scrub_hit::a_publish_waits_for_register_and_the_publish_first_control_is_red",
+        || {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .enable_all()
+                .build()
+                .expect("four worker fixture runtime")
+                .block_on(publish_coordination_arm());
+        },
+    );
+}
+
+async fn publish_coordination_arm() {
     let fx = Fixture::new();
     let vault = Vault::new(&[("db", V1)], Some(60));
     fx.source("vault", VAULT_INSTANCE, Arc::clone(&vault));

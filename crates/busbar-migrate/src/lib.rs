@@ -68,7 +68,7 @@ mod templates;
 mod version;
 pub use version::Grammar;
 
-pub use attempt::{attempt_file, write_with_attempt, ATTEMPT_SUFFIX};
+pub use attempt::{attempt_file, write_with_attempt, write_with_records, ATTEMPT_SUFFIX};
 pub use overlay::{Selected, SelectedBy};
 pub use settle::{
     apply_settled, section as core_cfg_section, write_secrets, Applied, BagPlacement, CoreCfg,
@@ -90,8 +90,8 @@ pub use busbar_contract::upgrade::{CONFIG_FORMAT, MIGRATED_ENV, STAMP_KEY, UPGRA
 pub const BACKUP_SUFFIX: &str = ".1.5.5";
 /// The most config.yaml bytes the migration reads.
 pub const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
-/// The providers catalog the upgrade writes beside config.yaml when the 1.5.5 one must change
-/// (§3 1k); config.yaml's `providers_file` then names it.
+/// Default filename for a migrated providers catalog beside config.yaml. The upgrade
+/// chooses another destination if the legacy source already uses this filename.
 pub const CATALOG_FILE: &str = catalog::FILE;
 
 /// The unstamped `--providers` refusal (§A3 1): 1.5.5 had no such flag, and the upgrade reads the
@@ -106,7 +106,7 @@ pub const LOG_SURFACE_LINE: &str =
     "log filter: RUST_LOG is no longer read; set `log: <filter>` in \
      config.yaml (reloadable, default info) or pass `--log <filter>` for one run";
 
-/// Why the migration refused. Every text starts with its word; nothing was written.
+/// Why the migration refused. Every text starts with its word and identifies a completed replacement when its directory sync failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// config.yaml carries a `config_version` above [`CONFIG_FORMAT`].
@@ -528,8 +528,8 @@ impl Plan {
     }
 
     /// The text the boot reads in place of the file at `path` (§3 step 2): the planned config.yaml
-    /// for config.yaml's own path, the planned providers catalog (§3 1k,
-    /// `providers.busbar-1.6.yaml`) for its path, `None` for every other file.
+    /// for config.yaml's own path, the planned providers catalog for its target path,
+    /// and `None` for every other file.
     #[must_use]
     pub fn held(&self, path: &Path) -> Option<&str> {
         if path == self.path.as_path() {
@@ -736,8 +736,8 @@ pub enum Written {
 /// # Errors
 /// LIVE_WRITER when config.yaml changed since [`plan`]; CONFIG when the lock is not held in time,
 /// a backup or catalog with other bytes is present, a new file cannot take its source's mode, or
-/// the strict parse now refuses; any I/O failure as CONFIG naming the file, with nothing renamed
-/// over config.yaml.
+/// the strict parse now refuses; any I/O failure as CONFIG naming the file, with a completed replacement identified if its
+/// directory sync failed.
 #[cold]
 #[inline(never)]
 pub fn write(plan: &Plan, check: Check<'_>) -> Result<Written, Refusal> {
@@ -754,7 +754,8 @@ pub fn write(plan: &Plan, check: Check<'_>) -> Result<Written, Refusal> {
 #[cold]
 #[inline(never)]
 fn write_settled(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Written, Refusal> {
-    write_attempted(plan, settled, check, None)
+    let _held = lock::Held::take(&plan.path)?;
+    write_attempted(plan, settled, check, None, |_| Ok(()))
 }
 
 /// What step 5 re-runs from disk, under the directory lock, before it writes anything.
@@ -776,7 +777,11 @@ struct Ready {
 /// can run it before the store is touched (#328).
 fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Refusal> {
     let now = files::read_bounded(&plan.path)?;
-    if read_version(&now)? >= CONFIG_FORMAT {
+    let found = read_version(&now)?;
+    if found > CONFIG_FORMAT {
+        return Err(Refusal::Newer { found });
+    }
+    if found == CONFIG_FORMAT {
         return Ok(Rerun::StampedByPeer);
     }
     // 5R re-runs 1b from disk too: an interrupted 5c reads back to the same bytes.
@@ -867,9 +872,9 @@ pub(crate) fn write_attempted(
     settled: &[Settled],
     check: Check<'_>,
     mut attempted: Option<&mut attempt::Attempt<'_>>,
+    convert: impl FnOnce(&[(String, String)]) -> Result<(), Refusal>,
 ) -> Result<Written, Refusal> {
     entered!(write);
-    let _held = lock::Held::take(&plan.path)?;
     if let Some(selected) = &plan.overlay {
         overlay::sweep(selected);
     }
@@ -887,6 +892,16 @@ pub(crate) fn write_attempted(
     if let Some(read) = &read {
         overlay::backup_absent_or_equal(read)?;
     }
+    if let Some(planned) = &again.catalog {
+        catalog::check_destination(planned)?;
+    }
+    settle::check_secrets(&again.secrets, applied.secrets())?;
+    convert(applied.renamed())?;
+    if files::read_bounded(&plan.path)? != now {
+        return Err(Refusal::LiveWriter(
+            "the config changed during record conversion".into(),
+        ));
+    }
     if let Some(attempted) = attempted.as_deref_mut() {
         attempted.begin(
             plan.digest,
@@ -896,10 +911,13 @@ pub(crate) fn write_attempted(
     write_secrets(&again.secrets)?;
     write_secrets(applied.secrets())?;
     if let Some(planned) = &again.catalog {
-        catalog::write(planned)?;
+        catalog::write(planned, &plan.path)?;
     }
     let fresh = files::create_like(&plan.path, again.text.as_bytes())?;
-    files::keep_backup(&plan.path, &backup, now.as_bytes())?;
+    if let Err(error) = files::keep_backup(&plan.path, &backup, now.as_bytes()) {
+        let _ = std::fs::remove_file(&fresh);
+        return Err(error);
+    }
     if let Some(read) = &read {
         // 5c: before the stamp, so a 1.5.5 still writing the overlay is caught, never lost.
         if let Err(refusal) = overlay::guard(read) {
@@ -938,8 +956,8 @@ pub enum WroteBack {
 ///
 /// # Errors
 /// CONFIG when the lock is not held in time, `edit` refuses, the edited document is not stamped
-/// [`CONFIG_FORMAT`], or an I/O step fails (nothing renamed). The caller logs and audits the
-/// refusal and boots on.
+/// [`CONFIG_FORMAT`], or an I/O step fails. A directory sync failure after rename reports that the
+/// replacement is visible and its durability is unconfirmed. The caller logs and audits the refusal and boots on.
 #[cold]
 #[inline(never)]
 pub fn write_back(
@@ -1212,3 +1230,12 @@ mod former_builtins_tests;
 #[cfg(test)]
 #[path = "tests/chain_tests.rs"]
 mod chain_tests;
+
+/// Serialize recovery of pending legacy records with publication of an upgrade attempt.
+///
+/// # Errors
+/// Returns the upgrade directory's lock refusal.
+pub fn with_recovery_lock<T>(config: &Path, recover: impl FnOnce() -> T) -> Result<T, Refusal> {
+    let _held = lock::Held::take(config)?;
+    Ok(recover())
+}

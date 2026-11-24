@@ -294,7 +294,7 @@ pub fn first<'a, T>(buf: &'a [T], n: u64, field: &'static str) -> Result<&'a [T]
         .ok_or(fault(Rule::OverCap, field))
 }
 
-/// A plugin-owned blob: a length above zero never comes with a NULL pointer, and never exceeds
+/// Checks that a nonempty blob has a pointer and its length is at most [`HARD_MAX_BYTES`].
 pub fn blob(b: &Blob, null: &'static str, over: &'static str) -> Result<(), Fault> {
     if b.len > 0 && b.ptr.is_null() {
         return Err(fault(Rule::NullWithCount, null));
@@ -305,7 +305,7 @@ pub fn blob(b: &Blob, null: &'static str, over: &'static str) -> Result<(), Faul
     Ok(())
 }
 
-/// The lease rule (memory class iv): on READY, a lease is required exactly when the answer
+/// A READY answer must hold a nonzero lease exactly when it carries material.
 pub fn lease(
     outcome: RawOutcome,
     lease: u64,
@@ -325,7 +325,8 @@ pub fn lease(
     Ok(())
 }
 
-/// The `serve` answer of the hook and export kinds: the `headers_out` list (at most `max_headers`
+/// Checks header name/value pairs (at most `max_headers` entries), body bounds, and the
+/// READY lease for an answer carrying headers or body bytes.
 pub fn served(
     head: &OutHead,
     headers_out: *const AbiStr,
@@ -372,7 +373,7 @@ abi_op! {
     }
 }
 
-/// The sections: each named, known flags, and at most one declaring section (a plane has exactly
+/// Validates each section’s name and flags and allows at most one declaring section.
 pub fn check_statement_sections(sections: &[Section]) -> Result<(), Fault> {
     sections.iter().try_for_each(check_section)?;
     if sections

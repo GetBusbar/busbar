@@ -123,10 +123,21 @@ fn secret_no_stated_lease_is_none_not_zero() {
 // export 3.0
 // ---------------------------------------------------------------------------------------------------------
 
+// Both export tests call a reference whose last delivery is process-wide. Own the whole
+// call-and-observe window, including callers that do not inspect LAST themselves.
+static REF_EXPORT_CALLS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn own_the_reference_export() -> std::sync::MutexGuard<'static, ()> {
+    REF_EXPORT_CALLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The export suite on the reference sink (which refuses any batch whose record count is not the stated
 /// `lines`): every delivery the suite makes is one the adapter counted correctly.
 #[test]
 fn export_the_suite_passes_over_the_reference() {
+    let _own = own_the_reference_export();
     suites::export(ref_export::PLUGIN.plugin(), b"{}", FakeNeeds::new());
 }
 
@@ -135,6 +146,7 @@ fn export_the_suite_passes_over_the_reference() {
 /// it counts, and every other number of the head arrives where the layout puts it.
 #[test]
 fn export_deliver_states_the_batchs_line_count_and_every_head_number() {
+    let _own = own_the_reference_export();
     let h = Harness::admit(ref_export::PLUGIN.plugin(), FakeNeeds::new())
         .expect("the reference is admitted");
     let port = h.open_export("sink", b"{}").expect("opens");

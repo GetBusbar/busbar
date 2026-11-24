@@ -500,8 +500,10 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
     let mut set = SeatMemberSet::of("mcp", &upstreams()).unwrap();
     extend_catalog("mcp", &mut set, &catalog).unwrap();
     let fast_pool = &set.member_sets[fast.as_str()];
-    assert_eq!(fast_pool.members[0].weight, 7);
-    assert_eq!(fast_pool.members[0].attempt_timeout_ms, Some(321));
+    assert!(!fast_pool.once);
+    assert!(set.member_sets["mcp"].once);
+    assert_eq!(fast_pool.members()[0].weight, 7);
+    assert_eq!(fast_pool.members()[0].attempt_timeout_ms, Some(321));
     assert_eq!(fast_pool.failover().timeout_secs, 17);
     assert_eq!(fast_pool.failover().max_hops, 2);
     assert_eq!(fast_pool.failover().exclusions, ["mcp\u{1f}m"]);
@@ -529,11 +531,11 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
     .unwrap();
     let held = egress
         .capacity
-        .try_acquire(fast_pool.members[0].destination)
+        .try_acquire(fast_pool.members()[0].destination)
         .unwrap();
     assert!(egress
         .capacity
-        .try_acquire(set.member_sets[slow.as_str()].members[0].destination)
+        .try_acquire(set.member_sets[slow.as_str()].members()[0].destination)
         .is_none());
     assert!(catalog
         .sealed
@@ -543,7 +545,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
     drop(held);
     assert!(egress
         .capacity
-        .try_acquire(set.member_sets[slow.as_str()].members[0].destination)
+        .try_acquire(set.member_sets[slow.as_str()].members()[0].destination)
         .is_some());
     let probes = probe_targets(&set);
     for (pair, association) in &catalog.sealed.associations {
@@ -967,8 +969,8 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
         0,
     )
     .unwrap();
-    let lane = set.member_sets[direct.as_str()].members[0].destination;
-    let pooled = set.member_sets[fast.as_str()].members[0].destination;
+    let lane = set.member_sets[direct.as_str()].members()[0].destination;
+    let pooled = set.member_sets[fast.as_str()].members()[0].destination;
     let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
     let breaker = (egress.breaker)();
     let now = || {
@@ -990,7 +992,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
     };
     assert_eq!(
         name.as_str(),
-        set.member_sets[direct.as_str()].members[0].name.as_str()
+        set.member_sets[direct.as_str()].members()[0].name.as_str()
     );
     let request = OutboundRequest {
         text: false,
@@ -1047,7 +1049,7 @@ async fn after_one_failed_dial(facts: u64) -> (u64, bool) {
         facts,
     )
     .unwrap();
-    let lane = set.member_sets[direct.as_str()].members[0].destination;
+    let lane = set.member_sets[direct.as_str()].members()[0].destination;
     let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
     let breaker = (egress.breaker)();
     let now = || {
@@ -1715,7 +1717,8 @@ fn a_one_member_set_reads_and_an_empty_one_is_refused_under_the_member_set_numbe
     assert_eq!(one["mcp"]["search"].group.members, ["alpha"]);
     let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &one["mcp"]).expect("the one-member set walks");
-    assert_eq!(seat.member_sets["search"].members.len(), 1);
+    assert!(seat.member_sets["search"].once);
+    assert_eq!(seat.member_sets["search"].members().len(), 1);
 
     let none = read_pools("mcp", "pools:\n  search:\n    members: []\n")
         .expect_err("an empty set refuses the boot");
@@ -1968,7 +1971,7 @@ fn a_plane_pools_policy_reaches_its_walk() {
     extend_sections("mcp", &mut seat, &read["mcp"]).expect("the sets walk");
     let search = &seat.member_sets["search"];
     let walked: Vec<(String, u32, u32)> = search
-        .members
+        .members()
         .iter()
         .map(|member| (member.name.as_str().to_owned(), member.weight, member.tier))
         .collect();
@@ -1977,8 +1980,8 @@ fn a_plane_pools_policy_reaches_its_walk() {
         [(lane("alpha"), 3, 0), (lane("beta"), 1, 0)],
         "a set that writes a weight turns its weights at one rung"
     );
-    assert!(search.members[0].carries("slots", 4));
-    assert_eq!(search.members[0].attempt_timeout_ms, Some(250));
+    assert!(search.members()[0].carries("slots", 4));
+    assert_eq!(search.members()[0].attempt_timeout_ms, Some(250));
     assert_eq!(search.failover().timeout_secs, 9);
     assert_eq!(search.failover().max_hops, 1);
     assert_eq!(search.failover().exclusions, [lane("beta")]);
@@ -1988,7 +1991,8 @@ fn a_plane_pools_policy_reaches_its_walk() {
     );
     let spare = &seat.member_sets["spare"];
     assert_eq!(
-        spare.members[0].weight, 2,
+        spare.members()[0].weight,
+        2,
         "the set's `weights:` reach its member"
     );
     assert_eq!(
@@ -2024,7 +2028,7 @@ fn walked_tiers(section: &str, set: &str) -> Vec<(String, u32)> {
     let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &read["mcp"]).expect("the pools walk");
     seat.member_sets[set]
-        .members
+        .members()
         .iter()
         .map(|member| (member.name.as_str().to_owned(), member.tier))
         .collect()
@@ -2189,7 +2193,7 @@ fn named_definition_pools_are_tiered_in_declared_order_and_never_reach_the_plane
 #[test]
 fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
     let section =
-        "pools:\n  tuned:\n    members: [alpha, beta]\n    breaker: { base_cooldown_secs: 30, \
+        "canonical_uri: https://tools.example\npools:\n  tuned:\n    members: [alpha, beta]\n    breaker: { base_cooldown_secs: 30, \
                    max_cooldown_secs: 300 }\n  plain:\n    members: [alpha, beta]\n";
     let read = read_pools("mcp", section).expect("the pools read");
     let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
@@ -2212,12 +2216,9 @@ fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
     );
     let handed = handed_to_plane("mcp", section);
     assert_eq!(
-        handed["pools"]["tuned"], handed["pools"]["plain"],
-        "the plane is handed the same pool whether or not the host tunes its breaker: {handed}"
-    );
-    assert!(
-        !handed.to_string().contains("breaker"),
-        "the block is lifted off before the plane sees its section: {handed}"
+        handed,
+        json!({"canonical_uri": "https://tools.example"}),
+        "core keeps the pools and breaker while handing the plane its own settings"
     );
 }
 
@@ -2489,8 +2490,8 @@ mod breaker_across_applies {
         let retained = RetainedBreaker::new();
         let (capped, fast, slow) = catalog_with_cap(false, false, 1).await;
         let pool = seat(&upstreams(), Some(&capped));
-        let fast_dest = pool.member_sets[fast.as_str()].members[0].destination;
-        let slow_dest = pool.member_sets[slow.as_str()].members[0].destination;
+        let fast_dest = pool.member_sets[fast.as_str()].members()[0].destination;
+        let slow_dest = pool.member_sets[slow.as_str()].members()[0].destination;
         let capped_walk = (generation(&pool, Some(&capped), &retained).breaker)();
         assert!(capped_walk.spend_budget(fast_dest));
         assert!(
@@ -2620,8 +2621,8 @@ mod breaker_across_applies {
             seat(&upstreams(), Some(&after)),
         );
         let (member_route, moved) = (
-            first.member_sets[fast.as_str()].members[0].destination,
-            second.member_sets[fast.as_str()].members[0].destination,
+            first.member_sets[fast.as_str()].members()[0].destination,
+            second.member_sets[fast.as_str()].members()[0].destination,
         );
         assert_ne!(
             member_route, moved,
@@ -2685,8 +2686,8 @@ mod breaker_across_applies {
             seat(&upstreams(), Some(&after)),
         );
         let (member_route, moved) = (
-            first.member_sets[fast.as_str()].members[0].destination,
-            second.member_sets[fast.as_str()].members[0].destination,
+            first.member_sets[fast.as_str()].members()[0].destination,
+            second.member_sets[fast.as_str()].members()[0].destination,
         );
         assert_ne!(
             member_route, moved,
@@ -2785,12 +2786,14 @@ mod breaker_across_applies {
         let second = seat(&upstreams(), Some(&after));
         let two = generation(&second, Some(&after), &retained);
         let (lane, moved) = (
-            first.member_sets[direct.as_str()].members[0].destination,
-            second.member_sets[direct.as_str()].members[0].destination,
+            first.member_sets[direct.as_str()].members()[0].destination,
+            second.member_sets[direct.as_str()].members()[0].destination,
         );
         assert_eq!(
             name.as_str(),
-            first.member_sets[direct.as_str()].members[0].name.as_str()
+            first.member_sets[direct.as_str()].members()[0]
+                .name
+                .as_str()
         );
         assert_ne!(
             lane, moved,

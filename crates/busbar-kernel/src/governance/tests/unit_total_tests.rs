@@ -171,3 +171,35 @@ fn the_derived_view_counts_every_sum_and_leads_with_the_first_name_of_the_list()
         super::state::native_runtime::sum_counts(&cell, &BudgetTotal::default()).unwrap();
     assert_eq!(alone, cell.total_tokens());
 }
+
+#[test]
+fn reporting_refuses_an_overflowing_sum_of_representable_raw_counts() {
+    use crate::persistence::observations::BudgetTotal;
+    install_fixture();
+    let mut cell = BudgetCell::fresh(0);
+    let era = RawRateEra::legacy(0);
+    for (key, n) in [("line-1", Count::MAX), ("line-2", Count::ONE)] {
+        cell.accrue_raw(
+            &lane(FIXTURE_PLANE, key),
+            era,
+            &BTreeMap::from([("widgets".to_owned(), n)]),
+        )
+        .unwrap();
+    }
+    assert!(super::state::native_runtime::sum_counts(&cell, &BudgetTotal::default()).is_err());
+}
+
+#[test]
+fn a_shared_class_name_counts_on_a_lane_outside_the_sum_owner() {
+    install_fixture();
+    assert!(super::units::counts_toward(
+        FIXTURE_SUM,
+        &lane("other", "x"),
+        FIXTURE_SUM
+    ));
+    assert!(!super::units::counts_toward(
+        FIXTURE_SUM,
+        &lane(FIXTURE_PLANE, "x"),
+        FIXTURE_SUM
+    ));
+}

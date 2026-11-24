@@ -658,6 +658,7 @@ struct KeptAuditEntry {
 /// row follows a millisecond row within one second, and (instant, chain, seq) is a total order.
 #[derive(Clone, Copy)]
 struct Placed<'a> {
+    tied: bool,
     at_ms: u64,
     entry: &'a AuditEntry,
 }
@@ -672,11 +673,20 @@ impl Placed<'_> {
             at_ms: self.at_ms,
             chain: self.entry.chain.clone(),
             seq: self.entry.seq,
+            fork_hash: self.tied.then(|| self.entry.hash.clone()),
+            fleet_resume: None,
         }
     }
 
     fn cmp_position(&self, at: &AuditPosition) -> std::cmp::Ordering {
-        self.key().cmp(&(at.at_ms, at.chain.as_str(), at.seq))
+        self.key()
+            .cmp(&(at.at_ms, at.chain.as_str(), at.seq))
+            .then_with(|| self.cmp_fork(at))
+    }
+    fn cmp_fork(&self, at: &AuditPosition) -> std::cmp::Ordering {
+        at.fork_hash
+            .as_ref()
+            .map_or(std::cmp::Ordering::Equal, |hash| self.entry.hash.cmp(hash))
     }
 }
 
@@ -690,7 +700,11 @@ fn place(rows: &[AuditEntry]) -> Vec<Placed<'_>> {
             _ => entry.order_ms(),
         };
         running = Some((entry.chain.as_str(), at_ms));
-        placed.push(Placed { at_ms, entry });
+        placed.push(Placed {
+            at_ms,
+            entry,
+            tied: false,
+        });
     }
     placed
 }
@@ -701,6 +715,132 @@ struct Ring {
     kept: VecDeque<KeptAuditEntry>,
     /// An ascending read resuming below this position lost the rows evicted above it.
     evicted_to: Option<AuditPosition>,
+    chains: std::collections::HashMap<String, ChainEvictions>,
+    // A chain without live rows keeps its cursor evidence only while this FIFO holds it.
+    tombstones: VecDeque<String>,
+    forgot_chains: bool,
+}
+
+struct ChainEvictions {
+    live: usize,
+    known_history: bool,
+    evicted_to: Option<AuditPosition>,
+}
+
+impl Ring {
+    fn retain_chain(&mut self, chain: &str) {
+        if let Some(history) = self.chains.get_mut(chain) {
+            if history.live == 0 {
+                self.tombstones.retain(|held| held != chain);
+            }
+            history.live += 1;
+        } else {
+            self.chains.insert(
+                chain.to_owned(),
+                ChainEvictions {
+                    live: 1,
+                    known_history: !self.forgot_chains,
+                    evicted_to: None,
+                },
+            );
+        }
+    }
+
+    fn evict_chain(&mut self, at: AuditPosition) {
+        let history = self
+            .chains
+            .get_mut(&at.chain)
+            .expect("retained audit chain");
+        history.live -= 1;
+        if history
+            .evicted_to
+            .as_ref()
+            .is_none_or(|held| (at.seq, &at.fork_hash) > (held.seq, &held.fork_hash))
+        {
+            history.evicted_to = Some(at.clone());
+        }
+        if history.live == 0 {
+            self.tombstones.push_back(at.chain);
+            if self.tombstones.len() > MAX_AUDIT_ENTRIES {
+                let forgotten = self.tombstones.pop_front().expect("nonempty tombstones");
+                self.chains.remove(&forgotten);
+                self.forgot_chains = true;
+            }
+        }
+    }
+
+    fn expired_after(&self, after: &AuditPosition, chain: Option<&str>) -> Option<AuditPosition> {
+        let Some(chain) = chain else {
+            return self
+                .evicted_to
+                .as_ref()
+                .filter(|evicted| fleet_cursor_below(after, evicted))
+                .cloned();
+        };
+
+        let history = self.chains.get(chain);
+        let scoped = history.and_then(|history| history.evicted_to.as_ref());
+        let scoped_expired =
+            scoped.is_some_and(|evicted| cursor_below(after, evicted, after.seq.cmp(&evicted.seq)));
+        let known = history.map_or(!self.forgot_chains, |history| history.known_history);
+        if known {
+            return scoped.filter(|_| scoped_expired).cloned();
+        }
+
+        // Incomplete history retains the former fleet fallback. A restart carries
+        // the exact fleet position that was reported, separately from the scoped
+        // sequence used by page_of. A further fleet advance can still expire it.
+        let resumed = if after.chain == chain {
+            after.fleet_resume.as_deref()
+        } else {
+            None
+        };
+        let fleet = self.evicted_to.as_ref();
+        let fleet_expired = fleet.is_some_and(|evicted| match resumed {
+            Some(acknowledged) => acknowledged < evicted,
+            None => fleet_cursor_below(after, evicted),
+        });
+        if !scoped_expired && !fleet_expired {
+            return None;
+        }
+
+        let mut restart = scoped.cloned().unwrap_or_else(|| {
+            let first = self
+                .kept
+                .iter()
+                .filter(|row| row.entry.chain == chain)
+                .map(|row| row.entry.seq)
+                .min();
+            AuditPosition {
+                at_ms: after.at_ms,
+                chain: chain.to_owned(),
+                seq: first.map_or(after.seq, |seq| seq.saturating_sub(1)),
+                fork_hash: if first.is_none() {
+                    after.fork_hash.clone()
+                } else {
+                    None
+                },
+                fleet_resume: None,
+            }
+        });
+        restart.fleet_resume = fleet.cloned().map(Box::new);
+        Some(restart)
+    }
+}
+
+fn fleet_cursor_below(after: &AuditPosition, evicted: &AuditPosition) -> bool {
+    let order =
+        (after.at_ms, &after.chain, after.seq).cmp(&(evicted.at_ms, &evicted.chain, evicted.seq));
+    cursor_below(after, evicted, order)
+}
+
+fn cursor_below(after: &AuditPosition, evicted: &AuditPosition, order: std::cmp::Ordering) -> bool {
+    order
+        .then_with(|| match (&after.fork_hash, &evicted.fork_hash) {
+            (Some(after), Some(evicted)) => after.cmp(evicted),
+            _ => std::cmp::Ordering::Equal,
+        })
+        .is_lt()
 }
 
 pub struct PlaneAuditLog {
@@ -710,6 +850,13 @@ pub struct PlaneAuditLog {
 
     /// Pulsed by `push_entry` so `GET /audit?wait=` wakes on the next mutation.
     appended: tokio::sync::Notify,
+}
+
+/// A stored read can establish an expired cursor only after observing retention.
+#[derive(Debug)]
+pub enum AuditReadError {
+    Expired(AuditPosition),
+    Unavailable,
 }
 
 /// One keyset read of `GET /audit`: rows strictly after `after`. With `chain` set the read is that
@@ -767,14 +914,34 @@ fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ri
     use std::cmp::Ordering;
     if let Some(chain) = query.chain {
         view.retain(|placed| placed.entry.chain == chain);
-        view.sort_by_key(|placed| placed.entry.seq);
+        view.sort_by(|a, b| (a.entry.seq, &a.entry.hash).cmp(&(b.entry.seq, &b.entry.hash)));
     } else {
-        view.sort_by(|a, b| a.key().cmp(&b.key()));
+        view.sort_by(|a, b| {
+            a.key()
+                .cmp(&b.key())
+                .then_with(|| a.entry.hash.cmp(&b.entry.hash))
+        });
+    }
+    // Find ambiguous positions before filtering so each event can resume independently.
+    for i in 1..view.len() {
+        let tied = if query.chain.is_some() {
+            view[i - 1].entry.seq == view[i].entry.seq
+        } else {
+            view[i - 1].key() == view[i].key()
+        };
+        if tied {
+            view[i - 1].tied = true;
+            view[i].tied = true;
+        }
     }
     let past = |placed: &Placed<'_>| -> Ordering {
         match (&query.after, query.chain) {
             (None, _) => Ordering::Greater,
-            (Some(after), Some(_)) => placed.entry.seq.cmp(&after.seq),
+            (Some(after), Some(_)) => placed
+                .entry
+                .seq
+                .cmp(&after.seq)
+                .then_with(|| placed.cmp_fork(after)),
             (Some(after), None) => placed.cmp_position(after),
         }
     };
@@ -784,16 +951,15 @@ fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ri
         Ordering::Greater
     };
     let limit = query.limit.clamp(1, MAX_AUDIT_ENTRIES);
-    let order: Vec<&Placed<'_>> = if query.descending {
-        view.iter().rev().collect()
-    } else {
-        view.iter().collect()
-    };
-    let mut chosen: Vec<Placed<'_>> = Vec::with_capacity(limit + 1);
-    for placed in order {
-        if chosen.len() > limit {
-            break;
-        }
+    let mut order = view.iter();
+    let mut chosen = Vec::with_capacity((limit + 1).min(view.len()));
+    while chosen.len() <= limit {
+        let next = if query.descending {
+            order.next_back()
+        } else {
+            order.next()
+        };
+        let Some(placed) = next else { break };
         if (query.after.is_none() || past(placed) == wanted) && query_admits(query, placed.entry) {
             chosen.push(*placed);
         }
@@ -897,6 +1063,20 @@ impl PlaneAuditLog {
         }
     }
 
+    /// Build an isolated ring without registering a native owner or touching the process audit log.
+    #[cfg(feature = "test-support")]
+    pub fn from_test_entries(entries: impl IntoIterator<Item = AuditEntry>) -> Self {
+        let log = Self {
+            kind_id: fresh_test_kind_id(),
+            ..Self::default()
+        };
+        for entry in entries {
+            let scope = entry.chain.clone();
+            log.push_entry(entry, &scope, Vec::new(), false);
+        }
+        log
+    }
+
     fn push_entry(&self, entry: AuditEntry, scope: &str, content: Vec<u8>, restoring: bool) {
         let identity = AuditIdentity {
             scope: scope.to_owned(),
@@ -919,12 +1099,21 @@ impl PlaneAuditLog {
             .filter(|kept| kept.entry.chain == entry.chain && kept.entry.seq < entry.seq)
             .map(|kept| kept.at_ms)
             .fold(entry.order_ms(), u64::max);
-        let key = (at_ms, entry.chain.as_str(), entry.seq);
-        let pos = ring
-            .kept
-            .iter()
-            .position(|kept| (kept.at_ms, kept.entry.chain.as_str(), kept.entry.seq) > key)
-            .unwrap_or(ring.kept.len());
+        let key = (at_ms, entry.chain.as_str(), entry.seq, entry.hash.as_str());
+        let comes_before = |kept: &KeptAuditEntry| {
+            (
+                kept.at_ms,
+                kept.entry.chain.as_str(),
+                kept.entry.seq,
+                kept.entry.hash.as_str(),
+            ) <= key
+        };
+        let pos = if ring.kept.back().is_none_or(comes_before) {
+            ring.kept.len()
+        } else {
+            ring.kept.partition_point(comes_before)
+        };
+        ring.retain_chain(&entry.chain);
         ring.kept.insert(
             pos,
             KeptAuditEntry {
@@ -937,9 +1126,17 @@ impl PlaneAuditLog {
             if let Some(evicted) = ring.kept.pop_front() {
                 let at = Placed {
                     at_ms: evicted.at_ms,
+                    tied: ring.kept.front().is_some_and(|next| {
+                        (next.at_ms, &next.entry.chain, next.entry.seq)
+                            == (evicted.at_ms, &evicted.entry.chain, evicted.entry.seq)
+                    }),
                     entry: &evicted.entry,
                 }
                 .position();
+                ring.evict_chain(AuditPosition {
+                    fork_hash: Some(evicted.entry.hash),
+                    ..at.clone()
+                });
                 if ring.evicted_to.as_ref().is_none_or(|held| at > *held) {
                     ring.evicted_to = Some(at);
                 }
@@ -1013,11 +1210,9 @@ impl PlaneAuditLog {
         query: &AuditQuery<'_>,
     ) -> Result<crate::audit_ring::AuditPage, AuditPosition> {
         let ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
-        if let (false, Some(after), Some(evicted)) =
-            (query.descending, &query.after, &ring.evicted_to)
-        {
-            if after < evicted {
-                return Err(evicted.clone());
+        if let (false, Some(after)) = (query.descending, &query.after) {
+            if let Some(evicted) = ring.expired_after(after, query.chain) {
+                return Err(evicted);
             }
         }
         Ok(page_of(
@@ -1025,6 +1220,7 @@ impl PlaneAuditLog {
                 .iter()
                 .map(|kept| Placed {
                     at_ms: kept.at_ms,
+                    tied: false,
                     entry: &kept.entry,
                 })
                 .collect(),
@@ -1034,30 +1230,29 @@ impl PlaneAuditLog {
 
     /// `list_after`, answered from the Store (with the ring) when this node has one: the fleet view
     /// reads every node's chain, so a row another node appended, or one older than the ring's 1000
-    /// rows or than this process, is served too. Falls back to the ring when no Store is attached or it
-    /// cannot be read.
+    /// rows or than this process, is served too. A node without a Store reads its ring.
     pub async fn list_after_store(
         &self,
         query: &AuditQuery<'_>,
-    ) -> Result<crate::audit_ring::AuditPage, AuditPosition> {
-        let Some(native) =
-            native_owner(self.kind_id).filter(|n| n.storage.ready.load(Ordering::Acquire))
-        else {
-            return self.list_after(query);
+    ) -> Result<crate::audit_ring::AuditPage, AuditReadError> {
+        let Some(native) = native_owner(self.kind_id) else {
+            return self.list_after(query).map_err(AuditReadError::Expired);
         };
-        let Ok(records) = native
+        if !native.storage.ready.load(Ordering::Acquire) {
+            return Err(AuditReadError::Unavailable);
+        }
+        let records = native
             .storage
             .history
             .list(KIND_AUDIT, &PlaneSelector::All)
             .await
-        else {
-            return self.list_after(query);
-        };
+            .map_err(|_| AuditReadError::Unavailable)?;
         let mut rows: Vec<AuditEntry> = records
             .iter()
             .filter(|record| record.kind == KIND_AUDIT)
-            .filter_map(|record| audit_entry_from_body(&record.id, &record.body).ok())
-            .collect();
+            .map(|record| audit_entry_from_body(&record.id, &record.body))
+            .collect::<Result<_, _>>()
+            .map_err(|_| AuditReadError::Unavailable)?;
         // The ring holds what this process appended and restored. A record both hold is served once;
         // two different records at one position are both served (that is evidence, never hidden).
         rows.extend(
@@ -1081,7 +1276,7 @@ impl PlaneAuditLog {
         let placed = place(&rows);
         if let (false, Some(after)) = (query.descending, &query.after) {
             if let Some(restart) = purged_past(&placed, after, query.chain) {
-                return Err(restart);
+                return Err(AuditReadError::Expired(restart));
             }
         }
         Ok(page_of(placed, query))
@@ -1450,6 +1645,13 @@ struct PendingAuditDrain<'a> {
     active: bool,
 }
 
+impl PendingAuditDrain<'_> {
+    async fn run(self, drain: impl std::future::Future<Output = ()>) {
+        let _owner = self;
+        drain.await;
+    }
+}
+
 impl Drop for PendingAuditDrain<'_> {
     fn drop(&mut self) {
         if self.active {
@@ -1729,11 +1931,11 @@ fn drain_pending_audit() {
             .draining = false;
         return;
     };
-    runtime.spawn(async move {
-        let _owner = PendingAuditDrain {
-            queue: &PENDING_AUDIT,
-            active: true,
-        };
+    let owner = PendingAuditDrain {
+        queue: &PENDING_AUDIT,
+        active: true,
+    };
+    runtime.spawn(owner.run(async move {
         match tokio::time::timeout(
             std::time::Duration::from_secs(2),
             drain_native(&PENDING_AUDIT, &AUDIT_LOG, native),
@@ -1746,7 +1948,7 @@ fn drain_pending_audit() {
                 "native audit drain timed out; original operation and envelope remain queued"
             ),
         }
-    });
+    }));
 }
 
 /// Resolve retained audit originals during orderly shutdown or an explicit retry.
@@ -2091,7 +2293,7 @@ pub(crate) fn open_plugin_refusals() {
     });
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn fresh_test_kind_id() -> u32 {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(300_000);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)

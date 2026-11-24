@@ -268,13 +268,16 @@ fn root_apply_overwrites_only_named_fields() {
         deploy.limits.max_inbound_concurrent, 512,
         "a limits field overridden"
     );
-    assert!(
-        deploy
-            .plane_rate_cards
-            .get(crate::tests::LLM)
-            .is_some_and(|rc| rc.contains_key("m0")),
-        "rate_card overridden"
-    );
+    let units = &deploy.plane_rate_cards[crate::tests::LLM]["m0"].units;
+    assert_eq!(units.len(), 4);
+    for (class, nanos) in [
+        ("input", 1500),
+        ("output", 2000),
+        ("cache_read", 0),
+        ("cache_write", 1500),
+    ] {
+        assert_eq!(units[class].nanos_per_unit(), nanos);
+    }
     assert_eq!(
         deploy.admin_listen, base_admin_listen,
         "an unset field keeps its base value"

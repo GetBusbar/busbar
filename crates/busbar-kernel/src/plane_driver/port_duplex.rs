@@ -72,7 +72,7 @@ const UPSTREAM_FAILED: &str = "the upstream failed before the session ended";
 pub enum ClientEvent {
     /// One piece of a message: `flags` are the transport's `MSG_TEXT` or `MSG_BINARY` on every piece of the
     /// message and `MSG_FIN` on its last.
-    Message { flags: u32, bytes: Vec<u8> },
+    Message { flags: u32, bytes: bytes::Bytes },
     /// The caller closed the session in order (its close frame arrived).
     Closed,
     /// The caller is gone without closing: its connection dropped, it reset the stream, or the engine cut it.
@@ -498,6 +498,7 @@ struct Relay<'a, R> {
     up_writes: bool,
     /// The caller has not closed and is not gone.
     client_open: bool,
+    prefer_far: bool,
     gone: bool,
     /// The far end's failure was told to the plane (once).
     up_failed: bool,
@@ -521,10 +522,11 @@ impl<R: UpChunks> Relay<'_, R> {
     /// when `orderly` (UP_END; an unfinished message is dropped first). Nothing is written after it, and
     /// nothing is read unless the far end says its answer goes on (an open body's request half was ended).
     async fn close_up(&mut self, orderly: bool) {
-        if self.up_open && self.up_writes {
+        if self.up_writes {
             self.up_writes = false;
             self.partial = None;
-            self.up_open = self.rest.close(orderly).await;
+            let reads_continue = self.rest.close(orderly).await;
+            self.up_open &= reads_continue;
         }
     }
 
@@ -586,7 +588,7 @@ impl<R: UpChunks> Relay<'_, R> {
             asked.to_upstream.clear();
         }
         for (flags, bytes) in asked.to_upstream {
-            if !self.up_open || !self.up_writes {
+            if !self.up_writes {
                 // The session is ending: a message for a far end that closed has nowhere to go.
                 continue;
             }
@@ -659,10 +661,23 @@ impl<R: UpChunks> Relay<'_, R> {
             biased;
             ending = super::port_session::core_ending(self.effects) => Event::Core(ending),
             event = timer => event,
-            event = caller => event,
-            event = far => event,
+            event = next_stream_event(&mut self.prefer_far,caller,far) => event,
         }
     }
+}
+
+async fn next_stream_event(
+    prefer_far: &mut bool,
+    caller: impl std::future::Future<Output = Event>,
+    far: impl std::future::Future<Output = Event>,
+) -> Event {
+    let event = if *prefer_far {
+        tokio::select! {biased; event=far=>event, event=caller=>event}
+    } else {
+        tokio::select! {biased; event=caller=>event, event=far=>event}
+    };
+    *prefer_far = matches!(&event, Event::Client(_));
+    event
 }
 
 /// One REFUSAL(502) for the plane: the far end failed mid-session.
@@ -738,6 +753,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
         up_open: true,
         up_writes: true,
         client_open: true,
+        prefer_far: false,
         gone: false,
         up_failed: false,
         finished: false,
@@ -831,7 +847,11 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
                     effects,
                 )?,
                 Event::Up(Ok(None)) => {
-                    relay.up_gone();
+                    if relay.rest.open_request_body() {
+                        relay.up_open = false;
+                    } else {
+                        relay.up_gone();
+                    }
                     task.piece(FROM_UPSTREAM, 0, P_END, &[], effects)?
                 }
                 Event::Up(Err(SendFailed)) => {

@@ -121,7 +121,7 @@ const RESERVED_BLOCK: &str = "\
 hooks: [h]
 upstream_credentials: own
 usage_observations: { m1: { accounting_namespace: ns, classes: [calls], reserve_nanos: 1 } }
-routes: { r1: { auth_instances: [a] } }
+routes: { '1': { auth_instances: [a] } }
 pools: { p: { members: [m1], breaker: { trip: 3 }, gates: [g] } }
 work: { max_live: 4, retain_s: 60 }
 rate_card: { srv: { units: { calls: 3 } } }
@@ -229,9 +229,10 @@ fn every_unreserved_key_reaches_the_plane_unchanged_and_in_order() {
     // audience reader, `recognizer::plane_audiences`, takes the settled `routes.<id>.audience` map and
     // no plane block, so `canonical_uri` in the bag (asserted above to reach the plane untouched)
     // yields no audience: with no route audience written there is none.
+    let resolved =
+        crate::config::min3::parse_min3(&deploy).expect("the lifted plane settings parse");
     assert!(
-        recognizer::plane_audiences(&crate::config::min3::RouteAudiences::new(), |_| true)
-            .is_empty(),
+        recognizer::plane_audiences(&resolved.route_audiences, |_| true).is_empty(),
         "core read `canonical_uri` out of the plane's block"
     );
 }

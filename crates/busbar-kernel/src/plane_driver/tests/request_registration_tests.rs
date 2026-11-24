@@ -375,6 +375,100 @@ fn ended(status: u32) -> crate::plane_driver::UnitEnd {
     }
 }
 
+fn unit_ctx(rig: &OrdinaryRig) -> crate::teller::UnitCtx {
+    crate::teller::UnitCtx {
+        call: busbar_contract::caps::CallId::UNBOUND,
+        key: rig.admitted.unit(),
+        origin: busbar_contract::caps::OriginKind::Client,
+        session: None,
+        generation: crate::registry::Generation::FIRST,
+        admin_listener: false,
+        kernel_verb_only: false,
+    }
+}
+
+#[tokio::test]
+async fn native_ordinary_refusal_releases_only_an_undialled_request() {
+    use crate::plane_driver::MoneySeam;
+    for dialled in [false, true] {
+        let rig = ordinary_rig(61).await;
+        let count = || {
+            rig.gov.derived_bucket_usage_async(
+                rig.admitted.cost(),
+                &rig.admitted.key().id,
+                crate::governance::WINDOW_TOTAL,
+                true,
+                rig.admitted.arrived(),
+            )
+        };
+        assert_eq!(count().await.unwrap().requests, 1);
+        if dialled {
+            rig.money.dialled(&unit_ctx(&rig));
+        }
+        rig.slot
+            .request_terminal(
+                &rig.admitted,
+                crate::plane_driver::UnitEnd {
+                    refused_unspent: true,
+                    ..ended(502)
+                },
+            )
+            .unwrap();
+        assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
+        assert_eq!(count().await.unwrap().requests, u64::from(dialled));
+    }
+}
+
+#[tokio::test]
+async fn native_ordinary_terminal_carries_the_first_unread_reason() {
+    use crate::plane_driver::MoneySeam;
+    use busbar_contract::caps::ReasonCode;
+    let rig = ordinary_rig(62).await;
+    let ctx = unit_ctx(&rig);
+    assert!(rig.money.unread(&ctx, ReasonCode::Unpriced));
+    assert!(!rig.money.unread(&ctx, ReasonCode::ClientGone));
+    rig.slot
+        .request_terminal(&rig.admitted, ended(502))
+        .unwrap();
+    assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
+    assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
+    rig.gov.flush_unit_checkpoints().await.unwrap();
+    let signed = rig.sink.attempted.lock().unwrap();
+    let mut terminal = signed.iter().filter(|snapshot| snapshot.ended);
+    let snapshot = terminal.next().unwrap();
+    assert_eq!(
+        snapshot.unread.as_deref(),
+        Some(ReasonCode::Unpriced.as_str())
+    );
+    assert!(snapshot.units.is_empty());
+    assert!(terminal.next().is_none());
+}
+
+#[tokio::test]
+async fn native_ordinary_reports_fee_storage_exhaustion_before_admission() {
+    use crate::limits::process_admission::{AdmissionClass, ProcessAdmission};
+    use crate::plane_driver::port_billing::NativeOrdinaryTerminalSlot;
+    use crate::plane_driver::{FeeRefund, NativeAdmissionError};
+
+    let rig = ordinary_rig(63).await;
+    let (ctx, _owner) = context(64);
+    let routes = RequestRoutes::new("seat", None, None, None).unwrap();
+    let receipt = allocation(ctx.clone()).local(&routes).unwrap();
+    let process = ProcessAdmission::with_limits(0, 65536, 0);
+    let storage = process.connection_storage(AdmissionClass::Data);
+    let slot = NativeOrdinaryTerminalSlot::reserve(&ctx, &storage).unwrap();
+    let _held = storage.try_reserve(65536 - process.used().0).unwrap();
+    let result = rig.money.admit_existing_ordinary(
+        receipt.begin().unwrap(),
+        &slot,
+        Arc::from([]),
+        FeeRefund::CallerStatus,
+    );
+    assert!(matches!(result, Err(NativeAdmissionError::StorageCapacity)));
+    assert!(slot.admitted().is_none());
+    assert_eq!(rig.money.open_units(), 1);
+}
+
 /// Held R: the transfer removes Open, but nothing confirms until the actual original sink
 /// acknowledges removal. A failed R retains the same pending owner; the pulse retry confirms.
 #[tokio::test]
@@ -499,12 +593,31 @@ async fn a_stale_flush_cannot_confirm_a_changed_ordinary_entry() {
         .request_terminal(&rig.admitted, ended(200))
         .unwrap();
     assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
-    let _ = rig.gov.flush_unit_checkpoints().await;
+    use std::sync::atomic::Ordering;
+
+    let acknowledgements = rig.sink.confirmed.load(Ordering::SeqCst);
+    let refusal = rig
+        .gov
+        .flush_unit_checkpoints()
+        .await
+        .expect_err("the sink acknowledgement must be rejected for a changed snapshot");
+    assert_eq!(
+        refusal.0.as_ref(),
+        "ordinary checkpoint R acknowledged a different original source"
+    );
+    assert_eq!(
+        rig.sink.confirmed.load(Ordering::SeqCst),
+        acknowledgements + 1
+    );
     assert!(
         !rig.slot.checkpoint_confirmed(&rig.money).unwrap(),
         "a stale R acknowledged a changed original entry"
     );
     rig.gov.flush_unit_checkpoints().await.unwrap();
+    assert_eq!(
+        rig.sink.confirmed.load(Ordering::SeqCst),
+        acknowledgements + 2
+    );
     assert!(rig.slot.checkpoint_confirmed(&rig.money).unwrap());
 }
 

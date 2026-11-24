@@ -269,6 +269,7 @@ struct Book {
     handles: HashMap<u64, Work>,
     by_ref: HashMap<(Arc<str>, Reference), u64>,
     loaded: HashSet<Arc<str>>,
+    expired: HashMap<Arc<str>, HashSet<Reference>>,
     /// Store crossings in flight: a legacy settlement, or a native open whose reference
     /// has yet to publish. Both retain their live capacity charge.
     in_flight: HashSet<u64>,
@@ -425,9 +426,30 @@ impl WorkBook {
             })
             .map(|(h, _)| *h)
             .collect();
-        gone.into_iter()
-            .filter_map(|h| book.remove(h).map(|w| w.reference))
+        for handle in gone {
+            if let Some(work) = book.remove(handle) {
+                book.expired
+                    .entry(work.instance)
+                    .or_default()
+                    .insert(work.reference);
+            }
+        }
+        book.expired
+            .get(instance)
+            .into_iter()
+            .flatten()
+            .copied()
             .collect()
+    }
+
+    pub(crate) fn deleted_expired(&self, instance: &str, reference: &Reference) {
+        let mut book = self.lock();
+        if let Some(refs) = book.expired.get_mut(instance) {
+            refs.remove(reference);
+            if refs.is_empty() {
+                book.expired.remove(instance);
+            }
+        }
     }
 
     #[must_use]

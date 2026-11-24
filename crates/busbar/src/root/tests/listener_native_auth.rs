@@ -3098,7 +3098,7 @@ async fn failed_attachment_through_supervisor(
         .unwrap();
     let (socket, _) = listener.accept().await.unwrap();
     let mut opened = native
-        .accepted(socket, None)
+        .accepted(socket, None, std::time::Instant::now())
         .await
         .expect("begin the HTTP transport");
     let actions = opened.conn.ingest(

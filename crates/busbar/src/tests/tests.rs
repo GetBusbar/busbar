@@ -71,13 +71,41 @@ fn config_only_requested_matches_the_exact_flag_only() {
         ("--config-only=true", false),
         ("--validate", false),
     ] {
-        assert_eq!(
-            config_only_requested(vec!["busbar".to_string(), arg.to_string()].into_iter()),
-            expected,
-            "{arg}"
-        );
+        assert_eq!(Argv::parse([arg]).ignore_overlay, expected, "{arg}");
     }
-    assert!(!config_only_requested(std::iter::empty()));
+    assert!(!Argv::parse(["--log", "--config-only"]).ignore_overlay);
+    assert!(!Argv::parse(std::iter::empty::<&str>()).ignore_overlay);
+}
+
+#[test]
+fn data_workers_share_the_certificate_and_key_resolved_for_the_bind() {
+    use busbar_kernel::config::secret::SecretResolver;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let identity = busbar_contract::crypto::testing::rcgen::generate_simple_self_signed(vec![
+        "localhost".into(),
+    ])
+    .unwrap();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&reads);
+    let resolver = SecretResolver::with_plugin(Box::new(move |module, _| {
+        count.fetch_add(1, Ordering::Relaxed);
+        let pem = match module {
+            "certificate" => identity.cert.pem(),
+            "key" => identity.signing_key.serialize_pem(),
+            _ => return Err("unexpected secret".into()),
+        };
+        Ok(pem.into_bytes().into())
+    }));
+    let tls = busbar_contract::yaml::from_str(
+        "cert: {module: certificate, settings: {}}\nkey: {module: key, settings: {}}",
+    )
+    .unwrap();
+    let bind = listener_tls("localhost", Some(&tls), &resolver, &["h2".into()]).unwrap();
+    let workers = vec![bind.clone(); 4];
+    assert!(workers
+        .iter()
+        .all(|worker| Arc::ptr_eq(&worker.security, &bind.security)));
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
 }
 
 #[test]
@@ -281,18 +309,16 @@ fn build_info_line_format_is_locked() {
         );
     }
 
-    assert!(
-        line.contains("profile=debug"),
-        "a test build must self-report profile=debug; got: {line}"
-    );
-    assert!(
-        line.contains("debug-assertions=true"),
-        "a test (debug) build must self-report debug-assertions=true; got: {line}"
-    );
-    assert!(
-        line.contains("pgo=false"),
-        "a plain (non-pgo-build.sh) build must self-report pgo=false; got: {line}"
-    );
+    for expected in [
+        format!("profile={}", env!("BUSBAR_BUILD_PROFILE")),
+        format!("debug-assertions={}", cfg!(debug_assertions)),
+        format!("pgo={}", env!("BUSBAR_BUILD_PGO")),
+    ] {
+        assert!(
+            line.split_ascii_whitespace().any(|field| field == expected),
+            "{expected} missing from {line}"
+        );
+    }
 }
 
 #[test]

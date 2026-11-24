@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The stamp scan (r10 §2.3.1 step 3, round 28 format 2) and the error-code identity grammar (round 34).
+//! The stamp scan (r10 §2.3.1 step 3, format 3) and the error-code identity grammar (round 34).
 
 use super::*;
 use busbar_plugin_abi::stamp::{emit, Spec};
@@ -47,7 +47,7 @@ fn malformed_at(stamp: &[u8; STAMP_SIZE]) -> u32 {
 }
 
 #[test]
-fn exactly_one_stamp_is_found_and_every_field_is_checked() {
+fn one_stamp_decodes_identity_format_size_and_layout() {
     let stamp = super::stamp(&image(&good())).expect("the one good stamp");
     assert_eq!(stamp.kind, KindCode::Secret as u32);
     assert_eq!(text(&stamp.name), "busbar-secret-scan");
@@ -169,4 +169,12 @@ fn the_identity_grammar_names_a_position_or_length_never_a_byte() {
         IdentityFault::Length { len: 70 }.to_string(),
         "length 70 > 64"
     );
+}
+
+#[test]
+fn stamp_reserved_fields_are_judged_in_offset_order() {
+    let mut bytes = good();
+    bytes[64] = 1;
+    bytes[78] = 1;
+    assert_eq!(malformed_at(&bytes), 64);
 }

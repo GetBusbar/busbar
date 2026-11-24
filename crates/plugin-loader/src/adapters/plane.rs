@@ -3,8 +3,8 @@
 
 //! The plane adapter: `PlanePort` over the plane kind's `Proxy` (IF §11.3, §8.6).
 //!
-//! The plane-only describe items are decoded once (`decode_describe`, at `Registry::add`) under the §8.6 describe
-//! rules. Every answer is decoded straight into `PlaneOut` items for the sink. The adapter checks the whole answer
+//! Registry admission validates the plane describe under §8.6. Opening the instance decodes its describe
+//! again to construct the adapter. Every answer is decoded straight into `PlaneOut` items for the sink. The adapter checks the whole answer
 //! first and only then hands it over, so a sink never sees part of an answer that ends in a FAULT. It checks
 //! framing, the pod and tail rules and where a record may stand (§8.6 placement: TRAILERS, EMIT, WORK, JUDGE, the
 //! FORWARD rule, the DEMUX combinations). Session state (the once rule of a deferred FORWARD, the current target) is
@@ -76,7 +76,7 @@ pub struct UnitSumInfo {
     pub classes: Arc<[Box<str>]>,
 }
 
-/// The plane-only items of one image's describe answer (§8.6), decoded once at `Registry::add`.
+/// The plane-only items of one image's describe answer (§8.6), validated at admission and decoded at open.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlaneDescribe {
     /// The declared routes; each route's `auth` holds the core admission bits (`route_who`) derived from
@@ -1161,6 +1161,28 @@ pub fn decode_answer(
     recs: Records<'_>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
 ) -> Result<(), FaultReason> {
+    decode_recording(
+        call,
+        demux,
+        declaration,
+        selected,
+        exchange,
+        recs,
+        sink,
+        None,
+    )
+}
+
+fn decode_recording(
+    call: Call,
+    demux: bool,
+    declaration: Declaration<'_>,
+    selected: Option<SelectedResource<'_>>,
+    exchange: Option<u32>,
+    recs: Records<'_>,
+    sink: &mut dyn FnMut(PlaneOut<'_>),
+    metrics: Option<&busbar_ports::metric::InstanceMetrics>,
+) -> Result<(), FaultReason> {
     walk(
         call,
         demux,
@@ -1168,6 +1190,7 @@ pub fn decode_answer(
         exchange,
         recs,
         &mut |_: PlaneOut<'_>| {},
+        None,
     )?;
     if call == Call::Upstream
         && declaration.facts() & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0
@@ -1176,7 +1199,7 @@ pub fn decode_answer(
             .validate_preparation(selected, recs)
             .map_err(fault)?;
     }
-    walk(call, demux, declaration, exchange, recs, sink)
+    walk(call, demux, declaration, exchange, recs, sink, metrics)
 }
 
 fn walk(
@@ -1186,6 +1209,7 @@ fn walk(
     exchange: Option<u32>,
     recs: Records<'_>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
+    metrics: Option<&busbar_ports::metric::InstanceMetrics>,
 ) -> Result<(), FaultReason> {
     let mut s = Seen {
         head: matches!(call, Call::Upstream | Call::Probe),
@@ -1194,6 +1218,11 @@ fn walk(
     for rec in recs {
         let rec = rec.map_err(fault)?;
         if rec.tag == g::METRIC && call != Call::Channel {
+            let observation = busbar_plugin_abi::host_side::answer::decode_metric(rec.body)
+                .map_err(FaultReason::BadRecords)?;
+            if let Some(metrics) = metrics {
+                metrics.record_wire(observation);
+            }
             continue;
         }
         if rec.tag == t::CHANNEL && !demux {
@@ -2269,6 +2298,7 @@ const NOW: Mono = Mono::NONE;
 /// The plane port over one instance's proxy.
 pub struct PlaneAdapter<N: Needs> {
     proxy: Proxy,
+    metrics: Option<Arc<busbar_ports::metric::InstanceMetrics>>,
     needs: Arc<N>,
     describe: PlaneDescribe,
     /// The image's `ErrorBook` (§11.2), for the ERROR number of a REFUSED or FAILED answer.
@@ -2287,11 +2317,20 @@ impl<N: Needs> PlaneAdapter<N> {
     ) -> Self {
         Self {
             proxy,
+            metrics: None,
             needs,
             describe,
             errors,
             latch: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn recording(
+        mut self,
+        metrics: Option<Arc<busbar_ports::metric::InstanceMetrics>>,
+    ) -> Self {
+        self.metrics = metrics;
+        self
     }
 
     /// The admission `route` states (D_ROUTE_ADMISSION), if it states one.
@@ -2396,7 +2435,7 @@ impl<N: Needs> PlaneAdapter<N> {
     ) -> Result<(), PortError> {
         self.failure(answer)?;
         let demux = self.proxy.instance().methods & p::M_DEMUX != 0;
-        decode_answer(
+        decode_recording(
             call,
             demux,
             self.declaration()?,
@@ -2404,6 +2443,7 @@ impl<N: Needs> PlaneAdapter<N> {
             exchange,
             answer.records(),
             sink,
+            self.metrics.as_deref(),
         )
         .map_err(|r| PortError::Call(CallError::Fault(r)))
     }
@@ -2899,9 +2939,22 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             admin_answer(op, self.declaration()?, recs)
                 .map_err(|r| PortError::Call(CallError::Fault(r)))?;
             let mut copy = Reply::new();
+            let mut has_metrics = false;
             for rec in recs {
                 let rec = rec.map_err(|e| PortError::Call(CallError::Fault(fault(e))))?;
+                if rec.tag == g::METRIC {
+                    has_metrics = true;
+                    continue;
+                }
                 copy.put(rec.tag, rec.body).map_err(|_| no_room())?;
+            }
+            if has_metrics {
+                busbar_plugin_abi::host_side::answer::decode_metrics(&answer, &mut |m| {
+                    if let Some(sink) = &self.metrics {
+                        sink.record_wire(m);
+                    }
+                })
+                .map_err(|e| PortError::Call(CallError::Fault(e)))?;
             }
             Ok::<Vec<u8>, PortError>(copy.as_bytes().to_vec())
         })
@@ -2933,6 +2986,7 @@ fn admin_answer(
             None,
             recs,
             &mut |_: PlaneOut<'_>| {},
+            None,
         );
     }
     for rec in recs {
@@ -3813,6 +3867,61 @@ mod tests {
         let mut r = Reply::new();
         cred(&mut r, 9, "x-sig");
         assert_eq!(describe(&r, p::ALL, 0), refused);
+    }
+
+    #[test]
+    fn accepted_request_records_its_plane_counter_once() {
+        use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER};
+        use busbar_ports::metric::{MetricDecl, Recorder, Scope, Value};
+
+        let recorder = Recorder::new(|_, _, _| panic!("unexpected refusal"));
+        let sink = recorder
+            .open_sink(
+                busbar_plugin_abi::types::KindCode::Plane,
+                "agents",
+                &[MetricDecl {
+                    id: 1,
+                    kind: MX_COUNTER,
+                    name: "submitted_messages_total",
+                    label_keys: &[],
+                }],
+            )
+            .unwrap();
+        let mut reply = Reply::new();
+        respond(&mut reply, 200);
+        reply.put_metric(1, MX_ADD, 2.0, &[]).unwrap();
+        reply.put(t::END, b"").unwrap();
+        decode_recording(
+            Call::Request,
+            true,
+            Declaration::legacy(),
+            None,
+            None,
+            Records::new(reply.as_bytes()),
+            &mut |_| {},
+            Some(&sink),
+        )
+        .unwrap();
+        assert_eq!(
+            recorder.snapshot(Scope::Metrics)[0].samples[0].value,
+            Value::Counter(2.0)
+        );
+        reply.put(g::METRIC, b"short").unwrap();
+        assert!(decode_recording(
+            Call::Request,
+            true,
+            Declaration::legacy(),
+            None,
+            None,
+            Records::new(reply.as_bytes()),
+            &mut |_| panic!("partial delivery"),
+            Some(&sink)
+        )
+        .is_err());
+        assert_eq!(
+            recorder.snapshot(Scope::Metrics)[0].samples[0].value,
+            Value::Counter(2.0)
+        );
     }
 
     #[test]

@@ -13,7 +13,7 @@ pub use crate::off_path::decode_run;
 /// The four bytes every journal record's header opens with.
 pub(crate) const JOURNAL_MAGIC: [u8; 4] = *b"BJRN";
 
-/// The journal record layout version. A reader that meets one it does not know stops rather than
+/// The journal record layout version accepted by this reader.
 pub(crate) const JOURNAL_VERSION: u16 = 1;
 
 /// How long a journal record's fixed header is. The body follows it.
@@ -140,7 +140,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// An entry of `class` carrying `body`, with the clocks and epochs at zero — the shape a caller
+    /// An entry of `class` carrying `body`, with clocks and epochs initialized to zero.
     #[must_use]
     pub fn new(class: RecordClass, body: Vec<u8>) -> Self {
         Entry {
@@ -197,13 +197,51 @@ pub struct JournalRecord {
     pub hash: [u8; 32],
 }
 
+/// The body length or the complete encoded buffer exceeds its representable range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JournalLengthError;
+
+impl core::fmt::Display for JournalLengthError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("journal record exceeds the supported encoding length")
+    }
+}
+
+impl core::error::Error for JournalLengthError {}
+
+pub(crate) fn encoding_lengths(len: usize) -> Result<(u32, usize), JournalLengthError> {
+    let body = u32::try_from(len).map_err(|_| JournalLengthError)?;
+    let total = len
+        .checked_add(JOURNAL_HEADER_BYTES)
+        .filter(|size| *size <= isize::MAX as usize)
+        .ok_or(JournalLengthError)?;
+    Ok((body, total))
+}
+
 impl JournalRecord {
+    /// Check whether a body of this length can be encoded on this target.
+    pub fn check_body_len(len: usize) -> Result<(), JournalLengthError> {
+        encoding_lengths(len).map(|_| ())
+    }
+
     /// [`JournalRecord::encode`] into `out`, reusing its allocation: `out` ends up holding exactly
     /// the encoded bytes.
+    ///
+    /// # Panics
+    /// Panics if the record length exceeds the wire or buffer limit.
     pub fn encode_into(&self, out: &mut Vec<u8>) {
+        self.try_encode_into(out)
+            .expect("journal record exceeds the supported encoding length");
+    }
+
+    /// Encode into a reusable buffer. A length error leaves the buffer untouched.
+    pub fn try_encode_into(&self, out: &mut Vec<u8>) -> Result<(), JournalLengthError> {
+        let (body_len, total) = encoding_lengths(self.body.len())?;
         out.clear();
-        out.resize(JOURNAL_HEADER_BYTES + self.body.len(), 0);
-        self.encode_onto(out);
+        out.resize(total, 0);
+        self.header_onto(out, body_len);
+        out[JOURNAL_HEADER_BYTES..].copy_from_slice(&self.body);
+        Ok(())
     }
 
     /// Whether `bytes` are exactly this record's encoding ([`JournalRecord::encode`]): the fixed
@@ -215,18 +253,15 @@ impl JournalRecord {
             return false;
         };
         let mut own = [0u8; JOURNAL_HEADER_BYTES];
-        self.header_onto(&mut own);
+        let Ok((body_len, _)) = encoding_lengths(self.body.len()) else {
+            return false;
+        };
+        self.header_onto(&mut own, body_len);
         header == own.as_slice() && body == self.body.as_slice()
     }
 
-    /// Write the encoding over `bytes`, which is exactly header plus body long and zeroed.
-    pub(crate) fn encode_onto(&self, bytes: &mut [u8]) {
-        self.header_onto(bytes);
-        bytes[JOURNAL_HEADER_BYTES..].copy_from_slice(&self.body);
-    }
-
     /// Write the fixed header over the first [`JOURNAL_HEADER_BYTES`] of `bytes`, which are zeroed.
-    fn header_onto(&self, bytes: &mut [u8]) {
+    fn header_onto(&self, bytes: &mut [u8], body_len: u32) {
         bytes[at::MAGIC..at::MAGIC + 4].copy_from_slice(&JOURNAL_MAGIC);
         bytes[at::VERSION..at::VERSION + 2].copy_from_slice(&JOURNAL_VERSION.to_le_bytes());
         bytes[at::CLASS] = self.class.code();
@@ -239,8 +274,7 @@ impl JournalRecord {
             .copy_from_slice(&self.policy_epoch.to_le_bytes());
         bytes[at::WALL..at::WALL + 8].copy_from_slice(&self.wall.to_le_bytes());
         bytes[at::MONO..at::MONO + 8].copy_from_slice(&self.mono.to_le_bytes());
-        bytes[at::BODY_LEN..at::BODY_LEN + 4]
-            .copy_from_slice(&(self.body.len() as u32).to_le_bytes());
+        bytes[at::BODY_LEN..at::BODY_LEN + 4].copy_from_slice(&body_len.to_le_bytes());
         bytes[at::RESERVED2..at::RESERVED2 + 4].copy_from_slice(&0u32.to_le_bytes());
         bytes[at::BODY_HASH..at::BODY_HASH + 32].copy_from_slice(&self.body_hash);
         bytes[at::PREV_HASH..at::PREV_HASH + 32].copy_from_slice(&self.prev_hash);
@@ -515,7 +549,8 @@ impl Bridge {
     }
 }
 
-/// A body a unit builds field by field, with every field length-prefixed.
+/// A body a unit builds field by field. Text and bytes carry a little-endian u64 length.
+/// Unsigned numbers and signed figures occupy 8 and 16 little-endian bytes respectively.
 ///
 /// Length prefixes rather than a separator, for the same reason the audit record's own digest uses
 /// them: these bodies carry text a plane or an operator named — a bucket reference, a currency, a
@@ -635,7 +670,7 @@ impl<'a> BodyReader<'a> {
         Some(i128::from_le_bytes(self.take(16)?.try_into().ok()?))
     }
 
-    /// Whether every byte has been read. A reader that stops short has not read the body it
+    /// Whether the read position has reached the end of the body.
     #[must_use]
     pub fn is_done(&self) -> bool {
         self.at == self.bytes.len()

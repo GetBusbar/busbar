@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE AUTH KIND'S ABI (v4; design B.3, plus the provisioning `serve` slot): its version, its table, its Statement tail, its cancel
+//! The auth kind's ABI, including its operation table, Statement tail and provisioning `serve` slot.
+//! [`ABI_VERSION`] gives the current generation.
 
 use super::mechanism::call::{AbiStr, Op};
 use super::mechanism::door::KindTailHead;
@@ -20,7 +21,7 @@ pub use outbound::{TargetIn, TargetOut};
 pub use points::{AuthPoint, AuthPoints, POINT_FRAME, POINT_HEAD, POINT_HEAD_BODY, POINT_PEER};
 pub use serve::{ServeIn, ServeOut};
 
-/// The auth kind's ABI version: v1.5.5 shipped `2` (`AUTH_ABI_VERSION`), so 1.6.0 ships `3`.
+/// The auth ABI generation from the shared kind version table.
 pub const ABI_VERSION: u32 = super::versions::AUTH.raw();
 
 /// [`InHead::op`](super::mechanism::call::InHead) of each auth op: kind op `k` is at slot

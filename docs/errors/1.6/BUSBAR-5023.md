@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-5023
 
 ## What it means
 
-A routing policy's restrict left no eligible lane and its `on_empty` is `weighted`, so busbar escapes to full-pool weighted selection. Normal advisory-restrict behavior.
+A routing policy's restrict left no eligible lane and its `on_empty` is `weighted`, so busbar escapes to full-set weighted selection. Normal advisory-restrict behavior.
 
 ## How to fix it
 

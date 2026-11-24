@@ -38,6 +38,9 @@ const MARKER: &[u8] = b"STUB-FRAMED\n";
 /// What the far end answers with (the body the double hands up).
 const ANSWER: &[u8] = b"stub-answer";
 
+/// The fixture's one-byte response head marker. The fixed body never contains it.
+const ANSWER_START: u8 = b'!';
+
 /// A transport port whose session the test puts in place itself (`ConnectorIo::carry_framed`): it offers no
 /// protocol and states no default line, and is never asked to begin.
 struct Double;
@@ -121,8 +124,8 @@ impl TransportPort for Double {
 }
 
 /// The double's framer: a head opens stream 1 and is written as [`MARKER`] then its records as handed; the
-/// request's end is flushed; the far end's bytes are answered as status 200 (with `x-stub: yes`) and that body;
-/// the far end's end of stream ends the answer.
+/// request's end is flushed. The response starts with one marker that produces status 200 and
+/// `x-stub: yes`. The remaining bytes are body pieces until EOF.
 fn framer(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
     match call {
         Call::Emit {
@@ -152,27 +155,34 @@ fn framer(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
         }
         Call::Ingest([]) => sink(TransportOut::StreamEnd(1)),
         Call::Ingest(bytes) => {
-            let mut head = [0_u8; 256];
-            let len = {
-                let mut writer = Fixed::new(&mut head);
-                writer
-                    .put_pod(tag::H_STATUS, &U32Rec { value: 200, _r: 0 })
-                    .expect("the status");
-                writer
-                    .put_pair(tag::PAIR, "x-stub", b"yes")
-                    .expect("a field");
-                writer.len()
+            let body = if let Some(body) = bytes.strip_prefix(&[ANSWER_START]) {
+                let mut head = [0_u8; 256];
+                let len = {
+                    let mut writer = Fixed::new(&mut head);
+                    writer
+                        .put_pod(tag::H_STATUS, &U32Rec { value: 200, _r: 0 })
+                        .expect("the status");
+                    writer
+                        .put_pair(tag::PAIR, "x-stub", b"yes")
+                        .expect("a field");
+                    writer.len()
+                };
+                sink(TransportOut::StreamHead {
+                    stream: 1,
+                    end_stream: false,
+                    head: Records::new(&head[..len]),
+                });
+                body
+            } else {
+                bytes
             };
-            sink(TransportOut::StreamHead {
-                stream: 1,
-                end_stream: false,
-                head: Records::new(&head[..len]),
-            });
-            sink(TransportOut::StreamBody {
-                stream: 1,
-                flags: 0,
-                bytes,
-            });
+            if !body.is_empty() {
+                sink(TransportOut::StreamBody {
+                    stream: 1,
+                    flags: 0,
+                    bytes: body,
+                });
+            }
         }
         Call::Emit { .. } | Call::Timer => {}
     }
@@ -278,25 +288,49 @@ fn plugin_fields() -> Vec<u8> {
 
 /// A far end that takes one connection, reads until the request's target has arrived (or the client stops),
 /// answers [`ANSWER`] and ends its stream. Yields what it read.
-async fn far_end() -> (SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
+async fn far_end() -> (SocketAddr, tokio::task::JoinHandle<Option<Vec<u8>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let far = tokio::spawn(async move {
-        let (mut s, _) = listener.accept().await.unwrap();
-        let mut seen = Vec::new();
-        let mut chunk = [0_u8; 4096];
-        while !seen.windows(8).any(|w| w == b"/a/b?x=1") {
-            match tokio::time::timeout(BUDGET, s.read(&mut chunk)).await {
-                Ok(Ok(n)) if n > 0 => seen.extend_from_slice(&chunk[..n]),
-                _ => break,
+        tokio::time::timeout(BUDGET, async {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while !seen.windows(8).any(|w| w == b"/a/b?x=1") {
+                let n = s.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                seen.extend_from_slice(&chunk[..n]);
             }
-        }
-        let _ = s.write_all(ANSWER).await;
-        let _ = s.flush().await;
-        let _ = s.shutdown().await;
-        seen
+            s.write_all(&[ANSWER_START]).await.unwrap();
+            s.write_all(ANSWER).await.unwrap();
+            s.shutdown().await.unwrap();
+            seen
+        })
+        .await
+        .ok()
     });
     (addr, far)
+}
+
+#[test]
+fn the_fixture_emits_one_head_across_separate_body_reads() {
+    let mut heads = 0;
+    let mut body = Vec::new();
+    let mut ends = 0;
+    let marker = [ANSWER_START];
+    for chunk in [&marker[..], &ANSWER[..4], &ANSWER[4..], &[]] {
+        framer(Call::Ingest(chunk), &mut |out| match out {
+            TransportOut::StreamHead { .. } => heads += 1,
+            TransportOut::StreamBody { bytes, .. } => body.extend_from_slice(bytes),
+            TransportOut::StreamEnd(_) => ends += 1,
+            _ => panic!("unexpected response record"),
+        });
+    }
+    assert_eq!(heads, 1);
+    assert_eq!(body, ANSWER);
+    assert_eq!(ends, 1);
 }
 
 /// THE RED TEST (CC-44): a FETCH of an `http` URL, once the owner holds its transports, goes through the transport
@@ -316,13 +350,17 @@ async fn a_fetch_rides_the_admitted_transport_its_scheme_resolves_to() {
     let fields = plugin_fields();
     let mut got = Got::default();
     let out = fetch(&io, req(&url, &fields), &judge, &mut got).await;
-    let seen = far.await.unwrap();
+    if out.is_err() {
+        far.abort();
+        let _ = far.await;
+        panic!("the FETCH failed: {out:?}");
+    }
+    let seen = far.await.unwrap().expect("the fixture timed out");
     assert!(
         seen.starts_with(MARKER),
         "the FETCH did not go through the transport its scheme resolves to: the far end saw {:?}",
         String::from_utf8_lossy(&seen)
     );
-    assert_eq!(out, Ok(()));
     assert_eq!(got.status, 200);
     assert_eq!(got.body, ANSWER);
     assert!(got

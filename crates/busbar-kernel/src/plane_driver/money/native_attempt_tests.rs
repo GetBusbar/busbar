@@ -102,6 +102,112 @@ fn corrections_replace_sources_without_lowering_rate_highwater() {
 }
 
 #[test]
+fn reported_only_correction_preserves_the_previous_peak() {
+    let classes = classes();
+    let attempt_classes = vec!["tokens.in".into()];
+    let declaration = Declaration::new(FB_ATTEMPT_USAGE, &classes, &attempt_classes).unwrap();
+    let physical = BTreeSet::from([busbar_contract::kept::Text::fixed("tokens.in")]);
+    let peak = stage_attempt_facts(
+        &attempt(),
+        &physical,
+        declaration,
+        &[report(UsageSource::Reported, 20)],
+        None,
+    )
+    .unwrap();
+    let corrected = stage_attempt_facts(
+        &peak.partition,
+        &physical,
+        declaration,
+        &[report(UsageSource::Reported, 8)],
+        None,
+    )
+    .unwrap();
+    let facts = &corrected.partition.usage.classes["tokens.in"];
+    assert_eq!(facts.reported, Some(Count::from(8)));
+    assert_eq!(facts.estimated, None);
+    assert_eq!(facts.floor, None);
+    assert_eq!(facts.rate_high_water, Count::from(20));
+}
+
+#[test]
+fn complete_requires_reported_coverage_for_every_physical_class() {
+    let mut classes = classes();
+    classes.push(UsageClass {
+        class: "tokens.out".into(),
+        unit: UNIT_COUNT,
+        expected_units: None,
+    });
+    let attempt_classes = vec!["tokens.in".into(), "tokens.out".into()];
+    let declaration = Declaration::new(FB_ATTEMPT_USAGE, &classes, &attempt_classes).unwrap();
+    let physical = ["tokens.in", "tokens.out"]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    for second in [
+        None,
+        Some(UsageSource::Floor),
+        Some(UsageSource::Estimated),
+        Some(UsageSource::Reported),
+    ] {
+        let mut reports = vec![report(UsageSource::Reported, 7)];
+        if let Some(source) = second {
+            reports.push(AttemptUsage {
+                class: "tokens.out",
+                ..report(source, 0)
+            });
+        }
+        let before = attempt();
+        let staged = stage_attempt_facts(
+            &before,
+            &physical,
+            declaration,
+            &reports,
+            Some(AttemptEnd {
+                attempt: 3,
+                completeness: Completeness::Complete,
+            }),
+        );
+        if second == Some(UsageSource::Reported) {
+            assert_eq!(staged.unwrap().partition.finality, Finality::Complete);
+        } else {
+            assert!(
+                staged.is_err(),
+                "one reported class cannot complete the other"
+            );
+        }
+        assert_eq!(before, attempt());
+    }
+}
+
+#[test]
+fn stale_attempt_end_cannot_seal_valid_current_usage() {
+    let classes = classes();
+    let attempt_classes = vec!["tokens.in".into()];
+    let declaration = Declaration::new(FB_ATTEMPT_USAGE, &classes, &attempt_classes).unwrap();
+    let physical = BTreeSet::from([busbar_contract::kept::Text::fixed("tokens.in")]);
+    for completeness in [
+        Completeness::Complete,
+        Completeness::Partial,
+        Completeness::Unknown,
+    ] {
+        let before = attempt();
+        assert!(stage_attempt_facts(
+            &before,
+            &physical,
+            declaration,
+            &[report(UsageSource::Reported, 7)],
+            Some(AttemptEnd {
+                attempt: 2,
+                completeness
+            })
+        )
+        .is_err());
+        assert_eq!(before, attempt());
+    }
+}
+
+#[test]
 fn explicit_reported_zero_can_complete_without_falling_back_to_floor() {
     let classes = classes();
     let attempt_classes = vec!["tokens.in".into()];
@@ -208,23 +314,25 @@ fn accepted_fractional_usage_preserves_existing_half_even_rounding_signal() {
     let attempt_classes = vec!["tokens.in".into()];
     let declaration = Declaration::new(FB_ATTEMPT_USAGE, &classes, &attempt_classes).unwrap();
     let physical = BTreeSet::from([busbar_contract::kept::Text::fixed("tokens.in")]);
-    let staged = stage_attempt_facts(
-        &attempt(),
-        &physical,
-        declaration,
-        &[AttemptUsage {
-            amount: 25,
-            scale: 7,
-            ..report(UsageSource::Reported, 0)
-        }],
-        None,
-    )
-    .unwrap();
-    assert_eq!(
-        staged.partition.usage.classes["tokens.in"].reported,
-        Some(Count::from_micros(2))
-    );
-    assert!(staged.rounded);
+    for (amount, expected) in [(25, 2), (35, 4)] {
+        let staged = stage_attempt_facts(
+            &attempt(),
+            &physical,
+            declaration,
+            &[AttemptUsage {
+                amount,
+                scale: 7,
+                ..report(UsageSource::Reported, 0)
+            }],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            staged.partition.usage.classes["tokens.in"].reported,
+            Some(Count::from_micros(expected))
+        );
+        assert!(staged.rounded);
+    }
 }
 
 #[test]
@@ -317,4 +425,76 @@ fn spill_member_scope_does_not_replace_original_request_pool() {
         "seat\u{1f}other",
         "seat\u{1f}b"
     ));
+}
+
+#[tokio::test]
+async fn fallback_partition_set_stays_in_the_request_instance() {
+    use crate::host_services::{
+        InvocationContext, KernelServices, Nest, NestDone, NestRoute, ServingGeneration,
+    };
+    use crate::host_units::UnitRecord;
+    use crate::plane_driver::request_admission::{RequestAllocation, RequestRoutes};
+    use busbar_contract::{kinds::codes::KindCode, records::VirtualKey, services::Caller};
+    use std::sync::Arc;
+    struct NoChildren;
+    impl NestRoute for NoChildren {
+        fn nest(&self, _: InvocationContext, _: Nest, _: NestDone) {
+            panic!("no children")
+        }
+    }
+    struct Post;
+    impl super::super::EndPost for Post {
+        fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
+    }
+    let core = Arc::new(KernelServices::new());
+    let caller = Caller::for_test(Arc::from("seat"), KindCode::Plane);
+    let _lease = core.admit_native_invocation(&caller).unwrap();
+    assert!(core.units().pre_admitted_for(
+        106,
+        &caller,
+        UnitRecord {
+            principal: Some(Arc::new(VirtualKey {
+                id: "fallback-payer".into(),
+                enabled: true,
+                ..Default::default()
+            })),
+            depth: 0,
+            delegate: None,
+        }
+    ));
+    let generation = Arc::new(ServingGeneration::try_new(core, Arc::new(NoChildren)).unwrap());
+    let context = InvocationContext::new(generation, caller, 106).unwrap();
+    let routes = RequestRoutes::new("seat", None, None, None).unwrap();
+    let request = RequestAllocation::new(
+        context,
+        Arc::new(crate::cost::CostBasis::resolve_parts(
+            None,
+            0,
+            &Default::default(),
+        )),
+        100,
+    )
+    .unwrap()
+    .local(&routes)
+    .unwrap()
+    .begin()
+    .unwrap();
+    let gov = Arc::new(
+        crate::governance::GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .unwrap(),
+    );
+    let money = super::super::PlaneMoney::new(gov, Arc::new(Post));
+    let admitted = money
+        .admit_existing(
+            request,
+            Arc::from([]),
+            super::super::FeeRefund::CallerStatus,
+        )
+        .unwrap();
+    let request_set = super::shared_name(admitted.member_set());
+    let fallback = "4:seat:pool:8:fallback";
+    let selected = super::partition_set(&admitted, &request_set, fallback);
+    assert_eq!(selected.as_str(), format!("seat\u{1f}{fallback}"));
+    assert_ne!(selected, request_set);
 }

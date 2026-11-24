@@ -4,6 +4,10 @@
 //! The ABI-only byte owner and its result/sink boundaries must share the contract's custody.
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "linux")]
+#[path = "support/process.rs"]
+mod fixture_process;
+
 use busbar_plugin_abi::need::{need, SecretHandle};
 use busbar_plugin_abi::secure::{SecureVec, Tail};
 

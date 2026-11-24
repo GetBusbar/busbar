@@ -4,8 +4,8 @@
 //! THE JSON SEAM (DEP-3, ARC-6): sonic-rs behind one facade.
 //!
 //! The dynamic tree is [`Value`] (`sonic_rs::Value`, re-exported; there is no tree of our own).
-//! Every reader here keeps a number's lexeme (sonic's `arbitrary_precision`, `use_rawnumber`), so
-//! a number is written back byte for byte and is never rounded through binary64:
+//! The exact tree retains number lexemes. Typed fields and binary64 readers convert them to the
+//! requested numeric representation.
 //!
 //! - [`parse`] / [`parse_str`]: one document into `T`, bounded by [`MAX_JSON_DEPTH`];
 //! - [`parse_value`]: the tree, the last of duplicate object keys kept (as serde's maps keep it);
@@ -27,15 +27,13 @@
 //! and `Body` (feature `axum`) are built on it and on [`to_vec`]: JSON Schema and axum answers
 //! without our source naming another JSON library.
 //!
-//! [`Error`] never prints the input: sonic appends about 16 bytes of the document to its message,
-//! and the facade's text stops before them.
+//! [`Error`] reports an input-free reason and the parser position.
 //!
 
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::de::{Deserialize, DeserializeOwned};
@@ -78,79 +76,116 @@ mod schema;
 #[cfg(feature = "schema")]
 pub use schema::SchemaCheck;
 
-/// A JSON error from the facade. Its text is sonic's, cut after the first
-/// ` at line L column C`: sonic appends a fragment of the input there, and an input can hold a
-/// secret. The position stays readable through [`Error::line`] and [`Error::column`].
-pub struct Error(sonic_rs::Error);
+/// An input-free JSON diagnostic with the original error category and position.
+pub struct Error {
+    native: sonic_rs::Error,
+    facade_reason: bool,
+}
 
 impl Error {
-    /// A refusal of the facade's own, in `message`'s words.
+    /// Only facade-owned wording and numeric limits may enter here.
     fn refused(message: impl fmt::Display) -> Self {
-        Self(<sonic_rs::Error as serde::de::Error>::custom(message))
+        Self {
+            native: <sonic_rs::Error as serde::de::Error>::custom(message),
+            facade_reason: true,
+        }
     }
 
     /// What kind of refusal this is (syntax, end of input, type, I/O).
     pub fn classify(&self) -> Category {
-        self.0.classify()
+        self.native.classify()
     }
 
     /// The 1-based line of the refusal, or 0 when it has no position.
     pub fn line(&self) -> usize {
-        self.0.line()
+        self.native.line()
     }
 
     /// The 1-based column of the refusal, or 0 when it has no position.
     pub fn column(&self) -> usize {
-        self.0.column()
+        self.native.column()
     }
 
     /// The byte offset of the refusal in the input.
     pub fn offset(&self) -> usize {
-        self.0.offset()
+        self.native.offset()
     }
 
     /// Whether the input ended before the document did.
     pub fn is_eof(&self) -> bool {
-        self.0.is_eof()
+        self.native.is_eof()
     }
 
-    /// The refusal in its own words: the [`Display`](fmt::Display) text without its
-    /// ` at line L column C` suffix (and so without any input). The position stays readable
-    /// through [`Error::line`] and [`Error::column`].
+    /// The input-free reason without the position suffix printed by [`Display`](fmt::Display).
     pub fn message(&self) -> String {
-        let text = self.0.to_string();
-        let shown = shown(&text, self.0.line(), self.0.column());
-        let marker = format!(" at line {} column {}", self.0.line(), self.0.column());
-        shown
-            .strip_suffix(marker.as_str())
-            .unwrap_or(shown)
-            .to_owned()
+        if self.facade_reason {
+            return self.native.to_string();
+        }
+        match self.classify() {
+            Category::Io => "io error while serializing or deserializing".into(),
+            Category::Eof => "EOF while parsing".into(),
+            Category::NotFound => "JSON member not found".into(),
+            Category::TypeUnmatched => {
+                const FORMAT: &str = "error while formatting JSON value";
+                if self.line() == 0 && self.native.to_string() == FORMAT {
+                    FORMAT.into()
+                } else {
+                    "JSON value does not match the expected type".into()
+                }
+            }
+            Category::Syntax => {
+                // Only fixed parser reasons may pass. A serializer can put a value
+                // in the wording of a Syntax error for an unsupported map key.
+                let text = self.native.to_string();
+                let reason = text
+                    .split_once(" at line ")
+                    .map_or(text.as_str(), |(reason, _)| reason);
+                match reason {
+                    "Expected this character to be a ':' while parsing"
+                    | "Expected this character to be either a ',' or a ']' while parsing"
+                    | "Expected this character to be either a ',' or a '}' while parsing"
+                    | "Invalid literal (`true`, `false`, or a `null`) while parsing"
+                    | "Invalid JSON value"
+                    | "Expected this character to be '{'"
+                    | "Expected this character to be '['"
+                    | "Invalid escape chars"
+                    | "Invalid number"
+                    | "Number is bigger than the maximum value of its type"
+                    | "Invalid unicode code point"
+                    | "Invalid UTF-8 characters in json"
+                    | "Control character found while parsing a string"
+                    | "Expected this character to be '\"' or '}'"
+                    | "JSON has a comma after the last value in an array or object"
+                    | "JSON has non-whitespace trailing characters after the value"
+                    | "Encountered nesting of JSON maps and arrays more than 128 layers deep"
+                    | "Invalid surrogate Unicode code point"
+                    | "Float number must be finite, not be Infinity or NaN"
+                    | "Expect a numeric key in Value"
+                    | "Expect a quote" => reason.into(),
+                    _ => "invalid JSON syntax".into(),
+                }
+            }
+            _ => "JSON processing failed".into(),
+        }
     }
 }
 
 impl From<sonic_rs::Error> for Error {
-    fn from(error: sonic_rs::Error) -> Self {
-        Self(error)
-    }
-}
-
-/// sonic's text up to and including the first ` at line L column C`; what follows it is input.
-fn shown(text: &str, line: usize, column: usize) -> &str {
-    if line == 0 {
-        // No position: sonic writes the code text alone, with no fragment.
-        return text;
-    }
-    let marker = format!(" at line {line} column {column}");
-    match text.find(&marker) {
-        Some(at) => &text[..at + marker.len()],
-        None => text.split('\n').next().unwrap_or_default(),
+    fn from(native: sonic_rs::Error) -> Self {
+        Self {
+            native,
+            facade_reason: false,
+        }
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = self.0.to_string();
-        f.write_str(shown(&text, self.0.line(), self.0.column()))
+        f.write_str(&self.message())?;
+        if self.line() != 0 {
+            write!(f, " at line {} column {}", self.line(), self.column())?;
+        }
+        Ok(())
     }
 }
 
@@ -164,13 +199,13 @@ impl std::error::Error for Error {}
 
 impl serde::de::Error for Error {
     fn custom<T: fmt::Display>(message: T) -> Self {
-        Self::refused(message)
+        Self::from(<sonic_rs::Error as serde::de::Error>::custom(message))
     }
 }
 
 impl serde::ser::Error for Error {
     fn custom<T: fmt::Display>(message: T) -> Self {
-        Self::refused(message)
+        Self::from(<sonic_rs::Error as serde::ser::Error>::custom(message))
     }
 }
 
@@ -192,7 +227,16 @@ fn too_deep(bytes: &[u8]) -> Result<(), Error> {
 /// Invalid JSON, trailing bytes, nesting beyond [`MAX_JSON_DEPTH`], or a document `T` refuses.
 pub fn parse<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, Error> {
     too_deep(bytes)?;
-    Ok(sonic_rs::from_slice(bytes)?)
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Ok(sonic_rs::from_str(text)?),
+        Err(_) => {
+            // Preserve native diagnostics for existing failures. A byte visitor can
+            // accept invalid UTF-8, so obtain the document error independently then.
+            let _: T = sonic_rs::from_slice(bytes)?;
+            let _: serde::de::IgnoredAny = sonic_rs::from_slice(bytes)?;
+            Err(Error::refused("invalid UTF-8 in JSON"))
+        }
+    }
 }
 
 /// [`parse`] for text.
@@ -204,9 +248,8 @@ pub fn parse_str<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Error> {
     Ok(sonic_rs::from_str(text)?)
 }
 
-/// Read one JSON document into the tree. Numbers keep their lexemes; of an object's duplicate
-/// keys the last is kept, at its own position, as serde's maps keep it (a reader of untrusted JSON
-/// never sees the first of two `"id"`s while a map-based reader sees the second).
+/// Read one JSON document into the tree. Numbers keep their lexemes. Objects keep the last
+/// value for each duplicate key and serialize their members in key order.
 ///
 /// # Errors
 /// As [`parse`].
@@ -223,20 +266,9 @@ fn keep_last(value: &mut Value) {
     let Some(members) = value.as_object_mut() else {
         return;
     };
-    let mut remaining: BTreeMap<String, usize> = BTreeMap::new();
-    for (key, _) in members.iter() {
-        *remaining.entry(key.to_owned()).or_default() += 1;
-    }
-    members.retain(|key, member| {
-        let last = remaining.get_mut(key).is_some_and(|left| {
-            *left -= 1;
-            *left == 0
-        });
-        if last {
-            keep_last(member);
-        }
-        last
-    });
+    // Making a sonic object mutable inserts its pairs into a map in source order.
+    // The map already holds the last value for each key. Normalize its children too.
+    members.iter_mut().for_each(|(_, member)| keep_last(member));
 }
 
 /// Read one JSON document into the tree as a typed field reads it: each number is a `u64`, else an
@@ -247,23 +279,30 @@ fn keep_last(value: &mut Value) {
 /// As [`parse`], and a number no typed field can hold (beyond `f64`, such as `1e400`), which is
 /// refused rather than rounded.
 pub fn parse_typed(bytes: &[u8]) -> Result<Value, Error> {
-    let mut value = parse_value(bytes)?;
-    binary64(&mut value)?;
-    Ok(value)
+    let value = parse(bytes)?;
+    binary64(&value)
 }
 
-/// Replace every exact number in `value` by its typed reading.
-fn binary64(value: &mut Value) -> Result<(), Error> {
+/// Read the original members before mutation would collapse duplicate keys.
+fn binary64(value: &Value) -> Result<Value, Error> {
     if let Some(number) = value.as_raw_number() {
-        *value = typed_number(number.as_str())?;
-    } else if let Some(items) = value.as_array_mut() {
-        items.iter_mut().try_for_each(binary64)?;
-    } else if let Some(members) = value.as_object_mut() {
-        members
-            .iter_mut()
-            .try_for_each(|(_, member)| binary64(member))?;
+        return typed_number(number.as_str());
     }
-    Ok(())
+    if let Some(items) = value.as_array() {
+        let mut typed = Array::with_capacity(items.len());
+        for item in items.iter() {
+            typed.push(binary64(item)?);
+        }
+        return Ok(typed.into());
+    }
+    if let Some(members) = value.as_object() {
+        let mut typed = Map::new();
+        for (key, member) in members.iter() {
+            typed.insert(key, binary64(member)?);
+        }
+        return Ok(typed.into());
+    }
+    Ok(value.clone())
 }
 
 /// A JSON number lexeme as a typed field reads it.
@@ -318,10 +357,10 @@ pub fn parse_foreign<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
     Ok(value)
 }
 
-/// Write `value` as JSON (raw numbers verbatim).
+/// Write `value` as JSON (raw numbers verbatim, non-finite floats as `null`).
 ///
 /// # Errors
-/// A value sonic cannot write (a non-finite float, a map key that is not a string).
+/// A value sonic cannot write, such as a map with a compound key.
 pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, Error> {
     Ok(sonic_rs::to_vec(value)?)
 }
@@ -370,7 +409,7 @@ pub fn to_writer<W: std::io::Write, T: Serialize + ?Sized>(
 /// Build the tree of a serializable value (a number keeps its lexeme when `value` holds one).
 ///
 /// # Errors
-/// A value sonic cannot write (a non-finite float, a map key that is not a string).
+/// A value sonic cannot write, such as a map with a compound key.
 pub fn to_value<T: Serialize + ?Sized>(value: &T) -> Result<Value, Error> {
     match sonic_rs::to_value(value) {
         Ok(tree) => Ok(tree),

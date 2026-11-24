@@ -874,6 +874,11 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     } else {
         (None, Some(limits))
     };
+    busbar_kernel::config::readback::ConfiguredView::capture_documents(
+        &mut app,
+        &resolution.deploy,
+        &resolution.defs,
+    );
     for edit in edits {
         edit(&mut app);
     }

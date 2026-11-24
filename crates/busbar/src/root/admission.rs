@@ -130,7 +130,7 @@ impl PluginAdmission for RootAdmission {
 
     fn inventory(&self, dir: &Path, cfg: &PluginsCfg) -> Result<Vec<Inventoried>, String> {
         let policy = policy(cfg, env!("CARGO_PKG_VERSION"))?;
-        Ok(crate::root::loader::inventory_tarballs(dir, &policy)
+        Ok(crate::root::loader::try_inventory_tarballs(dir, &policy)?
             .into_iter()
             .map(|row| Inventoried {
                 // Invalid Statement schemas already carry the inventory's INVALID status.

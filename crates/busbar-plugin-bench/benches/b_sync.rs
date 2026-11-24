@@ -24,6 +24,7 @@
 //!
 //! `B_SYNC_CALLS` sets the positive number of calls per thread (default 1,000,000).
 
+use busbar_plugin_bench::percentiles;
 use std::hint::black_box;
 use std::ops::Range;
 use std::sync::Mutex;
@@ -31,9 +32,14 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::time::Instant;
 
 use busbar_plugin_abi::auth::BAD_CREDENTIAL;
+use busbar_plugin_abi::host_side::answer::Answer;
+use busbar_plugin_abi::host_side::entry::guard;
+use busbar_plugin_abi::host_side::out_bufs::{BufQueues, HostOut, sync_out};
 use busbar_plugin_abi::host_side::scrub::{Scrub, fail_text};
+use busbar_plugin_abi::host_side::watch;
+use busbar_plugin_abi::plugin::__rt::host::OutLease;
 use busbar_plugin_abi::transport::{pack, slot};
-use busbar_plugin_abi::types::Bytes;
+use busbar_plugin_abi::types::{Bytes, Status};
 use busbar_plugin_loader::adapters::auth::rejected;
 use busbar_ports::transport::TransportOut;
 
@@ -47,7 +53,8 @@ const REFUSED: &str = "credential rejected: the signature does not verify (kid k
 /// B-SYNC's OK arm: one no-op `ingest` through the port, set against the interface floor and the kept protections.
 fn ok_arm() {
     let kib = vec![7u8; 1024];
-    let mut raw = ok_arm::Raw::open();
+    let port = ok_arm::Port::open();
+    let mut raw = ok_arm::Raw::open(&port);
     let floor = ok_arm::time(|| {
         raw.with(|_inst, session, lease| {
             black_box(pack::ingest(1, Bytes::new(black_box(&kib)), |call| {
@@ -55,7 +62,6 @@ fn ok_arm() {
             }));
         });
     });
-    let port = ok_arm::Port::open();
     let mut session = port.begin();
     let ok = ok_arm::time(|| {
         port.port
@@ -64,8 +70,50 @@ fn ok_arm() {
             >| {})
             .expect("a no-op ingest answers OK");
     });
-    let kept = ok_arm::protections();
+    let kept = protections();
     ok_arm::verdict("B-SYNC OK arm, transport ingest 1 KiB", ok, floor, &kept);
+}
+
+/// The kept protections of one sync crossing, each timed alone: (name, median, p90).
+fn protections() -> Vec<(&'static str, f64, f64)> {
+    watch::init();
+    let mut empty = HostOut::default();
+    let (g, gp) = ok_arm::time(|| {
+        black_box(guard(3, 2, &mut empty, |_lease: &mut OutLease| ()));
+    });
+    let (l, lp) = ok_arm::time(|| {
+        sync_out(1 << 20, |out| {
+            black_box(out.capacity());
+        });
+    });
+    let (p, pp) = ok_arm::time(|| {
+        black_box(Answer::parse(Status::OK, black_box(&[])).is_ok());
+    });
+    // The hand-over of the pooled answer block (the lease that can grow): the guard with a held block, less the
+    // guard alone, less the fixed lease the floor already pays.
+    let mut held = BufQueues::global().acquire(1 << 20);
+    let (gh, ghp) = ok_arm::time(|| {
+        black_box(guard(3, 2, &mut held, |lease: &mut OutLease| lease.len()));
+    });
+    let mut block = [0_u8; 64];
+    let (fx, _) = ok_arm::time(|| {
+        black_box(OutLease::with_fixed(&mut block, |lease| lease.len()));
+    });
+    let hand_over = (gh - g - fx).max(0.0);
+    vec![
+        (
+            "entry guard (owner, entry depth, migration denial, watchdog word, arena check)",
+            g,
+            gp,
+        ),
+        (
+            "hand-over of the growable answer block",
+            hand_over,
+            hand_over + (ghp - gh),
+        ),
+        ("per-thread answer loan and its wipe", l, lp),
+        ("answer validation", p, pp),
+    ]
 }
 
 fn main() {
@@ -160,6 +208,12 @@ fn contended(name: &str, scrub: &Scrub, calls: usize, call: fn(&Scrub)) {
                 .any(|(window, _)| rebuild.start.max(window.start) < rebuild.end.min(window.end))
         })
         .count();
+    if overlap == 0 {
+        println!(
+            "B-SYNC REFUSED arm, {name}: inconclusive ({calls} calls per reader, no rebuild overlapped a reader loop)"
+        );
+        return;
+    }
     let worst = readers
         .into_iter()
         .map(|(_, samples)| percentiles(samples))
@@ -191,12 +245,6 @@ fn timed(
         start = Instant::now();
     };
     (started..finished, samples)
-}
-
-fn percentiles(mut samples: Vec<u64>) -> (u64, u64) {
-    samples.sort();
-    let len = samples.len();
-    (samples[len / 2], samples[len - len.div_ceil(100)])
 }
 
 fn report(name: &str, calls: usize, call: impl FnMut()) {

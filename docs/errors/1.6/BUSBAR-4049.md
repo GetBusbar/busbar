@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-4049
 
 ## What it means
 
-A sender-constrained (DPoP) presentation never yields a plain bearer delegate, the same rule `/auth/token` applies.
+A sender-constrained (proof-of-possession) presentation never yields a plain bearer delegate, the same rule `/auth/token` applies.
 
 ## How to fix it
 

@@ -29,8 +29,7 @@ fn every_posting_flag_is_a_distinct_bit() {
         );
         assert!(!PostingFlags::NONE.contains(*flag));
         for other in &flags[..i] {
-            assert_ne!(flag, other, "two flags share a bit");
-            assert!(!flag.contains(*other), "a flag answers for its neighbour");
+            assert_eq!(flag.without(*other), *flag, "two flags share a bit");
         }
     }
 

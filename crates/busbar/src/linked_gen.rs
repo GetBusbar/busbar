@@ -319,24 +319,6 @@ pub fn retired_rows(manifest: &str) -> Vec<(String, Vec<String>, String)> {
     out
 }
 
-pub fn metadata_value(manifest: &str, table: &str, key: &str) -> Option<String> {
-    let header = format!("[{table}]");
-    let mut in_table = false;
-    for line in manifest.lines() {
-        let code = line.split('#').next().unwrap_or("").trim();
-        if code.starts_with('[') {
-            in_table = code == header;
-            continue;
-        }
-        if let (true, Some((k, v))) = (in_table, code.split_once('=')) {
-            if k.trim().trim_matches('"') == key {
-                return Some(v.trim().trim_matches('"').to_string());
-            }
-        }
-    }
-    None
-}
-
 pub const SEAMS: &[(&str, &str)] = &[("egress", "linked_egress")];
 
 include!("manifest_rows.rs");
@@ -394,11 +376,12 @@ pub fn build_cfgs(manifest: &str, enabled: &dyn Fn(&str) -> bool) -> Vec<(String
     let required = required_deps(manifest);
     let plugins = metadata_map(manifest, "package.metadata.busbar.linked");
     let axes = metadata_map(manifest, "package.metadata.busbar.linked-axes");
-    let always = |key: &str| {
-        !features.iter().any(|f| f == key)
-            && plugins
-                .iter()
-                .any(|(k, krate)| k == key && required.contains(krate))
+    let row_enabled = |key: &str| {
+        enabled(key)
+            || !features.iter().any(|f| f == key)
+                && plugins
+                    .iter()
+                    .any(|(k, krate)| k == key && required.contains(krate))
     };
     let named = |axis: &str| -> Vec<&String> {
         axes.iter()
@@ -413,22 +396,22 @@ pub fn build_cfgs(manifest: &str, enabled: &dyn Fn(&str) -> bool) -> Vec<(String
     for (axis, cfg) in SEAMS {
         let rows = named(axis);
         if !rows.is_empty() {
-            let on = rows.iter().any(|row| enabled(row) || always(row));
+            let on = rows.iter().any(|row| row_enabled(row));
             out.push((cfg.to_string(), on));
         }
     }
     for axis in CFG_AXES {
-        let on = named(axis).iter().any(|row| enabled(row));
+        let on = named(axis).iter().any(|row| row_enabled(row));
         out.push((format!("linked_axis_{}", axis.replace('-', "_")), on));
     }
     for (feature, section) in metadata_map(manifest, "package.metadata.busbar.linked-section") {
         let cfg = format!("linked_section_{}", section.replace('-', "_"));
-        out.push((cfg, enabled(&feature)));
+        out.push((cfg, row_enabled(&feature)));
     }
     out.push((
         "linked_operator_auth".to_string(),
         metadata_value(manifest, "package.metadata.busbar.operator-auth", "row")
-            .is_some_and(|row| enabled(&row)),
+            .is_some_and(|row| row_enabled(&row)),
     ));
     out
 }
@@ -645,10 +628,13 @@ pub fn linked_source(
     }
     out.push_str("];\n");
 
-    // THE RETIRED TABLE: in every build (a deployment may name a retired plugin whatever this build links).
+    // THE RETIRED TABLE: in every build that loads plugin images (a deployment may name a retired plugin
+    // whatever this build links); `root::retired_carriers`, its only reader, is Linux and test only.
     out.push_str(
         "/// The plugins this distribution retired (`[package.metadata.busbar.retired-plugins]`): each one's\n\
-         /// identity, its other spellings and what serves instead.\n\
+         /// identity, its other spellings and what serves instead. Read only by `root::retired_carriers`,\n\
+         /// so it is built on the same targets (the Linux boot and the tests).\n\
+         #[cfg(any(target_os = \"linux\", test))]\n\
          static RETIRED_PLUGINS: &[crate::root::retired_carriers::RetiredPlugin] = &[\n",
     );
     for (identity, names, serves) in retired_rows(manifest) {

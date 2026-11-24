@@ -72,6 +72,8 @@ pub(crate) struct Served {
     pub pool: String,
     /// The answer's status, as its first piece carried it: the number and its class.
     pub status: Option<(u32, u32)>,
+    /// The pieces of the answer's body, in the order they reached the plane.
+    pub body: Vec<Vec<u8>>,
     /// How many pieces of the answer's body reached the plane.
     pub pieces: usize,
 }
@@ -315,6 +317,7 @@ impl Node {
                 destination,
                 pool: member_set.as_str().to_owned(),
                 status: None,
+                body: Vec::new(),
                 pieces: 0,
             };
             loop {
@@ -329,6 +332,7 @@ impl Node {
                     served.status = piece.status;
                 }
                 if !piece.fields && !piece.bytes.is_empty() {
+                    served.body.push(piece.bytes);
                     served.pieces += 1;
                 }
                 if piece.last {
@@ -391,7 +395,7 @@ impl Node {
     fn destination_of(&self, pool: &str, name: &str) -> DestinationId {
         self.pools
             .get(pool)
-            .and_then(|p| p.members.iter().find(|m| m.name == name))
+            .and_then(|p| p.members().iter().find(|m| m.name == name))
             .map(|m| m.destination)
             .expect("the far end picked a member of the pool")
     }

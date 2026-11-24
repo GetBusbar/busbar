@@ -1322,3 +1322,62 @@ fn a_member_that_is_dead_is_never_attempted() {
         &[("primary".to_string(), DestinationId::new(1))]
     );
 }
+
+#[test]
+fn an_installed_refusal_survives_the_deadline_and_an_absent_pool_sheds_empty() {
+    use busbar_kernel_egress::wire::Shed;
+
+    let node = two_lane_pool();
+    assert_eq!(node.walker("absent").shed(), Shed::empty_set());
+    let mut walk = node.walker("primary");
+    walk.walk.refuse(Shed::internal());
+    node.clock.advance_secs(node.timeout_secs.saturating_add(1));
+    assert_eq!(walk.shed(), Shed::internal());
+}
+
+#[test]
+fn no_terminal_adds_an_attempt_after_the_request_hop_budget_is_spent() {
+    use busbar_kernel_egress::OnExhausted;
+    for terminal in [
+        OnExhausted::LeastBad,
+        OnExhausted::Queue { max_ms: 100 },
+        OnExhausted::FallbackMemberSet("other".into()),
+    ] {
+        let mut node = two_lane_pool();
+        node.pool("other", vec![member(DestinationId::new(1), "b")]);
+        node.tune("primary", |set| {
+            set.on_exhausted = terminal;
+            set.set_failover(busbar_kernel_egress::Failover {
+                max_hops: 0,
+                ..set.failover().clone()
+            });
+        });
+        let mut walk = node.walker("primary");
+        drop(walk.take());
+        assert_eq!(walk.shed().status, 503);
+    }
+}
+
+#[test]
+fn a_spill_cannot_extend_the_primary_walk_budget() {
+    let mut node = Node::with_lanes(&["a", "b", "c"]);
+    node.pool("primary", vec![member(DestinationId::new(0), "a")]);
+    node.pool(
+        "other",
+        vec![
+            member(DestinationId::new(1), "b"),
+            member(DestinationId::new(2), "c"),
+        ],
+    );
+    node.tune("primary", |set| {
+        set.on_exhausted = busbar_kernel_egress::OnExhausted::FallbackMemberSet("other".into());
+        set.set_failover(busbar_kernel_egress::Failover {
+            max_hops: 1,
+            ..set.failover().clone()
+        });
+    });
+    let mut walk = node.walker("primary");
+    assert!(!walk.take().degraded);
+    assert!(walk.take().degraded);
+    assert_eq!(walk.shed().status, 503);
+}

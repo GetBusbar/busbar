@@ -140,3 +140,14 @@ fn a_kernel_tree_integer_states_the_recorder_field() {
     let stated = crate::export_calls::stated_settings(&fraction).expect("carried into the facade");
     assert!(declared.with_settings(&marks, &stated).is_err());
 }
+
+#[test]
+fn a_settings_number_token_only_accepts_json_numbers() {
+    for lexeme in ["true", "null", "{}", "[]", "\"word\""] {
+        let settings = crate::json::json!({"nested": [{"$serde_json::private::Number": lexeme}]});
+        assert!(
+            crate::export_calls::stated_settings(&settings).is_err(),
+            "{lexeme}"
+        );
+    }
+}

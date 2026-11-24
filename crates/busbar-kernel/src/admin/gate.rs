@@ -489,18 +489,7 @@ pub fn admin_error_envelope_details(
     message: &str,
     details: &busbar_contract::json::Value,
 ) -> Response {
-    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let request_id = current_request_id();
-    let mut response = (
-        status,
-        [(CONTENT_TYPE, busbar_contract::protocol::APPLICATION_JSON)],
-        admin_envelope_body_details(code, reason, message, details),
-    )
-        .into_response();
-    if let Ok(value) = axum::http::HeaderValue::from_str(&request_id) {
-        response.headers_mut().insert(HEADER_REQUEST_ID, value);
-    }
-    response
+    admin_error_envelope_with(status, code, reason, message, details)
 }
 
 /// The one path `GET /whoami` answers on; the gate takes the caller's identity for it.

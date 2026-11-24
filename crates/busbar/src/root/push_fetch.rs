@@ -19,7 +19,7 @@
 //!   cannot pin is refused, never delivered against the public roots.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use busbar_contract::conn::codes::{
@@ -82,12 +82,15 @@ pub(crate) struct ConnectorPlaneFetch {
 
 impl ConnectorPlaneFetch {
     /// Over the process's one connector, under the root's owner.
-    pub(crate) fn root() -> Self {
-        Self {
-            owner: crate::root::connector::ROOT_OWNER,
-            connector: Arc::clone(crate::root::connector::the()),
-            pinned: Mutex::new(HashMap::new()),
-        }
+    pub(crate) fn root() -> Arc<Self> {
+        static ROOT: OnceLock<Arc<ConnectorPlaneFetch>> = OnceLock::new();
+        Arc::clone(ROOT.get_or_init(|| {
+            Arc::new(Self {
+                owner: crate::root::connector::ROOT_OWNER,
+                connector: Arc::clone(crate::root::connector::the()),
+                pinned: Mutex::new(HashMap::new()),
+            })
+        }))
     }
 
     /// The Need `anchor` (a pinned operator CA) rides, declared with it as its only roots on first use.
@@ -333,4 +336,13 @@ impl ConnectorPlaneFetch {
             _ => failed(F_UNAVAILABLE, "the connection to the callback failed"),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn generations_share_the_connectors_pinned_needs() {
+    assert!(Arc::ptr_eq(
+        &ConnectorPlaneFetch::root(),
+        &ConnectorPlaneFetch::root()
+    ));
 }

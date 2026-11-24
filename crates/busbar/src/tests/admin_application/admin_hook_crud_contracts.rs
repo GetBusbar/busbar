@@ -42,56 +42,7 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
     const CHILD: &str = "BUSBAR_ADMIN_HOOK_7F4BC69F1A69";
     const WITNESS: &str =
         "actual hook case test_admin_v1_register_hook_takes_effect_live completed";
-    if std::env::var_os(CHILD).is_none() {
-        struct Child(std::process::Child);
-        impl Drop for Child {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let name = std::thread::current()
-            .name()
-            .expect("the test runner names its exact test thread")
-            .to_string();
-        let mut child = Child(
-            std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", &name, "--nocapture"])
-                .env(CHILD, "1")
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .expect("start the isolated actual-root case"),
-        );
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
-        loop {
-            if let Some(status) = child.0.try_wait().unwrap() {
-                use std::io::Read;
-                let mut output = String::new();
-                child
-                    .0
-                    .stdout
-                    .take()
-                    .unwrap()
-                    .read_to_string(&mut output)
-                    .unwrap();
-                assert!(
-                    status.success(),
-                    "the actual-root child failed: {status}: {output}"
-                );
-                assert!(
-                    output.contains(WITNESS)
-                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
-                    "the exact child did not complete its assertions: {output}"
-                );
-                return;
-            }
-            assert!(
-                std::time::Instant::now() < until,
-                "the actual-root child timed out"
-            );
-            std::thread::park_timeout(std::time::Duration::from_millis(5));
-        }
-    }
+    isolated!(CHILD, WITNESS, own_dispatcher);
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     crate::dist_root_install::install();
     let store_library = crate::root::test_plugins::application_store_library();
@@ -1207,9 +1158,10 @@ async fn limit_zero_does_not_produce_a_self_referential_cursor() {
         path: &str,
         body: &json::Value,
     ) {
-        let Some(c) = body.get("next_cursor").and_then(|c| c.as_str()) else {
-            return;
-        };
+        let c = body
+            .get("next_cursor")
+            .and_then(|c| c.as_str())
+            .unwrap_or_else(|| panic!("{label}: expected a cursor for the seeded rows: {body}"));
         let parts: Vec<&str> = c.split('.').collect();
         assert!(
             parts.len() >= 4
@@ -1219,7 +1171,8 @@ async fn limit_zero_does_not_produce_a_self_referential_cursor() {
                     .is_some_and(|k| { !k.is_empty() && k.bytes().all(|b| b.is_ascii_hexdigit()) }),
             "{label}: the cursor is not a k1 keyset cursor: {c}"
         );
-        let served = body["items"].as_array().cloned().unwrap_or_default();
+        let served = body["items"].as_array().expect("the first page has items");
+        assert_eq!(served.len(), 1, "{label}: limit=0 is clamped to one");
         let followed = client
             .get(format!("http://{addr}{path}?limit=1&cursor={c}"))
             .header("authorization", "Bearer admintok")
@@ -1232,9 +1185,16 @@ async fn limit_zero_does_not_produce_a_self_referential_cursor() {
             "{label}: the k1 cursor resumes its own list"
         );
         let next: json::Value = followed.json().await.unwrap();
-        for row in next["items"].as_array().cloned().unwrap_or_default() {
+        let items = next["items"].as_array().expect("the next page has items");
+        assert_eq!(items.len(), 1, "{label}: the second seeded row is served");
+        assert_ne!(
+            next.get("next_cursor").and_then(|cursor| cursor.as_str()),
+            Some(c),
+            "{label}: the successor cursor must advance"
+        );
+        for row in items {
             assert!(
-                !served.contains(&row),
+                !served.contains(row),
                 "{label}: limit=0 produced a self-referential cursor (the page after it repeats {row}): {body}"
             );
         }

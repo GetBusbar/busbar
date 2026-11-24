@@ -32,6 +32,7 @@ impl GovState {
             .iter()
             .map(|snapshot| (snapshot.id, snapshot.revision))
             .collect();
+        let mut lookup = sink.audit_lookup(&recovered);
         for snapshot in &mut recovered {
             snapshot.validate()?;
             if let Some(partitions) = &mut snapshot.partitions {
@@ -53,7 +54,7 @@ impl GovState {
                 snapshot.validate()?;
             }
             self.validate_selected_terminal(snapshot)?;
-            sink.recover_audit(snapshot).await?;
+            sink.recover_with_lookup(snapshot, &mut lookup).await?;
         }
         Ok((recovered, persisted_versions))
     }

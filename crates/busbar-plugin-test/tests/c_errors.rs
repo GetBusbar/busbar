@@ -95,7 +95,13 @@ fn the_file_matches_describe_and_every_number_the_suite_saw() {
         )
         .err()
         .unwrap_or_else(|| panic!("the refusing config is refused"));
-    seen.extend(plugin_code(&refused).map(|c| u32::from(c.number)));
+    let open_number = plugin_code(&refused).map(|c| u32::from(c.number));
+    assert_eq!(
+        open_number,
+        Some(u32::from(fx::OPEN_ERROR)),
+        "open refusal carries its own code"
+    );
+    seen.extend(open_number);
     let port = h
         .open_secret("errors", br#"{"tag":"errors"}"#)
         .unwrap_or_else(|e| panic!("{e:?}"));
@@ -103,7 +109,15 @@ fn the_file_matches_describe_and_every_number_the_suite_saw() {
         .block_on(port.resolve(cx(1), br#"{"name":"log"}"#))
         .is_ok());
     match h.block_on(port.resolve(cx(2), br#"{"name":"fail"}"#)).err() {
-        Some(PortError::Failed { error, .. }) => seen.extend(error.map(|c| u32::from(c.number))),
+        Some(PortError::Failed { error, .. }) => {
+            let resolve_number = error.map(|c| u32::from(c.number));
+            assert_eq!(
+                resolve_number,
+                Some(u32::from(fx::OPEN_ERROR)),
+                "resolve failure carries its own code"
+            );
+            seen.extend(resolve_number);
+        }
         other => panic!("the fail reference answers FAILED: {other:?}"),
     }
     let prefix = format!("BUSBAR-{PROBE}-");

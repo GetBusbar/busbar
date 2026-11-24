@@ -423,9 +423,17 @@ impl<'a> Iterator for Answer<'a> {
         if r != 0 || self.rest.len() - REC_HEAD < len {
             return framing(self);
         }
-        let body = &self.rest[REC_HEAD..REC_HEAD + len];
-        // Records are 8-aligned in the answer (transport 1's rule, kept): skip the padding.
-        let step = (REC_HEAD + len).next_multiple_of(8).min(self.rest.len());
+        let end = REC_HEAD + len;
+        let Some(step) = end.checked_next_multiple_of(8) else {
+            return framing(self);
+        };
+        let Some(padding) = self.rest.get(end..step) else {
+            return framing(self);
+        };
+        if padding.iter().any(|&byte| byte != 0) {
+            return framing(self);
+        }
+        let body = &self.rest[REC_HEAD..end];
         self.rest = &self.rest[step..];
         Some(read(t, body))
     }
@@ -550,6 +558,22 @@ mod tests {
                 Ok(Rec::NoNewStreams),
             ]
         );
+    }
+
+    #[test]
+    fn the_answer_iterator_accounts_for_the_whole_aligned_record() {
+        let mut buf = Buf::default();
+        let Ok(()) = WirePart {
+            stream: 1,
+            class: WIRE_PAYLOAD,
+        }
+        .put(&mut buf, b"x");
+        let last = buf.0.len() - 1;
+        assert_eq!(Answer::new(&buf.0[..last]).next(), Some(Err(Bad::Framing)));
+        buf.0[last] = 1;
+        let mut answer = Answer::new(&buf.0);
+        assert_eq!(answer.next(), Some(Err(Bad::Framing)));
+        assert!(answer.next().is_none());
     }
 
     #[test]

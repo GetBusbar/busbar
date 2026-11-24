@@ -2070,10 +2070,7 @@ fn a_door_planes_fee_unit_is_no_class_its_card_must_price() {
         capture_rate_warnings(|| validate_cost_metadata(&cfg, &[], declarations));
     assert!(result.is_ok(), "{result:?}");
     assert!(warnings.contains("billable class(es) bytes"), "{warnings}");
-    assert!(
-        !warnings.contains("billable class(es) per_request"),
-        "{warnings}"
-    );
+    assert!(!warnings.contains("per_request"), "{warnings}");
 
     cfg.rate_card = Some(plane_card(
         "door-fee-plane",

@@ -71,6 +71,18 @@ fn build_digest(expected: &str) -> Result<[u8; 32], Failure> {
     Ok(digest)
 }
 
+// Rust cannot interrupt an arbitrary synchronous plugin callback. At the deadline detach its
+// owner rather than blocking the judge; that thread retains its resources until it returns.
+fn join_until(thread: JoinHandle<()>, deadline: Instant) -> Result<(), Failure> {
+    while !thread.is_finished() {
+        if Instant::now() >= deadline {
+            return Err(Failure::Deadline);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    thread.join().map_err(|_| Failure::Thread)
+}
+
 /// Failure categories never include client payload or credential text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
@@ -309,29 +321,38 @@ impl MessageStreamSubject {
                 first_failure: None,
             }),
         });
+        let deadline = Instant::now()
+            .checked_add(self.limits.run_timeout)
+            .ok_or(Failure::Limit)?;
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let owner_shared = Arc::clone(&shared);
         let require_mutation = self.mutant;
         let owner = std::thread::Builder::new()
             .name(format!("native-stream-{image_label}"))
             .spawn(move || {
-                if let Err(failure) = self.serve(image, &owner_shared, &ready_tx) {
+                if let Err(failure) = self.serve(image, &owner_shared, &ready_tx, deadline) {
                     owner_shared.fail(failure);
                     let _ = ready_tx.try_send(Err(failure));
                 }
             })
             .map_err(|_| Failure::Thread)?;
-        match ready_rx.recv() {
+        match ready_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(Ok(addr)) => Ok(Served {
                 addr,
                 shared,
                 owner: Some(owner),
                 require_mutation,
+                deadline,
             }),
             result => {
                 shared.stop.store(true, Ordering::Release);
-                let _ = owner.join();
-                Err(result.ok().and_then(Result::err).unwrap_or(Failure::Thread))
+                let failure = match result {
+                    Ok(Err(failure)) => failure,
+                    Err(mpsc::RecvTimeoutError::Timeout) => Failure::Deadline,
+                    _ => Failure::Thread,
+                };
+                let _ = join_until(owner, deadline);
+                Err(failure)
             }
         }
     }
@@ -341,10 +362,8 @@ impl MessageStreamSubject {
         image: Admitted,
         shared: &Arc<Shared>,
         ready: &mpsc::SyncSender<Result<SocketAddr, Failure>>,
+        end: Instant,
     ) -> Result<(), Failure> {
-        let end = Instant::now()
-            .checked_add(self.limits.run_timeout)
-            .ok_or(Failure::Limit)?;
         // Harness's subscriber guard and runtime are created and dropped on this owner thread.
         let harness =
             Harness::admit_admitted(image, FakeNeeds::new()).map_err(|_| Failure::Admission)?;
@@ -415,8 +434,8 @@ impl MessageStreamSubject {
         drop(listener);
         shared.stop.store(true, Ordering::Release);
         for thread in live {
-            if thread.join().is_err() {
-                shared.fail(Failure::Thread);
+            if let Err(failure) = join_until(thread, end) {
+                shared.fail(failure);
             }
         }
         drop(port);
@@ -425,12 +444,15 @@ impl MessageStreamSubject {
     }
 }
 
-/// A live linked target. Finish joins all connections before judging the report.
+/// A live linked target. Finish waits for connections only until the run deadline.
+/// A blocked synchronous plugin callback is reported as a deadline failure; its owner retains
+/// resources until that callback returns, because safe Rust cannot forcibly cancel a thread.
 pub struct Served {
     addr: SocketAddr,
     shared: Arc<Shared>,
     owner: Option<JoinHandle<()>>,
     require_mutation: bool,
+    deadline: Instant,
 }
 impl Served {
     pub fn addr(&self) -> SocketAddr {
@@ -452,8 +474,8 @@ impl Served {
     fn join(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
         if let Some(owner) = self.owner.take() {
-            if owner.join().is_err() {
-                self.shared.fail(Failure::Thread);
+            if let Err(failure) = join_until(owner, self.deadline) {
+                self.shared.fail(failure);
             }
             if self.require_mutation && self.shared.snapshot().mutations == 0 {
                 self.shared.fail(Failure::MutationMissing);
@@ -1244,3 +1266,22 @@ fn connection(
 #[cfg(test)]
 #[path = "native_stream_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[test]
+    fn blocked_owner_does_not_block_deadline_and_can_finish_after_release() {
+        let (release, blocked) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let owner = std::thread::spawn(move || {
+            let _ = blocked.recv();
+            let _ = finished.send(());
+        });
+        assert_eq!(join_until(owner, Instant::now()), Err(Failure::Deadline));
+        release.send(()).expect("release owned test thread");
+        done.recv_timeout(Duration::from_secs(1))
+            .expect("detached owner finishes");
+    }
+}

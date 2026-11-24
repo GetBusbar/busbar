@@ -542,13 +542,31 @@ pub trait Writer {
     fn put(&mut self, tag: u16, body: &[u8]) -> Result<(), Full>;
     /// One atomic record from borrowed body segments, without collecting or copying them first.
     fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full>;
-    /// A POD prefix followed by nested records. Full wipes and rolls back the whole outer record.
+    /// A POD prefix followed by nested records. Full or unwind wipes and rolls back the whole outer record.
     fn put_pod_nested<T: Pod>(
         &mut self,
         tag: u16,
         prefix: &T,
         fill: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
     ) -> Result<(), Full>;
+
+    /// Write a nested reply directly into the destination, retaining the standalone reply
+    /// size limit for the nested records even when the destination has more room.
+    fn put_pod_nested_reply<T: Pod>(
+        &mut self,
+        tag: u16,
+        prefix: &T,
+        fill: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
+    ) -> Result<(), Full> {
+        self.put_pod_nested(tag, prefix, |nested| {
+            let limit = nested.w.written().saturating_add(REPLY_CAP);
+            let mut writer = BoundedReply {
+                parent: nested.w,
+                limit,
+            };
+            fill(&mut Nested { w: &mut writer })
+        })
+    }
 
     /// One flat body of little-endian u32 words. Any failed push, caller error or unwind
     /// rolls back this record, including when `fill` ignores a failed push.
@@ -568,6 +586,7 @@ pub trait Writer {
     /// position).
     fn put_metric(&mut self, id: u32, op: u32, value: f64, labels: &[&str]) -> Result<(), Full>;
     /// Writes a record whose body is nested records. The head's len is back-patched.
+    /// Full or unwind wipes and rolls back the whole record.
     fn put_nested(
         &mut self,
         tag: u16,
@@ -589,6 +608,34 @@ pub(crate) trait RawWrite {
     fn patch(&mut self, at: usize, bytes: &[u8]);
     /// Zeroes `[len, written)` and makes `len` the end.
     fn truncate(&mut self, len: usize);
+}
+
+/// A reply-sized window in the enclosing output. Offsets remain those of the parent
+/// so nested record guards can patch and roll back without translating them.
+struct BoundedReply<'a> {
+    parent: &'a mut dyn RawWrite,
+    limit: usize,
+}
+
+impl RawWrite for BoundedReply<'_> {
+    fn written(&self) -> usize {
+        self.parent.written()
+    }
+    fn room(&mut self, need: usize) -> Result<(), Full> {
+        if need > self.limit.saturating_sub(self.written()) {
+            return Err(Full);
+        }
+        self.parent.room(need)
+    }
+    fn append(&mut self, bytes: &[u8]) {
+        self.parent.append(bytes);
+    }
+    fn patch(&mut self, at: usize, bytes: &[u8]) {
+        self.parent.patch(at, bytes);
+    }
+    fn truncate(&mut self, len: usize) {
+        self.parent.truncate(len);
+    }
 }
 
 /// The flat word body of one record. A failed push poisons the enclosing write.
@@ -621,14 +668,14 @@ impl U32s<'_> {
     }
 }
 
-/// Lives outside the user callback, so dropping or forgetting its U32s borrow cannot commit.
-struct WordRecord<'a> {
+/// Lives outside the user callback, so dropping or forgetting its borrowed writer cannot commit.
+struct RecordGuard<'a> {
     w: &'a mut dyn RawWrite,
     start: usize,
     committed: bool,
 }
 
-impl Drop for WordRecord<'_> {
+impl Drop for RecordGuard<'_> {
     fn drop(&mut self) {
         if !self.committed {
             self.w.truncate(self.start);
@@ -647,7 +694,7 @@ pub(crate) fn put_u32s_in(
         .ok_or(Full)?;
     start.checked_add(HEAD).ok_or(Full)?;
     w.room(HEAD)?;
-    let mut record = WordRecord {
+    let mut record = RecordGuard {
         w,
         start,
         committed: false,
@@ -732,7 +779,8 @@ fn close_record<W: RawWrite + ?Sized>(w: &mut W, start: usize) -> Result<(), Ful
 }
 
 /// One nested record: `f` writes its body in place through a `Nested` over `w`; on Full nothing is left (the
-/// half-written record is truncated, which zeroes it). The host's `HostOut` writes through this too (IF §10.1).
+/// half-written record is truncated, which zeroes it). Unwind rolls it back too. The host's `HostOut`
+/// writes through this too (IF §10.1).
 pub(crate) fn put_nested_in(
     w: &mut dyn RawWrite,
     tag: u16,
@@ -747,13 +795,17 @@ pub(crate) fn put_prefixed_nested_in(
     prefix: &[u8],
     f: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
 ) -> Result<(), Full> {
-    let start = open_record(w, tag, prefix)?;
-    let filled = f(&mut Nested { w: &mut *w });
-    let done = filled.and_then(|()| close_record(w, start));
-    if done.is_err() {
-        w.truncate(start);
-    }
-    done
+    let start = w.written();
+    let mut record = RecordGuard {
+        w,
+        start,
+        committed: false,
+    };
+    open_record(&mut *record.w, tag, prefix)?;
+    f(&mut Nested { w: &mut *record.w })?;
+    close_record(&mut *record.w, start)?;
+    record.committed = true;
+    Ok(())
 }
 
 pub(crate) fn put_pair_in<W: RawWrite + ?Sized>(
@@ -1233,3 +1285,28 @@ impl Drop for Reply {
 #[cfg(test)]
 #[path = "records_buffer_tests.rs"]
 mod buffer_tests;
+
+#[cfg(test)]
+mod bounded_reply_tests {
+    use super::*;
+
+    #[test]
+    fn a_nested_reply_checks_its_own_remaining_room_and_preserves_prior_records() {
+        let mut buf = [0; 128];
+        let mut fixed = Fixed::new(&mut buf);
+        fixed.put_text(tag::TEXT, "prior").unwrap();
+        let kept = fixed.as_bytes().to_vec();
+        let result = fixed.put_pod_nested(tag::TEXT, &U32Rec { value: 0, _r: 0 }, |nested| {
+            let limit = nested.w.written() + record_size(4).unwrap();
+            let mut bounded = BoundedReply {
+                parent: nested.w,
+                limit,
+            };
+            let mut out = Nested { w: &mut bounded };
+            out.put_text(tag::TEXT, "fits")?;
+            out.put_text(tag::TEXT, "later")
+        });
+        assert!(result.is_err());
+        assert_eq!(fixed.as_bytes(), kept);
+    }
+}

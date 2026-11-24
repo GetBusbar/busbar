@@ -958,12 +958,13 @@ impl TestConns {
         Ok(())
     }
 
-    fn poll_read(
+    fn poll_read_fields(
         &self,
         _: InstanceId,
         conn: ConnId,
         cx: &mut Context<'_>,
         buf: &mut [u8],
+        fields: &mut busbar_contract::secure::SecureVec,
     ) -> Poll<Result<Piece, ConnError>> {
         if let Some(clock) = self
             .clock
@@ -998,7 +999,11 @@ impl TestConns {
         let Some((piece, bytes, _)) = answer.pieces.pop_front() else {
             return Poll::Pending;
         };
-        buf[..bytes.len()].copy_from_slice(&bytes);
+        if piece.kind == PieceKind::Fields && bytes.len() > buf.len() {
+            *fields = bytes.into();
+        } else {
+            buf[..bytes.len()].copy_from_slice(&bytes);
+        }
         Poll::Ready(Ok(piece))
     }
 
@@ -1038,11 +1043,11 @@ impl TestConns {
             write: Box::new(|_: InstanceId, _: ConnId, bytes: &[u8], _: bool, _: bool| {
                 Ok(bytes.len())
             }),
-            poll_read: Box::new(
-                move |caller: InstanceId, conn: ConnId, cx: &mut Context<'_>, buf: &mut [u8]| {
-                    read.poll_read(caller, conn, cx, buf)
-                },
-            ),
+            write_empty_message: Box::new(|_, _, _| Ok(0)),
+            poll_read_fields: Box::new(move |caller, conn, cx, buf, fields| {
+                read.poll_read_fields(caller, conn, cx, buf, fields)
+            }),
+            failed_before_send: Box::new(|_, _| false),
             failure_cause: Box::new(|_: InstanceId, _: ConnId| None),
             message_text: Box::new(|_: InstanceId, _: ConnId| None),
             close_code: Box::new(|_: InstanceId, _: ConnId| None),

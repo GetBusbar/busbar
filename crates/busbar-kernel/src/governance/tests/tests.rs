@@ -6856,7 +6856,7 @@ async fn flusher_observes_halt_between_batches() {
 /// `advanced.usage_flush_interval_ms` is patchable on a running engine, so a writer that is
 /// already running must take the applied value on its next tick: here the interval goes from 20 ms
 /// to an hour while the writer runs, and spend admitted afterwards must wait for the shutdown flush.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_applied_flush_interval_reaches_the_running_writer() {
     let guard = LimitsGuard::take();
     applied_flush_interval_scenario(&guard).await;
@@ -6864,7 +6864,7 @@ async fn an_applied_flush_interval_reaches_the_running_writer() {
 
 /// The installing test's body must hand the process-wide limits back: a flusher test that starts
 /// later in the same process would otherwise inherit the hour and wait for its first tick.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn flusher_tests_do_not_inherit_an_installed_interval() {
     let guard = LimitsGuard::take();
     let interval = || crate::limits::usage_flush_interval_ms();
@@ -6892,19 +6892,16 @@ async fn applied_flush_interval_scenario(guard: &LimitsGuard) {
     };
     crate::config::limits::install(&limits(20));
     let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
-    let flusher = crate::governance::spawn_budget_flusher(gov.clone(), shutdown_rx, None);
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-
-    crate::config::limits::install(&limits(3_600_000));
-    // The wait already running ends within 20 ms; the one after it is an hour.
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-
+    let mut flusher = std::pin::pin!(crate::governance::run_budget_flusher(
+        gov.clone(),
+        shutdown_rx,
+        None,
+        None,
+        None,
+    ));
+    let millis = std::time::Duration::from_millis;
     let cost = flat_cost(1);
     let key = sample_key("k_live_interval", "h_live_interval");
-    for _ in 0..3 {
-        assert!(gov.try_admit(&cost, &key, "", 1_700_000_000).is_ok());
-    }
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     let durable = || async {
         records
             .ledger()
@@ -6913,12 +6910,33 @@ async fn applied_flush_interval_scenario(guard: &LimitsGuard) {
             .unwrap()
             .requests
     };
+    assert!(gov.try_admit(&cost, &key, "", 1_700_000_000).is_ok());
+    assert!(tokio::time::timeout(millis(150), &mut flusher)
+        .await
+        .is_err());
     assert_eq!(
         durable().await,
-        0,
-        "the writer kept the interval it started with and flushed on it"
+        1,
+        "the running writer used the original short interval before reload"
+    );
+
+    crate::config::limits::install(&limits(3_600_000));
+    // Allow the wait already in progress on the old interval to complete.
+    assert!(tokio::time::timeout(millis(150), &mut flusher)
+        .await
+        .is_err());
+    for _ in 0..3 {
+        assert!(gov.try_admit(&cost, &key, "", 1_700_000_000).is_ok());
+    }
+    assert!(tokio::time::timeout(millis(400), &mut flusher)
+        .await
+        .is_err());
+    assert_eq!(
+        durable().await,
+        1,
+        "the writer must use the new interval and leave the later spend pending"
     );
     shutdown_tx.send(()).unwrap();
-    flusher.await.unwrap();
-    assert_eq!(durable().await, 3, "the shutdown flush loses nothing");
+    flusher.await;
+    assert_eq!(durable().await, 4, "the shutdown flush loses nothing");
 }

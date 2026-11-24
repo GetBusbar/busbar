@@ -27,19 +27,22 @@
 //! bytes were taken whole, and the re-call answers only what the first could not hold (the
 //! transport's `YIELD_MORE` re-call, in the plane's terms).
 //!
+//! Input frame names in this legacy table describe historical fields. The current plane protocol
+//! is defined in `busbar-plugin-abi`.
+//!
 //! ONE UNIT, ONE KEY. The kernel mints the unit's key and hands it to every op of the unit:
-//! [`ArriveIn::unit`] and [`OnPieceIn::unit`]. The caller's head (target and fields) crosses ONCE,
+//! `ArriveIn::unit` and `OnPieceIn::unit`. The caller's head (target and fields) crosses ONCE,
 //! at `arrive`; a plane keeps what it needs of it keyed by `unit`, and no piece re-sends it.
 //!
 //! THE KERNEL DRIVES THE ROUTE (`BUSBAR-1.6.0.md` Part 3, the plane driver). The kernel keeps the caller's body
 //! and runs its own egress walk. Each attempt starts with an ATTEMPT piece (`FROM_KERNEL`,
-//! [`OnPieceIn::member`], [`OnPieceIn::attempt_no`]); the plane answers with the request bound for
+//! `OnPieceIn::member`, `OnPieceIn::attempt_no`); the plane answers with the request bound for
 //! the far end, its verb and target as explicit fields ([`OnPieceOut::verb`],
 //! [`OnPieceOut::target`]), then its protocol's fields and body. Far-end pieces come back
 //! `FROM_FAR_END`, and the plane's answer may carry a `VERDICT_*` beside the walk's status table.
 //! When a hook is bound, [`slot::PROJECT`] (pure, once per unit) writes the hook kind's own request
 //! view, its prompt view and the body's end user; a request-stage hook's rewrite comes back to it
-//! as [`ProjectIn::rewrite`], which the plane applies to the body ([`ProjectOut::rewritten`]) and
+//! as `ProjectIn::rewrite`, which the plane applies to the body ([`ProjectOut::rewritten`]) and
 //! re-projects. A duplex session's unsolicited output reaches the kernel through the instance's one driver
 //! ticket: `drive` (`PlaneDriveIn`, [`PlaneDriveOut`]) names the ready sessions.
 //!
@@ -119,7 +122,7 @@
 //!
 //! An `arrive` that answers REFUSED states why in its `head.error`: the plane's own words, at most
 //! [`MAX_REFUSAL_TEXT`] bytes. The kernel carries them to the plane's `refusal` as
-//! [`RefusalIn::text`] with `REFUSAL_ARRIVE` and the arrival's claimant protocol, so the caller
+//! `RefusalIn::text` with `REFUSAL_ARRIVE` and the arrival's claimant protocol, so the caller
 //! is answered in the plane's protocol and words:
 //!
 //! 1. The bytes are opaque: the kernel never parses or changes them.
@@ -168,7 +171,7 @@
 //! | `subject_noun`, `admin_noun`, `audit_kind` | tail, same names |
 //! | `signing_domain`, `signing_kid_prefix` | tail, same names |
 //! | `scope_kinds` | tail [`PlaneTail::scope_kinds`] |
-//! | `owned_sections` | tail [`PlaneTail::sections`] |
+//! | `owned_sections` | [`Statement::sections`](crate::abi::mechanism::door::Statement::sections) |
 //! | `billable_classes` | tail [`PlaneTail::billable_classes`]; per-call units name them by index |
 //! | `fee_units` | tail [`PlaneTail::fee_units`] |
 //! | `claims` | snapshot [`PlaneSnapshot::claims`] |
@@ -178,14 +181,14 @@
 //! | `record_kinds` | tail [`PlaneTail::record_kinds`]; [`RecordWrite::kind`] indexes it |
 //! | (new) chained record framing | tail [`PlaneTail::record_chains`] |
 //! | (new) record retention rules (terminal-only vs by age) | tail [`PlaneTail::record_retentions`]; a kind not listed is purged by age |
-//! | (new) refusal statuses per protocol and reason | tail [`PlaneTail::refusal_statuses`]; [`RefusalIn::reason`] |
+//! | (new) refusal statuses per protocol and reason | tail [`PlaneTail::refusal_statuses`]; `RefusalIn::reason` |
 //! | `dispatch_flags` / `DISPATCH_BLOCKS` | DROPPED — a plane never blocks (the design's plugin-ABI section: no blocking on the hot path). Replaced by [`PlaneTail::dispatch_shape`] |
 //! | `required_sections` | Statement: [`SECTION_REQUIRED`](crate::abi::mechanism::door::SECTION_REQUIRED) on a `sections` entry |
-//! | `BuildCtx.host`, `host_ctx` | [`crate::abi::mechanism::lifecycle::OpenIn::host`] |
+//! | `BuildCtx.host`, `host_ctx` | `OpenIn::host` |
 //! | `BuildCtx.config_*` | `OpenIn::settings` (`rate_card`/`fees` stripped) |
 //! | `BuildCtx.resolved_refs_*` | `OpenIn::secrets` |
-//! | `BuildCtx.public_url_*` | [`PlaneOpenIn::public_url`] |
-//! | (new) protocols, `route_cost`, `cli_help` | tail |
+//! | `BuildCtx.public_url_*` | `PlaneOpenIn::public_url` |
+//! | (new) protocol words and their default auth styles, `route_cost`, `cli_help` | tail |
 //! | (new) needs, consumed sections, egress targets | Statement `needs`, [`SECTION_CONSUMED`](crate::abi::mechanism::door::SECTION_CONSUMED); tail [`PlaneTail::egress_targets`] |
 //! | (new) kernel-owned trust keys | tail [`PlaneTail::trust_keys`] |
 //! | (new) the section-level caller-credential refusal | tail [`PlaneTail::caller_credential_refusal`] |
@@ -274,11 +277,11 @@ pub struct Ops {
     /// [`PlaneRefreshOut`]; `drive` is in `PlaneDriveIn`, out [`PlaneDriveOut`]; `cancel` is in
     /// `PlaneCancelIn`, out [`PlaneCancelOut`], and answers a `CANCEL_*` disposition.
     pub head: OpsHead,
-    /// [`slot::ARRIVE`]: in [`ArriveIn`], out [`ArriveOut`].
+    /// [`slot::ARRIVE`]: in `ArriveIn`, out [`ArriveOut`].
     pub arrive: Option<Op>,
-    /// [`slot::ON_PIECE`]: in [`OnPieceIn`], out [`OnPieceOut`].
+    /// [`slot::ON_PIECE`]: in `OnPieceIn`, out [`OnPieceOut`].
     pub on_piece: Option<Op>,
-    /// [`slot::REFUSAL`]: in [`RefusalIn`], out [`RefusalOut`].
+    /// [`slot::REFUSAL`]: in `RefusalIn`, out [`RefusalOut`].
     pub refusal: Option<Op>,
     /// [`slot::SERVE`]: in [`ServeIn`], out [`ServeOut`].
     pub serve: Option<Op>,
@@ -286,9 +289,9 @@ pub struct Ops {
     pub hydrate: Option<Op>,
     /// [`slot::START`]: in `GenIn`, out [`OutHead`].
     pub start: Option<Op>,
-    /// [`slot::PROJECT`]: in [`ProjectIn`], out [`ProjectOut`].
+    /// [`slot::PROJECT`]: in `ProjectIn`, out [`ProjectOut`].
     pub project: Option<Op>,
-    /// [`slot::CATALOG`]: in [`CatalogIn`], out [`CatalogOut`]. A tail addition: a plane that
+    /// [`slot::CATALOG`]: in `CatalogIn`, out [`CatalogOut`]. A tail addition: a plane that
     /// claims no [`CLAIM_CATALOG`] route leaves it `None`.
     pub catalog: Option<Op>,
     /// Optional authenticated route continuation, required by [`TAIL_AUTHENTICATED_ROUTE`].
@@ -374,21 +377,21 @@ const _: () = {
     }
 };
 
-/// [`OnPieceIn::flags`]: the piece completes its frame.
+/// `OnPieceIn::flags`: the piece completes its frame.
 pub const PIECE_END_OF_FRAME: u32 = 1;
-/// [`OnPieceIn::flags`]: no piece follows from this side.
+/// `OnPieceIn::flags`: no piece follows from this side.
 pub const PIECE_LAST: u32 = 1 << 1;
-/// [`OnPieceIn::flags`]: `status_code`/`status_class` are set.
+/// `OnPieceIn::flags`: `status_code`/`status_class` are set.
 pub const PIECE_HAS_STATUS: u32 = 1 << 2;
-/// [`OnPieceIn::flags`], `FROM_FAR_END`: the bytes are a head of the far end's fields that
+/// `OnPieceIn::flags`, `FROM_FAR_END`: the bytes are a head of the far end's fields that
 pub const PIECE_FIELDS: u32 = 1 << 3;
-/// [`OnPieceIn::flags`]: the CATALOGUE-MOVED TICK. With `FROM_KERNEL`, `attempt_no == 0` and no
+/// `OnPieceIn::flags`: the CATALOGUE-MOVED TICK. With `FROM_KERNEL`, `attempt_no == 0` and no
 pub const PIECE_CATALOGUE_MOVED: u32 = 1 << 4;
-/// [`OnPieceIn::flags`]: the REFUSED PIECE. With `FROM_KERNEL`, [`PIECE_LAST`],
+/// `OnPieceIn::flags`: the REFUSED PIECE. With `FROM_KERNEL`, [`PIECE_LAST`],
 pub const PIECE_REFUSED: u32 = 1 << 5;
-/// [`OnPieceIn::flags`], `FROM_FAR_END` with [`PIECE_LAST`]: the far end's answer ended without
+/// `OnPieceIn::flags`, `FROM_FAR_END` with [`PIECE_LAST`]: the far end's answer ended without
 pub const PIECE_CUT: u32 = 1 << 6;
-/// [`OnPieceIn::flags`], `FROM_FAR_END` with [`PIECE_HAS_STATUS`] (the answer's first piece): the
+/// `OnPieceIn::flags`, `FROM_FAR_END` with [`PIECE_HAS_STATUS`] (the answer's first piece): the
 pub const PIECE_FINAL: u32 = 1 << 7;
 
 /// [`OnPieceOut::flags`]: the emitted bytes go to the far end (else to the caller).
@@ -471,7 +474,7 @@ pub const CHAIN_PIPE_SEPARATED: u32 = 2;
 pub const CHAIN_DIGESTS_SCOPE: u32 = 1;
 
 /// THE WIRE REFUSAL CODES: a refusal reason as it crosses the plane ABI ([`RefusalStatus::reason`],
-/// [`RefusalIn::reason`]). Every number is written out and the table is APPEND-ONLY: a code never
+/// `RefusalIn::reason`). Every number is written out and the table is APPEND-ONLY: a code never
 /// changes meaning, and a reason the kernel's vocabulary gains takes the next number here. The
 /// kernel's vocabulary maps to and from it (`reason_code`, [`reason_of`]) by name, derived from
 /// its one table (`caps::ReasonCode`), so a new reason cannot be left off. This crate's tests pin
@@ -701,7 +704,8 @@ pub const fn wire_code(reason: ReasonCode) -> RefusalCode {
     reason.wire()
 }
 
-/// The kernel reason a wire code names, for a reason a plane can state: `None` for a number the
+/// Returns the reason a plane can state. Unknown codes, codes without a mapped reason,
+/// and the kernel-only overdraft ceiling and stale slice reasons yield `None`.
 #[must_use]
 pub const fn reason_of(code: u32) -> Option<ReasonCode> {
     let Some(c) = RefusalCode::of(code) else {
@@ -1326,9 +1330,10 @@ pub struct Claim {
     /// bit refuses the snapshot.
     pub flags: u32,
     /// The protocol a refusal on this route wears before `arrive` has read the arrival: an index
-    /// into [`PlaneTail::protocols`], opaque to the kernel, which carries it from the matched route
-    /// into the refusal's protocol index ([`RefusalIn`]) (the kernel authenticates and sizes a request before the plane
-    /// reads it, and picks no protocol of its own). `0` for a plane with no protocol words.
+    /// into the tail's protocol words, opaque to the kernel, which carries it from the matched
+    /// route into the refusal's protocol index (`RefusalIn`) (the kernel authenticates and sizes
+    /// a request before the plane reads it, and picks no protocol of its own). `0` for a plane
+    /// with no protocol words.
     pub refusal_protocol: u16,
     /// Alignment padding.
     pub _pad: u16,
@@ -1498,7 +1503,7 @@ pub struct ArriveOut {
     /// Short answer: the units `units_buf` needs.
     pub units_needed: u32,
     /// On REFUSED: the plane's own code for why, opaque to the kernel and echoed to `refusal` as
-    /// [`RefusalIn::plane_code`], so the plane renders what its `arrive` decided. Nonzero on
+    /// `RefusalIn::plane_code`, so the plane renders what its `arrive` decided. Nonzero on
     /// REFUSED, `0` on every other outcome.
     pub refusal: u32,
     /// On REFUSED: the status the refusal wears, 400 to 499: an arrive refusal is the caller's
@@ -1658,7 +1663,7 @@ pub struct OnPieceOut {
     /// THE MEMBER WHOSE WAIT THE REFUSAL ANSWERS, stated on the answer to the [`PIECE_REFUSED`]
     /// piece the walk's exhaustion hands ([`TAIL_REFUSED_PIECE`], reason `BreakerOpen`): the ONE
     /// member of the unit's member set the plane may send this unit to (an entry name, as
-    /// [`OnPieceIn::member`] lends it), in the arena; the refusal's `Retry-After` is then that
+    /// `OnPieceIn::member` lends it), in the arena; the refusal's `Retry-After` is then that
     /// member's own cooldown in the set, never the soonest across the set's members (the walk's
     /// figure, which a zero length keeps). Stated on any other answer, or naming no member of the
     /// unit's member set, it is refused: the unit ends as the plane's fault. UTF-8. A tail addition: a
@@ -1694,8 +1699,8 @@ pub struct RefusalOut {
     pub fields_written: u32,
     /// Short answer: the fields `fields_buf` needs.
     pub fields_needed: u32,
-    /// The status number the rendered reply carries, in [`RefusalIn::status`]'s space; the
-    /// transport maps it to its wire. `0` = keep [`RefusalIn::status`].
+    /// The status number the rendered reply carries, in `RefusalIn::status`'s space; the
+    /// transport maps it to its wire. `0` = keep `RefusalIn::status`.
     pub status: u32,
     /// Record writes written to `records_buf`. A tail addition.
     pub records_written: u32,
@@ -1862,7 +1867,7 @@ pub struct ProjectOut {
     /// The body's end user (OLD `CallerIdentity::user`), in whichever field the plane's protocol
     /// spells it, in the arena; NULL = none. The kernel shows it only to a hook granted `user`.
     pub end_user: AbiStr,
-    /// The rewritten body, in the arena, when [`ProjectIn::rewrite`] was given and the plane
+    /// The rewritten body, in the arena, when `ProjectIn::rewrite` was given and the plane
     /// applied it: the body the kernel keeps and re-pushes on every attempt from now on. Empty
     /// (or [`SPAN_ABSENT`]) = not applied. For a rewrite naming messages, that is either:
     /// - a rewrite that does not apply to the unit, a protocol or operation with no conversation to

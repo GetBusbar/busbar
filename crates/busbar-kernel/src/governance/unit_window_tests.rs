@@ -142,12 +142,16 @@ fn a_panicking_unit_gives_its_estimate_back() {
     let at = cell("team", 60);
     let inside = Arc::clone(&windows);
     let held_at = at.clone();
+    struct LostUnit;
+
     let outcome = std::thread::spawn(move || {
         let _hold = inside.reserve(&[leg(&held_at, 100, 0, 70)]).unwrap();
-        panic!("the unit's task is lost");
+        assert_eq!(inside.reserved(&held_at), whole(70));
+        std::panic::panic_any(LostUnit);
     })
     .join();
-    assert!(outcome.is_err());
+    let payload = outcome.expect_err("the worker panics while holding its reservation");
+    assert!(payload.is::<LostUnit>(), "only the intended unwind counts");
     assert_eq!(windows.reserved(&at), Count::ZERO);
 }
 

@@ -119,3 +119,52 @@ fn sync_directory_is_a_successful_no_op_on_windows() {
     sync_directory(&scratch.dir().join("absent")).expect("opens nothing");
     assert_eq!(scratch.names(), ["config.yaml"]);
 }
+
+#[test]
+fn existing_backup_must_match_through_eof() {
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("config.yaml.1.5.5");
+    let mut source = vec![b'x'; 16385];
+    assert!(backup_absent_or_equal(&path, &source).is_ok());
+    fs::write(&path, &source).unwrap();
+    assert!(backup_absent_or_equal(&path, &source).is_ok());
+    assert!(backup_absent_or_equal(&path, &source[..16384])
+        .unwrap_err()
+        .to_string()
+        .contains("holds other bytes"));
+    source.push(b'x');
+    assert!(backup_absent_or_equal(&path, &source)
+        .unwrap_err()
+        .to_string()
+        .contains("holds other bytes"));
+    source.pop();
+    source[8192] = b'y';
+    assert!(backup_absent_or_equal(&path, &source)
+        .unwrap_err()
+        .to_string()
+        .contains("holds other bytes"));
+    let unreadable = scratch.dir().join("directory");
+    fs::create_dir(&unreadable).unwrap();
+    assert!(backup_absent_or_equal(&unreadable, &source)
+        .unwrap_err()
+        .to_string()
+        .contains("cannot read"));
+}
+
+#[test]
+fn failed_directory_sync_reports_the_visible_replacement() {
+    let scratch = Scratch::new();
+    let config = scratch.config("original");
+    let fresh = scratch.dir().join("next");
+    fs::write(&fresh, "replacement").unwrap();
+    let refusal = replace_and_sync(&fresh, &config, |dir| {
+        assert_eq!(dir, scratch.dir());
+        Err(std::io::Error::other("fixture sync failure"))
+    })
+    .unwrap_err()
+    .to_string();
+    assert_eq!(fs::read_to_string(&config).unwrap(), "replacement");
+    assert!(refusal.contains("was replaced"));
+    assert!(refusal.contains("replacement durability is unconfirmed"));
+    assert!(refusal.contains("fixture sync failure"));
+}

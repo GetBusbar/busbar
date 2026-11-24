@@ -12,7 +12,7 @@ A `GET /config/settings` read found the persisted config overlay present but unr
 
 ## How to fix it
 
-Fix or remove the corrupt overlay file to restore durable reads (see BUSBAR-3005 for the boot-time counterpart). Until then this endpoint under-reports the stored root settings.
+Preserve a copy of the existing Store overlay, then repair it or recover a known-good backup to restore durable reads. Remove it only deliberately after reconciling the lost overrides and deletion tombstones against config.yaml: removal can resurrect deleted hooks or groups (see BUSBAR-3003). Until recovery, this endpoint under-reports the stored root settings.
 
 ---
 

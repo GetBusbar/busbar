@@ -410,7 +410,7 @@ pub fn moved_advanced_line(old: &str, carried: bool) -> String {
 /// (`block_private_addresses: true`) where it is meant.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Destinations {
-    /// `advanced.block_private_addresses`.
+    /// `outbound.block_private_addresses`.
     pub block_private_addresses: bool,
     /// `security.blocked_metadata_hosts`: extra refusals inside the one guard.
     pub blocked: Vec<String>,

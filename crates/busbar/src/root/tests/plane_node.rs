@@ -130,7 +130,14 @@ async fn one_arrival_reading_spells_both_the_figures_the_loop_asks_for() {
 
 #[tokio::test]
 async fn two_units_of_one_second_are_ordered_by_the_monotonic_stamp() {
-    let node = Node::new();
+    struct FixedClock;
+    impl busbar_kernel::Clock for FixedClock {
+        fn now(&self) -> u64 {
+            EPOCH * 1_000
+        }
+    }
+
+    let node = Node::with_clock(Arc::new(FixedClock));
     let taken: Vec<Arrived> = (0..4).map(|_| node.checked_arrived().unwrap()).collect();
 
     for pair in taken.windows(2) {
@@ -144,10 +151,8 @@ async fn two_units_of_one_second_are_ordered_by_the_monotonic_stamp() {
     }
 
     assert!(
-        taken
-            .iter()
-            .all(|a| a.secs() == taken[0].secs() || a.secs() == taken[0].secs() + 1),
-        "the four were taken within a second of each other"
+        taken.iter().all(|a| a.secs() == EPOCH),
+        "all four readings belong to the same wall second"
     );
 
     assert_ne!(taken[0].mono(), taken[0].secs());

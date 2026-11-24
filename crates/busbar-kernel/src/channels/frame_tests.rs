@@ -77,6 +77,12 @@ fn sse_events_split_across_reads_and_crlf_lines_are_whole() {
     assert!(framer.push(b"data: he").unwrap().is_empty());
     assert!(framer.push(b"llo\r\n").unwrap().is_empty());
     assert_eq!(texts(framer.push(b"\r\n").unwrap()), ["hello"]);
+}
+
+#[test]
+fn sse_drops_pending_event_data_at_end_of_input() {
+    let mut framer = funded_framer(Framing::Sse);
+    assert!(framer.push(b"data: pending\r\n").unwrap().is_empty());
     assert_eq!(
         framer.finish().unwrap(),
         None,
@@ -151,4 +157,27 @@ fn framing_refuses_general_exhaustion_without_consuming_the_reply_reserve() {
     assert_eq!(process.used().bytes, UNIT_BYTES);
     drop((held, protected, framer));
     assert_eq!(process.used(), Claim::default());
+}
+
+#[test]
+fn sse_dispatches_on_bare_cr_and_consumes_the_lf_of_a_split_crlf() {
+    let mut framer = funded_framer(Framing::Sse);
+    assert_eq!(texts(framer.push(b"data:first\r\r").unwrap()), ["first"]);
+    assert!(framer.push(b"\ndata:second\r").unwrap().is_empty());
+    assert_eq!(
+        texts(framer.push(b"\ndata:line\r\r").unwrap()),
+        ["second\nline"]
+    );
+}
+
+#[test]
+fn maximum_ndjson_payload_accepts_split_crlf_but_counts_a_final_bare_cr() {
+    let payload = vec![b'x'; MAX_MESSAGE];
+    let mut framer = funded_framer(Framing::Ndjson);
+    assert!(framer.push(&payload).unwrap().is_empty());
+    assert!(framer.push(b"\r").unwrap().is_empty());
+    assert_eq!(framer.push(b"\n").unwrap()[0].as_ref(), payload.as_slice());
+    assert!(framer.push(&payload).unwrap().is_empty());
+    assert!(framer.push(b"\r").unwrap().is_empty());
+    assert_eq!(framer.finish(), Err(Overlong));
 }

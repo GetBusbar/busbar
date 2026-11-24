@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-3160
 
 ## What it means
 
-At `check`, a plugin instance declared an endpoint busbar would dial without TLS (a TCP, `http://` or unix-socket destination with no TLS) and the instance has no `insecure_transport` acceptance for it. busbar 1.6.0 connects only over verified TLS and nothing is exempt, not loopback and not unix sockets. The configuration is refused before any connection is opened.
+At `check`, a plugin instance declared an endpoint busbar would dial without TLS (a TCP, `http://` or unix-socket destination with no TLS) and the instance has no `insecure_transport` acceptance for it. Verified TLS is the default. Plaintext requires the instance's explicit acceptance even for loopback and unix sockets; `accept: unverified_tls` alone does not admit plaintext. The configuration is refused before any connection is opened.
 
 ## How to fix it
 

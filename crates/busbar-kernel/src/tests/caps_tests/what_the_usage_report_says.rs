@@ -43,6 +43,12 @@ fn a_report_hands_back_the_lines_it_was_given() {
     assert_eq!(usage.lines()[1].class, MeterClassId::new("seconds"));
     assert_eq!(usage.total(), 912);
     assert!(!usage.is_estimated());
+    let mut mixed = lines;
+    mixed[1].estimated = true;
+    let usage = Usage::report(&Grant::<Consumption>::mint(&k), mixed.clone()).unwrap();
+    assert!(usage.is_estimated());
+    assert_eq!(usage.lines(), mixed);
+    assert_eq!(usage.total(), 912);
 }
 
 #[test]

@@ -208,7 +208,7 @@ diagnostics! {
     CONFIG_OVERLAY_CORRUPT_REFUSE_WRITE = 3003, Config, Actionable, "config-overlay-corrupt-refuse-write", "1.6.0", false,
         "Config overlay unreadable/corrupt on apply (refusing to overwrite)",
         "An admin apply tried to read-modify-write the config overlay but found the existing overlay present yet unreadable/corrupt, so busbar REFUSED to overwrite it — a blind overwrite would drop the hook AND group deletion tombstones every section carries and could resurrect a deleted item. This apply was NOT persisted.",
-        "Fix or remove the corrupt Store overlay (or restore it from backup) to restore durability, then re-apply. Until then admin config mutations cannot be persisted (they are refused, not silently lost).";
+        "Preserve a copy of the existing Store overlay, then repair it or recover a known-good backup before re-applying. Check that the recovered overrides and deletion tombstones are intact. Remove the overlay only deliberately after reconciling the lost overrides and tombstones against config.yaml: removal can resurrect deleted hooks or groups. Until recovery, admin config mutations are refused rather than persisted.";
 
     /// A read-modify-write apply found the overlay written by a NEWER busbar; refuses to overwrite it.
     CONFIG_OVERLAY_VERSION_TOO_NEW_RMW = 3004, Config, Actionable, "config-overlay-version-too-new-rmw", "1.6.0", false,
@@ -258,11 +258,11 @@ diagnostics! {
         "A member set's members span more than one upstream protocol, so cross-protocol failover within the set translates requests and replies via busbar's internal representation (IR) and may not preserve every provider-specific feature. Advisory: the set is valid and serves, but mixed protocols carry a fidelity caveat.",
         "None required if intentional. If a feature is being lost across failover, split the set so each member set is single-protocol, keeping cross-protocol members in a fallback tier rather than the same failover set.";
 
-    /// A rate_card entry prices a lane at all-zero across every tier: it meters as FREE and uncapped.
+    /// All configured usage rates for the lane are zero.
     CONFIG_RATE_CARD_ALL_ZERO = 3020, Config, Actionable, "config-rate-card-all-zero", "1.6.0", false,
-        "rate_card entry prices a lane at ALL ZERO (metered as free, uncapped)",
-        "A lane has a `rate_card` entry present but every tier (input, output, cache_read, cache_write) is zero, so its token usage prices to $0: budget-group `budget:` limits never accrue token cost against it and it is effectively uncapped on spend. This is LEGAL (a deliberately free lane is a valid choice, e.g. a self-hosted upstream), so it is a WARNING, not a boot error — but an accidental all-zero entry (a paste of the completeness stub left unfilled) silently under-bills every request to that lane.",
-        "If the lane is intentionally free, ignore this. Otherwise fill in the lane's `rate_card` rates (micro-units per token) so its usage prices and counts against any `budget:` limit.";
+        "All configured usage rates for this lane are zero",
+        "Usage at these rates contributes zero usage-based cost. Configured request fees can still accrue against a budget, and request and usage limits still apply.",
+        "If zero usage-based cost is intentional, keep these rates. Otherwise set the lane's declared class rates in its rate card.";
 
     /// A configured lane lacks rates for declared billable classes; startup continues with a warning.
     CONFIG_RATE_CARD_MISSING = 3026, Config, Actionable, "config-rate-card-missing", "1.6.0", false,
@@ -295,7 +295,7 @@ diagnostics! {
         "If a removed entry reached an instance credential endpoint, move that workload to workload-identity federation (IRSA, AKS workload identity, GKE workload identity federation) through a projected token file.";
 
     /// Two admitted planes declare one protocol word; the deployment is refused at admission.
-    CONFIG_PROTOCOL_WORD_SHARED = 3412, Config, Fatal, "protocol-word-shared-by-two-planes", "1.6.0", false,
+    CONFIG_PROTOCOL_WORD_SHARED = 3412, Config, Fatal, "dialect-word-shared-by-two-planes", "1.6.0", false,
         "A protocol word is declared by two loaded planes",
         "Two admitted planes declare the same upstream protocol word (the protocol a `providers:` entry speaks), so the entry could not be given to one of them. The message names the word and both planes. It is refused at startup, on `--validate` and on a configuration reload, even when no entry or registration uses the word.",
         "Load only one of the two planes, or install a plane image that does not declare the word, then restart.";
@@ -346,7 +346,7 @@ diagnostics! {
     CONFIG_OPEN_ADMIN_MINT = 3012, Config, Actionable, "config-open-admin-mint", "1.6.0", false,
         "auth.chain names `keys` with an empty admin_auth (refused: no admin credential can mint a key)",
         "The auth chain names the built-in `keys` verifier while `auth.admin_auth` is explicitly empty. 1.6.0 has no open admin posture, so the config is refused: an empty admin chain identifies no one, and no admin credential could mint a key.",
-        "Delete the auth.admin_auth line to use the default chain [<operator>, keys], where <operator> is the name of your identity-providers entry for the first-party plugin that states the operator credential (its `module:` is the name that plugin's own documentation gives). Give that entry `settings: {sha256: \"<digest>\"}`, where <digest> is the SHA-256 of your operator bearer secret as 64 lower-case hex characters. To mint a token and its digest: `token=$(openssl rand -base64 32); printf %s \"$token\" | openssl dgst -sha256 -r | cut -d' ' -f1`. Keep the token as a secret and send it as `Authorization: Bearer` followed by the token. Or list the admin providers you use in auth.admin_auth.";
+        "Delete the auth.admin_auth line to use the default chain `[<operator>, keys]`, where `<operator>` is the name of your identity-providers entry for the first-party plugin that states the operator credential (its `module:` is the name that plugin's own documentation gives). Give that entry `settings: {sha256: \"<digest>\"}`, where `<digest>` is the SHA-256 of your operator bearer secret as 64 lower-case hex characters. To mint a token and its digest: `token=$(openssl rand -base64 32); printf %s \"$token\" | openssl dgst -sha256 -r | cut -d' ' -f1`. Keep the token as a secret and send it as `Authorization: Bearer` followed by the token. Or list the admin providers you use in auth.admin_auth.";
 
     /// An auth plugin states the operator credential but is not first-party; nothing references it.
     CONFIG_OPERATOR_INERT = 3030, Config, Actionable, "config-operator-inert", "1.6.0", false,
@@ -499,7 +499,7 @@ diagnostics! {
         "Nothing emits this code.";
 
     /// The core token issuer's expired-record sweep failed; retried on the next tick. Warn-once (latched, transition-only).
-    ISSUER_SWEEP_FAILED = 4023, Auth, BenignRecurring, "issuer-sweep-failed", "1.6.0", false,
+    ISSUER_SWEEP_FAILED = 4023, Auth, BenignRecurring, "oauth-as-sweep-failed", "1.6.0", false,
         "Token issuer expired-record sweep failed (retrying next tick)",
         "The core token issuer's sweep of expired records failed for a tick — typically a transient store hiccup — so busbar retries on the next tick. Expired records simply linger until a sweep succeeds. Warned once on entry to the failing state; recurrence logs at debug so a persistent store problem cannot spam.",
         "None if it clears on the next tick. Sustained failures indicate a token issuer store problem worth investigating; expired records accumulate until a sweep succeeds.";
@@ -511,7 +511,7 @@ diagnostics! {
         "Nothing emits this code.";
 
     /// The core token issuer has no configured signing_key, so an EPHEMERAL ES256 key was generated at boot. Lives in `appbuild.rs`, but the subject is auth & identity (token signing), so it is a 4000 code.
-    ISSUER_EPHEMERAL_SIGNING_KEY = 4025, Auth, Actionable, "issuer-ephemeral-signing-key", "1.6.0", false,
+    ISSUER_EPHEMERAL_SIGNING_KEY = 4025, Auth, Actionable, "oauth-as-ephemeral-signing-key", "1.6.0", false,
         "The token issuer generated an ephemeral ES256 signing key (tokens die on restart)",
         "The core token issuer has no `signing_key` configured, so busbar generated an EPHEMERAL ES256 key at boot. Every token this deployment issues is signed with that in-memory key and stops verifying the moment the process restarts, because a new key is generated on the next boot. Acceptable only for a trial or local development.",
         "Set the issuer section's `signing_key` to a durable key reference before relying on issued tokens across restarts. Until then, every restart invalidates all outstanding tokens the issuer signed.";
@@ -628,11 +628,11 @@ diagnostics! {
         "During a /metrics scrape, reading a group budget bucket's ledger from the store failed, so busbar skips that bucket's gauges for this scrape and continues. Per-bucket, per-scrape.",
         "None — self-heals on the next scrape. Sustained failures indicate a governance-store problem.";
 
-    /// A plugin fetch missed on reload; busbar kept the current on-disk artifact. Boot/reload notice. Lives in `appbuild.rs`, but the subject is the plugin loader, so it is a 6000 code.
+    /// A plugin fetch missed on reload. Boot/reload notice. Lives in `appbuild.rs`, but the subject is the plugin loader, so it is a 6000 code.
     PLUGINS_FETCH_RELOAD_MISS = 6001, Plugins, Actionable, "plugins-fetch-reload-miss", "1.6.0", false,
-        "plugins.fetch missed on reload (keeping the current artifact)",
-        "During a reload, fetching a pinned plugin artifact missed (the source did not return a usable download for the pinned spec), so busbar kept the artifact already on disk and continued the reload. The running plugin is unchanged; the intended refresh did not land.",
-        "Check the plugin source (registry/URL) and the pinned spec for the named artifact — a transient fetch miss self-heals on the next reload, a persistent one means the pin no longer resolves. busbar keeps serving the current artifact until a fetch succeeds.";
+        "plugins.fetch missed on reload",
+        "A plugin fetch missed during reload. The fetch miss is a warning. A failed download leaves any existing artifact in place. If the artifact was absent, the failed download does not supply it.",
+        "Check the plugin source (registry/URL) and any configured pin for the named artifact, then retry the reload.";
 
     /// A plugin is present in the directory but not loaded because the trust policy skips it. Lives in `preflight.rs`, but the subject is plugin trust, so it is a 6000 code.
     PLUGIN_SKIPPED_TRUST_POLICY = 6002, Plugins, Actionable, "plugin-skipped-trust-policy", "1.6.0", false,
@@ -1070,7 +1070,7 @@ diagnostics! {
     ADMIN_AUTH_CHAIN_EMPTY = 4026, Auth, Actionable, "admin-auth-chain-empty", "1.6.0", false,
         "admin_auth chain is EMPTY (it identifies no one; 1.6.0 has no open admin posture)",
         "An EMPTY admin_auth chain was seen. 1.6.0 has no anonymous admin posture: an empty chain identifies no one, so it admits no admin request and earns no scope. Boot and `busbar --validate` refuse `auth.admin_auth: []`, and the live `PUT /api/v1/admin/admin-auth` refuses an empty chain.",
-        "Delete the auth.admin_auth line to use the default chain [<operator>, keys], where <operator> is the name of your identity-providers entry for the first-party plugin that states the operator credential (its `module:` is the name that plugin's own documentation gives). Give that entry `settings: {sha256: \"<digest>\"}`, where <digest> is the SHA-256 of your operator bearer secret as 64 lower-case hex characters. To mint a token and its digest: `token=$(openssl rand -base64 32); printf %s \"$token\" | openssl dgst -sha256 -r | cut -d' ' -f1`. Keep the token as a secret and send it as `Authorization: Bearer` followed by the token. Or list the admin providers you use in auth.admin_auth.";
+        "Delete the auth.admin_auth line to use the default chain `[<operator>, keys]`, where `<operator>` is the name of your identity-providers entry for the first-party plugin that states the operator credential (its `module:` is the name that plugin's own documentation gives). Give that entry `settings: {sha256: \"<digest>\"}`, where `<digest>` is the SHA-256 of your operator bearer secret as 64 lower-case hex characters. To mint a token and its digest: `token=$(openssl rand -base64 32); printf %s \"$token\" | openssl dgst -sha256 -r | cut -d' ' -f1`. Keep the token as a secret and send it as `Authorization: Bearer` followed by the token. Or list the admin providers you use in auth.admin_auth.";
 
     ADMIN_CREATEKEY_MALFORMED_BODY = 4027, Auth, BenignRecurring, "admin-createkey-malformed-body", "1.6.0", false,
         "create_key request body failed to parse (client 400)",
@@ -1187,7 +1187,7 @@ diagnostics! {
     CONFIG_SETTINGS_OVERLAY_UNREADABLE = 3017, Config, Actionable, "config-settings-overlay-unreadable", "1.6.0", false,
         "Config-settings read found the overlay unreadable/corrupt (reported no root overrides)",
         "A `GET /config/settings` read found the persisted config overlay present but unreadable/corrupt, so it returned an EMPTY set of root overrides. Nothing is mutated, but the response cannot be distinguished from a genuine \"no overrides set\" — the operator's stored single-value overrides may exist on disk yet be absent from this answer.",
-        "Fix or remove the corrupt overlay file to restore durable reads (see BUSBAR-3005 for the boot-time counterpart). Until then this endpoint under-reports the stored root settings.";
+        "Preserve a copy of the existing Store overlay, then repair it or recover a known-good backup to restore durable reads. Remove it only deliberately after reconciling the lost overrides and deletion tombstones against config.yaml: removal can resurrect deleted hooks or groups (see BUSBAR-3003). Until recovery, this endpoint under-reports the stored root settings.";
 
     /// GET /config/settings read the overlay written by a NEWER busbar and reported NO root overrides.
     CONFIG_SETTINGS_OVERLAY_VERSION_TOO_NEW = 3018, Config, Actionable, "config-settings-overlay-version-too-new", "1.6.0", false,
@@ -1223,7 +1223,7 @@ diagnostics! {
     CLI_VALIDATE_PLUGIN_PREFLIGHT_FAILED = 6009, Plugins, Actionable, "cli-validate-plugin-preflight-failed", "1.6.0", false,
         "--validate plugin pre-flight failed (structure, trust, conflict, or store resolution)",
         "`busbar --validate` ran the same plugin pre-flight boot runs — consistency, trust-policy resolution, the three-phase scan of every tarball (structural → trust → conflict), and store resolution — and it FAILED. Because this is the boot pipeline (manifest-only, no dlopen), the same plugin set would fail the plugin half of boot.",
-        "Fix the reported plugin problem: a malformed manifest, a signature/trust-policy rejection, an ABI-floor or version-floor violation, a name/alias conflict, or a `store.module` that names no installed store plugin (the published binary links no store: install a plugin of kind `store` and select it by its name). Re-run `--validate` until it reports `ok`.";
+        "Fix the reported plugin problem: a malformed manifest, a signature/trust-policy rejection, an ABI-floor or version-floor violation, a name/alias conflict, or a `store.module` that names no installed store plugin (the published binary bundles the memory store; durable store backends are external plugins of kind `store`, selected by their installed name). Re-run `--validate` until it reports `ok`.";
 
     /// `--list-plugins` could not build a trust policy from `plugins.trust` — the config is invalid.
     CLI_LIST_PLUGINS_TRUST_INVALID = 6010, Plugins, Actionable, "cli-list-plugins-trust-invalid", "1.6.0", false,
@@ -1392,7 +1392,7 @@ diagnostics! {
         example "<root term>:\n  <members key>:\n    fast: { provider: example-provider }\n  fast: { members: [fast] }",
         detail "<set noun> name 'fast' conflicts with <member noun> name 'fast'; <set nouns> and <member nouns> must have distinct names";
 
-    CONFIG_MEMBER_SET_MEMBERS_INVALID = 3105, Config, Fatal, "config-member-set-members-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_MEMBERS_INVALID = 3105, Config, Fatal, "config-pool-members-invalid", "1.6.0", false,
         "A member set's member list is invalid",
         "A member set has no members, a member written as a mapping names no entry (it writes neither `name` nor the plane's own word for one member), a member's `weight` is 0, a member's `attempt_timeout_ms` is 0 or above the 30-year ceiling, or a member names a registration that is not defined (or whose provider is not). A member set with no routable member answers every request with a misleading 503.",
         "Fix the member the message names under `<root term>.<set>.members:`: name a member registered at the plane's declared member path, use a weight of at least 1 and a positive timeout, or remove the set."
@@ -1400,7 +1400,7 @@ diagnostics! {
         example "<root term>:\n  default:\n    members: [first, secnod]   # typo",
         detail "<set noun> 'default' references unknown <member noun> 'secnod'";
 
-    CONFIG_MEMBER_SET_FAILOVER_INVALID = 3106, Config, Fatal, "config-member-set-failover-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_FAILOVER_INVALID = 3106, Config, Fatal, "config-pool-failover-invalid", "1.6.0", false,
         "A member set's failover block is invalid",
         "`failover.timeout_secs` is 0 (every request would 503 before its first attempt) or above 24 hours, or `failover.exclusions` names something that is not a member of the set (so it benches nothing).",
         "Set `failover.timeout_secs` between 1 and 86400 and list only the set's own members under `failover.exclusions`."
@@ -1408,7 +1408,7 @@ diagnostics! {
         example "<root term>:\n  default:\n    members: [first]\n    failover: { timeout_secs: 0 }",
         detail "<set noun> 'default' failover.timeout_secs must be >= 1; a 0 budget rejects the primary attempt before it runs (every request 503s)";
 
-    CONFIG_MEMBER_SET_ON_EXHAUSTED_INVALID = 3107, Config, Fatal, "config-member-set-on-exhausted-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_ON_EXHAUSTED_INVALID = 3107, Config, Fatal, "config-pool-on-exhausted-invalid", "1.6.0", false,
         "A member set's on_exhausted block is invalid",
         "`on_exhausted` names a fallback member set that does not exist or the set itself, or its `queue.max_ms` is 0 or longer than the set's whole failover budget. Such a setting never engages: the set 503s exactly as if it had no fallback.",
         "Point the `on_exhausted` fallback at a different, defined member set, and keep `queue.max_ms` above 0 and at or below the failover budget (or raise `failover.timeout_secs`)."
@@ -1416,7 +1416,7 @@ diagnostics! {
         example "<root term>:\n  primary:\n    members: [first]\n    on_exhausted: { fallback_<set noun>: backup }   # no such set",
         detail "<set noun> 'primary' on_exhausted references unknown fallback <set noun> 'backup'";
 
-    CONFIG_MEMBER_SET_AFFINITY_INVALID = 3108, Config, Fatal, "config-member-set-affinity-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_AFFINITY_INVALID = 3108, Config, Fatal, "config-pool-affinity-invalid", "1.6.0", false,
         "A member set's affinity header name is invalid",
         "`affinity.header_name` must be a valid, non-empty, ASCII HTTP field-name of at most 64 characters; anything else would silently disable session affinity.",
         "Set `affinity.header_name` to a plain header name such as `x-session-id`, or remove the affinity block."
@@ -1424,7 +1424,7 @@ diagnostics! {
         example "<root term>:\n  default:\n    members: [first]\n    affinity: { mode: header, header_name: \"\" }",
         detail "<set noun> 'default' affinity.header_name must not be empty (an empty HTTP header field-name silently disables session affinity)";
 
-    CONFIG_MEMBER_SET_FALLBACK_CYCLE = 3109, Config, Fatal, "config-member-set-fallback-cycle", "1.6.0", false,
+    CONFIG_MEMBER_SET_FALLBACK_CYCLE = 3109, Config, Fatal, "config-pool-fallback-cycle", "1.6.0", false,
         "Member sets' on_exhausted fallbacks form a cycle",
         "Following the `on_exhausted` fallback from member set to member set leads back to a set already visited. The runtime loop guard would cut the ring on re-entry, so every set in it 503s instead of degrading.",
         "Break the cycle the message prints: point one member set at a set outside the ring, or remove its `on_exhausted`."
@@ -1432,7 +1432,7 @@ diagnostics! {
         example "<root term>:\n  a: { members: [m1], on_exhausted: { fallback_<set noun>: b } }\n  b: { members: [m2], on_exhausted: { fallback_<set noun>: a } }",
         detail "fallback_<set noun> cycle detected: a -> b -> a; on_exhausted fallback chains must not loop — the runtime loop guard terminates a cycle on re-entry, so every <set noun> in the ring 503s instead of degrading. Break the cycle (point one <set noun> at a non-looping <set noun> or remove its on_exhausted)";
 
-    CONFIG_MEMBER_SET_BREAKER_INVALID = 3110, Config, Fatal, "config-member-set-breaker-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_BREAKER_INVALID = 3110, Config, Fatal, "config-pool-breaker-invalid", "1.6.0", false,
         "A member set's circuit-breaker settings are invalid",
         "A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0].",
         "Fix the field the message names under `<root term>.<set>.breaker:`; docs/circuit-breaker.md gives every default."
@@ -1440,7 +1440,7 @@ diagnostics! {
         example "<root term>:\n  default:\n    members: [first]\n    breaker: { base_cooldown_secs: 0 }",
         detail "<set noun> 'default' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off";
 
-    CONFIG_MEMBER_SET_HOOKS_INVALID = 3111, Config, Fatal, "config-member-set-hooks-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_HOOKS_INVALID = 3111, Config, Fatal, "config-pool-hooks-invalid", "1.6.0", false,
         "A member set's hook list is invalid",
         "A member set's `hooks:` list names a hook that is not defined under top-level `hooks:`, names a tap (only a gate can influence routing), or names a built-in ordering strategy this binary was built without.",
         "Define the hook under top-level `hooks:`, use a gate, or name a strategy this build carries (`busbar --help` lists the build's features)."
@@ -1960,13 +1960,13 @@ diagnostics! {
     /// RETIRED in 1.6.0: nothing emits it. A plaintext dial that is not admitted is refused at the dial as BUSBAR-5051.
     CONFIG_PLAINTEXT_NOT_ADMITTED = 3141, Config, Actionable, "config-plaintext-not-admitted", "1.6.0", true,
         "Plaintext is not admitted to this destination — RETIRED",
-        "RETIRED. Nothing emits this code: plaintext is no longer admitted by a `plaintext: true` destination entry, and a cleartext dial to a destination that is neither loopback nor covered by the instance's `insecure_transport: { accept: plaintext }` is refused at the dial as BUSBAR-5051 (verdict `plaintext`). A declared endpoint that needs plaintext without that acceptance is refused at load as BUSBAR-3160.",
+        "RETIRED. Nothing emits this code: plaintext is no longer admitted by a `plaintext: true` destination entry, and a cleartext dial without the instance's `insecure_transport: { accept: plaintext }` (including loopback) is refused at the dial as BUSBAR-5051 (verdict `plaintext`). A declared endpoint that needs plaintext without that acceptance is refused at load as BUSBAR-3160.",
         "Nothing emits this code. See BUSBAR-5051 and BUSBAR-3160.";
 
     /// A plugin instance declares an endpoint that would be dialled without TLS and has no `insecure_transport` acceptance.
     CONFIG_PLAINTEXT_ENDPOINT_REFUSED = 3160, Config, Fatal, "config-plaintext-endpoint-refused", "1.6.0", false,
         "A plugin instance would connect without TLS",
-        "At `check`, a plugin instance declared an endpoint busbar would dial without TLS (a TCP, `http://` or unix-socket destination with no TLS) and the instance has no `insecure_transport` acceptance for it. busbar 1.6.0 connects only over verified TLS and nothing is exempt, not loopback and not unix sockets. The configuration is refused before any connection is opened.",
+        "At `check`, a plugin instance declared an endpoint busbar would dial without TLS (a TCP, `http://` or unix-socket destination with no TLS) and the instance has no `insecure_transport` acceptance for it. Verified TLS is the default. Plaintext requires the instance's explicit acceptance even for loopback and unix sockets; `accept: unverified_tls` alone does not admit plaintext. The configuration is refused before any connection is opened.",
         "Turn on TLS for the connection and make the server's certificate verifiable (a CA under `outbound.tls.trust_anchors`, or a pin under `outbound.tls.destinations`); or, if verified TLS is not possible, add `insecure_transport: { accept: plaintext, reason: \"<why this is acceptable>\" }` to the instance's block.";
 
     /// A plane seat or plugin instance runs with an `insecure_transport` acceptance.
@@ -2015,7 +2015,7 @@ diagnostics! {
     /// An outbound dial was refused (destination guard, plaintext rule or trust store).
     EGRESS_DIAL_REFUSED = 5051, Proxy, BenignRecurring, "egress-dial-refused", "1.6.0", false,
         "An outbound dial was refused",
-        "busbar refused an outbound connection: the destination guard refused the host or an address it answered, plaintext was not admitted to it (verdict `plaintext`: neither loopback nor covered by the instance's `insecure_transport: { accept: plaintext }`), or no trust anchor applies (BUSBAR-3140). The line carries the verdict, the class, the host, the owning plugin and need; it is rate-limited per host and reason, and each refusal writes one `egress.dial_refused` audit record.",
+        "busbar refused an outbound connection: the destination guard refused the host or an address it answered, plaintext was not admitted to it (verdict `plaintext`: not covered by the instance's `insecure_transport: { accept: plaintext }`, even on loopback), or no trust anchor applies (BUSBAR-3140). The line carries the verdict, the class, the host, the owning plugin and need; it is rate-limited per host and reason, and each refusal writes one `egress.dial_refused` audit record.",
         "For a private registration target, set allow_private on that declared registration. Configured provider reach applies only to its own selected base/token origins. Use TLS and configure its CA under outbound.tls when needed; metadata and strict OPEN_WEB checks remain enforced.";
 
     /// The host's own outbound framer could not render the request before any answer.
@@ -2039,7 +2039,7 @@ diagnostics! {
     /// An outbound TLS handshake failed certificate or key-pin verification.
     EGRESS_TLS_VERIFICATION_FAILED = 5047, Proxy, Actionable, "egress-tls-verification-failed", "1.6.0", false,
         "An outbound TLS connection failed verification",
-        "The far end's certificate did not verify: unknown issuer, wrong host name, expired, or a key that is not the pinned one. The line and the `egress.tls_verification_failed` audit record carry the dialled host, the `outbound.tls.destinations` entries that matched, the fingerprints of the operator anchors in force, and the reason; never the certificate body. busbar never skips verification.",
+        "The far end's certificate did not verify: unknown issuer, wrong host name, expired, or a key that is not the pinned one. The line and the `egress.tls_verification_failed` audit record carry the dialled host, the `outbound.tls.destinations` entries that matched, the fingerprints of the operator anchors in force, and the reason; never the certificate body. Certificate verification is required by default. An instance may explicitly accept `unverified_tls` through a valid `insecure_transport` block (BUSBAR-3162 and BUSBAR-3163); that acceptance applies only to its own connections.",
         "List the CA that issued the server's certificate under `outbound.tls.destinations` for that host (or `trust_anchors` for a corporate root), fix the server's certificate, or update the pin.";
 
     /// A process that owned an unpublished first start could not retire its writer on exit; the next start waits the stall window.

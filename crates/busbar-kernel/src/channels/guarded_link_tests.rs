@@ -104,6 +104,42 @@ async fn serial_asks_retain_metadata_and_move_waiting_payload_only_once() {
 }
 
 #[test]
+fn saturated_link_keeps_the_writer_cell_for_its_waiting_serial_ask() {
+    for detach in [false, true] {
+        let process = ChannelBudget::new();
+        let instance = process.instance();
+        let unit = instance.unit();
+        let budget = instance.link();
+        let (link, mut queue) = Link::new(true, Framing::Ndjson, budget.clone());
+        assert!(link.attach(1));
+        assert!(link.attach(2));
+        link.send(1, &unit, b"first", true).unwrap();
+        drop(queue.try_recv().unwrap());
+        link.send(2, &unit, b"second", true).unwrap();
+        for _ in 0..62 {
+            link.send(2, &unit, b"fill", false).unwrap();
+        }
+        let reply = ReplyStorage::new(&unit).unwrap();
+        link.send_owned(2, reply.into_write(24..25, &budget).unwrap())
+            .unwrap();
+        assert_eq!(unit.used().messages, 64);
+        assert_eq!(queue.capacity(), 1);
+        if detach {
+            link.detach(1, false);
+        } else {
+            link.finished(1);
+        }
+        for _ in 0..63 {
+            drop(queue.try_recv().unwrap());
+        }
+        assert_eq!(queue.try_recv().unwrap().as_bytes(), b"second");
+        assert!(queue.try_recv().is_err());
+        link.finished(2);
+        assert_eq!(process.used(), Claim::default());
+    }
+}
+
+#[test]
 fn foreign_destination_and_ended_generation_drop_without_publication() {
     let process = ChannelBudget::new();
     let instance = process.instance();

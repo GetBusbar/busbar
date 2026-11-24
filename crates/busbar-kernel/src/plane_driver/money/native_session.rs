@@ -40,15 +40,15 @@ impl NativeRequestMoney {
         if parts.disposition != Disposition::Running {
             return Err(NativeAttemptError::Binding);
         }
-        let mut session = parts.session.clone().unwrap_or_else(|| UsagePartition {
+        let mut session = parts.session.take().unwrap_or_else(|| UsagePartition {
             lane: parts.session_origin.lane.clone(),
             provider: parts.session_origin.provider.clone(),
             classes: BTreeMap::new(),
         });
         let mut rounded = false;
+        let declared = declaration.declaration();
         for report in usage.last() {
-            declaration
-                .declaration()
+            declared
                 .validate_session_class(&report.class)
                 .map_err(|_| NativeAttemptError::Usage)?;
             let index = open
@@ -67,6 +67,12 @@ impl NativeRequestMoney {
             }
             if open.money.fee.is_fee(index) {
                 continue;
+            }
+            if report.source != SRC_ESTIMATED
+                && !quantity.is_zero()
+                && open.observation_classes.contains(&index)
+            {
+                return Err(NativeAttemptError::Usage);
             }
             // The class's name is the checkpoint's own declared one, shared: a report copies none.
             let Some(class) = parts.declared_classes.get(&*report.class) else {
@@ -94,7 +100,7 @@ impl NativeRequestMoney {
             .any(|partition| partition.has_bill());
         let counted = crate::plane_driver::port_money::unit_counts(usage, &open.money.classes);
         if !counted.dropped.is_empty() {
-            return Err(NativeAttemptError::Binding);
+            return Err(NativeAttemptError::Usage);
         }
         // The entire batch has been validated. Retain fee evidence even if publishing incurred
         // quantity facts refuses; publish_incurred keeps the complete successor for terminal custody.
@@ -112,6 +118,9 @@ impl NativeRequestMoney {
                 .get(&self.request.unit())
                 .ok_or(NativeAttemptError::Unavailable)?;
             self.check_open(open)?;
+            if !open.session && !open.live {
+                return Ok(Checkpoint::Continue);
+            }
             // Selected child/max-budget activation remains unavailable until its typed budget
             // projection is connected; never fall through to the legacy single-lane calculation.
             if open.spend_ceiling_micros.is_some() {

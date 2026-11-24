@@ -106,7 +106,8 @@ pub fn read(value: &Value) -> Result<Envelope, Invalid> {
         });
     };
 
-    let echo = match obj.get(&"id") {
+    let id = obj.get(&"id");
+    let echo = || match id {
         Some(id) if is_legible_id(id) => id.clone(),
         _ => Value::new(),
     };
@@ -115,21 +116,22 @@ pub fn read(value: &Value) -> Result<Envelope, Invalid> {
         return Err(Invalid {
             code: INVALID_REQUEST,
             message: "`jsonrpc` is required and must be exactly \"2.0\".",
-            id: echo,
+            id: echo(),
         });
     }
     let Some(method) = obj.get(&"method").and_then(Value::as_str) else {
         return Err(Invalid {
             code: INVALID_REQUEST,
             message: "`method` is required and must be a string.",
-            id: echo,
+            id: echo(),
         });
     };
-    let method = method.to_string();
 
-    match obj.get(&"id") {
+    match id {
 
-        None => Ok(Envelope::Notification { method }),
+        None => Ok(Envelope::Notification {
+            method: method.to_owned(),
+        }),
 
         Some(id) if id.is_null() => Err(Invalid {
             code: INVALID_REQUEST,
@@ -141,7 +143,7 @@ pub fn read(value: &Value) -> Result<Envelope, Invalid> {
         }),
         Some(id) if is_legible_id(id) => Ok(Envelope::Request {
             id: id.clone(),
-            method,
+            method: method.to_owned(),
         }),
 
         Some(_) => Err(Invalid {
@@ -349,19 +351,21 @@ fn numeric_id(number: &Value) -> (bool, String, String) {
     let unsigned = text.strip_prefix('-').unwrap_or(&text);
     let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
     let fraction_len = mantissa.split_once('.').map_or(0, |(_, f)| f.len());
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-    let significant = digits.trim_start_matches('0');
-    if significant.is_empty() {
+    let mut digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let leading = digits.len() - digits.trim_start_matches('0').len();
+    if leading == digits.len() {
         return (false, String::new(), "0".to_owned());
     }
-    let normalized = significant.trim_end_matches('0');
-    let trailing = significant.len() - normalized.len();
+    let end = digits.trim_end_matches('0').len();
+    let trailing = digits.len() - end;
+    digits.truncate(end);
+    digits.drain(..leading);
     let shift = shifted_exponent(
         exponent,
         fraction_len > trailing,
         fraction_len.abs_diff(trailing),
     );
-    (negative, normalized.to_owned(), shift)
+    (negative, digits, shift)
 }
 
 /// Add the mantissa's bounded digit offset in linear time, even for enormous exponents.

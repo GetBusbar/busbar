@@ -139,3 +139,35 @@ fn cumulative_counter_rollover_preserves_window_counts() {
     window.push(12, true);
     assert_eq!(window.outcomes_in_window(12, 2), (2, 1));
 }
+
+#[test]
+fn a_failure_queued_during_recovery_applies_its_window_sample_after_recovery() {
+    use super::{BreakerCell, BreakerCfg, BreakerState, FailureEffect};
+
+    let cell = BreakerCell::new();
+    let mut cfg = BreakerCfg::default();
+    cfg.trip.min_requests = 1;
+    cfg.trip.threshold = 1.0;
+    let now = 100;
+    assert!(cell.hard_down(now - 1, 1));
+    let transition = cell.transition_guard();
+
+    std::thread::scope(|scope| {
+        let failure = scope.spawn(|| cell.record_failure(now, &cfg, None, 3600));
+        let start = std::time::Instant::now();
+        while cell.err_count() == 0 && start.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::yield_now();
+        }
+        let counted = cell.err_count() == 1;
+        cell.close_locked();
+        drop(transition);
+
+        assert!(counted, "the worker did not report the failure");
+        assert_eq!(
+            failure.join().expect("worker panicked"),
+            FailureEffect::Tripped
+        );
+        assert!(matches!(cell.state(), BreakerState::Open { .. }));
+        assert_eq!(cell.outcomes_in_window(now, 1), (1, 1));
+    });
+}

@@ -68,10 +68,7 @@ pub enum Signal {
     /// consumer, which is not wired yet.
     RoutingPolicy,
 
-    /// Output token count: the unit's reported output units, projected onto the `response`
-    /// stage tap. Present when the tap has read a usage by the time that stage fires (every
-    /// buffered answer); absent on a stream still flowing at head time and on a transfer that
-    /// reported no usage.
+    /// Retired output-token signal. Its slot remains reserved for compatibility.
     ResponseUnitsOut,
     /// The plane's routing-cost recipe and this candidate's prices. Repeated scalar entries
     /// form the typed stream described by [`route_cost`], over the existing signal array.
@@ -300,12 +297,12 @@ impl SignalBag {
         self.0.len()
     }
 
-    /// Insert one signal's value. Optional telemetry is computed only when requested; the
+    /// Append a requested signal value. Repeated signals retain push order.
     pub fn push(&mut self, signal: Signal, value: SignalValue) {
         self.0.push((signal, value));
     }
 
-    /// Read back a previously-pushed value (test/debug convenience; the wire never round-trips
+    /// Read the first value pushed for a signal.
     pub fn get(&self, signal: Signal) -> Option<&SignalValue> {
         self.0.iter().find(|(s, _)| *s == signal).map(|(_, v)| v)
     }
@@ -321,6 +318,26 @@ impl SignalBag {
     }
 }
 
+/// A repeated signal's values, written in push order directly into the output sequence.
+struct RepeatedSignal<'a> {
+    signal: Signal,
+    count: usize,
+    bag: &'a SignalBag,
+}
+
+impl Serialize for RepeatedSignal<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.count))?;
+        for (signal, value) in self.bag.iter() {
+            if *signal == self.signal {
+                seq.serialize_element(value)?;
+            }
+        }
+        seq.end()
+    }
+}
+
 impl Serialize for SignalBag {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -329,19 +346,28 @@ impl Serialize for SignalBag {
         use serde::ser::SerializeMap;
         // A signal pushed more than once (the routing-cost recipe) is one key whose value is the
         // array of its values in push order, so a last-wins JSON reader loses nothing.
-        let first = |i: usize| !self.0[..i].iter().any(|(s, _)| *s == self.0[i].0);
-        let distinct = (0..self.0.len()).filter(|&i| first(i)).count();
+        let mut counts = [0usize; Signal::ALL.len()];
+        let mut distinct = 0;
+        for (signal, _) in &self.0 {
+            let count = &mut counts[signal.bit() as usize];
+            distinct += usize::from(*count == 0);
+            *count += 1;
+        }
         let mut map = serializer.serialize_map(Some(distinct))?;
-        for i in (0..self.0.len()).filter(|&i| first(i)) {
-            let (signal, value) = &self.0[i];
-            if self.0[i + 1..].iter().any(|(s, _)| s == signal) {
-                let values: Vec<&SignalValue> = self
-                    .0
-                    .iter()
-                    .filter(|(s, _)| s == signal)
-                    .map(|(_, v)| v)
-                    .collect();
-                map.serialize_entry(signal.name(), &values)?;
+        for (signal, value) in &self.0 {
+            let count = std::mem::take(&mut counts[signal.bit() as usize]);
+            if count == 0 {
+                continue;
+            }
+            if count > 1 {
+                map.serialize_entry(
+                    signal.name(),
+                    &RepeatedSignal {
+                        signal: *signal,
+                        count,
+                        bag: self,
+                    },
+                )?;
             } else {
                 map.serialize_entry(signal.name(), value)?;
             }

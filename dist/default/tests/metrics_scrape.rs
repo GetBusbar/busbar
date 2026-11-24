@@ -68,37 +68,41 @@ fn metrics_scrape_is_served_to_the_operator_on_the_admin_listener_only() {
     // The operator's scrape first: it proves the sink serves, so the refusals below are the
     // admin chain's, not a missing route's. The registry is ready once the first snapshot exists;
     // until then the route answers 503, never a body.
-    let deadline = Instant::now() + WAIT;
-    let served = loop {
-        let reply = scrape(node.admin, "/metrics", Some(ADMIN_TOKEN));
-        if reply.status != 503 {
-            break reply;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the operator's scrape never left 503: {}",
-            reply.text()
+    for path in SCRAPE_PATHS {
+        let deadline = Instant::now() + WAIT;
+        let served = loop {
+            let reply = scrape(node.admin, path, Some(ADMIN_TOKEN));
+            if reply.status != 503 {
+                break reply;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the operator's scrape never left 503: {}",
+                reply.text()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert_eq!(
+            served.status,
+            200,
+            "the operator's scrape is served: {}",
+            served.text()
         );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
-    assert_eq!(
-        served.status,
-        200,
-        "the operator's scrape is served: {}",
-        served.text()
-    );
-    assert!(
-        served
-            .header("content-type")
-            .is_some_and(|value| value.starts_with("text/plain; version=0.0.4")),
-        "the operator's scrape is the Prometheus exposition: {:?}",
-        served.header("content-type")
-    );
-    assert!(
-        has_samples(&served),
-        "the operator's scrape carries samples:\n{}",
-        served.text()
-    );
+        assert!(
+            served
+                .header("content-type")
+                .is_some_and(|value| value.starts_with("text/plain; version=0.0.4")),
+            "the operator's scrape is the Prometheus exposition: {:?}",
+            served.header("content-type")
+        );
+        if path == "/metrics" {
+            assert!(
+                has_samples(&served),
+                "the primary scrape carries samples:\n{}",
+                served.text()
+            );
+        }
+    }
 
     let key = node.mint(&json!({ "name": "e2e-metrics-scrape" }));
     for path in SCRAPE_PATHS {
