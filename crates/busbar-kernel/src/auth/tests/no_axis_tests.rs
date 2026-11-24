@@ -829,3 +829,66 @@ fn hosted_login_without_a_signing_key_is_refused() {
     }
     login(&verifier_only).expect("a provider with no browser_login needs no signing key");
 }
+
+/// FINISH-g4 (10): every hosted-login build and bind refusal carries its published code and the
+/// link to its page: `public_url` (BUSBAR-3179), `auth.signing_key` (BUSBAR-3180), a redirect
+/// login with no authorization origin (BUSBAR-3177), and an image or instance that cannot serve the
+/// login (BUSBAR-3178).
+#[test]
+fn every_hosted_login_build_and_bind_refusal_carries_its_published_code() {
+    fn coded(refusal: &str, code: &str) {
+        assert!(
+            refusal.starts_with(&format!(
+                "{code}: identity-providers.corp-sso.browser_login: "
+            )) && refusal.ends_with(&format!(
+                ". See https://getbusbar.com/docs/1.6/errors/{code}"
+            )),
+            "the refusal carries {code} and its page: {refusal}"
+        );
+    }
+
+    let app = app_with(
+        login(&native_hosted_login()).expect("builds"),
+        Some("http://example.com"),
+    );
+    let Err(refusal) = bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN)) else {
+        panic!("an http public_url bound a hosted login");
+    };
+    coded(&refusal, "BUSBAR-3179");
+
+    let mut keyless = native_hosted_login();
+    keyless.signing_key = None;
+    let Err(refusal) = login(&keyless) else {
+        panic!("a browser_login with no signing key built");
+    };
+    coded(&refusal, "BUSBAR-3180");
+
+    let app = app_with(
+        login(&native_hosted_login_with(
+            serde_json::json!({ "client_id": "busbar" }),
+        ))
+        .expect("builds"),
+        Some("https://busbar.example"),
+    );
+    let Err(refusal) = bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN)) else {
+        panic!("a redirect login with no declared origin bound");
+    };
+    coded(&refusal, "BUSBAR-3177");
+
+    let app = app_with(
+        login(&native_hosted_login()).expect("builds"),
+        Some("https://busbar.example"),
+    );
+    let Err(refusal) = bind(&app, &opened(0, M_VERIFY)) else {
+        panic!("an image that declares no login bound");
+    };
+    coded(&refusal, "BUSBAR-3178");
+    let app = app_with(
+        login(&native_hosted_login()).expect("builds"),
+        Some("https://busbar.example"),
+    );
+    let Err(refusal) = bind_native_logins(&app, std::iter::empty()) else {
+        panic!("a method with no opened instance bound");
+    };
+    coded(&refusal, "BUSBAR-3178");
+}
