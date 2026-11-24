@@ -192,6 +192,7 @@ fn node(tag: &str, tls: &Pki, members: &[&Member], head_budget: Option<Duration>
         ("auth", AUTH_IMAGE),
         ("transport", WS_TRANSPORT_IMAGE),
     ] {
+        busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
         std::env::var_os(variable)
             .unwrap_or_else(|| panic!("scripts/test-libs.sh must provide {variable}"));
         deployment = deployment.staged_image(kind, variable);

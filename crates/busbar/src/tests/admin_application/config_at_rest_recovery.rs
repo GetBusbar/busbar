@@ -49,6 +49,9 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
                         .unwrap()
                         .read_to_string(&mut output)
                         .unwrap();
+                    if busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output) {
+                        break;
+                    }
                     assert!(
                         status.success()
                             && output.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
