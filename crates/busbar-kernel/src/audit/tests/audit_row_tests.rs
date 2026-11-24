@@ -735,13 +735,6 @@ const DYNAMIC: &[Dynamic] = &[
         why: "KeyAudit::Mutation's verb",
     },
     Dynamic {
-        file: "busbar-core-admin/src/planeverbs.rs",
-        expr: "format!(\"{audit_kind}.{verb}\")",
-        feeds: &[],
-        listed: &[],
-        why: "a plane admin verb: `<audit_kind>.<verb>`, the noun the plane declares",
-    },
-    Dynamic {
         file: "busbar-core-admin/src/v1/json/handlers.rs",
         expr: "action",
         feeds: &[within(

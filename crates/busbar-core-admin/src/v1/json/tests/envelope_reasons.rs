@@ -395,53 +395,6 @@ async fn kernel_gate_401_carries_reason() {
 }
 
 #[tokio::test]
-async fn plane_refusal_maps_to_core_reason() {
-    use crate::planeverbs::{refusal_response, PlaneVerbError};
-    use busbar_kernel::admin_verbs::PlaneAdminCond;
-    let (status, headers, body) = parts(refusal_response(
-        "tools",
-        "t",
-        PlaneVerbError::ValidationOf("PLUGIN-WORDS".into(), PlaneAdminCond::InvalidConfig),
-    ))
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_envelope(status, &headers, &body, "plane refusal");
-    assert_eq!(body["error"]["code"], "invalid_request");
-    assert_eq!(body["error"]["reason"], "plugin_rejected");
-    assert_eq!(body["error"]["retryable"], false);
-    assert_eq!(body["error"]["details"]["condition"], "invalid_config");
-    let (_, _, body) = parts(refusal_response(
-        "tools",
-        "t",
-        PlaneVerbError::Validation("PLUGIN-WORDS".into()),
-    ))
-    .await;
-    assert_eq!(body["error"]["reason"], "plugin_rejected");
-    assert!(body["error"]["details"]["condition"].is_null());
-}
-
-#[tokio::test]
-async fn error_message_never_plugin_text() {
-    use crate::planeverbs::{refusal_response, PlaneVerbError};
-    for err in [
-        PlaneVerbError::Validation("PLUGIN-SECRET-WORDS".into()),
-        PlaneVerbError::ValidationOf(
-            "PLUGIN-SECRET-WORDS".into(),
-            busbar_kernel::admin_verbs::PlaneAdminCond::MalformedBody,
-        ),
-    ] {
-        let (_, _, body) = parts(refusal_response("tools", "t", err)).await;
-        let message = body["error"]["message"].as_str().expect("message");
-        assert!(
-            !message.contains("PLUGIN-SECRET-WORDS"),
-            "the message carries plugin text: {message}"
-        );
-        assert_eq!(body["error"]["details"]["text"], "PLUGIN-SECRET-WORDS");
-        assert!(body["error"]["details"]["plugin_diag"].is_null());
-    }
-}
-
-#[tokio::test]
 async fn a_hook_refusal_text_rides_in_details() {
     use crate::v1::contract::taxonomy::Cond;
     let e = AdminError::plugin_text(

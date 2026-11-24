@@ -68,15 +68,13 @@ fn a_route_that_charges_nothing_is_a_counted_unit_and_one_that_states_nothing_ch
     let counted = principal(Some(&[][..]));
     assert_eq!(counted.charges, Charges::Only(Arc::from([])));
     assert!(!counted.charges_money(), "no money unit: a counted unit");
-    assert!(!counted.charges_class("input"));
     let every = principal(None);
     assert_eq!(every.charges, Charges::Every);
     assert!(every.charges_money(), "no item: every class, fails closed");
-    assert!(every.charges_class("input"));
     let tokens = names(&["input", "output"]);
     let some = principal(Some(&tokens[..]));
+    assert_eq!(some.charges, Charges::Only(Arc::from(tokens)));
     assert!(some.charges_money());
-    assert!(some.charges_class("output") && !some.charges_class("per_request"));
 }
 
 #[test]

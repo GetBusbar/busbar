@@ -69,12 +69,16 @@ impl TlsFixture {
 }
 fn fixture_resolver(tls: &TlsFixture) -> SecretResolver {
     let bindings = tls.bindings.clone();
-    SecretResolver::with_plugin(Box::new(move |module, settings| {
+    SecretResolver::with_scoped_plugin(Box::new(move |module, settings, _| {
         bindings
             .iter()
             .find(|(name, bound, _)| name == module && bound == settings)
             .map(|(_, _, value)| value.clone())
             .unwrap_or_else(|| Err("unbound TLS fixture reference".into()))
+            .map_err(|text| busbar_contract::secret::SecretRefused {
+                error_kind: busbar_contract::secret::codes::ERROR_KIND_INTERNAL,
+                text,
+            })
     }))
 }
 fn valid_tls_cfg() -> (TlsFixture, String) {

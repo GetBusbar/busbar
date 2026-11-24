@@ -431,7 +431,6 @@ pub mod session;
 pub mod state;
 pub mod store;
 
-pub mod admin_verbs;
 pub mod api;
 pub mod detached;
 pub mod plane_routes;
