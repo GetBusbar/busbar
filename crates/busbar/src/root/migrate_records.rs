@@ -62,10 +62,11 @@ impl Store {
     }
 
     /// The `(1.5.5 column, declared class)` pairs the records step converts the fixed count columns
-    /// by: the same linked plane map [`run_blocking_renamed`] hands the step, read once.
+    /// by: the same admitted plane map [`run_blocking_renamed`] hands the step, read once (empty
+    /// when no admitted plane declares one: a stored count then refuses, [`column_counts`]).
     fn legacy_columns(&self) -> Result<Vec<(&str, &str)>, StoreFail> {
         if self.legacy.get().is_none() {
-            let map = crate::root::migrate::linked_legacy_map().map_err(StoreFail)?;
+            let map = crate::root::migrate::admitted_legacy_map().map_err(StoreFail)?;
             let _ = self.legacy.set(map);
         }
         Ok(self
@@ -378,7 +379,7 @@ fn rows_of(
         Native::Usage(cell) => {
             let window = u64::try_from(cell.window_start)
                 .map_err(|_| fail("usage cell", "a negative window start"))?;
-            encode::ledger::migration_usage(&cell.bucket, window, &ledger_of(cell, legacy))
+            encode::ledger::migration_usage(&cell.bucket, window, &ledger_of(cell, legacy)?)
                 .map_err(|e| fail("usage cell", e))?
         }
         Native::Metering(row) => {
@@ -386,7 +387,7 @@ fn rows_of(
                 .bucket
                 .parse()
                 .map_err(|_| fail("metering row", "a bucket that is not a whole number"))?;
-            encode::ledger::migration_metering(bucket, &metering_of(row, legacy))
+            encode::ledger::migration_metering(bucket, &metering_of(row, legacy)?)
                 .map_err(|e| fail("metering row", e))?
         }
         Native::Audit(row) => {
@@ -408,29 +409,38 @@ fn rows_of(
 }
 
 /// One converted usage cell as the native ledger holds it.
-fn ledger_of(cell: &records::UsageCell, legacy: &[(&str, &str)]) -> UsageLedger {
-    UsageLedger {
+///
+/// # Errors
+/// As [`column_counts`].
+fn ledger_of(cell: &records::UsageCell, legacy: &[(&str, &str)]) -> Result<UsageLedger, StoreFail> {
+    let mut models = Vec::with_capacity(cell.lanes.len());
+    for ((member, units), classes) in cell
+        .lanes
+        .iter()
+        .zip(cell.classes.iter().map(Some).chain(std::iter::repeat(None)))
+    {
+        models.push(ModelTokens {
+            scale: busbar_contract::COUNT_SCALE,
+            model: member.clone(),
+            usage_units: with_classes(column_counts(units, legacy)?, classes.map(Vec::as_slice)),
+        });
+    }
+    Ok(UsageLedger {
         requests: cell.head.requests,
         billable_requests: cell.head.billable_requests,
-        models: cell
-            .lanes
-            .iter()
-            .zip(cell.classes.iter().map(Some).chain(std::iter::repeat(None)))
-            .map(|((member, units), classes)| ModelTokens {
-                scale: busbar_contract::COUNT_SCALE,
-                model: member.clone(),
-                usage_units: with_classes(tokens(units, legacy), classes.map(Vec::as_slice)),
-            })
-            .collect(),
-    }
+        models,
+    })
 }
 
 /// One converted metering row as the native ledger holds it: every count by class, in `usage_units`.
 /// THE ONE-TIME CONVERSION of a 1.5.5 row's fixed count columns: each lands, exactly, under the class
-/// the plane declared for its column ([`tokens`]); a legacy row read by name already carries its
-/// counts by declared class, and each is added exactly. No count stays in a fixed member.
-fn metering_of(row: &records::Metering, legacy: &[(&str, &str)]) -> MeteringRow {
-    MeteringRow {
+/// the plane declared for its column ([`column_counts`]); a legacy row read by name already carries
+/// its counts by declared class, and each is added exactly. No count stays in a fixed member.
+///
+/// # Errors
+/// As [`column_counts`].
+fn metering_of(row: &records::Metering, legacy: &[(&str, &str)]) -> Result<MeteringRow, StoreFail> {
+    Ok(MeteringRow {
         pricing: None,
         scale: busbar_contract::COUNT_SCALE,
         key_id: row.key_id.clone(),
@@ -441,8 +451,8 @@ fn metering_of(row: &records::Metering, legacy: &[(&str, &str)]) -> MeteringRow 
         key_group_at_use: row.key_group_at_use.clone(),
         pricing_version: row.pricing_version.clone(),
         priced_from_ms: 0,
-        usage_units: with_classes(tokens(&row.units, legacy), Some(&row.classes)),
-    }
+        usage_units: with_classes(column_counts(&row.units, legacy)?, Some(&row.classes)),
+    })
 }
 
 /// `counts` with every declared-class count of a legacy row read by name added, exactly; a zero
@@ -461,25 +471,39 @@ fn with_classes(
 
 /// The four 1.5.5 fixed count columns of one converted entry, already in scale 6, each under the class
 /// the plane declared for the column (`legacy`, `D_LEGACY_CLASS`); two columns one class names add
-/// exactly. A zero count is not kept.
-fn tokens(
+/// exactly. A zero count is not kept. Core holds no class for a column: the seam's pre-check
+/// (`records::require_column_classes`) refuses a store whose counts have none before anything is
+/// written, and a count reaching here without one refuses the page (never dropped, never carried
+/// under a class core picked).
+///
+/// # Errors
+/// A column holding a count that `legacy` names no class for, naming every such column.
+fn column_counts(
     units: &records::Units,
     legacy: &[(&str, &str)],
-) -> std::collections::BTreeMap<String, i128> {
+) -> Result<std::collections::BTreeMap<String, i128>, StoreFail> {
     let mut counts = std::collections::BTreeMap::new();
-    for (at, (column, count)) in records::units::columns(units).into_iter().enumerate() {
+    let mut unnamed: Vec<&str> = Vec::new();
+    for (column, count) in records::units::columns(units) {
         if count == 0 {
             continue;
         }
-        let class = legacy
-            .iter()
-            .find(|(declared, _)| *declared == column)
-            .map(|(_, class)| *class)
-            // until row R-final: with no plane declaring the column, the class it held before.
-            .unwrap_or(busbar_contract::records::RESERVED_UNITS[at]);
-        *counts.entry(class.to_owned()).or_insert(0i128) += i128::from(count);
+        match legacy.iter().find(|(declared, _)| *declared == column) {
+            Some((_, class)) => {
+                *counts.entry((*class).to_owned()).or_insert(0i128) += i128::from(count);
+            }
+            None => unnamed.push(column),
+        }
     }
-    counts
+    if unnamed.is_empty() {
+        return Ok(counts);
+    }
+    Err(StoreFail(format!(
+        "CONFIG: the 1.5.5 count columns `{}` hold counts and no admitted plane declares a class \
+         for them (`D_LEGACY_CLASS`); they are never dropped or guessed, and nothing of this page \
+         was written",
+        unnamed.join("`, `")
+    )))
 }
 
 /// An audit record's word and its one line (no secret: counts, digests and nonces only).
@@ -629,6 +653,22 @@ fn run_blocking_renamed(
     {
         return Ok(None);
     }
+    // The admitted plane that owned the 1.5.5 count columns converts them, and the legacy usage
+    // rows, by its declared classes (`D_LEGACY_CLASS`), linked or dropped in alike. Every column
+    // holding a stored count must have its class before anything is written (settled attempts
+    // included): with none, CONFIG names the columns; core holds no class to put them under.
+    let legacy_map = crate::root::migrate::admitted_legacy_map()?;
+    let columns = legacy_map
+        .as_ref()
+        .map(crate::root::migrate::LegacyMap::columns);
+    let legacy = legacy_map
+        .as_ref()
+        .zip(columns.as_deref())
+        .map(|(map, columns)| records::units::LegacyColumns {
+            term: &map.term,
+            columns,
+        });
+    records::require_column_classes(store, legacy.as_ref()).map_err(|r| r.to_string())?;
     let settled = attempts::settle(store, &local(config), now()).map_err(|r| r.to_string())?;
     if !settled.is_empty() && local(config).stamped {
         let _ = std::fs::remove_file(busbar_migrate::attempt_file(config));
@@ -654,19 +694,7 @@ fn run_blocking_renamed(
             .then_some(&self_id as records::SelfId<'_>),
         stamped,
     };
-    // The admitted plane that owned the 1.5.5 count columns converts the legacy usage rows by its
-    // declared classes (`D_LEGACY_CLASS`); with none, a legacy usage row refuses CONFIG.
-    let legacy_map = crate::root::migrate::linked_legacy_map()?;
-    let columns = legacy_map
-        .as_ref()
-        .map(crate::root::migrate::LegacyMap::columns);
-    let legacy = legacy_map
-        .as_ref()
-        .zip(columns.as_deref())
-        .map(|(map, columns)| records::units::LegacyColumns {
-            term: &map.term,
-            columns,
-        });
+    // With no admitted plane's map, a legacy usage row refuses CONFIG.
     let report = records::run_renamed(store, &inputs, legacy.as_ref(), renamed)
         .map_err(|r| r.to_string())?;
     Ok(report)

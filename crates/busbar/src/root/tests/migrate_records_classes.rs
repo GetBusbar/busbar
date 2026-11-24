@@ -95,7 +95,7 @@ fn a_migrated_legacy_metering_row_keeps_its_exact_spend() {
         s.sort();
         s
     };
-    let native = super::metering_of(&metering(), &[]);
+    let native = super::metering_of(&metering(), &[]).expect("no fixed column holds a count");
     assert_eq!(
         row_counts(&native),
         source,
@@ -123,7 +123,7 @@ fn a_migrated_legacy_usage_cell_keeps_every_class_count() {
         lanes: vec![(LANE.to_owned(), Units::default())],
         classes: vec![classes()],
     };
-    let ledger = super::ledger_of(&cell, &[]);
+    let ledger = super::ledger_of(&cell, &[]).expect("no fixed column holds a count");
     let got: Vec<(String, i128)> = ledger.models[0]
         .usage_units
         .iter()
@@ -210,7 +210,7 @@ fn declared_spend(counts: &[(String, i128)]) -> i128 {
 #[test]
 fn a_1_5_5_fixed_metering_row_converts_once_to_the_planes_declared_classes() {
     let map = declared_map();
-    let native = super::metering_of(&fixed_1_5_5_row(), &map);
+    let native = super::metering_of(&fixed_1_5_5_row(), &map).expect("every column has its class");
     let want = vec![
         ("gadgets".to_owned(), i128::from(5 * MICRO)),
         ("widget_points".to_owned(), i128::from(9 * MICRO)),
@@ -263,7 +263,7 @@ fn a_1_5_5_fixed_metering_row_converts_once_to_the_planes_declared_classes() {
         lanes: vec![(LANE.to_owned(), fixed_1_5_5_row().units)],
         classes: Vec::new(),
     };
-    let ledger = super::ledger_of(&cell, &map);
+    let ledger = super::ledger_of(&cell, &map).expect("every column has its class");
     let got: Vec<(String, i128)> = ledger.models[0]
         .usage_units
         .iter()
@@ -272,12 +272,31 @@ fn a_1_5_5_fixed_metering_row_converts_once_to_the_planes_declared_classes() {
     assert_eq!(got, want, "the usage ledger names the same classes");
 }
 
-/// A 1.5.5 fixed-layout row with no plane map naming its columns loses no count: every column's
-/// count lands in `usage_units` and the total is the columns' total, exactly.
+/// A 1.5.5 fixed-layout row with no plane map naming its columns loses no count: it refuses,
+/// naming every column that holds a count, and is never converted under a class core picked. (Was:
+/// each column under the class core held at its position; BREAKING-RELEASE retires that list.)
 #[test]
 fn a_1_5_5_fixed_metering_row_never_drops_a_count() {
-    let native = super::metering_of(&fixed_1_5_5_row(), &[]);
-    let total: i128 = native.usage_units.values().sum();
-    assert_eq!(total, i128::from(114 * MICRO));
-    assert_eq!(native.usage_units.len(), 4, "each column its own class");
+    let refused = super::metering_of(&fixed_1_5_5_row(), &[])
+        .expect_err("no class is declared for any column that holds a count");
+    for (column, _) in busbar_migrate::records::units::columns(&fixed_1_5_5_row().units) {
+        assert!(
+            refused.0.contains(column),
+            "`{column}` named: {}",
+            refused.0
+        );
+    }
+    assert!(refused.0.contains("D_LEGACY_CLASS"), "{}", refused.0);
+    let cell = UsageCell {
+        bucket: "vk_a".to_owned(),
+        window_start: 1_700_000_040,
+        headless: false,
+        head: Units::default(),
+        lanes: vec![(LANE.to_owned(), fixed_1_5_5_row().units)],
+        classes: Vec::new(),
+    };
+    assert!(
+        super::ledger_of(&cell, &[]).is_err(),
+        "the usage ledger refuses the same"
+    );
 }
