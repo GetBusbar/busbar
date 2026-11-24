@@ -1363,6 +1363,16 @@ pub(super) async fn prepare_for(
                         if headless_refusal(pending.execution().is_some())
                             == HeadlessRefusal::Executing =>
                     {
+                        // Why core refused, at info: the reason is otherwise logged nowhere.
+                        tracing::info!(
+                            plane = %serving_plane,
+                            request_id = binding.invocation().request_id().get(),
+                            status = decided.decision.status,
+                            code = decided.decision.code,
+                            reason = %decided.decision.text,
+                            "an admitted DATA unit was refused after its session opened: core's \
+                             refusal is its answer"
+                        );
                         let mut response = refusal_response(decided.items, &response_source)?;
                         let wait = *retry_after
                             .lock()
