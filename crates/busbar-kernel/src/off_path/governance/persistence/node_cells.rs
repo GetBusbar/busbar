@@ -1,0 +1,688 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! PER-NODE LEDGER CELLS (M10 money cold path, the designer's binding change). Dark: nothing in
+//! production calls this module until the SW commit.
+//!
+//! Today's usage cell is one row per (bucket, window) shared by every node and written with a
+//! predicate on the bytes the writer observed, so two nodes on one bucket conflict on every flush.
+//! Here every node owns its OWN rows: a row holds that node's running exact total for one cell, it
+//! is written by its node alone, and it is written as a blind `Put` of the absolute total. No row
+//! carries a predicate another node can make false, and a re-driven identical candidate rewrites
+//! the same bytes (idempotent). Readers sum the rows of every node.
+//!
+//! KEY GRAMMAR (`keys::framed`: a tag byte, then each part as a 4-byte big-endian length and its
+//! bytes, so a framed prefix of whole parts never matches a longer sibling part):
+//! - usage row: namespace `partition(NODE_USAGE, window_be8)`, key
+//!   `N | NODE_USAGE | bucket | window_be8 | lane | counter | era | node_be8`
+//! - metering row: namespace `partition(NODE_METERING, day_be8)`, key
+//!   `N | NODE_METERING | day_be8 | key_id | lane | provider | priced_from_ms_be8 |
+//!    key_group_at_use | pricing_version | role | counter | node_be8`
+//! - partition index (prune discovery, as the shared ledger's): namespace `NODE_USAGE` or
+//!   `NODE_METERING`, key `P | time_be8`, value `0x01 | time_be8`. Identical bytes from every node.
+//! - `counter` is `R` (admitted requests), `B` (billable requests) or `U` followed by the unit name.
+//! - `era` is the opaque dated-era tag; the empty text is the undated (aggregate) view.
+//! - `node` is the journal node id (`StoreJournal::new(store, node: u64)`, never zero), last, so
+//!   the rows of one cell from every node are adjacent and one prefix scan over
+//!   `N | NODE_USAGE | bucket | window_be8` returns every node's rows of that bucket-window.
+//!
+//! VALUE: `0x01 | scale(1) | total_i128_be16` (18 bytes). The scale is 0 for request counters
+//! (whole requests) and 6 for unit counters (exact micro-units, `Count` mantissas). Totals are
+//! never negative; a sum that leaves i128 is an error, never a wrap or a clamp.
+use std::collections::{BTreeMap, BTreeSet};
+
+use busbar_contract::{
+    persistence::{
+        Address, Candidate, Decision, ExpectedValue, Failure, Mutation, NamespaceId, Predicate,
+        PreparedCandidate, CANDIDATE_VERSION,
+    },
+    records::{correction, LaneTokens, RecordStoreError, RecordStoreResult, UsageLedger},
+    Secret, COUNT_SCALE,
+};
+
+use crate::persistence::{commit::SubmitResult, facade::CoreStore, keys, partition};
+
+/// Per-node usage rows. Distinct from the shared `busbar.usage.v1` cells.
+pub(crate) const NODE_USAGE: NamespaceId = NamespaceId(*b"busbar.nodeuse1\0");
+/// Per-node metering rows. Distinct from the shared `busbar.meter.v1` rows.
+pub(crate) const NODE_METERING: NamespaceId = NamespaceId(*b"busbar.nodemtr1\0");
+
+const ROW: u8 = b'N';
+const INDEX: u8 = b'P';
+const VALUE_VERSION: u8 = 1;
+const UNIT_SCALE: u8 = 6;
+const _: () = assert!(COUNT_SCALE == UNIT_SCALE as u32);
+
+fn corrupt() -> RecordStoreError {
+    RecordStoreError::fixed("corrupt or unsupported per-node ledger row")
+}
+fn overflow() -> RecordStoreError {
+    RecordStoreError::fixed("per-node ledger count leaves the exact count range")
+}
+
+/// What one row counts.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Counter {
+    /// Admitted requests (whole, scale 0).
+    Requests,
+    /// Billable requests (whole, scale 0).
+    BillableRequests,
+    /// One named unit (exact micro-units, scale 6).
+    Unit(String),
+}
+impl Counter {
+    fn scale(&self) -> u8 {
+        match self {
+            Self::Unit(_) => UNIT_SCALE,
+            Self::Requests | Self::BillableRequests => 0,
+        }
+    }
+    fn bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Requests => vec![b'R'],
+            Self::BillableRequests => vec![b'B'],
+            Self::Unit(name) => {
+                let mut bytes = Vec::with_capacity(name.len() + 1);
+                bytes.push(b'U');
+                bytes.extend_from_slice(name.as_bytes());
+                bytes
+            }
+        }
+    }
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        match bytes {
+            [b'R'] => Some(Self::Requests),
+            [b'B'] => Some(Self::BillableRequests),
+            [b'U', name @ ..] if !name.is_empty() => text(name).map(Self::Unit),
+            _ => None,
+        }
+    }
+}
+
+fn text(bytes: &[u8]) -> Option<String> {
+    std::str::from_utf8(bytes).ok().map(str::to_owned)
+}
+fn be_u64(bytes: &[u8]) -> Option<u64> {
+    <[u8; 8]>::try_from(bytes).ok().map(u64::from_be_bytes)
+}
+
+/// A cell identity whose rows are kept per node. Implemented by the usage and the metering cell.
+pub(crate) trait NodeCell: Ord + Clone {
+    /// The family namespace: the partition index lives here, rows in its time partitions.
+    const FAMILY: NamespaceId;
+    /// The partition time: the usage window, or the metering UTC day.
+    fn time(&self) -> u64;
+    fn counter(&self) -> &Counter;
+    /// The key parts between the family and the node id.
+    fn parts(&self) -> Vec<Vec<u8>>;
+    fn from_parts(parts: &[&[u8]]) -> Option<Self>;
+    fn validate(&self) -> RecordStoreResult<()>;
+}
+
+/// One usage cell: (bucket, window, lane, counter, era).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct UsageCell {
+    pub(crate) bucket: String,
+    pub(crate) window: u64,
+    /// The empty lane carries the bucket-level request counters.
+    pub(crate) lane: String,
+    pub(crate) counter: Counter,
+    /// Opaque dated-era tag; empty is the undated aggregate view.
+    pub(crate) era: String,
+}
+impl NodeCell for UsageCell {
+    const FAMILY: NamespaceId = NODE_USAGE;
+    fn time(&self) -> u64 {
+        self.window
+    }
+    fn counter(&self) -> &Counter {
+        &self.counter
+    }
+    fn parts(&self) -> Vec<Vec<u8>> {
+        vec![
+            self.bucket.as_bytes().to_vec(),
+            self.window.to_be_bytes().to_vec(),
+            self.lane.as_bytes().to_vec(),
+            self.counter.bytes(),
+            self.era.as_bytes().to_vec(),
+        ]
+    }
+    fn from_parts(parts: &[&[u8]]) -> Option<Self> {
+        let [bucket, window, lane, counter, era] = parts else {
+            return None;
+        };
+        Some(Self {
+            bucket: text(bucket)?,
+            window: be_u64(window)?,
+            lane: text(lane)?,
+            counter: Counter::parse(counter)?,
+            era: text(era)?,
+        })
+    }
+    fn validate(&self) -> RecordStoreResult<()> {
+        if self.bucket.is_empty() {
+            return Err(RecordStoreError::fixed(
+                "per-node usage cell names no bucket",
+            ));
+        }
+        if correction::reserved_bucket(&self.bucket) {
+            return Err(RecordStoreError::fixed(
+                "reserved adjustment rows require atomic usage correction",
+            ));
+        }
+        match &self.counter {
+            Counter::Requests | Counter::BillableRequests
+                if !self.lane.is_empty() || !self.era.is_empty() =>
+            {
+                Err(RecordStoreError::fixed(
+                    "per-node request counters are bucket-level and undated",
+                ))
+            }
+            Counter::Unit(name) if name.is_empty() => {
+                Err(RecordStoreError::fixed("per-node usage unit has no name"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// One metering cell: the shared metering row's identity plus its counter.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct MeterCell {
+    /// The UTC-day bucket.
+    pub(crate) day: u64,
+    pub(crate) key_id: String,
+    pub(crate) lane: String,
+    pub(crate) provider: String,
+    pub(crate) priced_from_ms: u64,
+    pub(crate) key_group_at_use: String,
+    pub(crate) pricing_version: String,
+    /// Opaque selected accounting role; empty is the legacy (unselected) row.
+    pub(crate) role: String,
+    pub(crate) counter: Counter,
+}
+impl NodeCell for MeterCell {
+    const FAMILY: NamespaceId = NODE_METERING;
+    fn time(&self) -> u64 {
+        self.day
+    }
+    fn counter(&self) -> &Counter {
+        &self.counter
+    }
+    fn parts(&self) -> Vec<Vec<u8>> {
+        vec![
+            self.day.to_be_bytes().to_vec(),
+            self.key_id.as_bytes().to_vec(),
+            self.lane.as_bytes().to_vec(),
+            self.provider.as_bytes().to_vec(),
+            self.priced_from_ms.to_be_bytes().to_vec(),
+            self.key_group_at_use.as_bytes().to_vec(),
+            self.pricing_version.as_bytes().to_vec(),
+            self.role.as_bytes().to_vec(),
+            self.counter.bytes(),
+        ]
+    }
+    fn from_parts(parts: &[&[u8]]) -> Option<Self> {
+        let [day, key_id, lane, provider, priced_from_ms, group, pricing_version, role, counter] =
+            parts
+        else {
+            return None;
+        };
+        Some(Self {
+            day: be_u64(day)?,
+            key_id: text(key_id)?,
+            lane: text(lane)?,
+            provider: text(provider)?,
+            priced_from_ms: be_u64(priced_from_ms)?,
+            key_group_at_use: text(group)?,
+            pricing_version: text(pricing_version)?,
+            role: text(role)?,
+            counter: Counter::parse(counter)?,
+        })
+    }
+    fn validate(&self) -> RecordStoreResult<()> {
+        if self.key_id.is_empty() {
+            return Err(RecordStoreError::fixed(
+                "per-node metering cell names no key",
+            ));
+        }
+        match &self.counter {
+            Counter::Unit(name) if name.is_empty() => Err(RecordStoreError::fixed(
+                "per-node metering unit has no name",
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn time_namespace(family: NamespaceId, time: u64) -> NamespaceId {
+    partition::namespace(family, &[&time.to_be_bytes()])
+}
+fn cell_key<K: NodeCell>(cell: &K, node: u64) -> RecordStoreResult<Vec<u8>> {
+    let family = K::FAMILY.0;
+    let owned = cell.parts();
+    let node_bytes = node.to_be_bytes();
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(owned.len() + 2);
+    parts.push(&family);
+    parts.extend(owned.iter().map(Vec::as_slice));
+    parts.push(&node_bytes);
+    keys::framed(ROW, &parts).map_err(|_| corrupt())
+}
+fn cell_address<K: NodeCell>(cell: &K, node: u64) -> RecordStoreResult<Address> {
+    Ok(Address {
+        namespace: time_namespace(K::FAMILY, cell.time()).0,
+        key: cell_key(cell, node)?,
+    })
+}
+/// Decode a row key; `None` unless it is canonical, valid and names a real node.
+fn parse_key<K: NodeCell>(key: &[u8]) -> Option<(K, u64)> {
+    let parts = keys::components(key, ROW).ok()?;
+    let (family, rest) = parts.split_first()?;
+    let expected = K::FAMILY.0;
+    if *family != expected.as_slice() {
+        return None;
+    }
+    let (node, cell) = rest.split_last()?;
+    let node = be_u64(node)?;
+    if node == 0 {
+        return None;
+    }
+    let cell = K::from_parts(cell)?;
+    cell.validate().ok()?;
+    (cell_key(&cell, node).ok()? == key).then_some((cell, node))
+}
+fn index_address(family: NamespaceId, time: u64) -> RecordStoreResult<Address> {
+    Ok(Address {
+        namespace: family.0,
+        key: keys::framed(INDEX, &[&time.to_be_bytes()]).map_err(|_| corrupt())?,
+    })
+}
+fn index_bytes(time: u64) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(9);
+    bytes.push(1);
+    bytes.extend_from_slice(&time.to_be_bytes());
+    bytes
+}
+fn index_time(at: &Address, value: &[u8], family: NamespaceId) -> RecordStoreResult<u64> {
+    let parts = keys::components(&at.key, INDEX).map_err(|_| corrupt())?;
+    let [time] = parts.as_slice() else {
+        return Err(corrupt());
+    };
+    let time = be_u64(time).ok_or_else(corrupt)?;
+    if at.namespace != family.0 || value != index_bytes(time).as_slice() {
+        return Err(corrupt());
+    }
+    Ok(time)
+}
+
+fn encode_total(counter: &Counter, total: i128) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(18);
+    bytes.push(VALUE_VERSION);
+    bytes.push(counter.scale());
+    bytes.extend_from_slice(&total.to_be_bytes());
+    bytes
+}
+fn decode_total(counter: &Counter, bytes: &[u8]) -> RecordStoreResult<i128> {
+    let [VALUE_VERSION, scale, rest @ ..] = bytes else {
+        return Err(corrupt());
+    };
+    let total = <[u8; 16]>::try_from(rest)
+        .map(i128::from_be_bytes)
+        .map_err(|_| corrupt())?;
+    if *scale != counter.scale() || total < 0 {
+        return Err(corrupt());
+    }
+    Ok(total)
+}
+
+/// The rows one node's tick writes, and that node's new own totals for the cells it changed.
+/// The caller replaces its own totals with `totals` once the candidate holding `mutations` is
+/// Applied (never before: an uncertain candidate is re-driven with these exact mutations).
+pub(crate) struct NodeCellWrite<K> {
+    pub(crate) mutations: Vec<Mutation>,
+    pub(crate) totals: BTreeMap<K, i128>,
+}
+
+/// PURE: the blind `Put`s of `node`'s new absolute totals for every cell `deltas` changes.
+/// `deltas` is the tick's exact per-cell change (a cell may repeat; repeats add); `previous` is
+/// this node's own committed totals. No predicate is produced: a node writes only its own rows,
+/// and the only guard of the candidate (the journal head and owner) is not this module's. A
+/// partition index `Put` (identical bytes on every node) is added for a time `previous` has no
+/// cell in. Zero net change writes nothing. Errors: node zero, an invalid cell, a total that
+/// leaves i128 or goes below zero.
+pub(crate) fn node_cell_puts<'a, K: NodeCell + 'a>(
+    node: u64,
+    deltas: impl IntoIterator<Item = (&'a K, i128)>,
+    previous: &BTreeMap<K, i128>,
+) -> RecordStoreResult<NodeCellWrite<K>> {
+    if node == 0 {
+        return Err(RecordStoreError::fixed(
+            "per-node ledger rows need a journal node id (never zero)",
+        ));
+    }
+    let mut net: BTreeMap<K, i128> = BTreeMap::new();
+    for (cell, delta) in deltas {
+        cell.validate()?;
+        let slot = net.entry(cell.clone()).or_default();
+        *slot = slot.checked_add(delta).ok_or_else(overflow)?;
+    }
+    let known: BTreeSet<u64> = previous.keys().map(NodeCell::time).collect();
+    let mut fresh = BTreeSet::new();
+    let mut mutations = Vec::new();
+    let mut totals = BTreeMap::new();
+    for (cell, delta) in net {
+        if delta == 0 {
+            continue;
+        }
+        let total = previous
+            .get(&cell)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(delta)
+            .ok_or_else(overflow)?;
+        if total < 0 {
+            return Err(RecordStoreError::fixed(
+                "a node's own ledger total cannot go below zero",
+            ));
+        }
+        if !known.contains(&cell.time()) {
+            fresh.insert(cell.time());
+        }
+        mutations.push(Mutation::Put {
+            address: cell_address(&cell, node)?,
+            value: Secret::new(encode_total(cell.counter(), total)),
+        });
+        totals.insert(cell, total);
+    }
+    for time in fresh {
+        mutations.push(Mutation::Put {
+            address: index_address(K::FAMILY, time)?,
+            value: Secret::new(index_bytes(time)),
+        });
+    }
+    Ok(NodeCellWrite { mutations, totals })
+}
+
+/// Every node's row of every cell one read covers: cell -> node -> that node's total.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NodeRows<K> {
+    rows: BTreeMap<K, BTreeMap<u64, i128>>,
+}
+impl<K: NodeCell> NodeRows<K> {
+    /// The fleet total per cell: the sum over every node (boot hydrate, admin views).
+    pub(crate) fn sum(&self) -> RecordStoreResult<BTreeMap<K, i128>> {
+        self.sum_where(|_| true)
+    }
+    /// Every other node's spend per cell (the per-tick cold read for soft budgets).
+    pub(crate) fn others(&self, node: u64) -> RecordStoreResult<BTreeMap<K, i128>> {
+        self.sum_where(|row| row != node)
+    }
+    /// This node's own committed totals.
+    pub(crate) fn own(&self, node: u64) -> BTreeMap<K, i128> {
+        self.rows
+            .iter()
+            .filter_map(|(cell, nodes)| nodes.get(&node).map(|total| (cell.clone(), *total)))
+            .collect()
+    }
+    /// The nodes that hold at least one row.
+    pub(crate) fn nodes(&self) -> BTreeSet<u64> {
+        self.rows
+            .values()
+            .flat_map(|nodes| nodes.keys().copied())
+            .collect()
+    }
+    fn sum_where(&self, keep: impl Fn(u64) -> bool) -> RecordStoreResult<BTreeMap<K, i128>> {
+        let mut sums = BTreeMap::new();
+        for (cell, nodes) in &self.rows {
+            let mut sum = 0i128;
+            let mut any = false;
+            for (node, total) in nodes {
+                if keep(*node) {
+                    sum = sum.checked_add(*total).ok_or_else(overflow)?;
+                    any = true;
+                }
+            }
+            if any {
+                sums.insert(cell.clone(), sum);
+            }
+        }
+        Ok(sums)
+    }
+}
+
+/// One coherent collection of a prefix (the store pages it), retried on a stale generation.
+async fn scan_rows(
+    store: &CoreStore,
+    namespace: NamespaceId,
+    prefix: Vec<u8>,
+) -> RecordStoreResult<Vec<(Address, Secret<Vec<u8>>)>> {
+    let retries = store.limits().conflict_retries;
+    let mut attempt = 0;
+    loop {
+        match store.scan(namespace, prefix.clone(), None).await {
+            Ok(collection) => return Ok(collection.rows),
+            Err(Failure::StaleScan) if attempt < retries => attempt += 1,
+            Err(failure) => {
+                return Err(RecordStoreError::from(format!(
+                    "per-node ledger scan: {failure:?}"
+                )))
+            }
+        }
+    }
+}
+
+async fn read_rows<K: NodeCell>(
+    store: &CoreStore,
+    time: u64,
+    prefix: Vec<u8>,
+    belongs: impl Fn(&K) -> bool,
+) -> RecordStoreResult<NodeRows<K>> {
+    let namespace = time_namespace(K::FAMILY, time);
+    let rows = scan_rows(store, namespace, prefix).await?;
+    let seal = crate::seal::lend();
+    let mut read = NodeRows {
+        rows: BTreeMap::new(),
+    };
+    for (at, value) in rows {
+        let (cell, node) = parse_key::<K>(&at.key).ok_or_else(corrupt)?;
+        if at.namespace != namespace.0 || cell.time() != time || !belongs(&cell) {
+            return Err(corrupt());
+        }
+        let total = decode_total(cell.counter(), value.expose(&seal))?;
+        if read
+            .rows
+            .entry(cell)
+            .or_default()
+            .insert(node, total)
+            .is_some()
+        {
+            return Err(corrupt());
+        }
+    }
+    Ok(read)
+}
+
+/// Every node's usage rows of one bucket-window, in one bounded prefix scan (paged by the
+/// store's scan limits). Sum with [`NodeRows::sum`]; split with `own` / `others`.
+pub(crate) async fn read_bucket(
+    store: &CoreStore,
+    bucket: &str,
+    window: u64,
+) -> RecordStoreResult<NodeRows<UsageCell>> {
+    let prefix = keys::framed(
+        ROW,
+        &[&NODE_USAGE.0, bucket.as_bytes(), &window.to_be_bytes()],
+    )
+    .map_err(|_| corrupt())?;
+    read_rows(store, window, prefix, |cell: &UsageCell| {
+        cell.bucket == bucket && cell.window == window
+    })
+    .await
+}
+
+/// Every node's metering rows of one UTC day.
+pub(crate) async fn read_metering(
+    store: &CoreStore,
+    day: u64,
+) -> RecordStoreResult<NodeRows<MeterCell>> {
+    let prefix =
+        keys::framed(ROW, &[&NODE_METERING.0, &day.to_be_bytes()]).map_err(|_| corrupt())?;
+    read_rows(store, day, prefix, |cell: &MeterCell| cell.day == day).await
+}
+
+/// The shared-cell shape of one era of one bucket-window's summed totals (boot hydrate reads
+/// `UsageLedger`). `totals` must come from one bucket-window; unit counts are scale 6.
+pub(crate) fn usage_ledger(
+    totals: &BTreeMap<UsageCell, i128>,
+    era: &str,
+) -> RecordStoreResult<UsageLedger> {
+    let mut ledger = UsageLedger::default();
+    let mut lanes: BTreeMap<&str, LaneTokens> = BTreeMap::new();
+    let mut scope: Option<(&str, u64)> = None;
+    for (cell, total) in totals {
+        let here = (cell.bucket.as_str(), cell.window);
+        if *scope.get_or_insert(here) != here {
+            return Err(RecordStoreError::fixed(
+                "a ledger view covers one bucket-window",
+            ));
+        }
+        if cell.era != era {
+            continue;
+        }
+        match &cell.counter {
+            Counter::Requests => {
+                ledger.requests = u64::try_from(*total).map_err(|_| overflow())?;
+            }
+            Counter::BillableRequests => {
+                ledger.billable_requests = u64::try_from(*total).map_err(|_| overflow())?;
+            }
+            Counter::Unit(unit) => {
+                lanes
+                    .entry(cell.lane.as_str())
+                    .or_insert_with(|| LaneTokens {
+                        scale: COUNT_SCALE,
+                        lane: cell.lane.clone(),
+                        usage_units: BTreeMap::new(),
+                    })
+                    .usage_units
+                    .insert(unit.clone(), *total);
+            }
+        }
+    }
+    ledger.lanes = lanes.into_values().collect();
+    Ok(ledger)
+}
+
+/// The usage horizon rule on node rows: the lifetime window zero is never pruned; any other
+/// window strictly before `before` is (the caller passes `now - USAGE_WINDOW_HORIZON_SECS`).
+pub(crate) fn expired(window: u64, before: u64) -> bool {
+    window != 0 && window < before
+}
+
+/// Delete every node's usage rows of every expired window (see [`expired`]). Not wired: the SW
+/// commit calls it beside the shared prune. Each deleted row is guarded by its observed bytes;
+/// a concurrent write retries. Partition index rows are kept, as the shared ledger keeps its own.
+/// Metering rows are not pruned here: the shared metering prune is unwired too.
+pub(crate) async fn prune_node_usage_before(
+    store: &CoreStore,
+    before: u64,
+) -> RecordStoreResult<u64> {
+    let retries = store.limits().conflict_retries;
+    let mut attempt = 0;
+    loop {
+        match prune_attempt(store, before).await? {
+            Some(count) => return Ok(count),
+            None if attempt < retries => attempt += 1,
+            None => {
+                return Err(RecordStoreError::fixed(
+                    "per-node usage prune: condition conflict",
+                ))
+            }
+        }
+    }
+}
+
+async fn prune_attempt(store: &CoreStore, before: u64) -> RecordStoreResult<Option<u64>> {
+    let mut predicates = Vec::new();
+    let mut mutations = Vec::new();
+    let row_prefix = keys::framed(ROW, &[&NODE_USAGE.0]).map_err(|_| corrupt())?;
+    for (index, value) in scan_rows(store, NODE_USAGE, vec![INDEX]).await? {
+        let time = {
+            let seal = crate::seal::lend();
+            index_time(&index, value.expose(&seal), NODE_USAGE)?
+        };
+        if !expired(time, before) {
+            continue;
+        }
+        let namespace = time_namespace(NODE_USAGE, time);
+        for (at, value) in scan_rows(store, namespace, row_prefix.clone()).await? {
+            let (cell, _) = parse_key::<UsageCell>(&at.key).ok_or_else(corrupt)?;
+            if at.namespace != namespace.0 {
+                return Err(corrupt());
+            }
+            {
+                let seal = crate::seal::lend();
+                decode_total(cell.counter(), value.expose(&seal))?;
+            }
+            // A partition hash can be shared: only this window's rows go.
+            if cell.window != time {
+                continue;
+            }
+            predicates.push(Predicate {
+                address: at.clone(),
+                expected: ExpectedValue::Exact(value),
+            });
+            mutations.push(Mutation::Delete(at));
+        }
+    }
+    if mutations.is_empty() {
+        return Ok(Some(0));
+    }
+    let count = u64::try_from(mutations.len()).map_err(|_| overflow())?;
+    Ok(commit(store, predicates, mutations).await?.then_some(count))
+}
+
+/// Submit one candidate. `Ok(true)` Applied, `Ok(false)` a definite condition conflict.
+async fn commit(
+    store: &CoreStore,
+    predicates: Vec<Predicate>,
+    mutations: Vec<Mutation>,
+) -> RecordStoreResult<bool> {
+    let id = store
+        .next_id()
+        .map_err(|e| RecordStoreError::from(format!("per-node ledger access: {e:?}")))?;
+    let candidate = PreparedCandidate::new(Candidate {
+        id,
+        codec: CANDIDATE_VERSION,
+        predicates,
+        mutations,
+        time: None,
+        result: Secret::new(vec![0]),
+    })
+    .map_err(|_| corrupt())?;
+    let submission = store
+        .submit(candidate)
+        .await
+        .map_err(|e| RecordStoreError::from(format!("per-node ledger access: {e:?}")))?;
+    match submission.result {
+        SubmitResult::Decided(decision) => match decision.as_ref() {
+            Decision::Applied(_) => Ok(true),
+            Decision::ConditionConflict => Ok(false),
+            _ => Err(RecordStoreError::fixed("per-node ledger commit refused")),
+        },
+        SubmitResult::NoEffect(Failure::StaleScan) => Ok(false),
+        SubmitResult::NoEffect(failure) => Err(RecordStoreError::from(format!(
+            "per-node ledger commit: {failure:?}"
+        ))),
+        SubmitResult::Uncertain | SubmitResult::Reconcile | SubmitResult::Busy => {
+            Err(RecordStoreError::from(format!(
+                "per-node ledger outcome unresolved; retained operation {}",
+                hex::encode(submission.id.0)
+            )))
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "node_cells_tests.rs"]
+mod tests;

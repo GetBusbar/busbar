@@ -8,6 +8,8 @@
 //! The public paths stay `crate::governance::persistence::*` (re-exported there).
 pub mod identity;
 pub mod ledger;
+#[cfg_attr(not(test), expect(dead_code, reason = "M10 cold path, wired at SW"))]
+pub(crate) mod node_cells;
 pub mod prices;
 pub mod recovery;
 mod shape;
