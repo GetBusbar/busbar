@@ -30,8 +30,9 @@
 //!
 //! VALUE: `0x01 | scale(1) | total_i128_be16` (18 bytes). The scale is 0 for request counters
 //! (whole requests) and 6 for unit counters (exact micro-units, `Count` mantissas). Totals are
-//! SIGNED (money doctor decision 1): a correction of usage another node accrued is a negative delta
-//! in the correcting node's own row, so ONE node's row may be negative, and so may the sum of every
+//! SIGNED (money doctor decision 1): a refund or a held session's signed remainder is a negative
+//! delta in this node's own row (a CORRECTION is never a usage row: it is its own sibling row
+//! family, ruled; step C2), so ONE node's row may be negative, and so may the sum of every
 //! node's rows; only a reader's TOTAL (the frozen shared base plus that sum, plus any later addend)
 //! never is, checked once in [`checked_total`] after every addend is summed. A sum that leaves
 //! i128 is an error, never a wrap or a clamp.
@@ -331,8 +332,8 @@ fn decode_total(counter: &Counter, bytes: &[u8]) -> RecordStoreResult<i128> {
     let total = <[u8; 16]>::try_from(rest)
         .map(i128::from_be_bytes)
         .map_err(|_| corrupt())?;
-    // Signed: a correction of usage another node accrued is a negative delta in the correcting
-    // node's own row (money doctor decision 1). Readers sum every node first and check the sum.
+    // Signed (money doctor decision 1): a refund or a session remainder may take a node's own row
+    // below zero (corrections are their own row family). Readers sum every node first.
     if *scale != counter.scale() {
         return Err(corrupt());
     }
