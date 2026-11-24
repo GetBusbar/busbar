@@ -85,6 +85,7 @@ busbar_login_attempts_total counter [method,outcome] - -\n\
 busbar_login_throttled_total counter [limiter,method] - -\n\
 busbar_member_set_queued gauge [pool] count -\n\
 busbar_metering_pending_coalesced_total counter [] - -\n\
+busbar_money_results_refused_total counter [site] - -\n\
 busbar_passthrough_refused_total counter [lock] - -\n\
 busbar_plane_channel_slot_full_total counter [] - -\n\
 busbar_plane_channel_unattributed_total counter [] - -\n\
