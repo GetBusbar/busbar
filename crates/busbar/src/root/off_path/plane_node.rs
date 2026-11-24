@@ -301,6 +301,11 @@ impl Node {
                     }
                 }
             }
+            // PLUGIN-FAULT-POLICY v3: an open store instance whose cooldown passed is probed here, by one
+            // background `clock` call on its own task (never a request, and never awaited by this tick).
+            if !stopping {
+                busbar_plugin_loader::instance::probe_open_stores();
+            }
             // An admin audit row queued on a thread with no runtime (the plugin watchdog's) is
             // drained here, within one interval of being queued, and by the stop pass.
             busbar_kernel::audit::auditlog::drain_queued_audit();

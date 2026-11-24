@@ -268,12 +268,11 @@ impl Instance {
         self.cell.claim_probe(self.epoch)
     }
     /// An adapter's early check before it prepares a call: LIVE, or PROBE (the call gate decides which one
-    /// call enters). A healthy instance answers on the first comparison of one load.
+    /// call enters). One load; a healthy instance answers on its first comparison, as [`Instance::is_live`].
     pub fn may_enter(&self) -> bool {
-        matches!(
-            self.cell.state(self.epoch),
-            Some(SlotCell::LIVE | SlotCell::PROBE)
-        )
+        let word = self.cell.state.load(Ordering::Acquire);
+        let at = u64::from(self.epoch) << 32;
+        word == (at | SlotCell::LIVE) || word == (at | SlotCell::PROBE)
     }
     /// The epoch of this instance's lease of its slot.
     pub fn epoch(&self) -> u32 {

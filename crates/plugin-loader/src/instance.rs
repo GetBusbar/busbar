@@ -959,6 +959,11 @@ impl Registry {
             } else {
                 build()?
             };
+            // PLUGIN-FAULT-POLICY v3: a store is probed by the core flusher's background clock call, never by a
+            // request.
+            if let Some((slot, epoch, prober)) = adapter.prober() {
+                self.slots.register_store_prober(slot, epoch, prober);
+            }
             self.remember(
                 &spec,
                 KindCode::Store,
@@ -2418,7 +2423,7 @@ mod breaker;
 #[cfg(test)]
 use breaker::integrity;
 pub(crate) use breaker::unix_now;
-pub use breaker::{BreakerCfgs, BreakerView, Reopen};
+pub use breaker::{BreakerCfgs, BreakerView, ProbeFuture, Probed, Reopen, StoreProber};
 
 const PAGE: usize = 64;
 const FAN: usize = 512;
@@ -2462,6 +2467,8 @@ pub struct SlotTable {
     tended: Mutex<Vec<breaker::Tended>>,
     /// Where a new lease's breaker configuration comes from ([`SlotTable::set_breaker_cfgs`]).
     breaker_cfgs: Mutex<Option<breaker::BreakerCfgs>>,
+    /// Each store instance's background probe, by (slot, epoch). Locked only while `cold` is held.
+    store_probers: Mutex<Vec<(u32, u32, breaker::StoreProber)>>,
 }
 
 impl Default for SlotTable {
@@ -2483,6 +2490,7 @@ impl SlotTable {
             hung: std::sync::atomic::AtomicU64::new(0),
             tended: Mutex::new(Vec::new()),
             breaker_cfgs: Mutex::new(None),
+            store_probers: Mutex::new(Vec::new()),
         }
     }
 
@@ -3040,6 +3048,31 @@ static HEALTH_SINK: OnceLock<HealthSink> = OnceLock::new();
 /// audited. A second call is ignored.
 pub fn set_health_sink(sink: HealthSink) {
     let _ = HEALTH_SINK.set(sink);
+}
+
+/// The call gate's report of a recovery probe it let in (`call::Probe`), settled on the process's slot table.
+/// Cold: only a call that won a probe reaches it.
+pub(crate) fn settle_probe(slot: u32, epoch: u32, probed: Probed) {
+    if let Some(table) = ACTIVE.get() {
+        table.settle_probe(slot, epoch, probed);
+    }
+}
+
+/// The core flusher's tick (`advanced.usage_flush_interval_ms`): start the background `clock` probe of every
+/// open store instance whose cooldown has passed, each as its own task on the current runtime, so the flusher
+/// never waits on a store that may not answer (the probe call's own deadline bounds it). A store is never
+/// probed by a request. Nothing due, or no runtime: returns at once.
+pub fn probe_open_stores() {
+    let (Some(table), Ok(runtime)) = (ACTIVE.get(), tokio::runtime::Handle::try_current()) else {
+        return;
+    };
+    for (slot, epoch, prober) in table.store_probes_due(unix_now()) {
+        let table = Arc::clone(table);
+        drop(runtime.spawn(async move {
+            let probed = prober().await;
+            table.settle_probe(slot, epoch, probed);
+        }));
+    }
 }
 
 fn report_health(kind: KindCode, instance: &str, state: HealthState, cause: HealthCause) {
