@@ -252,6 +252,9 @@ fn render_limit(l: &super::LimitCfg) -> String {
 }
 
 fn snapshot_for(config_path: &Path) -> String {
+    // A 1.5.5 limit's `pool:` scope key is the llm plane's declared scope kind: bind that plane, as
+    // a boot that admits plane-llm does, before any limit is read.
+    crate::tests::bind_llm_plane();
     let yaml = std::fs::read_to_string(config_path)
         .unwrap_or_else(|e| panic!("read corpus config {}: {e}", config_path.display()));
     let grammar = crate::tests::with_pools_plane(
