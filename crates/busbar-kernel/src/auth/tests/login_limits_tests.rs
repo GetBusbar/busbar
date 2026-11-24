@@ -946,3 +946,88 @@ fn a_source_that_begins_too_many_redirect_logins_is_throttled_before_the_plugin(
         assert_eq!(off.begin_throttled("corp-sso", a, T0), None);
     }
 }
+
+/// ONE PER-SOURCE BUDGET: redirect sign-in begins and credential form submissions draw from the
+/// same `per_source.max_submissions_per_minute`. With a budget of N, k begins and N-k submissions
+/// from one source spend it, and the next of EITHER kind is refused before any plugin call;
+/// another source keeps its whole budget.
+#[tokio::test]
+async fn begins_and_submissions_share_one_per_source_budget() {
+    const N: u32 = 4;
+    const K: u32 = 2;
+    let store = store().await;
+    let guard = LoginGuard::with_sink(no_audit);
+    let door = Fake::answering(reject());
+    let mut policy = LoginLimitsPolicy::default();
+    policy.source.submissions_per_minute = N;
+    guard.configure(policy.clone());
+    let a = ClientSource::Known("203.0.113.40".parse().unwrap());
+    let b = ClientSource::Known("198.51.100.40".parse().unwrap());
+    let retry = policy.retry_after_secs("corp-ad");
+
+    for begin in 1..=K {
+        assert_eq!(
+            guard.begin_throttled("corp-sso", a, T0),
+            None,
+            "begin {begin} is inside the budget"
+        );
+    }
+    for i in 0..(N - K) {
+        let verdict = run(
+            &guard,
+            Some(&store),
+            &door,
+            attempt(&format!("shared{i}"), "203.0.113.40"),
+            T0,
+        )
+        .await;
+        assert!(
+            !matches!(verdict, CredentialVerdict::Throttled { .. }),
+            "submission {i} is inside the budget: {verdict:?}"
+        );
+    }
+    assert_eq!(door.calls(), (N - K) as usize);
+
+    assert!(
+        guard.begin_throttled("corp-sso", a, T0 + 1).is_some(),
+        "a begin after k begins and N-k submissions is refused"
+    );
+    let next = run(
+        &guard,
+        Some(&store),
+        &door,
+        attempt("shared-next", "203.0.113.40"),
+        T0 + 1,
+    )
+    .await;
+    assert_eq!(
+        next,
+        CredentialVerdict::Throttled {
+            retry_after_secs: retry
+        },
+        "a submission after the shared budget is spent is refused"
+    );
+    assert_eq!(
+        door.calls(),
+        (N - K) as usize,
+        "the refused submission never reached the plugin"
+    );
+
+    assert_eq!(
+        guard.begin_throttled("corp-sso", b, T0 + 1),
+        None,
+        "another source's begin is unaffected"
+    );
+    let other = run(
+        &guard,
+        Some(&store),
+        &door,
+        attempt("other-source", "198.51.100.40"),
+        T0 + 1,
+    )
+    .await;
+    assert!(
+        !matches!(other, CredentialVerdict::Throttled { .. }),
+        "another source's submission is unaffected: {other:?}"
+    );
+}
