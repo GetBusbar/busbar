@@ -561,6 +561,28 @@ pub enum SelfKeyIssue {
     Failed,
 }
 
+/// The audit row of a self-serve key a sign-in issued (or, `refresh`, rotated): `self_serve.mint`
+/// / applied on `subject:<subject>`, under the subject, naming the path it came `through`
+/// (`login:<method>` for a hosted sign-in, the token exchange for a headless one) and its group.
+/// It takes no key, so it can carry none. A refused self mint is audited by the mint itself
+/// (`GovState::refuse_self_mint`), never here.
+pub fn self_key_minted_row(
+    subject: &str,
+    group: &str,
+    refresh: bool,
+    through: &str,
+) -> crate::audit::auditlog::AuditRowInput {
+    let verb = if refresh { "rotated" } else { "issued" };
+    crate::audit::auditlog::AuditRowInput {
+        action: crate::off_path::governance::self_serve::SELF_SERVE_MINT_ACTION.into(),
+        resource: format!("subject:{subject}"),
+        outcome: crate::audit_ring::OUTCOME_APPLIED.into(),
+        principal: subject.to_owned(),
+        message: format!("self-serve key {verb} through {through} (group {group})"),
+        ..Default::default()
+    }
+}
+
 pub async fn issue_self_key(
     app: &App,
     handle: &Arc<AppHandle>,

@@ -104,7 +104,9 @@ Every refusal is recorded in the admin audit log as `self_serve.mint` / `rejecte
 response has the form `{"error": "BUSBAR-4043: your self-serve key is on hold: ...
 See https://getbusbar.com/docs/1.6/errors/BUSBAR-4043"}`. A key that a hosted sign-in
 (`GET /auth/token`) issues or rotates is recorded as `self_serve.mint` / `applied` on
-`subject:<subject>`, under that subject, and the row never carries the key.
+`subject:<subject>`, under that subject, and the row never carries the key. A key that a headless
+exchange (`POST /auth/token`) issues is recorded the same way, with a message that names the token
+exchange instead of the sign-in method.
 
 ## Key facts
 
