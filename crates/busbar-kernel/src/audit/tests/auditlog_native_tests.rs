@@ -467,3 +467,258 @@ async fn cancelled_export_loss_drain_replays_one_original_and_keeps_receipt_pend
     assert_eq!(rows[0].request_id, None);
     assert_eq!(rows[0].idempotency_key, None);
 }
+
+/// The admin audit timeout: a request's first send that outlives it is cancelled in flight.
+const AUDIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The fixture's backend behind a gate. While `hold` is set a commit waits for a permit before
+/// it reaches the store, so a send stays in flight as long as the test keeps it there; `refuse`
+/// answers every commit with a definite refusal. `entered` counts the commits that were sent.
+struct Gated {
+    inner: Arc<Backend>,
+    hold: AtomicBool,
+    refuse: AtomicBool,
+    gate: tokio::sync::Semaphore,
+    entered: std::sync::atomic::AtomicUsize,
+}
+impl busbar_contract::persistence::PersistenceBackend for Gated {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.inner.info()
+    }
+    fn read(
+        &self,
+        request: Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        self.inner.read(request)
+    }
+    fn scan(
+        &self,
+        request: Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        self.inner.scan(request)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.inner.clock(dataset)
+    }
+    fn commit(
+        &self,
+        candidate: PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        Box::pin(async move {
+            self.entered.fetch_add(1, Ordering::SeqCst);
+            if self.refuse.load(Ordering::SeqCst) {
+                return Err(busbar_contract::persistence::Failure::Refused);
+            }
+            if self.hold.load(Ordering::SeqCst) {
+                self.gate
+                    .acquire()
+                    .await
+                    .expect("the test never closes the gate")
+                    .forget();
+            }
+            self.inner.commit(candidate, key).await
+        })
+    }
+}
+impl Gated {
+    fn release(&self) {
+        self.hold.store(false, Ordering::SeqCst);
+        self.gate.add_permits(1);
+    }
+}
+
+async fn gated_fixture() -> (Arc<Gated>, Arc<CoreStore>, Arc<NativeAudit>, PlaneAuditLog) {
+    let backend = Arc::new(Gated {
+        inner: Arc::new(Backend::default()),
+        hold: AtomicBool::new(false),
+        refuse: AtomicBool::new(false),
+        gate: tokio::sync::Semaphore::new(0),
+        entered: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let store = Arc::new(
+        CoreStore::attach(
+            backend.clone(),
+            crate::persistence::facade::WriterAuthority {
+                writer_epoch: 2,
+                writer: [4; 16],
+                execution_epoch: 3,
+            },
+            crate::persistence::facade::Limits {
+                pending_operations: 16,
+                conflict_retries: 2,
+                scan_items: 2,
+                scan_bytes: 32768,
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let kind = fresh_test_kind_id();
+    stream_registry::register(
+        kind,
+        KIND_AUDIT.into(),
+        AUDIT_FRAMING,
+        AUDIT_DIGESTS_SCOPE,
+        Decode::Native(reframe_audit),
+        MAX_AUDIT_ENTRIES,
+    );
+    let native = install_native(kind, store.clone()).unwrap();
+    let log = PlaneAuditLog::with_kind_id(kind);
+    restore_native(&log, &native).await.unwrap();
+    native.storage.ready.store(true, Ordering::Release);
+    (backend, store, native, log)
+}
+
+/// A refused admin write's audit original (`config.reload`, refused), with the confirmation its
+/// request waits on.
+fn refusal_event(operation: u8) -> (PendingAudit, Arc<AtomicBool>) {
+    let (suffix, _) = admin_suffix(123, "config.reload", "config", "refused", "operator");
+    let confirmed = Arc::new(AtomicBool::new(false));
+    let pending = PendingAudit {
+        confirmation: Some(confirmed.clone()),
+        suffix,
+        ..event(operation, "config.reload")
+    };
+    (pending, confirmed)
+}
+
+/// The answer rule `confirmed_request` and `publication_failed` apply to an admin request: the
+/// handler's own answer stands only once its audit original is confirmed; otherwise 503.
+fn admin_status(handler: u16, confirmed: &AtomicBool) -> u16 {
+    if confirmed.load(Ordering::Acquire) {
+        handler
+    } else {
+        503
+    }
+}
+
+async fn until(what: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !what() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the send never arrived"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
+/// The request's first send outlives the audit timeout and is cancelled in flight; a second
+/// sender (the store's in-doubt settler) then takes that same send and holds it in flight.
+async fn first_send_cancelled_and_taken_by_the_settler(
+    backend: &Arc<Gated>,
+    store: &Arc<CoreStore>,
+    native: &Arc<NativeAudit>,
+    log: &PlaneAuditLog,
+    queue: &PendingAuditQueue,
+) -> (
+    usize,
+    tokio::task::JoinHandle<Result<usize, crate::persistence::facade::AccessError>>,
+) {
+    let before = backend.entered.load(Ordering::SeqCst);
+    backend.hold.store(true, Ordering::SeqCst);
+    assert!(
+        tokio::time::timeout(AUDIT_TIMEOUT, drain_native(queue, log, native.clone()))
+            .await
+            .is_err(),
+        "the first send outlives its timeout"
+    );
+    assert_eq!(backend.entered.load(Ordering::SeqCst), before + 1);
+    let settler = {
+        let store = store.clone();
+        tokio::spawn(async move { store.settle_in_doubt(16).await })
+    };
+    until(|| backend.entered.load(Ordering::SeqCst) == before + 2).await;
+    (before, settler)
+}
+
+#[tokio::test]
+async fn a_refused_admin_write_keeps_its_answer_when_its_slow_audit_send_lands_through_another_sender(
+) {
+    let (backend, store, native, log) = gated_fixture().await;
+    let queue = PendingAuditQueue::new(1);
+    let (pending, confirmed) = refusal_event(8);
+    queue.push_test(pending);
+    let (before, settler) =
+        first_send_cancelled_and_taken_by_the_settler(&backend, &store, &native, &log, &queue)
+            .await;
+    // The send in progress lands a moment after the request's retry finds it busy.
+    let release = {
+        let backend = backend.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            backend.release();
+        })
+    };
+    drain_native(&queue, &log, native)
+        .await
+        .expect("the retry waits for the same send in progress and confirms it");
+    release.await.unwrap();
+    settler.await.unwrap().unwrap();
+    assert!(confirmed.load(Ordering::Acquire));
+    assert_eq!(admin_status(400, &confirmed), 400, "the real answer stands");
+    assert_eq!(queue.len(), 0);
+    let rows = log.list_filtered(0, 10, None, None);
+    assert_eq!(rows.len(), 1, "exactly one record");
+    assert_eq!(rows[0].action, "config.reload");
+    assert_eq!(
+        backend.entered.load(Ordering::SeqCst),
+        before + 2,
+        "the retry joined the send in progress and sent no second write"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_admin_write_whose_audit_send_stays_busy_past_the_cap_answers_503_and_never_hangs(
+) {
+    let (backend, store, native, log) = gated_fixture().await;
+    let queue = PendingAuditQueue::new(1);
+    let (pending, confirmed) = refusal_event(9);
+    queue.push_test(pending);
+    let (_, settler) =
+        first_send_cancelled_and_taken_by_the_settler(&backend, &store, &native, &log, &queue)
+            .await;
+    let started = std::time::Instant::now();
+    let refused = tokio::time::timeout(AUDIT_TIMEOUT * 3, drain_native(&queue, &log, native))
+        .await
+        .expect("a send that stays busy is answered, never awaited forever")
+        .expect_err("a send still busy at the cap is not confirmed");
+    assert!(refused.to_string().contains("Busy"), "{refused}");
+    assert!(
+        started.elapsed() >= AUDIT_TIMEOUT,
+        "the retry waited one audit timeout for the send in progress before refusing"
+    );
+    assert!(!confirmed.load(Ordering::Acquire));
+    assert_eq!(admin_status(400, &confirmed), 503);
+    assert_eq!(
+        queue.len(),
+        1,
+        "the original stays queued for the next drain"
+    );
+    assert!(log.list_filtered(0, 10, None, None).is_empty());
+    backend.release();
+    settler.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_admin_write_whose_audit_write_truly_fails_answers_503() {
+    let (backend, _, native, log) = gated_fixture().await;
+    let queue = PendingAuditQueue::new(1);
+    let (pending, confirmed) = refusal_event(10);
+    queue.push_test(pending);
+    backend.refuse.store(true, Ordering::SeqCst);
+    assert!(drain_native(&queue, &log, native).await.is_err());
+    assert!(!confirmed.load(Ordering::Acquire));
+    assert_eq!(admin_status(400, &confirmed), 503);
+    assert_eq!(
+        queue.len(),
+        1,
+        "the original stays queued for the next drain"
+    );
+    assert!(log.list_filtered(0, 10, None, None).is_empty());
+}
