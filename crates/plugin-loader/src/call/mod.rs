@@ -13,7 +13,9 @@
 //! 3. show the recorder what is about to cross;
 //! 4. invoke the table entry by its index;
 //! 5. validate the terminal answer with the one validator of the answer envelope, charging the instance
-//!    for a break.
+//!    for a break. The `_as` twins with [`Envelope::Deferred`] judge the status here and leave an OK
+//!    answer's per-record check to the plane adapter's one walk, which charges a break the same way
+//!    (PERF-ANSWER-ONE-WALK).
 //!
 //! `frame` builds the call record; `kinds` holds the seven typed faces (one function per method, its
 //! head record, its text and blob positions); `record` is the recorder; `ffi` is the bolt onto the
@@ -32,7 +34,7 @@ use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::{Driver, Instance};
 use busbar_plugin_abi::host_side::needs::Needs;
 use busbar_plugin_abi::host_side::out_bufs::HostOut;
-use busbar_plugin_abi::types::Pair;
+use busbar_plugin_abi::types::{Pair, Status};
 
 pub use ffi::{Call, Kind, Live, LiveSession};
 pub use frame::{Frame, Mono};
@@ -78,6 +80,33 @@ fn host_fault() -> CallError {
     CallError::Fault(FaultReason::BadInstance)
 }
 
+/// How a shim judges the answer envelope (step 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Envelope {
+    /// Walk and judge the whole answer now (`Answer::parse`): every kind's calls.
+    Whole,
+    /// Judge the status (and a REFUSED/FAILED answer whole) now and leave an OK answer's records to the kind
+    /// decoder's one walk (`Answer::deferred`, PERF-ANSWER-ONE-WALK). That decoder charges the instance for an
+    /// envelope refusal (`Answer::envelope_fault`) exactly as this layer would have: only the plane adapter.
+    Deferred,
+}
+
+impl Envelope {
+    fn judge<'o>(self, status: Status, bytes: &'o [u8]) -> Result<Answer<'o>, FaultReason> {
+        match self {
+            Envelope::Whole => Answer::parse(status, bytes),
+            Envelope::Deferred => Answer::deferred(status, bytes),
+        }
+    }
+
+    fn judge_opener<'o>(self, status: Status, bytes: &'o [u8]) -> Result<Answer<'o>, FaultReason> {
+        match self {
+            Envelope::Whole => Answer::parse_opener(status, bytes),
+            Envelope::Deferred => Answer::deferred_opener(status, bytes),
+        }
+    }
+}
+
 /// Shim 1: a plain call. The answer borrows `buf`.
 pub fn plain<
     'o,
@@ -93,6 +122,25 @@ pub fn plain<
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
+    plain_as(to, method, at, frame, list, buf, Envelope::Whole)
+}
+
+/// `plain`, its envelope judged as `envelope` says.
+pub fn plain_as<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    const T: usize,
+    const B: usize,
+>(
+    to: &Bound<K>,
+    method: u8,
+    at: Mono,
+    frame: &Frame<'_, H, T, B>,
+    list: &[Pair<'_>],
+    buf: &'o mut HostOut,
+    envelope: Envelope,
+) -> Result<Answer<'o>, CallError> {
     let inst = &*to.inst;
     if !inst.is_live() {
         return Err(CallError::Quarantined);
@@ -104,7 +152,9 @@ pub fn plain<
     })
     .ok_or_else(host_fault)?;
     record::back(inst, method, status, buf.bytes());
-    Answer::parse(status, buf.bytes()).map_err(|reason| inst.charge(reason))
+    envelope
+        .judge(status, buf.bytes())
+        .map_err(|reason| inst.charge(reason))
 }
 
 /// Shim 2: a call that opens a session. The session exists if and only if the answer is OK with a
@@ -123,6 +173,26 @@ pub fn opens<
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
 ) -> Result<(Option<Sess<K>>, Answer<'o>), CallError> {
+    opens_as(to, method, at, frame, list, buf, Envelope::Whole)
+}
+
+/// `opens`, its envelope judged as `envelope` says. A deferred answer the decoder later refuses drops the
+/// session it carries there, as `opens` drops it here.
+pub fn opens_as<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    const T: usize,
+    const B: usize,
+>(
+    to: &Bound<K>,
+    method: u8,
+    at: Mono,
+    frame: &Frame<'_, H, T, B>,
+    list: &[Pair<'_>],
+    buf: &'o mut HostOut,
+    envelope: Envelope,
+) -> Result<(Option<Sess<K>>, Answer<'o>), CallError> {
     let inst = &*to.inst;
     if !inst.is_live() {
         return Err(CallError::Quarantined);
@@ -134,7 +204,7 @@ pub fn opens<
     })
     .ok_or_else(host_fault)?;
     record::back(inst, method, status, buf.bytes());
-    match Answer::parse_opener(status, buf.bytes()) {
+    match envelope.judge_opener(status, buf.bytes()) {
         Ok(answer) => Ok((
             session.map(|session| Sess {
                 inst: Arc::clone(&to.inst),
@@ -162,6 +232,25 @@ pub fn on<
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
+    on_as(s, method, at, frame, list, buf, Envelope::Whole)
+}
+
+/// `on`, its envelope judged as `envelope` says.
+pub fn on_as<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    const T: usize,
+    const B: usize,
+>(
+    s: &mut Sess<K>,
+    method: u8,
+    at: Mono,
+    frame: &Frame<'_, H, T, B>,
+    list: &[Pair<'_>],
+    buf: &'o mut HostOut,
+    envelope: Envelope,
+) -> Result<Answer<'o>, CallError> {
     let Sess { inst, session } = s;
     let inst = &**inst;
     if !inst.is_live() {
@@ -175,7 +264,9 @@ pub fn on<
     })
     .ok_or_else(host_fault)?;
     record::back(inst, method, status, buf.bytes());
-    Answer::parse(status, buf.bytes()).map_err(|reason| inst.charge(reason))
+    envelope
+        .judge(status, buf.bytes())
+        .map_err(|reason| inst.charge(reason))
 }
 
 /// Shim 3 on caller-owned fixed storage: exactly one call, no shared buffer, no growth, no replay. The caller has
@@ -234,6 +325,24 @@ pub fn ends<
     frame: &Frame<'_, H, T, B>,
     buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
+    ends_as(s, method, at, frame, buf, Envelope::Whole)
+}
+
+/// `ends`, its envelope judged as `envelope` says.
+pub fn ends_as<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    const T: usize,
+    const B: usize,
+>(
+    s: Sess<K>,
+    method: u8,
+    at: Mono,
+    frame: &Frame<'_, H, T, B>,
+    buf: &'o mut HostOut,
+    envelope: Envelope,
+) -> Result<Answer<'o>, CallError> {
     let Sess { inst, session } = s;
     let inst = &*inst;
     if !inst.is_live() {
@@ -248,7 +357,9 @@ pub fn ends<
     })
     .ok_or_else(host_fault)?;
     record::back(inst, method, status, buf.bytes());
-    Answer::parse(status, buf.bytes()).map_err(|reason| inst.charge(reason))
+    envelope
+        .judge(status, buf.bytes())
+        .map_err(|reason| inst.charge(reason))
 }
 
 /// Shim 5: an async method, to its terminal answer. `req` holds the method's one byte argument
