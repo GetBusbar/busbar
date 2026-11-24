@@ -12,7 +12,7 @@ use busbar_kernel_ledger::cost::{UnitRate, PLANE_LANE_SEP};
 
 use super::{SessionRemaining, UnitRemaining};
 use crate::config::groups::{GroupCfg, LimitCfg};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::units::{install_unit_sums, UnitSum};
 use crate::governance::{GovState, VirtualKey};
 
@@ -47,7 +47,7 @@ async fn gov() -> GovState {
 /// Group `g` with `limits` (one limit map each, through the config grammar), over a `rate_card`
 /// that prices both planes' classes (a lane with no price leaves its spend underivable, which
 /// the money figures read as dry; that is money's rule, not the unit budget's).
-fn rates(limits: &[String]) -> CostModel {
+fn rates(limits: &[String]) -> CostBasis {
     let groups = BTreeMap::from([(
         "g".to_string(),
         GroupCfg {
@@ -75,7 +75,7 @@ fn rates(limits: &[String]) -> CostModel {
         ..Default::default()
     };
     let prices = BTreeMap::from([(lane(PLANE), rate()), (lane(OTHER_PLANE), rate())]);
-    CostModel::resolve_parts(Some(&prices), 0, &groups)
+    CostBasis::resolve_parts(Some(&prices), 0, &groups)
 }
 
 fn key(id: &str) -> VirtualKey {

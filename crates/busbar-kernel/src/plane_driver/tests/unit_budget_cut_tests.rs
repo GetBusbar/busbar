@@ -58,18 +58,18 @@ fn ctx(key: u64) -> UnitCtx {
 
 /// Group `g` with `limits` (one limit map each, through the config grammar), over a `rate_card` that
 /// prices both planes' classes at one micro each, so the money figures stay derivable.
-fn rates(limits: &[String]) -> Arc<CostModel> {
+fn rates(limits: &[String]) -> Arc<CostBasis> {
     let prices = BTreeMap::from([(lane(PLANE), rate()), (lane(OTHER_PLANE), rate())]);
-    Arc::new(CostModel::resolve_parts(Some(&prices), 0, &groups(limits)))
+    Arc::new(CostBasis::resolve_parts(Some(&prices), 0, &groups(limits)))
 }
 
 /// Group `g` with `limits` over a `rate_card` on which the fixture plane's lane names NO price: only
 /// another lane of the same plane is priced, so the plane's card is present and `lane(PLANE)` is
 /// unpriced (a refusal, never a silent zero). LOCKED RULE 4: an unpriced unit costs nothing and
 /// can still be limited and budgeted by count.
-fn unpriced_rates(limits: &[String]) -> Arc<CostModel> {
+fn unpriced_rates(limits: &[String]) -> Arc<CostBasis> {
     let prices = BTreeMap::from([(format!("{PLANE}{PLANE_LANE_SEP}line-2"), rate())]);
-    Arc::new(CostModel::resolve_parts(Some(&prices), 0, &groups(limits)))
+    Arc::new(CostBasis::resolve_parts(Some(&prices), 0, &groups(limits)))
 }
 
 /// One micro per `widgets` and per `gadgets`.
@@ -136,7 +136,7 @@ struct Rig {
     gov: Arc<GovState>,
     money: PlaneMoney,
     post: Arc<AuditedPost>,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     key: Arc<VirtualKey>,
 }
 
@@ -150,7 +150,7 @@ impl Rig {
         Self::over(id, unpriced_rates(limits)).await
     }
 
-    async fn over(id: &str, cost: Arc<CostModel>) -> Self {
+    async fn over(id: &str, cost: Arc<CostBasis>) -> Self {
         install_fixture();
         let gov = Arc::new(
             GovState::new_with_core(crate::real_store::core().await, None, None)
