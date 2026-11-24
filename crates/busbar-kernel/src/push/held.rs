@@ -57,7 +57,7 @@ use tokio::sync::Notify;
 use super::StorePushQueue;
 use crate::audit::auditlog::AuditRowInput;
 use crate::host_services::Standing;
-use crate::persistence::scoped::{Mutation, Request, ScopedStore};
+use crate::persistence::scoped::{Expected, Mutation, Predicate, Request, ScopedStore};
 use crate::plugin_records::store::{denied, label, operation};
 use crate::plugin_records::RecordsDenied;
 use crate::retry::PortError;
@@ -948,11 +948,21 @@ impl StorePushQueue {
         who: &Caller<'_>,
         mutations: Vec<Mutation>,
     ) -> Result<bool, RecordsDenied> {
+        self.commit_targets_if(who, Vec::new(), mutations).await
+    }
+
+    /// [`Self::commit_targets`], applied only where every one of `predicates` holds.
+    async fn commit_targets_if(
+        &self,
+        who: &Caller<'_>,
+        predicates: Vec<Predicate>,
+        mutations: Vec<Mutation>,
+    ) -> Result<bool, RecordsDenied> {
         let records = self.targets_scope(who)?;
         self.in_doubt.settle_one().await;
         let request = Request {
             op: operation(&self.store).await?,
-            predicates: Vec::new(),
+            predicates,
             mutations,
         };
         let first = records.conditional_native(&request).await;
@@ -1227,6 +1237,7 @@ impl StorePushQueue {
         let held = table.by_ref.load_full();
         let mut next = HashMap::new();
         let mut expired = Vec::new();
+        let mut unopened = Vec::new();
         let mut cursor = None;
         loop {
             let page = records
@@ -1245,17 +1256,25 @@ impl StorePushQueue {
                     }
                     continue;
                 }
-                let seal = crate::seal::lend();
-                match decode_row(master, &label, reference, raw.expose(&seal)) {
+                let opened = {
+                    let seal = crate::seal::lend();
+                    decode_row(master, &label, reference, raw.expose(&seal))
+                };
+                match opened {
                     Some(target) if target.live(now) => {
                         next.insert(reference, Arc::new(target));
                     }
                     Some(_) => expired.push(key),
-                    // Designer 2A B1: a row that does not open (its MAC over the whole row fails: rewritten in
-                    // the store, or sealed under another signing secret) is refused: counted and reported
-                    // (rate-limited, with its count), never loaded, never delivered. It is not deleted here,
-                    // so a node with a mismatched secret cannot wipe the targets of the nodes that open them.
-                    None => table.ended(Ended::Unopened, now),
+                    // Designer 2A B1 and L2 (ruled): a row that does not open (its MAC over the whole row fails:
+                    // rewritten in the store, or sealed under another signing secret; or its version is not this
+                    // build's) is refused: counted and reported (rate-limited, with its count), never loaded,
+                    // never delivered, and then deleted on the exact bytes read (a row rewritten since is kept
+                    // for the next refresh to judge). Kept, such rows would be bounded nowhere and re-verified
+                    // by every refresh; deleting one gives a writer of the store nothing he lacks.
+                    None => {
+                        table.ended(Ended::Unopened, now);
+                        unopened.push((key, raw));
+                    }
                 }
             }
             match page.next {
@@ -1275,6 +1294,30 @@ impl StorePushQueue {
                 .collect();
             if let Err(denied) = self.commit_targets(who, mutations).await {
                 tracing::warn!(instance = %who.name, ?denied, "expired push targets were not removed");
+            }
+        }
+        // One conditional delete per row that did not open, each on the exact bytes it was judged on.
+        for (key, raw) in unopened {
+            let predicates = vec![Predicate {
+                schema: TARGETS.into(),
+                key: key.clone(),
+                expected: Expected::Exact(raw),
+            }];
+            let mutations = vec![Mutation::Delete {
+                schema: TARGETS.into(),
+                key,
+            }];
+            match self.commit_targets_if(who, predicates, mutations).await {
+                Ok(true) => {}
+                Ok(false) => tracing::debug!(
+                    instance = %who.name,
+                    "a push target row that did not open changed since it was read: kept for the next refresh"
+                ),
+                Err(denied) => tracing::warn!(
+                    instance = %who.name,
+                    ?denied,
+                    "a push target row that did not open was not removed"
+                ),
             }
         }
         drop(write);
