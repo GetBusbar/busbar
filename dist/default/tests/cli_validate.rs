@@ -1811,8 +1811,9 @@ fn line_has_in_order(line: &str, needles: &[&str]) -> bool {
 }
 
 /// docs/migration-1.6.md:192-200: boot says one BUSBAR-3029 line for a set retired variable "before
-/// configuration migration or validation"; `BUSBAR_WORKER_THREADS` is "ignored: one data worker per CPU
-/// core the process may use". The bad key still refuses the boot, and nothing is migrated first.
+/// configuration migration or validation"; `BUSBAR_WORKER_THREADS` is "ignored" (set
+/// `advanced.worker_threads` instead). The bad key still refuses the boot, and nothing is migrated
+/// first.
 #[cfg(linked_section_pools)]
 #[test]
 fn boot_says_a_set_retired_worker_threads_variable_before_config_migration() {
