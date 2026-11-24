@@ -160,10 +160,32 @@ pub fn publish_observers(app: &crate::state::App) -> Result<(), String> {
     crate::audit::auditlog::publish_export_observers(app)
 }
 
+/// Deliver one event's `stream` record to every sink that takes it. The record is rendered once per distinct
+/// (projection, span grant) and that one render is handed to each sink sharing it (1.5.5's `PayloadCache`).
 pub(super) fn deliver_to(
     exports: &Exports,
     stream: ExportStream,
     op: &str,
+    f: impl FnMut(Projection, bool) -> Rendered,
+) {
+    deliver(exports, stream, op, true, f);
+}
+
+/// [`deliver_to`] for a stream whose record never carries the span record: one render per projection.
+pub(crate) fn deliver_on(
+    exports: &Exports,
+    stream: ExportStream,
+    op: &str,
+    mut f: impl FnMut(Projection) -> Rendered,
+) {
+    deliver(exports, stream, op, false, |projection, _| f(projection));
+}
+
+fn deliver(
+    exports: &Exports,
+    stream: ExportStream,
+    op: &str,
+    spans: bool,
     mut f: impl FnMut(Projection, bool) -> Rendered,
 ) {
     let Some(capture) = exports.captures.enter() else {
@@ -177,46 +199,69 @@ pub(super) fn deliver_to(
         },
         ..Handed::default()
     };
-    for s in exports
-        .sinks
-        .iter()
-        .filter(|s| s.projection.wants_stream(stream))
-    {
-        deliver_one(s, stream, &mut f, &mut handed);
-    }
-    handed.record(op);
-}
-
-pub(crate) fn deliver_on(
-    exports: &Exports,
-    stream: ExportStream,
-    op: &str,
-    mut f: impl FnMut(Projection) -> Rendered,
-) {
-    let Some(capture) = exports.captures.enter() else {
-        return;
-    };
-    let mut handed = Handed {
-        completion: CaptureCompletion {
-            capture: Some(capture),
-            sinks: Vec::new(),
-            finished: false,
-        },
-        ..Handed::default()
-    };
-    for sink in exports
-        .sinks
-        .iter()
-        .filter(|s| s.projection.wants_stream(stream))
-    {
+    let key = |s: &PluginSink| (s.projection, spans && s.span_record);
+    let mut renders = Renders::default();
+    for (at, s) in exports.sinks.iter().enumerate() {
+        if !s.projection.wants_stream(stream) {
+            continue;
+        }
+        let this = key(s);
+        // A later sink renders the same record: keep this one for it, else hand it over outright.
+        let shared = exports.sinks[at + 1..]
+            .iter()
+            .any(|t| t.projection.wants_stream(stream) && key(t) == this);
         deliver_one(
-            sink,
+            s,
             stream,
-            &mut |projection, _| f(projection),
+            &mut |projection, takes| renders.take(this, shared, || f(projection, takes)),
             &mut handed,
         );
     }
+    drop(renders);
     handed.record(op);
+}
+
+/// One event's renders still owed to a later sink, by (projection, span grant). Empty (no allocation) when no
+/// two sinks share a projection. A render no sink came to take is scrubbed on drop, as a queued line is.
+#[derive(Default)]
+struct Renders(Vec<((Projection, bool), Rendered)>);
+
+impl Renders {
+    fn take(
+        &mut self,
+        key: (Projection, bool),
+        keep: bool,
+        render: impl FnOnce() -> Rendered,
+    ) -> Rendered {
+        let rendered = match self.0.iter().position(|(k, _)| *k == key) {
+            Some(at) if keep => {
+                let (_, r) = &self.0[at];
+                return Rendered {
+                    line: r.line.clone(),
+                    members: r.members,
+                };
+            }
+            Some(at) => return self.0.swap_remove(at).1,
+            None => render(),
+        };
+        if !keep {
+            return rendered;
+        }
+        let copy = Rendered {
+            line: rendered.line.clone(),
+            members: rendered.members,
+        };
+        self.0.push((key, rendered));
+        copy
+    }
+}
+
+impl Drop for Renders {
+    fn drop(&mut self) {
+        for (_, r) in &mut self.0 {
+            zeroize::Zeroize::zeroize(&mut r.line);
+        }
+    }
 }
 
 /// The sinks of one event that queued their line and still owe a durable access amendment.
