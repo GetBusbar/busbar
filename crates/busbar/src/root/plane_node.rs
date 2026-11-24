@@ -119,6 +119,11 @@ pub(crate) struct Node {
     /// not yet receipted, work the entry could not retire on.
     #[cfg(test)]
     pub(crate) fees_resolved_unreceipted: AtomicU64,
+    /// Test-only (PERF-1 A, T-A2): book lock rounds and awaits the retirement passes took.
+    #[cfg(test)]
+    pub(crate) retire_locks: AtomicU64,
+    #[cfg(test)]
+    pub(crate) retire_awaits: AtomicU64,
 
     next_key: Arc<busbar_kernel::door::UnitKeyMint>,
 
@@ -194,6 +199,10 @@ impl Node {
             lanes: Arc::new(Mutex::new(crate::root::kernel::new_registration())),
             #[cfg(test)]
             fees_resolved_unreceipted: AtomicU64::new(0),
+            #[cfg(test)]
+            retire_locks: AtomicU64::new(0),
+            #[cfg(test)]
+            retire_awaits: AtomicU64::new(0),
             next_key: Arc::default(),
             lost: Arc::new(RetainedBook(Mutex::new(Self::fixture_terminal_book()))),
             mono: AtomicU64::new(0),
