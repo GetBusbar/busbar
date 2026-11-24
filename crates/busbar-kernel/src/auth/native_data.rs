@@ -1189,10 +1189,11 @@ pub(crate) fn refuse_sender_bound(
 /// one). Every occurrence is scanned, not a decoy first bearer. A line that is not text is not
 /// read here (the sender constraint counts it, the audience pre-filter refuses it on a carrier).
 ///
-/// Every token is asked of the owner here (`issuer::seam::bound`), whatever its sender-constraint
-/// reading answered: an `Unbound` constraint answer is never taken as this answer (designer
-/// ruling on CRED-ONCE, 2026-11-24: the two are separate owner functions, and one that disagrees
-/// must still be refused here).
+/// Whether a token is bound to a key is the owner's verdict on ITS LINE, stated by the owner's one
+/// reading of the head ([`super::native_keys::HeadCredentials::ask_owner`]) and consumed here
+/// line by line: the owner is never asked again, and the head's `Unbound` constraint answer is
+/// never taken as any line's answer (designer ruling on CRED-ONCE, 2026-11-24). A token line the
+/// owner stated no verdict for is refused, never read as unbound.
 fn scan_bound_carriers(
     head: &super::native_keys::HeadCredentials,
     chain: &NativeChain,
@@ -1222,7 +1223,7 @@ fn scan_bound_carriers(
         } else {
             value
         };
-        if crate::issuer::seam::bound(token)
+        if line.verdict != super::native_keys::Verdict::Unbound
             || (refuse_core_signed && crate::governance::delegate_token::is_core_signed(token))
         {
             return Err(DataRefused::Credential);
