@@ -45,6 +45,9 @@ mod outbound;
 // The Need handlers (IF 13): `HostNeeds` over the guard, the transport-security gate, the reuse set and
 // the conn table. Core-side only; no plugin text crosses it.
 pub mod need;
+// The generic datagram carrier (D-MEDIA-GENERIC-PATH): one UDP port per datagram session, paths judged by
+// egress and proven on what core heard, datagram security on a proven path, liveness.
+pub mod datagram;
 pub mod response_delivery;
 
 /// The hold on an answer's last piece (`advanced.wait_for_commit`): the engine's own. When an answer must

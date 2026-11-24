@@ -169,6 +169,10 @@ pub struct TransportDeclares {
     pub owned_head: Box<[Box<str>]>,
     /// The image stated D_IDLE: core may send it `emit(0, E_IDLE)`.
     pub idle: bool,
+    /// The image stated D_FLUSH: core may send it `emit(stream, E_FLUSH)`; to any other it makes no flush call.
+    pub flush: bool,
+    /// The image stated D_PACED: core may send it E_PACED beside E_BODY; to any other the body goes without it.
+    pub paced: bool,
 }
 
 pub trait TransportPort: Send + Sync + 'static {
@@ -191,6 +195,14 @@ pub trait TransportPort: Send + Sync + 'static {
     /// 1.6 growth: the image declared D_IDLE (it takes the idle notice, `emit(0, E_IDLE)`); core sends the
     /// notice to no other image.
     fn idle_notice(&self) -> bool {
+        false
+    }
+    /// The image declared D_FLUSH (it takes `emit(stream, E_FLUSH)` on a datagram session).
+    fn flush_notice(&self) -> bool {
+        false
+    }
+    /// The image declared D_PACED (it takes E_PACED beside E_BODY on a datagram session).
+    fn paced_notice(&self) -> bool {
         false
     }
     /// Round 9: the cached `offer` answer for `role` (ROLE_SERVER or ROLE_CLIENT; any other role, or a side the

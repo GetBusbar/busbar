@@ -11,8 +11,13 @@ use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
 use futures::executor::block_on;
 
-use super::{resolve, Carried, DatagramCarrier, DatagramLeg, DialOpening, Lines, Rendezvous};
+use super::{
+    resolve, Carried, DatagramCarrier, DatagramLeg, DialOpening, LegPiece, Lines, Rendezvous,
+};
 use crate::plugin_records::RecordsDenied;
+
+/// What a leg's `send` took: (stream, flags, payload).
+type SentLog = Arc<Mutex<Vec<(u64, u32, Vec<u8>)>>>;
 
 fn lines(media: &[&str], channels: &[&str]) -> Lines {
     Lines {
@@ -35,9 +40,38 @@ struct Leg {
     /// A dialled leg's answered lines.
     answered: Lines,
     closed: Arc<AtomicBool>,
+    /// What `send` took.
+    sent: SentLog,
+    /// The pieces `next` hands the bridge, in order; then `None` (the session closed).
+    pieces: Arc<Mutex<Vec<LegPiece>>>,
+    /// The kind each stream's head stated (stream, SK_*).
+    kinds: Vec<(u64, u32)>,
 }
 
 impl DatagramLeg for Leg {
+    fn stream_kind(&self, stream: u64) -> Option<u32> {
+        self.kinds
+            .iter()
+            .find(|(s, _)| *s == stream)
+            .map(|(_, kind)| *kind)
+    }
+    fn send<'a>(
+        &'a self,
+        stream: u64,
+        flags: u32,
+        payload: &'a [u8],
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        self.sent
+            .lock()
+            .unwrap()
+            .push((stream, flags, payload.to_vec()));
+        Box::pin(async { Ok(()) })
+    }
+    fn next(&self) -> BoxFut<'_, Option<LegPiece>> {
+        let mut pieces = self.pieces.lock().unwrap();
+        let piece = (!pieces.is_empty()).then(|| pieces.remove(0));
+        Box::pin(async move { piece })
+    }
     fn settled(&self) -> BoxFut<'_, Result<Lines, RecordsDenied>> {
         let got = self.caller.clone().ok_or(RecordsDenied::Unavailable);
         Box::pin(async move { got })
@@ -58,6 +92,9 @@ struct Carrier {
     answered: Lines,
     closed: Arc<AtomicBool>,
     dialled: Mutex<Vec<(u32, Vec<u8>)>>,
+    sent: SentLog,
+    pieces: Arc<Mutex<Vec<LegPiece>>>,
+    kinds: Vec<(u64, u32)>,
 }
 
 impl Carrier {
@@ -66,6 +103,9 @@ impl Carrier {
             caller: self.caller.clone(),
             answered: self.answered.clone(),
             closed: Arc::clone(&self.closed),
+            sent: Arc::clone(&self.sent),
+            pieces: Arc::clone(&self.pieces),
+            kinds: self.kinds.clone(),
         })
     }
 }
@@ -259,4 +299,213 @@ fn up_new_pairs_resolve_to_one_mirror_or_valid_lines() {
     for bad in bad {
         assert_eq!(p(bad), Err(RecordsDenied::Invalid), "{bad:?}");
     }
+}
+
+// ---- the carry between a leg and the plane (DatagramBridge::send/next, MediaHeld::carry/recv) -------------------
+
+const AUDIO: u64 = 1 << 32;
+const EVENTS: u64 = 7;
+
+/// A caller leg with one audio line (stream `AUDIO`, SK_MEDIA) and one channel (stream `EVENTS`, SK_CHANNEL).
+fn carrying() -> Carrier {
+    use busbar_plugin_abi::plane::{SK_CHANNEL, SK_MEDIA};
+    Carrier {
+        caller: Some(lines(&["audio"], &["events"])),
+        kinds: vec![(AUDIO, SK_MEDIA), (EVENTS, SK_CHANNEL)],
+        ..Carrier::default()
+    }
+}
+
+/// One RV_ACCEPT exchange's holder, as a session holds it under that exchange (`port_intents` `rendezvous_accept`).
+fn accepted(core: &Rendezvous<Carrier>) -> crate::plane_driver::port_services::MediaHeld {
+    let (_answer, bridge) = block_on(core.accept(3, "caller-offer")).unwrap();
+    crate::plane_driver::port_services::MediaHeld::new(bridge)
+}
+
+/// One UP_NEW(CARRIER_DATAGRAM) exchange's holder: a dialled bridge.
+fn dialled(core: &Rendezvous<Carrier>) -> crate::plane_driver::port_services::MediaHeld {
+    let opening = pairs(&[("media", "audio"), ("channel", "events")]);
+    let (_offer, bridge) = block_on(core.dial(3, &opening)).unwrap();
+    crate::plane_driver::port_services::MediaHeld::new(bridge)
+}
+
+/// A leg piece: the stream id (8 bytes LE), then `rest`.
+fn leg_piece(flags: u32, stream: u64, rest: &[u8]) -> LegPiece {
+    let mut bytes = stream.to_le_bytes().to_vec();
+    bytes.extend_from_slice(rest);
+    LegPiece { flags, bytes }
+}
+
+/// Every piece the holder hands its session until the leg closed: (from, flags, bytes).
+fn drain(held: &mut crate::plane_driver::port_services::MediaHeld) -> Vec<(u32, u32, Vec<u8>)> {
+    use crate::channels::ChannelMsg;
+    use crate::plane_driver::port_channels::Held;
+    let mut got = Vec::new();
+    loop {
+        match block_on(held.recv()) {
+            Some(ChannelMsg::Piece { from, flags, bytes }) => {
+                got.push((from, flags, bytes.to_vec()))
+            }
+            Some(ChannelMsg::Ended) => return got,
+            Some(ChannelMsg::Message(_)) | None => {
+                panic!("a rendezvous leg yields pieces, then its end")
+            }
+        }
+    }
+}
+
+/// An EX_MSG on the rendezvous exchange is taken by the held bridge and reaches the leg with its stream and flags.
+#[test]
+fn a_plane_message_on_a_headed_stream_reaches_the_legs_send() {
+    use crate::plane_driver::port_channels::Held;
+    use busbar_plugin_abi::plane::MSG_BINARY;
+    let core = media(carrying());
+    let mut held = accepted(&core);
+    assert!(held.rendezvous());
+    assert_eq!(
+        block_on(held.carry(b"opus frame", AUDIO, MSG_BINARY)),
+        Ok(())
+    );
+    assert_eq!(
+        *core.carrier.sent.lock().unwrap(),
+        [(AUDIO, MSG_BINARY, b"opus frame".to_vec())]
+    );
+}
+
+/// D-MEDIA-GENERIC-PATH, MSG_FLUSH: a flush (its flags word alone, no payload) on a media stream reaches the leg's
+/// `send` with MSG_FLUSH and nothing else.
+#[test]
+fn a_flush_on_a_media_stream_reaches_the_legs_send_with_msg_flush() {
+    use crate::plane_driver::port_channels::Held;
+    use busbar_plugin_abi::plane::{MSG_FLUSH, SK_MEDIA};
+    let core = media(carrying());
+    let mut held = accepted(&core);
+    assert_eq!(held.stream_kind(AUDIO), Some(SK_MEDIA));
+    assert_eq!(block_on(held.carry(&[], AUDIO, MSG_FLUSH)), Ok(()));
+    assert_eq!(
+        *core.carrier.sent.lock().unwrap(),
+        [(AUDIO, MSG_FLUSH, Vec::new())]
+    );
+}
+
+/// An empty EX_MSG without MSG_FLUSH is no message: refused before the leg, which never sees it.
+#[test]
+fn an_empty_message_without_flush_is_refused_and_never_reaches_the_leg() {
+    use crate::plane_driver::port_channels::Held;
+    use busbar_plugin_abi::plane::MSG_BINARY;
+    let core = media(carrying());
+    let mut held = accepted(&core);
+    assert_eq!(
+        block_on(held.carry(&[], AUDIO, MSG_BINARY)),
+        Err(RecordsDenied::Invalid)
+    );
+    assert!(core.carrier.sent.lock().unwrap().is_empty());
+}
+
+/// A message on a stream no head announced never reaches the leg, nor does a flush or a paced frame on a stream
+/// whose head stated a channel (core's rule, before the carrier).
+#[test]
+fn a_plane_message_on_a_stream_with_no_head_or_a_flush_off_a_media_stream_never_reaches_the_leg() {
+    use crate::plane_driver::port_channels::Held;
+    use busbar_plugin_abi::plane::{MSG_BINARY, MSG_FLUSH, MSG_PACED, MSG_TEXT};
+    let core = media(carrying());
+    let mut held = accepted(&core);
+    assert_eq!(held.stream_kind(99), None);
+    assert_eq!(
+        block_on(held.carry(b"early", 99, MSG_BINARY)),
+        Err(RecordsDenied::Invalid),
+        "no head yet"
+    );
+    assert_eq!(
+        block_on(held.carry(&[], EVENTS, MSG_FLUSH)),
+        Err(RecordsDenied::Invalid),
+        "a flush on a channel stream"
+    );
+    assert_eq!(
+        block_on(held.carry(b"{}", EVENTS, MSG_TEXT | MSG_PACED)),
+        Err(RecordsDenied::Invalid),
+        "a paced frame on a channel stream"
+    );
+    assert!(core.carrier.sent.lock().unwrap().is_empty());
+    assert_eq!(block_on(held.carry(b"{}", EVENTS, MSG_TEXT)), Ok(()));
+}
+
+/// The pieces of an accepted (RV_ACCEPT) leg reach the session FROM_CLIENT, flags and bytes as the leg made them,
+/// and a closed leg ends the exchange.
+#[test]
+fn an_accepted_legs_pieces_come_from_the_client_in_order_then_the_end() {
+    use busbar_plugin_abi::plane::{FROM_CLIENT, P_BINARY, P_END, P_FIN, P_HEAD};
+    let core = media(carrying());
+    core.carrier.pieces.lock().unwrap().extend([
+        leg_piece(P_HEAD, AUDIO, b"head"),
+        leg_piece(P_BINARY | P_FIN, AUDIO, b"frame"),
+        leg_piece(P_END, AUDIO, b""),
+    ]);
+    let mut held = accepted(&core);
+    let got = drain(&mut held);
+    assert_eq!(
+        got,
+        [
+            (FROM_CLIENT, P_HEAD, leg_piece(0, AUDIO, b"head").bytes),
+            (
+                FROM_CLIENT,
+                P_BINARY | P_FIN,
+                leg_piece(0, AUDIO, b"frame").bytes
+            ),
+            (FROM_CLIENT, P_END, leg_piece(0, AUDIO, b"").bytes),
+        ]
+    );
+}
+
+/// The pieces of a dialled (UP_NEW) leg reach the session FROM_UPSTREAM.
+#[test]
+fn a_dialled_legs_pieces_come_from_upstream() {
+    use busbar_plugin_abi::plane::{FROM_UPSTREAM, P_BINARY, P_FIN, P_HEAD};
+    let core = media(carrying());
+    core.carrier.pieces.lock().unwrap().extend([
+        leg_piece(P_HEAD, AUDIO, b"head"),
+        leg_piece(P_BINARY | P_FIN, AUDIO, b"frame"),
+    ]);
+    let mut held = dialled(&core);
+    let froms: Vec<(u32, u32)> = drain(&mut held)
+        .into_iter()
+        .map(|(from, flags, _)| (from, flags))
+        .collect();
+    assert_eq!(
+        froms,
+        [(FROM_UPSTREAM, P_HEAD), (FROM_UPSTREAM, P_BINARY | P_FIN)]
+    );
+}
+
+/// D4: a message of the leg on a stream no head announced (or one that already ended, or a piece too short to
+/// name its stream) is never delivered; the streams that were announced still are.
+#[test]
+fn a_leg_message_on_a_stream_with_no_head_is_never_delivered() {
+    use busbar_plugin_abi::plane::{FROM_CLIENT, P_BINARY, P_END, P_FIN, P_HEAD, P_TEXT};
+    let core = media(carrying());
+    core.carrier.pieces.lock().unwrap().extend([
+        leg_piece(P_BINARY | P_FIN, AUDIO, b"before its head"),
+        LegPiece {
+            flags: P_TEXT | P_FIN,
+            bytes: b"short".to_vec(),
+        },
+        leg_piece(P_END, EVENTS, b""),
+        leg_piece(P_HEAD, AUDIO, b"head"),
+        leg_piece(P_BINARY | P_FIN, AUDIO, b"frame"),
+        leg_piece(P_END, AUDIO, b""),
+        leg_piece(P_BINARY | P_FIN, AUDIO, b"after its end"),
+    ]);
+    let mut held = accepted(&core);
+    let got: Vec<(u32, u32)> = drain(&mut held)
+        .into_iter()
+        .map(|(from, flags, _)| (from, flags))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (FROM_CLIENT, P_HEAD),
+            (FROM_CLIENT, P_BINARY | P_FIN),
+            (FROM_CLIENT, P_END)
+        ]
+    );
 }
