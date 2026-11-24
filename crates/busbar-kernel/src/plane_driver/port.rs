@@ -966,6 +966,13 @@ impl PortDriver {
         Ok(mounted.effective & mounted.effective.wrapping_neg())
     }
 
+    /// D_HELD_PUSH: the plane's sessions state PUSH_TARGET and the held PUSH (root assembles held push for the
+    /// instance only then: `KernelIntents::with_held_push`, `push::worker::refresh`).
+    #[must_use]
+    pub fn held_push(&self) -> bool {
+        self.port.held_push()
+    }
+
     /// D_TICK_S: the period core calls [`tick`](Self::tick) at, if the plane declares one.
     #[must_use]
     pub fn tick_s(&self) -> Option<u64> {

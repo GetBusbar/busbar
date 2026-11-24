@@ -2133,6 +2133,8 @@ impl Steps<'_> {
         // An offer is accepted, and a leg dialled, only on a route that declares D_ROUTE_MEDIA (the
         // resolver's re-check).
         .with_media_routes(driver.media_routes())
+        // DATA-PUSH-HELD-TARGET: the held-target table exists only for a plane that declares held push.
+        .with_held_push(driver.held_push())
         .with_services(entitle::install(
             Services {
                 media: seat_media(self.media.as_ref(), spec.name, driver.port()),
@@ -4375,6 +4377,14 @@ pub(super) async fn finish_with_store(
     let push_policy: Arc<dyn busbar_kernel::retry::RetryPolicy> =
         Arc::new(RetryPolicyImpl::default());
     for seat in ticking {
+        // DATA-PUSH-HELD-TARGET (designer 2A B4): the held-target refresh is assembled only for an instance whose
+        // plane declares held push (D_HELD_PUSH); any other seat has no such task, timer or scan.
+        if seat.driver.held_push() {
+            workers.push(busbar_kernel::push::worker::refresh(
+                Arc::clone(&queue),
+                seat.who.clone(),
+            ));
+        }
         workers.push(busbar_kernel::push::worker::run(
             Arc::clone(&queue),
             seat.who.clone(),

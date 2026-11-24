@@ -2511,9 +2511,10 @@ impl Namespace {
 pub struct KernelIntents<R: PluginRecords> {
     records: Arc<R>,
     push: Arc<StorePushQueue>,
-    /// This instance's held push targets, resolved once here (assembly time): what a held PUSH is admitted
-    /// against, with no lookup on the request (DATA-PUSH-HELD-TARGET).
-    held: Arc<crate::push::held::HeldTable>,
+    /// This instance's held push targets, resolved once at assembly (`with_held_push`): what a held PUSH is
+    /// admitted against, with no lookup on the request (DATA-PUSH-HELD-TARGET). None (the default): the plane
+    /// declares no held push (D_HELD_PUSH), and its PUSH_TARGET and held PUSH are R_UNSUPPORTED.
+    held: Option<Arc<crate::push::held::HeldTable>>,
     signals: Arc<dyn SessionSignals>,
     work: Arc<dyn WorkDecider>,
     services: Services,
@@ -2678,7 +2679,7 @@ impl<R: PluginRecords> KernelIntents<R> {
     ) -> Self {
         Self {
             records,
-            held: push.held_table(&who.caller()),
+            held: None,
             push,
             signals,
             work: Arc::new(NoWork),
@@ -2730,6 +2731,28 @@ impl<R: PluginRecords> KernelIntents<R> {
     ) -> Self {
         self.media_routes = routes;
         self
+    }
+
+    /// The plane declares held push (D_HELD_PUSH, `PortDriver::held_push`): its instance's held-target table is
+    /// made here, once (assembly time). Not declared: none, and no table, refresh or drain exists for it.
+    #[must_use]
+    pub fn with_held_push(mut self, declared: bool) -> Self {
+        self.held = declared.then(|| self.push.held_table(&self.who.caller()));
+        self
+    }
+}
+
+/// The instance's destination judge as a SET's address judge: asked only after the setter stands.
+struct SetJudge<'k, R: PluginRecords>(&'k KernelIntents<R>);
+
+impl<R: PluginRecords> crate::push::held::Judge for SetJudge<'_, R> {
+    fn judge<'a>(&'a self, url: &'a str) -> BoxFut<'a, u32> {
+        self.0.judge(
+            url,
+            busbar_plugin_abi::need::egress::OPEN_WEB,
+            busbar_plugin_abi::plane::JUDGE_RESOLVE
+                | busbar_plugin_abi::plane::JUDGE_REFUSE_PRIVATE,
+        )
     }
 }
 
@@ -2886,30 +2909,22 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         ttl_s: u64,
         recs: &'a [u8],
     ) -> BoxFut<'a, Result<Option<Box<str>>, u32>> {
-        use crate::push::held::{address_of, Refusal};
+        use crate::push::held::Refusal;
         Box::pin(async move {
+            // Unconfigured = absent: a plane that declares no held push holds no target.
+            if self.held.is_none() {
+                return Err(R_UNSUPPORTED);
+            }
             let who = self.who.caller();
             let done = match flags {
-                0 => {
-                    // The address is judged at SET as a plane's JUDGE is (resolved, private reach refused), and
-                    // again at every delivery by the connector's guard on the address dialled.
-                    let verdict = match address_of(recs) {
-                        Some(url) => {
-                            self.judge(
-                                url,
-                                busbar_plugin_abi::need::egress::OPEN_WEB,
-                                busbar_plugin_abi::plane::JUDGE_RESOLVE
-                                    | busbar_plugin_abi::plane::JUDGE_REFUSE_PRIVATE,
-                            )
-                            .await
-                        }
-                        None => busbar_plugin_abi::plane::DEST_NO_HOST,
-                    };
-                    self.push
-                        .set_target(&who, setter.as_ref(), ttl_s, recs, verdict)
-                        .await
-                        .map(Some)
-                }
+                // The address is judged at SET as a plane's JUDGE is (resolved, private reach refused), only once
+                // the setter stands (no resolution for a caller who cannot SET), and again at every delivery by
+                // the connector's guard on the address dialled.
+                0 => self
+                    .push
+                    .set_target(&who, setter.as_ref(), ttl_s, recs, SetJudge(self))
+                    .await
+                    .map(Some),
                 PT_DELETE => self
                     .push
                     .delete_target(&who, setter.as_ref(), recs)
@@ -2922,9 +2937,10 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
     }
 
     fn push_held(&self, recs: &[u8]) -> Result<(), u32> {
-        self.held
-            .admit(recs)
-            .map_err(crate::push::held::Refusal::status)
+        let Some(held) = &self.held else {
+            return Err(R_UNSUPPORTED);
+        };
+        held.admit(recs).map_err(crate::push::held::Refusal::status)
     }
 
     fn signal(&self, key: &[u8], subject: Option<[u8; 32]>) {
