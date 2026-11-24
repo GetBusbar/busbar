@@ -73,7 +73,7 @@ fn one_image_declaring_a_dialect_word_twice_stays_describe_invalid() {
         for word in words {
             r.put_text(t::D_PROVIDER_PROTOCOL, word).unwrap();
         }
-        decode_describe(Records::new(r.as_bytes()), p::ALL, 0).map(|d| d.dialects.len())
+        decode_describe(Records::new(r.as_bytes()), p::ALL, 0).map(|d| d.protocols.len())
     };
     assert_eq!(describe(&["x"]), Ok(1));
     assert_eq!(
