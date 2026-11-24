@@ -282,6 +282,21 @@ crate::kind! {
             /// verified core sends to it only within its unproven-path budget (size and rate), SECURE needs a
             /// verified path, and DG_SECURED goes only to the bound path.
             PATH_PROVEN = 0x0120;
+            /// Interface move row 18: U32Rec, the bytes of the call's input the session consumed (framed or
+            /// buffered as its own). Exactly one in every `ingest` and every `timer` answer, anywhere in it
+            /// (a timer has no input: 0); in any other answer, missing, twice, or more than the input is FAULT
+            /// BadRecords. It rides the answer: no call is added. What the session leaves is core's, never
+            /// dropped: on an accepted connection, bytes after a request core read to its end are the next
+            /// request, kept and offered first to the next `ingest` once that request is answered (core reads
+            /// nothing more while it holds them); after an answer core ended before the request was read to its
+            /// end (a refusal, a limit, an early error), or after the session stated NO_NEW_STREAMS or CLOSE,
+            /// they are never offered as a request and the session closes after the answer. On a dialled
+            /// connection the session leaves nothing: bytes after a complete answer are the request-desync
+            /// class; core closes the session (never reused), counts and audits it (`transport_residue_closed`,
+            /// one row per window per instance). A session takes every byte it can frame or keep: it leaves only
+            /// what lies past the end of a whole message; TAKEN 0 of a non-empty input twice in a row is FAULT
+            /// BadRecords (no spin).
+            TAKEN = 0x0121;
             /// describe: D_PROTOCOL (text protocol name for UPGRADE targets, e.g. "alpha", "beta").
             /// Round 9: 0x0180 (round 8's D_ALPN) is retired; the ALPN offer is per instance and per side (`offer`).
             D_PROTOCOL = 0x0181;
@@ -482,7 +497,7 @@ crate::kind! {
         /// ROLE_DATAGRAM: with CONN_DIAL RENDEZVOUS (the local offer, built from `conn.head`'s opening), SEND_TO*, SECURE?.
         sync open fn begin(&self, h: &Host, conn: &ConnInfo<'_>, out: &mut Out<'_>) -> Result<Session, Fail>;
         /// Bytes read from the conn (empty = EOF). Answer: STREAM_*, WIRE_PART*, CLOSE?, WAKE_AT?, UPGRADE+LEFTOVER?,
-        /// STREAM_WRITABLE* (round 16). PAUSE/RESUME stop and restart core's **reading** of the conn; they say nothing
+        /// STREAM_WRITABLE* (round 16), and exactly one TAKEN (row 18: the bytes of `bytes` consumed). PAUSE/RESUME stop and restart core's **reading** of the conn; they say nothing
         /// about a stream's outbound room, which is STREAM_FULL/STREAM_WRITABLE's.
         sync fn ingest(&self, h: &Host, s: &mut Session, bytes: Bytes<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, s, bytes, out); Err(crate::fail::Fail::unsupported()) }
         /// Core sends a piece on `stream` (stream 0 + E_HEAD in ROLE_CLIENT opens a new stream: answer STREAM_OPENED).
@@ -508,7 +523,8 @@ crate::kind! {
         /// `credit` is E_CONSUMED's byte count (0 otherwise). Statement 7 (text only): a WAKE_AT on a session
         /// with no open stream is not honoured; the engine closes idle sessions by its own bound.
         sync fn emit(&self, h: &Host, s: &mut Session, stream: u64, pieces: u32, arg: u32, credit: u64, parts: Slice<'_, Bytes<'_>>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, s, stream, pieces, arg, credit, parts, out); Err(crate::fail::Fail::unsupported()) }
-        /// The WAKE_AT time passed. Answer: as ingest (datagram sessions: as datagram), STREAM_WRITABLE* included.
+        /// The WAKE_AT time passed. Answer: as ingest (datagram sessions: as datagram), STREAM_WRITABLE* included,
+        /// and exactly one TAKEN, 0 (row 18; every session, datagram ones too: the timer has no input).
         sync fn timer(&self, h: &Host, s: &mut Session, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, s, out); Err(crate::fail::Fail::unsupported()) }
         /// One datagram on `path` (flags = DG_SECURED if core's DTLS layer opened it). Answer: SEND_TO*,
         /// SECURE?, PATH_TARGET*, PATH_PROVEN*, PATH_BIND?/PATH_REBIND?, STREAM_* (media lines and channels as streams; round 16: STREAM_WRITABLE*

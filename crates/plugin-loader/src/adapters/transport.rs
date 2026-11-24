@@ -270,7 +270,9 @@ impl TransportPort for TransportAdapter {
         bytes: &[u8],
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
-        self.call(s, Call::Ingest, sink, |s, out| {
+        // The input's length is what the answer's one TAKEN is judged against (row 18).
+        let input = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        self.call(s, Call::Ingest { input }, sink, |s, out| {
             session_calls::ingest(s, out, NOW, bytes)
         })
     }
@@ -333,7 +335,7 @@ impl TransportPort for TransportAdapter {
         s: &mut TransportSession,
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
-        self.call(s, Call::Other, sink, |s, out| {
+        self.call(s, Call::Timer, sink, |s, out| {
             session_calls::timer(s, out, NOW)
         })
     }
@@ -556,18 +558,33 @@ pub fn shown(
 #[derive(Clone, Copy)]
 pub enum Call<'a> {
     Begin,
-    Ingest,
+    /// `input` = the bytes handed in: the most the answer's TAKEN may state (row 18).
+    Ingest {
+        input: u32,
+    },
     /// `piece` = the piece set; `head` = the E_HEAD entry's records (empty without one).
     Emit {
         piece: u32,
         stream: u64,
         head: &'a [u8],
     },
-    /// timer, datagram, event.
+    /// `timer`: its answer states TAKEN 0 (it has no input).
+    Timer,
+    /// datagram, event.
     Other,
 }
 
 impl Call<'_> {
+    /// The bytes the answer's one TAKEN may state at most: Some for `ingest` and `timer` (whose answers
+    /// state exactly one), None for every other call (whose answers state none).
+    fn input(self) -> Option<u32> {
+        match self {
+            Call::Ingest { input } => Some(input),
+            Call::Timer => Some(0),
+            Call::Begin | Call::Emit { .. } | Call::Other => None,
+        }
+    }
+
     /// An `emit` whose pieces include E_HEAD on stream 0: the engine asks a dialled session to open a
     /// stream. Only that call may be answered STREAM_BUSY.
     fn opens_a_stream(self) -> bool {
@@ -581,7 +598,7 @@ impl Call<'_> {
             Call::Emit { piece, head, .. } => {
                 piece & E_HEAD != 0 && head_status(head) == Some(SWITCHING_PROTOCOLS)
             }
-            Call::Begin | Call::Ingest | Call::Other => false,
+            Call::Begin | Call::Ingest { .. } | Call::Timer | Call::Other => false,
         }
     }
 }
@@ -637,9 +654,9 @@ pub fn decode(
     wire: &mut Wire,
     sink: &mut dyn FnMut(TransportOut<'_>),
 ) -> Result<(), Bad> {
-    // An answer with no records has nothing to check and nothing to deliver; only `begin` must speak
-    // (its SESSION statement).
-    if recs.rest().is_empty() && !matches!(call, Call::Begin) {
+    // An answer with no records has nothing to check and nothing to deliver; only `begin` (its
+    // SESSION statement), `ingest` and `timer` (their TAKEN) must speak.
+    if recs.rest().is_empty() && !matches!(call, Call::Begin) && call.input().is_none() {
         return Ok(());
     }
     walk(recs, call, Some(wire), &mut |_: TransportOut<'_>| {})?;
@@ -660,6 +677,8 @@ fn walk(
     // `begin` stated its SESSION; a STREAM_BUSY must be the answer's only record.
     let mut stated = false;
     let mut alone = false;
+    // Row 18: the one TAKEN of an `ingest` or `timer` answer, read in this same walk (no other pass).
+    let mut taken = false;
     for rec in recs {
         let rec = rec?;
         if rec.tag == generic::METRIC {
@@ -863,6 +882,18 @@ fn walk(
                     from: Some(p.from),
                 }
             }
+            // Row 18: the bytes of the input the session consumed; exactly one, in an `ingest` or
+            // `timer` answer only, never more than the input.
+            tag::TAKEN => {
+                let n = rec.pod::<U32Rec>()?;
+                reserved(n._r)?;
+                match call.input() {
+                    Some(input) if !taken && n.value <= input => {}
+                    _ => return Err(GRAMMAR),
+                }
+                taken = true;
+                TransportOut::Taken(n.value)
+            }
             other => return Err(Bad::Tag(other)),
         };
         seen = true;
@@ -870,6 +901,10 @@ fn walk(
     }
     // `begin` answers with exactly one SESSION, first.
     if matches!(call, Call::Begin) && !stated {
+        return Err(GRAMMAR);
+    }
+    // `ingest` and `timer` answer with exactly one TAKEN.
+    if call.input().is_some() && !taken {
         return Err(GRAMMAR);
     }
     Ok(())
