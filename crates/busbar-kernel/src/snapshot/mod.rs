@@ -280,6 +280,11 @@ pub const JOURNAL_QUARANTINED_TOTAL: &str = "busbar_journal_quarantined_total";
 /// writes already holds a row (RESOLVE-EVIDENCE; no labels).
 pub const RECOVERY_ADOPTION_HELD_TOTAL: &str = "busbar_recovery_adoption_held_total";
 
+/// The usage or metering operations of permanently retired writers this node currently holds for an
+/// operator: set at each recovery adoption pass, lowered when one is handed over (RESOLVE-EVIDENCE;
+/// no labels).
+pub const RECOVERY_ADOPTION_HELD_OPERATIONS: &str = "busbar_recovery_adoption_held_operations";
+
 /// Request-log webhook deliveries shed under backpressure; a plane may carry it (DES-337).
 pub const WEBHOOK_LOGS_DROPPED_TOTAL: &str = "busbar_webhook_logs_dropped_total";
 
