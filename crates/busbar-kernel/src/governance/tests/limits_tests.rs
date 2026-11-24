@@ -2399,7 +2399,7 @@ fn meter_made_up_class_lands_in_usage_units() {
 #[tokio::test]
 async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_limit_its_accrual_charged() {
     use busbar_contract::member_set::MemberSetWords;
-    use busbar_contract::records::UNIT_INPUT;
+    use busbar_contract::test_units::UNIT_INPUT;
     crate::test_hooks::member_sets::bind(&[crate::test_hooks::member_sets::Described {
         key: "qp",
         fallback: false,
