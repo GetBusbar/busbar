@@ -1978,15 +1978,16 @@ impl EgressFarEnd<'_> {
     }
 
     /// SEC-01: whether this unit may relay its caller's credential at all: only on a plane admitted
-    /// for passthrough (LOCK 1, [`Egress::passthrough_admitted`]), and only a credential Busbar did
-    /// not accept as its own (LOCK 2, [`crate::auth::CallerCredential::is_busbar_own`]).
+    /// for passthrough (LOCK 1, [`Egress::passthrough_admitted`]), and only a credential marked
+    /// foreign to Busbar (LOCK 2, fail closed, [`crate::auth::CallerCredential::is_foreign_to_busbar`]):
+    /// an unmarked one is treated as Busbar's own. A unit carrying none relays none.
     fn may_relay_caller_credential(&self) -> bool {
         self.egress.passthrough_admitted
-            && !self
+            && self
                 .route
                 .caller_credential
                 .as_ref()
-                .is_some_and(crate::auth::CallerCredential::is_busbar_own)
+                .is_none_or(crate::auth::CallerCredential::is_foreign_to_busbar)
     }
 
     async fn native_credential(
@@ -2258,7 +2259,7 @@ impl EgressFarEnd<'_> {
         };
         // SEC-01, the locks at use, whatever the config said: an attempt that would relay the caller's
         // credential (its member or its binding is passthrough) is never sent on a plane outside the
-        // passthrough predicate (LOCK 1), nor with a credential Busbar accepted as its own (LOCK 2).
+        // passthrough predicate (LOCK 1), nor with a credential not marked foreign to Busbar (LOCK 2).
         // The unit is refused before anything is dialled, as a credential it cannot present is.
         let relays = member_relays
             || matches!(&route.auth, Some(AuthBinding::Configured(binding)) if binding.passthrough);
@@ -2267,7 +2268,7 @@ impl EgressFarEnd<'_> {
                 provider = %route.provider,
                 plane_admitted = e.passthrough_admitted,
                 "a passthrough attempt was refused: the caller's credential is relayed only on a plane \
-                 admitted for passthrough, and never when Busbar accepted it as its own"
+                 admitted for passthrough, and only when it is marked foreign to Busbar"
             );
             self.lock().refused = Some(ReasonCode::CredentialUnavailable);
             self.settle_attempt(&record);
