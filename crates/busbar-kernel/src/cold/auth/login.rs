@@ -9,12 +9,6 @@
 use crate::auth::login_limits::node::{AdminTable, AuditGate, Latch, SourceTable, Sustained};
 use crate::auth::login_limits::source::SourceBucket;
 
-/// The hosted login's redirect URI, spelled only when a credential form is fetched on a cache miss.
-#[cold]
-pub(crate) fn token_redirect_uri(public_url: Option<&str>) -> String {
-    format!("{}/auth/token", public_url.unwrap_or(""))
-}
-
 /// A name owned once, on its first sight: a self-serve key's provider, a method's outage breaker,
 /// an audit latch or a throttled account.
 #[cold]
