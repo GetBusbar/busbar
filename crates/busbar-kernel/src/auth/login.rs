@@ -455,8 +455,8 @@ pub(crate) async fn begin_redirect_judged(
                     origin = %origin,
                     "hosted sign-in refused: the login plugin answered an authorization URL on an \
                      origin that is not the authorization endpoint the provider's settings name \
-                     (identity-providers.<name>.settings: authorize_base, authorization_endpoint, \
-                     authorize_url or issuer); the browser is sent nowhere"
+                     (identity-providers.<name>.settings: authorize_base, authorization_endpoint or \
+                     authorize_url); the browser is sent nowhere"
                 );
                 return Err(LoginJudged::Plugin(LoginOutcome::SecurityCheckFailed));
             }
