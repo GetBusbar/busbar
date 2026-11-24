@@ -45,6 +45,9 @@ fn concurrent_unit_ends_land_their_money_while_the_book_is_held() {
     use busbar_contract::measurement::UNITS_REPORTED;
     use busbar_kernel::plane_driver::{FeeRefund, MoneySeam, PlaneMoney, UnitMoney};
     const UNITS: u64 = 8;
+    // The count read back is the fixture plane's sum over the bare lane; a plane image declares it
+    // in production.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     let book = native_node_book();
     let (node, post) = node_and_post(&book);
     let gov = Arc::new(
@@ -58,10 +61,12 @@ fn concurrent_unit_ends_land_their_money_while_the_book_is_held() {
     let money = Arc::new(PlaneMoney::new(Arc::clone(&gov), Arc::new(post)));
     let rates = std::collections::BTreeMap::from([(
         "m".to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 1.0,
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
+        ]),
     )]);
     let cost = Arc::new(busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&rates),
@@ -142,7 +147,7 @@ fn concurrent_unit_ends_land_their_money_while_the_book_is_held() {
         EPOCH,
     ))
     .expect("usage reads")
-    .tokens;
+    .unit_count("tokens");
     assert_eq!(
         landed,
         UNITS * 100,
