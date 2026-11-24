@@ -5,7 +5,8 @@ use super::*;
 use crate::persistence::facade::CoreStore;
 use busbar_contract::records::correction::{Decision, Request, UsageAddress, UsageChange};
 use busbar_contract::records::OpId;
-use busbar_contract::records::{ModelTokens, UsageLedger, UNIT_INPUT};
+use busbar_contract::records::{ModelTokens, UsageLedger};
+use busbar_contract::test_units::UNIT_INPUT;
 
 const KEY: &str = "adjustment-view-key";
 const LANE: &str = "adjustment-view-lane";

@@ -176,7 +176,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         .expect("the actual Store retains the metering delta");
     gov.refresh_async().await.expect("the actual key refreshes");
     let cost = app.cost.clone();
-    let units = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.to_string(), TOKENS)]);
+    let units = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.to_string(), TOKENS)]);
     gov.record_usage_served_in_era(
         &cost,
         &key,
@@ -217,7 +217,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         let cost = cost.clone();
         let lane = lane.clone();
         async move {
-            let delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.to_string(), by)]);
+            let delta = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.to_string(), by)]);
             gov.adjust_usage_async(
                 &cost,
                 &Adjustment {

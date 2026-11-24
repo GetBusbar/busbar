@@ -356,10 +356,6 @@ fn catalog_cache_future_inserted_at_is_treated_as_stale() {
 fn admin_usage_breakdown_json_serves_no_token_fields() {
     use crate::v1::contract::UsageBreakdown;
     let b = UsageBreakdown {
-        tokens_input: 100.into(),
-        tokens_output: 40.into(),
-        tokens_cache_read: 7.into(),
-        tokens_cache_creation: 3.into(),
         requests: 5,
         spend_micros: 12_345,
         classes: Default::default(),
@@ -587,12 +583,12 @@ mod dated_rate_card_history {
                 LANE,
                 [
                     (
-                        busbar_contract::records::UNIT_INPUT,
+                        busbar_contract::test_units::UNIT_INPUT,
                         Some((micro_per_token * 1000.0).round() as u64),
                     ),
-                    (busbar_contract::records::UNIT_OUTPUT, Some(0)),
-                    (busbar_contract::records::UNIT_CACHE_READ, Some(0)),
-                    (busbar_contract::records::UNIT_CACHE_WRITE, Some(0)),
+                    (busbar_contract::test_units::UNIT_OUTPUT, Some(0)),
+                    (busbar_contract::test_units::UNIT_CACHE_READ, Some(0)),
+                    (busbar_contract::test_units::UNIT_CACHE_WRITE, Some(0)),
                 ],
             )]),
             0,
@@ -603,10 +599,10 @@ mod dated_rate_card_history {
         let rates = std::collections::BTreeMap::from([(
             LANE.to_string(),
             busbar_kernel::config::RateEntryCfg::of([
-                (busbar_contract::records::UNIT_INPUT, 1000),
-                (busbar_contract::records::UNIT_OUTPUT, 0),
-                (busbar_contract::records::UNIT_CACHE_READ, 0),
-                (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+                (busbar_contract::test_units::UNIT_INPUT, 1000),
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
             ]),
         )]);
         busbar_kernel::cost::CostBasis::resolve_parts(
@@ -802,7 +798,7 @@ mod dated_rate_card_history {
         let both = metering_rows(&[(later, old * 1_000), (later, activated * 1_000)]);
         let both_read = read(both, src, later).await;
         assert_eq!(
-            both_read.total.tokens_input,
+            both_read.total.classes["input"].count,
             busbar_contract::Count::from(TOKENS * 2)
         );
         assert_eq!(both_read.total.spend_micros, 11_000);
@@ -1075,7 +1071,7 @@ mod dated_rate_card_history {
              20_000 (all morning) and not 2_000 (all afternoon)"
         );
         assert_eq!(
-            view.total.tokens_input,
+            view.total.classes["input"].count,
             busbar_contract::Count::from(2_000u64),
             "and the quantities still roll up whole: splitting the price never splits the counts"
         );
@@ -1264,7 +1260,10 @@ mod usage_as_of {
                 .expect("late delivery cannot invalidate the saved boundary");
             assert_eq!(after.total.spend_micros, before.total.spend_micros);
             assert_eq!(after.rate_card_version, before.rate_card_version);
-            assert_eq!(after.total.tokens_input, before.total.tokens_input);
+            assert_eq!(
+                after.total.classes["input"].count,
+                before.total.classes["input"].count
+            );
         }
     }
 }
@@ -1354,17 +1353,18 @@ fn an_admin_view_shows_only_declared_public_setting_values() {
 #[test]
 fn fractional_metering_row_matches_canonical_tally_and_keeps_numeric_json() {
     use busbar_contract::count::Count;
-    use busbar_contract::records::{MeteringRow, UNIT_INPUT};
+    use busbar_contract::records::MeteringRow;
+    use busbar_contract::test_units::UNIT_INPUT;
     use busbar_kernel::cost::{CostBasis, Tally, STANDARD_TIER_BP};
     use std::collections::BTreeMap;
     let cost = CostBasis::resolve_parts(
         Some(&BTreeMap::from([(
             "fractional-model".into(),
             busbar_kernel::config::RateEntryCfg::of([
-                (busbar_contract::records::UNIT_INPUT, 16000),
-                (busbar_contract::records::UNIT_OUTPUT, 0),
-                (busbar_contract::records::UNIT_CACHE_READ, 0),
-                (busbar_contract::records::UNIT_CACHE_WRITE, 16000),
+                (busbar_contract::test_units::UNIT_INPUT, 16000),
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, 16000),
             ]),
         )])),
         0,
@@ -1408,12 +1408,12 @@ fn fractional_metering_row_matches_canonical_tally_and_keeps_numeric_json() {
         (vec![row], HashMap::new(), Vec::new()),
     )
     .unwrap();
-    assert_eq!(view.total.tokens_input, quantity);
+    assert_eq!(view.total.classes["input"].count, quantity);
     assert_eq!(view.total.spend_micros, expected);
-    assert_eq!(view.by_key[0].usage.tokens_input, quantity);
+    assert_eq!(view.by_key[0].usage.classes["input"].count, quantity);
     assert_eq!(view.by_member[0].usage.spend_micros, expected);
     assert_eq!(
-        serde_json::to_string(&view.total.tokens_input).unwrap(),
+        serde_json::to_string(&view.total.classes["input"].count).unwrap(),
         "27.5"
     );
 }
@@ -1421,17 +1421,18 @@ fn fractional_metering_row_matches_canonical_tally_and_keeps_numeric_json() {
 #[test]
 fn submicro_metering_rows_project_once_per_final_usage_view() {
     use busbar_contract::count::Count;
-    use busbar_contract::records::{MeteringRow, UNIT_INPUT};
+    use busbar_contract::records::MeteringRow;
+    use busbar_contract::test_units::UNIT_INPUT;
     use busbar_kernel::cost::{CostBasis, History, Tally, STANDARD_TIER_BP};
     use std::collections::BTreeMap;
     let cost = Arc::new(CostBasis::resolve_parts(
         Some(&BTreeMap::from([(
             "fractional-model".into(),
             busbar_kernel::config::RateEntryCfg::of([
-                (busbar_contract::records::UNIT_INPUT, 16000),
-                (busbar_contract::records::UNIT_OUTPUT, 0),
-                (busbar_contract::records::UNIT_CACHE_READ, 0),
-                (busbar_contract::records::UNIT_CACHE_WRITE, 16000),
+                (busbar_contract::test_units::UNIT_INPUT, 16000),
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, 16000),
             ]),
         )])),
         0,
@@ -1589,10 +1590,10 @@ fn full_range_free_usage_projects_all_classes_and_exact_inverse() {
         Some(&BTreeMap::from([(
             "wide-model".into(),
             busbar_kernel::config::RateEntryCfg::of([
-                (busbar_contract::records::UNIT_INPUT, 0),
-                (busbar_contract::records::UNIT_OUTPUT, 0),
-                (busbar_contract::records::UNIT_CACHE_READ, 0),
-                (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+                (busbar_contract::test_units::UNIT_INPUT, 0),
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
                 ("seconds", 0),
             ]),
         )])),
@@ -1640,7 +1641,7 @@ fn full_range_free_usage_projects_all_classes_and_exact_inverse() {
         };
         let view = project(vec![adjustment(quantity)]);
         for usage in [&view.total, &view.by_member[0].usage, &view.by_key[0].usage] {
-            assert_eq!(usage.tokens_input, quantity);
+            assert_eq!(usage.classes["input"].count, quantity);
             assert_eq!(
                 usage.classes.len(),
                 2,
@@ -1674,7 +1675,13 @@ fn full_range_free_usage_projects_all_classes_and_exact_inverse() {
             &restored.by_member[0].usage,
             &restored.by_key[0].usage,
         ] {
-            assert_eq!(usage.tokens_input, Count::ZERO);
+            assert_eq!(
+                usage
+                    .classes
+                    .get("input")
+                    .map_or(Count::ZERO, |class| class.count),
+                Count::ZERO
+            );
             assert!(usage.classes.is_empty());
             assert!(serde_json::to_value(usage)
                 .unwrap()
@@ -1801,19 +1808,19 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
                 // input at 1000 micro-units, output and cache_read at 0, cache_write at the input rate.
                 units: BTreeMap::from([
                     (
-                        busbar_contract::records::UNIT_INPUT.into(),
+                        busbar_contract::test_units::UNIT_INPUT.into(),
                         serde_json::from_value(serde_json::json!(1000)).unwrap(),
                     ),
                     (
-                        busbar_contract::records::UNIT_OUTPUT.into(),
+                        busbar_contract::test_units::UNIT_OUTPUT.into(),
                         serde_json::from_value(serde_json::json!(0)).unwrap(),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_READ.into(),
+                        busbar_contract::test_units::UNIT_CACHE_READ.into(),
                         serde_json::from_value(serde_json::json!(0)).unwrap(),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_WRITE.into(),
+                        busbar_contract::test_units::UNIT_CACHE_WRITE.into(),
                         serde_json::from_value(serde_json::json!(1000)).unwrap(),
                     ),
                     (
@@ -1856,15 +1863,23 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
         (vec![row.clone()], HashMap::new(), Vec::new()),
     )
     .unwrap();
-    assert_eq!(view.total.tokens_input, Count::from_integer(7).unwrap());
+    // The breakdown carries the raw classes only; the declared parent is the read-time view over
+    // them, derived by the one kernel reader the projection used.
+    let parent = |usage: &crate::v1::contract::UsageBreakdown| {
+        let raw: BTreeMap<String, Count> = usage
+            .classes
+            .iter()
+            .map(|(class, usage)| (class.clone(), usage.count))
+            .collect();
+        busbar_kernel::governance::class_total(&super::row_lane("subject", "source"), &raw, "input")
+            .unwrap()
+    };
+    assert_eq!(parent(&view.total), Count::from_integer(7).unwrap());
     assert_eq!(
         view.total.spend_micros, 26,
         "parent's high price never charges derived children"
     );
-    assert_eq!(
-        view.by_member[0].usage.tokens_input,
-        view.total.tokens_input
-    );
+    assert_eq!(parent(&view.by_member[0].usage), parent(&view.total));
     assert_eq!(view.by_key[0].usage.spend_micros, 26);
     // Original and later raw rows keep their own dated rates while parent counts add once.
     use busbar_kernel::cost::{Author, History, PriceEntryDraft};
@@ -1878,19 +1893,19 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
                 // input at 1000 micro-units, output and cache_read at 0, cache_write at the input rate.
                 units: BTreeMap::from([
                     (
-                        busbar_contract::records::UNIT_INPUT.into(),
+                        busbar_contract::test_units::UNIT_INPUT.into(),
                         serde_json::from_value(serde_json::json!(1000)).unwrap(),
                     ),
                     (
-                        busbar_contract::records::UNIT_OUTPUT.into(),
+                        busbar_contract::test_units::UNIT_OUTPUT.into(),
                         serde_json::from_value(serde_json::json!(0)).unwrap(),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_READ.into(),
+                        busbar_contract::test_units::UNIT_CACHE_READ.into(),
                         serde_json::from_value(serde_json::json!(0)).unwrap(),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_WRITE.into(),
+                        busbar_contract::test_units::UNIT_CACHE_WRITE.into(),
                         serde_json::from_value(serde_json::json!(1000)).unwrap(),
                     ),
                     (
@@ -1929,7 +1944,7 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
         (vec![first, second], HashMap::new(), Vec::new()),
     )
     .unwrap();
-    assert_eq!(dated.total.tokens_input, Count::from_integer(14).unwrap());
+    assert_eq!(parent(&dated.total), Count::from_integer(14).unwrap());
     assert_eq!(dated.total.spend_micros, 26 + 37);
 }
 
@@ -1943,10 +1958,10 @@ fn observation_export_merges_once_and_preserves_original_accounting() {
             Some(&BTreeMap::from([(
                 "ordinary".into(),
                 busbar_kernel::config::RateEntryCfg::of([
-                    (busbar_contract::records::UNIT_INPUT, rate),
-                    (busbar_contract::records::UNIT_OUTPUT, 0),
-                    (busbar_contract::records::UNIT_CACHE_READ, 0),
-                    (busbar_contract::records::UNIT_CACHE_WRITE, rate),
+                    (busbar_contract::test_units::UNIT_INPUT, rate),
+                    (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                    (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                    (busbar_contract::test_units::UNIT_CACHE_WRITE, rate),
                 ]),
             )])),
             0,
@@ -2003,7 +2018,10 @@ fn observation_export_merges_once_and_preserves_original_accounting() {
         first.total.requests, 5,
         "observations add no gateway requests"
     );
-    assert_eq!(first.total.tokens_input, Count::from_integer(13).unwrap());
+    assert_eq!(
+        first.total.classes["input"].count,
+        Count::from_integer(13).unwrap()
+    );
     assert_eq!(first.total.spend_micros, 35);
     assert_eq!(first.by_key[0].usage.spend_micros, 35);
     assert_eq!(first.observations.len(), 1);
@@ -2028,7 +2046,10 @@ fn observation_export_merges_once_and_preserves_original_accounting() {
     corrected.counts.insert(0, Count::parse("6.0005").unwrap());
     corrected.spent_nanos = 12_001;
     let after = read(cost(5_000), vec![corrected]);
-    assert_eq!(after.total.tokens_input, Count::parse("9.0005").unwrap());
+    assert_eq!(
+        after.total.classes["input"].count,
+        Count::parse("9.0005").unwrap()
+    );
     assert_eq!(after.observations[0].spend_micros, "12.001");
     assert_eq!(
         after.total.spend_micros, 27,

@@ -233,10 +233,10 @@ fn one_entry_card(
     std::collections::BTreeMap::from([(
         model.to_string(),
         crate::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, input_nanos),
-            (busbar_contract::records::UNIT_OUTPUT, 0),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+            (busbar_contract::test_units::UNIT_INPUT, input_nanos),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
         ]),
     )])
 }
@@ -303,7 +303,7 @@ fn card_and_group_cost(
 fn tt(n: u64) -> std::collections::BTreeMap<String, u64> {
     let mut m = std::collections::BTreeMap::new();
     if n != 0 {
-        m.insert(busbar_contract::records::UNIT_INPUT.to_string(), n);
+        m.insert(busbar_contract::test_units::UNIT_INPUT.to_string(), n);
     }
     m
 }
@@ -318,7 +318,9 @@ async fn ledger_tokens(
         .get_usage(bucket, window)
         .await
         .unwrap()
-        .total_whole_tokens_for_test()
+        .total_whole_tokens_for_test(|class| {
+            busbar_contract::test_units::RESERVED_UNITS.contains(&class)
+        })
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2013,7 +2015,7 @@ async fn test_negative_fee_and_rate_clamp_to_zero() {
     // intake made of one, and the read refuses.
     let negative = busbar_contract::yaml::from_str::<crate::config::RateEntryCfg>(&format!(
         "units: {{ {}: -100 }}\n",
-        busbar_contract::records::UNIT_INPUT
+        busbar_contract::test_units::UNIT_INPUT
     ))
     .expect_err("a negative rate is refused")
     .to_string();
@@ -2022,9 +2024,9 @@ async fn test_negative_fee_and_rate_clamp_to_zero() {
         Some(&std::collections::BTreeMap::from([(
             "m".to_string(),
             crate::config::RateEntryCfg::of([
-                (busbar_contract::records::UNIT_OUTPUT, 0),
-                (busbar_contract::records::UNIT_CACHE_READ, 0),
-                (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
             ]),
         )])),
         0,
