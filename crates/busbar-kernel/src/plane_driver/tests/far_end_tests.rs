@@ -6504,6 +6504,8 @@ mod credential_owner_split {
             .get_mut(&DestinationId::new(1))
             .expect("m0's route")
             .auth = Some(granted_caller_mode().await);
+        // The grant is a credential: it is presented only on a secured connector.
+        r.table.secured.store(true, Ordering::SeqCst);
         let t = token();
         let far = r.egress.unit(alices_unit());
         assert!(matches!(far.member(&t, 1).await, Pick::Member { ref name, .. } if name == "m0"));
@@ -6605,6 +6607,8 @@ mod credential_owner_split {
             .get_mut(&DestinationId::new(1))
             .expect("m0's route")
             .auth = Some(granted_caller_mode().await);
+        // The grant is a credential: it is presented only on a secured connector.
+        r.table.secured.store(true, Ordering::SeqCst);
         let t = token();
         let far = r.egress.unit(alices_unit());
         let Pick::Member { passthrough, .. } = far.member(&t, 1).await else {
