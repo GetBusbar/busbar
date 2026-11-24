@@ -2562,3 +2562,80 @@ async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_limit_its_accr
     // Not covered here: a correction made before an upgrade is not replayed. No cheap fixture in
     // this file drives one store across an upgrade.
 }
+
+/// A nested child shares its parent's admission: it took no request count of its own, so a child
+/// that ends refused before it ran has no request to give back. Today its end releases the
+/// PARENT's request count (`PlaneMoney::settle_removed` calls `release_request` with the child's
+/// copy of the parent's charge), so one admitted request that ran is released by each child that
+/// never ran, and the window's requests limit admits a request it must refuse.
+#[tokio::test]
+async fn a_refused_nested_child_does_not_release_its_running_parents_request_count() {
+    use crate::plane_driver::port::PortSeat;
+    use crate::plane_driver::port_billing::{end_of, Admit, PortBilling};
+    use crate::plane_driver::{EndPost, PlaneMoney};
+    use crate::teller::{Ended, UnitCtx};
+    use std::sync::Arc;
+
+    struct Posted;
+    impl EndPost for Posted {
+        fn post(&self, _: &UnitCtx, _: Ended) {}
+    }
+
+    let gov = Arc::new(gov().await);
+    let cost = Arc::new(model_with_card(
+        &[(
+            "g",
+            group_cfg(
+                None,
+                true,
+                vec![limit(LimitMetric::Requests, 1, Some(LimitWindow::Day))],
+            ),
+        )],
+        0,
+        &[],
+    ));
+    let money = Arc::new(PlaneMoney::new(Arc::clone(&gov), Arc::new(Posted)));
+    let billing = PortBilling::new(
+        Arc::clone(&money),
+        Arc::clone(&gov),
+        Arc::new(crate::door::UnitKeyMint::default()),
+        Arc::new(crate::plane_driver::CoreAudit),
+    );
+    let k = Arc::new(key("vk_widgets", Some("g")));
+    let now = 1_700_000_000;
+    let admit = || Admit {
+        lane: PortSeat::instance_lane("widgets"),
+        classes: Arc::from(vec!["widgets".to_string()]),
+        key: Arc::clone(&k),
+        cost: Arc::clone(&cost),
+        arrived: now,
+    };
+
+    let parent = billing
+        .open(admit())
+        .expect("the first request is within the limit");
+    let child = billing
+        .child(
+            parent.ctx.key,
+            &k,
+            &PortSeat::instance_lane("gadgets"),
+            Arc::from(vec!["gadgets".to_string()]),
+        )
+        .expect("a child nests under the live parent");
+    // The child is refused before it runs, as a nest whose spend cap cannot be set settles.
+    billing.settle(child.ctx.key, end_of(503, false));
+    // The parent ran: its request stays counted.
+    billing.settle(parent.ctx.key, end_of(200, true));
+    assert_eq!(money.open_units(), 0);
+
+    assert_blocked(
+        billing
+            .open(admit())
+            .err()
+            .expect("the parent's request still holds the window's only request slot"),
+        "g",
+        "requests",
+        Some("day"),
+        true,
+    );
+}
