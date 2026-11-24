@@ -41,7 +41,7 @@ pub const DELEGATE_TOKEN_PREFIX: &str = "bbd_";
 pub const DELEGATE_ID_PREFIX: &str = "dt_";
 
 /// The one claims version this build understands.
-pub const DELEGATE_TOKEN_VERSION: u64 = 1;
+const DELEGATE_TOKEN_VERSION: u64 = 1;
 
 /// The most ancestors a token names in `ch` (depth cap 3 = the token plus 2 ancestors).
 pub const MAX_DELEGATE_CHAIN: usize = 2;

@@ -424,7 +424,11 @@ async fn reserve_settle_refund_and_retry_racing_never_pass_the_cap_nor_charge_tw
                 for round in 0..ROUNDS {
                     let seed = (t as u64) * 31 + round * 7;
                     let estimate = 1 + seed % 20;
-                    let class = if seed % 2 == 0 { "widgets" } else { "gadgets" };
+                    let class = if seed.is_multiple_of(2) {
+                        "widgets"
+                    } else {
+                        "gadgets"
+                    };
                     let Ok(grant) = admit(g, cm, k, &[(class, estimate)], NOW) else {
                         std::thread::yield_now();
                         continue;
