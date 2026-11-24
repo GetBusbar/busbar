@@ -990,6 +990,21 @@ impl DiskRead {
 
 pub type GovCredentialRotation = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
+/// Installs the reloaded config's signing keys on `gs`; whether a key was installed (its at-rest
+/// credentials are then re-wrapped). `None` (the outer: the config names no `auth.signing_key`) installs
+/// nothing.
+pub(crate) fn install_gov_signing_keys(
+    gs: &governance::GovState,
+    signer: Option<Option<governance::SigningKeys>>,
+) -> bool {
+    let Some(signer) = signer else {
+        return false;
+    };
+    let sealed = signer.is_some();
+    gs.set_signing_keys(signer);
+    sealed
+}
+
 async fn rewrap_at_rest(gs: &governance::GovState) {
     let pass = gs
         .rewrap_credentials_async(busbar_kernel::store::now())
@@ -2387,12 +2402,8 @@ async fn build_app_native(
             };
             if signer.is_some() {
                 rotate_gov_credentials = Some(Box::pin(async move {
-                    if let Some(signer) = signer {
-                        let sealed = signer.is_some();
-                        gs.set_signing_keys(signer);
-                        if sealed {
-                            rewrap_at_rest(&gs).await;
-                        }
+                    if install_gov_signing_keys(&gs, signer) {
+                        rewrap_at_rest(&gs).await;
                     }
                 }));
             }

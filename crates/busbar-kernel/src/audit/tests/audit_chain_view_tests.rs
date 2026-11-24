@@ -1815,3 +1815,102 @@ fn a_mid_batch_last_event_id_resumes_exactly_after_its_event() {
     );
     assert_eq!(resumed.late_rows, "1");
 }
+
+static REFUSAL_ROWS: std::sync::Mutex<Vec<(String, String, String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn capture_refusal(action: &str, resource: &str, outcome: &'static str, principal: &str) {
+    REFUSAL_ROWS.lock().unwrap().push((
+        action.to_owned(),
+        resource.to_owned(),
+        outcome.to_owned(),
+        principal.to_owned(),
+    ));
+}
+
+/// Designer 2A point 2: a cursor whose tag fails is told from one that is merely malformed, and a
+/// cursor minted under the right key is neither.
+#[test]
+fn only_a_cursor_whose_tag_fails_is_a_bad_signature() {
+    use crate::audit::cursor::{bad_signature, encode, install_key, CursorEvidence};
+    let scope = "audit.0123456789abcdef";
+    install_key(Some(&[3u8; 32][..]));
+    let good = encode("base", &CursorEvidence::default(), scope).unwrap();
+    assert!(!bad_signature(&good, scope), "a cursor this node minted");
+    assert!(
+        bad_signature(&good, "audit.fedcba9876543210"),
+        "the tag covers the reader scope"
+    );
+    let mut edited = good.clone().into_bytes();
+    let mid = edited.len() / 2;
+    edited[mid] = if edited[mid] == b'A' { b'B' } else { b'A' };
+    assert!(
+        bad_signature(std::str::from_utf8(&edited).unwrap(), scope),
+        "an edited cursor"
+    );
+    install_key(None);
+    install_key(Some(&[4u8; 32][..]));
+    assert!(
+        bad_signature(&good, scope),
+        "a cursor minted under a key this node does not hold"
+    );
+    assert!(!bad_signature("not base64 !!", scope), "malformed");
+    assert!(!bad_signature("AAAA", scope), "too short to carry a tag");
+}
+
+/// Designer 2A point 2: N bad cursors from one principal in a window are N in the counter and ONE
+/// audit row, whose subject is the presenting principal; the row names no cursor bytes.
+#[test]
+fn n_bad_cursors_in_a_window_are_one_row_and_a_count_of_n() {
+    use crate::audit::cursor::{refuse_into, BAD_SIGNATURE, REFUSED_ACTION};
+    let gate = std::sync::Mutex::new(crate::auth::login_limits::node::AuditGate::default());
+    let counters = Counters::default();
+    metrics::with_local_recorder(&counters, || {
+        for second in 0..7u64 {
+            refuse_into(&gate, capture_refusal, "key:n-bad", 1_000_000 + second);
+        }
+    });
+    assert_eq!(
+        counters.series("busbar_audit_cursor_refused_total"),
+        [(
+            format!("busbar_audit_cursor_refused_total{{reason={BAD_SIGNATURE}}}"),
+            7
+        )]
+    );
+    let rows: Vec<_> = REFUSAL_ROWS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.3 == "key:n-bad")
+        .cloned()
+        .collect();
+    assert_eq!(
+        rows.len(),
+        1,
+        "one row for seven refusals in a window: {rows:?}"
+    );
+    assert_eq!(rows[0].0, REFUSED_ACTION);
+    assert_eq!(rows[0].2, "rejected");
+    assert_eq!(
+        rows[0].3, "key:alice",
+        "the subject is the presenting principal"
+    );
+}
+
+/// Another principal in the same window is its own row (the latch is per subject).
+#[test]
+fn a_second_principal_is_its_own_refusal_row() {
+    use crate::audit::cursor::refuse_into;
+    let gate = std::sync::Mutex::new(crate::auth::login_limits::node::AuditGate::default());
+    refuse_into(&gate, capture_refusal, "key:p1", 2_000_000);
+    refuse_into(&gate, capture_refusal, "key:p2", 2_000_001);
+    refuse_into(&gate, capture_refusal, "key:p1", 2_000_002);
+    let who: Vec<String> = REFUSAL_ROWS
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.3.clone())
+        .filter(|p| p == "key:p1" || p == "key:p2")
+        .collect();
+    assert_eq!(who, ["key:p1", "key:p2"]);
+}

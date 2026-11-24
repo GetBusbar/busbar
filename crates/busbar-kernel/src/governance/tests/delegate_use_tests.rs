@@ -481,3 +481,30 @@ async fn delegate_under_verify_only_key_verifies_on_a_node_booted_mid_rotation()
     replace(&booted, root);
     assert!(booted.verify_token_authority(&token, START, None).is_some());
 }
+
+/// Designer 2A point 1: a config reload that removes `auth.signing_key` installs NO signing keys
+/// (not "leaves the old ones"): a cursor minted under the removed key is refused afterwards.
+#[tokio::test]
+async fn a_reload_that_removes_the_signing_key_refuses_a_cursor_minted_under_it() {
+    use crate::audit::cursor::{decode, encode, CursorEvidence};
+    const REMOVED: [u8; 32] = [0x5A; 32];
+    let scope = "audit.reload-removes-the-key";
+    let (gov, _root) = fixture().await;
+    let keys = super::SigningKeys {
+        signer: TokenSigner::from_secret_bytes(&REMOVED, DEFAULT_KID),
+        verify_only: Vec::new(),
+    };
+    // The reload that names the key installs it.
+    assert!(crate::appbuild::install_gov_signing_keys(
+        &gov,
+        Some(Some(keys))
+    ));
+    let minted = encode("base", &CursorEvidence::default(), scope).expect("a cursor is minted");
+    // The reload that names no key: the keys come from the NEW config, so none is installed.
+    crate::appbuild::install_gov_signing_keys(&gov, None);
+    assert_eq!(
+        decode(&minted, scope),
+        None,
+        "a cursor minted before the reload removed the signing key is refused"
+    );
+}

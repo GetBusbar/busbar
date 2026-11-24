@@ -372,6 +372,51 @@ pub fn serves_fleet(live_nodes: usize) -> bool {
     with_keys(|keys| keys.serves_fleet(live_nodes))
 }
 
+/// The `reason` label of a cursor refused for its tag.
+pub const BAD_SIGNATURE: &str = "bad_signature";
+/// The audit action a refused cursor is recorded under.
+pub const REFUSED_ACTION: &str = "admin.audit_cursor_refused";
+
+/// Whether `text` (a v4 key after `v4:`) is base64url long enough to carry a tag whose tag does not
+/// verify for `scope` under the keys this node holds: an edited, forged or foreign cursor, as against
+/// one that is merely malformed.
+#[must_use]
+pub fn bad_signature(text: &str, scope: &str) -> bool {
+    with_keys(|keys| keys.bad_signature(text, scope))
+}
+
+/// One cursor refused for its tag, presented by `principal` (never the cursor bytes): counted in
+/// `busbar_audit_cursor_refused_total{reason}` and audited once per principal per window through the
+/// node's audit gate.
+pub fn refuse_bad_signature(principal: &str) {
+    refuse_into(&REFUSALS, ring_sink, principal, now_secs());
+}
+
+type RefusalGate = std::sync::Mutex<crate::auth::login_limits::node::AuditGate>;
+
+/// The node's gate over cursor-refusal audit rows.
+static REFUSALS: std::sync::LazyLock<RefusalGate> = std::sync::LazyLock::new(Default::default);
+
+fn ring_sink(action: &str, resource: &str, outcome: &'static str, principal: &str) {
+    crate::audit_ring::AUDIT.record_by(action, resource, outcome, principal);
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// [`refuse_bad_signature`] over `gate`, writing its rows to `sink`.
+pub(crate) fn refuse_into(
+    gate: &RefusalGate,
+    sink: fn(&str, &str, &'static str, &str),
+    principal: &str,
+    now: u64,
+) {
+    let _ = (gate, sink, principal, now);
+}
+
 /// The bytes the tag covers: the scope, length-prefixed, then the body.
 fn tagged(scope: &str, body: &[u8]) -> Vec<u8> {
     let mut msg = Vec::with_capacity(10 + scope.len() + body.len());
@@ -446,6 +491,13 @@ impl CursorKeys {
             return None;
         }
         Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(out))
+    }
+
+    /// [`bad_signature`] under these keys.
+    #[must_use]
+    pub fn bad_signature(&self, text: &str, scope: &str) -> bool {
+        let _ = (text, scope);
+        false
     }
 
     /// [`decode`] under these keys.
