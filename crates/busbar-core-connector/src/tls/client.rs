@@ -29,12 +29,6 @@ pub fn build_client_config(trust: &EgressTrust) -> Result<rustls::ClientConfig, 
     crate::off_path::tls::build_client_config(trust)
 }
 
-/// The client config for a need whose `trust_from` names an operator CA (`pem`, the PEM the need's
-/// destination holds).
-pub fn operator_ca_config(pem: &[u8]) -> Result<rustls::ClientConfig, String> {
-    crate::off_path::tls::operator_ca_config(pem)
-}
-
 /// Parse and validate the public certificate roots in an operator PEM bundle.
 pub fn operator_ca_anchors(pem: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     crate::off_path::tls::operator_ca_anchors(pem)

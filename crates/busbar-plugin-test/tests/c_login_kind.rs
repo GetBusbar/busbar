@@ -4,19 +4,16 @@
 //! C-LOGIN-KIND (ABI-MIN3-INTERFACE §14): Login kind from describe facts; `browser_login.client_secret` rules;
 //! both bits or a bit without `login` is DescribeInvalid.
 //!
-//! W1-K8B's arms read the kind from `Described.facts` (`busbar_kernel::auth::login_facts`) and gate the steps a
-//! kind offers. The `browser_login.client_secret` rules are unchanged code with their own kernel tests
+//! W1-K8B's arms read the kind from `Described.facts` (`busbar_kernel::auth::login_facts`); the steps a kind
+//! offers are gated by the loader's auth adapter (`AuthPort::login`). The `browser_login.client_secret` rules are unchanged code with their own kernel tests
 //! (auth/tests/login_tests.rs); the arm that boots the auth plugin images is the auth switch-over's.
 //!
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
 use busbar_contract::auth::LoginKind;
-use busbar_kernel::auth::login_facts::{login_kind, offers, LoginFactsInvalid};
-use busbar_plugin_abi::auth::{
-    FB_LOGIN_CREDENTIAL, FB_LOGIN_REDIRECT, FB_NEEDS_BODY, LOGIN_BEGIN, LOGIN_COMPLETE,
-    LOGIN_CREDENTIAL,
-};
+use busbar_kernel::auth::login_facts::{login_kind, LoginFactsInvalid};
+use busbar_plugin_abi::auth::{FB_LOGIN_CREDENTIAL, FB_LOGIN_REDIRECT, FB_NEEDS_BODY};
 
 #[test]
 fn login_kind_from_facts() {
@@ -45,19 +42,6 @@ fn login_kind_from_facts() {
             Err(LoginFactsInvalid::KindWithoutLogin)
         );
     }
-}
-
-#[test]
-fn a_step_the_kind_does_not_offer_is_never_sent() {
-    assert!(
-        offers(LoginKind::Redirect, LOGIN_BEGIN) && offers(LoginKind::Redirect, LOGIN_COMPLETE)
-    );
-    assert!(!offers(LoginKind::Redirect, LOGIN_CREDENTIAL));
-    assert!(offers(LoginKind::Credential, LOGIN_CREDENTIAL));
-    assert!(
-        !offers(LoginKind::Credential, LOGIN_BEGIN)
-            && !offers(LoginKind::Credential, LOGIN_COMPLETE)
-    );
 }
 
 #[test]

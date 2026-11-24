@@ -87,12 +87,17 @@ fn data_workers_share_the_certificate_and_key_resolved_for_the_bind() {
     .unwrap();
     let reads = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&reads);
-    let resolver = SecretResolver::with_plugin(Box::new(move |module, _| {
+    let resolver = SecretResolver::with_scoped_plugin(Box::new(move |module, _, _| {
         count.fetch_add(1, Ordering::Relaxed);
         let pem = match module {
             "certificate" => identity.cert.pem(),
             "key" => identity.signing_key.serialize_pem(),
-            _ => return Err("unexpected secret".into()),
+            _ => {
+                return Err(busbar_contract::secret::SecretRefused {
+                    error_kind: busbar_contract::secret::codes::ERROR_KIND_INTERNAL,
+                    text: "unexpected secret".into(),
+                })
+            }
         };
         Ok(pem.into_bytes().into())
     }));

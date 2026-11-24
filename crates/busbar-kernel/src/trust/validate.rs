@@ -216,119 +216,11 @@ pub trait GovResolve {
     }
 }
 
-/// HOW the principal a [`Standing`] re-asks was admitted — which decides where it is re-checked.
-#[derive(Clone, Debug)]
-enum Admitted {
-    /// A registry key (a virtual key / signed-token binding): re-resolved by id.
-    Registry(String),
-    /// A key SYNTHESIZED from the identifying module's `role_bindings` for an IdP principal: re-run
-    /// through the LIVE bindings, since the registry never held it. IdP-side revocation of the
-    /// principal itself is not re-checkable here and stays bounded by the lifetime.
-    Bound {
-        module: String,
-        principal: busbar_contract::auth::Principal,
-    },
-}
-
-/// A DECISION MADE AT OPEN AND TRUSTED WHILE OPEN — the standing-permission primitive.
-///
-/// A long-lived response (a poll loop, a detached runner) cannot re-run the whole admission per
-/// frame, because most of its inputs are re-derived per frame anyway. What
-/// it must NOT do is carry the PRINCIPAL forward: an `Arc<VirtualKey>` cloned into a `'static`
-/// future is an identity resolved once and believed for the whole life of the stream, so a key
-/// deleted for compromise does not bite until the stream ends.
-///
-/// So this holds the principal's ID and re-resolves it, rather than holding the principal. The
-/// re-resolution is an in-memory index read — no store round trip, nothing to await — which is what
-/// makes it affordable on every poll.
-///
-/// **THE BOUND IS PART OF THE CONTRACT AND IS NOT A CONSOLATION.** `lifetime` is what makes the
-/// class of thing this guards finite: whatever cannot be re-checked cannot outlive it. Callers pass
-/// their own hard cap so the two numbers are provably the same one.
-#[derive(Clone, Debug)]
-pub struct Standing {
-    /// HOW the principal was admitted (its ID, NOT the principal). `None` only where governance is
-    /// disabled.
-    principal: Option<Admitted>,
-    snapshot: Snapshot,
-    opened_at: std::time::Instant,
-    lifetime: std::time::Duration,
-}
-
-/// WHAT A LONG-LIVED RESPONSE'S RELATIONSHIP TO THE SNAPSHOT IS, and it is not the same for all of
-/// them — which is why it is a type rather than a number that some caller passes `0` for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Snapshot {
-    /// PINNED. The response was admitted under one snapshot and must not outlive it: everything it
-    /// will do was decided against that snapshot, so a move is a lapse.
-    PinnedTo(u64),
-    /// WATCHING. A move is what this response EXISTS TO REPORT, not a lapse.
-    ///
-    /// Only honest where the response re-derives everything it says from the LIVE snapshot on every
-    /// frame — which is exactly what makes the move harmless, and is a property of the caller that
-    /// the caller states here rather than one this module can check.
-    Watching,
-}
-
-/// A `Standing` permission that no longer stands.
+/// A principal's standing that no longer stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lapsed {
     /// The principal is gone, disabled or expired — re-resolved, not remembered.
     Identity(Refusal),
-    /// The snapshot the request was admitted under has been replaced.
-    Generation(Refusal),
-    /// The hard cap was reached. Not a failure: a long-lived response with no end is one a client
-    /// cannot tell from a hung one.
-    Expired,
-}
-
-impl Standing {
-    pub fn opened(
-        principal: Option<&VirtualKey>,
-        snapshot: Snapshot,
-        lifetime: std::time::Duration,
-    ) -> Self {
-        Self {
-            principal: principal.map(|p| match crate::governance::bound_admission(p) {
-                Some((module, principal)) => Admitted::Bound { module, principal },
-                None => Admitted::Registry(p.id.clone()),
-            }),
-            snapshot,
-            opened_at: std::time::Instant::now(),
-            lifetime,
-        }
-    }
-
-    pub fn still_permitted(
-        &self,
-        governance: Option<&dyn GovResolve>,
-        live: u64,
-        now: u64,
-    ) -> Result<Option<std::sync::Arc<VirtualKey>>, Lapsed> {
-        if self.opened_at.elapsed() >= self.lifetime {
-            return Err(Lapsed::Expired);
-        }
-        if let Snapshot::PinnedTo(admitted) = self.snapshot {
-            if admitted != live {
-                return Err(Lapsed::Generation(Refusal::GenerationMoved {
-                    admitted,
-                    live,
-                }));
-            }
-        }
-        let Some(admitted) = self.principal.as_ref() else {
-            return Ok(None);
-        };
-
-        let (id, resolved) = match admitted {
-            Admitted::Registry(id) => (id, governance.and_then(|g| g.resolve_by_sub(id))),
-            Admitted::Bound { module, principal } => (
-                &principal.id,
-                governance.and_then(|g| g.resolve_bound(module, principal)),
-            ),
-        };
-        live_now(id, resolved, now).map(Some)
-    }
 }
 
 /// THE RE-RESOLUTION'S VERDICT: `resolved` is what the live registry (or the live bindings)
@@ -351,12 +243,11 @@ fn live_now(
     }
 }
 
-/// ONE PRINCIPAL'S STANDING NOW, asked once and held open by nobody: the re-resolution a
-/// [`Standing`] runs on every poll, for a caller that keeps nothing between its asks. There is no
-/// lifetime to bound and no snapshot to pin, so it opens no `Standing` and reads no clock: `now` is
-/// the caller's own reading. A registry key is re-resolved by the id it already holds (nothing is
-/// copied; the id is only spelled when it lapsed); a bound key is re-run through the live bindings
-/// from its own marker, exactly as a `Standing` opened on it would.
+/// ONE PRINCIPAL'S STANDING NOW, asked once and held open by nobody: the re-resolution a caller
+/// runs on every ask, keeping nothing between its asks. There is no lifetime to bound and no
+/// snapshot to pin, so it reads no clock: `now` is the caller's own reading. A registry key is
+/// re-resolved by the id it already holds (nothing is copied; the id is only spelled when it
+/// lapsed); a bound key is re-run through the live bindings from its own marker.
 pub fn standing_now(
     principal: &VirtualKey,
     governance: Option<&dyn GovResolve>,
