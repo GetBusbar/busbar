@@ -119,6 +119,9 @@ fn malformed_native_producer_words_count_as_unregistered_labels() {
             record_attributes: &[],
             dialects: &[],
             metric_labels: &[(MEMBER_SET_LABEL, "pool"), (PRODUCER_DRIVE, word)],
+            member_paths: &[],
+            set_paths: &[],
+            want_keys: &[],
         });
         publish_planes(&[plane]);
         assert_eq!(crate::telemetry::producer_drive(), Some(word));
