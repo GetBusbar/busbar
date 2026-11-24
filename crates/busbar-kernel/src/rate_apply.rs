@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use crate::config::rate_card::RateCardFields;
+use crate::config::rate_card::{origin, RateCardFields};
 use busbar_contract::billing::ClassRates;
 
 /// The rates a configuration resolved, as the rate-apply seam carries them: integers only, every
