@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! M10 B1: the money tail's encoding is canonical, versioned and strictly decoded.
+
+use super::*;
+use crate::governance::metering_bucket;
+use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
+
+const NOW: u64 = 1_700_000_000;
+
+fn dated(era: RawRateEra) -> Option<String> {
+    Some(cohort_tag(BudgetEra::at(era, NOW)))
+}
+
+fn cell(bucket: &str, segment: Segment) -> CellKey {
+    CellKey {
+        bucket: bucket.into(),
+        window: 0,
+        segment,
+    }
+}
+
+fn widgets(era: Option<String>) -> Segment {
+    Segment::Unit {
+        lane: "widget-lane".into(),
+        unit: "widgets".into(),
+        era,
+    }
+}
+
+fn meter(key: &str, pricing: Option<&MeteringPricingV1>) -> MeterIdentity {
+    MeterIdentity {
+        common: (
+            key.into(),
+            metering_bucket(NOW),
+            "widget-lane".into(),
+            "widget-works".into(),
+            7,
+            "widget-group".into(),
+            EntryId([3; 12]).metering_version(),
+        ),
+        role: pricing.map(MeteringPricingV1::identity),
+    }
+}
+
+/// A tail with every kind of fact: requests, a dated fee, an undated fee, a fractional dated unit,
+/// a refund (negative), and three metering rows (legacy, selected usage, selected fee).
+fn sample() -> MoneyTail {
+    let era = RawRateEra::entry(7, EntryId([3; 12]));
+    let mut tail = MoneyTail::new();
+    for bucket in ["group:widgets@day", "vk_widgets"] {
+        tail.add_cell(cell(bucket, Segment::Requests), 1).unwrap();
+        tail.add_cell(cell(bucket, Segment::Fee { era: dated(era) }), 1)
+            .unwrap();
+        tail.add_cell(cell(bucket, Segment::Fee { era: None }), -1)
+            .unwrap();
+        tail.add_cell(
+            cell(bucket, widgets(dated(era))),
+            Count::parse("1.000001").unwrap().micros(),
+        )
+        .unwrap();
+    }
+    tail.add_meter(
+        meter("vk_widgets", None),
+        MeterDelta {
+            pricing: None,
+            requests: 1,
+            usage_units: [("widgets".into(), Count::parse("0.5").unwrap())].into(),
+        },
+    )
+    .unwrap();
+    let usage = MeteringPricingV1::SelectedUsage;
+    tail.add_meter(
+        meter("vk_widgets", Some(&usage)),
+        MeterDelta {
+            pricing: Some(usage),
+            requests: 0,
+            usage_units: [("gadgets".into(), Count::ONE)].into(),
+        },
+    )
+    .unwrap();
+    let fee = MeteringPricingV1::SelectedFee {
+        lane: Some("widget-fees".into()),
+        charged: 1,
+        refunded: 0,
+        unknown: 0,
+    };
+    tail.add_meter(
+        meter("vk_widgets", Some(&fee)),
+        MeterDelta {
+            pricing: Some(fee),
+            requests: 0,
+            usage_units: BTreeMap::new(),
+        },
+    )
+    .unwrap();
+    tail
+}
+
+fn encoded(tail: &MoneyTail) -> Vec<u8> {
+    let mut out = Vec::new();
+    tail.encode_into(&mut out).expect("the tail encodes");
+    out
+}
+
+#[test]
+fn a_tail_round_trips_byte_for_byte() {
+    let tail = sample();
+    let bytes = encoded(&tail);
+    assert_eq!(bytes[0], TAIL_VERSION);
+    let decoded = MoneyTail::decode(&bytes).expect("its own encoding decodes");
+    assert_eq!(decoded, tail);
+    assert_eq!(encoded(&decoded), bytes, "the encoding is canonical");
+    let empty = MoneyTail::new();
+    assert_eq!(encoded(&empty), [TAIL_VERSION, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(MoneyTail::decode(&encoded(&empty)), Ok(empty));
+}
+
+#[test]
+fn an_encoding_appends_and_a_refused_one_leaves_the_buffer_as_it_was() {
+    let mut out = vec![0xAA];
+    sample().encode_into(&mut out).unwrap();
+    assert_eq!(out[0], 0xAA);
+    assert_eq!(MoneyTail::decode(&out[1..]), Ok(sample()));
+
+    let mut huge = MoneyTail::new();
+    for n in 0..MAX_TAIL_CELLS as u64 + 1 {
+        let key = CellKey {
+            bucket: "group:widgets@day".into(),
+            window: n,
+            segment: Segment::Requests,
+        };
+        huge.add_cell(key, 1).unwrap();
+    }
+    let mut out = vec![0xBB];
+    assert_eq!(huge.encode_into(&mut out), Err(TailError::TooLarge));
+    assert_eq!(out, [0xBB]);
+}
+
+#[test]
+fn an_unknown_version_is_refused() {
+    let mut bytes = encoded(&sample());
+    for version in [0, 2, u8::MAX] {
+        bytes[0] = version;
+        assert_eq!(MoneyTail::decode(&bytes), Err(TailError::Version(version)));
+    }
+}
+
+#[test]
+fn every_truncation_and_any_trailing_byte_is_refused() {
+    let bytes = encoded(&sample());
+    for end in 0..bytes.len() {
+        assert_eq!(
+            MoneyTail::decode(&bytes[..end]),
+            Err(TailError::Truncated),
+            "a tail cut at {end} of {} bytes",
+            bytes.len()
+        );
+    }
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert_eq!(MoneyTail::decode(&longer), Err(TailError::Trailing));
+}
+
+#[test]
+fn an_oversized_input_is_refused_before_it_is_read() {
+    let bytes = vec![TAIL_VERSION; MAX_TAIL_BYTES + 1];
+    assert_eq!(MoneyTail::decode(&bytes), Err(TailError::TooLarge));
+}
+
+#[test]
+fn a_declared_count_past_its_bound_is_refused() {
+    let mut bytes = vec![TAIL_VERSION];
+    bytes.extend_from_slice(&(MAX_TAIL_CELLS as u32 + 1).to_be_bytes());
+    assert_eq!(MoneyTail::decode(&bytes), Err(TailError::TooLarge));
+
+    let mut bytes = vec![TAIL_VERSION, 0, 0, 0, 0];
+    bytes.extend_from_slice(&(MAX_TAIL_METERS as u32 + 1).to_be_bytes());
+    assert_eq!(MoneyTail::decode(&bytes), Err(TailError::TooLarge));
+
+    let mut bytes = vec![TAIL_VERSION, 0, 0, 0, 1];
+    bytes.extend_from_slice(&(MAX_TAIL_TEXT as u32 + 1).to_be_bytes());
+    assert_eq!(MoneyTail::decode(&bytes), Err(TailError::TooLarge));
+
+    let long = "w".repeat(MAX_TAIL_TEXT + 1);
+    let mut tail = MoneyTail::new();
+    assert_eq!(
+        tail.add_cell(cell(&long, Segment::Requests), 1),
+        Err(TailError::TooLarge)
+    );
+    assert!(tail.is_empty());
+}
+
+/// Raw cells, written in the order given, behind a version and a cell count, with no meters.
+fn raw(cells: &[(&CellKey, i128)]) -> Vec<u8> {
+    let mut out = vec![TAIL_VERSION];
+    out.extend_from_slice(&(cells.len() as u32).to_be_bytes());
+    for (key, delta) in cells {
+        put_cell(&mut out, key, *delta).unwrap();
+    }
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out
+}
+
+#[test]
+fn rows_out_of_order_or_repeated_are_refused() {
+    let a = cell("group:a", Segment::Requests);
+    let b = cell("group:b", Segment::Requests);
+    assert!(MoneyTail::decode(&raw(&[(&a, 1), (&b, 1)])).is_ok());
+    assert_eq!(
+        MoneyTail::decode(&raw(&[(&b, 1), (&a, 1)])),
+        Err(TailError::Order)
+    );
+    assert_eq!(
+        MoneyTail::decode(&raw(&[(&a, 1), (&a, 1)])),
+        Err(TailError::Order)
+    );
+}
+
+#[test]
+fn a_zero_delta_is_refused_on_the_wire_and_dropped_when_built() {
+    let a = cell("group:a", Segment::Requests);
+    assert_eq!(MoneyTail::decode(&raw(&[(&a, 0)])), Err(TailError::Zero));
+    let mut tail = MoneyTail::new();
+    tail.add_cell(a.clone(), 0).unwrap();
+    assert!(tail.is_empty());
+    tail.add_cell(a.clone(), 1).unwrap();
+    tail.add_cell(a, -1).unwrap();
+    assert!(
+        tail.is_empty(),
+        "a refund within the unit nets its cell away"
+    );
+}
+
+#[test]
+fn an_era_tag_must_be_a_canonical_dated_cohort() {
+    let era = RawRateEra::entry(7, EntryId([3; 12]));
+    let good = cell("group:a", widgets(dated(era)));
+    assert!(MoneyTail::decode(&raw(&[(&good, 1)])).is_ok());
+    // A legacy start written as today's tag is dated too.
+    let legacy = cell(
+        "group:a",
+        Segment::Fee {
+            era: Some("7".into()),
+        },
+    );
+    assert!(MoneyTail::decode(&raw(&[(&legacy, 1)])).is_ok());
+    for tag in ["0", "007", "", "widgets", "busbar.budget-day.v1:1:7"] {
+        let bad = cell(
+            "group:a",
+            Segment::Fee {
+                era: Some(tag.into()),
+            },
+        );
+        assert_eq!(
+            MoneyTail::decode(&raw(&[(&bad, 1)])),
+            Err(TailError::Era),
+            "era tag {tag:?}"
+        );
+        let mut tail = MoneyTail::new();
+        assert_eq!(tail.add_cell(bad, 1), Err(TailError::Era), "{tag:?}");
+    }
+}
+
+#[test]
+fn an_unknown_tag_or_bad_text_is_refused() {
+    let a = cell("group:a", Segment::Requests);
+    let mut bytes = raw(&[(&a, 1)]);
+    // The segment tag follows the version, the count, the bucket text and the window.
+    let at = 1 + 4 + 4 + "group:a".len() + 8;
+    assert_eq!(bytes[at], 0);
+    bytes[at] = 9;
+    assert_eq!(MoneyTail::decode(&bytes), Err(TailError::Tag(9)));
+
+    let mut bytes = raw(&[(&a, 1)]);
+    bytes[1 + 4 + 4] = 0xFF;
+    assert_eq!(MoneyTail::decode(&bytes), Err(TailError::Utf8));
+}
+
+#[test]
+fn a_metering_row_today_s_accumulator_refuses_is_refused() {
+    let usage = MeteringPricingV1::SelectedUsage;
+    let mut tail = MoneyTail::new();
+    // A selected usage row counts no request.
+    assert_eq!(
+        tail.add_meter(
+            meter("vk_widgets", Some(&usage)),
+            MeterDelta {
+                pricing: Some(usage.clone()),
+                requests: 1,
+                usage_units: [("widgets".into(), Count::ONE)].into(),
+            },
+        ),
+        Err(TailError::Meter(CountError::Malformed))
+    );
+    // The role is the pricing's identity.
+    assert_eq!(
+        tail.add_meter(
+            meter("vk_widgets", None),
+            MeterDelta {
+                pricing: Some(usage),
+                requests: 0,
+                usage_units: [("widgets".into(), Count::ONE)].into(),
+            },
+        ),
+        Err(TailError::Meter(CountError::Malformed))
+    );
+    // Metering is never negative, and a row counts something.
+    assert_eq!(
+        tail.add_meter(
+            meter("vk_widgets", None),
+            MeterDelta {
+                pricing: None,
+                requests: 1,
+                usage_units: [("widgets".into(), Count::from_micros(-1))].into(),
+            },
+        ),
+        Err(TailError::Meter(CountError::Negative))
+    );
+    assert_eq!(
+        tail.add_meter(meter("vk_widgets", None), MeterDelta::default()),
+        Err(TailError::Zero)
+    );
+    assert!(tail.is_empty(), "a refused row adds nothing");
+}
+
+#[test]
+fn metering_rows_of_one_identity_sum_as_today() {
+    let mut tail = MoneyTail::new();
+    let half = MeterDelta {
+        pricing: None,
+        requests: 1,
+        usage_units: [("widgets".into(), Count::parse("0.5").unwrap())].into(),
+    };
+    tail.add_meter(meter("vk_widgets", None), half.clone())
+        .unwrap();
+    tail.add_meter(meter("vk_widgets", None), half.clone())
+        .unwrap();
+    let (_, row) = tail.meters().next().unwrap();
+    assert_eq!(row.requests, 2);
+    assert_eq!(row.usage_units["widgets"], Count::ONE);
+
+    // The same sum as today's accumulator.
+    let mut today = MeterCounts::from(&half);
+    today.try_merge(&MeterCounts::from(&half)).unwrap();
+    assert_eq!(MeterDelta::from(&today), *row);
+}
+
+#[test]
+fn segments_mirror_today_s_usage_segments_one_to_one() {
+    let era = RawRateEra::entry(7, EntryId([3; 12]));
+    for segment in [
+        Segment::Requests,
+        Segment::Fee { era: None },
+        Segment::Fee { era: dated(era) },
+        widgets(None),
+        widgets(dated(era)),
+    ] {
+        let today = UsageSegment::from(&segment);
+        assert_eq!(Segment::from(&today), segment);
+    }
+    // The same order as today's segment map.
+    let mut today = vec![
+        UsageSegment::from(&widgets(dated(era))),
+        UsageSegment::from(&Segment::Fee { era: None }),
+        UsageSegment::Requests,
+    ];
+    today.sort();
+    let ours: Vec<Segment> = today.iter().map(Segment::from).collect();
+    assert_eq!(
+        ours,
+        [
+            Segment::Requests,
+            Segment::Fee { era: None },
+            widgets(dated(era))
+        ]
+    );
+}
