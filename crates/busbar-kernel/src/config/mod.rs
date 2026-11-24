@@ -909,7 +909,7 @@ pub struct DeployCfg {
     /// keeps the filter in force (`info` at boot); it never refuses the configuration.
     #[serde(default)]
     pub log: Option<String>,
-    /// `issuer:` — busbar AS an OAuth 2.1 authorization server, for the deployment that has no
+    /// `issuer:` — busbar AS an authorization server, for the deployment that has no
     /// identity provider (or has one that will not do dynamic registration). ABSENT BY DEFAULT, and
     /// absent means nothing is built: see `crate::issuer`.
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
@@ -1031,7 +1031,7 @@ pub struct DeployCfg {
     /// sink, no tracer).
     ///
     /// 1.5.3 also DELETED the `observability:` block outright: its last remaining field
-    /// (`otlp_url`) is now an `export:` instance of the trace exporter (`settings.url`). A config still carrying
+    /// (the collector URL) is now an `export:` instance of the trace exporter (`settings.url`). A config still carrying
     /// `observability:` LOUD-FAILS by name.
     #[serde(default)]
     pub export: ExportDefs,
