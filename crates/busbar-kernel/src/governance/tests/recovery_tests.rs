@@ -1683,6 +1683,149 @@ async fn reused_host_flushes_fresh_refund_only_after_exact_foreign_settled_subtr
         assert!(sink.adoption_attempts.lock().unwrap().is_empty());
     }
 }
+/// A dated fresh refund is held by an unsettled foreign child that knows only undated totals,
+/// then released exactly once after that child's subtree is proven settled.
+#[tokio::test]
+async fn dated_refund_held_by_undated_foreign_custody_is_released_once_after_exact_settlement() {
+    use super::super::{GovState, VirtualKey};
+    let store = crate::real_store::core().await;
+    let sink = Arc::new(Journal::default());
+    let key_id = "vk_foreign_dated_refund_release".to_string();
+    let key = VirtualKey {
+        id: key_id.clone(),
+        generation_hash: super::super::binding_marker(&key_id, "generation"),
+        enabled: true,
+        ..Default::default()
+    };
+    store.identity().put_key(&key).await.unwrap();
+    let first = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    first.attach_recovery_sink(sink.clone()).await.unwrap();
+    let total = i64::MAX as u64 + 7;
+    let root = GovState::usage_recovery_child(
+        &key.id,
+        0,
+        super::super::ExactUsageDelta {
+            requests: i128::from(total),
+            billable_requests: i128::from(total),
+            ..Default::default()
+        },
+        Default::default(),
+        crate::store::now_ms(),
+    )
+    .unwrap()
+    .unwrap();
+    let initial = first
+        .new_recovery_event(
+            root.operation_id,
+            root.kind,
+            root.body_fingerprint,
+            RecoveryState::Intent,
+            root.first_sent_at_ms,
+            root.payload,
+        )
+        .unwrap();
+    first.keep_recovery_event(&initial).await.unwrap();
+    let mut custody: crate::off_path::governance::raw_recovery::UsageCustody =
+        json::parse(&initial.payload).unwrap();
+    store
+        .ledger()
+        .add_usage_batch_deduped(
+            busbar_contract::records::OpId(initial.operation_id),
+            &[(key.id.as_str(), 0, custody.chunk_plain.clone())],
+        )
+        .await
+        .unwrap();
+    let remainder = total - i64::MAX as u64;
+    let child = GovState::usage_recovery_child(
+        &key.id,
+        0,
+        super::super::ExactUsageDelta {
+            requests: i128::from(remainder),
+            billable_requests: i128::from(remainder),
+            ..Default::default()
+        },
+        Default::default(),
+        crate::store::now_ms(),
+    )
+    .unwrap()
+    .unwrap();
+    custody.plain = Default::default();
+    custody.dated = Default::default();
+    custody.handoffs.push(child.clone());
+    let applied = first
+        .new_recovery_event(
+            initial.operation_id,
+            initial.kind,
+            initial.body_fingerprint,
+            RecoveryState::Applied,
+            initial.first_sent_at_ms,
+            json::to_vec(&custody).unwrap(),
+        )
+        .unwrap();
+    first.keep_recovery_event(&applied).await.unwrap();
+    first.drive_recovery_children(&applied).await.unwrap();
+    // The child's real chain runs to Settled, then only its Intent is left visible to the
+    // foreign owner's journal: the rest of the chain is published later, as a foreign node would.
+    first.drive_raw_recovery(child.operation_id).await.unwrap();
+    sink.make_foreign(child.operation_id, 42);
+    let tail = {
+        let mut foreign = sink.foreign.lock().unwrap();
+        let chain = &mut foreign.get_mut(&child.operation_id).unwrap().1;
+        assert_eq!(chain.last().unwrap().state, RecoveryState::Settled);
+        chain.split_off(1)
+    };
+    drop(first);
+
+    let gov = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    gov.attach_recovery_sink(sink.clone()).await.unwrap();
+    let cost = crate::cost::CostBasis::flat(0);
+    gov.hydrate_budgets_async(&cost, crate::store::now())
+        .await
+        .unwrap();
+    assert!(gov.recovery_event(child.operation_id).is_none());
+    macro_rules! billed {
+        () => {
+            store
+                .ledger()
+                .get_usage(&key.id, 0)
+                .await
+                .unwrap()
+                .billable_requests
+        };
+    }
+    let before = billed!();
+    let grant = gov.try_admit(&cost, &key, "", crate::store::now()).unwrap();
+    gov.flush_budgets().await;
+    assert_eq!(billed!(), before + 1);
+    gov.refund_charge(grant.charge());
+    gov.flush_budgets().await;
+    assert_eq!(
+        billed!(),
+        before + 1,
+        "a dated refund is held while undated foreign custody is unsettled"
+    );
+
+    sink.foreign
+        .lock()
+        .unwrap()
+        .get_mut(&child.operation_id)
+        .unwrap()
+        .1
+        .extend(tail);
+    gov.flush_budgets().await;
+    assert_eq!(
+        billed!(),
+        before,
+        "the exact settled subtree releases the held refund"
+    );
+    gov.flush_budgets().await;
+    assert_eq!(billed!(), before, "the held refund is released once");
+    assert!(gov.recovery_event(child.operation_id).is_none());
+}
 
 async fn settled_parent_with_handoffs(
     store: &Arc<crate::persistence::facade::CoreStore>,
