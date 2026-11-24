@@ -672,10 +672,15 @@ pub fn require_column_classes(
         }
     };
     scan_all(store, |key, value| {
-        if key == SUMMARY_KEY || cells::tag_of(key) == Some(ROW) || !is_row(key) {
+        // Only a usage or metering row carries counts; a key row (whose grant needs the declared scope
+        // kind) is not read here.
+        if key == SUMMARY_KEY
+            || matches!(cells::tag_of(key), Some(ROW | table::KEY))
+            || !is_row(key)
+        {
             return Ok(());
         }
-        match convert::row(key, value, None, None)?.native {
+        match convert::row(key, value, None, None, None)?.native {
             Native::Metering(row) => note(&row.units),
             Native::Usage(cell) => cell.lanes.iter().for_each(|(_, lane)| note(lane)),
             _ => {}
