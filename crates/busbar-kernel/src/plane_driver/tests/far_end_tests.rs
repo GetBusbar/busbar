@@ -6255,6 +6255,8 @@ mod credential_owner_split {
             .expect("m0's route")
             .auth = Some(granted_caller_mode().await);
         let t = token();
+        // A non-empty grant answer requires a secure connector (NativeCredential::require_secure).
+        r.table.secured.store(true, Ordering::SeqCst);
         let far = r.egress.unit(alices_unit());
         assert!(matches!(far.member(&t, 1).await, Pick::Member { ref name, .. } if name == "m0"));
         assert!(far.send(&t, request()).await, "alice's grant is presented");
@@ -6356,6 +6358,8 @@ mod credential_owner_split {
             .expect("m0's route")
             .auth = Some(granted_caller_mode().await);
         let t = token();
+        // A non-empty grant answer requires a secure connector (NativeCredential::require_secure).
+        r.table.secured.store(true, Ordering::SeqCst);
         let far = r.egress.unit(alices_unit());
         let Pick::Member { passthrough, .. } = far.member(&t, 1).await else {
             panic!("a member")
