@@ -413,6 +413,20 @@ impl Kept {
         edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
         persist: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
     ) -> Arc<busbar_kernel::state::App> {
+        self.try_publish_document_persisting(amend, edit, persist)
+            .await
+            .expect("build and publish the variant generation through the native candidate factory")
+    }
+
+    /// [`Self::publish_document_persisting`] answering the configuration transaction's refusal
+    /// instead of panicking on it: run under an admin effect context (as an admin apply runs its
+    /// publication), the caller's authority may refuse it.
+    pub(crate) async fn try_publish_document_persisting(
+        &self,
+        amend: impl FnOnce(&mut busbar_contract::json::Value),
+        edit: impl FnOnce(&mut busbar_kernel::state::App) + Send + 'static,
+        persist: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
+    ) -> Result<Arc<busbar_kernel::state::App>, busbar_kernel::config::transaction::TxnError> {
         use busbar_kernel::config::transaction::{Outcome, TxnError};
         let mut document = self.resolution.document.clone();
         amend(&mut document);
@@ -460,7 +474,6 @@ impl Kept {
             })
             .await;
         published
-            .expect("build and publish the variant generation through the native candidate factory")
     }
 
     /// The money book the application Store bound before activation.
