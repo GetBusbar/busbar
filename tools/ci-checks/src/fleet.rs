@@ -62,6 +62,9 @@ pub(crate) struct Registry {
     pub excluded: Vec<String>,
     /// Core's compound words a plugin's vocabulary word may sit inside (`core_compounds:`).
     pub core_compounds: Vec<String>,
+    /// Words core's own kinds define, which S2 leaves to core even where a plugin claims one (`core_kind_words:`,
+    /// PM ruling ZERO-WAVE R1).
+    pub core_kind_words: Vec<String>,
 }
 
 fn strip_comment(value: &str) -> &str {
@@ -100,6 +103,8 @@ pub(crate) fn parse_registry(text: &str) -> Registry {
         if indent == 0 {
             if let Some(rest) = trimmed.strip_prefix("core_compounds:") {
                 registry.core_compounds = inline_list(strip_comment(rest));
+            } else if let Some(rest) = trimmed.strip_prefix("core_kind_words:") {
+                registry.core_kind_words = inline_list(strip_comment(rest));
             }
             in_excluded = trimmed.split(':').next() == Some("excluded_repos");
             continue;

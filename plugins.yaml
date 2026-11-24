@@ -91,6 +91,13 @@ fleet:
 # core money (ARCH-PLAN D3), whatever plugin claims one of its words.
 core_compounds: [rate_card]
 
+# Words two of core's own kinds define in their interface (PM ruling ZERO-WAVE R1, 23 Nov): the export kind
+# subscribes a sink to `streams[]` and the transport kind carries `streams` on a connection, so core's code says
+# them whatever plugin claims one (core-boundary S2 passes them). S3 still refuses a literal equal to a claimed one
+# (a comparison, a `match` arm, a `const` array, a serde name, a route segment: that plane's key), and S12 still
+# refuses them in an issuer crate (it has no sink and no connection of its own).
+core_kind_words: [stream, streams]
+
 # Repositories matching plugin naming that are deliberately not plugins.
 excluded_repos:
   - hindsight-hook # design docs only — no crate, no workflows, private
