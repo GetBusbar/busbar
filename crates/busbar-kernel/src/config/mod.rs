@@ -2161,11 +2161,54 @@ fn resolve_advised(
             ),
         }
     }
+    // `upstream_credentials` is core's word, lifted off the plane's bag at every registration and at
+    // the section's top, so the plane never judges it. `passthrough` sends the caller's credential to
+    // the member's upstream: it is admitted only on a plane whose provider catalog serves its members
+    // (its `member_paths`, the catalog-plane rule), whose callers may bring that upstream's own key.
+    // Every other plane's caller credential is a Busbar credential, so `passthrough` there is refused
+    // on each registration and on the section default, at `--validate`, at boot and on every apply
+    // (all resolve here), never dropped or converted.
+    let admits_passthrough = |instance: &str| {
+        planes
+            .iter()
+            .any(|plane| plane.instance == instance && !plane.member_paths.is_empty())
+    };
+    for (&instance, written) in &core_sections {
+        if admits_passthrough(instance) {
+            continue;
+        }
+        let Ok(grammar) = deploy.grammar.get() else {
+            continue;
+        };
+        let section = grammar.section_key_of(instance);
+        // Its registrations, and its member sets (a set's `upstream_credentials` is its members'
+        // default), each refused once.
+        let mut pointers: Vec<&str> = grammar
+            .registration_paths_of(instance)
+            .iter()
+            .map(String::as_str)
+            .collect();
+        for &set in crate::config::prepass::declared_set_paths(section) {
+            if !pointers.contains(&set) {
+                pointers.push(set);
+            }
+        }
+        for member in min3::passthrough_registrations(section, written, &pointers) {
+            errors.push(
+                coded::config_section_invalid(format!(
+                    "`{member}.upstream_credentials: passthrough` would send the caller's credential to \
+                     this plane's upstream; this plane does not take a caller's own upstream key. Use \
+                     `own` (Busbar's credential) or `connection`."
+                ))
+                .into(),
+            );
+        }
+    }
     // A section's `upstream_credentials` default is core's word, lifted off the plane's bag: core
     // applies it to the members its provider catalog serves of that plane (the catalog judges it
     // there), and to nothing else. On a plane whose catalog serves none, any mode but the default
-    // `own` would be honoured by nothing, so it is refused, never dropped: a `passthrough` the
-    // plane itself refused when it was handed the word stays refused.
+    // `own` would be honoured by nothing, so it is refused, never dropped; `passthrough` there is
+    // refused for what it would send.
     for (instance, words) in &deploy.plane_reserved {
         let Some(mode) = busbar_contract::yaml::ValueExt::get(
             words,
@@ -2174,10 +2217,7 @@ fn resolve_advised(
         .filter(|mode| !mode.is_null()) else {
             continue;
         };
-        if planes
-            .iter()
-            .any(|plane| plane.instance == *instance && !plane.member_paths.is_empty())
-        {
+        if admits_passthrough(instance.as_str()) {
             continue;
         }
         let section = deploy.grammar.get().map_or(instance.as_str(), |grammar| {
@@ -2188,7 +2228,15 @@ fn resolve_advised(
             mode.clone(),
         ) {
             Ok(busbar_contract::config::UpstreamCreds::Own) => {}
-            Ok(_) => errors.push(
+            Ok(busbar_contract::config::UpstreamCreds::Passthrough) => errors.push(
+                coded::config_section_invalid(format!(
+                    "`{section}.{key}: passthrough` would send the caller's credential to this plane's \
+                     upstream; this plane does not take a caller's own upstream key. Use `own` \
+                     (Busbar's credential), or state `connection` on each registration."
+                ))
+                .into(),
+            ),
+            Ok(busbar_contract::config::UpstreamCreds::Connection) => errors.push(
                 coded::config_section_invalid(format!(
                     "`{section}.{key}`: a section credential default applies only to the members \
                      busbar's provider catalog serves, and `{section}` has none, so it would be \
@@ -2539,7 +2587,7 @@ fn accept_backend_section(block: Option<&busbar_contract::yaml::Value>, errors: 
     }
 }
 
-/// The MIN-3 keys of `deploy` ([`min3::parse_min3`]), with W1-K6's `upstream_credentials` hook called and the
+/// The MIN-3 keys of `deploy` ([`min3::parse_min3`]), with the
 /// `upstreams:` entries typed once ([`crate::upstreams::ConfiguredUpstreams::from_config`]), so a bad entry refuses
 /// the load (and `--validate`) rather than first at boot. Every refusal joins `errors`: a BUSBAR-3163 text as it
 /// is, any other as CONFIG_SECTION_INVALID. Refused = the empty config (the load fails on `errors` anyway).
@@ -2551,17 +2599,13 @@ fn resolve_min3(deploy: &DeployCfg, errors: &mut Vec<String>) -> min3::Min3Confi
             coded::config_section_invalid(text).into()
         }
     };
-    let parsed = match min3::parse_min3(deploy) {
+    match min3::parse_min3(deploy) {
         Ok(parsed) => parsed,
         Err(refused) => {
             errors.extend(refused.into_iter().map(code));
-            return min3::Min3Config::default();
+            min3::Min3Config::default()
         }
-    };
-    if let Err(refused) = min3::check_upstream_credentials(&parsed) {
-        errors.extend(refused.into_iter().map(code));
     }
-    parsed
 }
 
 /// The wire formats a provider's `protocol` may name under one read, from what the admitted planes
