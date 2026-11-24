@@ -960,3 +960,33 @@ fn a_credential_login_image_is_refused_as_hosted_login_while_the_ldap_pin_is_hel
     let app = app_with(built, Some("https://busbar.example"));
     bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN)).expect("a redirect login still binds");
 }
+
+/// Designer 2B (round 5, smaller 6): one loopback rule. An authorization endpoint over `http`
+/// declares its origin on the same loopback hosts the `public_url` and `Location` checks accept
+/// (`crate::auth::login::loopback_http_host`: 127.0.0.0/8, `::1`, `localhost`), and on no other.
+#[test]
+fn the_declared_authorize_origins_take_the_one_loopback_rule() {
+    for (endpoint, origin) in [
+        (
+            "http://localhost:9000/authorize",
+            Some("http://localhost:9000"),
+        ),
+        (
+            "http://127.0.0.2:9000/authorize",
+            Some("http://127.0.0.2:9000"),
+        ),
+        ("http://[::1]:9000/authorize", Some("http://[::1]:9000")),
+        ("http://localhost.evil.example/authorize", None),
+        ("http://10.0.0.1/authorize", None),
+    ] {
+        let cfg = native_hosted_login_with(serde_json::json!({ "authorize_url": endpoint }));
+        let methods = login(&cfg).expect("builds");
+        let method = methods.methods.get("corp-sso").expect("a login method");
+        let declared: Vec<&str> = method.authorize_origins.iter().map(|o| &**o).collect();
+        assert_eq!(
+            declared,
+            origin.into_iter().collect::<Vec<_>>(),
+            "{endpoint} declares the loopback rule's origin"
+        );
+    }
+}
