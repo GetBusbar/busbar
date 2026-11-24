@@ -13,6 +13,7 @@ use super::self_keys::{
     admit_self_mint, issue_key, DeterministicEd25519Keys, ExchangeError, HandleProvisioner,
     IssuedKey, SelfMint,
 };
+use crate::auth::login_limits::node::AuditGate;
 use crate::diagnostics::{diag_error, TOKEN_EXCHANGE_MINT_FAILED};
 
 pub(crate) const AUTH_TOKEN_PATH: &str = "/auth/token";
@@ -130,6 +131,7 @@ pub(crate) async fn exchange(
         &app.mint_policy,
         app.self_key_ttl_secs,
         app.governance.as_ref(),
+        app.login_guard().exchange_audit(),
         async {
             matches!(
                 prepared.claim_classified().await,
@@ -165,15 +167,17 @@ async fn admit_exchange_mint<'a>(
     policy: &crate::governance::mint_policy::MintPolicy,
     default_ttl: u64,
     governance: Option<&Arc<crate::governance::GovState>>,
+    refusals: &std::sync::Mutex<AuditGate>,
     claim: impl std::future::Future<Output = bool>,
 ) -> Result<(SelfMint<'a>, &'a str, Arc<crate::governance::GovState>), ExchangeError> {
-    // Every refusal of a verified identity below is audited once (rate limited), then returned.
+    // Every refusal of a verified identity below is audited once (through the node's one audit
+    // gate, rate limited), then returned.
     let audited = |error: ExchangeError| {
         if let super::ChainVerdict::Identified {
             module, principal, ..
         } = verdict
         {
-            audit_exchange_refusal(&error, module, &principal.id);
+            audit_exchange_refusal(refusals, &error, module, &principal.id);
         }
         error
     };
@@ -309,17 +313,14 @@ fn held_refusal() -> Response {
         .into_response()
 }
 
-/// How long one (principal, reason) refusal stays one audit row.
-const REFUSAL_AUDIT_WINDOW_NS: u64 = 60_000_000_000;
-/// Most (module, principal, reason) windows held at once; past it a new key is written unlimited (the
-/// row is never skipped), so a flood of distinct principals cannot grow memory.
-const REFUSAL_AUDIT_KEYS: usize = 4096;
+/// How long one (module, principal, reason) refusal stays one audit row, seconds: the latch the
+/// refusal holds in the one audit gate (`login_limits::node::AuditGate`).
+const REFUSAL_AUDIT_WINDOW_SECS: u64 = 60;
 
-type RefusalKey = (String, String, &'static str);
-type RefusalWindows = std::collections::BTreeMap<RefusalKey, (u64, u64)>;
-
-static REFUSAL_WINDOWS: std::sync::Mutex<RefusalWindows> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// The token-exchange refusal audit's clock: monotonic seconds, the gate's `now`.
+pub(crate) fn refusal_now() -> u64 {
+    crate::store::monotonic_ns() / 1_000_000_000
+}
 
 /// The reason class and published code of an exchange refusal that is audited at the admission
 /// point (a held principal, a held key and a mint failure are recorded where they happen).
@@ -340,29 +341,27 @@ fn refusal_class(
 }
 
 /// One `self_serve.mint` row, outcome `rejected`, on `exchange:<module>#<reason>` for a refused
-/// exchange of a verified identity: at most once per (module, principal, reason) per 60 s. Only
-/// the module, reason class and principal id are written, never the token. A subject unsafe as a
+/// exchange of a verified identity, through the node's one audit gate (`refusals`, the login
+/// guard's): at most once per (module, principal, reason) per window, repeats counted. Only the
+/// module, reason class and principal id are written, never the token. A subject unsafe as a
 /// self-serve subject is never written, whatever the reason: the row is attributed to the host
-/// and the window keyed by module.
+/// and the latch is the subject-less one of (module, reason).
 #[cold]
 #[inline(never)]
-fn audit_exchange_refusal(error: &ExchangeError, module: &str, principal: &str) {
-    keep_refusal_sweep();
-    audit_exchange_refusal_at(
-        &REFUSAL_WINDOWS,
-        error,
-        module,
-        principal,
-        crate::store::monotonic_ns(),
-    );
+fn audit_exchange_refusal(
+    refusals: &std::sync::Mutex<AuditGate>,
+    error: &ExchangeError,
+    module: &str,
+    principal: &str,
+) {
+    audit_exchange_refusal_at(refusals, error, module, principal, refusal_now());
 }
 
-/// [`audit_exchange_refusal`] on `windows` at the monotonic reading `now` (the table and the window
-/// clock a test injects).
+/// [`audit_exchange_refusal`] at the monotonic second `now` (the clock a test injects).
 #[cold]
 #[inline(never)]
 fn audit_exchange_refusal_at(
-    windows: &std::sync::Mutex<RefusalWindows>,
+    refusals: &std::sync::Mutex<AuditGate>,
     error: &ExchangeError,
     module: &str,
     principal: &str,
@@ -379,44 +378,22 @@ fn audit_exchange_refusal_at(
         ""
     };
     crate::diag_debug!(diag, module = %module, reason, "token-exchange refused");
-    // Repeats inside a window are counted, never dropped: the count is written when the key is
-    // next written, or by the sweep once the window has expired. A key the full table cannot hold
-    // (after it gave up its expired windows) is counted under its module and reason with no
-    // subject, the same bucket as an unsafe subject: the table grows by at most one key per
-    // (module, reason), so a flood of distinct subjects is never written or warned unlimited.
-    let (suppressed, owed, principal) = {
-        let mut windows = windows.lock().unwrap_or_else(|e| e.into_inner());
-        let mut key = (module.to_string(), principal.to_string(), reason);
-        let mut owed = Vec::new();
-        if windows.len() >= REFUSAL_AUDIT_KEYS && !windows.contains_key(&key) {
-            owed = take_expired(&mut windows, now);
-            if windows.len() >= REFUSAL_AUDIT_KEYS {
-                key = (module.to_string(), String::new(), reason);
-            }
-        }
-        let suppressed = match windows.get_mut(&key) {
-            Some((at, count)) if now.saturating_sub(*at) < REFUSAL_AUDIT_WINDOW_NS => {
-                *count = count.saturating_add(1);
-                None
-            }
-            Some((at, count)) => {
-                let carried = *count;
-                *at = now;
-                *count = 0;
-                Some(carried)
-            }
-            None => {
-                // Past the cap only the subject-less bucket of a (module, reason) is added.
-                windows.insert(key.clone(), (now, 0));
-                Some(0)
-            }
-        };
-        (suppressed, owed, key.1)
-    };
-    write_owed(owed);
-    let Some(suppressed) = suppressed else {
+    // The latch's action is the row's resource head; repeats inside a window are counted on it,
+    // never dropped: written with the key's next row, or by the guard's sweep once the window has
+    // passed. A new subject the budget or a full gate holds back is counted under the subject-less
+    // latch of (module, reason), so a flood of distinct subjects is never written or warned
+    // unlimited.
+    let resource = format!("exchange:{module}#{reason}");
+    let decision = refusals.lock().unwrap_or_else(|e| e.into_inner()).admit(
+        &resource,
+        principal,
+        REFUSAL_AUDIT_WINDOW_SECS,
+        now,
+    );
+    write_owed_refusals(decision.owed);
+    if !decision.record {
         return;
-    };
+    }
     // A second use of a single-use credential can mean a captured one: warned once per window per
     // key, with the row (the caller still gets the one unverified 401).
     if matches!(error, ExchangeError::ReplayLost) {
@@ -427,17 +404,18 @@ fn audit_exchange_refusal_at(
             "token-exchange refused: a single-use credential was presented again"
         );
     }
-    write_refusal_row(module, &principal, reason, suppressed);
+    let principal = if decision.bucketed { "" } else { principal };
+    write_refusal_row(&resource, principal, decision.carried);
 }
 
-/// The one `self_serve.mint` rejected row for (module, principal, reason), with the repeats its
-/// window suppressed (`;suppressed=<n>` on the resource when there were any). An empty principal
-/// (an unsafe subject) is written as the host.
-fn write_refusal_row(module: &str, principal: &str, reason: &str, suppressed: u64) {
-    let resource = if suppressed == 0 {
-        format!("exchange:{module}#{reason}")
+/// The one `self_serve.mint` rejected row on `resource` (`exchange:<module>#<reason>`) for
+/// `principal`, with the repeats its key suppressed (`;suppressed=<n>` when there were any). An
+/// empty principal (an unsafe subject, or the subject-less latch) is written as the host.
+fn write_refusal_row(resource: &str, principal: &str, suppressed: u64) {
+    let resource: std::borrow::Cow<'_, str> = if suppressed == 0 {
+        resource.into()
     } else {
-        format!("exchange:{module}#{reason};suppressed={suppressed}")
+        format!("{resource};suppressed={suppressed}").into()
     };
     crate::audit::auditlog::emit_admin_hostless_now(
         crate::off_path::governance::self_serve::SELF_SERVE_MINT_ACTION,
@@ -451,71 +429,12 @@ fn write_refusal_row(module: &str, principal: &str, reason: &str, suppressed: u6
     );
 }
 
-/// Remove every window expired at `now`; answer those that owe a suppressed count.
-fn take_expired(windows: &mut RefusalWindows, now: u64) -> Vec<(RefusalKey, u64)> {
-    let mut owed = Vec::new();
-    windows.retain(|key, (at, count)| {
-        let open = now.saturating_sub(*at) < REFUSAL_AUDIT_WINDOW_NS;
-        if !open && *count > 0 {
-            owed.push((key.clone(), *count));
-        }
-        open
-    });
-    owed
-}
-
-/// Write each owed count, outside the table's lock.
-fn write_owed(owed: Vec<(RefusalKey, u64)>) {
-    for ((module, principal, reason), suppressed) in owed {
-        write_refusal_row(&module, &principal, reason, suppressed);
+/// Write each count the gate owes, `(resource, principal, count)`, outside its lock: a full gate's
+/// expired latches, and the guard's sweep and shutdown write (`LoginGuard::write_owed`).
+pub(crate) fn write_owed_refusals(owed: Vec<(String, String, u64)>) {
+    for (resource, principal, suppressed) in owed {
+        write_refusal_row(&resource, &principal, suppressed);
     }
-}
-
-/// Write, then drop, every window of `windows` that has expired at `now`.
-#[cold]
-#[inline(never)]
-fn sweep_refusal_windows_at(windows: &std::sync::Mutex<RefusalWindows>, now: u64) {
-    let owed = take_expired(&mut windows.lock().unwrap_or_else(|e| e.into_inner()), now);
-    write_owed(owed);
-}
-
-/// At shutdown, before the audit queue's last drain: every count still owed is written and the
-/// table is emptied (each window is treated as expired).
-#[cold]
-#[inline(never)]
-pub fn write_owed_refusal_counts() {
-    sweep_refusal_windows_at(&REFUSAL_WINDOWS, u64::MAX);
-}
-
-/// The sweep the host's refresher runs once a window, so a window expired at `t` is written and
-/// gone by `t` plus one window: an owed count is written at most two windows after its key's row.
-struct RefusalSweep;
-
-impl crate::refresh::Refreshable for RefusalSweep {
-    fn refresh(&self, now: std::time::Instant) -> std::time::Instant {
-        sweep_refusal_windows_at(&REFUSAL_WINDOWS, crate::store::monotonic_ns());
-        now + std::time::Duration::from_nanos(REFUSAL_AUDIT_WINDOW_NS)
-    }
-}
-
-/// Keep the one [`RefusalSweep`] in the host's refresher, the first time a refusal is audited.
-fn keep_refusal_sweep() {
-    static SWEEP: std::sync::OnceLock<Arc<RefusalSweep>> = std::sync::OnceLock::new();
-    SWEEP.get_or_init(|| {
-        let sweep = Arc::new(RefusalSweep);
-        let kept = Arc::downgrade(&sweep) as std::sync::Weak<dyn crate::refresh::Refreshable>;
-        let due = std::time::Instant::now()
-            + std::time::Duration::from_nanos(REFUSAL_AUDIT_WINDOW_NS);
-        if let Err(why) = crate::refresh::keep(kept, due) {
-            // The refresher's own start failure: owed counts are then written when a full table
-            // sweeps and at shutdown.
-            tracing::error!(
-                reason = why,
-                "the token-exchange refusal sweep is not running: owed refusal counts are written at shutdown"
-            );
-        }
-        sweep
-    });
 }
 
 fn refusal(e: &ExchangeError, presented: bool) -> Response {
