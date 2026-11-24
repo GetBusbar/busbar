@@ -1,14 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use indexmap::IndexMap;
 
-use busbar_contract::auth::{BeginLogin, LoginOutcome, Principal};
-use busbar_contract::auth_calls::{AuthCalls, LoginCallback};
+use busbar_contract::auth::{
+    BeginLogin, FieldKind, LoginField, LoginForm, LoginKind, LoginOutcome, Principal,
+};
+use busbar_contract::auth_calls::{LoginCallback, RejectHint};
+use busbar_contract::redacted::Secret;
+use busbar_plugin_abi::auth::{LOGIN_BEGIN, LOGIN_COMPLETE, LOGIN_CREDENTIAL};
+use busbar_plugin_abi::fail::CallError;
+use busbar_ports::auth::{AuthPort, LoginAnswer, LoginIn};
+use busbar_ports::{CallCx, PortError};
 
+use super::login_facts::{login_failure, offers};
+use super::login_seal::{binding, seal_key};
+use super::native_chain::OpenedAuth;
 use super::self_keys::{
     admit_identified_self_mint, issue_key, DeterministicEd25519Keys, ExchangeError,
     HandleProvisioner, SelfMint,
@@ -16,26 +26,41 @@ use super::self_keys::{
 use crate::diagnostics::{diag_debug, diag_warn, LOGIN_OFFLOAD_SATURATED, LOGIN_PLUGIN_PANICKED};
 use crate::state::{App, AppHandle};
 
-/// One resolved hosted-login method (`identity-providers.<name>`): the login-capable plugin instance
-/// the build's auth axis opened ON THE AUTH KIND'S DOOR (THE DESIGN 6.7; WIRE-AUTH (A)(3)), its
-/// `begin_login`/`complete_login` submitted on the one dispatcher and awaited (no thread parked).
-/// The plugin makes its own token exchange over its own declared need with the client secret the
-/// host lent it at `open`, and binds the IdP's answer to the login's nonce itself; the core holds no
-/// secret for it and runs no hop.
+/// The admitted native auth image a hosted-login method signs in through: the opened instance's
+/// port and the login kind its describe facts state, bound once per generation by
+/// [`bind_native_logins`].
+pub(crate) struct NativeDoor {
+    pub(crate) port: Arc<dyn AuthPort>,
+    pub(crate) kind: LoginKind,
+}
+
+/// One resolved hosted-login method (`identity-providers.<name>` with a `browser_login` block)
+/// whose module an admitted native auth image answers. The build makes it with an EMPTY door; the
+/// composition root binds the generation's opened instance to it before the generation serves
+/// ([`bind_native_logins`]). An unbound method is hidden and every step on it answers
+/// [`LoginJudged::NotRun`]: the plugin is never entered.
 #[derive(Clone)]
 pub(crate) struct LoginMethod {
-    pub(crate) module: Arc<dyn AuthCalls>,
     /// `true` ⇒ this method has a `browser_login` block and renders a button (and accepts `begin`).
     pub(crate) has_button: bool,
-    /// The plugin's redirect-vs-credential classification, as its tail states it, read ONCE at
-    /// build. Read by `credential_submit` to gate the credential POST to `Credential` methods only
-    /// (a redirect method never completes via the form POST).
-    pub(crate) login_kind: busbar_contract::auth::LoginKind,
-    /// The credential form this method last declared (`begin_login`'s `Prompt`), kept server-side
-    /// so a submission is canonicalised against what the plugin asked for, never against what the
-    /// browser (or a forged cookie) sent. Lives on this generation's method, so a reload or REFRESH
+    /// The opened instance this method signs in through; empty until the root binds it.
+    pub(crate) door: Arc<OnceLock<NativeDoor>>,
+    /// The credential form this method declares (core's own: [`core_login_form`]), kept
+    /// server-side so a submission is canonicalised against what core asked for, never against
+    /// what the browser (or a forged cookie) sent. Lives on this generation's method, so a reload
     /// drops it.
-    pub(crate) form: Arc<std::sync::RwLock<Option<busbar_contract::auth::LoginForm>>>,
+    pub(crate) form: Arc<RwLock<Option<LoginForm>>>,
+}
+
+impl LoginMethod {
+    /// A method with a button and an empty door.
+    pub(crate) fn unbound() -> Self {
+        Self {
+            has_button: true,
+            door: Arc::default(),
+            form: Arc::default(),
+        }
+    }
 }
 
 /// The resolved hosted-login map — insertion-ordered (config order = button order), keyed by the
@@ -48,6 +73,14 @@ pub(crate) struct LoginMethods {
 const LOGIN_OFFLOAD_MAX_INFLIGHT: usize = 16;
 
 const LOGIN_OFFLOAD_WAIT: Duration = Duration::from_secs(5);
+
+/// How long one login step may run in the plugin (the browser request carries no deadline of
+/// core's; the caller-connection callback's).
+const LOGIN_STEP_DEADLINE: Duration = Duration::from_secs(30);
+
+/// The names of core's credential form, the only fields a credential login forwards.
+const USERNAME: &str = "username";
+const PASSWORD: &str = "password";
 
 static LOGIN_OFFLOAD_PERMITS: std::sync::LazyLock<tokio::sync::Semaphore> =
     std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(LOGIN_OFFLOAD_MAX_INFLIGHT));
@@ -87,32 +120,13 @@ async fn login_permit(
     }
 }
 
+/// A step of the hosted flow's legacy shape. A native door is driven by [`begin_redirect`],
+/// [`complete_redirect`] and the credential limiter instead; [`login_step`] answers only a
+/// credential method's BEGIN (core's form).
 pub enum LoginStep {
     Begin(BeginLogin),
 
     Complete(LoginCallback),
-}
-
-fn submit_door(
-    calls: &dyn AuthCalls,
-    step: LoginStep,
-) -> busbar_contract::auth_calls::LoginSettled {
-    match step {
-        LoginStep::Begin(request) => calls.begin_login(request),
-        LoginStep::Complete(request) => calls.complete_login(request),
-    }
-}
-
-async fn door_login_call(
-    method: &str,
-    op: &'static str,
-    calls: Arc<dyn AuthCalls>,
-    step: LoginStep,
-) -> LoginOutcome {
-    match door_login_judged(method, op, calls, step).await.0 {
-        LoginJudged::Plugin(outcome) => outcome,
-        LoginJudged::NotRun | LoginJudged::Faulted => LoginOutcome::Reject,
-    }
 }
 
 /// What one login step came to, as only the kernel can tell it: the plugin was NEVER ENTERED (no
@@ -129,28 +143,6 @@ pub enum LoginJudged {
     Plugin(LoginOutcome),
 }
 
-async fn door_login_judged(
-    method: &str,
-    op: &'static str,
-    calls: Arc<dyn AuthCalls>,
-    step: LoginStep,
-) -> (LoginJudged, Option<busbar_contract::auth_calls::RejectHint>) {
-    let Some(permit) = login_permit(method, op).await else {
-        return (LoginJudged::NotRun, None);
-    };
-    let mut call = submit_door(&*calls, step);
-    let outcome = (&mut call).await;
-    drop(permit);
-    if call.faulted() {
-        let _ = finish_door_login(method, op, true, outcome);
-        return (LoginJudged::Faulted, None);
-    }
-    let hint = matches!(outcome, LoginOutcome::Reject)
-        .then(|| call.reject_hint())
-        .flatten();
-    (LoginJudged::Plugin(outcome), hint)
-}
-
 fn finish_door_login(
     method: &str,
     op: &'static str,
@@ -162,6 +154,60 @@ fn finish_door_login(
         return LoginOutcome::Reject;
     }
     outcome
+}
+
+/// The bound door of `method`; `None` when there is no such method or it is not bound.
+fn bound_door<'a>(app: &'a App, method: &str) -> Option<&'a NativeDoor> {
+    app.login_methods.methods.get(method)?.door.get()
+}
+
+/// One login step through `port`, under an offload permit and core's deadline: the plugin's
+/// answer, or `Err(NotRun)` (no permit inside the wait: the plugin was never entered) or
+/// `Err(Faulted)` (it panicked, or its call faulted: its answer is discarded).
+async fn run_door(
+    method: &str,
+    op: &'static str,
+    port: &dyn AuthPort,
+    step: LoginIn<'_>,
+) -> Result<Result<LoginAnswer, PortError>, LoginJudged> {
+    let Some(permit) = login_permit(method, op).await else {
+        return Err(LoginJudged::NotRun);
+    };
+    // The step's one monotonic clock reading, handed to the plugin; core's deadline from it.
+    let mono_ns = crate::store::monotonic_ns();
+    let cx = CallCx {
+        deadline: busbar_contract::mono_instant::instant_at(mono_ns) + LOGIN_STEP_DEADLINE,
+        request_id: 0,
+        stack: Default::default(),
+        mono_ns,
+    };
+    let answer = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async move {
+        port.login(cx, step).await
+    }))
+    .await;
+    drop(permit);
+    match answer {
+        Ok(Err(PortError::Call(CallError::Fault(_)))) | Err(_) => {
+            let _ = finish_door_login(method, op, true, LoginOutcome::Reject);
+            Err(LoginJudged::Faulted)
+        }
+        Ok(answer) => Ok(answer),
+    }
+}
+
+/// A COMPLETE or CREDENTIAL answer judged: an identity signs in; a Redirect or a Grant is no
+/// answer to it (Reject); a port error maps through [`login_failure`].
+fn identified(answer: Result<Result<LoginAnswer, PortError>, LoginJudged>) -> LoginJudged {
+    match answer {
+        Err(judged) => judged,
+        Ok(Ok(LoginAnswer::Identity(identity))) => LoginJudged::Plugin(LoginOutcome::Identify(
+            super::principal_of_identity(&identity),
+        )),
+        Ok(Ok(LoginAnswer::Redirect { .. } | LoginAnswer::Grant(_))) => {
+            LoginJudged::Plugin(LoginOutcome::Reject)
+        }
+        Ok(Err(error)) => LoginJudged::Plugin(login_failure(&error)),
+    }
 }
 
 impl std::fmt::Debug for LoginMethods {
@@ -186,6 +232,18 @@ impl LoginMethods {
     }
 }
 
+/// Bind this generation's opened native auth instances to its hosted-login methods, by
+/// identity-provider name. Called by the composition root once the instances are open and before
+/// the generation serves; an `Err` (text naming `identity-providers.<name>.browser_login`) refuses
+/// the generation: an image that declares no login or invalid login facts, a method with no opened
+/// instance, or a `public_url` hosted login cannot redirect to.
+pub fn bind_native_logins<'a>(
+    app: &App,
+    opened: impl Iterator<Item = (&'a str, &'a OpenedAuth)>,
+) -> Result<(), String> {
+    crate::off_path::auth::login::bind(&app.login_methods, app.public_url.as_deref(), opened)
+}
+
 /// One hosted-login method: its admitted presentation and login classification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginMethodView {
@@ -193,118 +251,248 @@ pub struct LoginMethodView {
     pub name: String,
     /// `true` = it has a `browser_login` block: a button, and a `begin`.
     pub has_button: bool,
-    /// Provider-owned inert presentation from the current successful lifecycle generation.
+    /// Provider-owned inert presentation; a native auth image states none.
     pub presentation: Option<busbar_contract::auth_calls::LoginPresentation>,
-    /// Redirect or credential, as its tail states it.
-    pub login_kind: busbar_contract::auth::LoginKind,
+    /// Redirect or credential, as its describe facts state it.
+    pub login_kind: LoginKind,
 }
 
-/// The configured hosted-login methods, in config (button) order, each read as it stands now.
+fn method_view(name: &str, m: &LoginMethod) -> Option<LoginMethodView> {
+    let door = m.door.get()?;
+    Some(LoginMethodView {
+        name: String::from(name),
+        has_button: m.has_button,
+        presentation: None,
+        login_kind: door.kind,
+    })
+}
+
+/// The configured hosted-login methods that are bound, in config (button) order, each read as it
+/// stands now. An unbound method is hidden.
 pub fn login_methods(app: &App) -> impl Iterator<Item = LoginMethodView> + '_ {
     app.login_methods
         .methods
         .iter()
-        .map(|(name, m)| LoginMethodView {
-            name: name.clone(),
-            has_button: m.has_button,
-            presentation: m.module.login_presentation(),
-            login_kind: m.login_kind,
-        })
+        .filter_map(|(name, m)| method_view(name, m))
 }
 
+/// The hosted-login method `name`, when it is configured and bound.
 #[must_use]
 pub fn login_method(app: &App, name: &str) -> Option<LoginMethodView> {
     app.login_methods
         .methods
         .get_key_value(name)
-        .map(|(name, m)| LoginMethodView {
-            name: name.clone(),
-            has_button: m.has_button,
-            presentation: m.module.login_presentation(),
-            login_kind: m.login_kind,
-        })
-}
-pub async fn login_step(app: &App, method: &str, step: LoginStep) -> LoginOutcome {
-    let Some(calls) = app
-        .login_methods
-        .methods
-        .get(method)
-        .map(|m| m.module.clone())
-    else {
-        return LoginOutcome::Reject;
-    };
-    let op = match step {
-        LoginStep::Begin(_) => "begin_login",
-        LoginStep::Complete(_) => "complete_login",
-    };
-    door_login_call(method, op, calls, step).await
+        .and_then(|(name, m)| method_view(name, m))
 }
 
-/// One login step, told apart as [`LoginJudged`], with the plugin's reject hint when it declined.
-pub async fn login_step_judged(
+/// The legacy step shape: a credential method's BEGIN answers core's form ([`core_login_form`])
+/// without a plugin call; every other step is refused here (a redirect method is driven by
+/// [`begin_redirect`] and [`complete_redirect`], a credential submission by the limiter).
+pub async fn login_step(app: &App, method: &str, step: LoginStep) -> LoginOutcome {
+    match (step, bound_door(app, method)) {
+        (LoginStep::Begin(_), Some(door)) if offers(door.kind, LOGIN_CREDENTIAL) => {
+            LoginOutcome::Prompt(core_login_form())
+        }
+        _ => LoginOutcome::Reject,
+    }
+}
+
+/// Where a redirect login sends the browser, and the plugin's STATE sealed for the login cookie
+/// ([`super::login_seal`]): it opens only for the same method and state key.
+pub struct RedirectStart {
+    /// The identity provider's authorization URL, as the plugin answered it.
+    pub url: String,
+    /// The plugin's STATE, sealed (base64url).
+    pub sealed_state: String,
+}
+
+/// Whether `redirect_uri` is this generation's own, `<public_url>/auth/token`: the only address a
+/// redirect login sends the identity provider's answer to (never one a request names). Any other
+/// is never handed to a plugin.
+fn own_redirect_uri(app: &App, redirect_uri: &str) -> bool {
+    redirect_uri == crate::cold::auth::login::token_redirect_uri(app.public_url.as_deref())
+}
+
+/// BEGIN of a redirect login, told apart as [`LoginJudged`] when no redirect was started.
+pub(crate) async fn begin_redirect_judged(
     app: &App,
     method: &str,
-    step: LoginStep,
-) -> (LoginJudged, Option<busbar_contract::auth_calls::RejectHint>) {
-    let Some(calls) = app
-        .login_methods
-        .methods
-        .get(method)
-        .map(|m| m.module.clone())
-    else {
-        return (LoginJudged::NotRun, None);
+    redirect_uri: &str,
+    state_key: &str,
+    nonce: &str,
+) -> Result<RedirectStart, LoginJudged> {
+    let Some(door) = bound_door(app, method) else {
+        return Err(LoginJudged::NotRun);
     };
-    let op = match step {
-        LoginStep::Begin(_) => "begin_login",
-        LoginStep::Complete(_) => "complete_login",
+    if !offers(door.kind, LOGIN_BEGIN) {
+        return Err(LoginJudged::Plugin(LoginOutcome::Reject));
+    }
+    if !own_redirect_uri(app, redirect_uri) {
+        return Err(LoginJudged::NotRun);
+    }
+    let step = LoginIn::Begin {
+        return_to: redirect_uri,
+        redirect_uri,
+        state_key,
+        nonce,
+        connect: None,
+        scope: None,
     };
-    door_login_judged(method, op, calls, step).await
+    match run_door(method, "begin_login", &*door.port, step).await? {
+        Ok(LoginAnswer::Redirect { url, state }) => {
+            let Some(sealed_state) =
+                seal_key(app).seal(&binding(method, state_key), state.as_slice())
+            else {
+                return Err(LoginJudged::Plugin(LoginOutcome::Outage {
+                    retry_after_secs: None,
+                }));
+            };
+            Ok(RedirectStart {
+                url: String::from(url),
+                sealed_state,
+            })
+        }
+        Ok(LoginAnswer::Identity(_) | LoginAnswer::Grant(_)) => {
+            Err(LoginJudged::Plugin(LoginOutcome::Reject))
+        }
+        Err(error) => Err(LoginJudged::Plugin(login_failure(&error))),
+    }
 }
 
-/// Keep the credential form `method` just declared (its `begin_login` answered `Prompt`).
-pub fn remember_login_form(app: &App, method: &str, form: &busbar_contract::auth::LoginForm) {
+/// BEGIN of `method`'s redirect login: the plugin is handed core's `state_key` and `nonce` and the
+/// `redirect_uri` (also its `return_to`); its Redirect answer is the URL to send the browser to
+/// and its STATE, sealed. An identity or a grant at BEGIN is refused; a port error maps through
+/// [`login_failure`]; a step that never ran or faulted is `Reject`.
+pub async fn begin_redirect(
+    app: &App,
+    method: &str,
+    redirect_uri: &str,
+    state_key: &str,
+    nonce: &str,
+) -> Result<RedirectStart, LoginOutcome> {
+    begin_redirect_judged(app, method, redirect_uri, state_key, nonce)
+        .await
+        .map_err(|judged| match judged {
+            LoginJudged::Plugin(outcome) => outcome,
+            LoginJudged::NotRun | LoginJudged::Faulted => LoginOutcome::Reject,
+        })
+}
+
+/// COMPLETE of `method`'s redirect login. The sealed STATE is opened first, under the method and
+/// `state_key`; one that does not open is `SecurityCheckFailed` and the plugin is not called.
+/// The plugin is handed the raw callback query, its STATE, the `redirect_uri` and the login's
+/// `nonce`; an identity signs in, a Redirect or a Grant is refused, a port error maps through
+/// [`login_failure`]. The plugin states no reject hint.
+pub async fn complete_redirect(
+    app: &App,
+    method: &str,
+    callback_query: &str,
+    sealed_state: &str,
+    state_key: &str,
+    nonce: &str,
+    redirect_uri: &str,
+) -> (LoginJudged, Option<RejectHint>) {
+    let Some(door) = bound_door(app, method) else {
+        return (LoginJudged::NotRun, None);
+    };
+    if !offers(door.kind, LOGIN_COMPLETE) {
+        return (LoginJudged::Plugin(LoginOutcome::Reject), None);
+    }
+    if !own_redirect_uri(app, redirect_uri) {
+        return (LoginJudged::NotRun, None);
+    }
+    let Some(state) = seal_key(app).open(&binding(method, state_key), sealed_state) else {
+        return (LoginJudged::Plugin(LoginOutcome::SecurityCheckFailed), None);
+    };
+    let step = LoginIn::Complete {
+        callback_query,
+        state: state.as_slice(),
+        redirect_uri,
+        nonce,
+        connect: None,
+    };
+    let answer = run_door(method, "complete_login", &*door.port, step).await;
+    (identified(answer), None)
+}
+
+/// The value of the field `name` of a canonical submission.
+fn submitted_field<'s>(submitted: &'s [(String, Secret<String>)], name: &str) -> Option<&'s str> {
+    let seal = crate::seal::lend();
+    submitted
+        .iter()
+        .find(|(field, _)| field == name)
+        .map(|(_, value)| value.expose(&seal).as_str())
+}
+
+/// A credential submission to `method`: exactly core's two fields go to the plugin as
+/// `LoginIn::Credential`. A method that offers no credential step is never called (`NotRun`: the
+/// limiter refunds it); a submission without a username or with no password is declined by core.
+pub(crate) async fn complete_credential(
+    app: &App,
+    method: &str,
+    submitted: &[(String, Secret<String>)],
+) -> (LoginJudged, Option<RejectHint>) {
+    let Some(door) = bound_door(app, method) else {
+        return (LoginJudged::NotRun, None);
+    };
+    if !offers(door.kind, LOGIN_CREDENTIAL) {
+        return (LoginJudged::NotRun, None);
+    }
+    let (Some(username), Some(password)) = (
+        submitted_field(submitted, USERNAME),
+        submitted_field(submitted, PASSWORD),
+    ) else {
+        return (LoginJudged::Plugin(LoginOutcome::Reject), None);
+    };
+    if password.is_empty() {
+        return (LoginJudged::Plugin(LoginOutcome::Reject), None);
+    }
+    let step = LoginIn::Credential {
+        username,
+        password: password.as_bytes(),
+    };
+    let answer = run_door(method, "complete_login", &*door.port, step).await;
+    (identified(answer), None)
+}
+
+/// Core's credential form: a username (Text) and a password (Password), both required. A native
+/// credential image declares no form; core asks for exactly these two and forwards only them.
+pub(crate) fn core_login_form() -> LoginForm {
+    static FORM: std::sync::LazyLock<LoginForm> = std::sync::LazyLock::new(|| LoginForm {
+        fields: vec![
+            LoginField {
+                name: Arc::from(USERNAME),
+                label: Arc::from("Username"),
+                kind: FieldKind::Text,
+                required: true,
+            },
+            LoginField {
+                name: Arc::from(PASSWORD),
+                label: Arc::from("Password"),
+                kind: FieldKind::Password,
+                required: true,
+            },
+        ],
+    });
+    FORM.clone()
+}
+
+/// Keep the credential form `method` just declared.
+pub fn remember_login_form(app: &App, method: &str, form: &LoginForm) {
     if let Some(m) = app.login_methods.methods.get(method) {
         *m.form.write().unwrap_or_else(|e| e.into_inner()) = Some(form.clone());
     }
 }
 
-/// The credential form `method` declared, from this generation's cache or, on a miss, from one
-/// `begin_login` (a forged-cookie submission may arrive before any page was rendered).
-pub(crate) async fn declared_login_form(
-    app: &App,
-    method: &str,
-) -> Option<busbar_contract::auth::LoginForm> {
-    let cached = app
-        .login_methods
-        .methods
-        .get(method)?
-        .form
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    if cached.is_some() {
-        return cached;
+/// The credential form `method` declares: core's ([`core_login_form`]), kept on this generation's
+/// method. `None` unless `method` is bound and offers a credential step; no plugin is called.
+pub(crate) async fn declared_login_form(app: &App, method: &str) -> Option<LoginForm> {
+    let m = app.login_methods.methods.get(method)?;
+    if !offers(m.door.get()?.kind, LOGIN_CREDENTIAL) {
+        return None;
     }
-    let random = |n: usize| {
-        let mut buf = [0u8; 32];
-        let buf = &mut buf[..n];
-        busbar_contract::crypto::fill(buf).ok()?;
-        Some(hex::encode(buf))
-    };
-    let begin = BeginLogin {
-        redirect_uri: crate::cold::auth::login::token_redirect_uri(app.public_url.as_deref()),
-        state: random(24)?,
-        code_challenge: random(32)?,
-        nonce: None,
-        scopes: Vec::new(),
-    };
-    match login_step(app, method, LoginStep::Begin(begin)).await {
-        LoginOutcome::Prompt(form) => {
-            remember_login_form(app, method, &form);
-            Some(form)
-        }
-        _ => None,
-    }
+    let mut form = m.form.write().unwrap_or_else(|e| e.into_inner());
+    Some(form.get_or_insert_with(core_login_form).clone())
 }
 
 /// What [`issue_self_key`] answered: the key, or why none was issued (each its own page).

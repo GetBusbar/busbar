@@ -720,33 +720,26 @@ async fn judge_inner(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialV
 
 use policy::Limit;
 
-/// The running app's plugin door.
-struct AppDoor<'a>(&'a crate::state::App);
+/// The running app's plugin door: the method's bound native auth image.
+pub(crate) struct AppDoor<'a>(pub(crate) &'a crate::state::App);
 
 impl CredentialDoor for AppDoor<'_> {
     fn declared_form<'a>(&'a self, method: &'a str) -> DoorFuture<'a, Option<LoginForm>> {
         Box::pin(crate::auth::login::declared_login_form(self.0, method))
     }
 
+    /// Core's two fields, `username` and `password`, go to the plugin as `LoginIn::Credential`;
+    /// nothing else of the submission does. The login's `state` was checked against the cookie by
+    /// the hosted flow; the plugin is handed none.
     fn complete<'a>(
         &'a self,
         method: &'a str,
-        state: String,
+        _state: String,
         submitted: Vec<(String, Secret<String>)>,
     ) -> DoorFuture<'a, (LoginJudged, Option<RejectHint>)> {
-        let request = busbar_contract::auth_calls::LoginCallback {
-            state,
-            nonce: None,
-            login: busbar_contract::auth::CompleteLogin {
-                submitted,
-                ..Default::default()
-            },
-        };
-        Box::pin(crate::auth::login::login_step_judged(
-            self.0,
-            method,
-            crate::auth::login::LoginStep::Complete(request),
-        ))
+        Box::pin(async move {
+            crate::auth::login::complete_credential(self.0, method, &submitted).await
+        })
     }
 }
 

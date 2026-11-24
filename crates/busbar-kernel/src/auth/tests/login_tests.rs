@@ -611,3 +611,36 @@ fn a_sealed_state_opens_under_its_own_key_and_binding_only() {
     );
     assert_eq!(format!("{seal:?}"), "LoginSeal(..)", "no key in Debug");
 }
+
+#[tokio::test]
+async fn a_redirect_uri_that_is_not_the_generations_own_never_reaches_the_plugin() {
+    let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+    let app = bound_app(port.clone());
+    let start = begin(&app).await.expect("a redirect begins");
+    let other = "https://attacker.example/auth/token";
+    assert_eq!(
+        begin_redirect_judged(&app, METHOD, other, "state-key-1", "nonce-1")
+            .await
+            .err(),
+        Some(LoginJudged::NotRun)
+    );
+    port.answer(Script::Identity);
+    assert_eq!(
+        complete_redirect(
+            &app,
+            METHOD,
+            "code=the-code&state=state-key-1",
+            &start.sealed_state,
+            "state-key-1",
+            "nonce-1",
+            other,
+        )
+        .await,
+        (LoginJudged::NotRun, None)
+    );
+    assert_eq!(
+        port.seen().len(),
+        1,
+        "only the first BEGIN reached the plugin"
+    );
+}
