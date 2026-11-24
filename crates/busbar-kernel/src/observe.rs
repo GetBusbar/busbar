@@ -204,42 +204,6 @@ impl KernelPluginObserver {
         }
         fold_metrics(grants, sink, metrics);
     }
-
-    /// One back-channel metric, as the plugin's instance reported it off a declared family: what
-    /// [`KernelPluginObserver::observe`] does with a one-entry `metrics` array holding its JSON
-    /// form, without the JSON. The entry is bounded by the same function, then admitted and
-    /// written by the same one.
-    pub fn observe_metric(
-        &self,
-        grants: &dyn Grants,
-        sink: &dyn ObservationSink,
-        kind: busbar_contract::kinds::codes::KindCode,
-        metric: busbar_contract::observe::PluginMetric,
-    ) {
-        if kind == busbar_contract::kinds::codes::KindCode::Hook {
-            return;
-        }
-        let mut cuts = busbar_contract::hook_wire::reply::TextCuts::default();
-        let bounded = busbar_contract::hook_wire::reply::bound_metric(metric.into(), &mut cuts);
-        text_cuts(sink, &cuts);
-        if let Some(m) = bounded {
-            fold_metric(grants, sink, m);
-        }
-    }
-
-    /// One back-channel diagnostic, as the plugin's instance raised it: what
-    /// [`KernelPluginObserver::observe`] does with a one-entry `diagnostics` array holding its
-    /// JSON form, without the JSON.
-    pub fn observe_diagnostic(
-        &self,
-        grants: &dyn Grants,
-        sink: &dyn ObservationSink,
-        diagnostic: &busbar_contract::observe::PluginDiagnostic,
-    ) {
-        let mut cuts = busbar_contract::hook_wire::reply::TextCuts::default();
-        fold_diagnostic(grants, sink, self.catalogue, diagnostic, &mut cuts);
-        text_cuts(sink, &cuts);
-    }
 }
 
 fn fold_metrics(grants: &dyn Grants, sink: &dyn ObservationSink, raw: &[serde_json::Value]) {
