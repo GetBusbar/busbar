@@ -1708,6 +1708,82 @@ fn judge_with_a_class_past_four_or_an_unknown_flag_is_the_planes_fault_and_asks_
     }
 }
 
+/// Every WARN line's `diag` field, in order (this thread's subscriber only).
+#[derive(Clone, Default)]
+struct DiagWarns(Arc<Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DiagWarns {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() != tracing::Level::WARN {
+            return;
+        }
+        struct Diag(Option<String>);
+        impl tracing::field::Visit for Diag {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "diag" {
+                    self.0 = Some(format!("{value:?}"));
+                }
+            }
+        }
+        let mut diag = Diag(None);
+        event.record(&mut diag);
+        if let Some(diag) = diag.0 {
+            self.0.lock().unwrap().push(diag);
+        }
+    }
+}
+
+/// The operator-infrastructure class (2) is a property of an operator-configured target, never a plane's
+/// to state: a plane JUDGE in it is refused (BUSBAR-6014) before the host is asked, so a plane is never
+/// told "allowed" for a private address (class 2 does not refuse private literals) and a future intent
+/// that takes a host cannot inherit that answer. Classes 0, 1, 3 and 4 are judged as before.
+#[test]
+fn judge_in_the_operator_infrastructure_class_is_refused_busbar_6014_and_asks_nothing() {
+    use busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let warns = DiagWarns::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(warns.clone()));
+    for flags in [0, JUDGE_RESOLVE, JUDGE_REFUSE_PRIVATE] {
+        let script = Script {
+            request: vec![It::Judge {
+                dest: "http://10.0.0.5/",
+                class: EGRESS_OPERATOR_INFRASTRUCTURE,
+                flags,
+            }],
+            ..Script::default()
+        };
+        let host = Host::default();
+        let err = run(&script, &host, None).unwrap_err();
+        assert!(
+            matches!(err, SessionError::Violation(Violation::BadJudge)),
+            "flags {flags}: {err:?}"
+        );
+        assert!(host.seen().is_empty(), "the host is never asked");
+    }
+    assert!(
+        warns.0.lock().unwrap().iter().any(|d| d == "BUSBAR-6014"),
+        "the refusal keeps its published code: {:?}",
+        warns.0.lock().unwrap()
+    );
+    for class in [0, 1, 3, 4] {
+        let script = Script {
+            request: vec![It::Judge {
+                dest: "http://10.0.0.5/",
+                class,
+                flags: 0,
+            }],
+            ..Script::default()
+        };
+        let host = Host {
+            verdict: DEST_INTERNAL,
+            ..Host::default()
+        };
+        run(&script, &host, None).unwrap();
+        assert_eq!(host.seen().len(), 1, "class {class} is still judged");
+    }
+}
+
 #[test]
 fn entitle_and_judge_pieces_follow_the_lookup_piece_in_the_if_order() {
     let script = Script {
