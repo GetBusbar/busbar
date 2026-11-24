@@ -165,3 +165,29 @@ async fn every_transition_writes_one_audit_row_and_moves_the_gauge() {
         assert_eq!(last.2, value, "{state}: the gauge moved");
     }
 }
+
+/// Designer 2A point 8: the transition rows a refusing audit queue holds are bounded. Past
+/// `TRANSITIONS_HELD_MAX` a refused transition is not kept on its own: it folds into its key's one held summary
+/// row, which counts it (`data.coalesced`), so a long refusal neither grows memory without bound nor loses the
+/// count.
+#[test]
+fn held_transitions_are_capped_and_the_rest_fold_into_one_counted_summary() {
+    let mut coalescer = super::Coalescer::default();
+    let over = 5;
+    for n in 0..super::TRANSITIONS_HELD_MAX + over {
+        let state = if n % 2 == 0 { "open" } else { "closed" };
+        coalescer.hold_distinct(super::plugin_health("hook", "capped", state, "fault"));
+    }
+    assert_eq!(
+        coalescer.transitions.len(),
+        super::TRANSITIONS_HELD_MAX,
+        "the held transitions stop at the cap"
+    );
+    let held = coalescer.take_held();
+    assert_eq!(held.len(), 1, "one summary row for the rest");
+    assert_eq!(
+        held[0].1,
+        (over - 1) as u64,
+        "the summary row counts every transition past the cap (itself plus the folded)"
+    );
+}
