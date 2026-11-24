@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The legacy call vocabulary core still reads: [`Outcome`], the borrowed string [`AbiStr`], the
+//! The legacy call vocabulary core still reads: [`Outcome`], the
 //! byte range [`Span`] and the payload [`Blob`].
 
 /// What an op answered.
@@ -22,140 +22,6 @@ pub enum Outcome {
     Failed = 3,
     /// The plugin refused the operation (a gate, an undeclared need).
     Refused = 4,
-}
-
-/// Borrowed UTF-8 bytes: pointer + length. NULL = absent.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct AbiStr {
-    /// The bytes; NULL = absent.
-    pub ptr: *const u8,
-    /// Their length.
-    pub len: usize,
-}
-
-impl AbiStr {
-    /// `bytes`, borrowed for the call they cross in.
-    #[must_use]
-    pub fn over(bytes: &[u8]) -> AbiStr {
-        AbiStr {
-            ptr: bytes.as_ptr(),
-            len: bytes.len(),
-        }
-    }
-}
-
-/// Construct and read an `AbiStr` through its methods rather than its pointer and length fields:
-///
-/// * [`AbiStr::of`] / [`AbiStr::of_bytes`] — memory that lives for the program (a Statement's
-///   strings, a row's, a `'static` answer);
-/// * [`AbiStr::over`] borrows bytes for one call. Keep the backing slice alive and unchanged
-///   until the call returns.
-/// * [`AbiStr::ABSENT`] — no string (NULL).
-///
-/// The host and the loader, which lend memory for one call, make one with the `unsafe`
-/// [`AbiStr::from_raw_parts`]. A read of the bytes is `unsafe` ([`AbiStr::bytes`]): a value
-/// copied out of a call's `in` names memory the host lent for that call alone. A plugin reads the
-/// strings the host lends it through its lent input.
-///
-/// ```
-/// use busbar_contract::abi::mechanism::call::AbiStr;
-/// const NAME: AbiStr = AbiStr::of("echo");
-/// assert_eq!((NAME.ptr(), NAME.len()), (NAME.ptr, NAME.len));
-/// ```
-impl AbiStr {
-    /// No string: a NULL pointer, zero length.
-    pub const ABSENT: AbiStr = AbiStr {
-        ptr: std::ptr::null(),
-        len: 0,
-    };
-
-    /// `s`, which lives for the program. An empty `s` is present and empty, never absent.
-    ///
-    /// ```
-    /// use busbar_contract::abi::mechanism::call::AbiStr;
-    /// const NAME: AbiStr = AbiStr::of("echo");
-    /// assert_eq!(NAME.len(), 4);
-    /// assert!(!AbiStr::of("").is_absent());
-    /// ```
-    #[must_use]
-    pub const fn of(s: &'static str) -> AbiStr {
-        Self::of_bytes(s.as_bytes())
-    }
-
-    /// `bytes` (any bytes: a field value, a header), which live for the program.
-    #[must_use]
-    pub const fn of_bytes(bytes: &'static [u8]) -> AbiStr {
-        AbiStr {
-            ptr: bytes.as_ptr(),
-            len: bytes.len(),
-        }
-    }
-
-    /// The string `len` bytes at `ptr` name (NULL = absent), unchecked: the host's and the
-    /// loader's door for the memory they lend one call.
-    ///
-    /// # Safety
-    ///
-    /// Every read of the string (the host's, or the plugin's through [`AbiStr::bytes`]) finds
-    /// `len` readable bytes at a non-NULL `ptr`, alive and unwritten for as long as that read: the
-    /// host keeps what it lends a call alive until the call returns, and nothing it lends reaches
-    /// data read after it.
-    #[must_use]
-    pub const unsafe fn from_raw_parts(ptr: *const u8, len: usize) -> AbiStr {
-        AbiStr { ptr, len }
-    }
-
-    /// The pointer (NULL = absent). Reading it is safe; reading through it is not.
-    #[must_use]
-    pub const fn ptr(&self) -> *const u8 {
-        self.ptr
-    }
-
-    /// The length in bytes.
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Whether the string is empty (absent or zero-length).
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// Whether the string is absent (NULL).
-    #[must_use]
-    pub const fn is_absent(&self) -> bool {
-        self.ptr.is_null()
-    }
-
-    /// The bytes; empty when absent.
-    ///
-    /// # Safety
-    ///
-    /// The string names `len` readable bytes, alive and unwritten for `'a`: one made by
-    /// [`AbiStr::of`] always does; one lent by a plugin until its next refresh generation;
-    /// one the host lent a call, until the call returns.
-    #[must_use]
-    pub unsafe fn bytes<'a>(&self) -> &'a [u8] {
-        // SAFETY: the caller's contract.
-        unsafe { crate::abi::abi_slice(self.ptr, self.len) }
-    }
-
-    /// The bytes as UTF-8; `""` when absent.
-    ///
-    /// # Safety
-    ///
-    /// As [`AbiStr::bytes`].
-    ///
-    /// # Errors
-    ///
-    /// The bytes are not UTF-8.
-    pub unsafe fn as_str<'a>(&self) -> Result<&'a str, std::str::Utf8Error> {
-        // SAFETY: the caller's contract.
-        std::str::from_utf8(unsafe { self.bytes() })
-    }
 }
 
 /// A byte range of a buffer the call names, in bytes; `offset ==`
@@ -246,7 +112,7 @@ impl Blob {
     ///
     /// # Safety
     ///
-    /// As [`AbiStr::from_raw_parts`]: every read of the payload finds `len` readable bytes at a
+    /// Every read of the payload finds `len` readable bytes at a
     /// non-NULL `ptr`, alive and unwritten for as long as that read.
     #[must_use]
     pub const unsafe fn from_raw_parts(ptr: *const u8, len: usize, fmt: u32, flags: u32) -> Blob {
@@ -280,7 +146,7 @@ impl Blob {
     ///
     /// # Safety
     ///
-    /// As [`AbiStr::bytes`]: the payload names `len` readable bytes, alive and unwritten for `'a`.
+    /// The payload names `len` readable bytes, alive and unwritten for `'a`.
     #[must_use]
     pub unsafe fn bytes<'a>(&self) -> &'a [u8] {
         // SAFETY: the caller's contract.

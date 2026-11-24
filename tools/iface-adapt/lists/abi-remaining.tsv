@@ -11,7 +11,6 @@ crates/busbar-contract/src/abi/host/service.rs	3268	abi::host::service	13
 crates/busbar-contract/src/abi/measurement.rs	238	abi::measurement	3
 crates/busbar-contract/src/abi/mechanism/call.rs	640	abi::mechanism::call	21
 crates/busbar-contract/src/abi/mechanism/check.rs	675	abi::mechanism::check	4
-crates/busbar-contract/src/abi/mechanism/decl.rs	525	abi::mechanism::decl	0
 crates/busbar-contract/src/abi/mechanism/door.rs	728	abi::mechanism::door	13
 crates/busbar-contract/src/abi/mechanism/endpoint.rs	36	abi::mechanism::endpoint	2
 crates/busbar-contract/src/abi/mechanism/extensions.rs	283	abi::mechanism::extensions	7
