@@ -340,6 +340,67 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn old_and_new_ids_share_only_continuously_declared_series() {
+        let r = Recorder::new(audit_refusal);
+        let old = r.sink(KindCode::Hook, "rank", &[HITS]).unwrap().unwrap();
+        old.record(1, MX_ADD, 3.0, &["a"]);
+        let (new, staged) =
+            staging(async { r.sink(KindCode::Hook, "rank", &[MetricDecl { id: 2, ..HITS }]) })
+                .await;
+        let new = new.unwrap().unwrap();
+        staged.publish(&r);
+        old.record(1, MX_ADD, 4.0, &["a"]);
+        new.record(2, MX_ADD, 5.0, &["a"]);
+        assert_eq!(
+            r.snapshot(Scope::Hooks)[0].samples[0].value,
+            Value::Counter(12.0)
+        );
+
+        let (_, refused) = staging(async { r.sink(KindCode::Hook, "rank", &[]) }).await;
+        drop(refused);
+        assert_eq!(r.snapshot(Scope::Hooks)[0].samples.len(), 1);
+        let (empty, staged) = staging(async { r.sink(KindCode::Hook, "rank", &[]) }).await;
+        assert!(empty.unwrap().is_none());
+        staged.publish(&r);
+        assert!(r.snapshot(Scope::Hooks).is_empty());
+        let (restored, staged) = staging(async { r.sink(KindCode::Hook, "rank", &[HITS]) }).await;
+        staged.publish(&r);
+        old.record(1, MX_ADD, 10.0, &["a"]);
+        assert!(r.snapshot(Scope::Hooks)[0].samples.is_empty());
+        restored.unwrap().unwrap().record(1, MX_ADD, 1.0, &["a"]);
+        assert_eq!(
+            r.snapshot(Scope::Hooks)[0].samples[0].value,
+            Value::Counter(1.0)
+        );
+    }
+
+    #[test]
+    fn mixed_export_types_preserve_both_instances_without_a_false_type() {
+        let r = Recorder::new(audit_refusal);
+        r.declare(KindCode::Hook, "first", &[HITS])
+            .unwrap()
+            .record(1, MX_ADD, 3.0, &["a"]);
+        let gauge = MetricDecl {
+            kind: MX_GAUGE,
+            ..HITS
+        };
+        r.declare(KindCode::Hook, "second", &[gauge])
+            .unwrap()
+            .record(1, MX_SET, 2.0, &["a"]);
+        let families = export_families(&r, Scope::Hooks, |_| true);
+        assert_eq!(families.len(), 1);
+        assert_eq!(
+            families[0].kind,
+            busbar_contract::export_calls::codes::SCRAPE_KIND_UNTYPED
+        );
+        assert_eq!(families[0].samples.len(), 2);
+        assert_eq!(
+            export_families(&r, Scope::Hooks, |name| name == "second")[0].kind,
+            busbar_contract::export_calls::codes::SCRAPE_KIND_GAUGE
+        );
+    }
+
     /// Observations that do not fit their declaration are dropped, not recorded.
     #[test]
     fn misfit_observations_are_dropped() {

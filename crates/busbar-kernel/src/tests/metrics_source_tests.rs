@@ -224,6 +224,19 @@ fn the_window_rolls_while_count_and_sum_never_reset() {
     );
 }
 
+#[test]
+fn out_of_order_histogram_observations_fill_a_missing_live_bucket() {
+    let width = Duration::from_secs(10);
+    let start = Instant::now();
+    let mut rolling = Rolling::default();
+    for (offset, value) in [(0, 1.0), (20, 2.0), (12, 3.0), (8, 4.0)] {
+        rolling.add(value, start + Duration::from_secs(offset), width, 3);
+    }
+    let window = rolling.window(start + Duration::from_secs(22), width, 3);
+    assert_eq!(window.count(), 4);
+    assert_eq!((rolling.count, rolling.sum), (4, 10.0));
+}
+
 fn identity_source() -> &'static Source {
     Box::leak(Box::new(Source::isolated(
         crate::snapshot::GAUGE_IDLE_TIMEOUT,
