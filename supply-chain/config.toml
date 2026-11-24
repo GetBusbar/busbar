@@ -882,6 +882,16 @@ criteria = "safe-to-deploy"
 version = "0.7.18"
 criteria = "safe-to-deploy"
 
+[[exemptions.toml_datetime]]
+version = "0.6.11"
+criteria = "safe-to-deploy"
+notes = "Build-tooling dependency of tools/ci-checks (toml_edit parser); crates.io, no self-audit claimed."
+
+[[exemptions.toml_edit]]
+version = "0.22.27"
+criteria = "safe-to-deploy"
+notes = "Build-tooling dependency of tools/ci-checks (toml_edit parser); crates.io, no self-audit claimed."
+
 [[exemptions.tower]]
 version = "0.5.3"
 criteria = "safe-to-deploy"
@@ -1055,6 +1065,11 @@ criteria = "safe-to-deploy"
 [[exemptions.windows_x86_64_msvc]]
 version = "0.52.6"
 criteria = "safe-to-deploy"
+
+[[exemptions.winnow]]
+version = "0.7.13"
+criteria = "safe-to-deploy"
+notes = "Build-tooling dependency of tools/ci-checks (toml_edit parser); crates.io, no self-audit claimed."
 
 [[exemptions.x509-cert]]
 version = "0.3.0"

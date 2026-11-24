@@ -257,12 +257,17 @@ impl FileImages {
     /// `D_LEGACY_CLASS`) becomes its row in `plane_decls()`, linked and dropped in alike. Called by
     /// the start stage beside [`Self::publish_scope_kinds`]. `Err`: two images declare the 1.5.5
     /// count columns, or an image declares a protocol word (`D_PROVIDER_PROTOCOL`) that an image admitted
-    /// before it declares (`ProtocolWords`: a provider's `protocol` names exactly one plane).
+    /// before it declares (`ProtocolWords`: a provider's `protocol` names exactly one plane), or two
+    /// different images declare one scope kind (`route_record::contested_kind`: a kind belongs to
+    /// the one image that declares it; one image under two aliases contests nothing).
     pub(crate) fn publish_planes(&self) -> Result<(), String> {
+        use busbar_kernel::auth::route_record::{contested_kind, KindClaim};
         use busbar_kernel::plane_driver::registry::{
             described_plane, install_described_planes, DescribedPlane, ProtocolWords,
         };
         let mut decls = Vec::new();
+        // Each image's scope kinds, keyed by its identity (never its alias), for the one-owner rule.
+        let mut kind_owners: Vec<(&str, Vec<Box<str>>)> = Vec::new();
         let mut legacy_names = Vec::new();
         // The sums each image declares over its own usage classes (`D_UNIT_SUM`), by its instance.
         let mut sums = Vec::new();
@@ -292,6 +297,10 @@ impl FileImages {
                     kinds.push(kind);
                 }
             }
+            kind_owners.push((
+                identity.as_str(),
+                kinds.iter().map(|kind| Box::from(*kind)).collect(),
+            ));
             let classes: Vec<(&str, &str)> = (describe.usage_classes.iter())
                 .map(|class| (&*class.class, Self::unit_family(class.unit)))
                 .collect();
@@ -352,6 +361,19 @@ impl FileImages {
             }
             words.admit(&plane)?;
             decls.push(described_plane(&plane));
+        }
+        let claims: Vec<KindClaim<'_>> = (kind_owners.iter())
+            .map(|(image, kinds)| KindClaim {
+                image: *image,
+                kinds: kinds.as_slice(),
+            })
+            .collect();
+        if let Some((kind, first, second)) = contested_kind(&claims) {
+            return Err(format!(
+                "CONFIG: plane images `{first}` and `{second}` both declare the scope kind `{kind}`; \
+                 a scope kind belongs to exactly one plane image, so a grant or limit under it \
+                 cannot reach another image's members: remove one of the images"
+            ));
         }
         install_described_planes(decls)?;
         busbar_kernel::governance::units::install_unit_sums(sums).map_err(|fault| {
