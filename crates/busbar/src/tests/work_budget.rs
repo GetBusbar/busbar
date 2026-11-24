@@ -13,8 +13,8 @@
 //!
 //! Counted (`busbar_contract::work_count`): heap allocations (this test build's counting global
 //! allocator, `crate::GLOBAL`), plugin crossings (at the loader boundary, `Work::Crossing`), store
-//! round trips (`Work::StoreRoundTrip`, requests submitted to the store plugin and answered) and
-//! clock reads (`Work::ClockRead`) and shared-lock takes (`Work::SharedLock`: process-wide locks
+//! round trips (`Work::StoreRoundTrip`, requests submitted to the store plugin and answered),
+//! upstream TCP connects (`Work::UpstreamConnect`), clock reads (`Work::ClockRead`) and shared-lock takes (`Work::SharedLock`: process-wide locks
 //! and the buffer queues' pops and pushes, which every core contends for). A request is counted from the moment it is sent until its unit
 //! is retired from the node and its one audit record is sealed: its answer, its money and its
 //! record are all part of its work. A request's count is the lowest of [`RUNS`] identical requests
@@ -29,7 +29,7 @@
 use super::*;
 
 use crate::native_listener_fixture::{
-    the_rest_free, with_native_fixture_serving, NativeFixture, RateCard, SERVING_POOL,
+    the_rest_free, with_native_fixture_serving_keyed, NativeFixture, RateCard, SERVING_POOL,
 };
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::work_count::{Tally, KIND_SLOTS};
@@ -38,6 +38,10 @@ const BUDGET: &str = include_str!("../../../../perf/work-budget.toml");
 
 /// Requests answered before counting, to take first-use work out of the measurement.
 const WARM: usize = 1;
+/// Warm-up for the keep-alive sections: the connector parks idle upstream connections per worker
+/// thread and the test runtime runs four, so a request on a thread that has not dialled yet connects
+/// once; eight warm-up requests reach every thread.
+const WARM_KEEP_ALIVE: usize = 8;
 /// Requests counted; each count is the lowest of these.
 const RUNS: usize = 3;
 /// How long one counted unit may take to retire and seal (the process pulse ticks every
@@ -45,7 +49,7 @@ const RUNS: usize = 3;
 const SETTLE: Duration = Duration::from_secs(10);
 
 /// The counted items, in the order they are reported, with their names in the budget file.
-const ITEMS: [&str; 9] = [
+const ITEMS: [&str; 10] = [
     "allocations",
     "plugin_crossings",
     "store_round_trips",
@@ -55,6 +59,7 @@ const ITEMS: [&str; 9] = [
     "digest_bytes",
     "digest_bytes_before_answer",
     "store_round_trips_before_answer",
+    "upstream_connects",
 ];
 
 /// One request's counts: all its work, and the digest bytes and store round trips done before its
@@ -128,7 +133,9 @@ impl Fixture {
     }
 
     /// The far end's whole HTTP/1.1 reply.
-    fn reply(self) -> String {
+    /// `keep_alive` leaves the connection open after the reply; otherwise the far end says
+    /// `connection: close`.
+    fn reply(self, keep_alive: bool) -> String {
         let (content_type, body) = match self {
             Fixture::BufferedOk => (
                 "application/json",
@@ -165,9 +172,14 @@ impl Fixture {
                 .collect(),
             ),
         };
+        let connection = if keep_alive {
+            ""
+        } else {
+            "connection: close\r\n"
+        };
         format!(
             "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\
-             connection: close\r\n\r\n{body}",
+             {connection}\r\n{body}",
             body.len()
         )
     }
@@ -213,6 +225,53 @@ async fn far_end(reply: String) -> (String, tokio::task::JoinHandle<()>) {
     (url, task)
 }
 
+/// A loopback far end that keeps the connection: HTTP/1.1 keep-alive, request after request on one
+/// socket until the client closes it, each answered with `reply` (which carries no `connection:
+/// close`). The sections that count connects use it, so a request that can reuse a live connection
+/// is seen to.
+async fn far_end_keep_alive(reply: String) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the loopback far end");
+    let url = format!("http://{}", listener.local_addr().expect("its address"));
+    let reply: Arc<str> = reply.into();
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut conn, _)) = listener.accept().await else {
+                return;
+            };
+            let reply = Arc::clone(&reply);
+            tokio::spawn(async move {
+                loop {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        if conn.read(&mut byte).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        head.push(byte[0]);
+                    }
+                    let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                    let length = text
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let mut body = vec![0u8; length];
+                    if conn.read_exact(&mut body).await.is_err() {
+                        return;
+                    }
+                    if conn.write_all(reply.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (url, task)
+}
+
 fn item(counts: Counts, name: &str) -> u64 {
     let work = counts.total;
     match name {
@@ -225,6 +284,7 @@ fn item(counts: Counts, name: &str) -> u64 {
         "digest_bytes" => work.digest_bytes,
         "digest_bytes_before_answer" => counts.answered.digest_bytes,
         "store_round_trips_before_answer" => counts.answered.store_round_trips,
+        "upstream_connects" => work.upstream_connects,
         other => unreachable!("not a counted item: {other}"),
     }
 }
@@ -365,7 +425,7 @@ fn one_walk_per_plane_answer(shape: Fixture, work: Tally) {
 }
 
 /// Lowest count of each kind over [`RUNS`] requests, after [`WARM`] warm-up requests.
-async fn measure(fixture: &NativeFixture, shape: Fixture) -> Counts {
+async fn measure(fixture: &NativeFixture, shape: Fixture, warm: usize) -> Counts {
     busbar_contract::work_count::count_allocations_through(|| {
         let stats = crate::GLOBAL.stats();
         stats.allocations as u64 + stats.reallocations as u64
@@ -380,7 +440,7 @@ async fn measure(fixture: &NativeFixture, shape: Fixture) -> Counts {
     let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
     let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
     let client = reqwest::Client::new();
-    for _ in 0..WARM {
+    for _ in 0..warm {
         let _ = counted(fixture, &client, addr, &key, shape).await;
     }
     let mut low = Tally {
@@ -394,6 +454,7 @@ async fn measure(fixture: &NativeFixture, shape: Fixture) -> Counts {
         digest_bytes: u64::MAX,
         plane_answers: u64::MAX,
         plane_answer_walks: u64::MAX,
+        upstream_connects: u64::MAX,
     };
     let mut low_answered = Tally {
         digest_bytes: u64::MAX,
@@ -417,6 +478,7 @@ async fn measure(fixture: &NativeFixture, shape: Fixture) -> Counts {
         low.shared_locks = low.shared_locks.min(work.shared_locks);
         low.digest_calls = low.digest_calls.min(work.digest_calls);
         low.digest_bytes = low.digest_bytes.min(work.digest_bytes);
+        low.upstream_connects = low.upstream_connects.min(work.upstream_connects);
     }
     shutdown_tx.send(()).expect("signal the listener to stop");
     tokio::time::timeout(Duration::from_secs(2), serving)
@@ -483,10 +545,35 @@ fn card() -> RateCard {
     }
 }
 
-async fn run(section: &'static str, shape: Fixture) {
-    let (url, far_end_task) = far_end(shape.reply()).await;
-    with_native_fixture_serving(card(), MODEL, &url, |fixture| async move {
-        let measured = measure(&fixture, shape).await;
+/// How the far end serves its sockets, and the warm-up that goes with it.
+#[derive(Clone, Copy)]
+enum FarEnd {
+    /// One request per socket, then `connection: close`: every request must connect, so
+    /// `upstream_connects` is 1 and the warm-up of one is enough ([`WARM`]).
+    CloseEach,
+    /// HTTP/1.1 keep-alive: a live connection can be reused, and the warm-up reaches every worker
+    /// thread's connector shard ([`WARM_KEEP_ALIVE`]).
+    KeepAlive,
+}
+
+async fn run(
+    section: &'static str,
+    shape: Fixture,
+    far: FarEnd,
+    upstream_key: Option<&'static str>,
+) {
+    let (url, far_end_task, warm) = match far {
+        FarEnd::CloseEach => {
+            let (url, task) = far_end(shape.reply(false)).await;
+            (url, task, WARM)
+        }
+        FarEnd::KeepAlive => {
+            let (url, task) = far_end_keep_alive(shape.reply(true)).await;
+            (url, task, WARM_KEEP_ALIVE)
+        }
+    };
+    with_native_fixture_serving_keyed(card(), MODEL, &url, upstream_key, |fixture| async move {
+        let measured = measure(&fixture, shape, warm).await;
         gate(section, shape, measured);
     })
     .await;
@@ -495,10 +582,31 @@ async fn run(section: &'static str, shape: Fixture) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_buffered_openai_request_stays_within_its_work_budget() {
-    run("buffered", Fixture::BufferedOk).await;
+    run("buffered", Fixture::BufferedOk, FarEnd::CloseEach, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_streamed_openai_request_stays_within_its_work_budget() {
-    run("streamed", Fixture::StreamedOk).await;
+    run("streamed", Fixture::StreamedOk, FarEnd::CloseEach, None).await;
+}
+
+/// The same buffered request to a keyless plaintext upstream that keeps its connections alive: a
+/// live connection is reused, so a request dials none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_buffered_openai_request_to_a_keep_alive_upstream_stays_within_its_work_budget() {
+    run("reuse", Fixture::BufferedOk, FarEnd::KeepAlive, None).await;
+}
+
+/// The same with an api key on the upstream, over plaintext: the connector gives a credential in
+/// clear no reuse key, so every request dials its own connection (NET-REUSE ratchets this to 0).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_buffered_openai_request_with_an_upstream_key_to_a_keep_alive_upstream_stays_within_its_work_budget(
+) {
+    run(
+        "reuse_key",
+        Fixture::BufferedOk,
+        FarEnd::KeepAlive,
+        Some("sk-work-budget"),
+    )
+    .await;
 }

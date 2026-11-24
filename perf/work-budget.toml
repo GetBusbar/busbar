@@ -13,6 +13,8 @@
 # store_round_trips requests submitted to the store plugin
 # connector_clock_reads  clock reads by the connector's drives (its lazy `now`: at most one per
 #                   drive, so the budget is the drives per request; TRANSPORT-TLS T10)
+# upstream_connects TCP connects begun toward an upstream per request (`socket::connect`, the one
+#                   dial every native path uses): 0 means the request reused a live connection
 #
 # An item with no line below has no budget yet: the test measures it, prints
 #   WORK-COUNT section=<section> <item>=<n>
@@ -24,6 +26,7 @@
 # connector's drives.
 
 [buffered]
+upstream_connects = 1   # this section's far end closes every socket (`connection: close`), so each request connects once
 # Measured on dev pipelines 40217 and 40215 (job traces, WORK-COUNT lines; the highest of the runs seen,
 # since a few counts wobble between runs) plus headroom for run-to-run noise (pt2 scorekeeper: +-10 allocations,
 # +-1 crossing/store/clock on one sha): allocations +20, other items +1 or +2. Numbers only go down. shared_locks, digest_calls,
@@ -43,6 +46,7 @@ crossings_transport = 9
 crossings_unknown = 0
 
 [streamed]
+upstream_connects = 1   # same: the far end closes every socket
 allocations = 7148
 plugin_crossings = 285
 store_round_trips = 271
@@ -55,3 +59,18 @@ crossings_secret = 0
 crossings_store = 271
 crossings_transport = 9
 crossings_unknown = 0
+
+# [reuse] and [reuse_key]: the same buffered request to a far end that keeps connections alive
+# (HTTP/1.1 keep-alive), after 8 warm-up requests so every worker thread's connector shard has
+# dialled. Only upstream_connects is budgeted; every other item is measured and printed, not
+# enforced, until CI gives numbers to write.
+
+[reuse]
+# A plaintext upstream with no credential: a live connection is reused.
+upstream_connects = 0
+
+[reuse_key]
+# A plaintext upstream that carries an api key: the credential is in clear, so the connector gives
+# the connection no reuse key and every request dials its own. NET-REUSE (branch
+# speed-net/n2-reuse-clear) ratchets this to 0.
+upstream_connects = 1
