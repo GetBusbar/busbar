@@ -35,6 +35,8 @@ zeroize = { workspace = true }
 foldhash = { workspace = true }
 # Inline small sets (connect candidates, lent fields and datagram paths) with no heap per call.
 smallvec = { workspace = true }
+# The datagram TLS engine (datagram::secure), on the crypto facade's provider.
+dimpl = { workspace = true }
 
 tokio = { workspace = true, features = ["net", "time", "rt", "process"] }
 libc = { workspace = true }
