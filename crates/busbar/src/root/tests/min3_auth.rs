@@ -1981,7 +1981,7 @@ async fn queued_effect_refused_when_its_role_binding_is_lowered() {
         Err(busbar_kernel::config::transaction::TxnError::Forbidden)
     );
     assert!(!persisted, "nothing persisted");
-    assert_refusal_audited(&principal, "binding_or_ceiling_lowered", None).await;
+    assert_refusal_audited(&principal, "binding_or_ceiling_changed", None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2006,7 +2006,7 @@ async fn queued_effect_refused_when_its_provider_ceiling_is_lowered() {
         Err(busbar_kernel::config::transaction::TxnError::Forbidden)
     );
     assert!(!persisted, "nothing persisted");
-    assert_refusal_audited(&principal, "binding_or_ceiling_lowered", None).await;
+    assert_refusal_audited(&principal, "binding_or_ceiling_changed", None).await;
 }
 
 /// An admin key is revoked in the Store alone: no generation is published, so the queued write is
@@ -2049,7 +2049,7 @@ async fn queued_effect_refused_when_its_admin_key_is_revoked() {
         Err(busbar_kernel::config::transaction::TxnError::Forbidden)
     );
     assert!(!persisted, "nothing persisted");
-    assert_refusal_audited(&principal, "key_revoked", Some(&token)).await;
+    assert_refusal_audited(&principal, "key_not_standing", Some(&token)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2098,5 +2098,5 @@ async fn revocation_published_between_judge_and_commit_refuses_the_write() {
     .await;
     assert_eq!(result, Err(TxnError::Forbidden));
     assert!(!persisted.load(Ordering::SeqCst), "nothing persisted");
-    assert_refusal_audited(&principal, "binding_or_ceiling_lowered", None).await;
+    assert_refusal_audited(&principal, "binding_or_ceiling_changed", None).await;
 }
