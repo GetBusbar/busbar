@@ -11645,6 +11645,13 @@
         },
         "noun": "plane-usage-unread"
       },
+      "plane_judge_rate_limited": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_judge_rate_limited"
+      },
       "plane_push_delivered": {
         "data_schema": {
           "additionalProperties": true,
