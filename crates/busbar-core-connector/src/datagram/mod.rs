@@ -180,4 +180,9 @@ pub trait DatagramAudit: Send + Sync + 'static {
     fn fingerprint_mismatch(&self, route: u32);
     /// A session ended by core: route and the static reason ("liveness", "paths_full", "budget", ...).
     fn session_ended(&self, route: u32, reason: &'static str);
+    /// An address whose PATH_TARGET the egress judge refused sent to the session's own port itself and became a
+    /// heard (inbound) path: route, the address. Provided: a writer with no row for it records nothing.
+    fn denied_then_heard(&self, route: u32, addr: SocketAddr) {
+        let _ = (route, addr);
+    }
 }

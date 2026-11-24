@@ -8,13 +8,19 @@
 //!
 //! Every answer of the transport is judged by the generic rules, whatever the transport's protocol is:
 //! * PATH_TARGET: the far address is judged by the egress judge before a path id exists for it or a byte goes
-//!   to it (EV_PATH PATH_NEW, or PATH_DENIED and never a byte, not even when it later sends to the port).
+//!   to it (EV_PATH PATH_NEW, or PATH_DENIED: never a byte before that address itself sent to the session's port;
+//!   once it has, it is an inbound heard path like any other, audited `denied_then_heard`).
 //! * PATH_PROVEN: accepted only for a path core itself heard from since it was made (EV_PATH PATH_VERIFIED,
 //!   else PATH_REJECTED). PATH_BIND / PATH_REBIND: only a verified path is bound (PATH_BOUND, else
 //!   PATH_REJECTED); the bound path's silence past [`SILENCE_LIMIT`](super::SILENCE_LIMIT) ends the session.
 //! * SEND_TO: a clear datagram goes only to a known path, held to the unproven budget while the path is not
 //!   verified; a secured one only to the bound path, sealed by that path's datagram security. Anything else is
-//!   dropped and counted.
+//!   dropped and counted. On top of the budget, the reflection guard: while an INBOUND path (made by hearing a
+//!   datagram from a new address, including one whose PATH_TARGET was denied) is not verified, the bytes core
+//!   sends to it never exceed [`REFLECTION_FACTOR`] times the bytes core received from it on this session, so a
+//!   spoofed source cannot turn the port into an amplifier. A path made by an admitted PATH_TARGET and never
+//!   heard is held to the budget alone: on a dial core sends the first check. A path that was ever inbound
+//!   stays under the guard until it is verified, even if a PATH_TARGET later names it.
 //! * SECURE: only on a verified path, with the host certificate; the far certificate is compared with the
 //!   stated digest before any keying is exported (EV_KEYING), a mismatch is PATH_REJECTED and audited.
 //! * STREAM_*: each stream whose head names a media kind (`kind`) or a channel label (`label`) gets one
@@ -52,6 +58,10 @@ pub const FINGERPRINT_MISMATCH: &str = super::secure::FINGERPRINT_MISMATCH;
 /// The first byte of a datagram-security record (content types 20..=63): on a path whose security runs, such
 /// a datagram is the security's; anything else is the session's own.
 const SECURITY_RECORD: std::ops::RangeInclusive<u8> = 20..=63;
+
+/// The reflection guard: while an inbound path is unproven, core sends it at most this many times the bytes it
+/// received from it on this session.
+pub const REFLECTION_FACTOR: u64 = 3;
 
 /// Which side of the rendezvous a session is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,6 +294,15 @@ enum Ev {
     },
 }
 
+/// What core received from and sent to one path (the reflection guard).
+struct Ledger {
+    path: PathId,
+    /// Made by hearing a datagram (inbound): its unproven sends are held to [`REFLECTION_FACTOR`].
+    inbound: bool,
+    received: u64,
+    sent: u64,
+}
+
 /// One stream with an accepted head.
 struct Stream {
     /// A media line (`SK_MEDIA`), else a channel (`SK_CHANNEL`).
@@ -307,6 +326,8 @@ pub struct DatagramSession {
     denied: Vec<SocketAddr>,
     /// The send budget of each unverified path that has been sent to.
     budgets: Vec<(PathId, Box<dyn SendBudget>)>,
+    /// The bytes received from and sent to each path while it is unproven (the reflection guard).
+    ledgers: Vec<Ledger>,
     /// The datagram security of each path SECURE ran on.
     security: Vec<(PathId, Box<dyn PathSecurity>)>,
     silence: Box<dyn Silence>,
@@ -519,6 +540,7 @@ impl DatagramSession {
             paths: Paths::new(),
             denied: Vec::new(),
             budgets: Vec::new(),
+            ledgers: Vec::new(),
             security: Vec::new(),
             silence,
             events: VecDeque::new(),
@@ -586,14 +608,17 @@ impl DatagramSession {
         if self.closed {
             return;
         }
-        if self.denied.contains(&from) {
-            self.dropped += 1;
-            return;
-        }
+        // An address that itself sent to this port is inbound: it may become a heard path, even one whose
+        // PATH_TARGET egress refused (the reflection guard holds what core sends it until it is verified).
         let id = match self.paths.heard(from, now) {
             Some(id) => id,
             None => match self.paths.make(from, false, now) {
                 Ok(id) => {
+                    if let Some(at) = self.denied.iter().position(|a| *a == from) {
+                        self.denied.remove(at);
+                        self.rules.audit.denied_then_heard(self.rules.route, from);
+                    }
+                    self.ledger(id, true);
                     self.events.push_back(Ev::Path {
                         path: id,
                         flags: wire::PATH_NEW,
@@ -607,6 +632,9 @@ impl DatagramSession {
                 }
             },
         };
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let ledger = self.ledger(id, true);
+        ledger.received = ledger.received.saturating_add(len);
         if self.paths.bound().is_some_and(|b| b.id == id) {
             self.silence.heard(now);
         }
@@ -777,6 +805,23 @@ impl DatagramSession {
     #[must_use]
     pub fn unannounced(&self) -> u64 {
         self.unannounced
+    }
+
+    /// The ledger of `path`, made (`inbound` or not) when it has none: an existing one keeps what it was.
+    fn ledger(&mut self, path: PathId, inbound: bool) -> &mut Ledger {
+        let at = match self.ledgers.iter().position(|l| l.path == path) {
+            Some(at) => at,
+            None => {
+                self.ledgers.push(Ledger {
+                    path,
+                    inbound,
+                    received: 0,
+                    sent: 0,
+                });
+                self.ledgers.len() - 1
+            }
+        };
+        &mut self.ledgers[at]
     }
 
     fn security_of(&mut self, path: PathId) -> Option<&mut Box<dyn PathSecurity>> {
@@ -976,11 +1021,14 @@ impl DatagramSession {
             return;
         }
         match self.paths.make(addr, true, now) {
-            Ok(id) => self.events.push_back(Ev::Path {
-                path: id,
-                flags: wire::PATH_NEW,
-                addr: addr_text(addr),
-            }),
+            Ok(id) => {
+                self.ledger(id, false);
+                self.events.push_back(Ev::Path {
+                    path: id,
+                    flags: wire::PATH_NEW,
+                    addr: addr_text(addr),
+                });
+            }
             Err(_) => {
                 self.dropped += 1;
                 self.events.push_back(Ev::Path {
@@ -1109,7 +1157,15 @@ impl DatagramSession {
             }
             return;
         }
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         if !verified {
+            // The reflection guard, before the budget counts the datagram.
+            let ledger = self.ledger(path, false);
+            let cap = ledger.received.saturating_mul(REFLECTION_FACTOR);
+            if ledger.inbound && ledger.sent.saturating_add(len) > cap {
+                self.dropped += 1;
+                return;
+            }
             let make = self.rules.new_budget;
             let at = match self.budgets.iter().position(|(id, _)| *id == path) {
                 Some(at) => at,
@@ -1122,6 +1178,8 @@ impl DatagramSession {
                 self.dropped += 1;
                 return;
             }
+            let ledger = self.ledger(path, false);
+            ledger.sent = ledger.sent.saturating_add(len);
         }
         fx.push(Effect::Send { to: addr, bytes });
     }
@@ -1285,6 +1343,7 @@ impl DatagramSession {
         self.live = None;
         self.security.clear();
         self.budgets.clear();
+        self.ledgers.clear();
         self.events.clear();
         self.wake = None;
         fx.push(Effect::Closed(reason));

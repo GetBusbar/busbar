@@ -305,6 +305,12 @@ impl DatagramAudit for Audit {
             .unwrap()
             .push(format!("session_ended {route} {reason}"));
     }
+    fn denied_then_heard(&self, route: u32, addr: SocketAddr) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("denied_then_heard {route} {addr}"));
+    }
 }
 
 /// A host certificate whose security objects key on the record `\x16ok` (answering `\x16back`), fail as a
@@ -375,6 +381,19 @@ fn two(_now: Instant) -> Box<dyn SendBudget> {
     Box::new(Two(0))
 }
 
+/// A budget that never refuses (the reflection guard alone is under test).
+struct Open;
+
+impl SendBudget for Open {
+    fn allow(&mut self, _len: usize, _now: Instant) -> bool {
+        true
+    }
+}
+
+fn open(_now: Instant) -> Box<dyn SendBudget> {
+    Box::new(Open)
+}
+
 /// The silence clock of the rule: started at new, restarted at rebind and by every datagram heard.
 struct Quiet(Instant);
 
@@ -413,6 +432,8 @@ struct Setup {
     refuse: Vec<SocketAddr>,
     flush: bool,
     paced: bool,
+    /// The unproven budget (default: two per path).
+    budget: Option<fn(Instant) -> Box<dyn SendBudget>>,
 }
 
 struct Rig {
@@ -444,7 +465,7 @@ fn rig(setup: Setup) -> Rig {
         targets: Arc::clone(&judge) as Arc<dyn TargetJudge>,
         cert: Arc::clone(&cert) as Arc<dyn HostCertificate>,
         audit: Arc::clone(&audit) as Arc<dyn DatagramAudit>,
-        new_budget: two,
+        new_budget: setup.budget.unwrap_or(two),
         new_silence: quiet,
         accept_proven: proven,
     };
@@ -658,20 +679,6 @@ fn a_denied_target_never_gets_a_byte_and_is_audited() {
         "nothing is sent toward a refused target"
     );
     assert_eq!(r.s.dropped(), 2);
-
-    // The refused address sending to the port makes no path, and still gets nothing.
-    r.reply(
-        When::Datagram,
-        vec![Out::Send {
-            path: 1,
-            secured: false,
-            bytes: b"answer",
-        }],
-    );
-    r.hear(far(9), b"from the refused address", 1);
-    assert!(r.told(wire::PATH_NEW).is_empty());
-    assert!(!r.seen().iter().any(|s| matches!(s, Seen::Datagram { .. })));
-    assert!(r.sends().is_empty());
 }
 
 #[test]
@@ -1245,4 +1252,140 @@ fn the_transports_wake_is_its_timer() {
     assert!(!r.seen().contains(&Seen::Timer));
     r.timer(5);
     assert!(r.seen().contains(&Seen::Timer));
+}
+
+/// Bytes of `n` copies of `b`.
+fn n_bytes(n: usize) -> &'static [u8] {
+    const ALL: &[u8; 64] = &[b'x'; 64];
+    &ALL[..n]
+}
+
+#[test]
+fn a_denied_address_never_gets_a_byte_before_it_was_heard() {
+    let check = || Out::Send {
+        path: 1,
+        secured: false,
+        bytes: b"check",
+    };
+    let mut r = rig(Setup {
+        refuse: vec![far(9)],
+        replies: vec![
+            (
+                When::Rendezvous,
+                vec![Out::Target("192.0.2.9:40000"), check()],
+            ),
+            (When::Path(wire::PATH_DENIED), vec![check(), check()]),
+        ],
+        ..Setup::default()
+    });
+    r.offer();
+    let t0 = r.t0;
+    r.s.timer(t0, 1, &mut r.fx);
+    assert!(r.sends().is_empty(), "no byte toward a refused address");
+    assert!(r.told(wire::PATH_NEW).is_empty(), "no path for it");
+    assert_eq!(r.s.dropped(), 3);
+}
+
+#[test]
+fn heard_after_deny_becomes_a_budgeted_unverified_path() {
+    let reply = || Out::Send {
+        path: 1,
+        secured: false,
+        bytes: b"r",
+    };
+    let mut r = rig(Setup {
+        refuse: vec![far(9)],
+        replies: vec![
+            (When::Rendezvous, vec![Out::Target("192.0.2.9:40000")]),
+            (When::Datagram, vec![reply(), reply(), reply()]),
+        ],
+        ..Setup::default()
+    });
+    r.offer();
+    // The refused address sends to the session's own port itself: inbound, so it may become a heard path.
+    r.hear(far(9), n_bytes(60), 1);
+    assert_eq!(r.told(wire::PATH_NEW), vec![(1, far(9).to_string())]);
+    assert!(r.seen().contains(&Seen::Datagram {
+        path: 1,
+        secured: false,
+        bytes: Vec::from(n_bytes(60)),
+    }));
+    // Unverified: the budget (two) holds it, well under the reflection guard's 180 bytes.
+    assert_eq!(r.sends(), vec![(far(9), Vec::from(&b"r"[..])); 2]);
+    assert!(r.told(wire::PATH_VERIFIED).is_empty());
+}
+
+#[test]
+fn the_reflection_ratio_caps_sends_to_an_inbound_unproven_path() {
+    let ten = || Out::Send {
+        path: 1,
+        secured: false,
+        bytes: n_bytes(10),
+    };
+    let mut r = rig(Setup {
+        budget: Some(open),
+        replies: vec![
+            (When::Datagram, vec![ten(), ten(), ten(), ten()]),
+            (When::Datagram, vec![ten(), ten()]),
+            (When::Datagram, vec![Out::Proven(1)]),
+            (When::Datagram, vec![ten(), ten(), ten()]),
+        ],
+        ..Setup::default()
+    });
+    // Made by hearing 10 bytes: at most 30 bytes back while it is unproven.
+    r.hear(far(1), n_bytes(10), 0);
+    assert_eq!(r.sends().len(), 3);
+    assert_eq!(r.s.dropped(), 1);
+    // 5 more bytes heard: 45 allowed in all, 30 sent, so one more 10-byte datagram and no second.
+    r.hear(far(1), n_bytes(5), 0);
+    assert_eq!(r.sends().len(), 4);
+    assert_eq!(r.s.dropped(), 2);
+    // A verified path is past the guard.
+    r.hear(far(1), n_bytes(1), 0);
+    r.hear(far(1), n_bytes(1), 0);
+    assert_eq!(r.sends().len(), 7);
+    assert_eq!(r.s.dropped(), 2);
+}
+
+#[test]
+fn a_targeted_path_never_heard_takes_its_first_check() {
+    let mut r = rig(Setup {
+        budget: Some(open),
+        replies: vec![
+            (When::Rendezvous, vec![Out::Target("192.0.2.5:40000")]),
+            (
+                When::Path(wire::PATH_NEW),
+                vec![Out::Send {
+                    path: 1,
+                    secured: false,
+                    bytes: b"first check",
+                }],
+            ),
+        ],
+        ..Setup::default()
+    });
+    r.offer();
+    // Admitted by egress and never heard: core sends first (the budget alone holds it).
+    assert_eq!(r.sends(), vec![(far(5), Vec::from(&b"first check"[..]))]);
+}
+
+#[test]
+fn denied_then_heard_writes_its_audit() {
+    let mut r = rig(Setup {
+        refuse: vec![far(9)],
+        replies: vec![(When::Rendezvous, vec![Out::Target("192.0.2.9:40000")])],
+        ..Setup::default()
+    });
+    r.offer();
+    assert!(
+        r.audited().is_empty(),
+        "the judge writes the refusal's own row"
+    );
+    r.hear(far(9), b"a", 1);
+    r.hear(far(9), b"b", 2);
+    assert_eq!(
+        r.audited(),
+        vec![String::from("denied_then_heard 7 192.0.2.9:40000")],
+        "once, when the path is made"
+    );
 }
