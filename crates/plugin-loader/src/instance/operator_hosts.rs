@@ -233,6 +233,25 @@ fn at_fetch_positions<'v>(doc: &'v Value, paths: &[EndpointPath]) -> Vec<(Vec<St
     out
 }
 
+/// INTERFACE-MOVE row 26: every concrete position of `doc` a `browser-redirect` path of `paths` names, with its
+/// node, in document order, as (concrete pointer, node): the same walk the `fetch` reading uses.
+pub(crate) fn at_browser_redirect_positions<'v>(
+    doc: &'v Value,
+    paths: &[EndpointPath],
+) -> Vec<(String, &'v Value)> {
+    let mut out = Vec::new();
+    for path in paths
+        .iter()
+        .filter(|p| p.purpose == Purpose::BrowserRedirect)
+    {
+        let pattern: Vec<String> = path.tokens.iter().map(|t| t.to_string()).collect();
+        walk(doc, &pattern, &mut Vec::new(), &mut out);
+    }
+    out.into_iter()
+        .map(|(at, node)| (pointer_of(&at), node))
+        .collect()
+}
+
 /// The nodes under `node` the rest of `pattern` names (`*` = every member or element).
 fn walk<'v>(
     node: &'v Value,

@@ -3730,6 +3730,23 @@ pub(super) async fn finish_with_store(
                     .open_auth_reserved_with_metadata(prepared, &needs, &prefix.refs())
                     .await
                     .map_err(|error| serving_auth_refusal(index, &who.name, &error))?;
+                // INTERFACE-MOVE row 26: one audit row when the authorization origin this instance's plugin
+                // states at open is not the one the last serving open of the same instance stated.
+                if let Some(change) =
+                    busbar_plugin_loader::instance::authorization::generation_origin(
+                        &who.name,
+                        opening.authorization.stated.as_deref(),
+                    )
+                {
+                    busbar_kernel::audit_ring::AUDIT.record_row(
+                        busbar_kernel::config_validate::authorization_origin::origin_changed_row(
+                            &who.name,
+                            &who.plugin,
+                            change.before.as_deref(),
+                            change.after.as_deref(),
+                        ),
+                    );
+                }
                 let port = Arc::clone(&opening.port);
                 opened_auth.push(super::min3_auth::OpenedAuth {
                     who,

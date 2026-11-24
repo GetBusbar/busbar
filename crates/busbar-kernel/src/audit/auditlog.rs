@@ -488,6 +488,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "plane_usage_rounded",
     "plane_usage_undeclared",
     "plugin.admitted.untrusted",
+    "plugin.authorization_origin_changed",
     "plugin.credential.revoke",
     "plugin.credential.rotate",
     "plugin.health",

@@ -1112,6 +1112,11 @@ impl Registry {
             unresolved,
         };
         self.judge_operator_reach(s, bind, &declared).await?;
+        // INTERFACE-MOVE row 26: `--validate` (which opens nothing) shows where each auth instance takes its
+        // browser-login origin.
+        if unresolved == Unresolved::Defer {
+            self.note_authorization_origins(s);
+        }
         let id = p.id;
         let endpoints: Vec<_> = declared
             .iter()
