@@ -281,9 +281,9 @@ fn metered_on(key_id: &str, day: u64, version: &str) -> MoneyTail {
 /// Here, THE REAL WRITER: yesterday's metering day, a first send applied with its answer lost,
 /// seven unknown answers (nothing applied), then the store's answer to the identical attempt;
 /// every resend the identical attempt; the arrivals that waited follow in the tick it decides.
-/// The attempt's own age is the wall clock's (the memory store's clock is not settable); the
-/// writer reads no attempt age (the cold path has no age rule).
-#[tokio::test]
+/// The ATTEMPT is a day and a second old when resent: the runtime clock is paused and moved
+/// 24 h + 1 s after the first send (the source's `backdate_first_send`).
+#[tokio::test(start_paused = true)]
 async fn a_day_old_metering_batch_after_eight_unknown_outcomes_applies_once_with_its_version() {
     let (store, faults) = fault_store().await;
     let mut node = Node::fresh(&store, 23).await;
@@ -295,6 +295,8 @@ async fn a_day_old_metering_batch_after_eight_unknown_outcomes_applies_once_with
         node.flush(&[metered_on(KEY, day, &version)]).await.unwrap(),
         Flushed::Uncertain
     );
+    // The ATTEMPT is a day and a second old before it is resent (metering_flush_custody:489).
+    tokio::time::advance(std::time::Duration::from_secs(24 * 60 * 60 + 1)).await;
     for _ in 0..7 {
         assert_eq!(
             node.flush(&[metered(KEY, 5)]).await.unwrap(),
@@ -424,6 +426,8 @@ async fn the_pricing_version_the_seam_takes_from_the_rate_era_reaches_the_stored
 /// while units keep arriving. The facade sees it at once; the shipped reader
 /// (`GovState::metering_for_async`, what /admin/usage serves) must too: RED until the switch points
 /// it at the node rows.
+/// RED UNTIL THE SWITCH (marker): red on money/DEL-2 alone, green with the switch; it lands ONLY in
+/// the push that carries money/SWITCH (ci/known-failures.txt only shrinks: no entry is added).
 #[tokio::test]
 async fn a_metered_request_is_visible_to_admin_usage_within_three_ticks_while_units_arrive() {
     const SETTLE_TICKS: u64 = 3;
