@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-use busbar_contract::plugin_rows::{Row, Skipped, Trust};
+use busbar_contract::plugin_rows::{Provenance, Row, Skipped, Trust};
 use busbar_plugin_abi::records::tag;
 
 use crate::registry::{LoadablePlugin, PluginRegistry, SkippedPlugin};
@@ -153,7 +153,9 @@ pub(crate) fn row(p: &LoadablePlugin) -> Row {
             },
         },
         ephemeral: p.ephemeral,
-        linked: false,
+        // Every registry row arrived through the plugins-directory scan (`registry.rs`): the loader states that once,
+        // here, and every reader reports this value.
+        provenance: Provenance::Directory,
         needs_prompt: m.needs.prompt,
         needs_user: m.needs.user,
         // The admitted describe's D_SCHEMA is the live schema; the stated one serves an image no admission described.

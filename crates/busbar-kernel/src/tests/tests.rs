@@ -546,7 +546,7 @@ pub(crate) fn dropped(name: &str, alias: &str, kind: &str) -> busbar_contract::p
             setting: "allow_untrusted",
         },
         ephemeral: false,
-        linked: false,
+        provenance: busbar_contract::plugin_rows::Provenance::Directory,
         needs_prompt: NeedLevel::No,
         needs_user: NeedLevel::No,
         settings_schema: None,

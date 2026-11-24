@@ -30,6 +30,36 @@ pub enum Trust {
 
 pub use busbar_artifact_metadata::rows::Verification;
 
+/// Where an admitted image came from, stated once by the loader when it builds the row (rule 4: one form).
+/// Readers report it through the words below and branch on nothing else (core-boundary S11 one-arrival).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provenance {
+    /// Built into this binary.
+    Bundled,
+    /// Admitted from the plugins directory.
+    Directory,
+}
+
+impl Provenance {
+    /// The admin view's configuration declaration source word (1.5.5 operator wire text, unchanged).
+    #[must_use]
+    pub const fn configuration_source(self) -> &'static str {
+        match self {
+            Self::Bundled => "linked_statement",
+            Self::Directory => "loaded_manifest",
+        }
+    }
+
+    /// The admin view's schema source word (operator wire text, unchanged).
+    #[must_use]
+    pub const fn schema_source(self) -> &'static str {
+        match self {
+            Self::Bundled => "statement",
+            Self::Directory => "manifest",
+        }
+    }
+}
+
 /// One admitted row, as its signed manifest states it (a linked row states what a release-signed
 /// tarball of it would).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,8 +85,8 @@ pub struct Row {
     pub trust: Trust,
     /// Whether what it holds is lost on restart (a store's own statement).
     pub ephemeral: bool,
-    /// Compiled into this build rather than dropped in.
-    pub linked: bool,
+    /// Where the image came from, as the loader stated it.
+    pub provenance: Provenance,
     /// A hook's declared prompt need.
     pub needs_prompt: NeedLevel,
     /// A hook's declared caller-identity need.
