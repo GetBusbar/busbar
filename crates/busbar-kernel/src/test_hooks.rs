@@ -599,3 +599,40 @@ pub mod diag_settle {
         line
     }
 }
+
+/// DIAG-STALL (diagnostic, remove once pinned): phase marks on the configuration mutation path, so
+/// a test on a one-worker runtime can say which phase held the worker when its liveness probe saw
+/// its worst gap. A mark reads the monotonic clock and appends to a list, only while armed; it
+/// never awaits or yields, so it does not move the phases it times.
+#[cfg(any(test, feature = "test-support"))]
+pub mod diag_stall {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, PoisonError};
+    use std::time::Instant;
+
+    static ARMED: AtomicBool = AtomicBool::new(false);
+    static MARKS: Mutex<Vec<(Instant, &'static str)>> = Mutex::new(Vec::new());
+
+    /// Start recording: clears what an earlier arming recorded.
+    pub fn arm() {
+        MARKS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        ARMED.store(true, Ordering::SeqCst);
+    }
+
+    /// Stop recording and answer every mark since [`arm`], in the order recorded.
+    pub fn disarm() -> Vec<(Instant, &'static str)> {
+        ARMED.store(false, Ordering::SeqCst);
+        std::mem::take(&mut *MARKS.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Record that `phase` starts now (nothing when not armed).
+    pub fn mark(phase: &'static str) {
+        if ARMED.load(Ordering::Relaxed) {
+            let now = Instant::now();
+            MARKS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((now, phase));
+        }
+    }
+}

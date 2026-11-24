@@ -837,6 +837,8 @@ pub async fn read_disk_candidate(
     overlay: Result<Arc<config::overlay::OverlayStore>, String>,
     running: &config::Grammar,
 ) -> Result<DiskRead, String> {
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("disk.read");
     let text = |patch: Option<&mut config::document_patch::DocumentPatch>| {
         read_config_documents(
             config_path,
@@ -860,7 +862,11 @@ pub async fn read_disk_candidate(
             doc: None,
         });
     }
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("disk.reopen");
     let (reopened, doc) = overlay?.reopen_for_reload_async().await?;
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("disk.reparse");
     let mut patch = doc.as_ref().and_then(|doc| doc.document_patch.clone());
     let effective = match patch.as_mut() {
         Some(patch) => text(Some(patch))?,
@@ -896,6 +902,8 @@ impl DiskRead {
         rules: &dyn RootRules,
         read: Arc<config::grammar::PreparedConfigRead>,
     ) -> Result<LoadedConfig, String> {
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_hooks::diag_stall::mark("disk.typed");
         let grammar = read.grammar().clone();
         self.typed_inner(
             config_path,
@@ -2004,6 +2012,8 @@ async fn build_app_native(
     opened_secrets: Option<Arc<config::secret::SecretResolver>>,
     boot_narrator: Option<&dyn BootNarrator>,
 ) -> Result<(state::App, Option<GovCredentialRotation>, InstalledLimits), String> {
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("build.start");
     if let Some(read) = cfg.grammar.prepared() {
         read.check_plugins(&plugins_cfg)?;
     }
@@ -2080,6 +2090,8 @@ async fn build_app_native(
 
     let root_rules = |c: &config::RootCfg| rules.check(c);
     let wants_fetch = plugins_cfg.enabled && !plugins_cfg.fetch.is_empty();
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("build.validate");
     let plugin_registry = config_validate::check_with(
         &cfg,
         judged,
@@ -2101,6 +2113,8 @@ async fn build_app_native(
         | config_validate::Refusal::Unresolved(e) => e,
     })?;
 
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("build.validated");
     admitted_pin(&cfg, plugin_registry.as_ref())?;
 
     // The WRITTEN route audiences of the plane instances whose admitted images serve HTTP routes
@@ -2117,7 +2131,11 @@ async fn build_app_native(
     let transition_requirements =
         governance::principal_transition::requirements(&cfg, plugin_registry.as_ref())?;
 
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("build.reserve");
     let publication_generation = config::generation::reserve(prior).await?;
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("build.prepare_candidate");
     // Only build_boot_app supplies opened_secrets: its retained root preparation owns
     // the exact already-opened bootstrap prefix and ServingReady. Full initial native
     // completion remains after NodeBook confirms the boot generation. Every runtime
@@ -2144,6 +2162,8 @@ async fn build_app_native(
         (None, None) => rules.secret_resolver(&cfg, &plugins_cfg).await?,
     };
 
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("build.lanes");
     let mut lanes_data = Vec::new();
 
     let mut lane_provider_cfgs: Vec<&config::ResolvedProvider> = Vec::new();
@@ -2314,6 +2334,8 @@ async fn build_app_native(
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("build.governance");
     let mut rotate_gov_credentials: Option<GovCredentialRotation> = None;
 
     let governance = if let Some(p) = prior {
@@ -2460,6 +2482,8 @@ async fn build_app_native(
         }
     };
 
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("build.consumers");
     // Construct serving consumers only after the complete Store governance owner exists.
     let auth_mw = Arc::new(
         AuthMiddleware::build_on(&auth_cfg, plugin_registry.as_ref(), &secret_resolver)
@@ -2567,6 +2591,8 @@ async fn build_app_native(
     let fallback_runtime_key = crate::state::runtime_slot_key(fallback.map_or("", |d| d.key));
 
     // The issuer of core credentials, built on every boot and reload, block or none.
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("build.issuer");
     let issuer = build_issuer(
         cfg.issuer.as_ref(),
         |reference| {
@@ -2721,6 +2747,8 @@ async fn build_app_native(
         }
         planes_awaiting_restart.sort();
     }
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("build.assemble");
     let mut app = App::assemble(
         crate::state::AppParts {
             limits,
@@ -2792,9 +2820,13 @@ async fn build_app_native(
     app.operator_file_defs = operator_file_defs;
     app.grammar = grammar;
     app.plaintext_listeners = plaintext_listeners;
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("build.finish");
     if let Some(preparation) = preparation {
         preparation.finish(&mut app).await?;
     }
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("build.check_built");
     rules.check_built(&mut app)?;
     if let Some(paths) = rules.mounted_plugin_paths(&app) {
         app.boot_route_paths = Arc::new(paths);
@@ -2857,6 +2889,8 @@ async fn build_app_native(
         .as_ref()
         .and_then(|a| a.require_if_match)
         .unwrap_or(false);
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("build.end");
     Ok((
         app,
         rotate_gov_credentials,
