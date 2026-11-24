@@ -86,28 +86,28 @@ impl LeaseTick {
         // The store settle pass is its own future: a stalled store never blocks the flush.
         let mut settling: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> =
             None;
-        // Native DATA audit r2: the retained process pulse drives installed native entries,
-        // at most the adopted 64 candidates per pass, resuming from the retained cursor. One
-        // drive is a whole sweep of the book in such passes (SPEED-CHATCAP): every installed
-        // entry holds its request's admission until it retires, so a drive of one pass a second
-        // retired at most 64 finished calls a second and a faster caller was refused 503.
-        type NativeDrive =
-            std::pin::Pin<Box<dyn std::future::Future<Output = (usize, Option<u64>)> + Send>>;
-        let sweep =
-            |node: &Arc<crate::root::plane_node::Node>, cursor: Option<u64>| -> NativeDrive {
-                let node = Arc::clone(node);
-                let mut cursor = cursor;
-                Box::pin(async move {
-                    let retired = node.drive_native_sweep(&mut cursor).await;
-                    (retired, cursor)
-                })
-            };
-        let mut native_cursor: Option<u64> = None;
+        // PERF-1 A: the retained process pulse drives the terminal book's retirement pipeline
+        // (`Node::drive_retire`): it touches a held unit only when one of its joins changed, so a
+        // pass costs what changed, never the units held. A tick's pass also re-examines the units
+        // money held at their join (`drive_retire_tick`); a journal pulse's pass does not. The
+        // whole-book sweep is the shutdown drain's alone.
+        type NativeDrive = std::pin::Pin<Box<dyn std::future::Future<Output = usize> + Send>>;
+        let drive = |node: &Arc<crate::root::plane_node::Node>, tick: bool| -> NativeDrive {
+            let node = Arc::clone(node);
+            Box::pin(async move {
+                if tick {
+                    node.drive_retire_tick().await
+                } else {
+                    node.drive_retire().await
+                }
+            })
+        };
         let mut driving: Option<NativeDrive> = None;
         // A wake (a tick or a journal-progress pulse) that came while a drive ran: the drive may
-        // have passed the entries it concerns, so one more sweep follows. The drive's own
-        // journal confirmations fire the pulse; it was lost while the drive ran.
+        // have passed the units it concerns, so one more pass follows (a tick's, when a tick
+        // came). The drive's own journal confirmations fire the pulse; it was lost while it ran.
         let mut again = false;
+        let mut again_tick = false;
         loop {
             tokio::select! {
                 biased;
@@ -132,8 +132,9 @@ impl LeaseTick {
                     }
                     if driving.is_some() {
                         again = true;
+                        again_tick = true;
                     } else if this.node.native_pending() != 0 {
-                        driving = Some(sweep(&this.node, native_cursor));
+                        driving = Some(drive(&this.node, true));
                     }
                 }
                 // r2's journal-progress trigger: a confirmed audit run can advance staged native
@@ -145,7 +146,7 @@ impl LeaseTick {
                     if driving.is_some() {
                         again = true;
                     } else {
-                        driving = Some(sweep(&this.node, native_cursor));
+                        driving = Some(drive(&this.node, false));
                     }
                 }
                 result = async {
@@ -172,16 +173,16 @@ impl LeaseTick {
                         None => std::future::pending().await,
                     }
                 } => { settling = None; }
-                (_, cursor) = async {
+                _ = async {
                     match driving.as_mut() {
                         Some(driving) => driving.await,
                         None => std::future::pending().await,
                     }
                 } => {
                     driving = None;
-                    native_cursor = cursor;
+                    let tick = std::mem::take(&mut again_tick);
                     if std::mem::take(&mut again) && this.node.native_pending() != 0 {
-                        driving = Some(sweep(&this.node, native_cursor));
+                        driving = Some(drive(&this.node, tick));
                     }
                 }
             }
@@ -217,7 +218,8 @@ pub(crate) fn compose_native(
         ),
         Arc::clone(&gov),
         node.kernel_and_keys().1,
-        Arc::new(busbar_kernel::plane_driver::CoreAudit),
+        // A unit's audit rows stay in its custody until it retires (PERF-1-AUDIT C.2).
+        Arc::clone(&post) as Arc<dyn busbar_kernel::plane_driver::AuditSink>,
     )
     .with_journal(Arc::clone(&post) as Arc<dyn busbar_kernel::plane_driver::HookJournal>);
     Served {

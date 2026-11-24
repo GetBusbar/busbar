@@ -154,14 +154,26 @@ impl AdminNode {
         // the request causes (the root seal's, a trust row, the admin router's handler row) and
         // its `X-Request-Id` carry it; the admin router this unit dispatches to keeps it.
         let request_id = busbar_kernel::admin::gate::request_id_of(unit);
-        let ((answer, record, claim_failure), publication) =
-            busbar_kernel::admin::gate::with_request_id(
-                request_id,
-                busbar_kernel::audit::auditlog::confirmed_request(Box::pin(
-                    self.answer_confirmed(request, admission, physical),
-                )),
-            )
-            .await;
+        let confirmed = busbar_kernel::admin::gate::with_request_id(
+            request_id,
+            busbar_kernel::audit::auditlog::confirmed_request(Box::pin(
+                self.answer_confirmed(request, admission, physical),
+            )),
+        )
+        .await;
+        // NO AUDIT PLACE, NOTHING PERFORMED (PERF-1-AUDIT C.2): the request never ran.
+        let ((answer, record, claim_failure), publication) = match confirmed {
+            Ok(confirmed) => confirmed,
+            Err(refused) => {
+                let answer = audit_unavailable_answer(refused);
+                return if native {
+                    no_authority("no admin audit place", unit, 503);
+                    RetainedAnswer::NativeFailed(answer)
+                } else {
+                    RetainedAnswer::NonNative(answer)
+                };
+            }
+        };
         if publication.is_err() {
             if native {
                 no_authority("the request's audit publication is unconfirmed", unit, 503);
@@ -187,10 +199,15 @@ impl AdminNode {
         pending: busbar_kernel::inbound::native::CompletingPhysicalRequest,
         carrier: busbar_kernel::inbound::native::AdminPhysicalRequest,
     ) -> Option<busbar_kernel::inbound::native::PhysicalRefusalCarrier> {
-        let ((answer, record, _), publication) = busbar_kernel::audit::auditlog::confirmed_request(
-            Box::pin(self.denial_sealed(ended, pending, carrier)),
-        )
-        .await;
+        // No audit place: the denial is not recorded, and the caller answers unavailable.
+        let Ok(((answer, record, _), publication)) =
+            busbar_kernel::audit::auditlog::confirmed_request(Box::pin(
+                self.denial_sealed(ended, pending, carrier),
+            ))
+            .await
+        else {
+            return None;
+        };
         if publication.is_err() {
             return None;
         }
@@ -790,6 +807,18 @@ pub(crate) fn explained_answer(request: &AdminRequest, outcome: Outcome) -> Opti
 
 pub(crate) fn unavailable_answer() -> AdminAnswer {
     error_answer(503, "unavailable")
+}
+
+/// 503 `audit_unavailable` + `Retry-After`: no operator audit place was free, so the request was
+/// refused before it performed anything (PERF-1-AUDIT C.2). Safe to re-submit.
+pub(crate) fn audit_unavailable_answer(
+    refused: busbar_kernel::audit::auditlog::AuditUnavailable,
+) -> AdminAnswer {
+    let mut answer = error_answer_with_message(503, "audit_unavailable", &refused.to_string());
+    answer
+        .headers
+        .push(("retry-after".to_string(), refused.retry_after_s.to_string()));
+    answer
 }
 
 pub(crate) type Errand = (

@@ -244,12 +244,12 @@
     "number": 2044,
     "class": "audit",
     "slug": "plane-auditlog-write-failed",
-    "title": "Admin audit record could not be written through the durable journal seam (evidence lost)",
+    "title": "Admin audit record could not be written through the durable journal seam (evidence lost) — RETIRED",
     "severity": "actionable",
-    "summary": "The admin audit record could NOT be written through the durable journal seam, so this mutation is being served but its evidence is being lost on that path. The chain position is unchanged, so the chain stays contiguous — what is missing is this one record, not the ones after it. This can recur per mutation during a store outage, so it warns on the transition into the failing state and holds subsequent occurrences at debug.",
-    "action": "Restore the durable governance store's write path. Once writes succeed again the latch resets and a future outage re-warns.",
+    "summary": "RETIRED. Nothing emits this code: the admin audit queue has no dropping path. A row its bound refuses is held by its owner, in order, or the operator mutation is refused 503 audit_unavailable before it acts; each refusal counts in busbar_audit_queue_refusals_total and raises the coalesced audit.backpressure event.",
+    "action": "Nothing emits this code. Watch busbar_audit_queue_refusals_total and the audit.backpressure event; a sustained rate means the store is not keeping up with audit appends.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-2045",
