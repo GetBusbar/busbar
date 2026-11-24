@@ -1261,12 +1261,38 @@ fn an_unnamed_request_on_a_seat_with_no_default_is_no_destination() {
     assert_eq!(refusal.status, 404);
 }
 
-/// Binding (1): the no-destination answer is reachable only after the caller is verified. A unit
-/// whose record holds no verified principal cannot open the allocation a walk resolves through,
-/// so no route answer (404 or 403) is ever reached for it: the auth refusal comes first.
+/// Binding (1): the no-destination answer is reachable only after the caller is verified. Two
+/// doors stand before any route answer (404 or 403): a record with no verified principal is never
+/// registered as a pre-money invocation, and a unit whose bound record holds no principal cannot
+/// open the allocation a walk resolves through. The auth refusal comes first at both.
 #[test]
 fn an_unverified_caller_never_reaches_the_no_default_answer() {
-    let (ctx, _lease) = context_with_principal(74, None);
+    let core = Arc::new(KernelServices::new());
+    let caller = Caller::for_test(Arc::from("seat"), KindCode::Plane);
+    let _lease = core.admit_native_invocation(&caller).unwrap();
+    assert!(
+        !core.units().pre_admitted_for(
+            74,
+            &caller,
+            UnitRecord {
+                principal: None,
+                depth: 0,
+                delegate: None,
+            }
+        ),
+        "an unverified record is never registered as a pre-money invocation"
+    );
+    core.units().admitted_for(
+        74,
+        &caller,
+        UnitRecord {
+            principal: None,
+            depth: 0,
+            delegate: None,
+        },
+    );
+    let generation = Arc::new(ServingGeneration::try_new(core, Arc::new(NoChildren)).unwrap());
+    let ctx = InvocationContext::new(generation, caller, 74).unwrap();
     let opened = RequestAllocation::new(
         ctx,
         Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
