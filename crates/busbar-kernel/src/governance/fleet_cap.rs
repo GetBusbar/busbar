@@ -49,6 +49,11 @@ struct Lease {
     granted: Figures,
     /// The fleet answered that it has no room for this node's need in this window.
     exhausted: bool,
+    /// The metric the fleet had no room in when it answered "exhausted" (its word as
+    /// [`short_metric`] says it: a count cap by its unit's name). An exhausted claim grants
+    /// nothing in ANY metric, so the lease can then be short in several; the refusal names the one
+    /// the fleet ran out of, not merely the first the lease lacks.
+    exhausted_on: Option<&'static str>,
     /// The fleet's ungranted budget credit (the cap's minor units) as the ledger answered this
     /// node's last claim; `None` until a claim is answered. Other nodes' claims only lower it.
     room_spend: Option<u128>,
@@ -118,7 +123,14 @@ impl FleetCaps {
         match short_metric(&caps, unit, &extras, &need, &lease.granted) {
             None => Ok(()),
             Some(metric) => Err(Short {
-                metric,
+                // Only the NAME of a refusal already decided: the metric the fleet ran out of
+                // when it is one this lease is short in, else the first the lease lacks.
+                metric: lease
+                    .exhausted_on
+                    .filter(|&on| {
+                        lease.exhausted && is_short(&caps, unit, &extras, &need, &lease.granted, on)
+                    })
+                    .unwrap_or(metric),
                 exhausted: lease.exhausted,
             }),
         }
@@ -391,10 +403,15 @@ impl GovState {
                 Ok((Claimed::Granted(more), room)) => {
                     lease.granted = lease.granted.plus(&more);
                     lease.exhausted = false;
+                    lease.exhausted_on = None;
                     lease.room_spend = Some(room.spend);
                 }
                 Ok((Claimed::Exhausted(_), room)) => {
                     lease.exhausted = true;
+                    // The ledger refuses at the first metric whose room is under the need, in
+                    // `short_metric`'s order; read here by unit name (the ledger says the count
+                    // figure as "tokens", which a further named unit may also be called).
+                    lease.exhausted_on = short_metric(&caps, unit, &extras, &ask.need, &room);
                     lease.room_spend = Some(room.spend);
                 }
                 Err(error) => {
@@ -461,6 +478,7 @@ impl Lease {
             base,
             granted: Figures::default(),
             exhausted: false,
+            exhausted_on: None,
             room_spend: None,
         }
     }
@@ -684,6 +702,29 @@ fn short_metric(
         return Some("budget");
     }
     None
+}
+
+/// Whether the capped metric `metric` (a word [`short_metric`] answers) has `need` past
+/// `granted`.
+fn is_short(
+    caps: &Caps,
+    unit: &'static str,
+    extras: &[(&'static str, u128)],
+    need: &Figures,
+    granted: &Figures,
+    metric: &str,
+) -> bool {
+    if metric == "requests" && caps.requests.is_some() {
+        return need.requests > granted.requests;
+    }
+    if metric == unit && caps.tokens_micros.is_some() {
+        return need.tokens_micros > granted.tokens_micros;
+    }
+    if let Some(at) = extras.iter().position(|&(name, _)| name == metric) {
+        let figure = |figures: &Figures| figures.units.get(at).copied().unwrap_or(0);
+        return figure(need) > figure(granted);
+    }
+    metric == "budget" && caps.spend.is_some() && need.spend > granted.spend
 }
 
 /// Zero every metric the bucket does not cap; one figure per further named unit.
