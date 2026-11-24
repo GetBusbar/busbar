@@ -158,7 +158,6 @@ pub(super) fn meter_cells(identity: &MeterIdentity, delta: &MeterDelta) -> Vec<(
         priced_from_ms: common.4,
         key_group_at_use: common.5.clone(),
         pricing_version: common.6.clone(),
-        role: String::new(),
         counter,
     };
     let mut cells = Vec::new();
