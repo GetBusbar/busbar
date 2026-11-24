@@ -2006,6 +2006,20 @@ fn a_plane_pools_policy_reaches_its_walk() {
 
 /// What the plane named `alias` is handed at open: its section as `plane_instances` serialises it.
 fn handed_to_plane(alias: &'static str, section: &str) -> busbar_contract::json::Value {
+    // The plane declares its member sets under a `pools:` key of its block, as `pools_declared`
+    // states for the boot's read: that key is core's (lifted off the plane's bag) only because the
+    // admitted plane declared it there, so the plane is bound stating it.
+    busbar_kernel::test_hooks::member_sets::bind(&[
+        busbar_kernel::test_hooks::member_sets::Described {
+            key: alias,
+            fallback: false,
+            root_term: alias,
+            words: busbar_contract::member_set::MemberSetWords::CORE,
+            scope_kinds: &[],
+            member_paths: &[],
+            member_set_paths: &["/pools/*"],
+        },
+    ]);
     let value: busbar_contract::yaml::Value =
         busbar_contract::yaml::from_str(section).expect("the section parses");
     let configured = super::super::min3_boot::plane_instances(
@@ -2253,6 +2267,26 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
     use busbar_kernel::config::grammar::{Item, ItemKind, Standing};
     use busbar_kernel::plane_driver::provider_catalog::RouteKind;
     crate::root::linked::register_stores();
+    // Core spells no member-set word: the block under `pools` has its member sets at its top
+    // because the admitted plane whose root term it is declares them there (`/*`), as the llm
+    // plane's describe states.
+    let words = busbar_contract::member_set::MemberSetWords {
+        set: "pool",
+        sets: "pools",
+        member: "model",
+        members: "models",
+    };
+    busbar_kernel::test_hooks::member_sets::bind(&[
+        busbar_kernel::test_hooks::member_sets::Described {
+            key: "llm",
+            fallback: true,
+            root_term: "pools",
+            words,
+            scope_kinds: &["pool"],
+            member_paths: &["/models/*"],
+            member_set_paths: &["/*"],
+        },
+    ]);
     let grammar =
         busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new())
             .with_items(vec![Item {
@@ -2288,12 +2322,7 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
                 schema: r#"{"type":"object","additionalProperties":false}"#.into(),
                 member_paths: vec!["/models/*".into()],
                 group_paths: vec!["/*".into()],
-                words: busbar_contract::member_set::MemberSetWords {
-                    set: "pool",
-                    sets: "pools",
-                    member: "model",
-                    members: "models",
-                },
+                words,
                 want_keys: vec!["context_max".into()],
                 settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
             },
