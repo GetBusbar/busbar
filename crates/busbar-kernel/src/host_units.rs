@@ -33,8 +33,6 @@ struct UnitEntry {
     admission_phase: Option<Arc<crate::plane_driver::request_admission::AdmissionPhase>>,
     invocation_owner: Option<busbar_contract::services::Incarnation>,
     child_ancestry: Vec<Arc<str>>,
-    prepared: Option<crate::host_outbound::Prepared>,
-    outbound: Option<crate::host_outbound::Bound>,
     record: Option<Arc<UnitRecord>>,
     observation_contexts: Option<Box<crate::host_services::UnitObservations>>,
     lent: Option<crate::auth::CallerCredential>,
@@ -418,51 +416,6 @@ impl UnitRecords {
                     .as_ref()
                     .is_none_or(|owner| owner == caller.incarnation())
         })
-    }
-
-    pub fn prepare_outbound(&self, unit: u64, prepared: crate::host_outbound::Prepared) -> bool {
-        let mut shard = self.lock(unit);
-        let Some(entry) = shard.get_mut(&unit).filter(|entry| {
-            entry.generic_effects_allowed()
-                && entry.record.as_ref().is_some_and(|r| r.principal.is_some())
-        }) else {
-            return false;
-        };
-        if entry.prepared.is_some() {
-            return false;
-        }
-        entry.outbound = None;
-        entry.prepared = Some(prepared);
-        true
-    }
-
-    pub fn take_prepared(&self, unit: u64) -> Option<crate::host_outbound::Prepared> {
-        self.lock(unit)
-            .get_mut(&unit)
-            .filter(|entry| entry.generic_effects_allowed())?
-            .prepared
-            .take()
-    }
-
-    /// Retain a binding only while this authenticated unit is live.
-    pub fn bind_outbound(&self, unit: u64, bound: crate::host_outbound::Bound) -> bool {
-        let mut shard = self.lock(unit);
-        let Some(entry) = shard.get_mut(&unit).filter(|entry| {
-            entry.generic_effects_allowed()
-                && entry.record.as_ref().is_some_and(|r| r.principal.is_some())
-        }) else {
-            return false;
-        };
-        entry.outbound = Some(bound);
-        true
-    }
-
-    pub fn outbound(&self, unit: u64) -> Option<crate::host_outbound::Bound> {
-        self.lock(unit)
-            .get(&unit)
-            .filter(|entry| entry.generic_effects_allowed())?
-            .outbound
-            .clone()
     }
 
     pub fn ticketed(&self, unit: u64, ticket: Option<Vec<u8>>) -> bool {
