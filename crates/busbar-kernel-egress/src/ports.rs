@@ -259,7 +259,7 @@ impl MemberPermits {
     /// The limited members' slots, each shared with the sealed catalog that sized it.
     #[must_use]
     pub fn new(limits: impl IntoIterator<Item = (DestinationId, Arc<Semaphore>)>) -> Self {
-        let mut held = HashMap::new();
+        let mut held = HashMap::default();
         held.extend(limits);
         Self { limits: held }
     }
