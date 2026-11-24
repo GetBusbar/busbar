@@ -867,6 +867,6 @@ mod tests;
 #[path = "tests/head_cell_tests.rs"]
 mod head_cell_tests;
 
-#[cfg(all(test, feature = "loom-model"))]
+#[cfg(all(test, feature = "loom"))]
 #[path = "tests/head_cell_loom.rs"]
 mod head_cell_loom;

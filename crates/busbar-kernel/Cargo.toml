@@ -67,7 +67,7 @@ rustls-pki-types = { workspace = true }
 
 [features]
 openapi-schema = ["dep:schemars"]
-loom-model = ["dep:loom"]
+loom = ["dep:loom"]
 # Never on in a normal build; dependents enable it from [dev-dependencies].
 test-support = ["busbar-kernel-identity/test-support", "busbar-contract/test-seal"]
 # Default off: `timeit!` expands to `()`.
