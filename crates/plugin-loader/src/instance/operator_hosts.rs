@@ -626,6 +626,7 @@ pub(crate) fn introduced_host(
     settled: &Value,
     opaque: &[&str],
     refs: &[&str],
+    _core_written: &[(&str, &str)],
 ) -> Option<String> {
     let opaque: Vec<Vec<String>> = opaque.iter().filter_map(|p| tokens(p)).collect();
     let refs: Vec<Vec<String>> = refs.iter().filter_map(|p| tokens(p)).collect();
