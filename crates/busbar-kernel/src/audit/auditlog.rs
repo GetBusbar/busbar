@@ -385,6 +385,7 @@ fn entry_of(
 /// plane declares.
 pub const AUDIT_ACTIONS: &[&str] = &[
     "adjust",
+    "admin.audit_cursor_refused",
     "admin.auth_throttled",
     "admin.egress",
     "admin.forbidden",

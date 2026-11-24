@@ -1892,7 +1892,7 @@ fn n_bad_cursors_in_a_window_are_one_row_and_a_count_of_n() {
     assert_eq!(rows[0].0, REFUSED_ACTION);
     assert_eq!(rows[0].2, "rejected");
     assert_eq!(
-        rows[0].3, "key:alice",
+        rows[0].3, "key:n-bad",
         "the subject is the presenting principal"
     );
 }

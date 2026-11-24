@@ -392,6 +392,9 @@ pub fn refuse_bad_signature(principal: &str) {
     refuse_into(&REFUSALS, ring_sink, principal, now_secs());
 }
 
+/// One audit row per principal per this window; the rest are counted.
+const REFUSAL_WINDOW_SECS: u64 = 60;
+
 type RefusalGate = std::sync::Mutex<crate::auth::login_limits::node::AuditGate>;
 
 /// The node's gate over cursor-refusal audit rows.
@@ -414,7 +417,22 @@ pub(crate) fn refuse_into(
     principal: &str,
     now: u64,
 ) {
-    let _ = (gate, sink, principal, now);
+    metrics::counter!(crate::snapshot::AUDIT_CURSOR_REFUSED_TOTAL, "reason" => BAD_SIGNATURE)
+        .increment(1);
+    let decision = gate.lock().unwrap_or_else(|e| e.into_inner()).admit(
+        REFUSED_ACTION,
+        principal,
+        REFUSAL_WINDOW_SECS,
+        now,
+    );
+    if decision.record {
+        sink(
+            REFUSED_ACTION,
+            "audit",
+            crate::audit_ring::OUTCOME_REJECTED,
+            principal,
+        );
+    }
 }
 
 /// The bytes the tag covers: the scope, length-prefixed, then the body.
@@ -496,8 +514,17 @@ impl CursorKeys {
     /// [`bad_signature`] under these keys.
     #[must_use]
     pub fn bad_signature(&self, text: &str, scope: &str) -> bool {
-        let _ = (text, scope);
-        false
+        if 3 + text.len() > KEY_MAX {
+            return false;
+        }
+        let Ok(bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(text) else {
+            return false;
+        };
+        let Some(at) = bytes.len().checked_sub(TAG) else {
+            return false;
+        };
+        let (body, tag) = bytes.split_at(at);
+        !self.verifies(&tagged(scope, body), tag)
     }
 
     /// [`decode`] under these keys.

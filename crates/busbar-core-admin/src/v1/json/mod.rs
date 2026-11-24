@@ -105,7 +105,7 @@ impl AdminTransport for JsonV1 {
             .route("/ledger/recovery/resolve", post(crate::recovery::resolve))
             .route("/usage", get(get_usage))
             .route("/config", get(get_config))
-            .route("/audit", get(get_audit))
+            .route("/audit", get(get_audit_for))
             .route(PATH_CONFIG_VALIDATE, post(validate_config))
             .route("/config/tree", get(config_tree::get))
             .route("/config/versions", get(list_config_versions))
