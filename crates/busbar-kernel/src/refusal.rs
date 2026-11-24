@@ -50,7 +50,7 @@ pub trait RefusalMap: Send + Sync + 'static {
     /// A refusal core itself decided (no credential, rate, budget, no route, replay, trust, connect).
     fn for_core(&self, route: u32, code: u32) -> ClientRefusal;
     /// Any port error of any kind: FAILED keeps its F_* code (F_INTERNAL when not generic), a CallError is
-    /// F_TIMEOUT (deadline) or F_INTERNAL; a REFUSED keeps a core-vocabulary code and is F_INTERNAL otherwise.
+    /// F_TIMEOUT (deadline), F_UNAVAILABLE 503 for an open plugin instance (Quarantined), or F_INTERNAL; a REFUSED keeps a core-vocabulary code and is F_INTERNAL otherwise.
     fn for_port(&self, route: u32, e: &PortError) -> ClientRefusal;
 }
 
@@ -91,6 +91,38 @@ fn failed_refusal(code: u32) -> ClientRefusal {
         code,
         text: Cow::Borrowed(text),
     }
+}
+
+/// PLUGIN-FAULT-POLICY v3 N7: a plugin instance the request needs is open (its breaker cools down): temporarily
+/// unavailable, 503 F_UNAVAILABLE in core's words, never the 502 of a failed request. The plane driver adds
+/// `Retry-After` ([`open_plane_retry_after`]).
+fn open_instance_refusal() -> ClientRefusal {
+    ClientRefusal {
+        status: 503,
+        code: F_UNAVAILABLE,
+        text: Cow::Borrowed("the service is temporarily unavailable"),
+    }
+}
+
+/// PLUGIN-FAULT-POLICY v3 N7: where the remaining cooldown of an open plane instance comes from (whole seconds;
+/// None = none is open). The root installs it from the plugin breakers (one atomic load, no lock); a second
+/// installation is ignored. Read only when an open instance's refusal is built, never on a served request.
+static OPEN_PLANE_COOLDOWN: std::sync::OnceLock<fn() -> Option<u64>> = std::sync::OnceLock::new();
+
+/// Install where an open plane instance's remaining cooldown is read.
+pub fn set_open_plane_cooldown(source: fn() -> Option<u64>) {
+    let _ = OPEN_PLANE_COOLDOWN.set(source);
+}
+
+/// The `Retry-After` seconds of an open instance's 503: the open plane's remaining cooldown, at least 1 (a cooldown
+/// that just passed, or none installed, retries in a second).
+pub(crate) fn open_plane_retry_after() -> u32 {
+    let left = OPEN_PLANE_COOLDOWN
+        .get()
+        .and_then(|source| source())
+        .unwrap_or(0)
+        .max(1);
+    u32::try_from(left).unwrap_or(u32::MAX)
 }
 
 /// 400..=499 as the hook stated it, else 403 (today's hook rule).
@@ -209,6 +241,7 @@ impl RefusalMap for CoreRefusals {
             PortError::Failed { code, .. } => failed_refusal(*code),
             PortError::Refused { code, .. } => self.refused(route, *code),
             PortError::Call(CallError::Deadline) => failed_refusal(F_TIMEOUT),
+            PortError::Call(CallError::Quarantined) => open_instance_refusal(),
             PortError::Call(_) => failed_refusal(F_INTERNAL),
         }
     }

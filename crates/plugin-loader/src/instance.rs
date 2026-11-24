@@ -2479,6 +2479,10 @@ pub struct SlotTable {
     breaker_cfgs: Mutex<Option<breaker::BreakerCfgs>>,
     /// Each store instance's background probe, by (slot, epoch). Locked only while `cold` is held.
     store_probers: Mutex<Vec<(u32, u32, breaker::StoreProber)>>,
+    /// Per kind (`KindCode::ALL` order): the latest Unix second a cooldown of its open or probing instances ends (0 =
+    /// none open), written under `cold` at every transition and release, read with one load and no lock when a
+    /// refusal states its `Retry-After` ([`SlotTable::open_cooldown`]).
+    open_until: [std::sync::atomic::AtomicU64; KindCode::ALL.len()],
 }
 
 impl Default for SlotTable {
@@ -2501,6 +2505,7 @@ impl SlotTable {
             tended: Mutex::new(Vec::new()),
             breaker_cfgs: Mutex::new(None),
             store_probers: Mutex::new(Vec::new()),
+            open_until: core::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -2664,10 +2669,14 @@ impl SlotTable {
         if e.epoch.load(Ordering::Relaxed) != epoch {
             return;
         }
+        let kind = e.record.load_full().map(|rec| rec.kind);
         e.cell.store(None);
         e.record.store(None);
         e.breaker.store(None);
         cold.0.push(slot);
+        if let Some(kind) = kind {
+            self.note_open_until_locked(kind);
+        }
     }
 }
 
