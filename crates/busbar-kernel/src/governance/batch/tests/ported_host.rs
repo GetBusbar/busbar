@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! PORTED from root durability/unit_checkpoint_tests.rs, the host-measurement cases (deleted at
+//! D1; designer CHANGE 14:25 group B4). Nothing in batch/ tested host measurement.
+//!
+//! - :1553: a cancelled measurement bills its LAST accepted snapshot to its original user, once,
+//!   and once across a restart (a fresh node commits nothing again);
+//! - :1671: a system measurement never lands on a user's budget;
+//! - :1759: a lost reply bills once.
+//!
+//! RED until the switch (SW-B3, MONEY-COLD-PATH-SWITCH section 3): `MeasurementRuntime::reserve`
+//! refuses without unit custody (`unit_checkpoints_enabled`), and `released` hands its snapshot to
+//! the unit book, not to the batch seam. After SW-B3 the gate is "governance present" and a
+//! terminal release accrues and tails. These tests run the real measurement runtime with the
+//! seam's capture on and no custody attached (the cold path).
+//!
+//! PATH NOTE for D5: `UnitTarget` moves from governance::unit_checkpoint to governance::selected.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::ported_support::*;
+use crate::governance::batch::seam::{self, Built};
+use crate::governance::batch::{unit_counts, MoneyTail};
+use crate::governance::unit_checkpoint::UnitTarget;
+use crate::host_measurement::{MeasurementBinding, MeasurementContext, MeasurementRuntime};
+use busbar_contract::count::Count;
+use busbar_contract::kinds::codes::KindCode;
+use busbar_contract::services::Caller;
+use busbar_kernel_ledger::cost::RawRateEra;
+
+fn binding(seal: &busbar_contract::caps::KernelSeal) -> MeasurementBinding {
+    MeasurementBinding {
+        caller: Caller::issue(seal, "widget-meter".into(), KindCode::Hook),
+        statement_digest: [3; 32],
+        classes: vec!["widgets".into(), "gadgets".into()],
+    }
+}
+
+/// Every tail the seam built, merged: the measurement's money, whatever event it rode.
+fn merged(built: Vec<Built>) -> MoneyTail {
+    let mut money = MoneyTail::new();
+    for Built { tail, .. } in built {
+        let tail = tail.expect("the tail was built");
+        for (key, delta) in tail.cells() {
+            money.add_cell(key.clone(), *delta).expect("sums");
+        }
+        for (identity, delta) in tail.meters() {
+            money
+                .add_meter(identity.clone(), delta.clone())
+                .expect("sums");
+        }
+    }
+    money
+}
+
+/// Unit `unit` admitted on the rig, and its chain as measurement targets.
+fn user_targets(r: &Rig, unit: u64) -> Vec<UnitTarget> {
+    let charge = admit(r, unit, LANE);
+    buckets_of(&charge)
+        .into_iter()
+        .map(|(bucket, window)| UnitTarget {
+            bucket,
+            window,
+            group: None,
+        })
+        .collect()
+}
+
+fn whole(n: u64) -> i128 {
+    Count::from(n).micros()
+}
+
+/// One cancelled measurement of the rig's key: snapshots 5 widgets, then 8 widgets and 1 gadget.
+async fn cancelled_measurement(r: &Rig) -> (MoneyTail, Vec<UnitTarget>) {
+    let seal = crate::seal::acquire();
+    let capture = seam::capture();
+    let targets = user_targets(r, 7);
+    let _ = capture.take();
+    let runtime = MeasurementRuntime::new(&seal, r.g.clone(), 4).expect("a runtime");
+    let context = MeasurementContext::request(
+        &seal,
+        7,
+        KEY.into(),
+        GROUP.into(),
+        targets.clone(),
+        NOW,
+        RawRateEra::default(),
+    )
+    .expect("a request origin");
+    let op = runtime
+        .reserve(&seal, binding(&seal), &context, 1)
+        .expect("the cold path meters without unit custody (SW-B3)");
+    op.capture(1, [(0, Count::from(5u64))]).expect("revision 1");
+    op.capture(2, [(0, Count::from(8u64)), (1, Count::ONE)])
+        .expect("revision 2");
+    // The cancel: the invocation is released as terminal.
+    op.released(true);
+    let money = merged(capture.take());
+    op.released(true);
+    assert!(
+        capture.take().is_empty(),
+        "a second release bills nothing more"
+    );
+    (money, targets)
+}
+
+#[tokio::test]
+async fn a_cancelled_measurement_bills_its_last_snapshot_to_its_user_once_across_a_restart() {
+    let r = rig().await;
+    let (money, targets) = cancelled_measurement(&r).await;
+    let counts = unit_counts(&money);
+    for target in &targets {
+        assert_eq!(
+            counts.get(&(target.bucket.clone(), target.window)),
+            Some(&BTreeMap::from([
+                ("widgets".to_string(), whole(8)),
+                ("gadgets".to_string(), whole(1)),
+            ])),
+            "bucket {}: the last accepted snapshot, once",
+            target.bucket
+        );
+    }
+    let mut first = Node::fresh(&r.store, 51);
+    assert_eq!(
+        first.flush(std::slice::from_ref(&money)).await.unwrap(),
+        Flushed::Applied
+    );
+    drop(first);
+    let mut restarted = Node::fresh(&r.store, 52);
+    assert_eq!(restarted.flush(&[]).await.unwrap(), Flushed::Applied);
+    for target in &targets {
+        let held = stored_at(&r.store, &target.bucket, target.window).await;
+        let widgets: i128 = held
+            .iter()
+            .filter(|(cell, _)| {
+                cell.counter
+                    == crate::off_path::governance::persistence::node_cells::Counter::Unit(
+                        "widgets".into(),
+                    )
+            })
+            .map(|(_, n)| *n)
+            .sum();
+        assert_eq!(widgets, whole(8), "bucket {}: once", target.bucket);
+    }
+}
+
+#[tokio::test]
+async fn a_system_measurement_never_lands_on_a_user_budget() {
+    let r = rig().await;
+    let seal = crate::seal::acquire();
+    let capture = seam::capture();
+    let users: BTreeSet<String> = user_targets(&r, 8)
+        .into_iter()
+        .map(|target| target.bucket)
+        .collect();
+    let _ = capture.take();
+    let runtime = MeasurementRuntime::new(&seal, r.g.clone(), 4).expect("a runtime");
+    let context = MeasurementContext::system(&seal, NOW, RawRateEra::default());
+    let op = runtime
+        .reserve(&seal, binding(&seal), &context, 1)
+        .expect("the cold path meters without unit custody (SW-B3)");
+    op.capture(1, [(0, Count::from(9u64))]).expect("revision 1");
+    op.released(true);
+    let money = merged(capture.take());
+    let touched: BTreeSet<String> = money.cells().map(|(key, _)| key.bucket.clone()).collect();
+    assert!(
+        touched.is_disjoint(&users),
+        "a system measurement moved a user's budget: {touched:?}"
+    );
+    assert!(
+        money.meters().all(|(identity, _)| identity.common.0 != KEY),
+        "a system measurement is never metered to a user's key"
+    );
+}
+
+#[tokio::test]
+async fn a_measurement_whose_commit_reply_is_lost_bills_once() {
+    let r = rig().await;
+    let (money, targets) = cancelled_measurement(&r).await;
+    let (store, faults) = fault_store().await;
+    let mut node = Node::fresh(&store, 53);
+    faults.script([Reply::Lost]);
+    assert_eq!(
+        node.flush(std::slice::from_ref(&money)).await.unwrap(),
+        Flushed::Unknown
+    );
+    let decided = node.flush(&[]).await.unwrap();
+    assert!(matches!(
+        decided,
+        Flushed::Applied | Flushed::AppliedByHeadRead
+    ));
+    for target in &targets {
+        assert_eq!(
+            stored_at(&store, &target.bucket, target.window).await,
+            of_bucket(&expected(std::slice::from_ref(&money)), &target.bucket)
+                .into_iter()
+                .filter(|(cell, _)| cell.window == target.window)
+                .collect::<BTreeMap<_, _>>(),
+            "bucket {}: billed once",
+            target.bucket
+        );
+    }
+}
