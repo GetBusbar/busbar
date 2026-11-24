@@ -1239,7 +1239,7 @@ async fn native_correction_restart() {
 }
 #[tokio::test]
 async fn a_store_amendment_replays_the_sealed_card_and_projects_exact_sparse_rates() {
-    use busbar_kernel::config::{card::RateCardFields, RateEntryCfg};
+    use busbar_kernel::config::{rate_card::RateCardFields, RateEntryCfg};
     use busbar_kernel_ledger::cost::{Author, ClassPrice, LaneClass, UnitRate};
     use std::collections::BTreeMap;
 
@@ -1325,7 +1325,7 @@ async fn a_store_amendment_replays_the_sealed_card_and_projects_exact_sparse_rat
     let snapshot = restarted.rate_card_store().unwrap().stored().await.unwrap();
     let rows = busbar_core_admin::v1::rate_history::entries(&snapshot);
     let amendment = rows.iter().find(|entry| entry.author == "amend").unwrap();
-    let card = &amendment.card;
+    let card = &amendment.rate_card;
     let flat = card.cards.iter().find(|card| card.plane.is_none()).unwrap();
     let plane = card
         .cards

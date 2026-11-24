@@ -499,7 +499,7 @@ impl RootHistory {
                 .effective_until
                 .ok_or_else(|| AmendRefused::Store("an amend must name its end".to_string()))?;
             let original = store_base.ok_or(AmendRefused::NoSolePriceTable)?;
-            let mut rate_card = original.card;
+            let mut rate_card = original.rate_card;
             cells_onto(&mut rate_card, &correction.cells);
             if let Some(fee) = correction.fee {
                 match &correction.fee_plane {
