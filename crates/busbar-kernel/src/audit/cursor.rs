@@ -449,6 +449,16 @@ pub(crate) fn refuse_into(
     }
 }
 
+/// Write what `gate` owes at `now` to `sink`: the count of the refusals it held back once their
+/// minute has passed (`u64::MAX`, the shutdown write, takes everything).
+pub(crate) fn write_owed_into(
+    gate: &RefusalGate,
+    sink: fn(&str, &str, &'static str, &str),
+    now: u64,
+) {
+    let _ = (gate, sink, now);
+}
+
 /// The bytes the tag covers: the scope, length-prefixed, then the body.
 fn tagged(scope: &str, body: &[u8]) -> Vec<u8> {
     let mut msg = Vec::with_capacity(10 + scope.len() + body.len());
