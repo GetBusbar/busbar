@@ -2150,14 +2150,21 @@ enum Write {
     Delete(u32),
     /// A COMMIT of one REC_PUT carrying these flags.
     Commit(u32),
-    /// One RENDEZVOUS per flag word, in order, each with an SDP description.
+    /// One RENDEZVOUS per flag word, in order, each with an opaque description.
     Rendezvous(&'static [u32]),
 }
 
-/// The fixture plane, answering its request with one record write.
-struct WritingCalls(PlaneCalls, Write);
+/// The fixture plane, answering its request with one record write, on a route whose media rule is the third.
+struct WritingCalls(
+    PlaneCalls,
+    Write,
+    crate::plane_driver::port_session::MediaRule,
+);
 impl crate::plane_driver::port_session::Calls for WritingCalls {
     type Session = ();
+    fn route_media(&self, _: u32) -> crate::plane_driver::port_session::MediaRule {
+        self.2
+    }
     fn resource_scoped(&self, route: u32) -> bool {
         self.0.resource_scoped(route)
     }
@@ -2336,48 +2343,73 @@ async fn native_data_record_writes_must_be_caller_scoped() {
     }
 }
 
-/// A DATA request's RENDEZVOUS (the realtime call's SDP door): the caller's one offer (RV_ACCEPT) is
-/// taken and held by the pending screen until admission; an RV_REMOTE with no accept before it, a
-/// second accept, and any other flag word end the session before anything is admitted.
+/// A DATA request's RENDEZVOUS on a route that declares D_ROUTE_MEDIA (one accept, its mirrored remote leg):
+/// the caller's one offer (RV_ACCEPT) is taken and held by the pending screen until admission. An RV_REMOTE
+/// with no leg mirroring the accepted offer (none is opened here), one with no accept before it, a second
+/// accept, and any other flag word end the session before anything is admitted. Its undeclared twin takes no
+/// offer at all: media sessions are declared, with no fallback.
 #[tokio::test]
 async fn native_data_rendezvous_is_one_accepted_offer() {
-    use busbar_plugin_abi::plane::{RV_ACCEPT, RV_REMOTE};
+    use crate::plane_driver::port_session::MediaRule;
+    use busbar_plugin_abi::plane::{MS_MIRROR_ONLY, MS_REMOTE, RV_ACCEPT, RV_REMOTE};
     const VERIFIED: bool = false;
-    for (write, anonymous, outcome) in [
+    let declared = MediaRule::Declared(busbar_ports::plane::RouteMedia {
+        accepts: 1,
+        flags: MS_REMOTE | MS_MIRROR_ONLY,
+    });
+    for (write, media, outcome) in [
         (
             Write::Rendezvous(&[RV_ACCEPT]),
-            VERIFIED,
+            declared,
             DataOutcome::Taken,
         ),
         (
             Write::Rendezvous(&[RV_ACCEPT, RV_REMOTE]),
-            VERIFIED,
-            DataOutcome::Taken,
+            declared,
+            DataOutcome::NotDriven,
         ),
         (
             Write::Rendezvous(&[RV_REMOTE]),
-            VERIFIED,
+            declared,
             DataOutcome::NotDriven,
         ),
         (
             Write::Rendezvous(&[RV_ACCEPT, RV_ACCEPT]),
-            VERIFIED,
+            declared,
             DataOutcome::NotDriven,
         ),
-        (Write::Rendezvous(&[0]), VERIFIED, DataOutcome::NotDriven),
+        (Write::Rendezvous(&[0]), declared, DataOutcome::NotDriven),
         (
             Write::Rendezvous(&[RV_ACCEPT | RV_REMOTE]),
-            VERIFIED,
+            declared,
+            DataOutcome::NotDriven,
+        ),
+        // The undeclared twin.
+        (
+            Write::Rendezvous(&[RV_ACCEPT]),
+            MediaRule::Closed,
             DataOutcome::NotDriven,
         ),
     ] {
-        written_on_a_data_unit(write, anonymous, outcome).await;
+        written_on_a_data_unit_under(write, VERIFIED, outcome, media).await;
     }
 }
 
 /// One DATA request whose plane answers with `write`, admitted as the anonymous caller when
-/// `anonymous`: the session ends as `outcome` names; either way nothing runs.
+/// `anonymous`: the session ends as `outcome` names; either way nothing runs. Its route declares no
+/// media session.
 async fn written_on_a_data_unit(write: Write, anonymous: bool, outcome: DataOutcome) {
+    use crate::plane_driver::port_session::MediaRule;
+    written_on_a_data_unit_under(write, anonymous, outcome, MediaRule::Closed).await;
+}
+
+/// [`written_on_a_data_unit`] on a route whose media rule is `media`.
+async fn written_on_a_data_unit_under(
+    write: Write,
+    anonymous: bool,
+    outcome: DataOutcome,
+    media: crate::plane_driver::port_session::MediaRule,
+) {
     // One fixture per request: a replayed request would be refused before the plane is asked.
     // `anonymous`: the open chain (`auth.chain: []`) admits the request as the anonymous principal.
     let f = fixture_of(true, false, Vec::new(), anonymous);
@@ -2393,7 +2425,7 @@ async fn written_on_a_data_unit(write: Write, anonymous: bool, outcome: DataOutc
     let mut allocation = NativeDataAllocation::register(authorized).unwrap();
     let audit = audit_custody(&mut allocation);
     let pending = Arc::new(allocation.into_pending(|_| panic!("no money is asked here")));
-    let calls = WritingCalls(PlaneCalls(AtomicUsize::new(0), false), write);
+    let calls = WritingCalls(PlaneCalls(AtomicUsize::new(0), false), write, media);
     let effects = DataEffects(&pending);
     let withheld = pending.withheld();
     let begun = pending

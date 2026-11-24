@@ -80,6 +80,8 @@ busbar-ports = { path = "../../crates/busbar-ports" }
 # provisioning have somewhere to live that is not a unit and not a plane.
 busbar-kernel = { path = "../../crates/busbar-kernel", default-features = false }
 busbar-contract = { path = "../../crates/busbar-contract" }
+# Named only to turn on the facade's `dtls` feature from this crate's default features (DATAGRAM-CARRIER design section 9).
+busbar-crypto = { path = "../../crates/busbar-crypto" }
 # The seven kernel workflow crates (#36).
 busbar-kernel-identity = { path = "../../crates/busbar-kernel-identity" }
 busbar-kernel-ledger = { path = "../../crates/busbar-kernel-ledger" }
@@ -201,6 +203,10 @@ close_fds = { workspace = true }
 tikv-jemallocator = { workspace = true, features = ["disable_initial_exec_tls"] }
 
 [features]
+# DTLS (busbar-crypto `dtls`): the root crates turn it on, never a library crate. A private backend
+# without DTLS items builds with `--no-default-features`.
+default = ["dtls"]
+dtls = ["busbar-crypto/dtls"]
 # The harness build (never shipped): HARNESS-SIGN's first-party key hook and `--store-kit`.
 test-harness = ["busbar-kernel/store-kit"]
 openapi-schema = ["busbar-kernel/openapi-schema", "busbar-core-admin/openapi-schema"]
@@ -553,6 +559,14 @@ busbar-contract = { path = "../../crates/busbar-contract", features = ["test-sea
 proc-macro2 = { workspace = true }
 syn = { workspace = true }
 busbar-migrate = { path = "../../crates/busbar-migrate", features = ["counted"] }
+# tests/e2e_support/caller.rs: a real WebRTC far end (browser caller, provider peer) on the media stack the
+# webrtc image links, at the same pins and features (the [patch.crates-io] fork rows below). Its DTLS is dimpl
+# (the in-tree patch row) behind str0m's own provider values, with no backend feature: every primitive is
+# busbar_contract::crypto. sctp-proto, without `rand`, is named only to point its draws at the same fill.
+str0m = { version = "=0.24.1", default-features = false }
+str0m-proto = { version = "=0.7.0", default-features = false }
+sctp-proto = { version = "=0.10.8", default-features = false }
+dimpl = { version = "=0.7.6", default-features = false }
 
 # The root tests' counting allocator (UNSAFE-MIN §4.4, 4793e7b460). Not tikv-jemalloc-ctl: the distribution
 # graph carries no `paste` (f47845ac8b); the root tests read allocations through this allocator.
@@ -746,13 +760,13 @@ busbar-plane-agents = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
 # xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
 # A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.
-busbar-plane-streams = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "9255d62b467a72ce72888bee697f85426e4d5c3d" }
+busbar-plane-streams = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "8c37424e02e505b64e50f51bbe37f692a8f4f673" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
 # (`cargo build -p busbar-plane-streams-plugin`), so the dropped door is compiled against the host's
 # busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
 # lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
 # leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
-busbar-plane-streams-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "9255d62b467a72ce72888bee697f85426e4d5c3d" }
+busbar-plane-streams-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "8c37424e02e505b64e50f51bbe37f692a8f4f673" }
 arc-swap = "1"
 foldhash = "0.2"
 async-trait = "0.1"
@@ -1005,6 +1019,11 @@ is = { git = "https://github.com/MattJackson/str0m", rev = "245700604d971660eaa5
 # The data channel stack's random source (busbar-transport-webrtc#9): sctp-proto without its default `rand`, the
 # revision the webrtc repository's own manifest carries (crates.io 0.10.8 has no host fill: `set_fill`).
 sctp-proto = { git = "https://github.com/MattJackson/sctp-proto", rev = "660c47ff8244567b0ea215feffe7a80b9b657987" }
+# DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.7.6 as published plus one change, every random byte (handshake
+# Random, cookie secret, GCM explicit nonce, timer jitter, certificate serial) drawn through the crypto provider's
+# SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. Carried in-tree until it moves to
+# a fork under the owner's account; it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
+dimpl = { path = "../../third_party/dimpl" }
 
 [profile.dev]
 # The assembled distribution links every first-party plugin into one `busbar` test executable.

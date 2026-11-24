@@ -75,6 +75,8 @@ config: |
     insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
     models:
       m-rt: { provider: rt }
+    routes:
+      "2": { media: { listen: "127.0.0.1" } }
     session:
       model: m-rt
   tools:

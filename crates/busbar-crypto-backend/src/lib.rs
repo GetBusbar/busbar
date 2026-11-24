@@ -14,6 +14,8 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 mod aead;
+#[cfg(feature = "tls")]
+mod dtls;
 mod ecdh;
 mod hash;
 mod legacy_impl;
@@ -28,6 +30,8 @@ pub mod testing;
 mod tls;
 
 pub use aead::{aes_block_encrypt, aes_ctr, Aes128Gcm, Aes256Gcm};
+#[cfg(feature = "tls")]
+pub use dtls::{dtls_provider, dtls_self_signed, DtlsCert};
 pub use ecdh::ecdh_p256;
 pub use hash::{sha256, sha256_checked, sha384, sha512, Sha256State};
 pub use mac::{ct_eq, hmac_sha256, hmac_sha256_verify, hmac_sha384, hmac_sha512, HmacSha256Key};
@@ -48,6 +52,15 @@ pub use tls::{
 /// `aes_ctr::apply`, `ecdsa_p384`, the SPKI verification forms and
 /// `ed25519::SigningKey::from_pkcs8`.
 pub const API: u32 = 4;
+
+/// The DTLS growth beside the backend contract (not part of [`API`]): this backend's
+/// [`dtls_provider`], [`dtls_self_signed`] and [`DtlsCert`], on third_party/dimpl, whose every random
+/// byte is drawn through the provider's `SecureRandom`, which this backend backs with its DRBG
+/// (core #288). Only the facade's `dtls` feature reads it (its own pinned contract block); a backend
+/// without DTLS states nothing and builds the facade without that feature.
+/// 1: the provider, the per-session certificate and its `der` and `handle`.
+#[cfg(feature = "tls")]
+pub const DTLS_API: u32 = 1;
 
 /// Whether a plugin that brings its own crypto (stamp `crypto = "external"`) may load under this
 /// backend. Required, with no default (IF §5.2 round 13): a backend that never states it fails the

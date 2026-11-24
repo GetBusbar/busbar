@@ -55,14 +55,18 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         "auth_instances":{"type":"array","items":{"type":"string"},"minItems":1,"uniqueItems":true},
         "audience":{"type":"string","format":"uri"},
         "allow_unread_output":{"type":"boolean","default":false,
-            "description":"Permit explicitly declared unread output on this route. Stated text is still screened; missing OUTPUT without OUTPUT_UNREAD is refused."}
+            "description":"Permit explicitly declared unread output on this route. Stated text is still screened; missing OUTPUT without OUTPUT_UNREAD is refused."},
+        "media":{"type":"object","additionalProperties":false,"required":["listen"],
+            "description":"The route's datagram listener: the address each of its media sessions binds its own UDP port on. Absent: the route opens no media session.",
+            "properties":{"listen":{"type":"string",
+                "description":"An IP address with no port (each media session binds port 0 on it)."}}}
     }));
     defs.insert("PlaneRoute".into(), route);
     defs.insert("PlaneRoutes".into(), json!({
         "type":"object","propertyNames":{"pattern":"^[0-9]+$"},
         "additionalProperties":{"$ref":"#/$defs/PlaneRoute"},
         "description":"Core-owned routes under each configured plane instance. Permissions apply only to the named instance and route id.",
-        "x-busbar-runtime-validation":["route ids fit u32; audiences are absolute http(s) resource indicators without fragments"]
+        "x-busbar-runtime-validation":["route ids fit u32; audiences are absolute http(s) resource indicators without fragments; media.listen is an IP address with no port"]
     }));
     // The compact limit scope key is the kind of core's own member set table, never a literal here.
     // Where no plane declares one (`core_table_kind()` is empty) the forms carry no scope key at all:

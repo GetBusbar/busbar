@@ -16,6 +16,7 @@ mod retain_max;
 mod retired_items;
 mod route_charges;
 mod route_issues;
+mod route_media;
 mod route_span;
 mod t_protocol;
 mod transport_declares;
