@@ -78,6 +78,10 @@ pub fn event_row(event: &EngineEvent, node_id: Option<&str>, folded: u64) -> Aud
     }
 }
 
+/// The most transition rows a refusing audit queue holds apart, in order ([`Coalescer`]); the rest are counted into
+/// one summary row per key.
+pub(crate) const TRANSITIONS_HELD_MAX: usize = 1_024;
+
 /// Per (action, instance) state: the second of the last row and the events folded since.
 #[derive(Debug, Default)]
 pub struct Coalescer {
@@ -87,8 +91,8 @@ pub struct Coalescer {
     /// one per key, so this is bounded by the key set.
     held: HashMap<(&'static str, String), (EngineEvent, u64)>,
     /// Transition rows (`engine_transition`) the queue refused, each due on its own, in order: never
-    /// coalesced. Bounded by the transitions a refusing queue meets (each instance moves a few times a
-    /// minute at most: its breaker's cooldown).
+    /// coalesced. At most [`TRANSITIONS_HELD_MAX`]; past it a refused transition folds into its key's one held
+    /// summary row in `held`, which counts it.
     transitions: Vec<EngineEvent>,
 }
 
@@ -130,7 +134,19 @@ impl Coalescer {
     /// Keep a transition row the queue refused, in order and apart from every other: a later transition of the
     /// same instance is never folded into it.
     fn hold_distinct(&mut self, event: EngineEvent) {
-        self.transitions.push(event);
+        if self.transitions.len() < TRANSITIONS_HELD_MAX {
+            self.transitions.push(event);
+            return;
+        }
+        // Full (designer 2A point 8): the row is not kept on its own, and it is not lost either: the first past the
+        // cap is its key's summary row, and every later one is counted into it (`data.coalesced`).
+        let key = (event.action, event.instance.clone().unwrap_or_default());
+        match self.held.get_mut(&key) {
+            Some((_, folded)) => *folded = folded.saturating_add(1),
+            None => {
+                self.held.insert(key, (event, 0));
+            }
+        }
     }
 
     /// Every held row, to be offered again (each with the events folded into it).
