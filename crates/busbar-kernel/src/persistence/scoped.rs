@@ -368,6 +368,48 @@ impl ScopedStore {
             )
             .await
     }
+    /// [`Self::read`], with the store's clock (UNIX seconds) as the store observed it with these
+    /// values, in the same read: the clock [`store_now`] answers, with no round trip of its own. A
+    /// reading from another clock authority than the attachment's is corrupt, never used.
+    pub async fn read_at(
+        &self,
+        keys: &[(&str, &[u8])],
+    ) -> Result<(Vec<Option<Secret<Vec<u8>>>>, u64), Error> {
+        let owner = self.owner()?;
+        let addresses = keys
+            .iter()
+            .map(|(schema, key)| owner.address(schema, &self.key(key)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let count = addresses.len();
+        let info = self.store.info();
+        match self
+            .store
+            .backend()
+            .read(Arc::new(busbar_contract::persistence::Read {
+                dataset: info.dataset,
+                addresses,
+                time: None,
+            }))
+            .await?
+        {
+            busbar_contract::persistence::ReadResult::Values {
+                observed_at,
+                values,
+            } if observed_at.authority == info.clock_authority && values.len() == count => {
+                Ok((values, observed_at.unix_seconds))
+            }
+            _ => Err(Error::Corrupt),
+        }
+    }
+    /// [`Self::get`], with the store's clock observed in the same read ([`Self::read_at`]).
+    pub async fn get_at(
+        &self,
+        schema: &str,
+        key: &[u8],
+    ) -> Result<(Option<Secret<Vec<u8>>>, u64), Error> {
+        let (mut values, at) = self.read_at(&[(schema, key)]).await?;
+        Ok((values.pop().ok_or(Error::Corrupt)?, at))
+    }
     pub async fn put(
         &self,
         schema: &str,
