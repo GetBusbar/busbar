@@ -41,6 +41,10 @@ pub enum DataRefused {
     Binding,
     Cancelled,
     Capacity,
+    /// The request could not pay for its credential lines (`native_keys::HeadCredentials`, the
+    /// head charge): no refusal-table row, the request ends unanswered. Told apart from every
+    /// other [`Self::Capacity`] so only this one is counted as `credential_budget`.
+    UnpaidCredentials,
     Credential,
     Policy,
     /// The key is disabled (refusal row 3): a verified caller, refused 403.
@@ -79,9 +83,12 @@ impl DataRefused {
             Self::NoUpgradeTransport => Some(Refusal::NoUpgradeTransport),
             // A verifier that could not answer is not a denial: 503, never 401 (row 2a).
             Self::Unavailable => Some(Refusal::VerifierUnavailable),
-            Self::Unsupported | Self::Binding | Self::Cancelled | Self::Capacity | Self::Unit => {
-                None
-            }
+            Self::Unsupported
+            | Self::Binding
+            | Self::Cancelled
+            | Self::Capacity
+            | Self::UnpaidCredentials
+            | Self::Unit => None,
         }
     }
 
