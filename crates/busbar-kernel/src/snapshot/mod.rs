@@ -304,6 +304,9 @@ pub const AUDIT_LATE_ROWS_SERVED_TOTAL: &str = "busbar_audit_late_rows_served_to
 /// holds); a presented cursor that is merely malformed is not counted here.
 pub const AUDIT_CURSOR_REFUSED_TOTAL: &str = "busbar_audit_cursor_refused_total";
 pub const EXPORT_DROPPED_TOTAL: &str = "busbar_export_dropped_total";
+/// Export disk-lane faults by instance and fault (`open`, `append`, `retention`, `shift`, `rename`),
+/// counted on every occurrence (`export::disk_faults`).
+pub const EXPORT_DISK_FAULTS_TOTAL: &str = "busbar_export_disk_faults_total";
 pub const EXPORT_CAPTURE_REFUSALS_TOTAL: &str = "busbar_export_capture_refusals_total";
 pub const EXPORT_INTEGRITY_FAILURES_TOTAL: &str = "busbar_export_audit_integrity_failures_total";
 pub const EXPORT_HELD_LINES: &str = "busbar_export_held_lines";
