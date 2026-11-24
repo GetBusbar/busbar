@@ -50,6 +50,7 @@ pub(crate) struct StreamCredit {
 
 impl StreamCredit {
     /// Bytes waiting for the reader.
+    #[cfg(test)]
     pub(crate) const fn held(&self) -> u64 {
         self.held
     }
@@ -164,16 +165,19 @@ impl Credit {
     }
 
     /// The most bytes the session can make the engine hold for one stream.
+    #[cfg(test)]
     pub(crate) const fn stream_bound(&self) -> u32 {
         self.session.stream_window
     }
 
     /// The most bytes the session can make the engine hold over the connection.
+    #[cfg(test)]
     pub(crate) const fn connection_bound(&self) -> u32 {
         self.session.conn_window
     }
 
     /// Bytes standing against the connection window.
+    #[cfg(test)]
     pub(crate) const fn outstanding(&self) -> u64 {
         self.outstanding
     }
