@@ -249,10 +249,14 @@ crate::kind! {
         }
         /// Describe: one billable class this plane may report. unit = UNIT_*. expected_units = the amount
         /// of this class one request is expected to use when the plane states no EXPECT for it (NaN = no
-        /// default: the class is left out of candidate cost recipes). Tail = class text.
+        /// default: the class is left out of candidate cost recipes). Tail = class text. INTERFACE-MOVE row 10:
+        /// flags = UC_* (was a reserved zero). With no flag the class is PRICE-REQUIRED (fail closed): a
+        /// configured lane whose rate card does not price it refuses the configuration at apply.
+        /// UC_PRICE_OPTIONAL: an unpriced class costs nothing at any amount. Judged once, at config apply;
+        /// no request meets an unpriced class after that. Any other bit is DescribeInvalid.
         pub struct UsageClassRec {
             pub unit: u32,
-            pub _r: u32,
+            pub flags: u32,
             pub expected_units: f64,
         }
         /// The outcome of one upstream attempt, stated as a fact for core to decide on (185). verdict =
@@ -1206,6 +1210,8 @@ crate::kind! {
             UR_UNREADABLE: u8 = 1;
             UR_TRUNCATED: u8 = 2;
             UNIT_COUNT: u32 = 1;
+        /// UsageClassRec.flags (INTERFACE-MOVE row 10): the class may stay unpriced (it then costs nothing).
+            UC_PRICE_OPTIONAL: u32 = 1;
         /// 2 was UNIT_TOKENS: retired. A plane states every counted class as UNIT_COUNT and names a total of some of
         /// them with D_UNIT_SUM; a describe stating unit 2 is refused. Never reused.
             UNIT_BYTES: u32 = 3;

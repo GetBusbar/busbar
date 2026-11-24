@@ -92,6 +92,9 @@ pub struct PlaneDescribe {
     /// is decoded, so a session that freezes its declaration shares them and copies none.
     pub usage_classes: Arc<[UsageClass]>,
     pub attempt_classes: Arc<[Box<str>]>,
+    /// INTERFACE-MOVE row 10: the declared usage classes that state UC_PRICE_OPTIONAL (they may stay unpriced
+    /// and then cost nothing); every other declared class is price-required, judged once at config apply.
+    pub price_optional: Vec<Box<str>>,
     pub tick_s: Option<u64>,
     /// D_ADMIN_OPENAPI: the OpenAPI fragment of the ROUTE_ADMIN routes, for K8's admin document merge (round 8).
     pub admin_openapi: Option<Box<str>>,
@@ -401,13 +404,16 @@ pub fn decode_describe(
                 let (u, tail) = rec.pod_tail::<p::UsageClassRec>().map_err(|_| bad)?;
                 let class = class_text(tail).map_err(|_| bad)?;
                 let e = u.expected_units;
-                if u._r != 0
+                if u.flags & !p::UC_PRICE_OPTIONAL != 0
                     || !(p::UNIT_COUNT..=p::UNIT_CHARACTERS).contains(&u.unit)
                     || p::RETIRED_VALUES.contains(&("UNIT_TOKENS", u.unit))
                     || !(e.is_nan() || (e.is_finite() && e >= 0.0))
                     || usage_classes.iter().any(|x| *x.class == *class)
                 {
                     return Err(bad);
+                }
+                if u.flags & p::UC_PRICE_OPTIONAL != 0 {
+                    d.price_optional.push(class.into());
                 }
                 usage_classes.push(UsageClass {
                     class: class.into(),
@@ -3980,7 +3986,7 @@ mod tests {
         r.put_text(t::D_PROVIDER_PROTOCOL, "word-a").unwrap();
         let class = p::UsageClassRec {
             unit: p::UNIT_COUNT,
-            _r: 0,
+            flags: 0,
             expected_units: f64::NAN,
         };
         r.put_pod_tail(t::D_USAGE_CLASS, &class, b"tokens.in")
@@ -4015,7 +4021,7 @@ mod tests {
             route(&mut r, 1, POST, 0, p::CALLER_HOLDER, "/v1/chat");
             let class = p::UsageClassRec {
                 unit,
-                _r: 0,
+                flags: 0,
                 expected_units: f64::NAN,
             };
             r.put_pod_tail(t::D_USAGE_CLASS, &class, b"tokens.in")
