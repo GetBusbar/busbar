@@ -63,13 +63,15 @@ crate::kind! {
         /// Row 21 (INTERFACE-MOVE, designer 2 14:00 (a)-(h), Q5 14:18). The head of one audit batch, the first
         /// record of a `deliver` on STREAM_AUDIT, followed by one TEXT record per line in position order, each the
         /// line exactly as `/audit/range` publishes it (the same JSON envelope; the line carries its own `hash`).
-        /// `node` = the stable node identity; `first..=last` = the batch's positions (from 1, contiguous: `lines`
+        /// `node` = the ONE stable node identity at its full width (W2: the 128-bit id kept in the data dir,
+        /// NODE-IDENTITY; never a truncated form; it alone keys the chain, so two deployments on one sink never
+        /// collide); `first..=last` = the batch's positions (from 1, contiguous: `lines`
         /// = last - first + 1); `prev_hash` = the hash of the line at `first - 1` (all zero at position 1);
         /// `last_hash` = the hash of the line at `last`, the batch's commitment (there is no separate batch hash:
         /// the last line is a signed stamp and its hash commits to every line before it). Core finished the chain
         /// before the batch left; the exporter stores the lines opaque and alters none.
         pub struct AuditBatchRec {
-            pub node: u64,
+            pub node: [u8; 16],
             pub first: u64,
             pub last: u64,
             pub prev_hash: [u8; 32],
@@ -79,7 +81,7 @@ crate::kind! {
         /// repeats the batch's (node, last, last_hash); in AUDIT_GAP and AUDIT_HEAD it is the head the exporter
         /// holds (position 0 with an all-zero hash = it holds nothing for `node`).
         pub struct AuditMarkRec {
-            pub node: u64,
+            pub node: [u8; 16],
             pub position: u64,
             pub hash: [u8; 32],
         }

@@ -76,11 +76,12 @@ pub enum Delivered {
     },
 }
 
-/// Row 21. A position on one node's audit chain: `hash` = the hash of the line at `position` (position 0 with an
+/// Row 21. A position on one node's audit chain (`node` = the 128-bit stable node identity, W2): `hash` = the
+/// hash of the line at `position` (position 0 with an
 /// all-zero hash = nothing held).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuditMark {
-    pub node: u64,
+    pub node: [u8; 16],
     pub position: u64,
     pub hash: [u8; 32],
 }
@@ -98,7 +99,7 @@ pub struct AuditBounds {
 /// or [`AuditAnswer::Append`] is made durable, and a retry hands the same value (the same bytes).
 #[derive(Clone, Copy, Debug)]
 pub struct AuditBatch<'a> {
-    pub node: u64,
+    pub node: [u8; 16],
     pub first: u64,
     pub last: u64,
     pub prev_hash: [u8; 32],
