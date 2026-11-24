@@ -229,6 +229,20 @@ impl DatagramAudit for ChainAudit {
         });
     }
 
+    fn targets_refused_unjudged(&self, route: u32, count: u64) {
+        (self.sink)(AuditRowInput {
+            action: "datagram_targets_refused_unjudged".into(),
+            resource: self.resource(),
+            outcome: "rejected".into(),
+            principal: "busbar".into(),
+            kind: Some("plane".into()),
+            instance: Some(self.instance.to_string()),
+            severity: "warning".into(),
+            message: format!("route={route} refused_unjudged={count}"),
+            ..Default::default()
+        });
+    }
+
     fn fingerprint_mismatch(&self, route: u32) {
         (self.sink)(AuditRowInput {
             action: "dtls_fingerprint_mismatch".into(),

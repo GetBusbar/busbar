@@ -63,6 +63,10 @@ const SECURITY_RECORD: std::ops::RangeInclusive<u8> = 20..=63;
 /// received from it on this session.
 pub const REFLECTION_FACTOR: u64 = 3;
 
+/// The most `datagram_target_denied` rows one session writes. Past it every PATH_TARGET is refused without being
+/// judged (the judge writes a row per refusal), counted, and the count is one closing row when the session ends.
+const DENIED_ROWS: usize = 64;
+
 /// Which side of the rendezvous a session is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -324,6 +328,12 @@ pub struct DatagramSession {
     paths: Paths,
     /// Far addresses the egress judge refused: never a path, never a byte.
     denied: Vec<SocketAddr>,
+    /// The `datagram_target_denied` rows this session caused (at most [`DENIED_ROWS`]).
+    denial_rows: usize,
+    /// PATH_TARGETs refused unjudged past [`DENIED_ROWS`] (the closing row's count).
+    unjudged: u64,
+    /// Addresses already audited `denied_then_heard` (one row per address per session).
+    heard_audited: Vec<SocketAddr>,
     /// The send budget of each unverified path that has been sent to.
     budgets: Vec<(PathId, Box<dyn SendBudget>)>,
     /// The bytes received from and sent to each path while it is unproven (the reflection guard).
@@ -539,6 +549,9 @@ impl DatagramSession {
             paced,
             paths: Paths::new(),
             denied: Vec::new(),
+            denial_rows: 0,
+            unjudged: 0,
+            heard_audited: Vec::new(),
             budgets: Vec::new(),
             ledgers: Vec::new(),
             security: Vec::new(),
@@ -616,7 +629,10 @@ impl DatagramSession {
                 Ok(id) => {
                     if let Some(at) = self.denied.iter().position(|a| *a == from) {
                         self.denied.remove(at);
-                        self.rules.audit.denied_then_heard(self.rules.route, from);
+                        if !self.heard_audited.contains(&from) {
+                            self.heard_audited.push(from);
+                            self.rules.audit.denied_then_heard(self.rules.route, from);
+                        }
                     }
                     self.ledger(id, true);
                     self.events.push_back(Ev::Path {
@@ -1000,8 +1016,15 @@ impl DatagramSession {
             flags: wire::PATH_DENIED,
             addr: Box::from(text),
         };
+        if self.denial_rows >= DENIED_ROWS {
+            // Past the cap: refused without judging (judging writes a row), counted for the closing row.
+            self.unjudged = self.unjudged.saturating_add(1);
+            self.events.push_back(denied(text));
+            return;
+        }
         let Ok(addr) = text.trim().parse::<SocketAddr>() else {
             // No address to judge: refused, and audited here (the judge never saw it).
+            self.denial_rows += 1;
             self.rules
                 .audit
                 .target_denied(self.rules.route, SocketAddr::from(([0, 0, 0, 0], 0)));
@@ -1014,6 +1037,7 @@ impl DatagramSession {
         }
         // The judge audits its own refusals (`datagram_target_denied`).
         if self.rules.targets.judge(self.rules.route, addr).is_err() {
+            self.denial_rows += 1;
             if self.denied.len() < MAX_PATHS {
                 self.denied.push(addr);
             }
@@ -1341,6 +1365,11 @@ impl DatagramSession {
         }
         self.closed = true;
         self.live = None;
+        if self.unjudged > 0 {
+            self.rules
+                .audit
+                .targets_refused_unjudged(self.rules.route, self.unjudged);
+        }
         self.security.clear();
         self.budgets.clear();
         self.ledgers.clear();
