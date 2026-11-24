@@ -503,6 +503,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "store.restored",
     "store_restore",
     "ticket_signing_rotated",
+    "transport_residue_closed",
     "trust_approve",
     "trust_demote",
     "trust_quarantine",

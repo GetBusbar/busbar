@@ -598,10 +598,19 @@ mod session_fixture {
             &self,
             _h: &Host,
             _s: &mut Fused,
-            _bytes: Bytes<'_>,
-            _out: &mut Out<'_>,
+            bytes: Bytes<'_>,
+            out: &mut Out<'_>,
         ) -> Result<(), Fail> {
-            Ok(())
+            // Row 18: the fixture consumes every byte it is given.
+            let taken = u32::try_from(bytes.get().len()).unwrap_or(u32::MAX);
+            out.put_pod(
+                busbar_plugin_abi::transport::tag::TAKEN,
+                &busbar_plugin_abi::records::U32Rec {
+                    value: taken,
+                    _r: 0,
+                },
+            )
+            .map_err(|_| Fail::failed(failed::F_LIMIT))
         }
 
         fn emit(
