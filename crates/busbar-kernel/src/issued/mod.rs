@@ -11,7 +11,7 @@ use busbar_plugin_abi::host_side::caller::BoxFut;
 /// Field-for-field today's busbar-contract `IssuedShape`; it lives in plugin-loader (IF §12.8).
 pub use busbar_ports::auth::IssuedShape;
 
-/// Core-issued credentials (today's records.secret, by kind), looked up for auth ISSUED_WANTED.
+/// Core-issued credentials (the host-held credential custody, by kind), looked up for auth ISSUED_WANTED.
 /// Only for an auth instance the operator config grants `kind`; otherwise behaves as unknown. Unknown ids
 /// return an empty value through the same code path and timing class (the plugin does the constant-time
 /// compare against a dummy key).

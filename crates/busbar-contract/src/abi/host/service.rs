@@ -34,11 +34,6 @@ pub mod op {
     pub const TRUST_DECIDE: u32 = 25;
 }
 
-/// `value` of `records.secret`: not live, or no such credential.
-pub const SECRET_NOT_LIVE: u64 = 0;
-/// `value` of `records.secret`: the credential is live.
-pub const SECRET_LIVE: u64 = 1;
-
 /// `value` of `records.get`: no such record.
 pub const ABSENT: u64 = 0;
 /// `value` of `records.get`: the record is in span `0`.

@@ -3,7 +3,7 @@
 
 //! SIGV4 BOTH WAYS, proven on the real binary: the shipped `busbar` VERIFIES an inbound AWS SigV4
 //! request (the linked `sigv4` auth plugin's `verify`, reading the virtual key's AWS secret through
-//! the host's `records.secret`) and SIGNS the outbound one (the same plugin, bound to the bedrock
+//! the host's issued credential lookup, ISSUED_WANTED) and SIGNS the outbound one (the same plugin, bound to the bedrock
 //! lane's `ACCESS:SECRET` credential).
 //!
 //! One node: `auth.chain: [keys, aws]` (`aws`: the `sigv4` module as an inbound verifier, granted
