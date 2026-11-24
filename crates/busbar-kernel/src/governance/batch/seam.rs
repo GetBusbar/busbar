@@ -189,6 +189,31 @@ impl UnitEnd {
             _not_send: std::marker::PhantomData,
         }
     }
+
+    /// Close this end WITHOUT handing its tail on, and give the tail back by value: an ordinary
+    /// unit billed before it finishes (a cancel) keeps it until its settlement, which carries it
+    /// in that unit's ONE tail ([`add_held`]; designer ruling on M10 net at end). `None`: not
+    /// building, or nothing was applied.
+    pub fn hold(mut self) -> Option<Result<MoneyTail, TailError>> {
+        if !self.open {
+            return None;
+        }
+        self.open = false;
+        let closed = OPEN.with(|held| held.borrow_mut().pop())?;
+        match closed.tail {
+            Ok(tail) if tail.is_empty() => None,
+            other => Some(other),
+        }
+    }
+}
+
+/// A tail an end held back ([`UnitEnd::hold`]) joins the tail open on this thread (the unit's
+/// settlement), or forms one of its own when none is open. A refused one marks that tail refused.
+pub fn add_held(held: Result<MoneyTail, TailError>) {
+    add(|tail| match held {
+        Ok(held) => tail.absorb(&held),
+        Err(error) => Err(error),
+    });
 }
 
 /// Open unit `unit`'s end on this thread (a no-op when not building).
