@@ -2552,7 +2552,12 @@ impl SlotTable {
                 watch_word = holder.word,
                 "plugin_hung: a plugin entry passed its watchdog hard limit on the named thread; the instance is quarantined"
             );
-            report_health(rec.kind, &rec.name, "hung");
+            report_health(
+                rec.kind,
+                &rec.name,
+                HealthState::Quarantined,
+                HealthCause::Hung,
+            );
         }
     }
 
@@ -2578,7 +2583,12 @@ impl SlotTable {
             "plugin_fault: a plugin entry broke the interface contract"
         );
         if quarantined {
-            report_health(rec.kind, &rec.name, "fault");
+            report_health(
+                rec.kind,
+                &rec.name,
+                HealthState::Quarantined,
+                HealthCause::Fault,
+            );
         }
     }
 
@@ -2879,23 +2889,66 @@ fn decode_kind_items(
 /// only tests build, shares the sinks and is not attributed).
 static ACTIVE: OnceLock<Arc<SlotTable>> = OnceLock::new();
 
-/// Where a plugin instance's health change is audited: `sink(kind, instance, cause)`, with `kind` the
-/// manifest word, `instance` the configured name and `cause` `fault` or `hung`. The root installs it
-/// before the process's plugin resources exist (it writes the `plugin.health` engine row; this crate
-/// cannot name the kernel's audit). A second call is ignored; before installation a quarantine is
-/// only logged. Called on the FAULT and watchdog paths only (once per quarantine, never on a healthy
-/// call); the sink queues the row in memory and makes no store call.
-static HEALTH_SINK: OnceLock<fn(&'static str, &str, &'static str)> = OnceLock::new();
+/// A plugin instance's health state as its `plugin.health` row names it: a closed word set. Today the
+/// host writes only `quarantined`; PLUGIN-FAULT-POLICY v3 N8 adds the breaker's states (`open`,
+/// `probing`, `closed`) and `stopped`, one row per state change, without changing this shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthState {
+    /// The host stopped calling the instance; its callers are answered `Quarantined`.
+    Quarantined,
+}
 
-/// Install the process's plugin health sink, `sink(kind, instance, cause)`: where a quarantine of a
-/// live plugin instance is audited. A second call is ignored.
-pub fn set_health_sink(sink: fn(&'static str, &str, &'static str)) {
+impl HealthState {
+    /// The word the row carries in `data.state`.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            HealthState::Quarantined => "quarantined",
+        }
+    }
+}
+
+/// Why an instance's health state changed, as its `plugin.health` row names it: a closed word set,
+/// core's own words (nothing the plugin said).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthCause {
+    /// An entry broke the interface contract (the FAULT path, instance-owned).
+    Fault,
+    /// An entry passed its watchdog hard limit.
+    Hung,
+}
+
+impl HealthCause {
+    /// The word the row carries in `data.cause`.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            HealthCause::Fault => "fault",
+            HealthCause::Hung => "hung",
+        }
+    }
+}
+
+/// Where a plugin instance's health change is audited: `sink(kind, instance, state, cause)`, with
+/// `kind` the manifest word and `instance` the configured name. The root installs it before the
+/// process's plugin resources exist (it writes the `plugin.health` engine row; this crate cannot
+/// name the kernel's audit).
+pub type HealthSink = fn(&'static str, &str, HealthState, HealthCause);
+
+/// The installed [`HealthSink`]. A second installation is ignored; before installation a
+/// quarantine is only logged. Called on the FAULT and watchdog paths only (once per state change,
+/// never on a healthy call); the sink queues the row in memory and makes no store call.
+static HEALTH_SINK: OnceLock<HealthSink> = OnceLock::new();
+
+/// Install the process's plugin health sink: where a state change of a live plugin instance is
+/// audited. A second call is ignored.
+pub fn set_health_sink(sink: HealthSink) {
     let _ = HEALTH_SINK.set(sink);
 }
 
-fn report_health(kind: KindCode, instance: &str, cause: &'static str) {
+fn report_health(kind: KindCode, instance: &str, state: HealthState, cause: HealthCause) {
     if let Some(sink) = HEALTH_SINK.get() {
-        sink(kind.word(), instance, cause);
+        sink(kind.word(), instance, state, cause);
     }
 }
 
