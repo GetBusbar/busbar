@@ -573,6 +573,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Messages refused before they were written because a line break inside would make them more than one framed message",
     ),
     row(
+        LISTENER_CAP_REFUSALS_TOTAL,
+        Counter,
+        &[],
+        None,
+        "Connections a listener accepted past its connection cap and closed unanswered",
+    ),
+    row(
         PLUGIN_TEXT_CUT_TOTAL,
         Counter,
         &["plugin", "field"],
