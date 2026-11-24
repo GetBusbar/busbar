@@ -8,8 +8,10 @@
 //! a verified principal never reaches the carrier. One whole session over a scripted plane, a fake carrier whose
 //! leg the test closes, and books that hold a real concurrency gauge's lease until the unit settles.
 //!
-//! The route here states no media declaration of its own: once the route gate (`Calls` route media, row k1)
-//! lands, this plane declares route [`ROUTE`] a media route so every test runs on a declared route.
+//! The plane declares route [`ROUTE`] a media route through the route gate (row k1: `Calls::route_media`, and the
+//! host's generation declaration `IntentHost::route_media` the resolver re-checks) as the call shape
+//! [`CALL`] (one accept, its mirrored remote leg), so every test runs on a declared route and only the rule
+//! under test refuses.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,7 +33,7 @@ use crate::plane_driver::port_intents::{
 use crate::plane_driver::port_money::AuditRow;
 use crate::plane_driver::port_serve::{run_session, Books, Drive, Ran};
 use crate::plane_driver::port_services::MediaHeld;
-use crate::plane_driver::port_session::{finish, Calls, Effects, SessionError};
+use crate::plane_driver::port_session::{finish, Calls, Effects, MediaRule, SessionError};
 use crate::plane_driver::usage::{Ending, SessionUsage};
 use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
 use crate::refusal::CoreRefusals;
@@ -44,6 +46,11 @@ const ROUTE: u32 = 7;
 const EXCHANGE: u32 = 4;
 /// The caller's offer: description content no audit row may carry.
 const OFFER: &str = "v=0 caller-description-secret";
+/// The media declaration (D_ROUTE_MEDIA) of [`ROUTE`]: one accept and its mirrored remote leg.
+const CALL: busbar_ports::plane::RouteMedia = busbar_ports::plane::RouteMedia {
+    accepts: 1,
+    flags: busbar_plugin_abi::plane::MS_REMOTE | busbar_plugin_abi::plane::MS_MIRROR_ONLY,
+};
 
 /// The leg the fake carrier hands out: the test hangs it up (`gone`), core closes it (`close`).
 struct LegState {
@@ -140,6 +147,10 @@ impl IntentHost for Host {
         Box::pin(std::future::ready(Ok(())))
     }
     fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+    // The generation's declaration the resolver re-checks before the carrier (row k1).
+    fn route_media(&self, route: u32) -> Option<busbar_ports::plane::RouteMedia> {
+        (route == ROUTE).then_some(CALL)
+    }
     fn rendezvous_accept<'a>(
         &'a self,
         route: u32,
@@ -174,6 +185,15 @@ impl Calls for Plane {
 
     fn session_ceiling_secs(&self) -> u64 {
         self.ceiling
+    }
+
+    // Row k1's session gate: the route declares media sessions, so its RENDEZVOUS is driven.
+    fn route_media(&self, route: u32) -> MediaRule {
+        if route == ROUTE {
+            MediaRule::Declared(CALL)
+        } else {
+            MediaRule::Closed
+        }
     }
 
     fn request(

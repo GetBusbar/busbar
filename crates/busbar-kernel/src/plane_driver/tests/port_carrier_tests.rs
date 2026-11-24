@@ -29,7 +29,7 @@ use crate::plane_driver::port_intents::{IntentHost, Looked, Namespace, Resolver,
 use crate::plane_driver::port_money::AuditRow;
 use crate::plane_driver::port_serve::{run_session, Books, Drive, Ran};
 use crate::plane_driver::port_session::{
-    finish, Calls, Effects, SessionError, ToClient, Violation,
+    finish, Calls, Effects, MediaRule, SessionError, ToClient, Violation,
 };
 use crate::plane_driver::port_upstream::{Candidate, Failure, Members, Wants};
 use crate::plane_driver::usage::{Ending, SessionUsage};
@@ -182,6 +182,13 @@ fn the_walks_pick_becomes_exchange_zeros_upstream_and_every_verdict_still_reache
     );
 }
 
+/// The media declaration (D_ROUTE_MEDIA) every route of the test plane and seat states: one accept and its
+/// mirrored remote leg.
+const CALL: busbar_ports::plane::RouteMedia = busbar_ports::plane::RouteMedia {
+    accepts: 1,
+    flags: busbar_plugin_abi::plane::MS_REMOTE | busbar_plugin_abi::plane::MS_MIRROR_ONLY,
+};
+
 // ---- the session loop -------------------------------------------------------------------------------------------
 
 #[derive(Clone)]
@@ -286,6 +293,12 @@ impl Calls for Plane {
 
     fn ending(&self) -> bool {
         self.ending
+    }
+
+    // Row k1's session gate: every route of this plane declares the call shape ([`CALL`]), so a RENDEZVOUS
+    // its request states is driven; a plane that states none is untouched by it.
+    fn route_media(&self, _: u32) -> MediaRule {
+        MediaRule::Declared(CALL)
     }
 
     fn request(
@@ -1549,6 +1562,10 @@ impl IntentHost for MediaStore {
         Box::pin(std::future::ready(Ok(())))
     }
     fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+    // The generation's declaration the resolver re-checks before the carrier (row k1): the call shape.
+    fn route_media(&self, _: u32) -> Option<busbar_ports::plane::RouteMedia> {
+        Some(CALL)
+    }
     fn rendezvous_accept<'a>(
         &'a self,
         _: u32,
@@ -1578,7 +1595,10 @@ fn run_rendezvous(
     let store = MediaStore {
         leg: Mutex::new(Some(leg)),
     };
-    let resolver = Resolver::new(&store, Some([1; 32])).with_channels(&session.host);
+    // A verified caller: only one ever causes a media session (D-ANON-MINT-NO-DIAL).
+    let resolver = Resolver::new(&store, Some([1; 32]))
+        .with_principal("alice", b"")
+        .with_channels(&session.host);
     let refusals = CoreRefusals::new();
     let drive: Drive<'_> = Drive {
         resolver: &resolver,
