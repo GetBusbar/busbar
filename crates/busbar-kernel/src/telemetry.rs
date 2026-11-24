@@ -734,11 +734,14 @@ impl HistogramSlot {
             crate::snapshot::request_store::refused(reason);
             return;
         }
-        if let Some(target) = crate::snapshot::request_store::bank_target(self.0 as usize) {
-            target.record(value);
-            return;
-        }
-        self.record_inner(value, crate::snapshot::retaining());
+        // A request phase slot keeps the store's own gate (the effective telemetry policy), so a
+        // phase observed before, or without, an installed recorder still reaches the store.
+        let retaining = if crate::snapshot::request_store::is_phase_slot(self.0 as usize) {
+            crate::snapshot::enabled()
+        } else {
+            crate::snapshot::retaining()
+        };
+        self.record_inner(value, retaining);
     }
 
     fn phase_refusal(self) -> Option<usize> {
@@ -756,12 +759,13 @@ impl HistogramSlot {
         if !retaining {
             return;
         }
-        if self.phase_refusal().is_some()
-            || crate::snapshot::request_store::bank_target(self.0 as usize).is_some()
-        {
+        if self.phase_refusal().is_some() {
             self.record(value);
             return;
         }
+        // A request phase slot is an ordinary bank slot: the sample stays in this thread's own
+        // buffer, and the flush folds it into the request store (the slot's handle) at scrape or
+        // maintenance time, so recording takes no lock another core holds.
         let idx = self.0 as usize;
         let _ = BANK.try_with(|bank| {
             let chunk = bank.hists[idx / HIST_CHUNK]
