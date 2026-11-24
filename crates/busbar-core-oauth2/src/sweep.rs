@@ -5,7 +5,6 @@
 //! request path (the issuer's sweeper calls it once per tick), a sibling of the marked `shared`.
 
 use std::collections::BTreeMap;
-use std::ops::AsyncFnMut;
 use std::time::{Duration, SystemTime};
 
 use busbar_contract::host_records::conditional::Decision;
@@ -21,6 +20,13 @@ use crate::shared::{
     SubjectIndex, Swap, INDEX_GRACE_SECS, LOST_REPLAY, LOST_ROW, RETIRE_AFTER_SECS, SUBJECT_INDEX,
     SWAP_ATTEMPTS,
 };
+
+/// Where a page-by-page sweep of one kind stands.
+enum Pages {
+    Start,
+    After(scoped::Cursor),
+    Done,
+}
 
 impl Shared {
     /// Every consent of `subject`, found by its subject index: the listing is the answer, read off
@@ -46,45 +52,47 @@ impl Shared {
         Ok(out)
     }
 
-    /// Visit one bounded page at a time. Updates made while visiting a page may
-    /// change its generation, so the next page resumes by exclusive key. If a
-    /// later page fails, any earlier successful retirements remain committed.
-    async fn visit<T: DeserializeOwned>(
+    /// The next bounded page of kind `name` (`None` once every page was read). Updates made while a page
+    /// is handled may change its generation, so the next page resumes by exclusive key. If a later page
+    /// fails, any earlier successful retirements remain committed. Each sweep loops over the pages in its
+    /// own body rather than handing an async closure in: the issuer store's sweep future must stay `Send`,
+    /// which an `AsyncFnMut` argument cannot promise (E0477).
+    async fn next_page<T: DeserializeOwned>(
         &self,
         name: &str,
-        mut visit: impl AsyncFnMut(T, Secret<Vec<u8>>),
-    ) -> Result<(), StorageError> {
+        pages: &mut Pages,
+    ) -> Result<Option<Vec<(T, Secret<Vec<u8>>)>>, StorageError> {
         let schema = Self::schema(name);
-        self.settle(schema, None).await?;
-        let mut after = None;
-        loop {
-            let page = self
-                .store
-                .maintenance_page(schema, b"", after.as_ref())
-                .await
-                .map_err(|e| failed("scan records", e))?;
-            let mut rows = Vec::with_capacity(page.rows.len());
-            for (_, value) in page.rows {
-                let seal = busbar_kernel::seal::lend();
-                let bytes = value.expose(&seal);
-                let body = if atomic_kind(name) {
-                    authority_body(bytes)?
-                } else {
-                    Some(bytes.as_slice())
-                };
-                if let Some(body) = body {
-                    rows.push((decode(name, body)?, value));
-                }
+        let after = match std::mem::replace(pages, Pages::Done) {
+            Pages::Done => return Ok(None),
+            Pages::Start => {
+                self.settle(schema, None).await?;
+                None
             }
-            for (row, value) in rows {
-                visit(row, value).await;
-            }
-            after = page.next;
-            if after.is_none() {
-                break;
+            Pages::After(cursor) => Some(cursor),
+        };
+        let page = self
+            .store
+            .maintenance_page(schema, b"", after.as_ref())
+            .await
+            .map_err(|e| failed("scan records", e))?;
+        let mut rows = Vec::with_capacity(page.rows.len());
+        for (_, value) in page.rows {
+            let seal = busbar_kernel::seal::lend();
+            let bytes = value.expose(&seal);
+            let body = if atomic_kind(name) {
+                authority_body(bytes)?
+            } else {
+                Some(bytes.as_slice())
+            };
+            if let Some(body) = body {
+                rows.push((decode(name, body)?, value));
             }
         }
-        Ok(())
+        if let Some(next) = page.next {
+            *pages = Pages::After(next);
+        }
+        Ok(Some(rows))
     }
 
     async fn sweep_claims(&self) -> Result<(), StorageError> {
@@ -124,32 +132,35 @@ impl Shared {
 
         let mut removed = 0u64;
         let now_s = secs_of(now);
-        s.visit::<Cell<Bucket>>("bucket", async |mut cell, _| {
-            if cell.b.id.is_empty() {
-                return;
-            }
-            let acts = match sweep_bucket(&mut cell.b, cell.at, now) {
-                Swap::Keep(_) => false,
-                Swap::Write(_) => true,
-                Swap::Retire(_, changed) => {
-                    changed || now_s.saturating_sub(cell.at) > RETIRE_AFTER_SECS
+        let mut pages = Pages::Start;
+        while let Some(rows) = s.next_page::<Cell<Bucket>>("bucket", &mut pages).await? {
+            for (mut cell, _) in rows {
+                if cell.b.id.is_empty() {
+                    continue;
                 }
-            };
-            if !acts {
-                return;
-            }
+                let acts = match sweep_bucket(&mut cell.b, cell.at, now) {
+                    Swap::Keep(_) => false,
+                    Swap::Write(_) => true,
+                    Swap::Retire(_, changed) => {
+                        changed || now_s.saturating_sub(cell.at) > RETIRE_AFTER_SECS
+                    }
+                };
+                if !acts {
+                    continue;
+                }
 
-            let swept = s
-                .update(&cell.b.id, now_s, |b, at| Ok(sweep_bucket(b, at, now)))
-                .await;
-            match swept {
-                Ok(n) => removed += n,
-                Err(e) => {
-                    tracing::warn!(error = %e, "oauth_as: a client's records were not swept this tick; the next tick tries them again");
-                    return;
+                let swept = s
+                    .update(&cell.b.id, now_s, |b, at| Ok(sweep_bucket(b, at, now)))
+                    .await;
+                match swept {
+                    Ok(n) => removed += n,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "oauth_as: a client's records were not swept this tick; the next tick tries them again");
+                        continue;
+                    }
                 }
             }
-        }).await?;
+        }
 
         match s.sweep_family_barriers(now).await {
             Ok(n) => removed += n,
@@ -220,57 +231,69 @@ fn sweep_bucket(b: &mut Bucket, at: u64, now: SystemTime) -> Swap<u64> {
 impl Shared {
     async fn sweep_family_barriers(&self, now: SystemTime) -> Result<u64, StorageError> {
         let mut removed = 0u64;
-        self.visit::<Cell<FamilyBar>>("family", async |cell, _| {
-            if cell.b.id.is_empty() || cell.b.times.is_some_and(|t| now < t.until) {
-                return;
-            }
+        let mut pages = Pages::Start;
+        while let Some(rows) = self
+            .next_page::<Cell<FamilyBar>>("family", &mut pages)
+            .await?
+        {
+            for (cell, _) in rows {
+                if cell.b.id.is_empty() || cell.b.times.is_some_and(|t| now < t.until) {
+                    continue;
+                }
 
-            let swept = self.cas_cell::<FamilyBar, u64>(
-                "family",
-                cell.b.id.as_str(),
-                secs_of(now),
-                |bar, _| {
-                    Ok(match bar.times {
-                        Some(t) if now >= t.until => {
-                            bar.times = None;
-                            Swap::Retire(1, true)
-                        }
-                        Some(_) => Swap::Keep(0),
-                        None => Swap::Retire(0, false),
-                    })
-                },
-            );
-            match swept.await {
-                Ok(n) => removed += n,
-                Err(e) => {
-                    tracing::warn!(error = %e, "oauth_as: a lapsed family barrier was not swept this tick");
+                let swept = self.cas_cell::<FamilyBar, u64>(
+                    "family",
+                    cell.b.id.as_str(),
+                    secs_of(now),
+                    |bar, _| {
+                        Ok(match bar.times {
+                            Some(t) if now >= t.until => {
+                                bar.times = None;
+                                Swap::Retire(1, true)
+                            }
+                            Some(_) => Swap::Keep(0),
+                            None => Swap::Retire(0, false),
+                        })
+                    },
+                );
+                match swept.await {
+                    Ok(n) => removed += n,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "oauth_as: a lapsed family barrier was not swept this tick");
+                    }
                 }
             }
-        }).await?;
+        }
         Ok(removed)
     }
 
     async fn sweep_user_codes(&self) -> Result<(), StorageError> {
-        self.visit::<Cell<Option<String>>>("uc", async |cell, _| {
-            if cell.id.is_empty() || cell.b.is_some() {
-                return;
+        let mut pages = Pages::Start;
+        while let Some(rows) = self
+            .next_page::<Cell<Option<String>>>("uc", &mut pages)
+            .await?
+        {
+            for (cell, _) in rows {
+                if cell.id.is_empty() || cell.b.is_some() {
+                    continue;
+                }
+                let retired = self.cas_cell::<Option<String>, ()>(
+                    "uc",
+                    cell.id.as_str(),
+                    now_secs(),
+                    |held, _| {
+                        Ok(if held.is_none() {
+                            Swap::Retire((), false)
+                        } else {
+                            Swap::Keep(())
+                        })
+                    },
+                );
+                if let Err(e) = retired.await {
+                    tracing::warn!(error = %e, "oauth_as: a released user code was not retired this tick");
+                }
             }
-            let retired = self.cas_cell::<Option<String>, ()>(
-                "uc",
-                cell.id.as_str(),
-                now_secs(),
-                |held, _| {
-                    Ok(if held.is_none() {
-                        Swap::Retire((), false)
-                    } else {
-                        Swap::Keep(())
-                    })
-                },
-            );
-            if let Err(e) = retired.await {
-                tracing::warn!(error = %e, "oauth_as: a released user code was not retired this tick");
-            }
-        }).await?;
+        }
         Ok(())
     }
 
@@ -278,64 +301,68 @@ impl Shared {
         let now_s = now_secs();
         for ix in ["tok", "rt", "code", "par", "dev", "cons", "fam"] {
             let name = format!("ix.{ix}");
-            self.visit::<IndexRow>(&name, async |row, _| {
-                if row.key.is_empty() || now_s.saturating_sub(row.at) <= INDEX_GRACE_SECS {
-                    return;
-                }
-                let bucket = self.bucket(&row.client).await.inspect_err(|e| {
+            let mut pages = Pages::Start;
+            while let Some(rows) = self.next_page::<IndexRow>(&name, &mut pages).await? {
+                for (row, _) in rows {
+                    if row.key.is_empty() || now_s.saturating_sub(row.at) <= INDEX_GRACE_SECS {
+                        continue;
+                    }
+                    let bucket = self.bucket(&row.client).await.inspect_err(|e| {
                     tracing::warn!(error = %e, "oauth_as: a client's index rows were not swept this tick");
                 });
-                let Ok(bucket) = bucket else {
-                    return;
-                };
-                let held = bucket_holds(&bucket, ix, &row.key);
-                if !held {
-                    let retired = async {
-                        let raw = self.authority(&name, &row.key).await?;
-                        let Some(body) = raw.as_deref().map(authority_body).transpose()?.flatten()
-                        else {
-                            return Ok::<_, StorageError>(());
-                        };
-                        let current: IndexRow = decode(&name, body)?;
+                    let Ok(bucket) = bucket else {
+                        continue;
+                    };
+                    let held = bucket_holds(&bucket, ix, &row.key);
+                    if !held {
+                        let retired = async {
+                            let raw = self.authority(&name, &row.key).await?;
+                            let Some(body) =
+                                raw.as_deref().map(authority_body).transpose()?.flatten()
+                            else {
+                                return Ok::<_, StorageError>(());
+                            };
+                            let current: IndexRow = decode(&name, body)?;
 
-                        if current.at != row.at || current.client != row.client {
-                            return Ok(());
-                        }
-                        let bucket_id = digest_key(&row.client);
-                        let bucket = self.authority("bucket", &bucket_id).await?;
+                            if current.at != row.at || current.client != row.client {
+                                return Ok(());
+                            }
+                            let bucket_id = digest_key(&row.client);
+                            let bucket = self.authority("bucket", &bucket_id).await?;
 
-                        let current_bucket: Option<Cell<Bucket>> = bucket
-                            .as_deref()
-                            .map(authority_body)
-                            .transpose()?
-                            .flatten()
-                            .map(|body| decode("bucket", body))
-                            .transpose()?;
-                        let held = current_bucket
-                            .as_ref()
-                            .is_some_and(|c| bucket_holds(&c.b, ix, &row.key));
-                        if held {
-                            return Ok(());
+                            let current_bucket: Option<Cell<Bucket>> = bucket
+                                .as_deref()
+                                .map(authority_body)
+                                .transpose()?
+                                .flatten()
+                                .map(|body| decode("bucket", body))
+                                .transpose()?;
+                            let held = current_bucket
+                                .as_ref()
+                                .is_some_and(|c| bucket_holds(&c.b, ix, &row.key));
+                            if held {
+                                return Ok(());
+                            }
+                            let mut request = Self::candidate(
+                                atomic_schema(&name),
+                                row.key.as_str(),
+                                raw,
+                                tombstone()?,
+                            );
+                            request.predicates.push(Predicate {
+                                schema: atomic_schema("bucket"),
+                                key: bucket_id,
+                                expected: super::shared::guard(bucket),
+                            });
+                            self.submit(request).await.map(drop)
                         }
-                        let mut request = Self::candidate(
-                            atomic_schema(&name),
-                            row.key.as_str(),
-                            raw,
-                            tombstone()?,
-                        );
-                        request.predicates.push(Predicate {
-                            schema: atomic_schema("bucket"),
-                            key: bucket_id,
-                            expected: super::shared::guard(bucket),
-                        });
-                        self.submit(request).await.map(drop)
-                    }
-                    .await;
-                    if let Err(e) = retired {
-                        tracing::warn!(error = %e, "oauth_as: an index row was not reclaimed this tick");
+                        .await;
+                        if let Err(e) = retired {
+                            tracing::warn!(error = %e, "oauth_as: an index row was not reclaimed this tick");
+                        }
                     }
                 }
-            }).await?;
+            }
         }
         Ok(())
     }
@@ -345,33 +372,39 @@ impl Shared {
     }
 
     async fn sweep_subjects_at(&self, now_s: u64) -> Result<(), StorageError> {
-        self.visit::<Cell<SubjectIndex>>(SUBJECT_INDEX, async |cell, _| {
-            if cell.id.is_empty() {
-                return;
-            }
-            let mut gone: BTreeMap<String, Indexed> = BTreeMap::new();
-            for (client, indexed) in &cell.b.clients {
-                if now_s.saturating_sub(indexed.at) <= INDEX_GRACE_SECS {
+        let mut pages = Pages::Start;
+        while let Some(rows) = self
+            .next_page::<Cell<SubjectIndex>>(SUBJECT_INDEX, &mut pages)
+            .await?
+        {
+            for (cell, _) in rows {
+                if cell.id.is_empty() {
                     continue;
                 }
-                let bucket = self.bucket(client).await.inspect_err(|e| {
+                let mut gone: BTreeMap<String, Indexed> = BTreeMap::new();
+                for (client, indexed) in &cell.b.clients {
+                    if now_s.saturating_sub(indexed.at) <= INDEX_GRACE_SECS {
+                        continue;
+                    }
+                    let bucket = self.bucket(client).await.inspect_err(|e| {
                     tracing::warn!(error = %e, "oauth_as: a client's subject index entries were not swept this tick");
                 });
-                let held = bucket
-                    .as_ref()
-                    .map_or(true, |b| b.consents.values().any(|c| digest(&c.subject) == cell.id));
-                if !held {
-                    gone.insert(client.clone(), *indexed);
+                    let held = bucket.as_ref().map_or(true, |b| {
+                        b.consents.values().any(|c| digest(&c.subject) == cell.id)
+                    });
+                    if !held {
+                        gone.insert(client.clone(), *indexed);
+                    }
+                }
+                if gone.is_empty() && !cell.b.clients.is_empty() {
+                    continue;
+                }
+                let swept = self.sweep_subject(&cell.id, &gone);
+                if let Err(e) = swept.await {
+                    tracing::warn!(error = %e, "oauth_as: a subject's index was not swept this tick");
                 }
             }
-            if gone.is_empty() && !cell.b.clients.is_empty() {
-                return;
-            }
-            let swept = self.sweep_subject(&cell.id, &gone);
-            if let Err(e) = swept.await {
-                tracing::warn!(error = %e, "oauth_as: a subject's index was not swept this tick");
-            }
-        }).await?;
+        }
         Ok(())
     }
 
@@ -471,31 +504,33 @@ impl Shared {
     ) -> Result<u64, StorageError> {
         let mut removed = 0u64;
         let schema = Self::schema(kind_name);
-        self.visit::<R>(kind_name, async |row, raw| {
-            let (until, id) = of(&row);
-            if until > now_s || id.is_empty() {
-                return;
+        let mut pages = Pages::Start;
+        while let Some(rows) = self.next_page::<R>(kind_name, &mut pages).await? {
+            for (row, raw) in rows {
+                let (until, id) = of(&row);
+                if until > now_s || id.is_empty() {
+                    continue;
+                }
+                let key: Key = id.as_str().into();
+                let retire = async {
+                    self.settle(schema, Some(key.as_bytes())).await?;
+                    self.submit(Candidate {
+                        predicates: vec![Predicate {
+                            schema,
+                            key: key.clone(),
+                            expected: scoped::Expected::Exact(raw),
+                        }],
+                        mutations: vec![Mutation::Delete { schema, key }],
+                    })
+                    .await
+                };
+                match retire.await {
+                    Ok(Decision::Applied) => removed += 1,
+                    Ok(Decision::ConditionConflict) => {}
+                    Err(e) => tracing::warn!(error = %e, "{lost}"),
+                }
             }
-            let key: Key = id.as_str().into();
-            let retire = async {
-                self.settle(schema, Some(key.as_bytes())).await?;
-                self.submit(Candidate {
-                    predicates: vec![Predicate {
-                        schema,
-                        key: key.clone(),
-                        expected: scoped::Expected::Exact(raw),
-                    }],
-                    mutations: vec![Mutation::Delete { schema, key }],
-                })
-                .await
-            };
-            match retire.await {
-                Ok(Decision::Applied) => removed += 1,
-                Ok(Decision::ConditionConflict) => {}
-                Err(e) => tracing::warn!(error = %e, "{lost}"),
-            }
-        })
-        .await?;
+        }
         Ok(removed)
     }
 }
