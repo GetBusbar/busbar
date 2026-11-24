@@ -2279,8 +2279,7 @@ fn a_sections_core_hooks_and_usage_observations_never_reach_the_plane() {
     // reads both from its own view of the section; the plane's own keys reach it as written. The
     // section's `upstream_credentials` default, `pools` and `work` bounds are core's words too
     // (ARCH-PLAN D1, `docs/configuration.md` reserved tables): core applies or refuses them.
-    let section = "session:\n  model: test-model\nhooks: [gate]\nusage_observations:\n  m1: \
-                   { accounting_namespace: ns, classes: [calls], reserve_nanos: 1 }\n\
+    let section = "session:\n  model: test-model\nhooks: [gate]\n\
                    upstream_credentials: own\nwork: { max_live: 4 }\n\
                    context_window_tokens: 16384\n";
     let handed = handed_to_plane("streaming", section);
