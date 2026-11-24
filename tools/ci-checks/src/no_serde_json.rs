@@ -10,8 +10,14 @@
 //! The check is a ratchet. `ci/serde-json-w3.allow` lists exactly the paths that still name it, each
 //! tagged with the slice that removes it (`W3-D-<task>`: wave 3 deletes it; `D`: the #162 exit
 //! converts it). A use outside the list is a finding, so no new use lands; an entry without a slice tag
-//! is a finding; and the list only shrinks: an entry under which no file names serde_json any more is
-//! itself a finding, so the line goes with the code.
+//! is a finding; and the list only shrinks: an entry whose file is gone, or under which no file names
+//! serde_json any more, is itself a finding that says which, so the line goes with the code.
+//!
+//! One row may carry `# oracle` instead (RULING NO-SERDE-JSON-LEFTOVERS (a)): the single integration
+//! test that holds the facade against serde_json. The check proves it stays out of production: the
+//! file is under a crate's `tests/`, no `[lib]` or `[[bin]]` of that crate builds from it, and the
+//! crate lists serde_json as a dev-dependency. The oracle licenses that dev-dependency row and no
+//! other: a normal or build dependency on serde_json in the same crate still needs its own row.
 //!
 //! The scan reads tokens, not text: a comment, a doc comment or a string literal that spells
 //! `serde_json` (a test fixture's `$serde_json::private::Number` key) is not a use. A file that does
@@ -48,9 +54,27 @@ pub(crate) fn no_serde_json(root: &Path) -> Outcome {
     let mut findings: Vec<String> = untagged(&allow_text)
         .into_iter()
         .map(|entry| {
-            format!("{ALLOW_FILE}: `{entry}` names no slice; end the line with `# W3-D-<task>` or `# D`")
+            format!(
+                "{ALLOW_FILE}: `{entry}` names no slice; \
+                 end the line with `# W3-D-<task>`, `# D` or `# oracle`"
+            )
         })
         .collect();
+    let oracle = oracle_rows(&allow_text);
+    let mut licensed_manifest = None;
+    for (at, entry) in oracle.iter().enumerate() {
+        match oracle_crate(root, entry) {
+            Err(why) => findings.push(format!("{ALLOW_FILE}: `{entry}` # oracle: {why}")),
+            Ok(manifest) if at == 0 => licensed_manifest = Some(manifest),
+            Ok(_) => {}
+        }
+        if at > 0 {
+            findings.push(format!(
+                "{ALLOW_FILE}: `{entry}` is a second # oracle row; the oracle exemption is ONE file \
+                 (RULING NO-SERDE-JSON-LEFTOVERS (a))"
+            ));
+        }
+    }
     let mut files = Vec::new();
     for dir in roots() {
         let dir = root.join(dir);
@@ -65,7 +89,14 @@ pub(crate) fn no_serde_json(root: &Path) -> Outcome {
         let lines = if file.extension().is_some_and(|ext| ext == "rs") {
             rust_uses(&text)
         } else {
-            manifest_uses(&text).map_err(|error| format!("{path}: {error}"))?
+            let rows = manifest_rows(&text).map_err(|error| format!("{path}: {error}"))?;
+            // The oracle's crate may read serde_json as a dev-dependency, and only so: its normal
+            // and build rows still need their own allow row, which shrinks.
+            let oracle_dev = licensed_manifest.as_deref() == Some(path.as_str());
+            rows.into_iter()
+                .filter(|&(_, dev)| !(oracle_dev && dev))
+                .map(|(line, _)| line)
+                .collect()
         };
         if lines.is_empty() {
             continue;
@@ -82,12 +113,74 @@ pub(crate) fn no_serde_json(root: &Path) -> Outcome {
     }
     for (entry, used) in allow.iter().zip(used) {
         if !used {
+            let what = match (entry.ends_with('/'), root.join(entry).exists()) {
+                (true, false) => "a directory that no longer exists",
+                (false, false) => "a file that no longer exists",
+                (true, true) => "a directory in which no file names serde_json any more",
+                (false, true) => "a file that no longer names serde_json",
+            };
             findings.push(format!(
-                "{ALLOW_FILE}: `{entry}` names no file that uses serde_json any more; delete the line"
+                "{ALLOW_FILE}: `{entry}` names {what}; delete the line (the list only shrinks)"
             ));
         }
     }
     Ok(findings)
+}
+
+/// The allowlist entries tagged `# oracle`, in list order.
+pub(crate) fn oracle_rows(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let (entry, comment) = line.split_once('#')?;
+            let slice = comment.split_whitespace().next().unwrap_or_default();
+            let entry = entry.trim();
+            (!entry.is_empty() && slice.trim_end_matches(':') == "oracle").then(|| entry.to_owned())
+        })
+        .collect()
+}
+
+/// The manifest an oracle row's dev-dependency lives in, once the row is proved to stay out of every
+/// production target (RULING NO-SERDE-JSON-LEFTOVERS (a)): one `.rs` file under a crate's `tests/`
+/// (an integration test, built only for tests), no `[lib]` or `[[bin]]` of that crate built from it,
+/// and serde_json in the crate's dev-dependencies.
+fn oracle_crate(root: &Path, entry: &str) -> Result<String, String> {
+    let production = || {
+        "names no integration test: the oracle is one file under a crate's tests/, \
+         never production code"
+            .to_owned()
+    };
+    let (krate, test) = entry.split_once("/tests/").ok_or_else(production)?;
+    let manifest = format!("{krate}/Cargo.toml");
+    if entry.ends_with('/') || !test.ends_with(".rs") || !root.join(&manifest).is_file() {
+        return Err(production());
+    }
+    let text = std::fs::read_to_string(root.join(&manifest))
+        .map_err(|error| format!("{manifest}: {error}"))?;
+    let doc = toml_edit::ImDocument::parse(text.as_str())
+        .map_err(|error| format!("{manifest}: {error}"))?;
+    let source = format!("tests/{test}");
+    let names_source = |path: Option<&toml_edit::Item>| {
+        path.and_then(toml_edit::Item::as_str)
+            .is_some_and(|path| path.trim_start_matches("./") == source)
+    };
+    let lib = names_source(doc.get("lib").and_then(|lib| lib.get("path")));
+    let bins = doc
+        .get("bin")
+        .and_then(toml_edit::Item::as_array_of_tables)
+        .is_some_and(|bins| bins.iter().any(|bin| names_source(bin.get("path"))));
+    if lib || bins {
+        return Err(format!(
+            "is the source of a production target in {manifest}"
+        ));
+    }
+    let rows = manifest_rows(&text).map_err(|error| format!("{manifest}: {error}"))?;
+    if !rows.iter().any(|&(_, dev)| dev) {
+        return Err(format!(
+            "{manifest} lists serde_json as no dev-dependency; \
+             the oracle reads it as a dev-dependency only"
+        ));
+    }
+    Ok(manifest)
 }
 
 /// The allowlist's path prefixes: one per line, `#` starts a comment.
@@ -99,8 +192,8 @@ pub(crate) fn allow_entries(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The allowlist entries whose line names no removing slice: its comment must start with `D` or
-/// `W3-D-<task>`.
+/// The allowlist entries whose line names no removing slice: its comment must start with `D`,
+/// `W3-D-<task>` or `oracle`.
 pub(crate) fn untagged(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|line| {
@@ -108,6 +201,7 @@ pub(crate) fn untagged(text: &str) -> Vec<String> {
             let entry = entry.trim();
             let slice = comment.split_whitespace().next().unwrap_or_default();
             let tagged = slice == "D"
+                || slice.trim_end_matches(':') == "oracle"
                 || slice
                     .strip_prefix("W3-D-")
                     .is_some_and(|task| !task.is_empty());
@@ -172,6 +266,17 @@ fn idents(tokens: TokenStream, lines: &mut Vec<usize>) {
 
 /// Source lines of Cargo dependencies on the restricted package, including aliases.
 pub(crate) fn manifest_uses(text: &str) -> Result<Vec<usize>, toml_edit::TomlError> {
+    let mut lines: Vec<usize> = manifest_rows(text)?
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect();
+    lines.dedup();
+    Ok(lines)
+}
+
+/// [`manifest_uses`] with each line told apart: `true` for a `dev-dependencies` row (built for tests
+/// only), `false` for a normal or build dependency (built into a production target).
+pub(crate) fn manifest_rows(text: &str) -> Result<Vec<(usize, bool)>, toml_edit::TomlError> {
     let doc = toml_edit::ImDocument::parse(text)?;
     let mut lines = Vec::new();
     let mut check_group = |group: &toml_edit::Item| {
@@ -188,12 +293,13 @@ pub(crate) fn manifest_uses(text: &str) -> Result<Vec<usize>, toml_edit::TomlErr
                         .get_key_value(name)
                         .and_then(|(key, _)| key.span())
                     {
-                        lines.push(
+                        lines.push((
                             1 + text.as_bytes()[..span.start]
                                 .iter()
                                 .filter(|&&byte| byte == b'\n')
                                 .count(),
-                        );
+                            kind == "dev-dependencies",
+                        ));
                     }
                 }
             }
