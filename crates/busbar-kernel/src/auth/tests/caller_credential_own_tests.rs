@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! SEC-01 LOCK 2, the gate's half: a credential a Busbar verifier accepted as Busbar's own (a
-//! virtual key, a ticket, a delegated token, an admin token) is marked so; one Busbar did not verify
-//! as its own (a provider key on an open door, a third party's identity token) is not.
+//! SEC-01 LOCK 2, the gate's half (fail closed): only a credential no Busbar verifier accepted (a
+//! provider key on an open door, a third party's identity token) is judged foreign to Busbar and may
+//! be marked so; a virtual key, a ticket or a delegated token is Busbar's own, and a credential
+//! nobody marked is treated as Busbar's own.
 
 use super::*;
 use crate::auth::ChainVerdict;
@@ -19,7 +20,7 @@ fn identified(module: &str, engine_key: bool) -> ChainVerdict {
 }
 
 #[test]
-fn only_a_credential_a_busbar_verifier_accepted_is_marked_busbar_own() {
+fn only_a_credential_no_busbar_verifier_accepted_is_marked_foreign() {
     // Control first: what Busbar did not verify as its own stays the caller's (BYOK relays it).
     assert!(
         !accepted_as_busbar_own(&ChainVerdict::Open, false),
@@ -29,7 +30,12 @@ fn only_a_credential_a_busbar_verifier_accepted_is_marked_busbar_own() {
         !accepted_as_busbar_own(&identified("corp-idp", false), false),
         "a third party's identity token is not Busbar's own"
     );
-    assert!(!CallerCredential::verified("sk-provider-key").is_busbar_own());
+    assert!(
+        CallerCredential::verified("sk-provider-key")
+            .foreign_to_busbar()
+            .is_foreign_to_busbar(),
+        "control: a credential the gate marks foreign is relayable"
+    );
 
     assert!(
         accepted_as_busbar_own(&identified(crate::config::KEYS_MODULE, true), false),
@@ -47,10 +53,18 @@ fn only_a_credential_a_busbar_verifier_accepted_is_marked_busbar_own() {
         accepted_as_busbar_own(&ChainVerdict::Open, true),
         "a spent Busbar ticket is Busbar's own"
     );
-    let marked = CallerCredential::verified("bbk_virtual-key").accepted_as_own();
-    assert!(marked.is_busbar_own());
+    let foreign = CallerCredential::verified("sk-provider-key").foreign_to_busbar();
     assert!(
-        marked.clone().is_busbar_own(),
+        foreign.clone().is_foreign_to_busbar(),
         "the mark travels with every holder of the one buffer"
+    );
+    assert!(
+        !CallerCredential::verified("bbk_virtual-key").is_foreign_to_busbar(),
+        "an unmarked credential (default construction) is treated as Busbar's own"
+    );
+    assert!(
+        !CallerCredential::adopted(busbar_contract::Secret::new(b"unjudged".to_vec()))
+            .is_foreign_to_busbar(),
+        "an adopted credential nobody marked is treated as Busbar's own"
     );
 }
