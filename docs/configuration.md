@@ -661,14 +661,19 @@ listen: "0.0.0.0:8080"
 
 The value is passed directly to `tokio::net::TcpListener::bind`. An invalid or already-bound address is a fatal startup error.
 
-**Connection cap (new in 1.6.0).** `listen` is served by one listener per data worker (each binds the
-address with `SO_REUSEPORT`), and each of them holds at most 1024 connections at once; `admin_listen`
-is one listener with the same cap. The cap is not a setting. A worker that holds 1024 connections
-accepts no more until one ends, so later arrivals wait in the kernel's accept backlog. A connection
-accepted past the cap is closed without a byte, logged as a warning (the listener, the peer and the
-cap), and the listener backs off before it accepts again (5 ms, doubling to 250 ms; an admitted
-connection starts the sequence over). v1.5.5 had no connection cap on `listen`: it bounded requests
-only (`limits.max_inbound_concurrent`, 8192, excess shed with 503), which 1.6.0 keeps.
+**Connection cap.** `listen` is served by one listener per data worker (each binds the address with
+`SO_REUSEPORT`); together they hold at most one cap of connections at once, and `admin_listen` (one
+listener) holds its own. The cap is not a setting: it is half of what the process open-files limit
+(soft `RLIMIT_NOFILE`, `ulimit -n` / systemd `LimitNOFILE`) leaves past the descriptors open at boot
+(each connection may hold one upstream socket while it is proxied); with no open-files limit there is
+no cap. Raise the open-files limit to hold more. At the cap later arrivals wait in the kernel's
+accept backlog. A connection accepted past the cap is closed without a byte, counted in
+`busbar_listener_cap_refusals_total`, logged as a warning (the listener, the peer and the cap), and
+the listener backs off before it accepts again (5 ms, doubling to 250 ms; an admitted connection
+starts the sequence over). v1.5.5 had no connection cap on `listen` (it held 10,000 idle keep-alive
+connections): it bounded requests only (`limits.max_inbound_concurrent`, 8192, excess shed with
+503), which 1.6.0 keeps.
+
 
 ---
 
@@ -2598,8 +2603,8 @@ association expires after **300 seconds**, even when its transport supplies no
 deadline. Exhaustion refuses association admission. Expiry closes the association;
 clients must establish a new one.
 
-Root data and admin stream listeners retain the connector's **1,024 concurrent
-connection** limit. Framed request-body collection uses the same read bounds as
+Root data and admin stream listeners hold at most half of what the process
+open-files limit leaves at boot as concurrent connections (see [`listen`](#listen)). Framed request-body collection uses the same read bounds as
 the admin HTTP listener: at least **1 KiB/s** averaged over the read after a
 **10-second** grace period, plus a total read deadline derived from the current
 translation-body byte cap divided by 1 KiB/s. The inter-piece timeout still
