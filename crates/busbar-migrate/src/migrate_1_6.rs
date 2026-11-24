@@ -15,8 +15,9 @@ use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 use crate::templates::{computed, is_template};
 use crate::{Facts, Refusal};
 
-/// The cache-write TTL units. 1.5.5 billed these tokens inside the input, never at 0, so a migrated
-/// rate card prices them at the entry's write rate (its `cache_write_utok`, else `input_utok`).
+/// The cache-write TTL units: slices of a cache write, so a migrated rate card prices them at the
+/// entry's write rate, its `cache_write_utok` as [`convert_by_protocol`] converted it for the lane's
+/// 1.5.5 protocol (else `input_utok`, for a document no legacy plane prices).
 const WRITE_TIER_UNITS: [&str; 2] = ["cache_write_30m", "cache_write_12h"];
 
 /// What 1.5.5 billed an open unit at: nothing. 0 keeps it.
@@ -26,6 +27,7 @@ const UNPRICED_RATE: i32 = 0;
 pub(crate) fn run(
     root: &mut Pairs,
     resolved: &Value,
+    catalog: &Value,
     facts: &Facts,
     report: &mut Vec<String>,
 ) -> Result<(), Refusal> {
@@ -38,7 +40,7 @@ pub(crate) fn run(
     // `advanced.response_headers.route_policy` (true or false) is carried as written (owner, UD-34):
     // 1.6.0 reads it, and core moves the block to `telemetry.response_headers` at load.
     carry_worker_threads(root, resolved, report);
-    unfold_zero_cache_write(root, resolved, report);
+    convert_by_protocol(root, resolved, catalog, facts, report)?;
     drop_hostless_metadata_entries(root, resolved, report);
     price_open_units(root, facts, report)?;
     write_absent_auth(root, resolved, report);
@@ -242,28 +244,236 @@ fn carry_worker_threads(root: &mut Pairs, resolved: &Value, report: &mut Vec<Str
     }
 }
 
-/// A root `rate_card.<lane>.cache_write_utok: 0` is the 1.5.5 spelling of "no separate write
-/// tariff": 1.5.5 billed cache writes inside the input. The key is removed and writes price at
-/// `input_utok`, never 0. Decided on the resolved value (a `${RATE}` that resolves to 0 is the same
-/// spelling).
-fn unfold_zero_cache_write(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) {
-    let lanes = resolved
-        .as_mapping()
-        .map(busbar_kernel::config::zero_cache_write_lanes)
-        .unwrap_or_default();
-    let Some(table) = mapping_mut(root, "rate_card") else {
-        return;
-    };
-    for lane in lanes {
-        if let Some(Value::Map(entry)) = table.get_key_mut(lane.as_str()) {
-            if remove_kept(entry, "cache_write_utok").is_some() {
-                report.push(format!(
-                    "rate_card.{lane}.cache_write_utok: 0 removed (1.5.5 spelling of 'no separate \
-                     write tariff'); cache writes price at input_utok"
-                ));
-            }
-        }
+/// The 1.5.5 rate card entry's fields (v1.5.5 crates/busbar/src/config/mod.rs:3274-3283,
+/// `RateEntryCfg`, `deny_unknown_fields`: exactly these four), in its order. 1.5.5 config words the
+/// upgrade reads; what each converts to is the legacy plane's (`D_LEGACY_CLASS`).
+const RATE_FIELDS_1_5_5: [&str; 4] = [
+    "input_utok",
+    "output_utok",
+    "cache_read_utok",
+    "cache_write_utok",
+];
+
+/// Whether `source` needs the lanes' 1.5.5 protocols read (and so the providers catalog): a plane
+/// declares the legacy names and the 1.5.5 root rate card holds a lane.
+pub(crate) fn reads_protocols(resolved: &Value, facts: &Facts) -> bool {
+    facts.moves.legacy.is_some()
+        && resolved
+            .at("rate_card")
+            .as_mapping()
+            .is_some_and(|lanes| !lanes.is_empty())
+}
+
+/// The 1.5.5 protocol of `lane`, by the 1.5.5 config words 1.5.5 resolved it from: the lane is a
+/// routed entry of a section the legacy plane declares it adopts
+/// ([`crate::legacy_credentials::routed_entries`]; 1.5.5 refused any other), its one `provider`,
+/// and that provider's `protocol` in config.yaml, else in the catalog 1.5.5 read (v1.5.5
+/// config/mod.rs `resolve`:
+/// `deploy.protocol.unwrap_or(def.protocol)`). `None` when any step cannot be read.
+fn lane_protocol<'v>(
+    resolved: &'v Value,
+    catalog: &'v Value,
+    moves: &crate::moves::Moves,
+    lane: &str,
+) -> Option<&'v str> {
+    let provider = crate::legacy_credentials::routed_entries(resolved, moves)
+        .into_iter()
+        .find_map(|section| section.at(lane).at("provider").as_str())?;
+    resolved
+        .at("providers")
+        .at(provider)
+        .at("protocol")
+        .as_str()
+        .or_else(|| catalog.at(provider).at("protocol").as_str())
+}
+
+/// A resolved 1.5.5 rate as the report shows it.
+fn shown_rate(rate: Option<&Value>) -> String {
+    match rate {
+        None => "omitted".to_owned(),
+        Some(rate) if rate.is_null() => "null".to_owned(),
+        Some(rate) => exact_rate(rate).map_or_else(
+            || {
+                busbar_contract::yaml::to_string(rate)
+                    .map(|text| text.trim_end().to_owned())
+                    .unwrap_or_default()
+            },
+            |(_, shown)| shown,
+        ),
     }
+}
+
+/// Whether a resolved 1.5.5 rate states a figure: present, not `null`, not 0. 1.5.5 billed an
+/// omitted, a `null` and a `0` field alike, at 0 (v1.5.5 cost.rs `RateNanos::from_cfg`).
+fn states_figure(rate: Option<&Value>) -> bool {
+    rate.is_some_and(|rate| !rate.is_null() && rate.as_f64() != Some(0.0))
+}
+
+/// RULING (c) EXACT PER PROTOCOL (pm/designs/UNITS-CACHE-WRITE.md). 1.5.5 billed some tokens in a
+/// different tier on different protocols (a cache write inside the input on one, its own count on
+/// another), and 1.6.0 counts each class on its own. The legacy plane states, per 1.5.5 rate field
+/// and 1.5.5 protocol word, the class 1.5.5 billed that field's tokens in (`D_LEGACY_CLASS` rows
+/// `<field>.<protocol>`); the upgrade applies those rows and knows no protocol and no class.
+///
+/// For each root lane and each 1.5.5 field the plane gives a class: a field the plane qualifies by no
+/// protocol is kept as written when it states a figure, and REFUSES the upgrade when omitted, `null`
+/// or 0 (the plane does not say what 1.5.5 billed those tokens at: never guessed, never free). A
+/// qualified field reads the lane's protocol (unreadable, or a protocol the plane names no row for:
+/// REFUSED): the row names the field's own class, and the field is kept (omitted, `null` and 0 are
+/// its 0); or another class, and the field takes the lane's figure for that class, as written (a
+/// reference stays a reference; that field omitted, 0), since that is what 1.5.5 billed; a figure
+/// the lane stated for it, which 1.5.5 never applied there, is reported with the 1.6.0 spelling
+/// that applies it. One report line per lane lists every field before and after. Decided on the
+/// resolved values, edited on the template tree.
+fn convert_by_protocol(
+    root: &mut Pairs,
+    resolved: &Value,
+    catalog: &Value,
+    facts: &Facts,
+    report: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let Some(legacy) = &facts.moves.legacy else {
+        return Ok(());
+    };
+    let Some(lanes) = resolved.at("rate_card").as_mapping() else {
+        return Ok(());
+    };
+    let term = escape_control(&legacy.term);
+    for (lane, entry) in lanes {
+        let Some(lane) = lane.as_str() else { continue };
+        if lane.contains(busbar_kernel::governance::PLANE_LANE_SEP) || entry.as_mapping().is_none()
+        {
+            // A qualified lane or a non-mapping entry is refused by the move in its own words.
+            continue;
+        }
+        let shown_lane = escape_control(lane);
+        let protocol = lane_protocol(resolved, catalog, &facts.moves, lane);
+        // (field, the field whose figure it takes, or None to keep it)
+        let mut plan: Vec<(&str, Option<&str>)> = Vec::new();
+        let mut protocol_used = false;
+        for field in RATE_FIELDS_1_5_5 {
+            let Some(own) = legacy.class_of(field) else {
+                continue;
+            };
+            let rate = entry.get(field);
+            if !legacy.qualifies(field) {
+                if !states_figure(rate) {
+                    return Err(Refusal::Config(format!(
+                        "`rate_card.{shown_lane}.{field}` is {}, and the plane `{term}` maps \
+                         `{field}` to its class `{}` but states for no 1.5.5 protocol which class \
+                         1.5.5 billed those tokens in (its `D_LEGACY_CLASS` rows \
+                         `{field}{}<protocol>`), so this rate cannot convert exactly and is never \
+                         guessed; admit the release of that plane that states them, then boot \
+                         again; nothing was written",
+                        shown_rate(rate),
+                        escape_control(own),
+                        crate::moves::PROTOCOL_QUALIFIER
+                    )));
+                }
+                plan.push((field, None));
+                continue;
+            }
+            protocol_used = true;
+            let remedy = format!(
+                "give the provider of `models.{shown_lane}` a 1.5.5 `protocol` the plane names, or \
+                 remove `rate_card.{shown_lane}` from the 1.5.5 config and price the lane by hand \
+                 under `{term}.rate_card.{shown_lane}.units` after the upgrade, then boot again; \
+                 nothing was written"
+            );
+            let Some(protocol) = protocol else {
+                return Err(Refusal::Config(format!(
+                    "`rate_card.{shown_lane}.{field}`: the plane `{term}` converts this 1.5.5 rate by \
+                     the 1.5.5 protocol of the lane, and that protocol cannot be read (`models.\
+                     {shown_lane}.provider`, then that provider's `protocol` in config.yaml or the \
+                     providers catalog); it is never guessed: {remedy}"
+                )));
+            };
+            let Some(class) = legacy.on_protocol(field, protocol) else {
+                return Err(Refusal::Config(format!(
+                    "`rate_card.{shown_lane}.{field}`: the lane's 1.5.5 protocol is `{}`, and the \
+                     plane `{term}` states no conversion of `{field}` for it, so this rate cannot \
+                     convert exactly and is never guessed: {remedy}",
+                    escape_control(protocol)
+                )));
+            };
+            if class == own {
+                plan.push((field, None));
+                continue;
+            }
+            let source = RATE_FIELDS_1_5_5
+                .into_iter()
+                .find(|name| legacy.class_of(name) == Some(class));
+            plan.push((field, Some(source.unwrap_or_default())));
+        }
+        if !protocol_used {
+            continue;
+        }
+        let Some(Value::Map(fields)) =
+            mapping_mut(root, "rate_card").and_then(|table| table.get_key_mut(lane))
+        else {
+            return Err(computed(&format!("rate_card.{lane}")));
+        };
+        let mut lines: Vec<String> = Vec::new();
+        let mut unapplied: Vec<String> = Vec::new();
+        for (field, source) in plan {
+            let own = legacy.class_of(field).unwrap_or_default();
+            let rate = entry.get(field);
+            let before = shown_rate(rate);
+            let after = match source {
+                None => {
+                    if states_figure(rate) {
+                        before.clone()
+                    } else {
+                        // Omitted, `null` or 0: written 0, what 1.5.5 billed it at (the write tier
+                        // units then take 0, never the input rate).
+                        fields.insert_key(field, Value::from(0));
+                        "0".to_owned()
+                    }
+                }
+                Some(source) => {
+                    let taken = entry.get(source);
+                    let figure = if states_figure(taken) {
+                        shown_rate(taken)
+                    } else {
+                        "0".to_owned()
+                    };
+                    match fields.get_key(source).cloned() {
+                        Some(value) if states_figure(taken) => {
+                            fields.insert_key(field, value);
+                        }
+                        _ => {
+                            fields.insert_key(field, Value::from(0));
+                        }
+                    }
+                    if states_figure(rate) {
+                        unapplied.push(format!(
+                            "WARNING rate_card.{shown_lane}.{field}: the stated {before} was never \
+                             applied by 1.5.5 on the lane's protocol `{}`, which billed these \
+                             tokens at `{source}` ({figure}); the upgrade converts it to {figure}, \
+                             so the bill does not change. To bill them at {before} in 1.6.0, write \
+                             `{term}.rate_card.{shown_lane}.units.{}: \"{before}\"` after the \
+                             upgrade",
+                            escape_control(protocol.unwrap_or_default()),
+                            escape_control(own)
+                        ));
+                    }
+                    figure
+                }
+            };
+            lines.push(format!(
+                "{}: {field} {before} -> {after}",
+                escape_control(own)
+            ));
+        }
+        report.push(format!(
+            "rate_card.{shown_lane}: converted for the lane's 1.5.5 protocol `{}`, by the classes \
+             the plane `{term}` states 1.5.5 billed each field in on it: {}",
+            escape_control(protocol.unwrap_or_default()),
+            lines.join(", ")
+        ));
+        report.extend(unapplied);
+    }
+    Ok(())
 }
 
 /// `security.blocked_metadata_hosts` entries that name no host matched nothing on 1.5.5, and 1.6.0
@@ -398,26 +608,12 @@ pub(crate) fn escape_control(text: &str) -> String {
         .collect()
 }
 
-/// 1.5.5's rate card priced an omitted `cache_write_utok` at the lane's `input_utok` (docs/configuration.md
-/// `rate_card`). Before the rate card moves to a plane's own rate card, where an unpriced class is not
-/// defaulted, that rate is written out on every lane that omits it, the input's value as written
-/// (a reference stays a reference), so no figure changes. One line per lane.
-pub(crate) fn spell_write_rate(table: &mut Pairs, report: &mut Vec<String>) {
-    for (lane, entry) in table.iter_mut() {
-        let Value::Map(fields) = entry else { continue };
-        if fields.contains_key("cache_write_utok") {
-            continue;
-        }
-        let Some(input) = fields.get_key("input_utok").cloned() else {
-            continue;
-        };
-        fields.insert_key("cache_write_utok", input);
-        report.push(format!(
-            "rate_card.{}.cache_write_utok: written at input_utok, the rate 1.5.5 billed cache \
-             writes at when the lane named none",
-            escape_control(lane.as_str().unwrap_or_default())
-        ));
-    }
+/// Whether a 1.5.5 rate card entry states its write rate: `cache_write_utok` present and not `null`
+/// (1.5.5 read a `null` as the field omitted).
+fn states_write_rate(entry: &Pairs) -> bool {
+    entry
+        .get_key("cache_write_utok")
+        .is_some_and(|rate| !rate.is_null())
 }
 
 /// A write tier's rate key and, when exact, the rate value and its rendering.
@@ -427,7 +623,7 @@ type WriteRate = (&'static str, Option<(Value, String)>);
 /// when present (never falling back), else `input_utok`. `Ok(None)`: not an exact rate (the units
 /// stay unpriced). A template slot refuses by 1t: the rate would be computed from it.
 fn write_unit_rate(lane: &str, entry: &Pairs, missing: &[&str]) -> Result<WriteRate, Refusal> {
-    let key = if entry.contains_key("cache_write_utok") {
+    let key = if states_write_rate(entry) {
         "cache_write_utok"
     } else {
         "input_utok"
@@ -528,8 +724,8 @@ fn price_open_units(
                     }
                     report.push(format!(
                         "rate_card.{lane}.units: added {} at {shown} (the entry's \
-                         cache_write_utok, else input_utok; 1.5.5 billed cache writes inside \
-                         input, never at 0)",
+                         cache_write_utok, as converted for the lane's 1.5.5 protocol, else \
+                         input_utok)",
                         written.join(", ")
                     ));
                 }

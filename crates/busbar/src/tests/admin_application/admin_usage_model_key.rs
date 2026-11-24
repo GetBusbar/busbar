@@ -60,13 +60,12 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
             std::thread::park_timeout(Duration::from_millis(5));
         }
     }
-    let rate = busbar_kernel::config::RateEntryCfg {
-        input_utok: 500.0,
-        output_utok: 500.0,
-        cache_read_utok: 500.0,
-        cache_write_utok: Some(500.0),
-        ..Default::default()
-    };
+    let rate = busbar_kernel::config::RateEntryCfg::of([
+        (busbar_contract::test_units::UNIT_INPUT, 500000),
+        (busbar_contract::test_units::UNIT_OUTPUT, 500000),
+        (busbar_contract::test_units::UNIT_CACHE_READ, 500000),
+        (busbar_contract::test_units::UNIT_CACHE_WRITE, 500000),
+    ]);
     let rate_card: std::collections::BTreeMap<String, busbar_kernel::config::RateEntryCfg> = [
         ("model-1".to_string(), rate.clone()),
         ("model-2".to_string(), rate),

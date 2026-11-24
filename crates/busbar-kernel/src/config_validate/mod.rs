@@ -1286,17 +1286,11 @@ fn judge_plane_rate_card(
             unnamed.push(lane);
             continue;
         }
+        // A sum the lane's plane declared prices each of its members (`priced_on`).
+        let priced = rate.map(|rate| rate.priced_on(key)).unwrap_or_default();
         let missing: Vec<_> = declared
             .clone()
-            .filter(|class| {
-                !rate.is_some_and(|rate| {
-                    // A 1.5.5 lane prices every token class (an omitted tier at 0); a 1.6.0
-                    // lane prices only what it writes under `units`.
-                    (busbar_contract::records::RESERVED_UNITS.contains(class)
-                        && !rate.prices_tokens_by_units())
-                        || rate.units.contains_key(*class)
-                })
-            })
+            .filter(|class| !priced.iter().any(|(priced, _)| priced == class))
             .collect();
         if missing.is_empty() {
             continue;
@@ -1323,25 +1317,71 @@ fn judge_plane_rate_card(
         errors.push(unnamed_lanes_refusal(d, &unnamed));
     }
 
+    // A unit is a class this plane declared or a sum it declared over its own classes, on one of
+    // its own lanes (a sum of another plane prices nothing here).
+    let own_sum = |key: &str, unit: &str| {
+        crate::governance::units::declared_sums()
+            .iter()
+            .any(|sum| *sum.name == *unit && *sum.plane == *d.key && sum.owns(key))
+    };
     let unknown: std::collections::BTreeSet<&str> = (on.iter())
-        .flat_map(|(_, r)| r.units.keys().map(String::as_str))
-        .filter(|k| !declared.clone().any(|c| c == *k))
+        .flat_map(|(key, r)| {
+            r.units
+                .keys()
+                .map(move |unit| (key.as_str(), unit.as_str()))
+        })
+        .filter(|(key, unit)| !declared.clone().any(|c| c == *unit) && !own_sum(*key, *unit))
+        .map(|(_, unit)| unit)
         .collect();
     if !unknown.is_empty() {
         errors.push(
             coded::config_rate_card_invalid(format!(
-                "{}.rate_card configures unit(s) {} not declared by this plane (declared: {}); \
+                "{}.rate_card configures unit(s) {} not declared by this plane (declared: {}{}); \
              remove them or fix the name",
                 d.config_section,
                 unknown.into_iter().collect::<Vec<_>>().join(", "),
-                Some(declared.collect::<Vec<_>>().join(", "))
+                Some(declared.clone().collect::<Vec<_>>().join(", "))
                     .filter(|l| !l.is_empty())
-                    .unwrap_or_else(|| "none".into())
+                    .unwrap_or_else(|| "none".into()),
+                plane_sums_said(d)
             ))
             .into(),
         );
     }
+    // A sum is priced through its members unless the lane prices the sum and none of them: a lane
+    // pricing a class twice (a sum and its member, or two sums adding it) is refused, naming both.
+    for (key, r) in &on {
+        for (class, units) in r.priced_twice(key) {
+            errors.push(
+                coded::config_rate_card_invalid(format!(
+                    "{}.rate_card['{}'] prices class {class} more than once, through {}: price \
+                     a sum or its member classes, never both",
+                    d.config_section,
+                    split_plane_lane(key).1,
+                    units.join(" and ")
+                ))
+                .into(),
+            );
+        }
+    }
     gaps
+}
+
+/// `; sums: <names>` for the sums plane `d` declared (`governance::units::declared_sums`, each
+/// name once, in declared order), empty when it declared none: the rest of the unit list an
+/// unknown-unit refusal prints, read from the declarations.
+fn plane_sums_said(d: &crate::plane_driver::registry::PlaneDeclaration) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for sum in crate::governance::units::declared_sums() {
+        if *sum.plane == *d.key && !names.contains(&&*sum.name) {
+            names.push(&sum.name);
+        }
+    }
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!("; sums: {}", names.join(", "))
+    }
 }
 
 /// UD-09 (owner; RULES D12, G): config is literal, so a config that names no `store:` has no store
@@ -1463,54 +1503,9 @@ fn judge_pricing(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advis
     if let Some(rate_card) = &cfg.rate_card {
         for (key, r) in rate_card {
             let (plane, lane) = split_plane_lane(key);
-            let at = crate::plane_driver::registry::plane_decl_for(plane)
-                .map_or(plane, |d| d.config_section);
-            let path = format!(
-                "{at}{}rate_card['{lane}']",
-                if at.is_empty() { "" } else { "." }
-            );
-            let tiers = [
-                ("input_utok", r.input_utok),
-                ("output_utok", r.output_utok),
-                ("cache_read_utok", r.cache_read_utok),
-                ("cache_write_utok", r.cache_write_rate()),
-            ];
-            for (tier, v) in tiers {
-                if !v.is_finite() || v < 0.0 {
-                    errors.push(
-                        coded::config_rate_card_invalid(format!(
-                            "{path}.{tier} must be a finite, non-negative \
-                         number of micro-units per token (got {v})"
-                        ))
-                        .into(),
-                    );
-                } else if busbar_kernel_ledger::cost::representable_nano_rate(v).is_none() {
-                    errors.push(coded::config_rate_card_invalid(format!(
-                        "{path}.{tier} = {v} micro-units per token is a rate the rate card \
-                         cannot hold (a non-zero rate is a whole number of nano-units, at most three \
-                         decimal places, up to about 1.8e16; it is never rounded), so the class \
-                         would bill as unpriced; configure 0 to make it free, or an exact rate"
-                    )).into());
-                }
-            }
-
-            // One class, one price: a lane pricing a token class under `units` and as its 1.5.5
-            // `*_utok` field is refused, never one figure silently winning.
-            let twice = r.priced_twice();
-            if !twice.is_empty() {
-                errors.push(
-                    coded::config_rate_card_invalid(format!(
-                        "{path} prices {} twice, as `<class>_utok` and under `units`; write each \
-                         class once, under `units`",
-                        twice.join(", ")
-                    ))
-                    .into(),
-                );
-            }
-            if !lane.is_empty()
-                && tiers.iter().all(|(_, v)| v.is_finite() && *v == 0.0)
-                && r.units.values().all(|rate| rate.nanos_per_unit() == 0)
-            {
+            // Every rate is exact by construction (`UnitRate` refuses at parse a rate the rate card
+            // cannot hold), so the one judgement left is an entry that prices everything at zero.
+            if !lane.is_empty() && r.units.values().all(|rate| rate.nanos_per_unit() == 0) {
                 let key = lane.to_string();
                 // The member word of the plane the entry prices, in that plane's own words.
                 let member = plane_decl_for(plane)
@@ -1571,6 +1566,9 @@ fn judge_pricing(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advis
         &|kind, set| member_sets::named_group_exists(cfg, kind, set),
         errors,
     );
+    // A scoped unit limit or budget counts only its scope's plane: refused when that plane ledgers no
+    // such unit, so a cap never silently counts nothing (fail closed, GENERIC-UNITS).
+    scoped_units::judge_scoped_units(cfg, errors);
     for (name, g) in &cfg.groups {
         for limit in &g.limits {
             if limit.amount == 0 {
@@ -1967,6 +1965,7 @@ mod declared_units;
 mod destinations;
 pub mod instance_ids;
 mod member_sets;
+pub(crate) mod scoped_units;
 pub use member_sets::judge_member_set;
 pub mod schemes;
 pub use declared_units::{install_declared_units, DeclaredUnits, PlaneUnits};
@@ -2355,3 +2354,11 @@ mod plaintext_listener_scope;
 #[cfg(test)]
 #[path = "tests/output_gate_tests.rs"]
 mod output_gate_tests;
+
+#[cfg(test)]
+#[path = "tests/rate_card_sums.rs"]
+mod rate_card_sums;
+
+#[cfg(test)]
+#[path = "tests/scoped_units.rs"]
+mod scoped_units_tests;

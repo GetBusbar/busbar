@@ -76,6 +76,26 @@ pub(super) fn named_group_exists(cfg: &RootCfg, kind: &str, name: &str) -> bool 
     })
 }
 
+/// The instance of every plane that declares scope kind `kind` and holds a named member set `name`,
+/// in instance order: the planes whose lanes a limit scoped by `<kind>: <name>` counts (a scoped
+/// bucket charges a request only when the serving plane declares its kind,
+/// `ChainBucket::applies_to`).
+pub(super) fn named_group_owners<'a>(
+    grammar: &'a crate::config::GrammarField,
+    kind: &'a str,
+    name: &'a str,
+) -> impl Iterator<Item = &'a str> + 'a {
+    grammar
+        .provider_catalogs()
+        .into_iter()
+        .flat_map(|catalogs| catalogs.values())
+        .filter(move |plan| {
+            named_group(plan, name).is_some()
+                && crate::plane_driver::registry::instance_declares_kind(&plan.instance, kind)
+        })
+        .map(|plan| plan.instance.as_str())
+}
+
 /// Whether any member any plane serves sends its caller's credential upstream
 /// (`upstream_credentials: passthrough`, the block's default or its member set's own).
 pub(super) fn any_passthrough(cfg: &RootCfg) -> bool {

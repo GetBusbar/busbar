@@ -65,6 +65,7 @@ auth:
   chain: [keys]
 providers:
   vertex:
+    protocol: gemini
     auth: jwt-bearer
     api_key: { env: VERTEX_SA }
     scope: https://www.googleapis.com/auth/cloud-platform
@@ -89,8 +90,13 @@ store:
 const TERM: &str = "xyz";
 
 /// The stand-in plane's `D_LEGACY_CLASS` map: its 1.5.5 card fields and ledger columns, each to one
-/// of its declared classes.
-const LEGACY: [(&str, &str); 8] = [
+/// of its declared classes, and its card fields on the 1.5.5 protocol the fixture's lane speaks
+/// (`<field>.<protocol>`, RULING (c)): `gemini` billed every tier as its own, and counted no write.
+const LEGACY: [(&str, &str); 12] = [
+    ("input_utok.gemini", "input"),
+    ("output_utok.gemini", "output"),
+    ("cache_read_utok.gemini", "cache_read"),
+    ("cache_write_utok.gemini", "cache_write"),
     ("input_utok", "input"),
     ("output_utok", "output"),
     ("cache_read_utok", "cache_read"),
@@ -174,17 +180,18 @@ fn arch_1_6_moves_a_1_5_5_config_to_the_plane_owned_shapes() {
     assert!(at(&doc, &["limits", "default_max_tokens"]).is_none());
 
     // D3a: the card and the fee sit under the plane's block, every field a declared class, priced
-    // as on 1.5.5 (omitted cache_read at 0, omitted cache_write at the input rate).
+    // as on 1.5.5 by the plane's rows for the lane's 1.5.5 protocol `gemini` (omitted cache_read and
+    // cache_write at 0: 1.5.5 billed them at 0 there, and its gemini reader counted no write).
     assert!(doc.get("rate_card").is_none() && doc.get("per_request_fee").is_none());
     let lane = at(&doc, &[TERM, "rate_card", "gemini"]).expect("the lane moved");
     assert!(lane.get("input_utok").is_none() && lane.get("output_utok").is_none());
     let units = lane.get("units").expect("the lane's units");
-    let input = units.get("input").expect("input priced");
+    assert!(units.get("input").is_some(), "input priced");
     assert!(units.get("output").is_some(), "output priced");
     assert_eq!(
-        units.get("cache_write"),
-        Some(input),
-        "cache_write at input, as 1.5.5 billed it"
+        units.get("cache_write").and_then(ValueExt::as_u64),
+        Some(0),
+        "cache_write at 0, as 1.5.5 billed it on this protocol (RULING (c); was: at input)"
     );
     assert_eq!(
         units.get("cache_read").and_then(ValueExt::as_u64),
