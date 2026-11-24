@@ -1,0 +1,831 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! DATA-PUSH-HELD-TARGET: a verified caller sets a held push target (core keeps the address and the sealed
+//! credential); a DATA unit's held PUSH names only the target's reference and its task, and core delivers the
+//! plane's body to the address that caller registered, with the credential that caller gave.
+
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use busbar_contract::records::VirtualKey;
+use busbar_contract::secure::SecureVec;
+use busbar_plugin_abi::fail::refused::{
+    R_AUTH_REQUIRED, R_DENIED, R_INVALID, R_NOT_FOUND, R_RATE_LIMITED,
+};
+use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_abi::plane::tag as plane;
+use busbar_plugin_abi::plane::{DEST_ALLOWED, DEST_INTERNAL};
+use busbar_plugin_abi::records::{tag, Reply, Writer};
+use tracing_subscriber::layer::SubscriberExt as _;
+
+use super::held::{self, AuditSink, Refusal, Setter};
+use super::tests::caller;
+use super::{ConnectorPushSink, StorePushQueue};
+use crate::audit::auditlog::AuditRowInput;
+use crate::host_services::Standing;
+use crate::persistence::scoped::ScopedStore;
+use crate::plane_driver::port_fetch::{PlaneFetch, PlaneFetchReply, PlaneFetchRequest};
+use crate::retry::{PortError, Retry, RetryPolicy, RetrySite};
+
+/// The planted credential: it must ride the delivery's `authorization` and appear nowhere else.
+const MARKER: &str = "held-marker-5b7e1c";
+/// The caller's webhook, its query kept sealed with the credential.
+const HOOK: &str = "https://hook.example/cb?sig=held-marker-5b7e1c";
+/// The signing secret the custody key is derived from.
+const KEY: [u8; 32] = [7; 32];
+
+const START: u64 = 1_800_000_000;
+
+thread_local! {
+    static NOW: Cell<u64> = const { Cell::new(START) };
+}
+
+/// UNIX milliseconds; these tests step it in whole seconds.
+fn clock() -> u64 {
+    NOW.with(Cell::get) * 1000
+}
+
+fn advance(s: u64) {
+    NOW.with(|cell| cell.set(cell.get() + s));
+}
+
+/// Never retries: a held delivery that fails is dropped at once.
+struct Once_;
+
+impl RetryPolicy for Once_ {
+    fn next(&self, _site: RetrySite, _attempt: u32, _err: &PortError) -> Retry {
+        Retry::Stop
+    }
+}
+
+/// The verified caller who sets the target.
+fn alice() -> Setter<'static> {
+    Setter {
+        subject: "alice",
+        key_id: "key-alice",
+    }
+}
+
+/// A standing re-check whose answer the test flips: `revoked` = the key no longer stands.
+fn standing(revoked: &Arc<AtomicBool>) -> Standing {
+    let revoked = Arc::clone(revoked);
+    Arc::new(move |key: &Arc<VirtualKey>, _now: u64| {
+        (!revoked.load(Ordering::SeqCst)).then(|| Arc::clone(key))
+    })
+}
+
+/// The audit rows the held targets wrote.
+#[derive(Clone, Default)]
+struct Rows(Arc<Mutex<Vec<AuditRowInput>>>);
+
+impl Rows {
+    fn sink(&self) -> AuditSink {
+        let rows = Arc::clone(&self.0);
+        Arc::new(move |row| rows.lock().unwrap().push(row))
+    }
+
+    fn actions(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|row| row.action.clone())
+            .collect()
+    }
+
+    fn text(&self) -> String {
+        format!("{:?}", self.0.lock().unwrap())
+    }
+}
+
+async fn queue_on(
+    store: Arc<crate::persistence::facade::CoreStore>,
+    revoked: &Arc<AtomicBool>,
+    rows: &Rows,
+) -> StorePushQueue {
+    StorePushQueue::with_clock(store, Arc::new(Once_), clock)
+        .with_custody(Some(&KEY), Some(standing(revoked)))
+        .with_audit(rows.sink())
+}
+
+async fn queue(revoked: &Arc<AtomicBool>, rows: &Rows) -> StorePushQueue {
+    queue_on(crate::real_store::core().await, revoked, rows).await
+}
+
+/// A PUSH_TARGET set tail: POST to `url` for `task`, with the caller's credential and a content type.
+fn set(url: &str, task: &str) -> Vec<u8> {
+    let mut recs = Reply::new();
+    recs.put_text(tag::H_METHOD, "POST").unwrap();
+    recs.put_text(plane::PUSH_URL, url).unwrap();
+    recs.put_text(plane::PUSH_REF, task).unwrap();
+    recs.put_pair(tag::PAIR, "content-type", b"application/json")
+        .unwrap();
+    recs.put_pair(
+        tag::PAIR,
+        "authorization",
+        format!("Bearer {MARKER}").as_bytes(),
+    )
+    .unwrap();
+    recs.as_bytes().to_vec()
+}
+
+/// A PUSH_TARGET delete tail for `task`.
+fn delete(task: &str) -> Vec<u8> {
+    let mut recs = Reply::new();
+    recs.put_text(plane::PUSH_REF, task).unwrap();
+    recs.as_bytes().to_vec()
+}
+
+/// A held PUSH tail: PUSH_REF (the target's reference, a dot, its task), the plane's body.
+fn held_push(reference: &str, task: &str, body: &[u8]) -> Vec<u8> {
+    let mut recs = Reply::new();
+    recs.put_text(plane::PUSH_REF, &format!("{reference}.{task}"))
+        .unwrap();
+    recs.put(plane::BODY, body).unwrap();
+    recs.as_bytes().to_vec()
+}
+
+/// One fetch the sink made: method, url, headers, body.
+type Made = (String, String, Vec<(String, Vec<u8>)>, Vec<u8>);
+
+/// The caller's webhook behind the real connector sink: answers every fetch `status` and keeps what it saw.
+struct Hook {
+    status: u16,
+    seen: Mutex<Vec<Made>>,
+    calls: AtomicU32,
+}
+
+impl Hook {
+    fn answering(status: u16) -> Arc<Self> {
+        Arc::new(Self {
+            status,
+            seen: Mutex::default(),
+            calls: AtomicU32::new(0),
+        })
+    }
+
+    fn sink(self: &Arc<Self>) -> ConnectorPushSink {
+        let me = Arc::clone(self);
+        ConnectorPushSink::new(Arc::new(PlaneFetch::new(move |who, request| {
+            let me = Arc::clone(&me);
+            Box::pin(async move { me.fetch(who, request).await })
+        })))
+    }
+
+    fn fetch<'a>(
+        &'a self,
+        _who: &'a Caller<'_>,
+        request: PlaneFetchRequest<'a>,
+    ) -> BoxFut<'a, Result<PlaneFetchReply, PortError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let headers = request
+            .headers
+            .into_iter()
+            .map(|rec| {
+                let (name, value) = rec.unwrap().pair().unwrap();
+                (name.to_owned(), value.to_vec())
+            })
+            .collect();
+        self.seen.lock().unwrap().push((
+            request.method.to_owned(),
+            request.url.to_owned(),
+            headers,
+            request.body.to_vec(),
+        ));
+        let status = self.status;
+        Box::pin(async move {
+            Ok(PlaneFetchReply {
+                status,
+                headers: Vec::new(),
+                body: SecureVec::zeroed(0),
+            })
+        })
+    }
+
+    fn calls(&self) -> u32 {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+/// Every raw stored byte of `who`'s targets and queued pushes.
+async fn stored(q: &StorePushQueue, who: &Caller<'_>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for schema in [held::TARGETS, super::PUSHES] {
+        let records = ScopedStore::host_private(
+            Arc::clone(q.store()),
+            &crate::plugin_records::store::label(who),
+            [schema.to_string()],
+        )
+        .unwrap();
+        let page = records.page(schema, &[], None).await.unwrap();
+        let seal = crate::seal::lend();
+        for (key, raw) in page.rows {
+            out.extend_from_slice(&key);
+            out.extend_from_slice(raw.expose(&seal));
+        }
+    }
+    out
+}
+
+/// Every formatted field of every tracing event, as text.
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<String>>);
+
+struct Fields<'a>(&'a mut String);
+
+impl tracing::field::Visit for Fields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Lines {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = String::new();
+        event.record(&mut Fields(&mut line));
+        let mut all = self.0.lock().unwrap();
+        all.push_str(&line);
+        all.push('\n');
+    }
+}
+
+/// Design point 9 (the note's second red test): a held PUSH to a held target is delivered once, to the
+/// address the verified caller set (its query restored), with that caller's credential, the plane's body,
+/// and nothing the plane stated beyond the reference and the task.
+#[tokio::test]
+async fn a_held_push_is_delivered_once_to_the_set_address_with_the_sealed_credential() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("busbar-plane-a2a", "agents-held-1", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            3600,
+            &set(HOOK, "task-1"),
+            DEST_ALLOWED,
+        )
+        .await
+        .expect("the verified caller's target is held");
+    assert_eq!(
+        reference.len(),
+        32,
+        "a 128-bit reference, as hex: {reference}"
+    );
+    assert!(
+        reference.bytes().all(|b| b.is_ascii_hexdigit()) && !reference.contains("task"),
+        "the reference is random, never derived from the task: {reference}"
+    );
+    let table = q.held_table(&who);
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-1", b"{\"n\":1}")),
+        Ok(())
+    );
+    let hook = Hook::answering(200);
+    let round = q.deliver_due(&who, &hook.sink()).await.unwrap();
+    assert_eq!(round.delivered, 1);
+    assert!(
+        round.finished.is_empty(),
+        "a held delivery is counted, never one audit row per delivery: {round:?}"
+    );
+    let seen = hook.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "one delivery: {seen:?}");
+    let (method, url, headers, body) = &seen[0];
+    assert_eq!(method, "POST");
+    assert_eq!(
+        url, HOOK,
+        "the set address, its query restored from custody"
+    );
+    assert!(
+        headers.iter().any(|(name, value)| name == "authorization"
+            && value.as_slice() == format!("Bearer {MARKER}").as_bytes()),
+        "the caller's credential rides the delivery: {headers:?}"
+    );
+    assert_eq!(body.as_slice(), b"{\"n\":1}");
+    assert_eq!(table.delivered(), 1, "the delivery is counted");
+    advance(1);
+    assert_eq!(
+        q.deliver_due(&who, &hook.sink()).await.unwrap().delivered,
+        0
+    );
+    assert_eq!(hook.calls(), 1, "delivered once");
+    assert_eq!(
+        rows.actions(),
+        ["plane_push_target_set"],
+        "one row for the SET"
+    );
+}
+
+/// Design point 1: a reference of another instance, an unknown reference, a malformed one and an expired one
+/// are refused alike (one answer, one code), so a reference cannot be probed; nothing is queued for any.
+#[tokio::test]
+async fn an_unknown_an_expired_and_another_instances_reference_are_refused_alike() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-alike", 1);
+    let other = caller("p", "held-alike-other", 1);
+    let reference = q
+        .set_target(&who, Some(&alice()), 60, &set(HOOK, "task-2"), DEST_ALLOWED)
+        .await
+        .unwrap();
+    let refused = |refusal: Result<(), Refusal>| refusal.map_err(Refusal::status);
+    assert_eq!(
+        refused(
+            q.held_table(&other)
+                .admit(&held_push(&reference, "task-2", b"{}"))
+        ),
+        Err(R_NOT_FOUND),
+        "another instance's reference"
+    );
+    assert_eq!(
+        refused(q.held_table(&who).admit(&held_push(
+            "00000000000000000000000000000000",
+            "task-2",
+            b"{}"
+        ))),
+        Err(R_NOT_FOUND),
+        "an unknown reference"
+    );
+    assert_eq!(
+        refused(
+            q.held_table(&who)
+                .admit(&held_push("not-a-ref", "task-2", b"{}"))
+        ),
+        Err(R_NOT_FOUND),
+        "a malformed reference"
+    );
+    advance(61);
+    assert_eq!(
+        refused(
+            q.held_table(&who)
+                .admit(&held_push(&reference, "task-2", b"{}"))
+        ),
+        Err(R_NOT_FOUND),
+        "an expired reference"
+    );
+    assert_eq!(q.held_table(&who).pending(), 0, "nothing is queued");
+    let hook = Hook::answering(200);
+    assert_eq!(
+        q.deliver_due(&who, &hook.sink()).await.unwrap().delivered,
+        0
+    );
+    assert_eq!(hook.calls(), 0);
+}
+
+/// Design points 1 and 9: a held PUSH whose task is not the one its target was set for is refused (its own
+/// code), and nothing is delivered.
+#[tokio::test]
+async fn a_held_push_naming_another_task_is_refused() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-mismatch", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-3"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-other", b"{}")),
+        Err(Refusal::Mismatch)
+    );
+    assert_eq!(Refusal::Mismatch.status(), R_DENIED);
+    let hook = Hook::answering(200);
+    assert_eq!(
+        q.deliver_due(&who, &hook.sink()).await.unwrap().delivered,
+        0
+    );
+    assert_eq!(hook.calls(), 0);
+}
+
+/// Design point 9: a second SET for one task replaces the first (one `replaced` row), and the old reference
+/// is dead; a DELETE removes the target (one `deleted` row) and its reference is dead too.
+#[tokio::test]
+async fn a_second_set_for_one_task_replaces_it_and_the_old_reference_is_dead() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-replace", 1);
+    let first = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-4"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let second = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set("https://hook.example/second", "task-4"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    assert_ne!(first, second);
+    let table = q.held_table(&who);
+    assert_eq!(table.live(), 1, "one target per task");
+    assert_eq!(
+        table.admit(&held_push(&first, "task-4", b"{}")),
+        Err(Refusal::Unknown),
+        "the replaced reference is dead"
+    );
+    assert_eq!(table.admit(&held_push(&second, "task-4", b"{}")), Ok(()));
+    let hook = Hook::answering(200);
+    assert_eq!(
+        q.deliver_due(&who, &hook.sink()).await.unwrap().delivered,
+        1
+    );
+    assert_eq!(
+        hook.seen.lock().unwrap()[0].1,
+        "https://hook.example/second"
+    );
+    q.delete_target(&who, Some(&alice()), &delete("task-4"))
+        .await
+        .unwrap();
+    assert_eq!(
+        table.admit(&held_push(&second, "task-4", b"{}")),
+        Err(Refusal::Unknown),
+        "the deleted reference is dead"
+    );
+    assert_eq!(
+        rows.actions(),
+        [
+            "plane_push_target_set",
+            "plane_push_target_replaced",
+            "plane_push_target_deleted"
+        ],
+        "SET, replace and DELETE each write one row"
+    );
+}
+
+/// Design point 5: a target whose subject no longer stands (revoked, disabled, erased) delivers nothing, and
+/// its targets are removed.
+#[tokio::test]
+async fn a_target_whose_subject_no_longer_stands_delivers_nothing_and_is_removed() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-revoked", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-5"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    assert_eq!(table.admit(&held_push(&reference, "task-5", b"{}")), Ok(()));
+    revoked.store(true, Ordering::SeqCst);
+    let hook = Hook::answering(200);
+    let round = q.deliver_due(&who, &hook.sink()).await.unwrap();
+    assert_eq!(round.delivered, 0);
+    assert_eq!(
+        hook.calls(),
+        0,
+        "a subject that no longer stands delivers nothing"
+    );
+    assert_eq!(table.live(), 0, "its targets are removed");
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-5", b"{}")),
+        Err(Refusal::Unknown)
+    );
+    assert!(
+        rows.actions()
+            .iter()
+            .any(|action| action == "plane_push_target_removed"),
+        "{:?}",
+        rows.actions()
+    );
+}
+
+/// Design points 3 and 9: the credential (and the address's query, kept with it) appears in no log line, no
+/// audit row, no stored row and no refusal; it rides only the delivery itself.
+#[tokio::test]
+async fn the_credential_appears_in_no_log_line_row_or_refusal() {
+    let lines = Lines::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-marker", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-6"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    let mut refusals = Vec::new();
+    refusals.push(format!(
+        "{:?}",
+        table.admit(&held_push(&reference, "task-wrong", b"{}"))
+    ));
+    refusals.push(format!(
+        "{:?}",
+        q.set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(&format!("https://user:{MARKER}@hook.example/cb"), "task-7"),
+            DEST_ALLOWED
+        )
+        .await
+    ));
+    refusals.push(format!(
+        "{:?}",
+        q.set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-8"),
+            DEST_INTERNAL
+        )
+        .await
+    ));
+    assert_eq!(table.admit(&held_push(&reference, "task-6", b"{}")), Ok(()));
+    let hook = Hook::answering(503);
+    q.deliver_due(&who, &hook.sink()).await.unwrap();
+    assert!(
+        format!("{:?}", hook.seen.lock().unwrap()).contains(MARKER),
+        "the control: the delivery carried the planted credential"
+    );
+    let stored = stored(&q, &who).await;
+    assert!(
+        !stored.windows(MARKER.len()).any(|w| w == MARKER.as_bytes()),
+        "a stored row carries the credential in the clear"
+    );
+    for (what, text) in [
+        ("a log line", lines.0.lock().unwrap().clone()),
+        ("an audit row", rows.text()),
+        ("a refusal", refusals.join("\n")),
+    ] {
+        assert!(
+            !text.contains(MARKER),
+            "{what} carries the credential: {text}"
+        );
+    }
+}
+
+/// Design point 6 and 9: N callbacks on one reference leave a bounded number of deliveries (the per-reference
+/// rate) and a bounded number of audit rows (refusals are counted, reported at most once a window).
+#[tokio::test]
+async fn n_callbacks_on_one_reference_leave_a_bounded_number_of_deliveries_and_rows() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-flood", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-9"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    let push = held_push(&reference, "task-9", b"{}");
+    let taken = (0..500).filter(|_| table.admit(&push).is_ok()).count();
+    assert_eq!(
+        taken,
+        held::PER_WINDOW as usize,
+        "the per-reference rate bounds what is taken"
+    );
+    assert_eq!(
+        table.admit(&push).map_err(Refusal::status),
+        Err(R_RATE_LIMITED)
+    );
+    let hook = Hook::answering(200);
+    let mut delivered = 0;
+    for _ in 0..4 {
+        delivered += q.deliver_due(&who, &hook.sink()).await.unwrap().delivered;
+    }
+    assert_eq!(delivered as usize, taken);
+    assert_eq!(hook.calls() as usize, taken);
+    assert!(
+        rows.actions().len() <= 2,
+        "one SET row and at most one counted refusal row: {:?}",
+        rows.actions()
+    );
+    let body_max = vec![b'x'; held::BODY_MAX + 1];
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-9", &body_max)),
+        Err(Refusal::OverCap),
+        "a body past its cap"
+    );
+}
+
+/// Design point 2: the DATA unit's held PUSH is resolved in memory. With the store hung, it is taken at once
+/// and held in memory for the instance's worker; the worker writes the batch later, off the request.
+#[tokio::test]
+async fn a_held_push_takes_no_store_round_trip() {
+    use crate::persistence::test_backend::{attach, Backend};
+    let backend = Arc::new(Backend::default());
+    backend.now.store(START, Ordering::SeqCst);
+    let store = Arc::new(attach(Arc::clone(&backend)).await);
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue_on(store, &revoked, &rows).await;
+    let who = caller("p", "held-no-store", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-10"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    backend.hang.store(true, Ordering::SeqCst);
+    // A synchronous answer: there is no store call it could wait on.
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-10", b"{}")),
+        Ok(())
+    );
+    assert_eq!(table.pending(), 1, "held in memory for the worker");
+    let hook = Hook::answering(200);
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            q.deliver_due(&who, &hook.sink())
+        )
+        .await
+        .is_err(),
+        "the store write is the worker's, which waits on the hung store"
+    );
+}
+
+/// Design points 3, 4, 5 and 6: a SET is refused for an address that is not `https`, one with userinfo, one the
+/// destination judge refuses, a zero ttl, a setter with no verified standing subject, and past the per-subject
+/// cap of live targets.
+#[tokio::test]
+async fn a_set_is_refused_for_a_bad_address_no_expiry_no_standing_subject_or_over_its_cap() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-set-refused", 1);
+    let status = |r: Result<Box<str>, Refusal>| r.map(|_| ()).map_err(Refusal::status);
+    assert_eq!(
+        status(
+            q.set_target(
+                &who,
+                Some(&alice()),
+                600,
+                &set("http://hook.example/cb", "t"),
+                DEST_ALLOWED
+            )
+            .await
+        ),
+        Err(R_DENIED),
+        "plaintext"
+    );
+    assert_eq!(
+        status(
+            q.set_target(
+                &who,
+                Some(&alice()),
+                600,
+                &set("https://u:p@hook.example/cb", "t"),
+                DEST_ALLOWED
+            )
+            .await
+        ),
+        Err(R_DENIED),
+        "userinfo"
+    );
+    assert_eq!(
+        status(
+            q.set_target(&who, Some(&alice()), 600, &set(HOOK, "t"), DEST_INTERNAL)
+                .await
+        ),
+        Err(R_DENIED),
+        "the judge's refusal"
+    );
+    assert_eq!(
+        status(
+            q.set_target(&who, Some(&alice()), 0, &set(HOOK, "t"), DEST_ALLOWED)
+                .await
+        ),
+        Err(R_INVALID),
+        "no expiry"
+    );
+    assert_eq!(
+        status(
+            q.set_target(&who, None, 600, &set(HOOK, "t"), DEST_ALLOWED)
+                .await
+        ),
+        Err(R_AUTH_REQUIRED),
+        "no verified subject"
+    );
+    revoked.store(true, Ordering::SeqCst);
+    assert_eq!(
+        status(
+            q.set_target(&who, Some(&alice()), 600, &set(HOOK, "t"), DEST_ALLOWED)
+                .await
+        ),
+        Err(R_AUTH_REQUIRED),
+        "a subject that no longer stands"
+    );
+    revoked.store(false, Ordering::SeqCst);
+    for n in 0..held::PER_SUBJECT {
+        q.set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, &format!("cap-{n}")),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        status(
+            q.set_target(
+                &who,
+                Some(&alice()),
+                600,
+                &set(HOOK, "cap-over"),
+                DEST_ALLOWED
+            )
+            .await
+        ),
+        Err(R_RATE_LIMITED),
+        "past the per-subject cap"
+    );
+    assert_eq!(q.held_table(&who).live(), held::PER_SUBJECT);
+}
+
+/// Design point 2: a reference this node has not learned yet is a retryable refusal (never a store read on the
+/// request); the cold path's refresh loads what another node (or the previous process) set, and it delivers.
+#[tokio::test]
+async fn a_node_learns_another_nodes_targets_from_the_cold_path() {
+    let store = crate::real_store::core().await;
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let setter = queue_on(Arc::clone(&store), &revoked, &rows).await;
+    let other = queue_on(store, &revoked, &rows).await;
+    let who = caller("p", "held-two-nodes", 1);
+    let reference = setter
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-11"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = other.held_table(&who);
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-11", b"{}")),
+        Err(Refusal::Unknown),
+        "not learned yet: refused, retryable"
+    );
+    assert_eq!(other.refresh_targets(&who).await.unwrap(), 1);
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-11", b"{}")),
+        Ok(())
+    );
+    let hook = Hook::answering(200);
+    assert_eq!(
+        other
+            .deliver_due(&who, &hook.sink())
+            .await
+            .unwrap()
+            .delivered,
+        1
+    );
+    assert_eq!(
+        hook.seen.lock().unwrap()[0].1,
+        HOOK,
+        "the credential opened on the other node"
+    );
+}
