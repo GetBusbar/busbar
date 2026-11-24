@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use super::auditlog::{try_emit_engine_row, AuditRowInput};
 use crate::audit_ring::AuditData;
-use busbar_contract::vocab::OUTCOME_APPLIED;
+use busbar_contract::vocab::{OUTCOME_APPLIED, OUTCOME_DEGRADED};
 
 /// Principal of every engine event on a node whose identity is not yet published.
 const UNPUBLISHED_NODE: &str = "node:unpublished";
@@ -264,6 +264,56 @@ pub fn store_restored(
             rewind.stored_epoch
         ),
         ..Default::default()
+    }
+}
+
+/// `store.disconnected`: the audit flusher has not committed to the Store for longer than the stall
+/// limit (BUSBAR-2060), so requests that need a record are refused. Written once per outage, when
+/// the stall is first reported; the row is queued in memory and is sealed once the Store commits
+/// again. The flusher's error text is not carried: it may name the Store's endpoint (see the log).
+#[must_use]
+pub fn store_disconnected() -> EngineEvent {
+    EngineEvent {
+        action: "store.disconnected",
+        kind: Some("store".into()),
+        severity: "error",
+        outcome: Some(OUTCOME_DEGRADED),
+        message: "records have not been committed to the Store for longer than the stall limit; \
+                  requests that need a record are refused"
+            .into(),
+        ..Default::default()
+    }
+}
+
+/// `store.connected`: the audit flusher committed again after a reported stall; durable service
+/// resumed. Written only after a `store.disconnected`, so the two bound every outage.
+#[must_use]
+pub fn store_connected() -> EngineEvent {
+    EngineEvent {
+        action: "store.connected",
+        kind: Some("store".into()),
+        severity: "info",
+        message: "records commit to the Store again; durable service resumed".into(),
+        ..Default::default()
+    }
+}
+
+/// `plugin.health`: the host quarantined the live plugin instance `instance` of `kind`. `cause` is
+/// `fault` (an entry broke the interface contract) or `hung` (an entry passed its watchdog
+/// ceiling). Its callers are answered `Quarantined` until the kernel reopens it.
+#[must_use]
+pub fn plugin_health(kind: &str, instance: &str, cause: &'static str) -> EngineEvent {
+    EngineEvent {
+        action: "plugin.health",
+        kind: Some(kind.to_string()),
+        instance: Some(instance.to_string()),
+        severity: "error",
+        outcome: Some(OUTCOME_DEGRADED),
+        message: "a plugin instance was quarantined".into(),
+        data: format!(
+            "{{\"cause\":{},\"state\":\"quarantined\"}}",
+            json_str(cause)
+        ),
     }
 }
 

@@ -96,6 +96,9 @@ fn engine_event_actions_are_in_the_closed_catalogue() {
         node_drain(),
         diagnostic_raised(1, "x", 1),
         audit_backpressure("unit"),
+        store_disconnected(),
+        store_connected(),
+        plugin_health("plane", "llm", "fault"),
     ] {
         assert!(
             super::super::auditlog::AUDIT_ACTIONS.contains(&event.action),
@@ -122,4 +125,43 @@ fn a_refused_engine_row_stays_due_and_counts_what_folds_into_it() {
         "both later events are counted in the held row"
     );
     assert_eq!(c.held(), 0);
+}
+
+/// C1: a Store outage is bounded by two rows: `store.disconnected` (error, degraded) when the audit
+/// flusher's stall is reported, `store.connected` (info, applied) when it commits again. Neither
+/// carries the flusher's error text, which may name the Store's endpoint.
+#[test]
+fn store_outage_rows() {
+    let down = event_row(&store_disconnected(), Some("node_1"), 0);
+    assert_eq!(down.action, "store.disconnected");
+    assert_eq!(down.kind.as_deref(), Some("store"));
+    assert_eq!(down.severity, "error");
+    assert_eq!(down.outcome, "degraded");
+    assert_eq!(down.resource, "node:node_1");
+    assert_eq!(down.principal, "node:node_1");
+    assert_eq!(down.data.as_str(), "{}");
+    let up = event_row(&store_connected(), Some("node_1"), 0);
+    assert_eq!(up.action, "store.connected");
+    assert_eq!(up.kind.as_deref(), Some("store"));
+    assert_eq!(up.severity, "info");
+    assert_eq!(up.outcome, "applied");
+    assert_eq!(up.data.as_str(), "{}");
+}
+
+/// C1: a quarantined plugin instance is one `plugin.health` row naming its kind, configured name and
+/// cause; nothing the plugin said is carried.
+#[test]
+fn plugin_health_row_names_the_instance_and_cause() {
+    let row = event_row(&plugin_health("plane", "llm", "hung"), Some("node_1"), 0);
+    assert_eq!(row.action, "plugin.health");
+    assert_eq!(row.kind.as_deref(), Some("plane"));
+    assert_eq!(row.instance.as_deref(), Some("llm"));
+    assert_eq!(row.resource, "plane:llm");
+    assert_eq!(row.severity, "error");
+    assert_eq!(row.outcome, "degraded");
+    assert_eq!(row.principal, "node:node_1");
+    assert_eq!(
+        row.data.as_str(),
+        r#"{"cause":"hung","state":"quarantined"}"#
+    );
 }

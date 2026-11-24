@@ -267,6 +267,12 @@ impl Node {
                     if failing {
                         tracing::info!("audit flusher committed again; durable service resumed");
                     }
+                    // ADMIN-API-1.6 section 17: the outage a `store.disconnected` row opened ends here.
+                    if reported {
+                        busbar_kernel::audit::events::engine_event(
+                            busbar_kernel::audit::events::store_connected(),
+                        );
+                    }
                     (failing, reported) = (false, false);
                 }
                 Err(why) => {
@@ -287,6 +293,9 @@ impl Node {
                             reason = %why,
                             "records have not been committed for longer than the stall limit; \
                              requests that need a record are refused"
+                        );
+                        busbar_kernel::audit::events::engine_event(
+                            busbar_kernel::audit::events::store_disconnected(),
                         );
                         reported = true;
                     }

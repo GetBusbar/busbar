@@ -375,9 +375,10 @@ fn entry_of(
 /// `action=` matches these names and their nouns (the part before the first dot, or the whole name
 /// when it has none), and `components.x-busbar-audit-actions` publishes it. Sorted by byte order.
 /// `audit_action_catalogue_closed` reads every emitter in the engine's sources and holds this list
-/// equal to what they write. `plugin.health`, `plugin.reloaded`, `store.connected` and
-/// `store.disconnected` are the engine events section 17 writes; they are published ahead of their
-/// emitters. `keyset.rotated` is not: 1.6.0 has no keyset rotation, so nothing could write it
+/// equal to what they write, except the names of [`RETIRED_AUDIT_ACTIONS`], which nothing writes.
+/// `store.disconnected` and `store.connected` are the audit flusher's stall and recovery,
+/// `plugin.health` a plugin instance the host quarantined (section 17 engine events).
+/// `keyset.rotated` is not listed: 1.6.0 has no keyset rotation, so nothing could write it
 /// (DES-I-3-376); nor is `signing_key.report`, whose writer left with `POST /signing-key/rotate`
 /// (#306). Outside the set are the rows a plane names itself: an AUDIT frame's action, a plane admin
 /// verb's `<audit_kind>.<verb>` and a plane-owned named map's `<admin_noun>.<verb>`, whose nouns the
@@ -512,6 +513,15 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "upstream_credential.refresh",
     "usage_class_undeclared",
 ];
+
+/// Published actions nothing writes any more. A published name is retired, never deleted: it stays
+/// in [`AUDIT_ACTIONS`] (so `action=` still matches it and a row an earlier build wrote still
+/// resolves, and `components.x-busbar-audit-actions` keeps publishing it), and
+/// `audit_action_catalogue_closed` holds that nothing writes it. `plugin.reloaded` is
+/// retired in 1.6.0: every plugin reload is an operator's `plugin.reload` (or `config.reload`,
+/// `config.apply`) row, with its outcome, so a second engine row would say the same thing; a
+/// quarantined instance is `plugin.health`.
+pub const RETIRED_AUDIT_ACTIONS: &[&str] = &["plugin.reloaded"];
 
 pub(crate) fn admin_suffix(
     ts: u64,
