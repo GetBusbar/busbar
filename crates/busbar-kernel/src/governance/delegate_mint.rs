@@ -79,7 +79,7 @@ impl DelegatedMintPolicy {
     /// or carrying every listed label. All empty admits nobody.
     fn admits(&self, key: &VirtualKey) -> bool {
         let p = &self.principals;
-        p.ids.iter().any(|id| *id == key.id)
+        p.ids.contains(&key.id)
             || key
                 .group
                 .as_deref()
@@ -270,7 +270,7 @@ impl<'a> Presented<'a> {
             key: authority.original_key(),
             exp: authority.expires_at(),
             aud: authority.audience(),
-            generation: delegate.map_or(authority.generation(), |d| d.g.as_deref()),
+            generation: delegate.map_or_else(|| authority.generation(), |d| d.g.as_deref()),
             delegate,
             via,
         }
