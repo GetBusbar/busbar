@@ -46,15 +46,30 @@ pub(crate) fn base_data_router_scoped(
                 endpoints::readyz_route,
             );
 
-        let router = router.route(
-            crate::auth::exchange::AUTH_TOKEN_PATH,
-            RouteMethod::Get,
-            RouteAuth::None,
-            crate::auth::login::seam::browser,
-        );
         // ASSEMBLED, not judged per request: the generation's bound methods were read once
-        // (`LoginRoutes::of`, after the bind), and only a generation with a bound credential login
-        // puts the credential-form seam in front of the headless exchange.
+        // (`LoginRoutes::of`, after the bind). A generation with a bound method serves the hosted
+        // flow at GET; one with none answers the no-login page rendered for it then. Only a
+        // generation with a bound credential login puts the credential-form seam in front of the
+        // headless exchange.
+        let router = match logins.browser {
+            crate::auth::login::BrowserRoute::Flow => router.route(
+                crate::auth::exchange::AUTH_TOKEN_PATH,
+                RouteMethod::Get,
+                RouteAuth::None,
+                crate::auth::login::seam::browser,
+            ),
+            crate::auth::login::BrowserRoute::NoLogin(page) => router.route(
+                crate::auth::exchange::AUTH_TOKEN_PATH,
+                RouteMethod::Get,
+                RouteAuth::None,
+                move |axum::extract::State(handle): axum::extract::State<
+                    std::sync::Arc<crate::state::AppHandle>,
+                >,
+                      req: axum::extract::Request| {
+                    crate::auth::login::seam::no_login(handle, req, std::sync::Arc::clone(&page))
+                },
+            ),
+        };
         let router = if logins.credential_form {
             router.route(
                 crate::auth::exchange::AUTH_TOKEN_PATH,

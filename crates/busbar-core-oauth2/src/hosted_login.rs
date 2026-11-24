@@ -43,7 +43,29 @@ const LOGIN_COOKIE_MAX_AGE: u32 = 600;
 const B64: base64::engine::general_purpose::GeneralPurpose =
     base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
+/// `GET /auth/token` of a generation with a bound method: sign-out, a callback, a begin, or the
+/// chooser of its bound methods.
 async fn browser(handle: Arc<AppHandle>, req: Request<Body>) -> Response {
+    hosted(handle, req, chooser).await
+}
+
+/// `GET /auth/token` of a generation with no bound method, as its router was assembled: the same
+/// sign-out, callback and begin answers (a callback is still refused and audited, a begin is 404),
+/// and the no-login `page` rendered once for the generation in place of a chooser.
+async fn no_login(handle: Arc<AppHandle>, req: Request<Body>, page: Arc<str>) -> Response {
+    hosted(handle, req, move |_: &App| {
+        html_no_store(String::from(&*page))
+    })
+    .await
+}
+
+/// One `GET /auth/token`: `landing` answers a request that is neither a sign-out, a callback nor a
+/// begin.
+async fn hosted(
+    handle: Arc<AppHandle>,
+    req: Request<Body>,
+    landing: impl FnOnce(&App) -> Response,
+) -> Response {
     let app = handle.load();
 
     // The callback query as the browser sent it: a redirect login's plugin reads its own answer
@@ -82,7 +104,7 @@ async fn browser(handle: Arc<AppHandle>, req: Request<Body>) -> Response {
             );
             begin(&app, &method, refresh, source).await
         }
-        None => chooser(&app),
+        None => landing(&app),
     }
 }
 
@@ -102,13 +124,9 @@ fn refresh_rotates_under(
 
 fn chooser(app: &App) -> Response {
     let methods: Vec<_> = login_methods(app).filter(|m| m.has_button).collect();
-    // Every bound method carries the public URL its bind checked (the generation's one). With no
-    // bound method no bind checked one: the page names the configured `public_url` when there is
-    // one, and no URL when there is none, as 1.5.5's page did.
-    let base_url: Option<Arc<str>> = match methods.first() {
-        Some(method) => Some(Arc::clone(&method.public_url)),
-        None => app.public_url.as_deref().map(Arc::from),
-    };
+    // Mounted only for a generation with a bound method (`LoginRoutes`, assembled after the bind):
+    // every bound method carries the public URL its bind checked, the generation's one.
+    let base_url: Option<Arc<str>> = methods.first().map(|method| Arc::clone(&method.public_url));
     let buttons: Vec<(String, (String, String))> = methods
         .into_iter()
         .map(|m| {
@@ -1326,27 +1344,36 @@ fn signed_out() -> Response {
     clear_and(html_no_store(body))
 }
 
+/// The chooser of a generation with bound methods: one button per method.
 fn render_chooser(buttons: &[(String, (String, String))], base_url: Option<&str>) -> String {
-    let mut body = String::new();
-    if buttons.is_empty() {
-        body.push_str(
-            "<p class=\"sub\">No browser login is configured. Ask your Busbar admin, or use the \
-             headless <span class=\"mono\">POST /auth/token</span> exchange.</p>",
-        );
-    } else {
-        body.push_str("<div class=\"providers\">");
-        for (name, (label, icon)) in buttons {
-            let label = esc(label);
-            body.push_str(&format!(
-                "<a class=\"provider\" href=\"/auth/token?method={href}\" aria-label=\"Continue with {label}\">{icon}<span class=\"plabel\">Continue with {label}</span>{chev}</a>",
-                href = esc(name),
-                label = label,
-                icon = icon,
-                chev = CHEVRON,
-            ));
-        }
-        body.push_str("</div>");
+    let mut body = String::from("<div class=\"providers\">");
+    for (name, (label, icon)) in buttons {
+        let label = esc(label);
+        body.push_str(&format!(
+            "<a class=\"provider\" href=\"/auth/token?method={href}\" aria-label=\"Continue with {label}\">{icon}<span class=\"plabel\">Continue with {label}</span>{chev}</a>",
+            href = esc(name),
+            label = label,
+            icon = icon,
+            chev = CHEVRON,
+        ));
     }
+    body.push_str("</div>");
+    landing_page(&body, base_url)
+}
+
+/// The page of a generation with no bound method, rendered once when its router is assembled
+/// (`busbar_kernel::auth::login::seam::LoginSeam::no_login_page`): the no-login notice, and the
+/// configured `public_url` when there is one, as 1.5.5's page named it.
+fn render_no_login(base_url: Option<&str>) -> String {
+    landing_page(
+        "<p class=\"sub\">No browser login is configured. Ask your Busbar admin, or use the \
+         headless <span class=\"mono\">POST /auth/token</span> exchange.</p>",
+        base_url,
+    )
+}
+
+/// The sign-in landing page around `body` (the buttons or the no-login notice).
+fn landing_page(body: &str, base_url: Option<&str>) -> String {
     let footer = match base_url {
         None => String::new(),
         Some(base_url) => format!(
@@ -1500,6 +1527,10 @@ fn seam_browser(handle: Arc<AppHandle>, req: Request<Body>) -> Answer<Response> 
     Box::pin(browser(handle, req))
 }
 
+fn seam_no_login(handle: Arc<AppHandle>, req: Request<Body>, page: Arc<str>) -> Answer<Response> {
+    Box::pin(no_login(handle, req, page))
+}
+
 fn seam_credential_form(handle: Arc<AppHandle>, req: Request<Body>) -> Answer<FormAnswer> {
     Box::pin(async move {
         let Some(cookie) = read_cookie(&req) else {
@@ -1541,6 +1572,8 @@ async fn credential_form_body(body: Body) -> Result<bytes::Bytes, StatusCode> {
 
 pub(crate) const SEAM: LoginSeam = LoginSeam {
     browser: seam_browser,
+    no_login: seam_no_login,
+    no_login_page: render_no_login,
     credential_form: seam_credential_form,
 };
 
