@@ -431,7 +431,9 @@ pub fn percent_decoded_bytes(s: &str) -> Vec<u8> {
 fn strip_whatwg_removed(s: &str) -> Cow<'_, str> {
     let s = s.trim_matches(|c: char| c <= '\u{1f}' || c == ' ');
     if s.contains(['\t', '\n', '\r']) {
-        Cow::Owned(s.replace(['\t', '\n', '\r'], ""))
+        let mut cleaned = String::with_capacity(s.len());
+        cleaned.extend(s.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')));
+        Cow::Owned(cleaned)
     } else {
         Cow::Borrowed(s)
     }
@@ -664,40 +666,18 @@ pub fn parse_url(url: &str) -> Result<UrlParts, UrlRefusal> {
 
 /// [`parse_url`], and the host exactly as the authority spelled it (the IPv6 literal without its
 fn parse_url_raw(url: &str) -> Result<(UrlParts, String), UrlRefusal> {
-    let cleaned = strip_whatwg_removed(url);
-    let s = cleaned.as_ref();
-    let (scheme, after) = s.split_once(':').ok_or(UrlRefusal::NoScheme)?;
-    let scheme_ok = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
-    if !scheme_ok {
-        return Err(UrlRefusal::NoScheme);
-    }
+    with_clean_url(url, parse_clean_url)
+}
+
+fn parse_clean_url(url: &str) -> Result<(UrlParts, String), UrlRefusal> {
+    let (scheme, family, rest) = authority_start(url)?;
+    let parts = split_authority(Some(scheme), rest, family == UrlFamily::Web);
     let scheme = scheme.to_ascii_lowercase();
-    let family = UrlFamily::of(&scheme);
-    let rest: Cow<'_, str> = match family {
-        UrlFamily::Web => {
-            let skipped = after.trim_start_matches(['/', '\\']);
-            if skipped.contains('\\') {
-                Cow::Owned(skipped.replace('\\', "/"))
-            } else {
-                Cow::Borrowed(skipped)
-            }
-        }
-        UrlFamily::Generic => {
-            Cow::Borrowed(after.strip_prefix("//").ok_or(UrlRefusal::NoAuthority)?)
-        }
-    };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(end);
-    if authority.contains('\\') {
+    let host_port = parts.host_port;
+    if !parts.web && (host_port.contains('\\') || parts.userinfo.is_some_and(|u| u.contains('\\')))
+    {
         return Err(UrlRefusal::Backslash);
     }
-    let (userinfo, host_port) = match authority.rfind('@') {
-        Some(at) => (true, &authority[at + 1..]),
-        None => (false, authority),
-    };
     let (host, raw_host, port) = if let Some(inner) = host_port.strip_prefix('[') {
         let (literal, after) = inner.split_once(']').ok_or(UrlRefusal::Bracket)?;
         if literal.parse::<Ipv6Addr>().is_err() {
@@ -740,16 +720,17 @@ fn parse_url_raw(url: &str) -> Result<(UrlParts, String), UrlRefusal> {
         }
         Some(_) => return Err(UrlRefusal::Port),
     };
+    let tail = parts.tail;
     let path = match family {
-        UrlFamily::Web if tail.starts_with('/') => tail.to_string(),
-        UrlFamily::Web => format!("/{tail}"),
+        UrlFamily::Web if tail.starts_with(['/', '\\']) => tail.replace('\\', "/"),
+        UrlFamily::Web => format!("/{}", tail.replace('\\', "/")),
         UrlFamily::Generic => tail.to_string(),
     };
     Ok((
         UrlParts {
             scheme,
             family,
-            userinfo,
+            userinfo: parts.userinfo.is_some(),
             host,
             port,
             path,
@@ -872,7 +853,7 @@ pub fn target_host(target: &str) -> Option<String> {
 /// A URL's AUTHORITY, split where the dialling stack splits it, borrowed from the string.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Authority<'a> {
-    /// The scheme before `://`, as written; `None` when the string carries none.
+    /// The scheme as written, or `None` for a schemeless authority.
     pub scheme: Option<&'a str>,
     /// The userinfo: everything before the authority's LAST `@`. Never a host.
     pub userinfo: Option<&'a str>,
@@ -893,28 +874,73 @@ impl std::fmt::Debug for Authority<'_> {
     }
 }
 
-/// THE ONE AUTHORITY SPLIT: every caller that reads a URL's host, strips its userinfo or masks it
+/// Split a literal `scheme://` URL or a schemeless proxy authority, preserving its spelling.
+/// Call [`with_url_authority`] for URLs subject to the dialling stack's preprocessing.
 #[must_use]
 pub fn url_authority(url: &str) -> Authority<'_> {
-    let (scheme, rest) = match url.split_once("://") {
-        Some((s, r))
-            if s.starts_with(|c: char| c.is_ascii_alphabetic())
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) =>
-        {
-            (Some(s), r)
-        }
-        _ => (None, url),
-    };
+    match url.split_once("://") {
+        Some((s, rest)) if valid_scheme(s) => split_authority(Some(s), rest, web_scheme(s)),
+        _ => split_authority(None, url, true),
+    }
+}
 
-    let web = scheme.is_none_or(|s| {
-        let mut low = [0u8; 8];
-        s.len() <= low.len() && {
-            low[..s.len()].copy_from_slice(s.as_bytes());
-            low[..s.len()].make_ascii_lowercase();
-            std::str::from_utf8(&low[..s.len()]).is_ok_and(|l| UrlFamily::of(l) == UrlFamily::Web)
-        }
-    });
+fn valid_scheme(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn web_scheme(s: &str) -> bool {
+    let mut lower = [0u8; 8];
+    let Some(bytes) = lower.get_mut(..s.len()) else {
+        return false;
+    };
+    bytes.copy_from_slice(s.as_bytes());
+    bytes.make_ascii_lowercase();
+    std::str::from_utf8(bytes).is_ok_and(|l| UrlFamily::of(l) == UrlFamily::Web)
+}
+
+fn authority_start(url: &str) -> Result<(&str, UrlFamily, &str), UrlRefusal> {
+    let (scheme, after) = url.split_once(':').ok_or(UrlRefusal::NoScheme)?;
+    if !valid_scheme(scheme) {
+        return Err(UrlRefusal::NoScheme);
+    }
+    if web_scheme(scheme) {
+        Ok((
+            scheme,
+            UrlFamily::Web,
+            after.trim_start_matches(['/', '\\']),
+        ))
+    } else {
+        Ok((
+            scheme,
+            UrlFamily::Generic,
+            after.strip_prefix("//").ok_or(UrlRefusal::NoAuthority)?,
+        ))
+    }
+}
+
+fn with_clean_url<T>(url: &str, read: impl FnOnce(&str) -> T) -> T {
+    match strip_whatwg_removed(url) {
+        Cow::Borrowed(s) => read(s),
+        Cow::Owned(s) => read(crate::secure::SecureString::from(s).as_str()),
+    }
+}
+
+/// Read credentials and authority boundaries as [`parse_url`] does, before host validation.
+/// Bare targets retain their schemeless authority grammar. Any temporary normalized URL is wiped.
+pub fn with_url_authority<T>(url: &str, read: impl FnOnce(Authority<'_>) -> T) -> T {
+    with_clean_url(url, |s| match authority_start(s) {
+        Ok((scheme, family, rest)) => read(split_authority(
+            Some(scheme),
+            rest,
+            family == UrlFamily::Web,
+        )),
+        Err(_) => read(split_authority(None, s, true)),
+    })
+}
+
+fn split_authority<'a>(scheme: Option<&'a str>, rest: &'a str, web: bool) -> Authority<'a> {
     let end = if web {
         rest.find(['/', '?', '#', '\\'])
     } else {

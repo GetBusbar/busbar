@@ -65,6 +65,79 @@ fn a_userinfo_with_no_credential_becomes_a_basic_binding_and_a_0600_secret_file(
 }
 
 #[test]
+fn a_legacy_https_authority_moves_only_the_decoded_password_to_the_secret_file() {
+    for document in [
+        "providers:\n  lan:\n    base_url: https:///alice:sample%20code@llm.example:8443/v1\n",
+        // The YAML escape becomes a literal tab. URL preprocessing removes it before %20 decodes.
+        r#"providers:
+  lan:
+    base_url: "https://alice:sample%2\t0code@llm.example:8443/v1"
+"#,
+    ] {
+        let (after, report, secrets) = lifted(document);
+        let lan = after.at("providers").at("lan");
+        assert!(lan.at("base_url").as_str() == Some("https://llm.example:8443/v1"));
+        assert_eq!(lan.at("auth").as_str(), Some("lan-basic"));
+        let settings = after
+            .at("identity-providers")
+            .at("lan-basic")
+            .at("settings");
+        assert_eq!(settings.at("settings").at("user").as_str(), Some("alice"));
+        assert_eq!(secrets.len(), 1);
+        let file = secrets[0].path().to_str().expect("UTF-8 path");
+        assert_eq!(settings.at("credential").at("file").as_str(), Some(file));
+        assert!(secrets[0].bytes() == b"sample code");
+        assert_eq!(report.len(), 1);
+        assert!(!report[0].contains("sample"));
+    }
+}
+
+#[test]
+fn unrepresentable_passwords_are_removed_and_the_report_explains_the_legacy_header() {
+    for (document, explanation) in [
+        (
+            "providers:\n  lan:\n    base_url: https://alice:sample%FF@llm.example/v1\n",
+            "treated the non-UTF-8 password as absent and sent Basic with an empty password",
+        ),
+        (
+            "providers:\n  lan:\n    base_url: https://alice:@llm.example/v1\n",
+            "sent Basic with an empty password",
+        ),
+        (
+            "providers:\n  lan:\n    base_url: https://alice:%20%09@llm.example/v1\n",
+            "sent the whitespace-only password as written",
+        ),
+    ] {
+        let (after, report, secrets) = lifted(document);
+        let lan = after.at("providers").at("lan");
+        assert!(lan.at("base_url").as_str() == Some("https://llm.example/v1"));
+        assert!(lan.get("auth").is_none());
+        assert!(after.get("identity-providers").is_none());
+        assert!(secrets.is_empty());
+        assert_eq!(report.len(), 1);
+        assert!(report[0].contains(explanation));
+        assert!(report[0].contains("the current credential must be nonblank"));
+        assert!(!report[0].contains("sample") && !report[0].contains("%20%09"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreferenceable_path_leaves_the_password_with_its_wiping_owner() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let config = Path::new(OsStr::from_bytes(b"/fixture/\xff/config.yaml"));
+    let mut parts = split("https://alice:sample@llm.example").expect("userinfo");
+    let instance = [SECTION.to_owned(), "lan-basic".to_owned()];
+    let result = SecretFile::lifted(config, &instance, CREDENTIAL_AT, &mut parts.password);
+    assert!(
+        matches!(result, Err(Refusal::Config(ref text)) if text.contains("is not UTF-8") && !text.contains("sample"))
+    );
+    assert!(parts.password.as_slice() == b"sample");
+}
+
+#[test]
 fn a_userinfo_beside_an_api_key_or_an_authorization_header_is_dropped_and_reported() {
     for entry in ["api_key: {env: KEY}", "Authorization: Bearer x"] {
         let (after, report, secrets) = lifted(&format!(
