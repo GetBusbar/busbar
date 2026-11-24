@@ -250,6 +250,16 @@ impl ClassRates {
         self.0.is_empty()
     }
 }
+
+impl IntoIterator for ClassRates {
+    type Item = (Box<str>, Option<u64>);
+    type IntoIter = std::vec::IntoIter<(Box<str>, Option<u64>)>;
+
+    /// Every `(class, rate)` pair, owned, in first-seen order.
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
 /// READ A JSON NUMBER AS AN EXACT, NON-NEGATIVE INTEGER COUNT, or `None` when it is not one: the
 #[must_use]
 pub fn read_count_u64(v: &crate::json::Value) -> Option<u64> {
