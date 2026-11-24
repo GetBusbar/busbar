@@ -162,7 +162,8 @@ impl Admitted {
 
     /// The ADDED items of its kind this image may receive (INTERFACE-MOVE row 24 C), assembled once at
     /// admission from the revision its stamp states. Core never sends it an item outside this set; an
-    /// absent added answer from it reads as not stated; an unknown tag from it stays a grammar fault.
+    /// absent added answer from it reads as not stated, except an authority item, which reads strict
+    /// (`Additions::when_absent`, `strict_unknown`); an unknown tag from it stays a grammar fault.
     /// Read where the instance is assembled, never per request. Empty today: every item is BASE.
     #[must_use]
     pub fn additions(&self) -> Additions {
@@ -356,11 +357,12 @@ pub(crate) fn checked(stamp: &Stamp, facts: &CryptoFacts) -> Result<(Agreed, Add
     )
     .map_err(|no| no.refusal().named(name))?;
     // Row 24 B: the kind fingerprint is equal (above); the image's kind revision must not be above this
-    // engine's. Decided here, once; the ADDED items it may receive are assembled from the same number.
+    // engine's nor below its floor. Decided here, once; the ADDED items it may receive are assembled from the same number.
     let additions = crate::agree::revised(
         kind.word(),
         claims(stamp, kind).of_kind,
         stamp.kind_revision,
+        busbar_plugin_abi::versions::min_revision_of(kind),
         busbar_plugin_abi::versions::revision_of(kind),
         busbar_plugin_abi::versions::added_of(kind),
     )

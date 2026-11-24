@@ -66,12 +66,68 @@ pub const fn revision_of(kind: KindCode) -> u32 {
     }
 }
 
-/// One ADDED tag of a kind (`kind!`'s `added { tags { NAME = 0x.., since = n; } }`): the revision that
-/// introduced it. An image built at a lower revision is never sent it, and reads as not stating it.
+/// The lowest revision of each kind this engine admits (d2A binding c): judged once at load, an image
+/// below it is refused with a coded refusal. A floor moves up only when an ADDED item becomes one no
+/// image may lack (it then becomes BASE at the next fingerprint, or the floor is raised to its `since`).
+/// 1.6.0: 1 for every kind (a stamp stating 0 predates revisions).
+pub const STORE_MIN_REVISION: u32 = 1;
+pub const SECRET_MIN_REVISION: u32 = 1;
+pub const AUTH_MIN_REVISION: u32 = 1;
+pub const HOOK_MIN_REVISION: u32 = 1;
+pub const EXPORT_MIN_REVISION: u32 = 1;
+pub const PLANE_MIN_REVISION: u32 = 1;
+pub const TRANSPORT_MIN_REVISION: u32 = 1;
+
+/// The lowest revision of `kind` this engine admits.
+pub const fn min_revision_of(kind: KindCode) -> u32 {
+    match kind {
+        KindCode::Store => STORE_MIN_REVISION,
+        KindCode::Secret => SECRET_MIN_REVISION,
+        KindCode::Auth => AUTH_MIN_REVISION,
+        KindCode::Hook => HOOK_MIN_REVISION,
+        KindCode::Export => EXPORT_MIN_REVISION,
+        KindCode::Plane => PLANE_MIN_REVISION,
+        KindCode::Transport => TRANSPORT_MIN_REVISION,
+    }
+}
+const _: () = {
+    let kinds = [
+        KindCode::Store,
+        KindCode::Secret,
+        KindCode::Auth,
+        KindCode::Hook,
+        KindCode::Export,
+        KindCode::Plane,
+        KindCode::Transport,
+    ];
+    let mut i = 0;
+    while i < kinds.len() {
+        assert!(
+            min_revision_of(kinds[i]) >= 1 && min_revision_of(kinds[i]) <= revision_of(kinds[i]),
+            "a kind's floor is not in 1..=REVISION"
+        );
+        i += 1;
+    }
+};
+
+/// How an ADDED item reads when an image does not state it (d2A binding b: no downgrade).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Absent {
+    /// Absent = not stated: the item adds something optional, and its absence takes nothing away.
+    NotStated,
+    /// The item narrows or proves authority: absent (an older image that cannot state it, or one that
+    /// does not) reads as the STRICT case, never the permissive one.
+    Strict,
+}
+
+/// One ADDED tag of a kind (`kind!`'s `added { tags { NAME = 0x.., since = n, absent = not_stated |
+/// strict; } }`): the revision that introduced it and how its absence reads. An image built at a lower
+/// revision is never sent it and cannot state it; its absence reads as `absent` says.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Added {
     pub tag: u16,
     pub since: u32,
+    pub absent: Absent,
 }
 
 /// At most this many ADDED tags per kind (one mask). A kind that needs more starts a new fingerprint:
@@ -136,6 +192,30 @@ impl Additions {
         true
     }
 
+    /// How `tag` reads when this image does not state it: its declared reading for an ADDED tag (an
+    /// authority item reads `Strict` whether or not the image knows it), `NotStated` for a BASE tag.
+    pub const fn when_absent(&self, tag: u16) -> Absent {
+        let mut i = 0;
+        while i < self.items.len() {
+            if self.items[i].tag == tag {
+                return self.items[i].absent;
+            }
+            i += 1;
+        }
+        Absent::NotStated
+    }
+
+    /// The authority items (`Absent::Strict`) this image cannot state, being built before them: the
+    /// assembly applies each in its strict reading for this image, once, at load.
+    pub fn strict_unknown(&self) -> impl Iterator<Item = Added> + '_ {
+        let mask = self.mask;
+        self.items
+            .iter()
+            .enumerate()
+            .filter(move |&(i, added)| mask & (1u64 << i) == 0 && added.absent == Absent::Strict)
+            .map(|(_, added)| *added)
+    }
+
     /// No ADDED item reaches this image.
     pub const fn is_empty(&self) -> bool {
         self.mask == 0
@@ -163,10 +243,13 @@ pub const fn additions_of(kind: KindCode, revision: u32) -> Additions {
 }
 
 /// The revision half of admission (row 24 B), beside `Contract::agree`'s equal fingerprint: an image built
-/// at or below the engine's revision is admitted; one built above it is refused, naming both.
-pub const fn admit_revision(image: u32, engine: u32) -> Result<(), Disagree> {
+/// within `floor..=engine` is admitted; one above the engine's revision is refused naming both, one below
+/// the kind's floor is refused naming the floor (d2A binding c).
+pub const fn admit_revision(image: u32, floor: u32, engine: u32) -> Result<(), Disagree> {
     if image > engine {
         Err(Disagree::Revision { image, engine })
+    } else if image < floor {
+        Err(Disagree::RevisionBelow { image, floor })
     } else {
         Ok(())
     }
@@ -257,6 +340,9 @@ pub enum Disagree {
     /// The image was built against a later interface revision of its kind than this engine speaks (row 24):
     /// "built for plane revision 3; this engine speaks plane revision 2".
     Revision { image: u32, engine: u32 },
+    /// The image was built against a revision below the lowest this engine admits for its kind (d2A
+    /// binding c): "built for plane revision 0; this engine admits plane revision 1 and above".
+    RevisionBelow { image: u32, floor: u32 },
 }
 
 /// Whether an engine may accept an image stamped with the next unreleased version of a contract.
