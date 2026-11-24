@@ -1448,6 +1448,28 @@ pub fn retired_word_refusals() -> u64 {
     RETIRED_WORD_REFUSALS.load(core::sync::atomic::Ordering::Relaxed)
 }
 
+/// One plane instance's count of coded refusals (BUSBAR-7115 / 7116). RED STUB: counts process-wide.
+#[derive(Debug, Default)]
+pub struct RetiredRefusals(core::sync::atomic::AtomicU64);
+
+impl RetiredRefusals {
+    pub const fn new() -> Self {
+        Self(core::sync::atomic::AtomicU64::new(0))
+    }
+
+    /// Counts one refusal; `true` = its line is written.
+    pub fn count(&self) -> bool {
+        self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        let count = RETIRED_WORD_REFUSALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+        count.is_power_of_two()
+    }
+
+    /// The refusals counted.
+    pub fn total(&self) -> u64 {
+        retired_word_refusals()
+    }
+}
+
 /// A retired interface word one refused answer stated: a retired record number, or a retired usage source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetiredWord {
