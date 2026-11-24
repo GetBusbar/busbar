@@ -2461,7 +2461,10 @@ async fn drain_money(
 /// money or audit commit), against the cost scheme of the generation this ledger serves. `fee`
 /// is one request's flat fee unit (1): renewal asks for one more admission plus what was used.
 /// A renewal in doubt is kept and re-driven identically by the next tick (B5D ruling 4).
-async fn renew_current_fleet_grants(gov: &Arc<GovState>, app: Option<&Arc<crate::state::AppHandle>>) {
+async fn renew_current_fleet_grants(
+    gov: &Arc<GovState>,
+    app: Option<&Arc<crate::state::AppHandle>>,
+) {
     let Some(app) = app else {
         return;
     };

@@ -1982,7 +1982,9 @@ impl MoneySeam for PlaneMoney {
                 // billed explicitly (zero counts: the fee stands, the settling grant goes back) and
                 // that applied effect is its tail.
                 let settling = open.settling_grant().map(Arc::as_ref);
-                self.bill(&open.money, open.provider.as_deref(), &[], settling, || false);
+                self.bill(&open.money, open.provider.as_deref(), &[], settling, || {
+                    false
+                });
             }
 
             drop(open);

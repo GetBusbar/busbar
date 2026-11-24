@@ -58,7 +58,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use busbar_contract::digest::sha256;
@@ -185,17 +185,44 @@ pub fn stall_limit(interval: Duration) -> Duration {
     interval.saturating_mul(3).max(Duration::from_secs(2))
 }
 
-/// MONEY'S OWN STALL LATCH AND OUTBOX BOUND, shared by the request path (atomics only: no lock, no
-/// clock, no store) and the node's money writer and tick timer.
+/// MONEY'S OWN STALL LATCH AND OUTBOX BOUND, shared by the request path and the node's money
+/// writer and tick timer. THE REQUEST PATH TOUCHES NO LOCK AND NO SHARED COUNTER (designer 1A
+/// point 7, MW REVIEW 15:07 "shared counter"): the gate's check ([`Self::observe`] then
+/// [`Self::admit`]) is loads of words the flusher writes; the outbox count is summed by the
+/// flusher, and the bound is a flag it sets ([`Self::publish_outbox`]).
+///
+/// THE LATCH IS COMPUTED BY THE GATE FROM ATOMICS (designer 1A point 2a/2b, MW REVIEW "gate
+/// latch"): money is unsaved since the OLDEST unsaved stamp (a tail waiting in the outbox
+/// ([`Self::unsaved`], stamped by the first tail after the outbox was taken) or tails the writer
+/// holds ([`Self::writer_holds`])); the clock runs from the later of that stamp and the LAST
+/// COMMITTED BATCH, and past `stall_limit` the latch stalls. Nothing needs to run for it to trip: a
+/// hung or dead flusher leaves the stamp standing and the next request's own check trips it.
 #[derive(Debug)]
 pub struct MoneyLatch {
     interval_ms: AtomicU64,
     bound: usize,
+    /// The latch's clock origin: every stamp below is milliseconds since it, plus one (0 = none).
+    epoch: Instant,
+    /// Tails the flusher last counted (outbox + writer), published by the flusher.
     held: AtomicUsize,
+    /// The outbox bound is reached (set by the flusher from its own count).
+    full: AtomicBool,
     stalled: AtomicBool,
     reported: AtomicBool,
     refused: AtomicU64,
-    last_commit: Mutex<Instant>,
+    /// The last committed money batch (ms since `epoch`, plus one).
+    last_commit: AtomicU64,
+    /// The oldest tail waiting in the outbox since the flusher last took it (0 = none).
+    outbox_since: AtomicU64,
+    /// The oldest tail the writer holds uncommitted (0 = none).
+    writer_since: AtomicU64,
+}
+
+fn min_stamp(a: u64, b: u64) -> u64 {
+    match (a, b) {
+        (0, x) | (x, 0) => x,
+        (a, b) => a.min(b),
+    }
 }
 
 impl MoneyLatch {
@@ -204,12 +231,22 @@ impl MoneyLatch {
         Arc::new(Self {
             interval_ms: AtomicU64::new(u64::try_from(interval.as_millis()).unwrap_or(u64::MAX)),
             bound,
+            epoch: now,
             held: AtomicUsize::new(0),
+            full: AtomicBool::new(false),
             stalled: AtomicBool::new(false),
             reported: AtomicBool::new(false),
             refused: AtomicU64::new(0),
-            last_commit: Mutex::new(now),
+            last_commit: AtomicU64::new(1),
+            outbox_since: AtomicU64::new(0),
+            writer_since: AtomicU64::new(0),
         })
+    }
+
+    fn stamp(&self, now: Instant) -> u64 {
+        u64::try_from(now.saturating_duration_since(self.epoch).as_millis())
+            .unwrap_or(u64::MAX - 1)
+            .saturating_add(1)
     }
 
     /// A config apply changed the flush interval: the limit is derived from it at each check.
@@ -227,63 +264,113 @@ impl MoneyLatch {
         ))
     }
 
-    /// REQUEST PATH: may a request that would create a money tail be admitted? On `true` one outbox
-    /// place is held until the writer commits or refuses the tail (or the caller [`Self::release`]s
-    /// it for a unit that ends with no tail). Refused while stalled or past the bound, counted.
+    /// REQUEST PATH: may a request that would create a money tail be admitted? Refused, counted,
+    /// while stalled or while the flusher's last count reached the bound. Loads only (the refusal
+    /// counter is written only when refusing).
     pub fn admit(&self) -> bool {
-        if self.stalled.load(Ordering::Acquire) {
-            self.refused.fetch_add(1, Ordering::Relaxed);
-            return false;
-        }
-        let held = self
-            .held
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
-                (held < self.bound).then_some(held + 1)
-            });
-        if held.is_err() {
+        if self.stalled.load(Ordering::Acquire) || self.full.load(Ordering::Acquire) {
             self.refused.fetch_add(1, Ordering::Relaxed);
             return false;
         }
         true
     }
 
-    /// Return `n` outbox places (tails committed, refused, or never handed).
+    /// A tail was handed to the outbox at `now` (request path). Writes only when no stamp stands
+    /// (the first tail since the flusher took the outbox): one load otherwise.
+    pub fn unsaved(&self, now: Instant) {
+        if self.outbox_since.load(Ordering::Acquire) == 0 {
+            let _ = self.outbox_since.compare_exchange(
+                0,
+                self.stamp(now),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    /// THE FLUSHER, right before it takes the outbox: the outbox stamp moves to the writer (tails
+    /// handed after this re-stamp the outbox). `now` stamps the writer when the outbox had none.
+    pub fn writer_holds(&self, now: Instant) {
+        let moved = self.outbox_since.swap(0, Ordering::AcqRel);
+        let stamp = if moved == 0 { self.stamp(now) } else { moved };
+        let _ = self
+            .writer_since
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                Some(min_stamp(held, stamp))
+            });
+    }
+
+    /// THE WRITER: it holds no tail and no rider uncommitted.
+    fn writer_empty(&self) {
+        self.writer_since.store(0, Ordering::Release);
+    }
+
+    /// THE WRITER: it holds tails (stamped `now` unless an older stamp stands).
+    fn writer_since_at(&self, now: Instant) {
+        if self.writer_since.load(Ordering::Acquire) == 0 {
+            let _ = self.writer_since.compare_exchange(
+                0,
+                self.stamp(now),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    /// THE FLUSHER: its own count of tails in the outbox and in the writer; the bound is the flag
+    /// this sets (designer 1A point 7: the count is summed by the flusher, never on the request
+    /// path, so no request reads "full" from a count taken before its own tail was counted).
+    pub fn publish_outbox(&self, held: usize) {
+        self.held.store(held, Ordering::Release);
+        self.full.store(held >= self.bound, Ordering::Release);
+    }
+
+    /// Return `n` outbox places (tails committed, refused, or never handed): the writer's view of
+    /// its own count between the flusher's publications.
     pub fn release(&self, n: usize) {
         let _ = self
             .held
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
                 Some(held.saturating_sub(n))
             });
+        self.full.store(
+            self.held.load(Ordering::Acquire) >= self.bound,
+            Ordering::Release,
+        );
     }
 
-    /// A money batch committed (or the writer held nothing): the stall clears.
+    /// A money batch committed: the stall clears and the clock restarts from `now`.
     pub fn committed(&self, now: Instant) {
-        *self
-            .last_commit
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = now;
+        self.last_commit
+            .fetch_max(self.stamp(now), Ordering::AcqRel);
         if self.stalled.swap(false, Ordering::AcqRel) {
             self.reported.store(false, Ordering::Relaxed);
             tracing::info!("money batches commit again; money-bearing requests are admitted");
         }
     }
 
-    /// THE TIMER'S CHECK (each tick, independent of a send that hangs): past the limit since the
-    /// last committed batch the latch stalls (BUSBAR-2060, once per stall). Answers whether stalled.
+    /// THE CHECK, from atomics only (the gate on every billable open, and the flusher's timer):
+    /// money unsaved since the oldest stamp, and no batch committed since the later of that stamp
+    /// and the last commit for longer than the limit, stalls the latch (BUSBAR-2060, once per
+    /// stall). Answers whether stalled.
     pub fn observe(&self, now: Instant) -> bool {
-        let last = *self
-            .last_commit
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let limit = self.limit();
-        if now.saturating_duration_since(last) > limit {
-            self.stalled.store(true, Ordering::Release);
-            if !self.reported.swap(true, Ordering::AcqRel) {
+        let since = min_stamp(
+            self.outbox_since.load(Ordering::Acquire),
+            self.writer_since.load(Ordering::Acquire),
+        );
+        if since != 0 {
+            let from = since.max(self.last_commit.load(Ordering::Acquire));
+            let limit = self.limit();
+            let limit_ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+            if self.stamp(now).saturating_sub(from) > limit_ms
+                && !self.stalled.swap(true, Ordering::AcqRel)
+                && !self.reported.swap(true, Ordering::AcqRel)
+            {
                 crate::diag_error!(
                     crate::diagnostics::DURABILITY_STALLED,
-                    limit_ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX),
-                    "no money batch has committed for longer than the stall limit; requests that \
-                     would create a money tail are refused"
+                    limit_ms,
+                    "no money batch has committed for longer than the stall limit while money is \
+                     unsaved; requests that would create a money tail are refused"
                 );
             }
         }
@@ -294,7 +381,7 @@ impl MoneyLatch {
         self.stalled.load(Ordering::Acquire)
     }
 
-    /// Outbox places held.
+    /// Outbox places held, as the flusher (and the writer since) last counted them.
     pub fn held(&self) -> usize {
         self.held.load(Ordering::Acquire)
     }
@@ -708,6 +795,9 @@ impl MoneyWriter {
                 self.queue.push_back((id, tail));
             }
         }
+        if !self.queue.is_empty() || !self.riders.is_empty() {
+            self.latch.writer_since_at(Instant::now());
+        }
         let end = loop {
             if let Some(stuck) = &self.stuck {
                 break stuck.clone();
@@ -715,6 +805,7 @@ impl MoneyWriter {
             if self.chunk.is_none() {
                 if self.queue.is_empty() && self.riders.is_empty() {
                     self.latch.committed(Instant::now());
+                    self.latch.writer_empty();
                     break TickEnd::Applied;
                 }
                 match self.next_chunk(&mut out) {

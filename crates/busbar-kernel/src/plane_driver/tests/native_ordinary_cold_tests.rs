@@ -452,7 +452,11 @@ async fn the_cold_terminal_nets_the_admission_fee_into_its_one_end_tail() {
 async fn after_request_end_the_cold_slot_holds_no_admission_place_while_its_tail_waits() {
     for d in dispositions() {
         let (cold, _) = driven(340, d, Drive::Cold).await;
-        assert!(!cold.slot.tail_committed(), "{}: the tail is not committed", d.name);
+        assert!(
+            !cold.slot.tail_committed(),
+            "{}: the tail is not committed",
+            d.name
+        );
         assert_eq!(
             cold.gov.admissions().live(),
             0,
