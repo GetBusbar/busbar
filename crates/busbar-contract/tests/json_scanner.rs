@@ -141,6 +141,8 @@ fn a_brace_inside_a_string_does_not_confuse_the_scan() {
 #[test]
 fn nonsense_is_called_nonsense() {
     assert_eq!(resolve_pointer(b"not json", "/a"), Resolved::Missing);
+    assert_eq!(resolve_pointer(b" ]", "/a"), Resolved::Malformed);
+    assert_eq!(resolve_pointer(b"@", "/a"), Resolved::Malformed);
     assert_eq!(resolve_pointer(b"{\"a\" 1}", "/a"), Resolved::Malformed);
     assert_eq!(resolve_pointer(b"{\"a\": 1}", "a"), Resolved::Malformed);
 }

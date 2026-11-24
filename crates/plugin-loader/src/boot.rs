@@ -521,8 +521,6 @@ pub fn registry(
     Ok(registry)
 }
 
-pub use busbar_contract::conn::inbound::DEFAULT_MAX_CONNS;
-
 /// Whose listener a bind is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BindOwner {

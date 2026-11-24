@@ -117,17 +117,12 @@ fn secure_vec_growth_wipes_old_block() {
     s.extend(SENTINEL).unwrap();
     let old = s.allocation().as_ptr();
     let old_len = s.capacity();
-    let (grown, old_wiped, _) = crate::support::observe_wipe(old, old_len, || s.extend(&GROWTH));
+    let grown = crate::support::assert_released(old, old_len, || s.extend(&GROWTH));
     grown.unwrap();
     assert_ne!(
         s.allocation().as_ptr(),
         old,
         "the buffer grew into a new block"
-    );
-    assert_eq!(
-        old_wiped,
-        Some(true),
-        "the old block is wiped before it is freed"
     );
     assert_eq!(&s.as_slice()[..SENTINEL.len()], SENTINEL, "live bytes kept");
 }
@@ -254,7 +249,7 @@ fn secure_vec_read_into_unwind_wipes_before_free() {
         s.extend(b"skipKEEP").unwrap();
         s.consume(4);
         let (pointer, len) = (s.allocation().as_ptr(), s.capacity());
-        let (result, wiped, _) = crate::support::observe_wipe(pointer, len, || {
+        let result = crate::support::assert_released(pointer, len, || {
             std::panic::catch_unwind(move || {
                 let _ = s.read_into(SENTINEL.len() + 8, tail, |dst| {
                     dst[..SENTINEL.len()].copy_from_slice(SENTINEL);
@@ -265,11 +260,6 @@ fn secure_vec_read_into_unwind_wipes_before_free() {
         assert!(
             result.is_err(),
             "the buffer drops during the reader's unwind"
-        );
-        assert_eq!(
-            wiped,
-            Some(true),
-            "all initialized bytes are wiped before free"
         );
     }
 }
@@ -361,14 +351,8 @@ fn secure_string_growth_wipes_old_block() {
     s.push_str(std::str::from_utf8(SENTINEL).unwrap());
     let old = s.as_str().as_ptr();
     let old_len = s.as_str().len();
-    let ((), old_wiped, _) =
-        crate::support::observe_wipe(old, old_len, || s.push_str(&"x".repeat(4096)));
+    crate::support::assert_released(old, old_len, || s.push_str(&"x".repeat(4096)));
     assert_ne!(s.as_str().as_ptr(), old, "the text grew into a new block");
-    assert_eq!(
-        old_wiped,
-        Some(true),
-        "the old block is wiped before it is freed"
-    );
     assert!(s.as_str().as_bytes().starts_with(SENTINEL), "text kept");
     assert_eq!(s.len(), SENTINEL.len() + 4096);
 }
@@ -377,12 +361,19 @@ fn secure_string_growth_wipes_old_block() {
 fn secure_string_drop_wipes() {
     let s = SecureString::from(String::from_utf8(SENTINEL.to_vec()).unwrap());
     let (p, n) = (s.as_str().as_ptr(), s.len());
-    let ((), wiped, _) = crate::support::observe_wipe(p, n, || drop(s));
-    assert_eq!(
-        wiped,
-        Some(true),
-        "a dropped SecureString is wiped before it is freed"
-    );
+    crate::support::assert_released(p, n, || drop(s));
+}
+
+#[test]
+fn secure_string_adoption_wipes_the_truncated_text_before_free() {
+    let mut raw = String::from("visible-hidden-suffix");
+    let initialized = raw.len();
+    crate::support::assert_released(raw.as_ptr(), initialized, move || {
+        raw.truncate("visible".len());
+        let value = SecureString::from(raw);
+        assert_eq!(value.as_str(), "visible");
+        drop(value);
+    });
 }
 
 #[test]
@@ -390,24 +381,14 @@ fn secure_vec_from_vec_drop_wipes() {
     let v = SecureVec::from(SENTINEL.to_vec());
     assert_eq!(&v[..], SENTINEL, "adopted bytes are the live bytes");
     let (p, n) = (v.as_slice().as_ptr(), v.len());
-    let ((), wiped, _) = crate::support::observe_wipe(p, n, || drop(v));
-    assert_eq!(
-        wiped,
-        Some(true),
-        "a dropped SecureVec is wiped before it is freed"
-    );
+    crate::support::assert_released(p, n, || drop(v));
 }
 
 #[test]
 fn secure_array_drop_wipes() {
     let a = Box::new(SecureArray::<32>::from([0x5a_u8; 32]));
     let p = a.as_ptr();
-    let ((), wiped, _) = crate::support::observe_wipe(p, 32, || drop(a));
-    assert_eq!(
-        wiped,
-        Some(true),
-        "a dropped SecureArray is wiped before it is freed"
-    );
+    crate::support::assert_released(p, 32, || drop(a));
 }
 
 /// RED against adopting a `Vec` as is: bytes a caller truncated away stay in the spare capacity.

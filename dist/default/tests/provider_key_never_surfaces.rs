@@ -79,7 +79,9 @@ fn fixture_dir() -> PathBuf {
 /// return the `plugins:` document that admits it; the node refuses `export.metrics` without it.
 fn stage_prometheus(dir: &Path) -> json::Value {
     const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
-    let Some(path) = std::env::var_os(PROMETHEUS_IMAGE) else {
+    let Some(path) = std::env::var_os(PROMETHEUS_IMAGE)
+        .filter(|_| busbar_plugin_loader::admit::LOADS_DROPPED_IN_PLUGINS)
+    else {
         return json::json!({});
     };
     let library = PathBuf::from(path);

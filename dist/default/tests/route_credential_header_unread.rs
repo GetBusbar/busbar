@@ -341,6 +341,9 @@ mod bedrock_bound {
             ))
             .identity("aws", "{ module: sigv4, issued_kinds: [sigv4] }")
             .chain(chain)
+            // DIAGNOSTIC (ENGINE-DOUBLE-DISPATCH): the kernel's walk and egress at debug, so a
+            // failing case's log shows why one request reached the upstream more than once.
+            .section("log: \"info,busbar_kernel=debug,busbar_kernel_egress=debug\"\n")
             .boot()
     }
 

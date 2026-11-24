@@ -233,6 +233,7 @@ pub async fn admit_in_process(directory: &Path) -> Owner {
         limits: Default::default(),
         public_url: None,
         caller_upstreams: &[],
+        token_exchange_upstreams: &[],
         route_auth: None,
     };
     let backend = stores

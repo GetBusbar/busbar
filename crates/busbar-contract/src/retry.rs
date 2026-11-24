@@ -37,19 +37,23 @@ impl Backoff {
     /// Failure `failures`' (1-based) ceiling: `min(base · 2^(failures-1), cap)`.
     #[must_use]
     pub fn ceiling(&self, failures: u32) -> Duration {
-        let doublings = failures.saturating_sub(1).min(31);
-        self.base
-            .checked_mul(1_u32 << doublings)
-            .unwrap_or(self.cap)
-            .min(self.cap)
-            .max(self.floor)
+        let mut ceiling = self.base;
+        let mut remaining = failures.saturating_sub(1);
+        // Duration's multiplier is a u32. Large ratios can require more than 31 doublings.
+        while remaining > 0 && !ceiling.is_zero() && ceiling < self.cap {
+            let step = remaining.min(31);
+            ceiling = ceiling.saturating_mul(1_u32 << step);
+            remaining -= step;
+        }
+        ceiling.min(self.cap).max(self.floor)
     }
 
     /// Failure `failures`' wait under FULL JITTER: uniform in `[0, ceiling]`, at least `floor`.
     #[must_use]
     pub fn delay(&self, failures: u32, unit: f64) -> Duration {
-        self.ceiling(failures)
-            .mul_f64(clamp_unit(unit))
+        let ceiling = self.ceiling(failures);
+        saturating_scale(ceiling, clamp_unit(unit))
+            .min(ceiling)
             .max(self.floor)
     }
 
@@ -61,11 +65,19 @@ impl Backoff {
     }
 }
 
-/// `every` spread by ±`spread` (a fraction, `0.1` = ±10 %), at least [`FLOOR`].
+/// `every` spread by ±`spread` (a fraction, `0.1` = ±10 %), bounded by [`FLOOR`] and [`Duration::MAX`].
 #[must_use]
 pub fn spread(every: Duration, spread: f64, unit: f64) -> Duration {
     let factor = 1.0 - spread + 2.0 * spread * clamp_unit(unit);
-    every.mul_f64(factor.max(0.0)).max(FLOOR)
+    saturating_scale(every, factor.max(0.0)).max(FLOOR)
+}
+
+fn saturating_scale(duration: Duration, factor: f64) -> Duration {
+    // Callers supply nonnegative factors. An exact unit factor preserves all duration bits.
+    if duration.is_zero() || factor == 1.0 {
+        return duration;
+    }
+    Duration::try_from_secs_f64(factor * duration.as_secs_f64()).unwrap_or(Duration::MAX)
 }
 
 fn clamp_unit(unit: f64) -> f64 {

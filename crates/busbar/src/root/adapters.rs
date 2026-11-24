@@ -41,12 +41,15 @@
 //! one disposition table (`Disposition::label`), so there is no second bank to keep in step.
 
 use busbar_contract::caps::{Pass, Route};
+use busbar_kernel_breaker::budget::LifetimeBudget;
 use busbar_kernel_breaker::cell::BreakerState as CellState;
 use busbar_kernel_breaker::cfg::BreakerCfg;
 use busbar_kernel_breaker::classify::Reading;
-use busbar_kernel_breaker::{Breaker as BreakerUnitTrait, BreakerUnit, DestinationId, LaneState};
+use busbar_kernel_breaker::{
+    Breaker as BreakerUnitTrait, BreakerUnit, DestinationId, LaneState, ReportedHardDown,
+};
 use busbar_kernel_egress::ports::{
-    Admit, Breaker, Classified, Outcome, Unavailable, UpstreamStatus,
+    Admit, AttemptOutcome, Breaker, Classified, Outcome, Unavailable, UpstreamStatus,
 };
 use foldhash::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -94,6 +97,8 @@ impl BreakerPolicy {
 pub struct BreakerAdapter {
     unit: Arc<BreakerUnit>,
     policy: BreakerPolicy,
+    /// Per-generation budget bindings, independent of the retained unit's health destinations.
+    budgets: HashMap<DestinationId, Arc<LifetimeBudget>>,
     /// `Some` for one generation over a plane instance's [`RetainedBreaker`]: each of the
     /// generation's destinations to the retained destination of the same route. A destination it
     /// does not hold is no route of this generation: it is refused, and nothing is recorded for it.
@@ -119,6 +124,7 @@ impl BreakerAdapter {
         BreakerAdapter {
             unit: unit.into(),
             policy,
+            budgets: HashMap::default(),
             retained: None,
             siblings: foldhash::HashMap::default(),
             limits: None,
@@ -134,29 +140,43 @@ impl BreakerAdapter {
         }
     }
 
-    /// Declare `budget` as `destination`'s lifetime request budget on the unit.
-    ///
-    /// # Errors
-    /// `destination` is no route of this generation.
-    pub(crate) fn share_budget(
-        &self,
-        destination: DestinationId,
-        budget: Arc<busbar_kernel_breaker::budget::LifetimeBudget>,
-    ) -> Result<(), String> {
-        let at = self
-            .at(destination)
-            .ok_or_else(|| crate::root::cold::budget_names_no_route(destination))?;
-        self.unit.share_budget(at, budget);
-        Ok(())
+    fn exhausted(&self, destination: DestinationId) -> bool {
+        self.budgets
+            .get(&destination)
+            .is_some_and(|budget| budget.remaining() == Some(0))
     }
 
-    /// A definitive hard-down of `at` is a fact about the upstream it dials, so the same member of
-    /// the same endpoint in this generation's other walk groups is hard-down with it, carrying the
-    /// reason.
-    fn hard_down_siblings(&self, at: DestinationId, reason: Option<&str>, now: u64) {
-        for sibling in self.siblings.get(&at).into_iter().flatten() {
-            self.recording().hard_down_stated(*sibling, reason, now);
+    fn with_policy(
+        &self,
+        group: &str,
+        destination: DestinationId,
+        attempt: AttemptOutcome<'_>,
+        now: u64,
+        record: impl FnOnce(&BreakerUnit, DestinationId, &BreakerCfg) -> bool,
+    ) -> bool {
+        let Some(at) = self.at(destination) else {
+            return false;
+        };
+        let Some(cfg) = self.policy.for_group(group) else {
+            // The group may have inherited a probe from the default cell. No policy grades it.
+            if let Some(epoch) = attempt.probe_epoch {
+                self.unit.release_probe(group, at, epoch);
+            }
+            if matches!(attempt.outcome, Outcome::Success) {
+                self.unit.count_ok(at);
+            }
+            return false;
+        };
+        let unit = self.recording();
+        if matches!(attempt.outcome, Outcome::HardDown) {
+            let tripped = unit.hard_down_stated(at, attempt.reason, now);
+            // The same member reached through another group shares the definitive failure.
+            for sibling in self.siblings.get(&at).into_iter().flatten() {
+                unit.hard_down_stated(*sibling, attempt.reason, now);
+            }
+            return tripped;
         }
+        record(unit, at, cfg)
     }
 
     /// The unit, holding this generation's limits for the record about to be made.
@@ -209,11 +229,6 @@ pub(crate) struct RetainedBreaker {
     /// The live generation's lanes: each walked member's registration to its retained destinations, what
     /// `/stats` reads by ([`SeatBreakers`]). Replaced whole by each generation's [`Self::name_lanes`].
     lanes: Mutex<foldhash::HashMap<Box<str>, Vec<DestinationId>>>,
-    /// Each capped member's lifetime request budget, by member name, carried across applies: an
-    /// apply never refills a cap (1.5.5 carried `min(old remaining, new cap)`).
-    budgets: Mutex<
-        std::collections::BTreeMap<String, Arc<busbar_kernel_breaker::budget::LifetimeBudget>>,
-    >,
 }
 
 impl RetainedBreaker {
@@ -223,7 +238,6 @@ impl RetainedBreaker {
             unit: Arc::new(BreakerUnit::new()),
             routes: Mutex::default(),
             lanes: Mutex::default(),
-            budgets: Mutex::default(),
         }
     }
 
@@ -316,36 +330,6 @@ impl RetainedBreaker {
         }
     }
 
-    /// The lifetime budget of `member` under a cap of `max_requests`: the budget the member already
-    /// holds, its remaining count lowered to `min(remaining, max_requests)`, or a fresh one for a
-    /// member not capped before. Never refilled.
-    pub(crate) fn carried_budget(
-        &self,
-        member: &str,
-        max_requests: i64,
-    ) -> Arc<busbar_kernel_breaker::budget::LifetimeBudget> {
-        let mut budgets = self.budgets.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(held) = budgets.get(member) {
-            if let Some(remaining) = held.remaining() {
-                held.restore(remaining.min(max_requests));
-                return Arc::clone(held);
-            }
-        }
-        let fresh = Arc::new(busbar_kernel_breaker::budget::LifetimeBudget::limited(
-            max_requests,
-        ));
-        budgets.insert(member.to_owned(), Arc::clone(&fresh));
-        fresh
-    }
-
-    /// A member no longer capped holds no budget: capped again later, it starts fresh.
-    pub(crate) fn keep_budgets_of(&self, members: &std::collections::BTreeSet<&str>) {
-        self.budgets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|member, _| members.contains(member.as_str()));
-    }
-
     /// One generation's breaker over the retained unit: `routes` is each of the generation's
     /// destinations with its route, `policy` the generation's cells, `limits` its
     /// `(hard_down_cooldown_secs, max_honored_retry_after_secs)`.
@@ -358,6 +342,7 @@ impl RetainedBreaker {
         routes: impl IntoIterator<Item = (DestinationId, RouteIdentity)>,
         policy: BreakerPolicy,
         limits: (u64, u64),
+        budgets: HashMap<DestinationId, Arc<LifetimeBudget>>,
     ) -> Result<BreakerAdapter, String> {
         let mut retained = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
         let mut mapped = foldhash::HashMap::default();
@@ -407,9 +392,16 @@ impl RetainedBreaker {
                 );
             }
         }
+        if let Some(destination) = budgets
+            .keys()
+            .find(|destination| !mapped.contains_key(*destination))
+        {
+            return Err(crate::root::cold::budget_names_no_route(*destination));
+        }
         Ok(BreakerAdapter {
             unit: Arc::clone(&self.unit),
             policy,
+            budgets,
             retained: Some(mapped),
             siblings,
             limits: Some(limits),
@@ -450,36 +442,6 @@ pub(crate) fn unavailable(
     }
 }
 
-pub(crate) fn ready(
-    unit: &BreakerUnit,
-    group: &str,
-    destination: DestinationId,
-    now: u64,
-    token: &Pass<Route>,
-) -> bool {
-    matches!(
-        busbar_kernel_breaker::Breaker::state(unit, group, destination, now, token),
-        LaneState::Ready
-    )
-}
-
-pub(crate) fn admissible(unit: &BreakerUnit, destination: DestinationId) -> bool {
-    unit.budget_remaining(destination) != Some(0)
-}
-
-pub(crate) fn cooldown_remaining(
-    unit: &BreakerUnit,
-    group: &str,
-    destination: DestinationId,
-    now: u64,
-    token: &Pass<Route>,
-) -> u64 {
-    match busbar_kernel_breaker::Breaker::state(unit, group, destination, now, token) {
-        LaneState::Suppressed { until } => until.saturating_sub(now),
-        _ => 0,
-    }
-}
-
 pub(crate) fn classify(status: &UpstreamStatus) -> Classified {
     busbar_kernel_breaker::port::classify_upstream(busbar_kernel_breaker::port::UpstreamStatus {
         retry_after: status.retry_after,
@@ -502,6 +464,9 @@ impl Breaker for BreakerAdapter {
         now: u64,
     ) -> Result<Admit, Unavailable> {
         let at = self.at(destination).ok_or(Unavailable::Dead)?;
+        if self.exhausted(destination) {
+            return Err(Unavailable::BudgetExhausted);
+        }
         try_admit(&self.unit, group, at, now)
     }
 
@@ -512,6 +477,9 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> Option<Unavailable> {
+        if self.exhausted(destination) {
+            return Some(Unavailable::BudgetExhausted);
+        }
         match self.at(destination) {
             Some(at) => unavailable(&self.unit, group, at, now, token),
             None => Some(Unavailable::Dead),
@@ -525,13 +493,14 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> bool {
-        self.at(destination)
-            .is_some_and(|at| ready(&self.unit, group, at, now, token))
+        self.unavailable(group, destination, now, token).is_none()
     }
 
     fn admissible(&self, destination: DestinationId) -> bool {
-        self.at(destination)
-            .is_some_and(|at| admissible(&self.unit, at))
+        match &self.retained {
+            Some(routes) => routes.contains_key(&destination) && !self.exhausted(destination),
+            None => self.unit.budget_remaining(destination) != Some(0),
+        }
     }
 
     fn cooldown_remaining(
@@ -541,9 +510,10 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> u64 {
-        self.at(destination).map_or(0, |at| {
-            cooldown_remaining(&self.unit, group, at, now, token)
-        })
+        match self.unavailable(group, destination, now, token) {
+            Some(Unavailable::BreakerOpen { until }) => until.saturating_sub(now),
+            _ => 0,
+        }
     }
 
     fn classify(&self, _destination: DestinationId, status: UpstreamStatus) -> Classified {
@@ -558,23 +528,7 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> bool {
-        let Some(at) = self.at(destination) else {
-            return false;
-        };
-        let Some(cfg) = self.policy.for_group(group) else {
-            // No policy for the group: nothing to trip, but a served answer still counts.
-            if matches!(outcome, Outcome::Success) {
-                self.unit.count_ok(at);
-            }
-            return false;
-        };
-        let tripped = self
-            .recording()
-            .observe(group, at, outcome, cfg, now, token);
-        if matches!(outcome, Outcome::HardDown) {
-            self.hard_down_siblings(at, None, now);
-        }
-        tripped
+        self.observe_stated(group, destination, outcome, None, now, token)
     }
 
     /// A hard-down the plane read keeps the reason its reading states on the unit's destination;
@@ -588,18 +542,30 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> bool {
-        if !matches!(outcome, Outcome::HardDown) {
-            return self.observe(group, destination, outcome, now, token);
-        }
-        if self.policy.for_group(group).is_none() {
-            return false;
-        }
-        let Some(at) = self.at(destination) else {
-            return false;
-        };
-        let tripped = self.recording().hard_down_stated(at, reason, now);
-        self.hard_down_siblings(at, reason, now);
-        tripped
+        self.with_policy(
+            group,
+            destination,
+            AttemptOutcome {
+                outcome,
+                reason,
+                probe_epoch: None,
+            },
+            now,
+            |unit, at, cfg| unit.observe(group, at, outcome, cfg, now, token),
+        )
+    }
+
+    fn observe_attempt(
+        &self,
+        group: &str,
+        destination: DestinationId,
+        attempt: AttemptOutcome<'_>,
+        now: u64,
+        token: &Pass<Route>,
+    ) -> bool {
+        self.with_policy(group, destination, attempt, now, |unit, at, cfg| {
+            unit.observe_attempt(group, at, attempt, cfg, now, token)
+        })
     }
 
     fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64> {
@@ -609,6 +575,13 @@ impl Breaker for BreakerAdapter {
 
     fn hard_down_reason(&self, destination: DestinationId) -> Option<String> {
         self.unit.hard_down_reason(self.at(destination)?)
+    }
+
+    fn reported_hard_down(&self, group: &str, destination: DestinationId) -> ReportedHardDown {
+        self.at(destination)
+            .map_or_else(ReportedHardDown::default, |at| {
+                self.unit.reported_hard_down(group, at)
+            })
     }
 
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>) {
@@ -630,13 +603,23 @@ impl Breaker for BreakerAdapter {
     }
 
     fn spend_budget(&self, destination: DestinationId) -> bool {
-        self.at(destination)
-            .is_some_and(|at| self.unit.spend_budget(at))
+        match &self.retained {
+            Some(routes) => {
+                routes.contains_key(&destination)
+                    && self
+                        .budgets
+                        .get(&destination)
+                        .is_none_or(|budget| budget.spend())
+            }
+            None => self.unit.spend_budget(destination),
+        }
     }
 
     fn refund_budget(&self, destination: DestinationId) {
-        if let Some(at) = self.at(destination) {
-            self.unit.refund_budget(at);
+        if let Some(budget) = self.budgets.get(&destination) {
+            budget.refund();
+        } else if self.retained.is_none() {
+            self.unit.refund_budget(destination);
         }
     }
 }

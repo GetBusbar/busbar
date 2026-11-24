@@ -376,6 +376,25 @@ fn a_stated_hard_down_keeps_the_reading_s_reason_on_its_destination() {
 }
 
 #[test]
+fn a_live_pool_inherits_the_report_but_a_persisted_snapshot_has_no_known_cause() {
+    let unit = BreakerUnit::new();
+    let dest = DestinationId::new(2);
+    assert!(unit.hard_down_stated(dest, Some("operator detail"), NOW));
+    let pool = unit.cell("pool", dest);
+    assert!(unit.reported_hard_down("pool", dest).pool);
+    let snap = pool.snapshot();
+    pool.restore(snap);
+    assert_eq!(pool.snapshot(), snap);
+    let report = unit.reported_hard_down("pool", dest);
+    assert!(!report.pool);
+    assert!(report.destination);
+    assert_eq!(
+        unit.hard_down_reason(dest).as_deref(),
+        Some("operator detail")
+    );
+}
+
+#[test]
 fn budget_spend_never_drives_the_counter_negative() {
     let budget = LifetimeBudget::limited(1);
     assert!(budget.spend());
@@ -386,6 +405,82 @@ fn budget_spend_never_drives_the_counter_negative() {
     assert_eq!(budget.remaining(), Some(0));
     budget.refund();
     assert_eq!(budget.remaining(), Some(1));
+}
+
+#[test]
+fn applying_a_cap_only_lowers_a_finite_balance() {
+    let budget = LifetimeBudget::limited(1);
+    budget.cap_remaining(5);
+    assert_eq!(budget.remaining(), Some(1));
+    budget.cap_remaining(0);
+    assert_eq!(budget.remaining(), Some(0));
+    let unlimited = LifetimeBudget::unlimited();
+    unlimited.cap_remaining(0);
+    assert_eq!(unlimited.remaining(), None);
+}
+
+#[test]
+fn a_higher_cap_creates_room_for_outstanding_refunds_without_refilling() {
+    let budget = LifetimeBudget::limited(4);
+    assert!(budget.spend());
+    assert!(budget.spend());
+    budget.cap_remaining(1);
+    assert_eq!(budget.remaining(), Some(1));
+    budget.refund();
+    assert_eq!(budget.remaining(), Some(1));
+    budget.cap_remaining(3);
+    assert_eq!(budget.remaining(), Some(1));
+    budget.refund();
+    assert_eq!(budget.remaining(), Some(2));
+}
+
+#[test]
+fn a_zero_cap_or_an_unlimited_budget_ignores_outstanding_refunds() {
+    let finite = LifetimeBudget::limited(1);
+    assert!(finite.spend());
+    finite.cap_remaining(0);
+    finite.refund();
+    assert_eq!(finite.remaining(), Some(0));
+
+    let unlimited = LifetimeBudget::unlimited();
+    assert!(unlimited.spend());
+    unlimited.cap_remaining(1);
+    unlimited.refund();
+    assert_eq!(unlimited.remaining(), None);
+}
+
+#[test]
+fn a_cap_update_racing_a_refund_leaves_the_balance_within_the_new_cap() {
+    let budgets: Vec<_> = (0..64).map(|_| LifetimeBudget::limited(2)).collect();
+    let start = std::sync::Barrier::new(2);
+    for budget in &budgets {
+        assert!(budget.spend());
+    }
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for budget in &budgets {
+                start.wait();
+                budget.refund();
+            }
+        });
+        for budget in &budgets {
+            start.wait();
+            budget.cap_remaining(1);
+        }
+    });
+    for budget in &budgets {
+        assert_eq!(budget.remaining(), Some(1));
+    }
+}
+
+#[test]
+fn refunding_at_the_counter_ceiling_preserves_the_balance() {
+    let budget = LifetimeBudget::limited(i64::MAX);
+    budget.refund();
+    assert_eq!(budget.remaining(), Some(i64::MAX));
+    assert!(budget.spend());
+    budget.refund();
+    assert_eq!(budget.remaining(), Some(i64::MAX));
 }
 
 /// A negative cap is the unlimited sentinel, whichever constructor it reaches.
@@ -434,6 +529,66 @@ fn the_default_mode_will_not_trip_below_its_minimum_request_count() {
         cell.record_failure(NOW, &cfg, None, MAX_RETRY_AFTER),
         FailureEffect::Tripped,
         "the outcome that reaches min_requests must trip at a 1.0 error rate"
+    );
+}
+
+#[test]
+fn a_failure_burst_can_reach_a_minimum_above_1024_requests() {
+    let cell = BreakerCell::new();
+    let cfg = BreakerCfg {
+        trip: TripConfig {
+            min_requests: 1025,
+            ..TripConfig::default()
+        },
+        bench_below_trip_threshold: false,
+        ..BreakerCfg::default()
+    };
+
+    for _ in 1..cfg.trip.min_requests {
+        assert_eq!(
+            cell.record_failure(NOW, &cfg, None, MAX_RETRY_AFTER),
+            FailureEffect::Nothing
+        );
+    }
+    assert_eq!(
+        cell.record_failure(NOW, &cfg, None, MAX_RETRY_AFTER),
+        FailureEffect::Tripped
+    );
+    assert_eq!(
+        cell.outcomes_in_window(NOW, cfg.trip.window_s),
+        (1025, 1025)
+    );
+}
+
+#[test]
+fn a_failure_burst_keeps_all_successes_in_the_error_rate_denominator() {
+    let cell = BreakerCell::new();
+    let cfg = BreakerCfg {
+        trip: TripConfig {
+            threshold: 1.0,
+            ..TripConfig::default()
+        },
+        bench_below_trip_threshold: false,
+        ..BreakerCfg::default()
+    };
+
+    for _ in 0..1024 {
+        assert!(!cell.record_success(NOW));
+    }
+    for _ in 0..1024 {
+        assert_eq!(
+            cell.record_failure(NOW, &cfg, None, MAX_RETRY_AFTER),
+            FailureEffect::Nothing
+        );
+    }
+    assert_eq!(cell.state(), BreakerState::Closed);
+    assert_eq!(
+        cell.outcomes_in_window(NOW + cfg.trip.window_s, cfg.trip.window_s),
+        (2048, 1024)
+    );
+    assert_eq!(
+        cell.outcomes_in_window(NOW + cfg.trip.window_s + 1, cfg.trip.window_s),
+        (0, 0)
     );
 }
 
@@ -757,6 +912,10 @@ fn a_shared_budget_is_the_units_budget() {
     held.restore(-4);
     assert_eq!(unit.budget_remaining(dest), Some(0));
     assert!(!unit.spend_budget(dest));
+    held.restore(7);
+    assert_eq!(unit.budget_remaining(dest), Some(7));
+    held.cap_remaining(2);
+    assert_eq!(unit.budget_remaining(dest), Some(2));
     let unlimited = LifetimeBudget::unlimited();
     unlimited.restore(7);
     assert_eq!(unlimited.remaining(), None);
@@ -773,4 +932,20 @@ fn with_limits_drives_the_hard_down_cooldown() {
     assert!(unit.hard_down_all(dest, NOW));
     assert_eq!(unit.cell("", dest).cooldown_until(), NOW + 600);
     assert_eq!(pooled.cooldown_until(), NOW + 600);
+}
+
+#[test]
+fn a_background_success_sample_preserves_a_probe_won_after_a_newer_cooldown() {
+    let cell = BreakerCell::new();
+    assert!(cell.hard_down(NOW, 1));
+    let observed = cell.cooldown_until();
+    assert!(!cell.hard_down(NOW, 2));
+    let now = NOW + 2;
+    assert!(matches!(cell.acquire(now), ProbeAdmit::ProbeWon(_)));
+
+    cell.record_background_success(now, Some(observed));
+    assert_eq!(cell.state(), BreakerState::HalfOpen);
+    assert!(cell.probe_in_flight());
+    assert_eq!(cell.outcomes_in_window(now, 1), (1, 0));
+    assert_eq!(cell.ok_count(), 0);
 }

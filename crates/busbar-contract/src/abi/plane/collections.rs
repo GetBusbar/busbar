@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Required collection declaration in `Statement::extensions` (`BLOB_OCTETS`, flags zero).
+//! Collection declarations in `Statement::extensions` (`BLOB_OCTETS`, flags zero).
+//! An absent descriptor declares no collections. A present descriptor must use the format below.
 //! The value is little-endian u32 version, count, then count triples (kind, mode, parent).
 //! Mode 1 is upsert, 2 append; parent `u32::MAX` means none. All indices are local to
 //! this instance's record kinds. Unknown versions, fields and modes fail admission.
@@ -10,7 +11,7 @@
 use super::check::{check_record_collections, Fault, Rule};
 use crate::abi::mechanism::{check::fault, extensions};
 
-/// Required collection descriptor; its payload explicitly negotiates its version.
+/// The collection descriptor key. Its payload starts with the descriptor version.
 pub const EXT_RECORD_COLLECTIONS: &str = "busbar.plane.record-collections";
 /// The sole supported descriptor version.
 pub const VERSION: u32 = 1;
@@ -57,7 +58,7 @@ pub fn encode(collections: &[RecordCollection], kinds: u64) -> Result<Vec<u8>, F
     Ok(bytes)
 }
 
-/// Decode a required descriptor value. No trailing fields are silently ignored.
+/// Decode a present descriptor, checking its fields and consuming the complete value.
 pub fn decode(bytes: &[u8], kinds: u64) -> Result<Vec<RecordCollection>, Fault> {
     let invalid = || fault(Rule::Contradiction, "collections.descriptor");
     let word = |at: usize| -> Result<u32, Fault> {
@@ -96,8 +97,8 @@ pub fn decode(bytes: &[u8], kinds: u64) -> Result<Vec<RecordCollection>, Fault> 
     Ok(collections)
 }
 
-/// Read the single descriptor from a complete extensions stream. Duplicate or malformed
-/// entries fail closed; unrelated whole entries remain available to their owners.
+/// Read a collection descriptor from a complete extensions stream. An absent key yields an
+/// empty list. Repeated collection descriptors and malformed framing return a fault.
 pub fn from_extensions(bytes: &[u8], kinds: u64) -> Result<Vec<RecordCollection>, Fault> {
     let mut used = 0usize;
     let mut found = None;

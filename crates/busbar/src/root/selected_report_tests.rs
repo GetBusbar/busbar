@@ -17,6 +17,7 @@ pub(super) fn terminal() -> UnitCheckpoint {
         provider: None,
         era_at: 90,
         era_entry: None,
+        budget_by_arrival_day: true,
         units: BTreeMap::new(),
         targets: Vec::new(),
         metered: false,

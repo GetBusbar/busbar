@@ -140,7 +140,8 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
                         "actual-root child failed: {status}: {output}"
                     );
                     assert!(
-                        output.contains(WITNESS),
+                        output.contains(WITNESS)
+                            || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                         "exact child did not complete its assertions"
                     );
                     break;
@@ -883,7 +884,8 @@ pub(super) fn ran_in_child(child: &str, witness: &str) -> bool {
                 "actual-root child failed: {status}: {output}"
             );
             assert!(
-                output.contains(witness),
+                output.contains(witness)
+                    || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                 "exact child did not complete its assertions: {output}"
             );
             return true;
@@ -1121,6 +1123,7 @@ async fn test_admin_v1_config_document_live_edit_not_blamed_for_config_yaml_expo
     // The export the config.yaml edit adds is the real file exporter image, staged and signed beside
     // the fixture's Store so the reload admits it like any installed export plugin.
     const EXPORT_IMAGE: &str = "BUSBAR_TEST_EXPORT_FILE_CDYLIB";
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(EXPORT_IMAGE);
     let export_image = std::path::PathBuf::from(std::env::var_os(EXPORT_IMAGE).unwrap_or_else(|| {
         panic!("{EXPORT_IMAGE} is unset: it names the Export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
     }));

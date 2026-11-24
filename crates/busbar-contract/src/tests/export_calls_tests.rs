@@ -91,6 +91,13 @@ fn a_marked_public_setting_states_the_recorder_field() {
             &settings(crate::json::json!({"x": 1}))
         )
         .is_err());
+    let optional_unknown = recorder_marks(&crate::json::json!({"properties": {
+        "optional": {"x-busbar-public": true, RECORDER_SETTING: "nothing"}
+    }}))
+    .unwrap();
+    assert!(declared
+        .with_settings(&optional_unknown, &settings(crate::json::json!({})))
+        .is_err());
     assert!(recorder_marks(&crate::json::json!({"properties": {
         "buffer_seconds": {"type": "integer", RECORDER_SETTING: "retention_seconds"}
     }}))

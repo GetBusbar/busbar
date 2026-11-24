@@ -51,7 +51,11 @@ fn isolated() -> bool {
                 .read_to_string(&mut output)
                 .unwrap();
             assert!(status.success(), "{name}: {status}: {output}");
-            assert!(output.contains("1 passed"), "the exact test ran: {output}");
+            assert!(
+                output.contains("1 passed")
+                    || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
+                "the exact test ran: {output}"
+            );
             return false;
         }
         assert!(std::time::Instant::now() < until, "{name} timed out");

@@ -20,7 +20,7 @@ impl WorkBook {
             let book = self.lock();
             if let Some(handle) = book.by_ref.get(&(Arc::clone(instance), *reference)) {
                 if let Some(work) = book.handles.get(handle) {
-                    return Ok(if book.settling.contains(handle) {
+                    return Ok(if book.in_flight.contains(handle) {
                         WORK_STATUS_SETTLING
                     } else {
                         retained_status(work, now_ms, retain_ms)

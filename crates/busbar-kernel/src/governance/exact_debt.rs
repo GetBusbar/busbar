@@ -149,7 +149,7 @@ impl ExactUsageDelta {
                 i128::from(cell.billable_requests) - i128::from(cell.flushed_billable_requests);
         }
         for lane in &cell.models {
-            if dated && lane.era == RawRateEra::legacy(0) {
+            if dated && lane.cohort() == BudgetEra::from(0) {
                 continue;
             }
             let flushed = if dated {
@@ -174,7 +174,7 @@ impl ExactUsageDelta {
                 }
                 let name = if dated {
                     era_name
-                        .get_or_insert_with(|| era_lane(lane.era, &lane.model))
+                        .get_or_insert_with(|| cohort_model(lane.cohort(), &lane.model))
                         .as_str()
                 } else {
                     &*lane.model
@@ -184,28 +184,29 @@ impl ExactUsageDelta {
         }
         if dated {
             let (current, flushed) = (cell.fee_eras.dated(), cell.flushed_fee_eras.dated());
-            let count_at = |eras: &[(RawRateEra, u64)], era: RawRateEra| {
-                eras.iter()
-                    .find(|(at, _)| *at == era)
-                    .map_or(0, |(_, n)| *n)
-            };
-            // Each era once, ascending (the order a set union yields), read straight from the
-            // two short era lists.
-            let mut after: Option<RawRateEra> = None;
-            while let Some(era) = (current.iter().chain(flushed))
-                .map(|(at, _)| *at)
-                .filter(|at| after.is_none_or(|last| *at > last))
-                .min()
-            {
-                after = Some(era);
-                debt.unit(
-                    &era_tag(era),
-                    ERA_FEE_UNIT,
-                    whole_count(count_at(current, era))
-                        .checked_sub(whole_count(count_at(flushed, era)))
-                        .expect("fee count difference overflow")
-                        .micros(),
-                );
+            // Flush watermarks normally share the older days in admission order. Skip that
+            // common prefix, then emit the remaining differences in stable cohort order.
+            let same = current
+                .iter()
+                .zip(flushed)
+                .take_while(|(a, b)| a == b)
+                .count();
+            let mut changes = BTreeMap::new();
+            for &(cohort, count) in &current[same..] {
+                changes.insert(cohort, i128::from(count));
+            }
+            for &(cohort, count) in &flushed[same..] {
+                *changes.entry(cohort).or_default() -= i128::from(count);
+            }
+            for (cohort, change) in changes {
+                if change != 0 {
+                    // Both fee counts fit u64, including after scaling to micro-units in i128.
+                    debt.unit(
+                        &cohort_tag(cohort),
+                        ERA_FEE_UNIT,
+                        change * Count::ONE.micros(),
+                    );
+                }
             }
         }
         debt
@@ -295,7 +296,10 @@ impl SegmentedUsage {
                 return Err(invalid());
             }
             if let Some((era, name)) = lane.model.split_once(ERA_LANE_SEP) {
-                if name.is_empty() || parse_era_tag(era)?.is_none() {
+                let cohort = parse_cohort_tag(era)?.ok_or_else(invalid)?;
+                // Preserve legacy custody validation. A new source-day row can describe a
+                // counted unnamed lane, which must remain visible to the pricing refusal.
+                if name.is_empty() && cohort.day.is_none() {
                     return Err(invalid());
                 }
                 for (unit, count) in &lane.usage_units {
@@ -312,7 +316,7 @@ impl SegmentedUsage {
                         .ok_or_else(invalid)?;
                 }
             } else {
-                if parse_era_tag(&lane.model)?.is_none() {
+                if parse_cohort_tag(&lane.model)?.is_none() {
                     return Err(invalid());
                 }
                 for (unit, count) in &lane.usage_units {

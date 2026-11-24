@@ -221,7 +221,8 @@ fn seeked_row_cannot_change_after_the_full_stream_was_verified() {
 fn writer_refuses_a_row_the_reader_index_budget_would_refuse() {
     let raw = row();
     let mut bound = limits();
-    let metadata = index_metadata(&header(), bound).unwrap();
+    let metadata =
+        index_metadata(&header(), encode_header(&header(), bound).unwrap().len()).unwrap();
     bound.index_bytes = metadata + std::mem::size_of::<RowIndex>() + std::mem::size_of::<usize>();
     let mut writer = Writer::new(Vec::new(), header(), bound).unwrap();
     writer
@@ -229,6 +230,104 @@ fn writer_refuses_a_row_the_reader_index_budget_would_refuse() {
         .unwrap();
     assert!(matches!(
         writer.write_row(0, b"two", raw.expose_own(&Own::here())),
+        Err(Error::Budget)
+    ));
+}
+
+#[test]
+fn empty_archive_requires_its_catalogue_budget_before_writing() {
+    let mut bound = limits();
+    let metadata =
+        index_metadata(&header(), encode_header(&header(), bound).unwrap().len()).unwrap();
+    let mut bytes = Vec::new();
+    bound.index_bytes = metadata - 1;
+    assert!(matches!(
+        Writer::new(&mut bytes, header(), bound),
+        Err(Error::Budget)
+    ));
+    assert!(bytes.is_empty());
+    bound.index_bytes = metadata;
+    Writer::new(&mut bytes, header(), bound)
+        .unwrap()
+        .finish()
+        .unwrap();
+    assert!(read(Cursor::new(bytes), bound).is_ok());
+}
+
+#[test]
+fn archive_index_capacity_respects_a_one_row_budget() {
+    let mut bound = limits();
+    let metadata =
+        index_metadata(&header(), encode_header(&header(), bound).unwrap().len()).unwrap();
+    bound.index_bytes = metadata + std::mem::size_of::<RowIndex>() + std::mem::size_of::<usize>();
+    let verified = read(Cursor::new(artifact()), bound).unwrap();
+    assert_eq!(verified.index.capacity(), 1);
+    assert_eq!(verified.lookup.capacity(), 1);
+}
+
+#[test]
+fn archive_final_eof_probe_retries_an_interruption() {
+    struct InterruptedAtEnd {
+        source: Cursor<Vec<u8>>,
+        interrupted: bool,
+    }
+    impl Read for InterruptedAtEnd {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.source.position() == self.source.get_ref().len() as u64 && !self.interrupted {
+                self.interrupted = true;
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            self.source.read(out)
+        }
+    }
+    impl Seek for InterruptedAtEnd {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.source.seek(pos)
+        }
+    }
+    let source = InterruptedAtEnd {
+        source: Cursor::new(artifact()),
+        interrupted: false,
+    };
+    assert!(read(source, limits()).unwrap().source.interrupted);
+}
+
+#[test]
+fn archive_reads_native_ordinals_in_write_order_and_charges_each_row() {
+    let mut keys = [vec![1; 512], vec![2; 512]];
+    keys.sort_unstable_by_key(|key| std::cmp::Reverse(digest(key)));
+    let raw = row();
+    let mut writer = Writer::new(Vec::new(), header(), limits()).unwrap();
+    for key in &keys {
+        writer
+            .write_row(0, key, raw.expose_own(&Own::here()))
+            .unwrap();
+    }
+    let bytes = writer.finish().unwrap().0;
+    let verified = read(Cursor::new(&bytes), limits()).unwrap();
+    for (ordinal, key) in keys.iter().enumerate() {
+        assert_eq!(verified.find_native(0, key).unwrap(), Some(ordinal as u64));
+    }
+    let mut bound = limits();
+    bound.rows = 1;
+    assert!(matches!(
+        read(Cursor::new(&bytes), bound),
+        Err(Error::Budget)
+    ));
+    let header_len = encode_header(&header(), limits()).unwrap().len();
+    let mut bound = limits();
+    bound.index_bytes = index_metadata(&header(), header_len).unwrap()
+        + std::mem::size_of::<RowIndex>()
+        + std::mem::size_of::<usize>();
+    assert!(matches!(
+        read(Cursor::new(&bytes), bound),
+        Err(Error::Budget)
+    ));
+    let mut bound = limits();
+    bound.frame_bytes = header_len;
+    assert!(bound.frame_bytes < keys[0].len());
+    assert!(matches!(
+        read(Cursor::new(&bytes), bound),
         Err(Error::Budget)
     ));
 }

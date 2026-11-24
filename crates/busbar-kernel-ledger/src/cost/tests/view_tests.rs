@@ -7,7 +7,7 @@ use busbar_contract::count::Count;
 
 use crate::cost::{
     price_exact, price_in_view, price_ledger, Author, History, LaneClass, LedgerEntry, Money,
-    MoneyError, PriceEntryDraft, RateCard,
+    MoneyError, PriceEntryDraft, RateCard, STANDARD_TIER_BP,
 };
 
 use super::{CACHE_READ, INPUT, OUTPUT};
@@ -366,6 +366,31 @@ fn an_overflowing_total_refuses_rather_than_saturating() {
         price_ledger(&slice, &history),
         Err(MoneyError::Overflow),
         "a saturated total is a wrong total that looks like a right one"
+    );
+}
+
+#[test]
+fn exact_pricing_checks_both_limits_of_the_signed_range() {
+    let rate_card = RateCard::from_nano_rates([(LaneClass::new(LANE, OUTPUT), 1)], 0);
+    let history = History::opening(rate_card, 0);
+    let price = |mantissa, tier_bp| {
+        let mut row = LedgerEntry::new(LANE, 0).with_count(OUTPUT, Count::from_micros(mantissa));
+        row.tier_bp = tier_bp;
+        price_exact(&[row], &history.current())
+    };
+
+    assert_eq!(price(i128::MIN, STANDARD_TIER_BP), Ok(i128::MIN));
+    assert_eq!(price(i128::MAX, STANDARD_TIER_BP), Ok(i128::MAX));
+
+    let double_tier = 2 * STANDARD_TIER_BP;
+    assert_eq!(price(i128::MIN / 2, double_tier), Ok(i128::MIN));
+    assert_eq!(
+        price(i128::MAX / 2 + 1, double_tier),
+        Err(MoneyError::Overflow)
+    );
+    assert_eq!(
+        price(i128::MIN / 2 - 1, double_tier),
+        Err(MoneyError::Overflow)
     );
 }
 

@@ -155,15 +155,14 @@ pub fn keeps_response_field_of<'a>(
     name: &str,
     nominated: impl IntoIterator<Item = &'a [u8]>,
 ) -> bool {
-    match mode {
+    let allowed = match mode {
         KEEP_NAMED => kept.iter().any(|k| k.as_ref() == name) && !NEVER_KEPT.contains(&name),
         KEEP_ALL_EXCEPT_DENIED => {
-            !(crate::abi::transport::fields::hop_by_hop(name, nominated)
-                || ALWAYS_DENIED.contains(&name)
-                || denied.iter().any(|d| d.as_ref() == name))
+            !ALWAYS_DENIED.contains(&name) && !denied.iter().any(|d| d.as_ref() == name)
         }
         _ => false,
-    }
+    };
+    allowed && !crate::abi::transport::fields::hop_by_hop(name, nominated)
 }
 
 /// The most response head fields one need may keep.

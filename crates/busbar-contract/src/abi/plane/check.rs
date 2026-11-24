@@ -79,8 +79,8 @@ fn named(s: AbiStr, field: &'static str) -> Result<(), Fault> {
     text(s, field)
 }
 
-fn fields(buf: &[OutField], n: u64, arena: u64) -> Result<(), Fault> {
-    for f in first(buf, n, "field")? {
+fn fields(buf: &[OutField], arena: u64) -> Result<(), Fault> {
+    for f in buf {
         span(f.name.offset, f.name.len, arena, "field.name")?;
         span(f.value.offset, f.value.len, arena, "field.value")?;
     }
@@ -131,7 +131,13 @@ fn reply(
         field: op[i],
     });
     results(outcome, op[4], &dims)?;
-    fields(fields_buf, wn[1].0, wn[2].0)?;
+    let written_fields = first(fields_buf, wn[1].0, "field")?;
+    for dimension in dims {
+        if dimension.written > dimension.max {
+            return Err(fault(Rule::OverMax, dimension.field));
+        }
+    }
+    fields(written_fields, wn[2].0)?;
     records(records_buf, wn[3].0, wn[2].0, b)
 }
 
@@ -255,7 +261,8 @@ pub fn raw_affix(target: &str) -> Option<(&str, &str)> {
         .then_some((prefix, suffix))
 }
 
-/// Whether the raw, undecoded request `path` matches the [`CLAIM_RAW_AFFIX`] target `target`: it
+/// Whether the raw path starts with the claim's prefix and ends with its suffix.
+/// The comparisons operate on undecoded bytes and may overlap.
 #[must_use]
 pub fn raw_affix_matches(target: &str, path: &str) -> bool {
     raw_affix(target)
@@ -442,4 +449,50 @@ pub fn check_record_collections(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+    use crate::abi::mechanism::call::{Blob, Envelope, OutHead, RawOutcome};
+
+    #[test]
+    fn completed_fields_respect_the_plane_limit_even_with_a_larger_buffer() {
+        let count = u32::try_from(MAX_FIELDS).unwrap();
+        let fields = vec![OutField::ZERO; usize::try_from(count + 1).unwrap()];
+        let caps = Caps {
+            fields: u64::from(count + 1),
+            ..Caps::default()
+        };
+        let mut out = CatalogOut {
+            head: OutHead {
+                size: u32::try_from(size_of::<CatalogOut>()).unwrap(),
+                outcome: RawOutcome::of(Outcome::Ready),
+                _reserved: [0; 3],
+                wake_at_ns: 0,
+                lease: 0,
+                error: AbiStr::ZERO,
+                envelope: Envelope::ZERO,
+                extensions: Blob::ZERO,
+            },
+            reply_written: 0,
+            reply_needed: 0,
+            arena_written: 0,
+            arena_needed: 0,
+            status: 200,
+            fields_written: count,
+            fields_needed: 0,
+            _reserved: 0,
+        };
+        assert_eq!(check_catalog(Outcome::Ready, &out, &fields, &caps), Ok(()));
+        out.fields_written += 1;
+        assert_eq!(
+            check_catalog(Outcome::Ready, &out, &fields[..fields.len() - 1], &caps),
+            Err(fault(Rule::OverCap, "field"))
+        );
+        assert_eq!(
+            check_catalog(Outcome::Ready, &out, &fields, &caps),
+            Err(fault(Rule::OverMax, "catalog.fields"))
+        );
+    }
 }

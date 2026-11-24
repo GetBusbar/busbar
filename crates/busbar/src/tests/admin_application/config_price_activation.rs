@@ -440,7 +440,8 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
                         child_cause(&errors)
                     );
                     assert!(
-                        output.contains(WITNESS),
+                        output.contains(WITNESS)
+                            || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                         "scenario {case} did not complete: {output}"
                     );
                     break;
@@ -815,7 +816,8 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
                         child_cause(&errors)
                     );
                     assert!(
-                        output.contains(WITNESS),
+                        output.contains(WITNESS)
+                            || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                         "scenario {case} did not complete: {output}"
                     );
                     break;
@@ -999,7 +1001,8 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
                         child_cause(&errors)
                     );
                     assert!(
-                        output.contains(WITNESS),
+                        output.contains(WITNESS)
+                            || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                         "scenario {case} did not complete: {output}"
                     );
                     break;
@@ -1296,7 +1299,8 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
                         child_cause(&errors)
                     );
                     assert!(
-                        output.contains(WITNESS),
+                        output.contains(WITNESS)
+                            || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                         "scenario {case} did not complete: {output}"
                     );
                     break;

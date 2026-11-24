@@ -334,8 +334,13 @@ pub fn http_date_unix(v: &str, now_unix: u64) -> Option<i128> {
         );
         p.next().is_none().then_some(t)
     };
-    let tokens: Vec<&str> = v.split_ascii_whitespace().collect();
-    let (year, mon, day, (h, m, s)) = match *tokens.as_slice() {
+    let mut tokens = [""; 6];
+    let mut count = 0;
+    for token in v.split_ascii_whitespace() {
+        *tokens.get_mut(count)? = token;
+        count += 1;
+    }
+    let (year, mon, day, (h, m, s)) = match tokens[..count] {
         [wd, d, mo, y, t, "GMT"] if DAYS.iter().any(|n| wd.strip_suffix(',') == Some(*n)) => (
             i128::from(digits(y, 4)?),
             month(mo)?,
@@ -452,3 +457,6 @@ pub use super::mechanism::check::SPAN_ABSENT;
 
 /// [`IdentityOut::flags`]: [`IdentityOut::ttl_secs`] is set.
 pub const IDENTITY_HAS_TTL: u32 = 1;
+
+#[cfg(test)]
+mod tests;

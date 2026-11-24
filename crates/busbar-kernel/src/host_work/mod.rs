@@ -269,12 +269,21 @@ struct Book {
     handles: HashMap<u64, Work>,
     by_ref: HashMap<(Arc<str>, Reference), u64>,
     loaded: HashSet<Arc<str>>,
-    /// A settlement owns its handle until its Store call confirms or retires. The published
-    /// Work stays live during that interval, retaining its capacity and excluding it from sweep.
-    settling: HashSet<u64>,
+    /// Store crossings in flight: a legacy settlement, or a native open whose reference
+    /// has yet to publish. Both retain their live capacity charge.
+    in_flight: HashSet<u64>,
 }
 
 impl Book {
+    fn at_bound(&self, instance: &str, max_live: usize) -> bool {
+        self.handles
+            .values()
+            .filter(|w| w.live && w.opened_by.is_some() && w.instance.as_ref() == instance)
+            .take(max_live)
+            .count()
+            == max_live
+    }
+
     fn insert(&mut self, work: Work) -> u64 {
         let key = (Arc::clone(&work.instance), work.reference);
         if let Some(h) = self.by_ref.get(&key) {
@@ -290,7 +299,7 @@ impl Book {
     fn remove(&mut self, handle: u64) -> Option<Work> {
         let w = self.handles.remove(&handle)?;
         self.by_ref.remove(&(Arc::clone(&w.instance), w.reference));
-        self.settling.remove(&handle);
+        self.in_flight.remove(&handle);
         Some(w)
     }
 }
@@ -315,6 +324,28 @@ pub struct WorkBook {
     inner: Mutex<Book>,
 }
 
+/// The local charge for a native open while its caller is waiting for the Store.
+pub(crate) struct NativeOpening<'a> {
+    book: &'a WorkBook,
+    handle: u64,
+    published: bool,
+}
+
+impl NativeOpening<'_> {
+    pub(crate) fn publish(mut self) {
+        self.book.lock().in_flight.remove(&self.handle);
+        self.published = true;
+    }
+}
+
+impl Drop for NativeOpening<'_> {
+    fn drop(&mut self) {
+        if !self.published {
+            self.book.unreserve(self.handle);
+        }
+    }
+}
+
 impl WorkBook {
     fn lock(&self) -> MutexGuard<'_, Book> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
@@ -330,6 +361,23 @@ impl WorkBook {
         rows: &crate::persistence::scoped::ScopedStore,
         instance: &Arc<str>,
     ) -> Result<(), crate::persistence::scoped::Error> {
+        self.load_rows(rows, instance, true).await
+    }
+
+    pub(crate) async fn load_native_terminal(
+        &self,
+        rows: &crate::persistence::scoped::ScopedStore,
+        instance: &Arc<str>,
+    ) -> Result<(), crate::persistence::scoped::Error> {
+        self.load_rows(rows, instance, false).await
+    }
+
+    async fn load_rows(
+        &self,
+        rows: &crate::persistence::scoped::ScopedStore,
+        instance: &Arc<str>,
+        include_live: bool,
+    ) -> Result<(), crate::persistence::scoped::Error> {
         if self.loaded(instance) {
             return Ok(());
         }
@@ -344,7 +392,9 @@ impl WorkBook {
                     if let Some(work) =
                         Work::read(instance, reference, row.expose(&crate::seal::lend()))
                     {
-                        found.push(work);
+                        if include_live || !work.live {
+                            found.push(work);
+                        }
                     }
                 }
             }
@@ -382,16 +432,82 @@ impl WorkBook {
 
     #[must_use]
     pub fn reserve(&self, work: Work, max_live: usize) -> Option<u64> {
+        self.reserve_inner(work, max_live, false)
+    }
+
+    pub(crate) fn reserve_open(&self, work: Work, max_live: usize) -> Option<NativeOpening<'_>> {
+        let handle = self.reserve_inner(work, max_live, true)?;
+        Some(NativeOpening {
+            book: self,
+            handle,
+            published: false,
+        })
+    }
+
+    fn reserve_inner(&self, work: Work, max_live: usize, opening: bool) -> Option<u64> {
         let mut book = self.lock();
-        let live = book
-            .handles
-            .values()
-            .filter(|w| w.live && w.opened_by.is_some() && w.instance == work.instance)
-            .count();
-        if live >= max_live {
+        if book.at_bound(&work.instance, max_live) {
             return None;
         }
-        Some(book.insert(work))
+        let handle = book.insert(work);
+        if opening {
+            book.in_flight.insert(handle);
+        }
+        Some(handle)
+    }
+
+    /// These published opens charge this generation's quota. Only a saturated
+    /// open needs to re-observe whether a peer settled or swept one of them.
+    pub(crate) fn published_at_bound(
+        &self,
+        instance: &str,
+        max_live: usize,
+    ) -> Vec<(Reference, Owner)> {
+        let book = self.lock();
+        if !book.at_bound(instance, max_live) {
+            return Vec::new();
+        }
+        book.handles
+            .iter()
+            .filter_map(|(handle, w)| {
+                (w.live
+                    && w.opened_by.is_some()
+                    && w.instance.as_ref() == instance
+                    && !book.in_flight.contains(handle))
+                .then_some((w.reference, w.owner))
+            })
+            .collect()
+    }
+
+    /// Terminal rows are indexed for retention. Imported live rows consume no
+    /// generation-local state. An absent observation cannot cancel an unpublished open.
+    pub(crate) fn observe_row(
+        &self,
+        instance: &Arc<str>,
+        reference: Reference,
+        row: Option<&Work>,
+    ) {
+        let mut book = self.lock();
+        let handle = book.by_ref.get(&(Arc::clone(instance), reference)).copied();
+        if handle.is_some_and(|h| book.in_flight.contains(&h)) {
+            return;
+        }
+        match (handle, row) {
+            (Some(h), None) => {
+                book.remove(h);
+            }
+            (Some(h), Some(work)) if !work.live => {
+                if let Some(old) = book.handles.get_mut(&h) {
+                    if old.owner == work.owner {
+                        *old = work.clone();
+                    }
+                }
+            }
+            (None, Some(work)) if !work.live => {
+                book.insert(work.clone());
+            }
+            _ => {}
+        }
     }
 
     pub fn unreserve(&self, handle: u64) {
@@ -428,7 +544,7 @@ impl WorkBook {
         now_ms: u64,
     ) -> Result<Work, &'static str> {
         let mut book = self.lock();
-        let settling = book.settling.contains(&handle);
+        let settling = book.in_flight.contains(&handle);
         let w = book
             .handles
             .get_mut(&handle)
@@ -446,13 +562,13 @@ impl WorkBook {
         settled.settled_ms = now_ms;
         settled.record = record;
         settled.recovery = None;
-        book.settling.insert(handle);
+        book.in_flight.insert(handle);
         Ok(settled)
     }
 
     pub fn commit_settle(&self, handle: u64, settled: Work) {
         let mut book = self.lock();
-        if !book.settling.remove(&handle) {
+        if !book.in_flight.remove(&handle) {
             return;
         }
         if let Some(w) = book.handles.get_mut(&handle) {
@@ -463,7 +579,7 @@ impl WorkBook {
     }
 
     pub fn cancel_settle(&self, handle: u64) {
-        self.lock().settling.remove(&handle);
+        self.lock().in_flight.remove(&handle);
     }
 
     pub fn bind(

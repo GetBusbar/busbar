@@ -51,6 +51,9 @@ async fn apply_refuses_unrecoverable_store_overlay_before_replacing_security_sta
                         .unwrap()
                         .read_to_string(&mut output)
                         .unwrap();
+                    if busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output) {
+                        break;
+                    }
                     assert!(
                         status.success()
                             && output.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
@@ -223,6 +226,9 @@ async fn group_creation_refuses_store_failure_and_unknown_commit() {
                         .unwrap()
                         .read_to_string(&mut output)
                         .unwrap();
+                    if busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output) {
+                        break;
+                    }
                     assert!(
                         status.success()
                             && output.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),

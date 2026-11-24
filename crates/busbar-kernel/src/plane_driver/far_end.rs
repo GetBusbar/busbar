@@ -67,9 +67,10 @@ use busbar_contract::transport::wire::{WireFault, WireStatus, WireStatusClass};
 use busbar_kernel_egress::{
     attempt::attempt_cap_ms,
     ports::{
-        disposition, net, Breaker, Classified, DestinationId, Dispatched, Disposition, Journal,
-        MemberPermits, Outcome, Permit, StatedLabels, UpstreamStatus,
+        disposition, net, AttemptOutcome, Breaker, Classified, DestinationId, Dispatched,
+        Disposition, Journal, MemberPermits, Outcome, Permit, StatedLabels, UpstreamStatus,
     },
+    upstream::ACCEPT_ENCODING,
     walk::budget_secs,
     Member, Pool, Shape, Shaped, Shed, Step, Taken, Walk, WalkPorts,
 };
@@ -82,6 +83,8 @@ use super::walk_telemetry::WalkTelemetry;
 use busbar_contract::conn::CONTENT_LENGTH;
 
 const READ_BYTES: usize = 16 * 1024;
+
+const IDENTITY_CODING: &[u8] = b"identity";
 
 const WRITE_PAUSE_MAX_MS: u64 = 64;
 
@@ -1484,11 +1487,14 @@ impl EgressFarEnd<'_> {
         let hard = matches!(classified.disposition, Disposition::HardDown);
         let callers_key = hard && read.passthrough;
         if !callers_key
-            && self.breaker().observe_stated(
+            && self.breaker().observe_attempt(
                 &read.member_set,
                 read.destination,
-                classified.outcome,
-                read.reason.as_deref(),
+                AttemptOutcome {
+                    outcome: classified.outcome,
+                    probe_epoch: read.probe,
+                    reason: read.reason.as_deref(),
+                },
                 now,
                 token,
             )
@@ -1762,7 +1768,6 @@ impl EgressFarEnd<'_> {
                 // failure stated against it. The failover is counted under its own reason.
                 let member_set = Self::metric_member_set(&live.member_set, &live.member);
                 e.telemetry.failover(member_set, net::PROXY);
-                live.probe = None;
                 self.lock().failed = Some(net::PROXY);
                 retirement.finish();
                 return fail_over();
@@ -1782,10 +1787,17 @@ impl EgressFarEnd<'_> {
                 let outcome = Outcome::Transient { retry_after: None };
                 let member_set = Self::metric_member_set(&live.member_set, &live.member);
                 let destination = live.member.destination;
-                if self
-                    .breaker()
-                    .observe(&live.member_set, destination, outcome, now, token)
-                {
+                if self.breaker().observe_attempt(
+                    &live.member_set,
+                    destination,
+                    AttemptOutcome {
+                        outcome,
+                        probe_epoch: live.probe,
+                        reason: None,
+                    },
+                    now,
+                    token,
+                ) {
                     e.telemetry.breaker_trip(member_set, destination);
                 }
                 e.telemetry.upstream_failure_stated(
@@ -2287,6 +2299,18 @@ impl EgressFarEnd<'_> {
             },
             AsRef::as_ref,
         );
+        use busbar_plugin_abi::plane::CARRIER_DEFAULT;
+        // The connector opens on the resolved ride's default carrier. HTTP needs an explicit
+        // identity offer because an absent field allows any coding.
+        let http = crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| {
+            scheme.carrier(CARRIER_DEFAULT) == Ok(busbar_ports::plane::core_carrier::HTTP)
+        });
+        if http {
+            request.fields.push((
+                ACCEPT_ENCODING.as_bytes().to_vec(),
+                IDENTITY_CODING.to_vec(),
+            ));
+        }
         let defaults = busbar_contract::conn::HeadDefaults::completing_lines(
             &located.lines,
             located.states_length && !request.open_body,
@@ -2418,6 +2442,33 @@ impl EgressFarEnd<'_> {
         }
         if !self.owns_attempt(record.attempt, destination) {
             return false;
+        }
+
+        if http {
+            let native_coding = native
+                .iter()
+                .flat_map(|credential| &credential.answer().headers)
+                .filter(|(name, _)| name.eq_ignore_ascii_case(ACCEPT_ENCODING))
+                .map(|(_, value)| value.as_slice());
+            let legacy_coding = auth
+                .iter()
+                .filter(|field| {
+                    !field.query && field.name.eq_ignore_ascii_case(ACCEPT_ENCODING.as_bytes())
+                })
+                .map(|field| field.value.expose(&crate::seal::lend()).as_slice());
+            let mut coding = native_coding.chain(legacy_coding);
+            // Usual auth precedence preserves one identical field under credential custody.
+            // Refuse a conflicting answer before open so the request agrees with what was signed.
+            if coding.next().is_some_and(|value| value != IDENTITY_CODING)
+                || coding.next().is_some()
+            {
+                let mut walk = self.lock();
+                walk.unsent = Some(RefusalCode::UnsentAuthFailed);
+                walk.credential_refused = true;
+                drop(walk);
+                self.settle_attempt(&record);
+                return false;
+            }
         }
 
         if let Some(binding) = frame_auth {
@@ -3087,12 +3138,6 @@ impl EgressFarEnd<'_> {
         let keep = ride
             .and_then(|(destination, need)| self.egress.routes.get(&destination)?.ride(need))
             .map_or(&no_keep, |ride| ride.keep);
-        // The `connection` lines' values, read lazily from the block each time a field is judged.
-        let nominated = || {
-            lines(block)
-                .filter(|(n, _)| n.eq_ignore_ascii_case(b"connection"))
-                .map(|(_, v)| v)
-        };
         // A failing answer's `location` names a destination the remote side chose after the guard judged
         // this one (a redirect's target): it never reaches the plane, whatever the walk does with the
         // answer (docs/security.md, "Redirects are refused, never followed").
@@ -3111,6 +3156,17 @@ impl EgressFarEnd<'_> {
             // `from_utf8_lossy` reads it) into its own slot, judged there; a kept line's value
             // follows it, a dropped line's slot goes.
             answer.head.clear();
+            if keep.mode == busbar_contract::abi::host::conn::connector::KEEP_NAMED
+                && keep.kept.is_empty()
+            {
+                return answer;
+            }
+            let nominated: std::collections::BTreeSet<Vec<u8>> = lines(block)
+                .filter(|(name, _)| name.eq_ignore_ascii_case(b"connection"))
+                .flat_map(|(_, value)| value.split(|b| *b == b','))
+                .map(<[u8]>::trim_ascii)
+                .map(<[u8]>::to_ascii_lowercase)
+                .collect();
             for (n, v) in lines(block) {
                 let at = answer.head.len();
                 answer.head.push((Vec::with_capacity(n.len()), Vec::new()));
@@ -3119,7 +3175,9 @@ impl EgressFarEnd<'_> {
                 name.make_ascii_lowercase();
                 let kept = std::str::from_utf8(name).is_ok_and(|name| {
                     let names_elsewhere = failing && name == "location";
-                    !names_elsewhere && keep.keeps(name, nominated())
+                    !names_elsewhere
+                        && !nominated.contains(name.as_bytes())
+                        && keep.keeps(name, std::iter::empty())
                 });
                 if kept {
                     value.extend_from_slice(v);
@@ -3215,14 +3273,19 @@ impl EgressFarEnd<'_> {
                         live.member_set.clone(),
                         Self::metric_member_set(&live.member_set, &live.member).clone(),
                         live.member.destination,
+                        live.probe,
                     )
                 })
         };
-        if let Some((attempt, member_set, metric_member_set, destination)) = target {
-            if self.breaker().observe(
+        if let Some((attempt, member_set, metric_member_set, destination, probe_epoch)) = target {
+            if self.breaker().observe_attempt(
                 &member_set,
                 destination,
-                Outcome::Transient { retry_after: None },
+                AttemptOutcome {
+                    outcome: Outcome::Transient { retry_after: None },
+                    probe_epoch,
+                    reason: None,
+                },
                 at.secs,
                 token,
             ) {
@@ -3371,8 +3434,17 @@ impl EgressFarEnd<'_> {
                 };
                 (Reading::take(self, live), live.degraded)
             };
-            self.breaker()
-                .observe(&reading.member_set, target.1, Outcome::Success, now, token);
+            self.breaker().observe_attempt(
+                &reading.member_set,
+                target.1,
+                AttemptOutcome {
+                    outcome: Outcome::Success,
+                    probe_epoch: reading.probe,
+                    reason: None,
+                },
+                now,
+                token,
+            );
             reading.probe = None;
             let spent = self.breaker().spend_budget(target.1);
             let committed = {

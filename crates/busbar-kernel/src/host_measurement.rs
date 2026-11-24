@@ -380,6 +380,7 @@ impl MeasurementRuntime {
             provider: None,
             era_at: context.era.effective_from,
             era_entry: context.era.entry_id.map(|id| id.0),
+            budget_by_arrival_day: true,
             units,
             targets,
             metered: false,

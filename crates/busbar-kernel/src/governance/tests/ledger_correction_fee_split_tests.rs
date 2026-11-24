@@ -9,21 +9,18 @@
 use super::*;
 use busbar_kernel_ledger::cost::EntryId;
 
-fn dated(at: u64) -> RawRateEra {
-    RawRateEra::legacy(at)
+fn dated(at: u64) -> BudgetEra {
+    BudgetEra::from(at)
 }
 
-fn entry(at: u64, id: u8) -> RawRateEra {
-    RawRateEra {
-        effective_from: at,
-        entry_id: Some(EntryId([id; 12])),
-    }
+fn entry(at: u64, id: u8) -> BudgetEra {
+    RawRateEra::entry(at, EntryId([id; 12])).into()
 }
 
 /// Splits as requests leave them: none, one era, ascending, descending, interleaved with one era
 /// under two entries and one held at no count, and (never written, read the same) an era named
 /// twice.
-fn splits() -> Vec<Vec<(RawRateEra, u64)>> {
+fn splits() -> Vec<Vec<(BudgetEra, u64)>> {
     vec![
         vec![],
         vec![(dated(5), 1)],
@@ -41,7 +38,7 @@ fn splits() -> Vec<Vec<(RawRateEra, u64)>> {
     ]
 }
 
-fn folded(split: &[(RawRateEra, u64)]) -> BTreeMap<RawRateEra, u64> {
+fn folded(split: &[(BudgetEra, u64)]) -> BTreeMap<BudgetEra, u64> {
     split.iter().copied().collect()
 }
 
@@ -72,20 +69,20 @@ fn the_eras_of_two_splits_come_ascending_and_once_as_their_maps_keys_did() {
     for a in &splits() {
         for b in &splits() {
             let (map_a, map_b) = (folded(a), folded(b));
-            let union: Vec<RawRateEra> =
+            let union: Vec<BudgetEra> =
                 crate::governance::sorted_union(map_a.keys().copied(), map_b.keys().copied())
                     .collect();
-            let walked: Vec<RawRateEra> = eras_ascending(eras_of(a), eras_of(b)).collect();
+            let walked: Vec<BudgetEra> = eras_ascending(eras_of(a), eras_of(b)).collect();
             assert_eq!(walked, union, "{a:?} with {b:?}");
             // The eras of a split and the keys of a map of transfers, as the baseline is rebuilt.
-            let walked: Vec<RawRateEra> =
+            let walked: Vec<BudgetEra> =
                 eras_ascending(eras_of(a), map_b.keys().copied()).collect();
             assert_eq!(walked, union, "{a:?} with the keys of {b:?}");
         }
     }
 }
 
-fn rows(split: &[(RawRateEra, u64)]) -> Vec<(RawEra, u64)> {
+fn rows(split: &[(BudgetEra, u64)]) -> Vec<(RawEra, u64)> {
     split
         .iter()
         .map(|(era, count)| (RawEra::from(*era), *count))
@@ -112,8 +109,8 @@ fn a_custody_fee_split_reads_back_in_its_stored_order() {
 /// A custody cell names each (model, era) once; the same model under another era is another row.
 #[test]
 fn a_custody_cell_naming_one_model_era_twice_is_refused() {
-    let counted = |era: RawRateEra| {
-        LaneCell::new(
+    let counted = |era: BudgetEra| {
+        LaneCell::in_cohort(
             "m".into(),
             era,
             BTreeMap::from([("input".to_owned(), Count::from_integer(1).unwrap())]),
@@ -166,5 +163,62 @@ fn a_custody_fee_split_with_a_repeated_undated_or_empty_era_is_refused() {
             "usage correction unresolved: invalid raw fee era in custody",
             "{split:?}"
         );
+    }
+}
+
+#[test]
+fn correction_custody_transfers_model_and_fee_debt_only_within_the_same_day() {
+    let raw = RawRateEra::legacy(0);
+    let a = BudgetEra::at(raw, 0);
+    let b = BudgetEra::at(raw, 86_400);
+    let cell = |cohorts: [(BudgetEra, u64); 2]| {
+        let mut cell = BudgetCell::fresh(0);
+        for (cohort, count) in cohorts {
+            let units = BTreeMap::from([(
+                "input".to_owned(),
+                Count::from_integer(i128::from(count)).unwrap(),
+            )]);
+            cell.models.push(
+                LaneCell::in_cohort("m".into(), cohort, units, BTreeMap::new(), BTreeMap::new())
+                    .unwrap(),
+            );
+            for _ in 0..count {
+                cell.fee_eras.charge(cohort);
+                cell.billable_requests += 1;
+            }
+        }
+        cell
+    };
+    let mut before = cell([(a, 3), (b, 1)]);
+    let mut accepted = cell([(b, 4), (a, 2)]);
+    let (plain, dated) = positive_current(&mut before, &mut accepted, true).unwrap();
+    assert_eq!(plain.billable_requests, 3);
+    let value = |name: String, class: &str| {
+        dated
+            .models
+            .iter()
+            .find(|m| m.model == name)
+            .unwrap()
+            .usage_units[class]
+    };
+    for (cohort, n) in [(a, 2), (b, 1)] {
+        assert_eq!(value(cohort_model(cohort, "m"), "input"), n * 1_000_000);
+        assert_eq!(value(cohort_tag(cohort), ERA_FEE_UNIT), n * 1_000_000);
+    }
+    for branch in [before, accepted] {
+        let record = RawCell::capture(&branch).unwrap();
+        let bytes = busbar_contract::json::to_vec(&record).unwrap();
+        let decoded: RawCell = busbar_contract::json::parse(&bytes).unwrap();
+        let restored = decoded.restore("bucket").unwrap();
+        assert_eq!(restored.flushed_fee_eras.dated(), &[(a, 2), (b, 1)]);
+        for (cohort, count) in [(a, 2), (b, 1)] {
+            let m = restored
+                .models
+                .iter()
+                .find(|m| m.cohort() == cohort)
+                .unwrap();
+            assert_eq!(m.flushed["input"], Count::from_integer(count).unwrap());
+            assert_eq!(m.flushed_era, m.flushed);
+        }
     }
 }

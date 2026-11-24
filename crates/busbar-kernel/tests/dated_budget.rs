@@ -307,6 +307,68 @@ fn row(tokens: u64) -> busbar_contract::records::UsageLedger {
 }
 
 #[tokio::test]
+async fn a_lane_added_mid_window_keeps_its_budget_after_restart() {
+    use busbar_kernel_ledger::cost::MoneyError;
+
+    let opening = RateCard::from_micro_rates([(LaneClass::new("other", "input"), 20.0)], 0);
+    let (holder, _serial) = holder_opening(opening).await;
+    let store = real_store::core().await;
+    let key = team_key(store.as_ref(), "vk_added_lane").await;
+    let now = busbar_kernel::store::now().saturating_sub(1);
+    edit_card(holder, history_card(10.0));
+    let cost = cost(10.0, 1_000);
+    let team = &cost.group_named("team").expect("configured").buckets[0];
+
+    let gov = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    gov.try_admit(&cost, &key, "", now).expect("admits");
+    gov.record_usage(&cost, &key, "", "m", &input(300_000), now);
+    gov.flush_budgets().await;
+    drop(gov);
+
+    let gov = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    gov.hydrate_budgets_async(&cost, now).await.unwrap();
+    gov.try_admit(&cost, &key, "", now)
+        .expect("the later card prices all recorded usage, below the cap");
+    let usage = gov
+        .derived_bucket_usage_async(&cost, &team.bucket_id, team.window, true, now)
+        .await
+        .unwrap();
+    assert_eq!(usage.spend_cents, 300);
+    drop(gov);
+
+    let mut explicit_zero = row(300_000);
+    explicit_zero.models[0]
+        .usage_units
+        .insert("output".into(), 0);
+    for (aggregate, remainder) in [
+        (row(300_001), "a positive undated count"),
+        (explicit_zero, "an explicitly stored zero-valued class"),
+    ] {
+        store
+            .ledger()
+            .put_usage(&team.bucket_id, budget_window(team.window, now), &aggregate)
+            .await
+            .unwrap();
+        let gov = GovState::new_with_core(store.clone(), None, None)
+            .await
+            .unwrap();
+        gov.hydrate_budgets_async(&cost, now).await.unwrap();
+        let result = gov
+            .derived_bucket_usage_priced_async(&cost, &team.bucket_id, team.window, true, now)
+            .await
+            .unwrap();
+        assert!(
+            matches!(result, Err(MoneyError::LaneUnpriced { lane, .. }) if lane == "m"),
+            "{remainder} still requires a price on the opening card"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_durable_row_prices_as_the_cell_hydrated_from_it_after_a_card_edit() {
     let (holder, _serial) = holder_opening(history_card(20.0)).await;
 

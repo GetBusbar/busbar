@@ -14,9 +14,25 @@ use crate::secure::SecureVec;
 #[derive(Default)]
 pub(crate) struct SecretBytes(Vec<u8>);
 
+impl From<Vec<u8>> for SecretBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+
 impl SecretBytes {
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self(Vec::with_capacity(capacity))
+    }
+
+    /// Make room for a measured final length. Only replacement or drop wipes the spare capacity.
+    pub(crate) fn reserve_len(&mut self, len: usize) {
+        if len > self.0.capacity() {
+            let capacity = len.max(self.0.capacity().saturating_mul(2).min(isize::MAX as usize));
+            let mut next = Self::with_capacity(capacity);
+            next.0.extend_from_slice(&self.0);
+            *self = next;
+        }
     }
 
     pub(crate) fn extend_from_slice(&mut self, bytes: &[u8]) {
@@ -25,12 +41,7 @@ impl SecretBytes {
             .len()
             .checked_add(bytes.len())
             .expect("wiping buffer length");
-        if len > self.0.capacity() {
-            let next = Vec::with_capacity(len.max(self.0.capacity().saturating_mul(2)));
-            let mut old = std::mem::replace(&mut self.0, next);
-            self.0.extend_from_slice(&old);
-            wipe_bytes(&mut old);
-        }
+        self.reserve_len(len);
         self.0.extend_from_slice(bytes);
         #[cfg(test)]
         watch(&self.0);
@@ -41,8 +52,13 @@ impl SecretBytes {
     }
 
     /// The bytes, still in custody, without a copy.
-    pub(crate) fn into_secure(mut self) -> SecureVec {
-        SecureVec::from(std::mem::take(&mut self.0))
+    pub(crate) fn into_secure(self) -> SecureVec {
+        SecureVec::from(self.into_vec())
+    }
+
+    /// Transfer the finished allocation to the caller, without touching unused capacity.
+    pub(crate) fn into_vec(mut self) -> Vec<u8> {
+        std::mem::take(&mut self.0)
     }
 }
 
