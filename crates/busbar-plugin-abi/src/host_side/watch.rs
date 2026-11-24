@@ -297,6 +297,15 @@ pub fn leave() {
         }
     });
 }
+/// The current value of watch word `index` (`Held::word`), one Relaxed load; 0 when the word is idle or there
+/// is no such word. Cold: the loader's watchdog reads the word of an entry it reported hung, once per tick, to
+/// see that entry return (PLUGIN-FAULT-POLICY v3: the stuck call returning closes its instance at once).
+pub fn word(index: u32) -> u64 {
+    TABLE
+        .get()
+        .and_then(|table| table.words.get(index as usize))
+        .map_or(0, |word| word.0.load(Ordering::Relaxed))
+}
 /// Live registrations (popcount of the occupancy bitmap). For C-WATCH-CHURN and `plugin_watch_threads`.
 pub fn live() -> u32 {
     TABLE.get().map_or(0, |table| {
