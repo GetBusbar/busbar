@@ -1860,12 +1860,14 @@ impl EgressFarEnd<'_> {
         url: &str,
         scope: Option<&[u8]>,
         defaults: &[(Vec<u8>, Vec<u8>)],
+        owned: &[Box<str>],
         now: Dialing,
     ) -> Result<crate::auth_bindings::native::NativeCredential, busbar_ports::PortError> {
         // The head the binding is lent: the request's lines and the transport's defaults, read in place.
         let head = crate::auth::upstream_binding::UpstreamHead {
             plane: request.fields.as_slice(),
             defaults,
+            owned,
         };
         let invalid = || busbar_ports::PortError::Refused {
             code: busbar_plugin_abi::fail::refused::R_POLICY,
@@ -1931,11 +1933,13 @@ impl EgressFarEnd<'_> {
         url: &str,
         scope: Option<&[u8]>,
         defaults: &[(Vec<u8>, Vec<u8>)],
+        owned: &[Box<str>],
         now: Dialing,
     ) -> crate::connections::CallerPresented {
         let head = crate::auth::upstream_binding::UpstreamHead {
             plane: request.fields.as_slice(),
             defaults,
+            owned,
         };
         let (Ok(method), Ok(scope)) = (
             std::str::from_utf8(&request.verb),
@@ -2355,6 +2359,7 @@ impl EgressFarEnd<'_> {
                             url,
                             scope.as_deref(),
                             &defaults,
+                            &located.owned,
                             now,
                         )
                         .await
@@ -2385,7 +2390,15 @@ impl EgressFarEnd<'_> {
             }
             use crate::connections::CallerPresented;
             match self
-                .caller_credential(binding, &request, url, scope.as_deref(), &defaults, now)
+                .caller_credential(
+                    binding,
+                    &request,
+                    url,
+                    scope.as_deref(),
+                    &defaults,
+                    &located.owned,
+                    now,
+                )
                 .await
             {
                 CallerPresented::Credential(answer)
@@ -2512,8 +2525,9 @@ impl EgressFarEnd<'_> {
                 })
                 .filter(|(n, _)| {
                     !native_selected
-                        || !std::str::from_utf8(n)
-                            .is_ok_and(crate::auth::upstream_binding::framer_owned)
+                        || !std::str::from_utf8(n).is_ok_and(|name| {
+                            crate::auth::upstream_binding::framer_owned(&located.owned, name)
+                        })
                 })
                 .filter(|(n, _)| !busbar_contract::conn::is_sealed_fields_field(n))
                 // Every name passed the header-token check above, so it is ASCII: never skipped.
@@ -2525,8 +2539,9 @@ impl EgressFarEnd<'_> {
         let kept_defaults = defaults.into_iter().filter(|(n, _)| {
             !n.eq_ignore_ascii_case(CONTENT_LENGTH)
                 && (!native_selected
-                    || !std::str::from_utf8(n)
-                        .is_ok_and(crate::auth::upstream_binding::framer_owned))
+                    || !std::str::from_utf8(n).is_ok_and(|name| {
+                        crate::auth::upstream_binding::framer_owned(&located.owned, name)
+                    }))
                 && !auth
                     .iter()
                     .any(|f| !f.query && f.name.eq_ignore_ascii_case(n))

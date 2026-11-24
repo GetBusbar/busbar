@@ -596,6 +596,11 @@ pub struct HeadDefaults {
     /// no length of its own, so the host states `content-length` for a non-empty body, last,
     /// before the auth signs the head ([`HeadDefaults::completing`]).
     pub states_length: bool,
+    /// The head lines the carrying transport writes itself on its opening, as it declares them
+    /// (`D_OWNED_HEAD`, lowercase): core drops each from the plane's head and from `lines` before an
+    /// auth binding reads them, so no style signs one and the wire never carries two of one. Empty = the
+    /// transport owns no line (nothing dropped).
+    pub owned: std::sync::Arc<[Box<str>]>,
 }
 
 /// Provenance for the exact protocol defaults the host appended before authentication.

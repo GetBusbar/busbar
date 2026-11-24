@@ -5,7 +5,7 @@
 //! §13 "the upstream head order"): which of the plane's facts reach that
 //! binding (O_SCOPE only for a STYLE_SCOPE binding, O_CALLER_GRANT only for a STYLE_CALLER one), and the head the
 //! binding's `outbound` sees: the plane's lines, then the transport's `defaults` the head lacks, never one of the
-//! four handshake names the framer owns.
+//! handshake names the carrying transport declares it owns (D_OWNED_HEAD).
 
 use std::ops::ControlFlow;
 
@@ -14,20 +14,13 @@ use busbar_ports::auth::Lines;
 
 use crate::upstreams::UpstreamAuth;
 
-/// The protocol handshake lines a framer adds itself after `outbound` (§8.7 `emit`, a closed list). Core drops
-/// them, ASCII case-insensitively, from the plane's head and from `defaults` before `outbound`, so no auth style
-/// sees or signs them and the wire never carries two of one.
-const FRAMER_OWNED: [&str; 4] = [
-    "upgrade",
-    "connection",
-    "sec-websocket-key",
-    "sec-websocket-version",
-];
-
-/// Whether `name` is one of `FRAMER_OWNED`.
+/// Whether `name` is one of the protocol handshake lines the carrying transport writes itself after `outbound`
+/// (§8.7 `emit`), as that transport declares them (D_OWNED_HEAD, `TransportPort::owned_head`): core keeps no
+/// list of its own. Core drops them, ASCII case-insensitively, from the plane's head and from `defaults` before
+/// `outbound`, so no auth style sees or signs them and the wire never carries two of one.
 #[must_use]
-pub fn framer_owned(name: &str) -> bool {
-    FRAMER_OWNED.iter().any(|n| n.eq_ignore_ascii_case(name))
+pub fn framer_owned<S: AsRef<str>>(owned: &[S], name: &str) -> bool {
+    owned.iter().any(|n| n.as_ref().eq_ignore_ascii_case(name))
 }
 
 /// The plane's UP_SCOPE as O_SCOPE: sent only to a STYLE_SCOPE binding; otherwise dropped (CredKey.scope zero).
@@ -38,8 +31,8 @@ pub fn scope_for<'a>(binding: &UpstreamAuth, up_scope: Option<&'a str>) -> Optio
 
 /// The head a binding's `outbound` sees (§13 round 22, round 23): the plane's PAIR* lines in order, then each
 /// line of the carrying transport's `defaults(ROLE_CLIENT)` whose name the plane's head lacks (ASCII
-/// case-insensitive), with every `FRAMER_OWNED` name dropped from both. A plane line that states its own value
-/// keeps it (the default is not added).
+/// case-insensitive), with every name the carrying transport declares it owns (D_OWNED_HEAD) dropped from both.
+/// A plane line that states its own value keeps it (the default is not added).
 ///
 /// The plane's lines and the defaults are read where they already live, each time the binding reads the
 /// head: no list of pairs is built for it. Lent to the binding as `Head::Lent`.
@@ -48,11 +41,13 @@ pub struct UpstreamHead<'a, P, D> {
     pub plane: &'a [P],
     /// The carrying transport's `defaults(ROLE_CLIENT)`.
     pub defaults: &'a [D],
+    /// The carrying transport's declared D_OWNED_HEAD names (`TransportPort::owned_head`).
+    pub owned: &'a [Box<str>],
 }
 
 impl<P: Line, D: Line> Lines for UpstreamHead<'_, P, D> {
     fn each(&self, line: &mut dyn FnMut(Pair<'_>) -> ControlFlow<()>) -> ControlFlow<()> {
-        each_line(self.plane, self.defaults, line)
+        each_line(self.plane, self.defaults, self.owned, line)
     }
 }
 
@@ -91,16 +86,17 @@ impl Line for (&str, &[u8]) {
 fn each_line<P: Line, D: Line>(
     plane: &[P],
     defaults: &[D],
+    owned: &[Box<str>],
     line: &mut dyn FnMut(Pair<'_>) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
     for stated in plane.iter().filter_map(Line::pair) {
-        if !framer_owned(stated.name.get()) {
+        if !framer_owned(owned, stated.name.get()) {
             line(stated)?;
         }
     }
     for default in defaults.iter().filter_map(Line::pair) {
         let name = default.name.get();
-        if framer_owned(name)
+        if framer_owned(owned, name)
             || plane
                 .iter()
                 .filter_map(Line::pair)

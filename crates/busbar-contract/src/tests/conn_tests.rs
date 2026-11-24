@@ -454,6 +454,7 @@ fn completed_for_refuses_illegal_head_bytes() {
     let head = |name: &[u8], value: &[u8]| HeadDefaults {
         lines: vec![(name.to_vec(), value.to_vec())].into(),
         states_length: false,
+        owned: Default::default(),
     };
     let complete = |h: HeadDefaults| h.completed_for(A, NEED, "https://h", |_| false, 0);
     assert!(complete(head(b"x-ok", b"v\tw")).is_ok());
