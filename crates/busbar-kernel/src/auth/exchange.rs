@@ -408,6 +408,16 @@ fn audit_exchange_refusal_at(
         }
     };
     write_owed(owed);
+    // A second use of a single-use credential can mean a captured one: warned once per window per
+    // key, with the row (the caller still gets the one unverified 401).
+    if matches!(error, ExchangeError::ReplayLost) {
+        crate::diag_warn!(
+            diag,
+            module = %module,
+            reason,
+            "token-exchange refused: a single-use credential was presented again"
+        );
+    }
     write_refusal_row(module, principal, reason, suppressed);
 }
 
