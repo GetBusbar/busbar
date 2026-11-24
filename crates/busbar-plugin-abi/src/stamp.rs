@@ -25,7 +25,8 @@ pub struct Stamp {
     pub core_layout: u64, //  48  the core contract's wire fingerprint at core_abi.core_minor (CORE_FP)
     pub kind_minor: u32,  //  56  the kind contract's second number
     pub core_minor: u32,  //  60  the core contract's second number
-    pub _reserved2: [u8; 8], //  64  0 (format 2's duplicate "semantic" word, returned to reserve)
+    pub kind_revision: u32, //  64  the kind interface revision the image was built against (<kind>::REVISION, row 24)
+    pub _reserved2: [u8; 4], //  68  0 (the rest of format 2's duplicate "semantic" word, returned to reserve)
     pub engine_min: EngineVersion, //  72
     pub engine_max: EngineVersion, //  80
     pub name: [u8; 64], //  88  plugin identity (CARGO_PKG_NAME of the logic crate | name: arm | BUSBAR_PLUGIN_NAME)
@@ -41,6 +42,12 @@ const _: () = assert!(
     core::mem::size_of::<Stamp>() == busbar_ffi::header::STAMP_SIZE
         && core::mem::size_of::<Stamp>() == core::mem::size_of::<busbar_ffi::StampBytes>()
         && core::mem::align_of::<Stamp>() == core::mem::align_of::<busbar_ffi::StampBytes>()
+);
+// Row 24: `kind_revision` sits in the first half of the old reserve word; nothing else moved.
+const _: () = assert!(
+    core::mem::offset_of!(Stamp, kind_revision) == 64
+        && core::mem::offset_of!(Stamp, _reserved2) == 68
+        && core::mem::offset_of!(Stamp, engine_min) == 72
 );
 pub const STAMP_MAGIC: [u8; 16] = *b"BUSBAR\0PLUGSTAMP";
 pub const STAMP_LOCAL_BUILD: u32 = 1;
@@ -205,6 +212,12 @@ pub const fn emit(spec: &Spec<'_>) -> busbar_ffi::StampBytes {
     put(&mut b, 48, &core.to_le_bytes());
     put(&mut b, 56, &spec.kind_minor.to_le_bytes());
     put(&mut b, 60, &CORE_MINOR.to_le_bytes());
+    // The SDK writes the revision this crate speaks for the kind: the image states what it was built against.
+    put(
+        &mut b,
+        64,
+        &crate::versions::revision_of(spec.kind).to_le_bytes(),
+    );
     put_engine(&mut b, 72, engine_min);
     put_engine(&mut b, 80, engine_max);
     put(&mut b, 88, spec.name.as_bytes());
