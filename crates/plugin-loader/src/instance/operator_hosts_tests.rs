@@ -418,8 +418,9 @@ fn a_private_reach_refusal_is_audited_once_per_instance_per_window() {
 }
 
 /// R1-CHECK-ENDPOINTS 3a in the row-17 form (one reading, `fetch_values`, used by the CHECK judgement and by
-/// settle): a settled write-back may not make a host count under a declared `fetch` position unless the
-/// operator's own bag names that host at one; it may move the operator's host or join it with its port.
+/// settle): a settled write-back may not make an authority count under a declared `fetch` position unless the
+/// operator's own bag names that host and port at one. Moving a value is allowed; joining a bare host with a
+/// port, a new port or a new host is refused.
 #[test]
 fn a_settled_bag_may_not_name_a_host_the_operator_never_wrote_at_an_endpoint_position() {
     let paths = fetch(&["/url", "/host", "/nodes/*"]);
@@ -428,23 +429,40 @@ fn a_settled_bag_may_not_name_a_host_the_operator_never_wrote_at_an_endpoint_pos
         let settled = json::parse_value(settled.as_bytes()).expect("a settled bag");
         settled_unwritten_host(operator.as_ref(), &settled, &paths, &[])
     };
-    // Unchanged; joined from the operator's own host and port; moved; or moved out of the declared positions.
+    // Unchanged; the same authority as a URL; moved to another position; or moved out of the declared positions.
     for settled in [
-        r#"{"url":"db.internal:5432"}"#,
+        r#"{"host":"db.internal:5432"}"#,
         r#"{"url":"postgres://db.internal:5432/x"}"#,
-        r#"{"nodes":["db.internal:6379"]}"#,
+        r#"{"nodes":["db.internal:5432"]}"#,
         r#"{"dialect":"10.0.0.9:22"}"#,
     ] {
         assert_eq!(
-            unwritten(r#"{"host":"db.internal","port":5432}"#, settled),
+            unwritten(r#"{"host":"db.internal:5432"}"#, settled),
             None,
             "{settled}"
         );
     }
-    // A host the operator's bag never named at an endpoint position: refused at its pointer.
+    // The withdrawn join: the operator's bare host and a separate port make no authority he named.
     assert_eq!(
         unwritten(
-            r#"{"host":"db.internal"}"#,
+            r#"{"host":"db.internal","port":5432}"#,
+            r#"{"url":"postgres://db.internal:5432"}"#
+        )
+        .as_deref(),
+        Some("/url")
+    );
+    // A new port, or a host the operator's bag never named at an endpoint position: refused at its pointer.
+    assert_eq!(
+        unwritten(
+            r#"{"url":"https://db.internal"}"#,
+            r#"{"url":"db.internal:22"}"#
+        )
+        .as_deref(),
+        Some("/url")
+    );
+    assert_eq!(
+        unwritten(
+            r#"{"host":"db.internal:5432"}"#,
             r#"{"url":"https://cache.internal"}"#
         )
         .as_deref(),
@@ -457,7 +475,7 @@ fn a_settled_bag_may_not_name_a_host_the_operator_never_wrote_at_an_endpoint_pos
         )
         .as_deref(),
         Some("/nodes/1"),
-        "a host the operator wrote outside an endpoint position does not count"
+        "an authority the operator wrote outside an endpoint position does not count"
     );
     assert_eq!(
         unwritten("not json", r#"{"url":"db.internal:5432"}"#).as_deref(),
