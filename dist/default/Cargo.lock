@@ -100,7 +100,7 @@ dependencies = [
  "asn1-rs-derive",
  "asn1-rs-impl",
  "displaydoc",
- "nom 7.1.3",
+ "nom",
  "num-traits",
  "rusticata-macros",
  "thiserror",
@@ -1281,7 +1281,7 @@ checksum = "07da5016415d5a3c4dd39b11ed26f915f52fc4e0dc197d87908bc916e51bc1a6"
 dependencies = [
  "asn1-rs",
  "displaydoc",
- "nom 7.1.3",
+ "nom",
  "num-bigint",
  "num-traits",
  "rusticata-macros",
@@ -1323,21 +1323,6 @@ dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "zeroize",
-]
-
-[[package]]
-name = "dimpl"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07d467d37bfdcc290bb8dcbedc8ca356eb730e46459b1687f98c3bae28aa6814"
-dependencies = [
- "arrayvec",
- "log",
- "nom 8.0.0",
- "once_cell",
- "rand",
- "subtle",
- "time",
 ]
 
 [[package]]
@@ -1956,7 +1941,7 @@ checksum = "d98f6fed1fde3f8c21bc40a1abb88dd75e67924f9cffc3ef95607bad8017f8e2"
 [[package]]
 name = "is"
 version = "0.11.1"
-source = "git+https://github.com/MattJackson/str0m?rev=36833da71bb86b5dfc9a88e3f56afa3353bb70db#36833da71bb86b5dfc9a88e3f56afa3353bb70db"
+source = "git+https://github.com/MattJackson/str0m?rev=245700604d971660eaa591a4e7ef5154aefc9801#245700604d971660eaa591a4e7ef5154aefc9801"
 dependencies = [
  "crc",
  "serde",
@@ -2269,15 +2254,6 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
-]
-
-[[package]]
-name = "nom"
-version = "8.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405"
-dependencies = [
- "memchr",
 ]
 
 [[package]]
@@ -3048,7 +3024,7 @@ version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632"
 dependencies = [
- "nom 7.1.3",
+ "nom",
 ]
 
 [[package]]
@@ -3150,13 +3126,11 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "sctp-proto"
 version = "0.10.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28aca56f649fa088cbdda778a5121f2227995ed057e77de462112b2e5890d591"
+source = "git+https://github.com/MattJackson/sctp-proto?rev=660c47ff8244567b0ea215feffe7a80b9b657987#660c47ff8244567b0ea215feffe7a80b9b657987"
 dependencies = [
  "bytes",
  "crc",
  "log",
- "rand",
  "rustc-hash",
  "slab",
  "thiserror",
@@ -3421,12 +3395,11 @@ checksum = "5c0e04424e733e69714ca1bbb9204c1a57f09f5493439520f9f68c132ad25eec"
 [[package]]
 name = "str0m"
 version = "0.24.1"
-source = "git+https://github.com/MattJackson/str0m?rev=36833da71bb86b5dfc9a88e3f56afa3353bb70db#36833da71bb86b5dfc9a88e3f56afa3353bb70db"
+source = "git+https://github.com/MattJackson/str0m?rev=245700604d971660eaa591a4e7ef5154aefc9801#245700604d971660eaa591a4e7ef5154aefc9801"
 dependencies = [
  "arrayvec",
  "base64ct",
  "combine",
- "dimpl",
  "is",
  "sctp-proto",
  "serde",
@@ -3439,13 +3412,13 @@ dependencies = [
 [[package]]
 name = "str0m-proto"
 version = "0.7.0"
-source = "git+https://github.com/MattJackson/str0m?rev=36833da71bb86b5dfc9a88e3f56afa3353bb70db#36833da71bb86b5dfc9a88e3f56afa3353bb70db"
+source = "git+https://github.com/MattJackson/str0m?rev=245700604d971660eaa591a4e7ef5154aefc9801#245700604d971660eaa591a4e7ef5154aefc9801"
 dependencies = [
  "base64ct",
- "dimpl",
  "serde",
  "subtle",
  "time",
+ "zeroize",
 ]
 
 [[package]]
@@ -4212,7 +4185,7 @@ dependencies = [
  "data-encoding",
  "der-parser",
  "lazy_static",
- "nom 7.1.3",
+ "nom",
  "oid-registry",
  "rusticata-macros",
  "thiserror",
