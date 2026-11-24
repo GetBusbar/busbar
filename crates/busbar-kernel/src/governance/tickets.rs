@@ -124,44 +124,6 @@ pub(crate) fn valid_ticket_id(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-/// Source plane_records.kind="ticket", id=original random hex, ts=exact expiry.
-/// The source opaque consumer body is copied unchanged behind the new envelope.
-pub(crate) fn legacy_ticket_record(
-    id: &str,
-    expires_at: u64,
-    body: &[u8],
-) -> Result<(busbar_contract::persistence::Address, Secret<Vec<u8>>), LegacyTicketError> {
-    if !valid_ticket_id(id) {
-        return Err(LegacyTicketError);
-    }
-    let address = crate::persistence::scoped::migration_address(
-        true,
-        OWNER,
-        TICKET_RECORD_KIND,
-        id.as_bytes(),
-    )
-    .map_err(|_| LegacyTicketError)?;
-    Ok((address, encoded_record(expires_at, body)))
-}
-/// Source plane_tokens.kind="ticket-spent", token=original hex, expires_at=exact expiry.
-pub(crate) fn legacy_ticket_token(
-    kind: &str,
-    id: &str,
-    expires_at: u64,
-) -> Result<(busbar_contract::persistence::Address, Secret<Vec<u8>>), LegacyTicketError> {
-    if kind != TICKET_SPENT_KIND || !valid_ticket_id(id) {
-        return Err(LegacyTicketError);
-    }
-    let address = crate::persistence::scoped::migration_address(
-        true,
-        OWNER,
-        TICKET_SPENT_KIND,
-        id.as_bytes(),
-    )
-    .map_err(|_| LegacyTicketError)?;
-    // A spent marker is the record encoding with no body: the one encoder builds it.
-    Ok((address, encoded_record(expires_at, b"")))
-}
 
 /// A ticket's identity: its 32 lowercase hex digits, held inline.
 type TicketId = [u8; 32];
