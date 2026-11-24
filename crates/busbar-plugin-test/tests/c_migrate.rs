@@ -908,7 +908,7 @@ fn a_host_and_port_planted_in_boot_one_and_joined_in_boot_two_are_refused_and_gr
 }
 
 /// 3a-port: the settled bag is the next boot's bag, so a settled authority's (host, port) must be one the
-/// operator's bag names, or the operator's whole-string host joined with one of his whole port scalars.
+/// operator's bag names; nothing is joined from a bare host and a port.
 fn refused_with_6020(
     harness: &busbar_plugin_test::suites::harness::Harness,
     name: &str,
