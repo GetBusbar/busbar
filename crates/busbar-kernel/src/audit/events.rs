@@ -340,8 +340,8 @@ pub fn store_connected() -> EngineEvent {
 /// are folded. `data` carries two closed words (the host's `HealthState` and `HealthCause`,
 /// plugin-loader `instance`): `state` is `open` (its callers are refused until it recovers by
 /// itself), `probing` (one recovery probe may enter), `closed` (recovered), `stopped` (integrity
-/// evidence: refused until the operator reopens it or a restart) or `reopened` (the operator's
-/// reopen); `cause` is `fault`, `hung`, `integrity`, `cooldown`, `probe`, `returned` or `operator`.
+/// evidence: refused until a restart or a reload opens it again from a verified image) or `reopened`
+/// (the operator reopened an open instance); `cause` is `fault`, `hung`, `integrity`, `cooldown`, `probe`, `returned` or `operator`.
 /// `open` and `stopped` are errors, `probing` a warning, the rest info. Nothing the plugin said is
 /// carried.
 #[must_use]
