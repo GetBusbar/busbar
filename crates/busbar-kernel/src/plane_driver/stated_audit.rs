@@ -18,10 +18,10 @@
 //! of repeats per gate, never a first row, which is written when it is stated.
 //!
 //! TWO GATES PER INSTANCE, chosen by one fact already in hand, whether the session has a verified principal:
-//! [`BUDGET_ANONYMOUS`] for rows stated before any credential is judged, [`BUDGET_VERIFIED`] for rows about a
-//! verified principal. Each has its own budget, latches and count, so an anonymous caller cycling resources and
-//! actions spends only the anonymous budget and can never turn a verified principal's rejected row into a
-//! bare count.
+//! [`BUDGET_ANONYMOUS`] for rows stated before any credential is judged or under the anonymous principal an open
+//! chain admits a caller as (`native_chain::ANONYMOUS`), [`BUDGET_VERIFIED`] for rows about a verified principal.
+//! Each has its own budget, latches and count, so an anonymous caller cycling resources and actions spends only
+//! the anonymous budget and can never turn a verified principal's rejected row into a bare count.
 //!
 //! Kind-level: [`Stated`] wraps the books of every session the driver drives (`drive_session`), whatever the
 //! plane, and only the rows the plane stated in its answers reach it ([`Books::stated`]). Applied and degraded
@@ -38,6 +38,7 @@ use super::port_serve::Books;
 use super::usage::{Ending, SessionUsage, UsageInvalid};
 use super::{AuditSink, Checkpoint};
 use crate::auth::login_limits::node::AuditGate;
+use crate::auth::native_chain::ANONYMOUS;
 
 /// The window an identical stated rejected row is written once in: the audit gate's minute.
 pub const STATED_WINDOW_SECS: u64 = 60;
@@ -107,8 +108,9 @@ impl StatedAudits {
         }
     }
 
-    /// One row the plane stated, under `principal` (`None` = anonymous): written to `books` unless it is a
-    /// rejected row its gate suppresses; a count the gate hands back is written to `sink` first.
+    /// One row the plane stated, under `principal` (`None` or `native_chain::ANONYMOUS` = anonymous): written to
+    /// `books` unless it is a rejected row its gate suppresses; a count the gate hands back is written to `sink`
+    /// first.
     fn stated(
         &self,
         books: &dyn Books,
@@ -120,13 +122,12 @@ impl StatedAudits {
             write(books, sink, row, principal);
             return;
         }
+        // The one place a stated row's gate is chosen: no principal, or the anonymous subject every caller of an
+        // open chain is admitted as (`native_chain::ANONYMOUS`, which `drive_session` hands on as `Some`), is the
+        // anonymous gate; any other subject is a verified principal's.
         let (gate, budget, who) = match principal {
-            Some(who) => (&self.verified, BUDGET_VERIFIED, who),
-            None => (
-                &self.anonymous,
-                BUDGET_ANONYMOUS,
-                crate::auth::native_chain::ANONYMOUS,
-            ),
+            Some(who) if who != ANONYMOUS => (&self.verified, BUDGET_VERIFIED, who),
+            _ => (&self.anonymous, BUDGET_ANONYMOUS, ANONYMOUS),
         };
         let subject = crate::cold::plane_driver::stated_audit_subject(&row.resource, who);
         let now = (self.clock)();
@@ -225,8 +226,9 @@ fn write(books: &dyn Books, sink: &dyn AuditSink, row: &AuditRow, principal: Opt
 }
 
 /// The books a driven session runs on: `books`, with every row the plane states passed through its instance's
-/// `limiter`; a row the books hold no unit for goes to `sink`, the instance's audit chain. `principal` is the session's verified
-/// principal (`None` = anonymous): rows of distinct principals are distinct.
+/// `limiter`; a row the books hold no unit for goes to `sink`, the instance's audit chain. `principal` is the
+/// session's principal (`None`, or an open chain's `native_chain::ANONYMOUS`, = anonymous): rows of distinct
+/// principals are distinct.
 pub struct Stated<'a> {
     pub books: &'a dyn Books,
     pub limiter: &'a StatedAudits,
