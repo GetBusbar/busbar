@@ -4469,6 +4469,35 @@
                       },
                       "subject_noun": {
                         "type": "string"
+                      },
+                      "unit_sums": {
+                        "description": "The sums it declared over its own classes, in declared order: each a unit named by `name`, counting its member `classes` together",
+                        "items": {
+                          "properties": {
+                            "classes": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "classes"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "units": {
+                        "description": "Every name a rate card, a limit and a budget accept for it: its classes that are not fee units, then its sums",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
                       }
                     },
                     "type": "object"
