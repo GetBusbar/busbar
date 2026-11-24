@@ -968,6 +968,53 @@ mod tests {
         }
     }
 
+    /// DIGEST-INTO: a `Digest` is never moved by value once it holds secret bytes. Every move of its 65 bytes is a
+    /// `memcpy` that stages them in vector registers and leaves a stale stack copy (residue
+    /// `host_digest_first_unwind_leaves_no_secret_on_the_stack`, loop 40369), so the host writes each digest
+    /// once into a caller-owned `&mut Digest` and nothing returns or clones one: no `Result<Digest, _>`, no
+    /// `Clone`, and the only `-> Digest` is the empty value a caller fills.
+    #[test]
+    fn no_host_method_returns_or_clones_a_digest_by_value() {
+        let source = include_str!("host.rs");
+        let production = source
+            .split_once("#[cfg(test)]\nmod tests {")
+            .map_or(source, |(production, _)| production);
+        assert!(
+            !production.contains("Result<Digest"),
+            "a digest is written into the caller's `&mut Digest`, never returned"
+        );
+        assert!(
+            !production.contains("impl Clone for Digest"),
+            "a digest is copied in place (`Digest::copy_into`), never cloned by value"
+        );
+        let by_value: Vec<&str> = production
+            .lines()
+            .filter(|line| line.contains("-> Digest"))
+            .map(str::trim)
+            .collect();
+        assert_eq!(by_value, ["pub const fn empty() -> Digest {"]);
+        let host_ext = production
+            .split_once("pub trait HostExt {")
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .map_or("", |(body, _)| body);
+        for method in [
+            "fn digest_into(",
+            "fn hmac_into(",
+            "fn hmac_parts_into(",
+            "fn pbkdf2_sha256_into(",
+        ] {
+            let declared = host_ext
+                .split_once(method)
+                .and_then(|(_, rest)| rest.split_once(';'))
+                .map_or("", |(signature, _)| signature);
+            assert!(
+                declared.contains("out: &mut Digest")
+                    && declared.contains("-> Result<(), CryptoErr>"),
+                "HostExt::{method} writes into the caller's digest: {declared:?}"
+            );
+        }
+    }
+
     #[test]
     fn an_answer_of_the_wrong_length_is_rng_never_a_short_value() {
         reply(crypto_status::OK, &[7; 31]);
