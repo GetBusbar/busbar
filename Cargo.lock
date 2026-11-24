@@ -469,6 +469,7 @@ dependencies = [
  "busbar-plugin-abi",
  "busbar-plugin-loader",
  "busbar-ports",
+ "dimpl",
  "foldhash",
  "futures",
  "hex",
