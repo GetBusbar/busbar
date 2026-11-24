@@ -449,6 +449,26 @@ impl Inputs {
             .any(|walk| walk.walks_member_set(name))
     }
 
+    /// Whether this seat's plan attaches any hook to its routes, judged from configuration alone, before any
+    /// port opens: a global or section attachment, or a walked member set's own gates or ordering strategy (one
+    /// it names, a built-in ranking word, or the `default: true` gate a set naming none inherits). These are the
+    /// attachments that make the bound tables active ([`Bindings::active`]).
+    pub fn attaches_hooks(&self) -> bool {
+        if !self.plan.global.is_empty() || !self.plan.section.is_empty() {
+            return true;
+        }
+        let default = default_hook(&self.hooks).ok().flatten();
+        self.plan
+            .walks
+            .iter()
+            .filter_map(WalkBinding::member_set)
+            .any(|set| {
+                !set.gates.is_empty()
+                    || set.policy.native_name().is_some()
+                    || inherited_ordering(set, &self.hooks, default).is_some()
+            })
+    }
+
     /// `plane`: the seat plane's admitted routes and the output document type it states (a bare route list:
     /// a plane that states no output).
     pub fn bind<'p>(

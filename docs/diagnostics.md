@@ -1288,6 +1288,17 @@ A gate hook names no `on_error`, its prompt grant is not `rw`, and its `timeout_
 
 **What to do:** On every gate that must not be skipped, set `on_error: reject` and a `timeout_ms` the hook can meet under load. Set `on_error: nothing` explicitly where letting the request through is the intent; the warning then stops.
 
+<a id="config-media-route-hooked"></a>
+### BUSBAR-3174 — A route that takes media sessions has hooks bound to it
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-media-route-hooked`
+
+A plane route has a media listen address (`<plane>.routes.<id>.media.listen`), so it can accept media sessions, and hooks reach that plane instance's walks: a global hook, the plane's section `hooks`, or a member set it walks that names gates or an ordering strategy or inherits the `default: true` hook. A media session answers its caller first and walks to its member after that answer, and there is no stage at which a walk after the answer can be shown to hooks, so such a session could never be walked. The configuration is refused at load and by `--validate` rather than ending every such session when it is placed.
+
+**What to do:** Serve media sessions on a plane instance no hook reaches: remove the route's `media.listen`, or remove the hooks that reach that plane instance (its section `hooks`, the global hooks, and the gates and ordering strategy of the member sets it walks).
+
 <a id="migrate-path-missing"></a>
 ### BUSBAR-3401 — The retired migration command was given no file to migrate — RETIRED *(retired)*
 

@@ -28,7 +28,9 @@ use crate::channels::{Attachment, ChannelMsg, ChannelReq, UpstreamChannels};
 use crate::plane_driver::port_intents::{IntentHost, Looked, Namespace, Resolver, WorkOutcome};
 use crate::plane_driver::port_money::AuditRow;
 use crate::plane_driver::port_serve::{run_session, Books, Drive, Ran};
-use crate::plane_driver::port_session::{finish, Calls, Effects, SessionError, ToClient};
+use crate::plane_driver::port_session::{
+    finish, Calls, Effects, MediaRule, SessionError, ToClient, Violation,
+};
 use crate::plane_driver::port_upstream::{Candidate, Failure, Members, Wants};
 use crate::plane_driver::usage::{Ending, SessionUsage};
 use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
@@ -180,6 +182,13 @@ fn the_walks_pick_becomes_exchange_zeros_upstream_and_every_verdict_still_reache
     );
 }
 
+/// The media declaration (D_ROUTE_MEDIA) every route of the test plane and seat states: one accept and its
+/// mirrored remote leg.
+const CALL: busbar_ports::plane::RouteMedia = busbar_ports::plane::RouteMedia {
+    accepts: 1,
+    flags: busbar_plugin_abi::plane::MS_REMOTE | busbar_plugin_abi::plane::MS_MIRROR_ONLY,
+};
+
 // ---- the session loop -------------------------------------------------------------------------------------------
 
 #[derive(Clone)]
@@ -199,6 +208,10 @@ enum It {
     UpPath(&'static str),
     UpBody(&'static [u8]),
     UpEnd,
+    /// RENDEZVOUS(RV_ACCEPT) on exchange 3 with the caller's offer.
+    Rendezvous,
+    /// USAGE of a class the plane declares ([`Plane::classes`]), reported.
+    Usage(&'static str, u64),
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -242,6 +255,17 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::UpPath(path) => PlaneOut::UpPath(path),
             It::UpBody(bytes) => PlaneOut::UpBody(bytes),
             It::UpEnd => PlaneOut::UpEnd,
+            It::Rendezvous => PlaneOut::Rendezvous {
+                exchange: 3,
+                flags: busbar_plugin_abi::plane::RV_ACCEPT,
+                description: "caller-offer",
+            },
+            It::Usage(class, amount) => PlaneOut::Usage {
+                class,
+                amount: *amount,
+                scale: 0,
+                source: busbar_plugin_abi::plane::SRC_REPORTED,
+            },
         });
     }
 }
@@ -262,6 +286,10 @@ struct Plane {
     ending: bool,
     /// Raised once the plane has been handed this many pieces (a money checkpoint that cuts the unit then).
     cut_on: Option<(usize, Arc<std::sync::atomic::AtomicBool>)>,
+    /// The route declares no media session (row k1's gate closed); default: it declares [`CALL`].
+    undeclared: bool,
+    /// The usage classes the plane declares (none by default).
+    classes: &'static [&'static str],
 }
 
 fn nope() -> PortError {
@@ -275,8 +303,30 @@ fn nope() -> PortError {
 impl Calls for Plane {
     type Session = Live;
 
+    fn usage_metadata(&self) -> crate::plane_driver::port_session::UsageMetadata {
+        let classes: Vec<busbar_ports::plane::UsageClass> = self
+            .classes
+            .iter()
+            .map(|class| busbar_ports::plane::UsageClass {
+                class: (*class).into(),
+                unit: 0,
+                expected_units: None,
+            })
+            .collect();
+        (0, classes.into(), Arc::default())
+    }
+
     fn ending(&self) -> bool {
         self.ending
+    }
+
+    // Row k1's session gate: every route of this plane declares the call shape ([`CALL`]), so a RENDEZVOUS
+    // its request states is driven; a plane that states none is untouched by it.
+    fn route_media(&self, _: u32) -> MediaRule {
+        if self.undeclared {
+            return MediaRule::Closed;
+        }
+        MediaRule::Declared(CALL)
     }
 
     fn request(
@@ -547,6 +597,8 @@ fn plane(request: Vec<It>, pieces: Vec<Vec<It>>) -> Plane {
         log: Mutex::new(Vec::new()),
         ending: false,
         cut_on: None,
+        undeclared: false,
+        classes: &[],
     }
 }
 
@@ -1451,4 +1503,1629 @@ fn a_held_session_whose_unit_was_cut_sends_no_further_exchange() {
         "the session ends on its cut: {:?}",
         ran.map(|r| statuses(&r.client))
     );
+}
+
+// ---- a rendezvous exchange's carry (D-MEDIA-GENERIC-PATH: MSG_FLUSH / MSG_PACED, pieces both ways) --------------
+
+/// What the plane sent on the rendezvous exchange: (stream, flags, bytes).
+type SentLog = Arc<Mutex<Vec<(u64, u32, Vec<u8>)>>>;
+
+/// The test double of the media bridge a session holds under its RV_ACCEPT exchange: it hands the session its
+/// pieces in order, then its end, and keeps what the plane carried through it.
+struct FakeLeg {
+    pieces: VecDeque<ChannelMsg>,
+    sent: SentLog,
+    /// The kind each stream's head stated (stream, SK_*).
+    kinds: &'static [(u64, u32)],
+}
+
+impl crate::plane_driver::port_channels::Held for FakeLeg {
+    fn send<'a>(&'a mut self, _: &'a [u8], _: bool) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Invalid)))
+    }
+    fn carry<'a>(
+        &'a mut self,
+        message: &'a [u8],
+        stream: u64,
+        flags: u32,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        self.sent
+            .lock()
+            .unwrap()
+            .push((stream, flags, message.to_vec()));
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn ready(&mut self, _: &[u8]) -> Result<(), RecordsDenied> {
+        Ok(())
+    }
+    fn rendezvous(&self) -> bool {
+        true
+    }
+    fn stream_kind(&self, stream: u64) -> Option<u32> {
+        self.kinds
+            .iter()
+            .find(|(s, _)| *s == stream)
+            .map(|(_, kind)| *kind)
+    }
+    fn recv(&mut self) -> BoxFut<'_, Option<ChannelMsg>> {
+        let next = self.pieces.pop_front().unwrap_or(ChannelMsg::Ended);
+        Box::pin(std::future::ready(Some(next)))
+    }
+}
+
+/// The intent host of a seat with a media carrier: RV_ACCEPT answers `local-answer` and holds `leg`; the rest is
+/// [`Store`]'s.
+struct MediaStore {
+    leg: Mutex<Option<FakeLeg>>,
+}
+
+impl IntentHost for MediaStore {
+    fn lookup<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u32,
+        key: &'a [u8],
+        looked: &'a mut Looked,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        looked.push(&[key], b"v");
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn store<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u64,
+        _: &'a [u8],
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn delete<'a>(&'a self, _: Scope, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn commit<'a>(
+        &'a self,
+        _: Scope,
+        _: &'a [CommitOp<'a>],
+    ) -> BoxFut<'a, Result<CommitOutcome, RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(CommitOutcome::Applied)))
+    }
+    fn work<'a>(
+        &'a self,
+        _: &'a crate::plane_driver::port_intents::WorkIntent<'a>,
+    ) -> BoxFut<'a, WorkOutcome<'a>> {
+        Box::pin(std::future::ready(WorkOutcome::unsupported()))
+    }
+    fn push<'a>(&'a self, _: u64, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+    // The generation's declaration the resolver re-checks before the carrier (row k1): the call shape.
+    fn route_media(&self, _: u32) -> Option<busbar_ports::plane::RouteMedia> {
+        Some(CALL)
+    }
+    fn rendezvous_accept<'a>(
+        &'a self,
+        _: u32,
+        _: &'a str,
+    ) -> BoxFut<'a, Result<crate::plane_driver::port_intents::RendezvousAnswer, RecordsDenied>>
+    {
+        let leg = self.leg.lock().unwrap().take();
+        Box::pin(std::future::ready(match leg {
+            Some(leg) => Ok((
+                Box::from("local-answer"),
+                Box::new(leg) as Box<dyn crate::plane_driver::port_channels::Held>,
+            )),
+            None => Err(RecordsDenied::Unavailable),
+        }))
+    }
+}
+
+/// Runs `plane` (whose request states RV_ACCEPT on exchange 3) as one session over a seat whose carrier holds
+/// `leg` for it: what the session returned and what reached the leg.
+fn run_rendezvous(
+    plane: &Plane,
+    leg: FakeLeg,
+) -> (Result<Ran, SessionError>, Vec<(u64, u32, Vec<u8>)>) {
+    let sent = Arc::clone(&leg.sent);
+    let rig = rig(FakeChannels::default(), &["member"]);
+    let session = rig.carrier.session_with_budget(Some(rig.budget.unit()));
+    let store = MediaStore {
+        leg: Mutex::new(Some(leg)),
+    };
+    // A verified caller: only one ever causes a media session (D-ANON-MINT-NO-DIAL).
+    let resolver = Resolver::new(&store, Some([1; 32]))
+        .with_principal("alice", b"")
+        .with_channels(&session.host);
+    let refusals = CoreRefusals::new();
+    // MEDIA-ANSWER-FIRST R2: the leg carries content only once a walk admitted a member, so the session
+    // forwards and walks to `member` first (its reply: P_HEAD and P_END on exchange 0).
+    let mut picks = Picks {
+        queue: VecDeque::from([candidate("member")]),
+        said: Vec::new(),
+    };
+    let mut far = CallFar {
+        sent: Vec::new(),
+        called: Arc::default(),
+        body: b"",
+    };
+    let drive = Drive {
+        resolver: &resolver,
+        members: Some(&mut picks),
+        send: Some(&mut far),
+        protocol: "x",
+        refusals: &refusals,
+        effects: &Quiet,
+        books: &NoBooks,
+        carrier: Some(&session),
+    };
+    let ran = finish(run_session(plane, &req(), b"{}", drive));
+    let sent = sent.lock().unwrap().clone();
+    (ran, sent)
+}
+
+/// A leg that hands the session one stream head (stream 0, FROM_CLIENT), then closes.
+fn headed_leg(kinds: &'static [(u64, u32)]) -> FakeLeg {
+    use busbar_plugin_abi::plane::{FROM_CLIENT, P_HEAD};
+    FakeLeg {
+        pieces: VecDeque::from([ChannelMsg::Piece {
+            from: FROM_CLIENT,
+            flags: P_HEAD,
+            bytes: b"stream head".to_vec().into(),
+        }]),
+        sent: Arc::default(),
+        kinds,
+    }
+}
+
+/// Runs a caller whose leg hands it one stream head and whose plane answers that head with an EX_MSG on exchange 3
+/// carrying `flags` and `bytes`: what the session returned and what reached the leg.
+fn carry_on_a_stream_of_kind(
+    kinds: &'static [(u64, u32)],
+    flags: u32,
+    bytes: &'static [u8],
+) -> (Result<Ran, SessionError>, Vec<(u64, u32, Vec<u8>)>) {
+    // P_RENDEZVOUS; the walk's reply (P_HEAD: the client response, P_END); the leg's head; the leg closed.
+    let mut plane = plane(
+        vec![It::Rendezvous, It::Forward],
+        vec![
+            vec![],
+            vec![It::Respond(200), It::End],
+            vec![],
+            vec![It::ExMsg(3, flags, bytes)],
+            vec![It::Finish],
+        ],
+    );
+    plane.upstream = call_request();
+    run_rendezvous(&plane, headed_leg(kinds))
+}
+
+/// A flush on a stream whose head stated a media line (SK_MEDIA) reaches the leg with MSG_FLUSH and no payload.
+#[test]
+fn a_flush_on_a_media_stream_of_a_rendezvous_reaches_the_leg() {
+    use busbar_plugin_abi::plane::{MSG_FLUSH, SK_MEDIA};
+    let (ran, sent) = carry_on_a_stream_of_kind(&[(0, SK_MEDIA)], MSG_FLUSH, b"");
+    assert!(ran.is_ok(), "a flush on a media stream is no fault");
+    assert_eq!(sent, [(0, MSG_FLUSH, Vec::new())]);
+}
+
+/// A paced frame on a media stream reaches the leg with its flags.
+#[test]
+fn a_paced_frame_on_a_media_stream_of_a_rendezvous_reaches_the_leg() {
+    use busbar_plugin_abi::plane::{MSG_BINARY, MSG_PACED, SK_MEDIA};
+    let (ran, sent) = carry_on_a_stream_of_kind(&[(0, SK_MEDIA)], MSG_BINARY | MSG_PACED, b"opus");
+    assert!(ran.is_ok());
+    assert_eq!(sent, [(0, MSG_BINARY | MSG_PACED, b"opus".to_vec())]);
+}
+
+/// MSG_FLUSH off a media stream is FAULT: on a rendezvous stream whose head stated a data channel (SK_CHANNEL), or
+/// one no head announced, the session is cut with BadRecords and nothing reaches the leg. MSG_PACED likewise.
+#[test]
+fn a_flush_or_paced_frame_off_a_media_stream_of_a_rendezvous_is_a_fault() {
+    use busbar_plugin_abi::plane::{MSG_BINARY, MSG_FLUSH, MSG_PACED, SK_CHANNEL};
+    const CHANNEL_HEAD: &[(u64, u32)] = &[(0, SK_CHANNEL)];
+    const NO_HEAD: &[(u64, u32)] = &[];
+    const EMPTY: &[u8] = b"";
+    const FRAME: &[u8] = b"x";
+    for (kinds, flags, bytes) in [
+        (CHANNEL_HEAD, MSG_FLUSH, EMPTY),
+        (NO_HEAD, MSG_FLUSH, EMPTY),
+        (CHANNEL_HEAD, MSG_BINARY | MSG_PACED, FRAME),
+        (NO_HEAD, MSG_BINARY | MSG_PACED, FRAME),
+    ] {
+        let (ran, sent) = carry_on_a_stream_of_kind(kinds, flags, bytes);
+        assert!(
+            matches!(ran, Err(SessionError::Violation(Violation::BadRecords))),
+            "flags {flags:#x} on {kinds:?} is FAULT"
+        );
+        assert!(sent.is_empty(), "nothing reached the leg");
+    }
+}
+
+/// MSG_FLUSH or MSG_PACED on an exchange that holds no rendezvous (a channel, or nothing) is FAULT.
+#[test]
+fn a_flush_or_paced_frame_off_a_rendezvous_exchange_is_a_fault() {
+    use busbar_plugin_abi::plane::{MSG_BINARY, MSG_FLUSH, MSG_PACED};
+    for (exchange, flags) in [
+        (1, MSG_FLUSH),
+        (1, MSG_BINARY | MSG_PACED),
+        (5, MSG_FLUSH),
+        (5, MSG_BINARY | MSG_PACED),
+    ] {
+        let rig = rig(FakeChannels::default(), &["member"]);
+        let plane = plane(
+            vec![It::Channel],
+            vec![vec![
+                It::ExMsg(exchange, flags, b""),
+                It::Respond(200),
+                It::End,
+                It::Finish,
+            ]],
+        );
+        let ran = run(&rig, &plane, Some("member"));
+        assert!(
+            matches!(ran, Err(SessionError::Violation(Violation::BadRecords))),
+            "flags {flags:#x} on exchange {exchange} is FAULT"
+        );
+        let written = rig
+            .channels
+            .writes
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .any(|queue| queue.try_recv().is_ok());
+        assert!(!written, "nothing reached the channel");
+    }
+}
+
+/// A piece of the leg reaches the plane on the rendezvous exchange FROM_CLIENT (an accepted leg), the plane's
+/// EX_MSG on that exchange reaches the leg with its stream and flags, and the leg's close ends the exchange with
+/// P_ERROR: the bridge is let go.
+#[test]
+fn a_legs_piece_reaches_the_plane_and_a_closed_leg_ends_the_exchange_with_p_error() {
+    use busbar_plugin_abi::plane::{
+        FROM_CLIENT, MSG_BINARY, P_END, P_HEAD, P_RENDEZVOUS, SK_MEDIA,
+    };
+    let mut plane = plane(
+        vec![It::Rendezvous, It::Forward],
+        vec![
+            // piece 1: P_RENDEZVOUS, the local description.
+            vec![],
+            // pieces 2, 3: the walk's reply (its head: the client response; its end).
+            vec![It::Respond(200), It::Body(b"answered"), It::End],
+            vec![],
+            // piece 2: the leg's stream head; the plane sends a frame back on the exchange.
+            vec![It::ExMsg(3, MSG_BINARY, b"frame up")],
+            // piece 3: the leg closed.
+            vec![It::Finish],
+        ],
+    );
+    plane.upstream = call_request();
+    let (ran, sent) = run_rendezvous(&plane, headed_leg(&[(0, SK_MEDIA)]));
+    let ran = ran.unwrap();
+    let log = plane.log.lock().unwrap().clone();
+    let seen: Vec<(u32, u32, u32)> = log.iter().map(|(f, e, p, _)| (*f, *e, *p)).collect();
+    assert_eq!(
+        seen,
+        [
+            (FROM_CORE, 3, P_RENDEZVOUS),
+            (FROM_UPSTREAM, 0, P_HEAD),
+            (FROM_UPSTREAM, 0, P_END),
+            (FROM_CLIENT, 3, P_HEAD),
+            (FROM_CORE, 3, P_ERROR)
+        ]
+    );
+    assert_eq!(log[0].3, b"local-answer");
+    assert_eq!(log[3].3, b"stream head");
+    assert_eq!(sent, [(0, MSG_BINARY, b"frame up".to_vec())]);
+    assert!(ran.finished);
+    assert_eq!(statuses(&ran.client), ["head 200", "body answered", "end"]);
+}
+
+/// A dialled leg's piece reaches the plane FROM_UPSTREAM: the side the holder states is the one delivered.
+#[test]
+fn a_piece_the_holder_states_from_upstream_reaches_the_plane_from_upstream() {
+    use busbar_plugin_abi::plane::{P_BINARY, P_END, P_FIN, P_HEAD, P_RENDEZVOUS, SK_MEDIA};
+    let mut plane = plane(
+        vec![It::Rendezvous, It::Forward],
+        vec![
+            vec![],
+            vec![It::Respond(200), It::End],
+            vec![],
+            vec![],
+            vec![It::Finish],
+        ],
+    );
+    plane.upstream = call_request();
+    let leg = FakeLeg {
+        pieces: VecDeque::from([ChannelMsg::Piece {
+            from: FROM_UPSTREAM,
+            flags: P_BINARY | P_FIN,
+            bytes: b"frame".to_vec().into(),
+        }]),
+        sent: Arc::default(),
+        kinds: &[(0, SK_MEDIA)],
+    };
+    let (ran, _) = run_rendezvous(&plane, leg);
+    assert!(ran.is_ok());
+    let log = plane.log.lock().unwrap().clone();
+    let seen: Vec<(u32, u32, u32)> = log.iter().map(|(f, e, p, _)| (*f, *e, *p)).collect();
+    assert_eq!(
+        seen,
+        [
+            (FROM_CORE, 3, P_RENDEZVOUS),
+            (FROM_UPSTREAM, 0, P_HEAD),
+            (FROM_UPSTREAM, 0, P_END),
+            (FROM_UPSTREAM, 3, P_BINARY | P_FIN),
+            (FROM_CORE, 3, P_ERROR)
+        ]
+    );
+}
+
+// ---- a committed carrier hold is a live session's unit (SESSION-BUDGET-CUT) -------------------------------------
+
+/// The money of one unit as the port driver's books answer it: a running checkpoint of a request unit finishes
+/// (`Continue`), so a dry hard budget cuts the unit only once it is marked a live session's
+/// ([`Effects::session_live`]) and its usage is judged again after that ([`Effects::observed_usage`]).
+#[derive(Default)]
+struct HoldMoney {
+    live: std::sync::atomic::AtomicBool,
+    /// The unit's hard budget is dry (raised at the start, or by the plane's `cut_on` mid-hold).
+    dry: Arc<std::sync::atomic::AtomicBool>,
+    cut: std::sync::atomic::AtomicBool,
+}
+
+impl Effects for HoldMoney {
+    fn emit(&self, _: u64, _: &[u8]) {}
+
+    fn observed_usage(&self, _: &SessionUsage) {
+        if self.live.load(Ordering::SeqCst) && self.dry.load(Ordering::SeqCst) {
+            self.cut.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn budget_cut(&self) -> bool {
+        self.cut.load(Ordering::SeqCst)
+    }
+
+    fn session_live(&self) {
+        self.live.store(true, Ordering::SeqCst);
+    }
+}
+
+/// An accepted media session's leg: it closes at once (`closes_now`) or stays up; `dropped` is raised when the
+/// bridge holding it is let go.
+struct HeldLeg {
+    closes_now: bool,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for HeldLeg {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+}
+
+impl crate::media::DatagramLeg for HeldLeg {
+    fn settled(&self) -> BoxFut<'_, Result<crate::media::Lines, RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+
+    fn answer<'a>(&'a self, _: &'a str) -> BoxFut<'a, Result<crate::media::Lines, RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+
+    fn close(&self) {}
+
+    fn closed(&self) -> BoxFut<'_, ()> {
+        if self.closes_now {
+            Box::pin(std::future::ready(()))
+        } else {
+            Box::pin(std::future::pending())
+        }
+    }
+}
+
+struct HeldCarrier {
+    closes_now: bool,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl crate::media::DatagramCarrier for HeldCarrier {
+    fn accept<'a>(
+        &'a self,
+        _: u32,
+        _: &'a str,
+    ) -> BoxFut<'a, Result<crate::media::Carried, RecordsDenied>> {
+        let leg: Box<dyn crate::media::DatagramLeg> = Box::new(HeldLeg {
+            closes_now: self.closes_now,
+            dropped: Arc::clone(&self.dropped),
+        });
+        Box::pin(std::future::ready(Ok((Box::<str>::from("answer"), leg))))
+    }
+
+    fn dial<'a>(
+        &'a self,
+        _: u32,
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<crate::media::Carried, RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+}
+
+/// What a session holds past its request, besides what its request items state.
+#[derive(Clone)]
+struct HeldMedia {
+    closes_now: bool,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Runs `plane`'s request, then (with `media`) holds an accepted media bridge under exchange 1 as an accepted
+/// RENDEZVOUS does (`MediaHeld`), then pumps the held session on `money`. Returns the pump's result and how many
+/// holds remain.
+fn pump_on_money(
+    rig: &Rig,
+    plane: &Plane,
+    money: &HoldMoney,
+    media: Option<HeldMedia>,
+) -> (Result<(), SessionError>, usize) {
+    use crate::plane_driver::port_session::Task;
+    let session = rig.carrier.session_with_budget(Some(rig.budget.unit()));
+    session.map.point("member");
+    let store = Store;
+    let resolver = Resolver::new(&store, Some([1; 32])).with_channels(&session.host);
+    finish(async {
+        let (mut task, first) = Task::begin(plane, &req(), b"{}", money).unwrap();
+        let mut ran = Ran::default();
+        super::CarrierSession::apply(&mut task, first, &mut ran, &resolver, money, &NoBooks)
+            .await
+            .unwrap();
+        if let Some(media) = media {
+            let rendezvous = crate::media::Rendezvous::new(HeldCarrier {
+                closes_now: media.closes_now,
+                dropped: media.dropped,
+            });
+            let (_, bridge) = rendezvous.accept(1, "offer").await.unwrap();
+            task.held.insert(
+                1,
+                Box::new(crate::plane_driver::port_services::MediaHeld::new(bridge)),
+            );
+        }
+        assert!(
+            !money.live.load(Ordering::SeqCst),
+            "the request alone does not mark the unit live"
+        );
+        let result = session
+            .pump(&mut task, &mut ran, &resolver, money, &NoBooks)
+            .await;
+        (result, task.held.len())
+    })
+}
+
+fn budget_ending() -> (u32, u32, u32, Vec<u8>) {
+    (
+        FROM_CORE,
+        0,
+        busbar_plugin_abi::plane::P_ENDING,
+        ending_bytes(busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED),
+    )
+}
+
+fn cut_at_budget(result: &Result<(), SessionError>) -> bool {
+    matches!(
+        result,
+        Err(SessionError::CoreRefused(
+            busbar_plugin_abi::fail::refused::R_BUDGET
+        ))
+    )
+}
+
+/// SESSION-BUDGET-CUT on every kind of carrier hold (a held channel, a media bridge such as a placed call's, a
+/// WAKE_AT, a DETACH): the committed hold marks its unit a live session's and judges the usage already stated
+/// again, so a budget its request already dried cuts the held session before its first wait (P_ENDING
+/// END_BUDGET_EXHAUSTED, refused `R_BUDGET`, every hold let go) instead of holding it to its bound.
+#[test]
+fn a_committed_carrier_hold_is_a_live_session_cut_at_a_dry_budget() {
+    for hold in ["channel", "media", "wake_at", "detach"] {
+        let rig = rig(
+            FakeChannels {
+                preload: Mutex::new(vec![ChannelMsg::Message(b"later".to_vec().into())]),
+                ..FakeChannels::default()
+            },
+            &["member"],
+        );
+        let (request, pieces, attach) = match hold {
+            "channel" => (vec![It::Channel], vec![vec![], vec![It::Finish]], 1),
+            "media" => (vec![], vec![vec![It::Finish]], 0),
+            "wake_at" => (vec![It::WakeAt(0)], vec![vec![It::Finish]], 0),
+            _ => (vec![It::Detach(0)], vec![vec![It::Finish]], 0),
+        };
+        let mut plane = plane(request, pieces);
+        plane.ending = true;
+        let money = HoldMoney::default();
+        money.dry.store(true, Ordering::SeqCst);
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The media bridge closes at once: unmarked, the pump would deliver its end instead of cutting it.
+        let media = (hold == "media").then(|| HeldMedia {
+            closes_now: true,
+            dropped: Arc::clone(&dropped),
+        });
+        let (result, held) = pump_on_money(&rig, &plane, &money, media);
+        assert!(
+            money.live.load(Ordering::SeqCst),
+            "{hold}: the committed hold marks its unit a live session's"
+        );
+        assert!(
+            cut_at_budget(&result),
+            "{hold}: the held session is cut at the dry budget: {result:?}"
+        );
+        assert_eq!(held, 0, "{hold}: the cut hold lets everything it held go");
+        if hold == "media" {
+            assert!(
+                dropped.load(Ordering::SeqCst),
+                "media: the cut lets the media bridge go, so no more media flows"
+            );
+        }
+        let log = plane.log.lock().unwrap();
+        assert_eq!(
+            log.len(),
+            attach + 1,
+            "{hold}: only the ending reaches the plane after the request: {log:?}"
+        );
+        assert_eq!(log[attach], budget_ending(), "{hold}");
+    }
+}
+
+/// SESSION-BUDGET-CUT mid-hold: every later running checkpoint of a held unit is a live session's, so a budget
+/// that dries at a delivery cuts the held session at that checkpoint, before its next delivery: a held channel
+/// (its second message never reaches the plane) and a held media bridge woken by its timer (its second wake never
+/// comes, the bridge is let go).
+#[test]
+fn a_held_session_whose_budget_dries_mid_hold_is_cut_at_that_checkpoint() {
+    for hold in ["channel", "media"] {
+        let rig = rig(
+            FakeChannels {
+                preload: Mutex::new(vec![
+                    ChannelMsg::Message(b"one".to_vec().into()),
+                    ChannelMsg::Message(b"two".to_vec().into()),
+                ]),
+                ..FakeChannels::default()
+            },
+            &["member"],
+        );
+        let money = HoldMoney::default();
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (request, pieces, dries_at, media) = match hold {
+            // attach, then "one" (the budget dries there), then "two" (never, once cut).
+            "channel" => (
+                vec![It::Channel],
+                vec![vec![], vec![], vec![It::Finish]],
+                2,
+                None,
+            ),
+            // the first P_TIMER (the budget dries there) asks for another, which never comes once cut.
+            _ => (
+                vec![It::WakeAt(0)],
+                vec![vec![It::WakeAt(0)], vec![It::Finish]],
+                1,
+                Some(HeldMedia {
+                    closes_now: false,
+                    dropped: Arc::clone(&dropped),
+                }),
+            ),
+        };
+        let mut plane = plane(request, pieces);
+        plane.ending = true;
+        plane.cut_on = Some((dries_at, Arc::clone(&money.dry)));
+        let (result, held) = pump_on_money(&rig, &plane, &money, media);
+        assert!(
+            cut_at_budget(&result),
+            "{hold}: the held session is cut at the checkpoint that dried its budget: {result:?}"
+        );
+        assert_eq!(held, 0, "{hold}: the cut hold lets everything it held go");
+        if hold == "media" {
+            assert!(
+                dropped.load(Ordering::SeqCst),
+                "media: the cut lets the media bridge go, so no more media flows"
+            );
+        }
+        let log = plane.log.lock().unwrap();
+        assert_eq!(
+            log.len(),
+            dries_at + 1,
+            "{hold}: the delivery that dried the budget, then the ending only: {log:?}"
+        );
+        assert_eq!(log[dries_at], budget_ending(), "{hold}");
+        if hold == "channel" {
+            assert_eq!(
+                log[1],
+                (FROM_UPSTREAM, 1, P_TEXT | P_FIN, b"one".to_vec()),
+                "channel: the first message was delivered"
+            );
+        }
+    }
+}
+
+// ---- MEDIA-ANSWER-FIRST: the one deferred FORWARD after the client response, on a held accepted rendezvous ------
+
+/// The caller's accepted bridge: it hands the session `pieces` in order, then stays up until the far end has
+/// been called (`called`), then ends. `dropped` is raised when core lets the bridge go.
+struct CallLeg {
+    pieces: VecDeque<ChannelMsg>,
+    called: Arc<tokio::sync::Notify>,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for CallLeg {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+}
+
+impl crate::plane_driver::port_channels::Held for CallLeg {
+    fn send<'a>(&'a mut self, _: &'a [u8], _: bool) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Invalid)))
+    }
+    fn carry<'a>(
+        &'a mut self,
+        _: &'a [u8],
+        _: u64,
+        _: u32,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn ready(&mut self, _: &[u8]) -> Result<(), RecordsDenied> {
+        Ok(())
+    }
+    fn rendezvous(&self) -> bool {
+        true
+    }
+    fn stream_kind(&self, _: u64) -> Option<u32> {
+        None
+    }
+    fn recv(&mut self) -> BoxFut<'_, Option<ChannelMsg>> {
+        if let Some(next) = self.pieces.pop_front() {
+            return Box::pin(std::future::ready(Some(next)));
+        }
+        let called = Arc::clone(&self.called);
+        Box::pin(async move {
+            called.notified().await;
+            Some(ChannelMsg::Ended)
+        })
+    }
+}
+
+/// The intent host of a seat on the call route ([`CALL`]): RV_ACCEPT answers `local-answer` and holds `leg`
+/// (none = the accept is unavailable and nothing is held); `accepts` counts the accepts core asked for.
+struct CallStore {
+    leg: Mutex<Option<CallLeg>>,
+    accepts: AtomicUsize,
+}
+
+impl IntentHost for CallStore {
+    fn lookup<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u32,
+        _: &'a [u8],
+        _: &'a mut Looked,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn store<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u64,
+        _: &'a [u8],
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn delete<'a>(&'a self, _: Scope, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn commit<'a>(
+        &'a self,
+        _: Scope,
+        _: &'a [CommitOp<'a>],
+    ) -> BoxFut<'a, Result<CommitOutcome, RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(CommitOutcome::Applied)))
+    }
+    fn work<'a>(
+        &'a self,
+        _: &'a crate::plane_driver::port_intents::WorkIntent<'a>,
+    ) -> BoxFut<'a, WorkOutcome<'a>> {
+        Box::pin(std::future::ready(WorkOutcome::unsupported()))
+    }
+    fn push<'a>(&'a self, _: u64, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+    fn route_media(&self, _: u32) -> Option<busbar_ports::plane::RouteMedia> {
+        Some(CALL)
+    }
+    fn rendezvous_accept<'a>(
+        &'a self,
+        _: u32,
+        _: &'a str,
+    ) -> BoxFut<'a, Result<crate::plane_driver::port_intents::RendezvousAnswer, RecordsDenied>>
+    {
+        self.accepts.fetch_add(1, Ordering::SeqCst);
+        let leg = self.leg.lock().unwrap().take();
+        Box::pin(std::future::ready(match leg {
+            Some(leg) => Ok((
+                Box::from("local-answer"),
+                Box::new(leg) as Box<dyn crate::plane_driver::port_channels::Held>,
+            )),
+            None => Err(RecordsDenied::Unavailable),
+        }))
+    }
+}
+
+/// The far end of the call: every exchange it was sent, as (exchange id, path); each send wakes the caller's
+/// leg (`called`) and is answered 201 with `body`, or refused (`refuse`: the member fails before its reply).
+struct CallFar {
+    sent: Vec<(u32, String)>,
+    called: Arc<tokio::sync::Notify>,
+    body: &'static [u8],
+}
+
+impl crate::plane_driver::port_upstream::UpSend for CallFar {
+    type Rest<'a> = crate::plane_driver::port_upstream::Whole;
+
+    async fn open<'a>(
+        &'a mut self,
+        _: &'a Candidate,
+        exchange: crate::plane_driver::port_session::UpExchange,
+    ) -> Result<
+        crate::plane_driver::port_upstream::UpOpen<Self::Rest<'a>>,
+        crate::plane_driver::port_upstream::SendFailed,
+    > {
+        self.sent.push((
+            exchange.id,
+            exchange.path.as_deref().unwrap_or_default().to_owned(),
+        ));
+        self.called.notify_one();
+        if self.body == REFUSED {
+            return Err(crate::plane_driver::port_upstream::SendFailed);
+        }
+        Ok(crate::plane_driver::port_upstream::UpReply {
+            status: 201,
+            headers: Vec::new(),
+            body: self.body.to_vec(),
+        }
+        .opened())
+    }
+
+    async fn follow<'a>(
+        &'a mut self,
+        member: &'a Candidate,
+        exchange: crate::plane_driver::port_session::UpExchange,
+    ) -> Result<
+        crate::plane_driver::port_upstream::UpOpen<Self::Rest<'a>>,
+        crate::plane_driver::port_upstream::SendFailed,
+    > {
+        self.open(member, exchange).await
+    }
+}
+
+/// The body that makes [`CallFar`] refuse the send (the member fails before its reply).
+const REFUSED: &[u8] = b"<refused>";
+
+/// The request the plane's `upstream` states for the call: the local offer, posted.
+fn call_request() -> Vec<It> {
+    vec![
+        It::UpMethod("POST"),
+        It::UpPath("/calls"),
+        It::UpBody(b"local-offer"),
+        It::UpEnd,
+    ]
+}
+
+/// Books that keep every ending the unit was booked, and every audit row written on them (`action resource`).
+#[derive(Default)]
+struct Endings(Mutex<Vec<Ending>>, Mutex<Vec<String>>);
+
+impl Books for Endings {
+    fn ended(&self, ending: Ending, _: &SessionUsage) {
+        self.0.lock().unwrap().push(ending);
+    }
+    fn audit(&self, row: &AuditRow) {
+        self.1
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", row.action, row.resource));
+    }
+}
+
+/// The walk of a call: the members it picks in order, or none, the walk's own judgement refusing it (`code`).
+enum Walkers {
+    Picks(Picks),
+    Refusing(u32),
+}
+
+impl Members for Walkers {
+    async fn next(&mut self, wants: &Wants) -> Option<Candidate> {
+        match self {
+            Self::Picks(picks) => picks.next(wants).await,
+            Self::Refusing(_) => None,
+        }
+    }
+    fn declined(&mut self, member: &Candidate) {
+        if let Self::Picks(picks) = self {
+            picks.declined(member);
+        }
+    }
+    fn failed(&mut self, member: &Candidate, failure: &Failure) {
+        if let Self::Picks(picks) = self {
+            picks.failed(member, failure);
+        }
+    }
+    fn served(&mut self, member: &Candidate) {
+        if let Self::Picks(picks) = self {
+            picks.served(member);
+        }
+    }
+    fn refusal(&self) -> Option<u32> {
+        match self {
+            Self::Picks(_) => None,
+            Self::Refusing(code) => Some(*code),
+        }
+    }
+}
+
+/// The walk over these members, in order.
+fn picks(members: &[&str]) -> Walkers {
+    Walkers::Picks(Picks {
+        queue: members.iter().map(|name| candidate(name)).collect(),
+        said: Vec::new(),
+    })
+}
+
+/// How one call is placed.
+struct Placed {
+    plane: Plane,
+    /// The caller's leg (its pieces before it waits for the far end), or none: the accept is unavailable.
+    leg: Option<Vec<ChannelMsg>>,
+    walk: Walkers,
+    /// The far end's reply body ([`REFUSED`]: it refuses the send).
+    body: &'static [u8],
+    /// The runtime's clock is paused (it advances when the session waits on time alone).
+    paused: bool,
+}
+
+impl Placed {
+    fn new(plane: Plane) -> Self {
+        Self {
+            plane,
+            leg: Some(Vec::new()),
+            walk: picks(&["member"]),
+            body: b"far-answer",
+            paused: false,
+        }
+    }
+}
+
+/// What one placed call came to.
+struct Call {
+    ran: Result<Ran, SessionError>,
+    /// What the far end was sent: (exchange id, path).
+    sent: Vec<(u32, String)>,
+    /// How the unit was booked.
+    endings: Vec<Ending>,
+    /// The far-end dials the unit was told of.
+    dials: usize,
+    /// The pieces the plane was handed: (from, exchange, flags).
+    log: Vec<(u32, u32, u32)>,
+    /// The P_ENDING pieces the plane was handed, with their bytes.
+    endings_told: Vec<Vec<u8>>,
+    /// The walk's verdicts (the picks' own record).
+    said: Vec<String>,
+    /// The accepts core asked the seat for.
+    accepts: usize,
+    /// Core let the caller's bridge go.
+    bridge_dropped: bool,
+    /// The audit rows written on the unit's books (`action resource`).
+    audits: Vec<String>,
+}
+
+/// Runs one call as one session on a verified caller's seat on the call route, its unit metered by [`Metered`].
+fn place(placed: Placed) -> Call {
+    let effects = Metered::default();
+    let mut call = place_on(placed, &effects);
+    call.dials = effects.dials.load(Ordering::SeqCst);
+    call
+}
+
+/// [`place`] under `effects` (its dials are not counted here).
+fn place_on(placed: Placed, effects: &dyn Effects) -> Call {
+    let Placed {
+        mut plane,
+        leg,
+        mut walk,
+        body,
+        paused,
+    } = placed;
+    if plane.upstream.is_empty() {
+        plane.upstream = call_request();
+    }
+    let rig = rig(FakeChannels::default(), &["member"]);
+    let session = rig.carrier.session_with_budget(Some(rig.budget.unit()));
+    let called = Arc::new(tokio::sync::Notify::new());
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let store = CallStore {
+        leg: Mutex::new(leg.map(|pieces| CallLeg {
+            pieces: pieces.into(),
+            called: Arc::clone(&called),
+            dropped: Arc::clone(&dropped),
+        })),
+        accepts: AtomicUsize::new(0),
+    };
+    let resolver = Resolver::new(&store, Some([1; 32]))
+        .with_principal("alice", b"")
+        .with_channels(&session.host);
+    let refusals = CoreRefusals::new();
+    let mut far = CallFar {
+        sent: Vec::new(),
+        called,
+        body,
+    };
+    let books = Endings::default();
+    let drive = Drive {
+        resolver: &resolver,
+        members: Some(&mut walk),
+        send: Some(&mut far),
+        protocol: "x",
+        refusals: &refusals,
+        effects,
+        books: &books,
+        carrier: Some(&session),
+    };
+    let ran = finish(async {
+        if paused {
+            tokio::time::pause();
+        }
+        run_session(&plane, &req(), b"{}", drive).await
+    });
+    let entries = plane.log.lock().unwrap().clone();
+    Call {
+        ran,
+        sent: far.sent,
+        endings: books.0.into_inner().unwrap(),
+        audits: books.1.into_inner().unwrap(),
+        dials: 0,
+        log: entries
+            .iter()
+            .map(|(from, exchange, flags, _)| (*from, *exchange, *flags))
+            .collect(),
+        endings_told: entries
+            .into_iter()
+            .filter(|entry| entry.2 == busbar_plugin_abi::plane::P_ENDING)
+            .map(|entry| entry.3)
+            .collect(),
+        said: match walk {
+            Walkers::Picks(picks) => picks.said,
+            Walkers::Refusing(_) => Vec::new(),
+        },
+        accepts: store.accepts.load(Ordering::SeqCst),
+        bridge_dropped: dropped.load(Ordering::SeqCst),
+    }
+}
+
+/// The caller's offer accepted on exchange 3 and answered at once (RESPOND + BODY + END in the answer to core's
+/// P_RENDEZVOUS) with a wake time for now, then the plane's answers to what follows (`after`, the P_TIMER first).
+fn answered_first(after: Vec<Vec<It>>) -> Plane {
+    let mut pieces = vec![vec![
+        It::Respond(201),
+        It::Body(b"local-answer"),
+        It::End,
+        It::WakeAt(0),
+    ]];
+    pieces.extend(after);
+    plane(vec![It::Rendezvous], pieces)
+}
+
+fn faulted(call: &Call, violation: Violation) -> bool {
+    matches!(&call.ran, Err(SessionError::Violation(v)) if *v == violation)
+}
+
+/// The one response the caller got, before any walk.
+const ANSWER: [&str; 3] = ["head 201", "body local-answer", "end"];
+
+/// 1. A session that holds no accepted rendezvous keeps today's rule, on a route that declares media sessions
+/// and on one that declares none: a FORWARD in a `piece(FROM_CORE)` answer after its response ended is FAULT and
+/// nothing reaches the far end.
+#[test]
+fn answer_first_a_forward_after_the_response_with_no_accepted_rendezvous_is_a_fault() {
+    for undeclared in [false, true] {
+        let mut plane = plane(
+            vec![It::Respond(200), It::End, It::WakeAt(0)],
+            vec![vec![It::Forward]],
+        );
+        plane.undeclared = undeclared;
+        let call = place(Placed::new(plane));
+        assert!(
+            faulted(&call, Violation::LateForward),
+            "undeclared {undeclared}: {:?}",
+            call.ran.as_ref().err()
+        );
+        assert!(call.sent.is_empty(), "nothing reached the far end");
+        assert_eq!(call.log, [(FROM_CORE, 0, P_TIMER)]);
+    }
+}
+
+/// 2. An accepted rendezvous that is no longer open (the caller left: its leg closed; or its accept failed, so
+/// nothing was ever held) is no held rendezvous: the FORWARD after the response is FAULT.
+#[test]
+fn answer_first_a_forward_after_the_response_once_the_rendezvous_closed_is_a_fault() {
+    use busbar_plugin_abi::plane::{P_RENDEZVOUS, P_RV_FAILED};
+    // The caller left: the leg ends (P_ERROR on 3); the plane asks for a wake and forwards at it.
+    let plane = plane(
+        vec![It::Rendezvous],
+        vec![
+            vec![It::Respond(201), It::Body(b"local-answer"), It::End],
+            vec![It::WakeAt(0)],
+            vec![It::Forward],
+        ],
+    );
+    let mut placed = Placed::new(plane);
+    placed.leg = Some(vec![ChannelMsg::Ended]);
+    let call = place(placed);
+    assert!(
+        faulted(&call, Violation::LateForward),
+        "{:?}",
+        call.ran.as_ref().err()
+    );
+    assert!(call.sent.is_empty());
+    assert_eq!(
+        call.log,
+        [
+            (FROM_CORE, 3, P_RENDEZVOUS),
+            (FROM_CORE, 3, P_ERROR),
+            (FROM_CORE, 0, P_TIMER)
+        ]
+    );
+    // The accept failed (P_RV_FAILED): nothing was ever held.
+    let mut placed = Placed::new(answered_first(vec![vec![It::Forward]]));
+    placed.leg = None;
+    let call = place(placed);
+    assert!(faulted(&call, Violation::LateForward));
+    assert!(call.sent.is_empty());
+    assert_eq!(
+        call.log,
+        [(FROM_CORE, 3, P_RV_FAILED), (FROM_CORE, 0, P_TIMER)]
+    );
+}
+
+/// 3. While the accepted rendezvous is held, the one deferred FORWARD after the response walks: the member is
+/// admitted and called with the plane's request, its reply is fed to the plane, the unit is dialled and booked
+/// once as ended, the client got exactly its one response, the unit's outcome is the walk's (completed: no
+/// answer-first ending), and the session stays held until the bridge ends.
+#[test]
+fn answer_first_a_forward_after_the_response_on_a_held_rendezvous_walks_and_bills() {
+    use busbar_plugin_abi::plane::{P_HEAD, P_RENDEZVOUS};
+    let call = place(Placed::new(answered_first(vec![vec![It::Forward]])));
+    let ran = call.ran.expect("the call walks");
+    assert_eq!(
+        call.sent,
+        [(0, "/calls".to_owned())],
+        "the member is called"
+    );
+    assert_eq!(
+        call.said,
+        ["served member"],
+        "the walk admitted and served it"
+    );
+    assert_eq!(ran.member.as_deref(), Some("member"));
+    assert_eq!(call.dials, 1, "the walk's dial is the unit's");
+    assert_eq!(
+        call.endings,
+        [Ending::End],
+        "the unit is booked once, ended"
+    );
+    assert_eq!(
+        statuses(&ran.client),
+        ANSWER,
+        "one response, before the walk"
+    );
+    assert_eq!(
+        ran.after_answer, None,
+        "the outcome is the walk's: completed"
+    );
+    assert_eq!(
+        call.log[..3],
+        [
+            (FROM_CORE, 3, P_RENDEZVOUS),
+            (FROM_CORE, 0, P_TIMER),
+            (FROM_UPSTREAM, 0, P_HEAD)
+        ]
+    );
+    assert_eq!(
+        call.log.last(),
+        Some(&(FROM_CORE, 3, P_ERROR)),
+        "the session stayed held after the walk until the bridge ended"
+    );
+}
+
+/// 4a. The client response is complete: a to-client record after the late FORWARD is FAULT, beside it (nothing
+/// is walked) or in an answer of its walk (the walk ran; the record never reaches the client).
+#[test]
+fn answer_first_a_to_client_record_after_the_response_is_a_fault() {
+    let call = place(Placed::new(answered_first(vec![vec![
+        It::Forward,
+        It::Respond(200),
+    ]])));
+    assert!(
+        faulted(&call, Violation::AfterEnd),
+        "beside: {:?}",
+        call.ran.as_ref().err()
+    );
+    assert!(call.sent.is_empty(), "nothing is walked");
+
+    let call = place(Placed::new(answered_first(vec![
+        vec![It::Forward],
+        vec![It::Respond(200), It::Body(b"second"), It::End],
+    ])));
+    assert!(
+        faulted(&call, Violation::AfterEnd),
+        "in the walk: {:?}",
+        call.ran.as_ref().err()
+    );
+    assert_eq!(call.sent, [(0, "/calls".to_owned())], "the walk ran");
+    assert_eq!(call.endings, [Ending::Failed]);
+}
+
+/// 4b. R2, the inert window: before a walk admitted a member, an EX_MSG the plane states toward the accepted
+/// rendezvous exchange is FAULT and nothing reaches the far end.
+#[test]
+fn answer_first_an_ex_msg_toward_the_held_exchange_before_admission_is_a_fault() {
+    use busbar_plugin_abi::plane::MSG_BINARY;
+    let call = place(Placed::new(answered_first(vec![vec![It::ExMsg(
+        3, MSG_BINARY, b"frame",
+    )]])));
+    assert!(
+        faulted(&call, Violation::BadRecords),
+        "{:?}",
+        call.ran.as_ref().err()
+    );
+    assert!(call.sent.is_empty());
+}
+
+/// 4c. R2, the inert window: before a walk admitted a member, the core-written stream head of the accepted
+/// exchange reaches the plane, the caller's payload does not (dropped and counted).
+#[test]
+fn answer_first_a_caller_payload_in_the_inert_window_is_not_delivered() {
+    use busbar_plugin_abi::plane::{FROM_CLIENT, P_BINARY, P_FIN, P_HEAD, P_RENDEZVOUS};
+    let plane = plane(
+        vec![It::Rendezvous],
+        vec![
+            vec![It::Respond(201), It::Body(b"local-answer"), It::End],
+            // The stream head.
+            vec![],
+            // The leg closed.
+            vec![It::Finish],
+        ],
+    );
+    let mut placed = Placed::new(plane);
+    placed.leg = Some(vec![
+        ChannelMsg::Piece {
+            from: FROM_CLIENT,
+            flags: P_HEAD,
+            bytes: b"stream head".to_vec().into(),
+        },
+        ChannelMsg::Piece {
+            from: FROM_CLIENT,
+            flags: P_BINARY | P_FIN,
+            bytes: b"caller audio".to_vec().into(),
+        },
+        ChannelMsg::Ended,
+    ]);
+    let call = place(placed);
+    let ran = call.ran.expect("the session ends with the leg");
+    assert_eq!(
+        call.log,
+        [
+            (FROM_CORE, 3, P_RENDEZVOUS),
+            (FROM_CLIENT, 3, P_HEAD),
+            (FROM_CORE, 3, P_ERROR)
+        ],
+        "the head reached the plane, the payload did not"
+    );
+    assert_eq!(ran.inert_dropped, 1, "the payload was counted");
+    assert!(call.sent.is_empty());
+}
+
+/// 5. R4, money before the answer: an accept on a session that has not forwarded is judged on the unit's money
+/// now, as the hold commit judges it. A dried hard budget: the session is refused R_BUDGET (the caller is answered
+/// the budget refusal), no media session is accepted, no port is bound and the plane is handed nothing. A funded
+/// unit's accept goes on.
+#[test]
+fn answer_first_an_accept_on_a_dried_budget_is_refused_before_any_port() {
+    use crate::plane_driver::port_session::Task;
+    for dry in [true, false] {
+        let plane = plane(vec![It::Rendezvous], vec![vec![]]);
+        let store = CallStore {
+            leg: Mutex::new(Some(CallLeg {
+                pieces: VecDeque::new(),
+                called: Arc::default(),
+                dropped: Arc::default(),
+            })),
+            accepts: AtomicUsize::new(0),
+        };
+        let resolver = Resolver::new(&store, Some([1; 32])).with_principal("alice", b"");
+        let money = HoldMoney::default();
+        money.dry.store(dry, Ordering::SeqCst);
+        let resolved = finish(async {
+            let (mut task, first) = Task::begin(&plane, &req(), b"{}", &money).unwrap();
+            let mut answers = Vec::new();
+            let resolved = task.resolve(first, &mut answers, &resolver, &money).await;
+            (resolved, task.held.len())
+        });
+        let accepts = store.accepts.load(Ordering::SeqCst);
+        if dry {
+            assert!(
+                matches!(
+                    resolved.0,
+                    Err(SessionError::CoreRefused(
+                        busbar_plugin_abi::fail::refused::R_BUDGET
+                    ))
+                ),
+                "{:?}",
+                resolved.0
+            );
+            assert_eq!(accepts, 0, "no media session, no port");
+            assert_eq!(resolved.1, 0);
+            assert!(
+                plane.log.lock().unwrap().is_empty(),
+                "the plane is handed nothing"
+            );
+        } else {
+            assert!(resolved.0.is_ok());
+            assert_eq!((accepts, resolved.1), (1, 1), "a funded accept goes on");
+        }
+        assert!(
+            money.live.load(Ordering::SeqCst),
+            "the accept is the hold: the unit is a live session's from it"
+        );
+    }
+}
+
+/// The money of a unit whose hard budget allows `limit` units of stated usage. Like the hold commit's and the
+/// accept's judgement (R4), it judges only what the session has stated (its USAGE): an accept with none stated
+/// passes; once the unit is a live session's, the running checkpoint whose stated usage crosses the limit cuts it.
+struct StatedMoney {
+    limit: u64,
+    live: std::sync::atomic::AtomicBool,
+    cut: std::sync::atomic::AtomicBool,
+    /// Whether the unit was a live session's at each judgement, and whether the judgement cut it.
+    judged: Mutex<Vec<(bool, bool)>>,
+}
+
+impl StatedMoney {
+    fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            live: std::sync::atomic::AtomicBool::new(false),
+            cut: std::sync::atomic::AtomicBool::new(false),
+            judged: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Effects for StatedMoney {
+    fn emit(&self, _: u64, _: &[u8]) {}
+
+    fn observed_usage(&self, usage: &SessionUsage) {
+        let stated: u64 = usage.last().iter().map(|report| report.amount).sum();
+        let live = self.live.load(Ordering::SeqCst);
+        let cuts = live && stated > self.limit;
+        if cuts {
+            self.cut.store(true, Ordering::SeqCst);
+        }
+        self.judged.lock().unwrap().push((live, cuts));
+    }
+
+    fn budget_cut(&self) -> bool {
+        self.cut.load(Ordering::SeqCst)
+    }
+
+    fn session_live(&self) {
+        self.live.store(true, Ordering::SeqCst);
+    }
+}
+
+/// 5b. R4 judges stated usage only, so at RV_ACCEPT (nothing stated yet) it passes. That is acceptable only because
+/// the accept marks the session live and the hard budget then cuts it at its next checkpoint: the first USAGE the
+/// held session states that crosses the budget cuts it there (P_ENDING END_BUDGET_EXHAUSTED once, its bridge let
+/// go, refused R_BUDGET), before any further delivery and with nothing walked.
+#[test]
+fn answer_first_an_accept_with_no_usage_passes_and_the_first_crossing_usage_cuts_the_held_session()
+{
+    use busbar_plugin_abi::plane::{END_BUDGET_EXHAUSTED, P_ENDING, P_RENDEZVOUS};
+    let mut plane = answered_first(vec![
+        // The P_TIMER: the session states usage over the budget, and asks for another wake.
+        vec![It::Usage("seconds", 100), It::WakeAt(0)],
+    ]);
+    plane.classes = &["seconds"];
+    plane.ending = true;
+    let money = StatedMoney::new(10);
+    let call = place_on(Placed::new(plane), &money);
+    assert_eq!(call.accepts, 1, "the accept with no usage stated passed");
+    let judged = money.judged.lock().unwrap().clone();
+    assert_eq!(
+        judged.first(),
+        Some(&(true, false)),
+        "the accept marked the unit live and its judgement (nothing stated) passed"
+    );
+    assert!(
+        matches!(
+            call.ran,
+            Err(SessionError::CoreRefused(
+                busbar_plugin_abi::fail::refused::R_BUDGET
+            ))
+        ),
+        "the held session is cut R_BUDGET: {:?}",
+        call.ran.as_ref().err()
+    );
+    assert_eq!(
+        call.log,
+        [
+            (FROM_CORE, 3, P_RENDEZVOUS),
+            (FROM_CORE, 0, P_TIMER),
+            (FROM_CORE, 0, P_ENDING)
+        ],
+        "cut at the checkpoint of the delivery that stated the crossing usage; its next wake never comes"
+    );
+    assert_eq!(
+        call.endings_told,
+        [ending_bytes(END_BUDGET_EXHAUSTED)],
+        "told once, why"
+    );
+    assert!(call.bridge_dropped, "the bridge was let go");
+    assert!(
+        !call
+            .log
+            .iter()
+            .any(|piece| piece.1 == 3 && piece.2 == P_ERROR),
+        "the bridge was closed by core, not waited on"
+    );
+    assert!(call.sent.is_empty(), "nothing was walked");
+}
+
+/// 6. R3: no FORWARD within FORWARD_WINDOW of the response's END: core ends the session itself, its bridge
+/// closed, the plane told why once (P_ENDING END_DEADLINE); nothing walked, nothing billed, and the unit's
+/// outcome says so (failed, timed out) beside the answer the client has.
+#[test]
+fn answer_first_no_forward_within_the_window_ends_the_session() {
+    use busbar_plugin_abi::plane::{END_DEADLINE, P_ENDING, P_RENDEZVOUS};
+    let mut plane = plane(
+        vec![It::Rendezvous],
+        vec![vec![It::Respond(201), It::Body(b"local-answer"), It::End]],
+    );
+    plane.ending = true;
+    let mut placed = Placed::new(plane);
+    placed.paused = true;
+    let call = place(placed);
+    let ran = call.ran.expect("core ends the session in-session");
+    assert_eq!(
+        call.log,
+        [(FROM_CORE, 3, P_RENDEZVOUS), (FROM_CORE, 0, P_ENDING)]
+    );
+    assert_eq!(call.endings_told, [ending_bytes(END_DEADLINE)]);
+    assert!(call.sent.is_empty(), "nothing walked");
+    assert!(ran.usage.is_empty(), "nothing billed");
+    assert_eq!(
+        ran.after_answer,
+        Some(crate::plane_driver::timing::Reason::Failed(
+            busbar_plugin_abi::fail::failed::F_TIMEOUT
+        ))
+    );
+    assert_eq!(statuses(&ran.client), ANSWER);
+    assert_eq!(call.endings, [Ending::End]);
+}
+
+/// 7. R5/R6: a walk after the response that serves no member ends the session in-session: the bridges closed,
+/// P_ENDING with the reason told once (no P_EXHAUSTED, no refusal rendered, no second response), nothing billed,
+/// and the unit's outcome is that refusal beside the delivered answer. The cause is audited: one
+/// `media_session_walk_failed` row on the unit's books naming the route and `cause`.
+fn walk_failure_after_the_response(
+    walk: Walkers,
+    body: &'static [u8],
+    reason: u32,
+    code: u32,
+    cause: &str,
+) {
+    use busbar_plugin_abi::plane::{P_ENDING, P_EXHAUSTED};
+    let mut plane = answered_first(vec![vec![It::Forward]]);
+    plane.ending = true;
+    let mut placed = Placed::new(plane);
+    placed.walk = walk;
+    placed.body = body;
+    let call = place(placed);
+    let ran = call.ran.as_ref().expect("the session ends in-session");
+    assert_eq!(call.log.last(), Some(&(FROM_CORE, 0, P_ENDING)));
+    assert_eq!(call.endings_told, [ending_bytes(reason)], "told once, why");
+    assert!(
+        !call.log.iter().any(|piece| piece.2 & P_EXHAUSTED != 0),
+        "no P_EXHAUSTED"
+    );
+    assert!(
+        !call
+            .log
+            .iter()
+            .any(|piece| piece.1 == 3 && piece.2 == P_ERROR),
+        "the bridge was closed by core, not waited on"
+    );
+    assert_eq!(statuses(&ran.client), ANSWER, "no second response");
+    assert!(ran.usage.is_empty(), "nothing billed");
+    assert_eq!(
+        ran.after_answer,
+        Some(crate::plane_driver::timing::Reason::Refused(code))
+    );
+    assert_eq!(call.endings, [Ending::End]);
+    assert_eq!(walk_failed(&call), [format!("route=0 cause={cause}")]);
+}
+
+/// The resources of the `media_session_walk_failed` rows the call wrote.
+fn walk_failed(call: &Call) -> Vec<String> {
+    call.audits
+        .iter()
+        .filter_map(|row| row.strip_prefix("media_session_walk_failed "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// 7, no candidate.
+#[test]
+fn answer_first_a_walk_with_no_candidate_after_the_response_ends_in_session() {
+    use busbar_plugin_abi::plane::END_POLICY_BLOCKED;
+    walk_failure_after_the_response(
+        picks(&[]),
+        b"far-answer",
+        END_POLICY_BLOCKED,
+        busbar_plugin_abi::fail::refused::R_NO_ROUTE,
+        "no_candidate",
+    );
+}
+
+/// 7, the member refused (its send fails; no other member).
+#[test]
+fn answer_first_a_refused_member_after_the_response_ends_in_session() {
+    use busbar_plugin_abi::plane::END_POLICY_BLOCKED;
+    walk_failure_after_the_response(
+        picks(&["member"]),
+        REFUSED,
+        END_POLICY_BLOCKED,
+        busbar_plugin_abi::fail::refused::R_NO_ROUTE,
+        "member_refused",
+    );
+}
+
+/// 7, the money refused (the walk's own judgement: the budget).
+#[test]
+fn answer_first_money_refused_after_the_response_ends_in_session() {
+    use busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED;
+    let code = busbar_plugin_abi::fail::refused::R_BUDGET;
+    walk_failure_after_the_response(
+        Walkers::Refusing(code),
+        b"far-answer",
+        END_BUDGET_EXHAUSTED,
+        code,
+        "money_refused",
+    );
+}
+
+/// A unit whose output gate allows the first window it is asked to screen (the caller's answer) and refuses every
+/// later one (what the walk's member answered).
+#[derive(Default)]
+struct GateAfterAnswer {
+    screened: AtomicUsize,
+}
+
+impl Effects for GateAfterAnswer {
+    fn emit(&self, _: u64, _: &[u8]) {}
+
+    fn screens_output(&self) -> bool {
+        true
+    }
+
+    fn screen_output<'s>(
+        &'s self,
+        _: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    ) -> BoxFut<'s, Result<(), SessionError>> {
+        let later = self.screened.fetch_add(1, Ordering::SeqCst) > 0;
+        Box::pin(std::future::ready(if later {
+            Err(SessionError::HookRefused(crate::refusal::ClientRefusal {
+                status: 403,
+                code: busbar_plugin_abi::fail::refused::R_POLICY,
+                text: "blocked".into(),
+            }))
+        } else {
+            Ok(())
+        }))
+    }
+}
+
+/// 7, the output gate refused what the member answered: the session ends in-session, policy blocked, the cause
+/// audited once (`media_session_walk_failed` with `output_gate`).
+#[test]
+fn answer_first_an_output_gate_refusal_after_the_response_ends_in_session_and_is_audited() {
+    use busbar_plugin_abi::plane::{END_POLICY_BLOCKED, P_ENDING};
+    let mut plane = answered_first(vec![vec![It::Forward]]);
+    plane.ending = true;
+    let gate = GateAfterAnswer::default();
+    let call = place_on(Placed::new(plane), &gate);
+    let ran = call.ran.as_ref().expect("the session ends in-session");
+    assert_eq!(
+        call.sent,
+        [(0, "/calls".to_owned())],
+        "the member was called"
+    );
+    assert_eq!(call.log.last(), Some(&(FROM_CORE, 0, P_ENDING)));
+    assert_eq!(call.endings_told, [ending_bytes(END_POLICY_BLOCKED)]);
+    assert_eq!(statuses(&ran.client), ANSWER, "no second response");
+    assert_eq!(
+        ran.after_answer,
+        Some(crate::plane_driver::timing::Reason::Refused(
+            busbar_plugin_abi::fail::refused::R_POLICY
+        ))
+    );
+    assert_eq!(walk_failed(&call), ["route=0 cause=output_gate"]);
+}
+
+/// 8. On a held rendezvous after the response, the rest of the deferred-FORWARD rule stands: a second FORWARD,
+/// a FORWARD beside an intent, and a FORWARD in a FROM_CLIENT answer are FAULT, and nothing is walked.
+#[test]
+fn answer_first_a_second_forward_a_forward_beside_an_intent_and_a_client_forward_stay_faults() {
+    use busbar_plugin_abi::plane::{FROM_CLIENT, P_HEAD};
+    let call = place(Placed::new(answered_first(vec![vec![
+        It::Forward,
+        It::Forward,
+    ]])));
+    assert!(
+        faulted(&call, Violation::SecondForward),
+        "{:?}",
+        call.ran.as_ref().err()
+    );
+    assert!(call.sent.is_empty());
+
+    let call = place(Placed::new(answered_first(vec![vec![
+        It::Forward,
+        It::Channel,
+    ]])));
+    assert!(
+        faulted(&call, Violation::ForwardBesideIntent),
+        "{:?}",
+        call.ran.as_ref().err()
+    );
+    assert!(call.sent.is_empty());
+
+    let plane = plane(
+        vec![It::Rendezvous],
+        vec![
+            vec![It::Respond(201), It::Body(b"local-answer"), It::End],
+            vec![It::Forward],
+        ],
+    );
+    let mut placed = Placed::new(plane);
+    placed.leg = Some(vec![ChannelMsg::Piece {
+        from: FROM_CLIENT,
+        flags: P_HEAD,
+        bytes: b"stream head".to_vec().into(),
+    }]);
+    let call = place(placed);
+    assert!(
+        faulted(
+            &call,
+            Violation::ForwardOutOfPlace(crate::plane_driver::port_session::Origin::Piece(
+                FROM_CLIENT
+            ))
+        ),
+        "{:?}",
+        call.ran.as_ref().err()
+    );
+    assert!(call.sent.is_empty());
 }
