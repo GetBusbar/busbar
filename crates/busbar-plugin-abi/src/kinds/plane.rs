@@ -1047,6 +1047,18 @@ crate::kind! {
             /// body, a 17th item or a duplicate is DescribeInvalid (`describe.upstream_carrier`). Absent: the plane
             /// declares no upstream carrier.
             D_UPSTREAM_CARRIER = 0x01CC;
+            /// 1.6 growth (BYOK-MODEL rule 1, INTERFACE-MOVE row 15), describe, repeatable: one head field a caller may
+            /// present ITS OWN upstream credential on for a protocol this plane serves (a provider key, BYOK). Body: the auth
+            /// kind's carrier grammar, reused: Pod `auth::CarrierRec` (place CF_HEADER only; flags 0, no CF_PROOF), then nested
+            /// TEXT protocol word (one of this image's D_PROVIDER_PROTOCOL words), `auth::DC_FIELD` (lowercase
+            /// `[a-z0-9_-]{1,128}`), `auth::DC_SCHEME`? (only `Bearer`, and only on `authorization`: the reading core's
+            /// carrier parser gives that field). At most [`CALLER_CARRIERS_PER_PROTOCOL`] per word, in preference order, no
+            /// field twice for one word. Core fixes ONE carrier per Caller-source member at assembly (the first the
+            /// route's data chain does not declare as D_CARRIER; all consumed or none declared = refused), strips every
+            /// declared caller carrier from the head the plane and the upstream receive, and reads only the chosen one's
+            /// value, at its one resolution point. Anything else is DescribeInvalid (`describe.protocol_caller_carrier`).
+            /// Absent: no protocol of the plane can be a Caller source.
+            D_PROTOCOL_CALLER_CARRIER = 0x01CD;
             /// DATA-PUSH-HELD-TARGET (interface move row 9), describe, additive, at most once, empty body: this
             /// plane's sessions state PUSH_TARGET and the held PUSH. Core assembles held push for the instance
             /// (its in-memory target table and the cold-path refresh that keeps it current) only when it is
@@ -1646,6 +1658,35 @@ crate::kind! {
             /// States D_HELD_PUSH: this plane's sessions state PUSH_TARGET and the held PUSH (see the tag).
             pub fn held_push(d: &mut crate::plugin::Describe<'_>) {
                 d.item(tag::D_HELD_PUSH, &[]);
+            }
+
+            /// The most D_PROTOCOL_CALLER_CARRIER items one protocol word may state (see the tag).
+            pub const CALLER_CARRIERS_PER_PROTOCOL: usize = 4;
+
+            /// States one D_PROTOCOL_CALLER_CARRIER item: protocol `word`'s callers may present their own upstream
+            /// credential on head field `field` (`scheme`: the word its value starts with), in preference order (see
+            /// the tag).
+            pub fn protocol_caller_carrier(
+                d: &mut crate::plugin::Describe<'_>,
+                word: &str,
+                field: &str,
+                scheme: Option<&str>,
+            ) {
+                d.item_pod_nested(
+                    tag::D_PROTOCOL_CALLER_CARRIER,
+                    &crate::auth::CarrierRec {
+                        place: crate::auth::CF_HEADER,
+                        flags: 0,
+                    },
+                    |w| {
+                        w.put_text(crate::records::tag::TEXT, word)?;
+                        w.put_text(crate::auth::tag::DC_FIELD, field)?;
+                        match scheme {
+                            Some(scheme) => w.put_text(crate::auth::tag::DC_SCHEME, scheme),
+                            None => Ok(()),
+                        }
+                    },
+                );
             }
 
             /// States one D_ROUTE_ISSUES item: the units of declared route `route` issue a credential (see the tag).
