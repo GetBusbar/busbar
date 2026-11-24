@@ -62,25 +62,13 @@ fn the_process_has_one_connector_and_every_path_takes_it() {
         );
         return;
     }
-    let built = process::build_with_secrets(
-        judge(),
-        &[],
-        Arc::new(|_, _| {}),
-        ReusePosture::NONE,
-        busbar_core_connector::spawn_env::linked_spawn_secret,
-    );
+    let built = process::build(judge(), &[], Arc::new(|_, _| {}), ReusePosture::NONE);
     let built = built.expect("the process connector builds");
     let installed = install(Arc::clone(&built)).expect("the first install is the one");
     assert!(Arc::ptr_eq(installed, &built));
     assert!(Arc::ptr_eq(the(), &built), "the() is the installed one");
-    let second = process::build_with_secrets(
-        judge(),
-        &[],
-        Arc::new(|_, _| {}),
-        ReusePosture::NONE,
-        busbar_core_connector::spawn_env::linked_spawn_secret,
-    )
-    .expect("a second one builds");
+    let second = process::build(judge(), &[], Arc::new(|_, _| {}), ReusePosture::NONE)
+        .expect("a second one builds");
     assert!(install(second).is_err(), "a second connector is refused");
     assert!(Arc::ptr_eq(the(), &built));
 }
@@ -392,14 +380,8 @@ fn without_a_pool_each_request_dials() {
         },
         "no idle pool is stated, so none is kept"
     );
-    process::build_with_secrets(
-        judge(),
-        &[],
-        Arc::new(|_, _| {}),
-        posture,
-        busbar_core_connector::spawn_env::linked_spawn_secret,
-    )
-    .expect("the process connector builds keeping no idle connection");
+    process::build(judge(), &[], Arc::new(|_, _| {}), posture)
+        .expect("the process connector builds keeping no idle connection");
 
     let pooled = deployment(&[], "limits:\n  idle_conns_per_host: 3\n");
     assert_eq!(
