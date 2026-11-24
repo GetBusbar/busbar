@@ -77,8 +77,8 @@ fn a_migrated_config_and_an_unstamped_one_are_not_refused_here() {
 #[test]
 fn boot_refuses_a_stamped_config_with_an_old_word() {
     let text = stamped("export:\n  e: {module: m, streams: [prompts]}\n");
-    let env = |_: &str| None;
-    let read = |_: &Path| Ok(Some(text.clone()));
+    let env = |_: &str| -> Option<std::ffi::OsString> { None };
+    let read = |_: &Path| -> Result<Option<String>, String> { Ok(Some(text.clone())) };
     let probe = Probe {
         env: &env,
         read: &read,
