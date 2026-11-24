@@ -509,7 +509,7 @@ fn route_chains(
                     .route_auth_instances
                     .get(&(Box::from(seat.instance.as_str()), route.route))
                     .map_or(&[][..], Vec::as_slice),
-                &app.role_bindings,
+                app.role_bindings(),
             ) {
                 Some(signed_ungrouped_line(
                     &seat.instance,

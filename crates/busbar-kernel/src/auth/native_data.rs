@@ -952,18 +952,11 @@ pub(crate) fn governed_key(
         if !chain.admits_keys() {
             return Err(DataRefused::Binding);
         }
-        let principal = super::Principal {
-            id: issued.subject.as_ref().unwrap_or(&issued.client).clone(),
-            name: None,
-            roles: issued.scopes.clone(),
-            ttl_secs: None,
-        };
-        return crate::governance::synthesize_bound_key(
-            super::native_chain::ISSUED,
-            &principal,
-            &app.role_bindings,
-        )
-        .ok_or(DataRefused::Scope);
+        return app
+            .bound_key(super::native_chain::ISSUED, issued.subject(), move || {
+                issued.scopes.iter().map(String::as_str)
+            })
+            .ok_or(DataRefused::Scope);
     }
     // A caller an instance verified by a credential core issued (an operator-granted issued kind,
     // a credential core minted for a key): admitted as the governed key that
@@ -997,18 +990,14 @@ pub(crate) fn governed_key(
         DataRefused::Scope
     };
     // The provider of the anonymous principal is the member that named it: `anonymous`, so its
-    // binding is `role_bindings.anonymous`.
-    let (_, gov) = super::resolve_identity_from_bindings(
-        &app.role_bindings,
-        super::ChainVerdict::Identified {
-            module: prepared.provider_text(),
-            principal: super::principal_of_identity(identity),
-            resolved: None,
-            signed_authority: None,
-        },
-    )
-    .map_err(|_| no_grant)?;
-    let resolved = gov.key.ok_or(no_grant)?;
+    // binding is `role_bindings.anonymous`. The key is the one `resolve_identity_from_bindings`
+    // synthesizes for this identity (no display name, its groups as roles, in order); an identity
+    // it binds no key for earns nothing there whatever `admits_ungoverned` says, nor here.
+    let resolved = app
+        .bound_key(prepared.provider(), identity.subject(), move || {
+            identity.groups()
+        })
+        .ok_or(no_grant)?;
     // Deleted or past its stored expiry: the identity earns no key, so the caller is not verified
     // (the one 401). Disabled: a verified caller whose key the operator switched off (403).
     if resolved.deleted_at.is_some() || resolved.expires_at.is_some_and(|until| now >= until) {

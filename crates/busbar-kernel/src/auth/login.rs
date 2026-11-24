@@ -348,7 +348,7 @@ pub async fn issue_self_key(
     } = match admit_identified_self_mint(
         module,
         &principal,
-        &app.role_bindings,
+        app.role_bindings(),
         &app.mint_policy,
         app.self_key_ttl_secs,
     ) {

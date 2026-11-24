@@ -225,7 +225,7 @@ fn fixture_with(bound: bool, signature: bool, deploy: impl FnOnce(&mut App)) -> 
     deploy(&mut app);
     app.config_generation.store(7, Ordering::Release);
     if bound {
-        app.role_bindings = BTreeMap::from([(
+        app.rebind(BTreeMap::from([(
             provider.into(),
             BTreeMap::from([(
                 "reader".into(),
@@ -236,7 +236,7 @@ fn fixture_with(bound: bool, signature: bool, deploy: impl FnOnce(&mut App)) -> 
                     plane_grants: BTreeMap::new(),
                 },
             )]),
-        )]);
+        )]));
     }
     let app = Arc::new(app);
     let mounted = Mounted {

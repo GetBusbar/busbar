@@ -194,6 +194,9 @@ pub fn install_described_planes(decls: Vec<&'static PlaneDecl>) -> Result<(), St
     *PLANES
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(folded);
+    // The list is a source of the grant kinds: what was computed from the list it replaced is
+    // not kept past it.
+    crate::plane_grants::grant::advance_described_epoch();
     Ok(())
 }
 
@@ -266,6 +269,9 @@ pub fn publish_planes(registered: &[&'static PlaneDecl]) {
     *PLANES
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(folded);
+    // The list is a source of the grant kinds: what was computed from the list it replaced is
+    // not kept past it.
+    crate::plane_grants::grant::advance_described_epoch();
 }
 
 /// Every scope kind once, at its first appearance in [`declared_scope_kinds`]: the scope-kind

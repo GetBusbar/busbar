@@ -352,7 +352,7 @@ fn fetch_digest(fetch: &[super::PluginFetch]) -> Vec<serde_json::Value> {
 
 fn security_changed(current: &App, next: &App) -> bool {
     current.admin_chain != next.admin_chain
-        || current.role_bindings != next.role_bindings
+        || current.role_bindings() != next.role_bindings()
         || current.identity_providers != next.identity_providers
         || current.auth_scope_caps != next.auth_scope_caps
         || current

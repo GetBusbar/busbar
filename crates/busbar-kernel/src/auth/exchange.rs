@@ -126,7 +126,7 @@ pub(crate) async fn exchange(
         gov,
     ) = match admit_exchange_mint(
         &verdict,
-        &app.role_bindings,
+        app.role_bindings(),
         &app.mint_policy,
         app.self_key_ttl_secs,
         app.governance.as_ref(),

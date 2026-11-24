@@ -90,8 +90,8 @@ async fn a_role_bound_standing_is_rechecked_against_the_live_snapshot_bindings()
         rotate.await;
     }
     let without_bindings = Arc::new(app.clone());
-    assert!(without_bindings.role_bindings.is_empty());
-    app.role_bindings = rb;
+    assert!(without_bindings.role_bindings().is_empty());
+    app.rebind(rb);
     let handle = Arc::new(kernel::state::AppHandle::new(Arc::new(app)));
     let standing = live_standing(Arc::clone(&handle));
 

@@ -371,7 +371,7 @@ async fn admin_fixture() -> (
     app.admin_chain = vec!["provider-42".into()];
     app.auth_scope_caps
         .insert("provider-42".into(), "full".into());
-    app.role_bindings = busbar_kernel::config::RoleBindings::from([(
+    app.rebind(busbar_kernel::config::RoleBindings::from([(
         "provider-42".into(),
         BTreeMap::from([(
             "reader".into(),
@@ -382,7 +382,7 @@ async fn admin_fixture() -> (
                 plane_grants: Default::default(),
             },
         )]),
-    )]);
+    )]));
     let owners = Arc::new(Owners(AtomicUsize::new(0), AtomicBool::new(false)));
     let port = Arc::new(Port {
         calls: AtomicUsize::new(0),
@@ -765,7 +765,7 @@ async fn native_admin_http_requires_original_snapshot_and_same_lease_before_veri
 async fn native_identity_without_grants_stays_identified_and_cannot_claim() {
     let (_, prior, owners, port) = admin_fixture().await;
     let mut app = (*prior).clone();
-    app.role_bindings.clear();
+    app.role_bindings_mut().clear();
     let set = Arc::new(AuthSet {
         instances: BTreeMap::from([("provider-42".into(), instance(42, port))]),
         opened: vec!["provider-42".into()],
