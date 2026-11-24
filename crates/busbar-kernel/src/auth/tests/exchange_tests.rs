@@ -830,6 +830,48 @@ async fn the_table_empties_after_the_windows_expire() {
     );
 }
 
+/// A full table never turns a flood of distinct subjects into unlimited rows: past the cap (no
+/// window expired) every new subject is counted under its module and reason with no subject, so
+/// fifty new subjects write one row and count the other forty-nine.
+#[tokio::test]
+async fn a_full_table_counts_new_subjects_in_one_bucket_never_unlimited() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let table = std::sync::Mutex::new(RefusalWindows::new());
+    let f = Fixture::new("flood");
+    {
+        let mut windows = table.lock().unwrap();
+        for n in 0..REFUSAL_AUDIT_KEYS {
+            windows.insert(
+                (format!("seed-{n}"), String::new(), "unbound"),
+                (100 * SEC, 0),
+            );
+        }
+    }
+    for n in 0..50u64 {
+        let id = format!("{}-{n}", f.id);
+        audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 100 * SEC);
+    }
+    assert_eq!(
+        table.lock().unwrap().len(),
+        REFUSAL_AUDIT_KEYS + 1,
+        "past the cap only the subject-less bucket of (module, reason) is added"
+    );
+    assert_eq!(
+        table
+            .lock()
+            .unwrap()
+            .get(&(f.module.clone(), String::new(), "unbound"))
+            .map(|(_, count)| *count),
+        Some(49),
+        "the other forty-nine refusals are counted in the bucket"
+    );
+    assert_eq!(
+        rows_for(&f.resource("unbound")).await.len(),
+        1,
+        "one row for fifty refusals of fifty new subjects"
+    );
+}
+
 #[derive(Clone, Default)]
 struct WarnBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
