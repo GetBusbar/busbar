@@ -109,7 +109,7 @@ pub fn journal_body(record: &AuditRecord) -> Result<Vec<u8>, FieldTooLong> {
         if record.recipe.exact_quantities() {
             w.text_fmt(format_args!("{}", line.quantity));
         } else {
-            w.num(line.quantity.whole_u64().ok_or(FieldTooLong)?);
+            w.num(line.quantity.whole_u64().map_err(|_| FieldTooLong)?);
         }
         write_source(&mut w, &line.source);
         w.num(u64::from(line.estimated));
