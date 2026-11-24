@@ -45,6 +45,23 @@ fn install_fixture() {
     .expect("the fixture sums install");
 }
 
+/// Register a stand-in fallback plane declaring the scope kind `pool`: a limit names its member
+/// set under a kind an admitted plane declares, and a scoped bucket charges an unqualified walk
+/// only when the fallback plane's grant grants that kind. Replaces the process's plane list (one
+/// process per test).
+fn bind_pool_plane() {
+    use crate::test_hooks::member_sets::{bind, Described};
+    bind(&[Described {
+        key: "bfleet-pool-plane",
+        fallback: true,
+        root_term: "bfleet-pool-plane",
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        scope_kinds: &["pool"],
+        member_paths: &[],
+        member_set_paths: &[],
+    }]);
+}
+
 fn lane() -> String {
     let mut lane = String::from(PLANE);
     lane.push(PLANE_LANE_SEP);
@@ -318,6 +335,7 @@ async fn a_unit_budget_spent_across_the_fleet_is_refused_as_that_budget() {
 async fn a_unit_budget_spent_across_the_fleet_downgrades_when_configured() {
     crate::tests::bind_llm_plane();
     install_fixture();
+    bind_pool_plane();
     let store = crate::real_store::core().await;
     let (a, b) = (node(&store).await, node(&store).await);
     let mut yaml = String::from("{ budget: ");
@@ -420,6 +438,7 @@ fn downgrading(budget: u64, of: Option<&str>) -> LimitCfg {
 #[tokio::test]
 async fn a_unit_budget_spent_across_the_fleet_downgrades_before_admission() {
     install_fixture();
+    bind_pool_plane();
     let store = crate::real_store::core().await;
     let (a, b) = (node(&store).await, node(&store).await);
     let cm = rates(vec![downgrading(CAP, Some(POINTS))]);
@@ -457,6 +476,7 @@ async fn a_unit_budget_spent_across_the_fleet_downgrades_before_admission() {
 async fn a_money_budget_spent_across_the_fleet_downgrades_before_admission() {
     const CAP_CENTS: u64 = 4;
     install_fixture();
+    bind_pool_plane();
     let store = crate::real_store::core().await;
     let (a, b) = (node(&store).await, node(&store).await);
     let mut groups = BTreeMap::new();
