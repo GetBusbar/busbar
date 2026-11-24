@@ -80,11 +80,17 @@ impl GovState {
                 Err(why) => failed.push((*id, why)),
             }
         }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((_, why)) = failed.first() {
+            crate::test_hooks::diag_settle::error("item", why);
+        }
 
         // P: persist every item whose revision is not yet persisted.
         let moved: Vec<usize> = (0..items.len())
             .filter(|&at| items[at].persisted != Some(items[at].snapshot.revision))
             .collect();
+        #[cfg(any(test, feature = "test-support"))]
+        let diag_p = crate::test_hooks::diag_settle::Span::start("P");
         if !moved.is_empty() {
             let snapshots: Vec<UnitCheckpoint> =
                 moved.iter().map(|&at| items[at].snapshot.clone()).collect();
@@ -103,6 +109,34 @@ impl GovState {
                 }
             }
         }
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let mut p_failed = 0;
+            for item in &items {
+                if let Some(why) = &item.failed {
+                    if p_failed == 0 {
+                        crate::test_hooks::diag_settle::error("P", why);
+                    }
+                    p_failed += 1;
+                }
+            }
+            diag_p.phase(moved.len(), p_failed);
+            crate::test_hooks::diag_settle::batch(
+                items.len(),
+                items
+                    .iter()
+                    .filter(|item| {
+                        item.failed.is_none()
+                            && item.snapshot.terminal.is_some()
+                            && !item.awaiting_terminal_reader
+                    })
+                    .count(),
+                items
+                    .iter()
+                    .filter(|item| item.awaiting_terminal_reader)
+                    .count(),
+            );
+        }
         // A running item is done once persisted; a failed one leaves the batch.
         items.retain_mut(|item| match item.failed.take() {
             Some(why) => {
@@ -113,6 +147,8 @@ impl GovState {
         });
 
         // T: select every terminal operation of the batch before driving any, in one keep.
+        #[cfg(any(test, feature = "test-support"))]
+        let diag_t = crate::test_hooks::diag_settle::Span::start("T");
         let mut intents: Vec<(usize, RecoveryEvent)> = Vec::new();
         for (at, item) in items.iter_mut().enumerate() {
             let start = intents.len();
@@ -144,7 +180,18 @@ impl GovState {
                 }
             }
         }
+        #[cfg(any(test, feature = "test-support"))]
+        let t_failed: Vec<bool> = {
+            let t_failed: Vec<bool> = items.iter().map(|item| item.failed.is_some()).collect();
+            if let Some(why) = items.iter().find_map(|item| item.failed.as_ref()) {
+                crate::test_hooks::diag_settle::error("T", why);
+            }
+            diag_t.phase(items.len(), t_failed.iter().filter(|f| **f).count());
+            t_failed
+        };
         // V-K2: drive every selected operation of the batch to Settled, in lockstep.
+        #[cfg(any(test, feature = "test-support"))]
+        let diag_vk2 = crate::test_hooks::diag_settle::Span::start("VK2");
         let mut operations: Vec<(usize, [u8; 16])> = Vec::new();
         for (at, item) in items.iter().enumerate() {
             if item.failed.is_none() {
@@ -176,10 +223,47 @@ impl GovState {
                 }
             }
         }
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            for (_, id) in &operations {
+                let state = match self.recovery_event(*id) {
+                    None => "none".to_owned(),
+                    Some(event) if event.state == RecoveryState::Intent => {
+                        if self.recovery_sent_here(*id) {
+                            "Intent/sent_here".to_owned()
+                        } else {
+                            "Intent/not_sent_here".to_owned()
+                        }
+                    }
+                    Some(RecoveryEvent { state, .. }) => format!("{state:?}"),
+                };
+                crate::test_hooks::diag_settle::op_state(state);
+            }
+            let mut vk2_failed = 0;
+            for (item, before) in items.iter().zip(&t_failed) {
+                if let (Some(why), false) = (&item.failed, *before) {
+                    if vk2_failed == 0 {
+                        crate::test_hooks::diag_settle::error("VK2", why);
+                    }
+                    vk2_failed += 1;
+                }
+            }
+            diag_vk2.phase(operations.len(), vk2_failed);
+        }
         // R: recovered targets refreshed, then one removal per settled unit.
+        #[cfg(any(test, feature = "test-support"))]
+        let diag_refresh = crate::test_hooks::diag_settle::Span::start("Rrefresh");
+        #[cfg(any(test, feature = "test-support"))]
+        let mut refreshed = 0;
         for item in &mut items {
             if item.failed.is_none() && item.recovered {
+                #[cfg(any(test, feature = "test-support"))]
+                {
+                    refreshed += 1;
+                }
                 if let Err(why) = self.refresh_recovered_unit_targets(&item.snapshot).await {
+                    #[cfg(any(test, feature = "test-support"))]
+                    crate::test_hooks::diag_settle::error("Rrefresh", &why);
                     item.failed = Some(why);
                 }
             }
@@ -191,9 +275,17 @@ impl GovState {
             }
             None => true,
         });
+        #[cfg(any(test, feature = "test-support"))]
+        diag_refresh.phase(refreshed, 0);
         if items.is_empty() {
             return failed;
         }
+        #[cfg(any(test, feature = "test-support"))]
+        let (diag_r, before_r, r_items) = (
+            crate::test_hooks::diag_settle::Span::start("R"),
+            failed.len(),
+            items.len(),
+        );
         let results = {
             let removals: Vec<UnitRemoval<'_>> = items
                 .iter()
@@ -235,6 +327,15 @@ impl GovState {
                 Some(Err(why)) => failed.push((item.id, why)),
                 None => failed.push((item.id, error("unit checkpoint batch result missing"))),
             }
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let r_failed = failed.len() - before_r;
+            if let Some((_, why)) = failed.get(before_r) {
+                crate::test_hooks::diag_settle::error("R", why);
+            }
+            diag_r.phase(r_items, r_failed);
+            crate::test_hooks::diag_settle::settled(r_items - r_failed);
         }
         failed
     }
