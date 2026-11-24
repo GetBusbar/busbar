@@ -115,7 +115,9 @@ crate::kind! {
             AUDIT_ACK = 0x0106;
             /// Answer, AuditMarkRec = the head the exporter holds for the batch's node: the batch does not continue
             /// it (first or prev_hash differ). Core resends from that head or writes a signed break notice; it
-            /// never reissues a position. A stated head equal to the batch's predecessor is a fault.
+            /// never reissues a position. W3: the head is valid only strictly behind the batch's predecessor
+            /// (position < first - 1; position 0 = nothing held, all-zero hash only); (last, last_hash) reads as
+            /// AUDIT_ACK (the sink already holds the batch whole); any other head is a fault of the instance.
             AUDIT_GAP = 0x0107;
             /// Answer, empty body: not durable now (disk full, credentials, remote down). Core keeps the batch and
             /// resends the same bytes; never dropped, never diverted. A REFUSED or FAILED status reads the same;

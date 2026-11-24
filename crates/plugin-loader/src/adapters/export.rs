@@ -235,8 +235,10 @@ pub fn delivered_from(
 /// Row 21: a decoded audit answer judged against the batch it answers (designer 2 (b)-(d)). An AUDIT_ACK must
 /// repeat exactly (node, last, last_hash): anything else is a fault of the instance, never durable. APPEND (a file
 /// sink) names a bound destination (1..=`dest_count`) with an empty tail (the lines stored verbatim, opaque) and
-/// is durable only after core's synced append. AUDIT_GAP names the batch's node and a head other than the one the
-/// batch continues (a "gap" at the batch's own predecessor is a contradiction, a fault).
+/// is durable only after core's synced append. AUDIT_GAP names the batch's node and a head strictly behind the
+/// one the batch continues (W3: position < first - 1; position 0 only with the all-zero hash); a head equal to
+/// (last, last_hash) is the acknowledgement (c); any other head (at the predecessor, at or ahead of `first`) is
+/// a fault, so a plugin can never make core skip positions.
 pub fn audit_answer(
     batch: &AuditBatch<'_>,
     reply: AuditReply<'_>,
@@ -253,7 +255,20 @@ pub fn audit_answer(
         }
         AuditReply::Ack(_) | AuditReply::Append { .. } => Err(RecErr::Size),
         AuditReply::Gap(head) => {
-            if head.node != batch.node || batch.continues() == Some(head) {
+            if head.node != batch.node {
+                return Err(RecErr::Size);
+            }
+            // (c): the sink already holds the batch whole.
+            if head == expected {
+                return Ok(AuditAnswer::Durable);
+            }
+            // W3: valid only strictly behind the predecessor (never at or ahead of what core sent: that would make
+            // core continue after a head the plugin chose); position 0 only with the all-zero hash.
+            let Some(predecessor) = batch.continues() else {
+                return Err(RecErr::Size);
+            };
+            if head.position >= predecessor.position || (head.position == 0 && head.hash != [0; 32])
+            {
                 return Err(RecErr::Size);
             }
             Ok(AuditAnswer::Gap(head))
