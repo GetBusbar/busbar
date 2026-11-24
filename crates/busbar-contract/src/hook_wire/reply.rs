@@ -3,23 +3,6 @@
 
 //! THE 1.5.5 HOOK WIRE, REPLY SIDE: what the HOST still reads of a hook's 1.5.5 JSON after the hook
 
-/// Per-entry cap on label pairs (a labeled series stays small — cardinality guard).
-pub const MAX_METRIC_LABELS: usize = 8;
-/// Metric-help length cap (chars), sanitized through `sanitize_cap` before exposure.
-pub const MAX_METRIC_HELP_CHARS: usize = 200;
-/// Display-hint + label-value caps (same sanitize rule as help).
-pub const MAX_METRIC_LABEL_CHARS: usize = 64;
-/// Display-unit cap (chars).
-pub const MAX_METRIC_UNIT_CHARS: usize = 16;
-
-/// Validate a hook-reported metric NAME or LABEL KEY: `^[a-z][a-z0-9_]{0,63}$`. Anything else is
-pub fn valid_metric_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    matches!(bytes.next(), Some(b'a'..=b'z'))
-        && name.len() <= 64
-        && bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
-}
-
 /// Char-boundary-safe sanitize + cap (`String::truncate` takes BYTES and panics off a
 pub fn sanitize_cap(raw: &str, n: usize) -> String {
     raw.chars().filter(kept).take(n).collect()
@@ -45,13 +28,13 @@ fn kept(c: &char) -> bool {
 pub enum TextField {
     /// A hook's reject message ([`REJECT_MESSAGE_MAX_CHARS`]).
     RejectMessage,
-    /// A metric's `help` ([`MAX_METRIC_HELP_CHARS`]).
+    /// A metric's `help` (200 chars).
     MetricHelp,
-    /// A metric's `label` display hint ([`MAX_METRIC_LABEL_CHARS`]).
+    /// A metric's `label` display hint (64 chars).
     MetricLabel,
-    /// A metric's `unit` ([`MAX_METRIC_UNIT_CHARS`]).
+    /// A metric's `unit` (16 chars).
     MetricUnit,
-    /// A metric label VALUE ([`MAX_METRIC_LABEL_CHARS`]).
+    /// A metric label VALUE (64 chars).
     MetricLabelValue,
     /// A plugin diagnostic's message.
     DiagMessage,

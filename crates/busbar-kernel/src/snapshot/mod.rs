@@ -263,8 +263,6 @@ pub const LINE_BREAK_REFUSED_TOTAL: &str = "busbar_line_break_refused_total";
 /// and closed unanswered (PERF-3).
 pub const LISTENER_CAP_REFUSALS_TOTAL: &str = "busbar_listener_cap_refusals_total";
 
-pub const PLUGIN_TEXT_CUT_TOTAL: &str = "busbar_plugin_text_cut_total";
-
 /// Plugin inspections refused because the process opened its cap of distinct images for inspection (DES-443 r3).
 pub const PLUGIN_INSPECT_CAP_REFUSALS_TOTAL: &str = "busbar_plugin_inspect_cap_refusals_total";
 
