@@ -1307,3 +1307,345 @@ async fn r0_a_recovered_snapshot_takes_the_full_per_operation_restore() {
         "the attach's replay, then one full restore per recovered operation"
     );
 }
+
+// R0b (SETTLE-THROUGHPUT, loop 40085 DIAG-SETTLE): R0's one replay per batch still scanned every
+// recovery head in the Store, so one batch cost grew with the backlog (19,830 heads: 43,522 round
+// trips, 17 s in `phase.T.replay`). The receipt restore needs the stored selection only of the
+// batch's own operations.
+
+/// Counts every store round trip (read, scan, commit, clock) made through it.
+struct CountingRoundTrips {
+    actual: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    calls: std::sync::atomic::AtomicU64,
+}
+impl CountingRoundTrips {
+    fn now(&self) -> u64 {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn tally(&self) {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+impl busbar_contract::persistence::PersistenceBackend for CountingRoundTrips {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.actual.info()
+    }
+    fn read(
+        &self,
+        request: Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        self.tally();
+        self.actual.read(request)
+    }
+    fn scan(
+        &self,
+        request: Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        self.tally();
+        self.actual.scan(request)
+    }
+    fn commit(
+        &self,
+        candidate: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        self.tally();
+        self.actual.commit(candidate, key)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.tally();
+        self.actual.clock(dataset)
+    }
+}
+
+/// A fresh root usage Intent (revision 0, first sent now) for a raw recovery operation of its own.
+fn r0b_usage_intent(bucket: &str) -> crate::governance::recovery::RecoveryEvent {
+    let sent = crate::store::now_ms();
+    let child = GovState::usage_recovery_child(
+        bucket,
+        0,
+        crate::governance::exact_debt::ExactUsageDelta {
+            requests: 1,
+            billable_requests: 1,
+            ..Default::default()
+        },
+        Default::default(),
+        sent,
+    )
+    .unwrap()
+    .expect("a non-zero usage child");
+    crate::governance::recovery::RecoveryEvent {
+        operation_id: child.operation_id,
+        revision: 0,
+        previous_event: None,
+        kind: child.kind,
+        body_fingerprint: child.body_fingerprint,
+        state: crate::governance::recovery::RecoveryState::Intent,
+        first_sent_at_ms: child.first_sent_at_ms,
+        payload: child.payload,
+    }
+}
+
+/// Keep `count` own-node recovery heads that stay selected and unsettled: the backlog.
+async fn r0b_backlog(gov: &GovState, count: usize) {
+    let heads: Vec<_> = (0..count)
+        .map(|_| r0b_usage_intent("r0b-backlog"))
+        .collect();
+    for chunk in heads.chunks(64) {
+        for result in gov
+            .keep_recovery_events(chunk, &vec![false; chunk.len()])
+            .await
+        {
+            result.unwrap();
+        }
+    }
+}
+
+/// The store round trips one flush pass spends settling one batch of four live units, over a
+/// store-backed recovery that already holds `backlog` own-node heads.
+async fn r0b_pass_round_trips(backlog: usize) -> u64 {
+    let backend = Arc::new(CountingRoundTrips {
+        actual: crate::real_store::native_backend().await,
+        calls: std::sync::atomic::AtomicU64::new(0),
+    });
+    let store = crate::real_store::core_over(backend.clone()).await;
+    let cm = grouped_cost();
+    let key = key(&format!("vk_r0b_backlog_{backlog}"), Some("g"));
+    store.identity().put_key(&key).await.unwrap();
+    let now = crate::store::now();
+    let gov = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    attach_store_custody(&gov, &store).await;
+    r0b_backlog(&gov, backlog).await;
+
+    r0_finish(&gov, &cm, &key, now, 0xe1..=0xe4, "r0b-backlog");
+    let before = backend.now();
+    gov.flush_unit_checkpoints().await.unwrap();
+    let spent = backend.now() - before;
+    for id in 0xe1..=0xe4u8 {
+        assert!(
+            !gov.unit_checkpoint_pending(&[id; 16]),
+            "backlog {backlog}: the live unit settled and left the book"
+        );
+    }
+    spent
+}
+
+/// WHO: the settlement flusher's phase T over one batch of four live units it sealed, beside a
+/// backlog of N own-node recovery heads (selected, unsettled, still in the Store).
+/// DOES: (R0b) the round trips the pass spends do not grow with N: the receipt restore reads only
+/// the batch's own operations' heads (keyed), never every head in the Store. N = 0 against
+/// N = 400: at most a small constant apart, whatever N.
+/// WHY: R0's one replay per batch scanned and verified every head (19,830 heads: 43,522 round
+/// trips and 17 s for one batch of 128), so settlement slowed as it fell behind and could never
+/// catch up before the 20,000 custody cap refused new work (SETTLE-THROUGHPUT, loop 40085).
+#[tokio::test]
+async fn r0b_a_batch_restore_costs_the_same_whatever_the_backlog() {
+    let without = r0b_pass_round_trips(0).await;
+    let with = r0b_pass_round_trips(400).await;
+    assert!(
+        with <= without + 32,
+        "one batch of 4 live units: {without} store round trips over no backlog, {with} over \
+         400 backlog heads; the receipt restore must read only the batch's own heads"
+    );
+}
+
+/// `attach_store_custody`, handing back the store-backed recovery sink it attached.
+async fn r0b_attach(
+    gov: &GovState,
+    store: &Arc<CoreStore>,
+) -> Arc<crate::governance::persistence::recovery::StoreRecovery> {
+    let journal = crate::persistence::journal::runtime::RuntimeJournal::open(
+        store.core(),
+        7,
+        crate::persistence::journal::runtime::BufferBudget {
+            records: 1024,
+            bytes: 4 * 1024 * 1024,
+        },
+    )
+    .await
+    .unwrap();
+    let recovery = Arc::new(
+        crate::governance::persistence::recovery::StoreRecovery::new(
+            journal.clone(),
+            crate::teller::Kernel::new().durability_token(),
+        )
+        .unwrap(),
+    );
+    gov.attach_recovery_sink(recovery.clone()).await.unwrap();
+    let evidence = Arc::new(
+        crate::governance::unit_checkpoint_store::UnitCheckpointEvidence::new(
+            journal,
+            crate::teller::Kernel::new().durability_token(),
+        ),
+    );
+    gov.attach_unit_checkpoint_sink(Arc::new(
+        crate::governance::unit_checkpoint_store::StoreUnitCheckpoints::new(
+            evidence,
+            Arc::new(Signer(busbar_kernel_audit::AuditSigningKey::from_seed(
+                &[0x6b; 32],
+            ))),
+        ),
+    ))
+    .await
+    .unwrap();
+    assert!(gov.unit_checkpoints_enabled());
+    recovery
+}
+
+/// WHO: the store-backed recovery sink answering the flush batch's keyed receipt read, beside its
+/// full selection replay, over one Store.
+/// DOES: (R0b) for a mixed batch the keyed read answers each operation exactly as the full replay
+/// does: a fresh operation (no head) and a removed one (its head deleted with its settled unit)
+/// have no selection; an operation with a stored Intent, and one whose head moved on to Applied,
+/// have the replay's own selection, endpoint for endpoint. An operation whose head another node
+/// owns is answered `Replay`, and through the governor both restores refuse it alike, leaving it
+/// out of custody.
+/// WHY: the batch snapshot must give each operation the selection, or the refusal, the full
+/// replay gives it; only its cost changes (O(batch), not O(heads in the Store)).
+#[tokio::test]
+async fn r0b_the_keyed_batch_read_answers_each_operation_as_the_full_replay() {
+    use crate::governance::recovery::{RecoverySink as _, RecoveryState, UnitReceiptSnapshot};
+    use crate::off_path::governance::recovery::KeyedSelection;
+    let backend = Arc::new(crate::real_store::memory_backend::MemoryBackend::default());
+    let store = crate::real_store::core_over(backend.clone()).await;
+    let cm = grouped_cost();
+    let key = key("vk_r0b_equivalence", Some("g"));
+    store.identity().put_key(&key).await.unwrap();
+    let now = crate::store::now();
+    let gov = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    let recovery = r0b_attach(&gov, &store).await;
+
+    // Removed: a live unit settled and removed, its heads deleted with it.
+    r0_finish(&gov, &cm, &key, now, 0xf1..=0xf1, "r0b-equivalence");
+    let removed: Vec<[u8; 16]> = gov
+        .unit_flush_item([0xf1; 16])
+        .unwrap()
+        .expect("the ended unit is in custody")
+        .snapshot
+        .terminal
+        .iter()
+        .flatten()
+        .map(|initial| initial.operation_id)
+        .collect();
+    assert!(
+        !removed.is_empty(),
+        "the metered unit has a terminal operation"
+    );
+    gov.flush_unit_checkpoints().await.unwrap();
+    assert!(
+        !gov.unit_checkpoint_pending(&[0xf1; 16]),
+        "settled and removed"
+    );
+
+    // Stored: an Intent selected in the Store. Moved: an Intent whose head moved on to Applied.
+    let stored = r0b_usage_intent("r0b-equivalence");
+    let moved = r0b_usage_intent("r0b-equivalence");
+    let applied = moved
+        .checkpoint(RecoveryState::Applied, moved.payload.clone())
+        .unwrap();
+    for event in [&stored, &moved, &applied] {
+        for result in gov
+            .keep_recovery_events(std::slice::from_ref(event), &[false])
+            .await
+        {
+            result.unwrap();
+        }
+    }
+    // Fresh: never kept.
+    let fresh = r0b_usage_intent("r0b-equivalence");
+
+    let full: std::collections::HashMap<[u8; 16], _> = recovery
+        .replay_selections()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|selection| (selection.initial.operation_id, selection))
+        .collect();
+    let mut batch = vec![fresh.operation_id, stored.operation_id, moved.operation_id];
+    batch.extend(removed.iter().copied());
+    let keyed = recovery.replay_selections_of(&batch).await.unwrap();
+    assert_eq!(keyed.len(), batch.len(), "one answer per operation");
+    for (operation, answer) in batch.iter().zip(&keyed) {
+        let expected = full
+            .get(operation)
+            .cloned()
+            .map_or(KeyedSelection::NoSelection, KeyedSelection::Selected);
+        assert_eq!(
+            *answer,
+            expected,
+            "operation {}: the keyed read answers as the full replay",
+            hex::encode(operation)
+        );
+    }
+    assert_eq!(keyed[0], KeyedSelection::NoSelection, "fresh: no head");
+    let KeyedSelection::Selected(selection) = &keyed[1] else {
+        panic!("stored: {:?}", keyed[1]);
+    };
+    assert_eq!(
+        (&selection.initial, &selection.selected),
+        (&stored, &stored)
+    );
+    let KeyedSelection::Selected(selection) = &keyed[2] else {
+        panic!("moved: {:?}", keyed[2]);
+    };
+    assert_eq!(
+        (&selection.initial, &selection.selected),
+        (&moved, &applied),
+        "moved: the replay's current endpoint"
+    );
+    for answer in &keyed[3..] {
+        assert_eq!(
+            *answer,
+            KeyedSelection::NoSelection,
+            "removed: an absent head still reads as absent"
+        );
+    }
+
+    // Foreign: a head another node (9) owns. The keyed read leaves it to the full replay, and the
+    // governor's restore through the batch snapshot refuses it exactly as the full restore does.
+    let foreign = r0b_usage_intent("r0b-equivalence");
+    let head = format!(
+        "{{\"version\":1,\"node\":9,\"sequence\":1,\"revision\":0,\"event_digest\":{:?}}}",
+        foreign.fingerprint().unwrap()
+    )
+    .into_bytes();
+    let at =
+        crate::governance::persistence::recovery::legacy_head_address(&foreign.operation_id, &head)
+            .unwrap();
+    backend
+        .state
+        .lock()
+        .unwrap()
+        .rows
+        .insert(at, busbar_contract::Secret::new(head));
+    assert_eq!(
+        recovery
+            .replay_selections_of(&[foreign.operation_id])
+            .await
+            .unwrap(),
+        vec![KeyedSelection::Replay],
+        "foreign: only the full replay (with its adoption) can answer"
+    );
+    let full = gov.restore_unit_terminal_receipt(&foreign).await;
+    let mut receipts = UnitReceiptSnapshot::of_batch([foreign.clone()]);
+    let snapshot = gov
+        .restore_unit_terminal_receipt_from(&foreign, &mut receipts)
+        .await;
+    assert_eq!(
+        (full.is_err(), snapshot.is_err()),
+        (true, true),
+        "foreign: both restores refuse alike ({full:?}, {snapshot:?})"
+    );
+    assert!(
+        gov.recovery_event(foreign.operation_id).is_none(),
+        "foreign: never taken into this node's custody"
+    );
+}
