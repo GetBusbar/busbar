@@ -59,6 +59,7 @@ fn ctx(key: u64) -> UnitCtx {
 /// Group `g` with `limits` (one limit map each, through the config grammar), over a `rate_card` that
 /// prices both planes' classes at one micro each, so the money figures stay derivable.
 fn rates(limits: &[String]) -> Arc<CostBasis> {
+    install_fixture();
     let prices = BTreeMap::from([(lane(PLANE), rate()), (lane(OTHER_PLANE), rate())]);
     Arc::new(CostBasis::resolve_parts(Some(&prices), 0, &groups(limits)))
 }
@@ -68,6 +69,7 @@ fn rates(limits: &[String]) -> Arc<CostBasis> {
 /// unpriced (a refusal, never a silent zero). LOCKED RULE 4: an unpriced unit costs nothing and
 /// can still be limited and budgeted by count.
 fn unpriced_rates(limits: &[String]) -> Arc<CostBasis> {
+    install_fixture();
     let prices = BTreeMap::from([(format!("{PLANE}{PLANE_LANE_SEP}line-2"), rate())]);
     Arc::new(CostBasis::resolve_parts(Some(&prices), 0, &groups(limits)))
 }
