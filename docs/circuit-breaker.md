@@ -186,16 +186,20 @@ breaker counts. Two triggers raise it:
 Either may be an interception, so it must never look like an outage, and it never trips the breaker.
 The member is not charged and records no transient failure, so the lane stays `usable` and every
 request dials and checks it again. The walk moves on to another member, which may still serve. When
-no member serves, the caller gets **`403`**, refusal `R_NOT_TRUSTED` (the text is "the counterparty
+every member the walk tried was refused as not trusted, the caller gets **`403`**, refusal `R_NOT_TRUSTED` (the text is "the counterparty
 is not trusted", the unit's reason is `untrusted`), with no `Retry-After`, because a retry meets the
-same far end. Without this rule the caller would get a `503` "no upstream is available", and once
+same far end. When the walk also met a member that failed for another reason (it was down, timed
+out, refused the connection) and none served, the caller gets the ordinary `503` with its usual
+`Retry-After`; the not-trusted member is still audited and counted, and still not charged. Without
+this rule the caller would get a `503` "no upstream is available", and once
 the breaker opened that `503` would hide the cause.
 
 The operator sees:
 
 - the audit event `upstream_untrusted` on the `busbar::audit` log target at WARN, naming the
   `member_set`, the `member`, the `trigger` and the handshake's own words in `detail`;
-- the counter `busbar_upstream_untrusted_total{pool, lane, trigger}`, which is worth alerting on at
+- the counter `busbar_upstream_untrusted_total{pool, lane, trigger}` (`pool` is the member-set label
+  word of the plane, the same one `busbar_failovers_total` carries), which is worth alerting on at
   any increase, plus `busbar_failovers_total{reason="untrusted"}`;
 - the lane's `/stats` `dead_reason` reading `untrusted (<trigger>): <the handshake's words>` while the
   refusal stands. It clears once a far end of the member answers again. `dead` stays `false` and
