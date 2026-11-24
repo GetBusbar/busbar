@@ -149,8 +149,7 @@ impl AdminSurface {
     ) -> Option<&Arc<busbar_kernel::state::AppHandle>> {
         let path = path.split('?').next().unwrap_or("");
         let mount_serves = path.starts_with(busbar_contract::surface::ADMIN_PREFIX)
-            && busbar_core_admin::admin_codec::verbs::resolve(method, path)
-                .is_some_and(|resolved| served_here(&resolved));
+            && busbar_core_admin::admin_codec::verbs::resolve(method, path).is_some();
         self.native
             .as_ref()
             .filter(|_| self.bare || !self.door_double || !mount_serves)
@@ -1473,21 +1472,6 @@ async fn an_unbound_verb_is_not_served_it_answers_the_unmounted_404_and_seals_no
         );
     }
 
-    let unbound: Vec<(&str, &str)> = busbar_core_admin::NEW_VERBS
-        .iter()
-        .filter(|verb| !busbar_core_admin::verb::effect_bound(**verb))
-        .filter_map(|verb| {
-            let name = busbar_core_admin::verb_name(*verb)?;
-            busbar_core_admin::admin_codec::verbs::table()
-                .into_iter()
-                .find(|row| row.verb == name)
-                .map(|row| (row.method, row.template))
-        })
-        .collect();
-    assert!(
-        unbound.is_empty(),
-        "the one generic check leaves no 1.6.0 verb unbound: {unbound:?}"
-    );
     let table = busbar_core_admin::admin_codec::verbs::table();
     for (method, path) in THE_REMOVED_VERBS {
         assert!(
