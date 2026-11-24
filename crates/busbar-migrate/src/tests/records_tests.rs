@@ -1387,3 +1387,30 @@ impl Refusing<'_> {
         self.mem.finalize(c, format)
     }
 }
+
+/// C1b (SECURITY): a 1.5.5 key with no grant reached every pool and nothing else (v1.5.5
+/// `crates/api/src/store.rs:143` `scope_allowed`: `None` = true, called only as
+/// `scope_allowed("pool", ..)` from `crates/busbar/src/governance/mod.rs:804`). It converts SCOPED to
+/// every item of the legacy plane's kind, so every other kind (a plane admitted beside or after it) is
+/// empty; never unscoped.
+#[test]
+fn an_unscoped_1_5_5_key_converts_to_every_item_of_the_legacy_kind_only() {
+    let mut key = busbar_contract::records::VirtualKey {
+        id: "vk_old".to_owned(),
+        allowed_scopes: None,
+        ..busbar_contract::records::VirtualKey::default()
+    };
+    assert!(super::self_keys::keep_group_reach(&mut key, "pool"));
+    assert_eq!(
+        key.allowed_scopes,
+        Some(vec![busbar_contract::records::ScopeRef::of("pool", "*")])
+    );
+    let grants = busbar_kernel::plane_grants::grant::Grants::of(&key);
+    assert!(grants.permits("pool", "fast"));
+    assert!(grants.reaches_every("pool"));
+    for kind in ["tool", "agent", "convoy"] {
+        assert!(!grants.holds_kind(kind), "{kind}");
+        assert!(!grants.permits(kind, "x"), "{kind}");
+        assert!(!grants.reaches_every(kind), "{kind}");
+    }
+}

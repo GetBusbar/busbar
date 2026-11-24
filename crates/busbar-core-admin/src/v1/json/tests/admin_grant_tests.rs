@@ -9,9 +9,14 @@ use busbar_contract::auth::Principal;
 use busbar_contract::authz::{Grants, Scope};
 use busbar_kernel::auth::{admin_door_admits, AdminDoor, VerbAllowList};
 
+/// The admin grant a mint body asks for, read as `create_key` reads it: the plane grants lifted (the
+/// member sets of a plane whose root term is `pools`, kind `pool`, among them), the rest the request.
 fn mint(body: &str) -> Result<Option<busbar_contract::records::AdminGrant>, String> {
-    let req: crate::keys::CreateKeyReq = serde_json::from_str(body).expect("a well-formed body");
-    req.admin_grant(false)
+    busbar_kernel::test_hooks::member_sets::declare_grant("pools", &["pool"]);
+    let body: serde_json::Value = serde_json::from_str(body).expect("a JSON body");
+    let (rest, plane) = crate::keys::lift_plane_grants(body).expect("a well-formed grant");
+    let req: crate::keys::CreateKeyReq = serde_json::from_value(rest).expect("a well-formed body");
+    req.admin_grant(plane.as_ref().is_some_and(|p| !p.is_empty()))
 }
 
 #[test]

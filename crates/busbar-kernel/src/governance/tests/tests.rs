@@ -11,6 +11,16 @@ static ISSUED_SHAPE: std::sync::LazyLock<busbar_contract::auth_calls::IssuedShap
             .to_string(),
     });
 
+/// A binding's grant of the member sets `names` under the plane whose root term is `pools` (kind
+/// `pool`, declared here as that plane's describe would): `allowed_pools`, its generated field.
+fn pools_grant(names: &[&str]) -> std::collections::BTreeMap<String, Vec<String>> {
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
+    std::collections::BTreeMap::from([(
+        "allowed_pools".to_string(),
+        names.iter().map(|name| (*name).to_string()).collect(),
+    )])
+}
+
 /// The bound key a principal with `table`'s roles gets from the module `idp`.
 fn synthesize_table_key(
     p: &crate::auth::Principal,
@@ -28,7 +38,7 @@ async fn synthesize_bound_key_union_semantics() {
     table.insert(
         "a".to_string(),
         RoleBindingCfg {
-            allowed_pools: Some(vec!["p1".to_string()]),
+            plane_grants: pools_grant(&["p1"]),
             group: Some("finance".to_string()),
             ..Default::default()
         },
@@ -36,7 +46,7 @@ async fn synthesize_bound_key_union_semantics() {
     table.insert(
         "b".to_string(),
         RoleBindingCfg {
-            allowed_pools: Some(vec!["p2".to_string()]),
+            plane_grants: pools_grant(&["p2"]),
             ..Default::default()
         },
     );
@@ -44,7 +54,7 @@ async fn synthesize_bound_key_union_semantics() {
     table.insert(
         "admin-only".to_string(),
         RoleBindingCfg {
-            allowed_pools: Some(vec![]),
+            plane_grants: pools_grant(&[]),
             admin_scope: Some("full".to_string()),
             ..Default::default()
         },
@@ -209,7 +219,10 @@ fn sample_key(id: &str, hash: &str) -> VirtualKey {
         id: id.to_string(),
         generation_hash: hash.to_string(),
         name: "test-key".to_string(),
-        allowed_scopes: Some(vec![ScopeRef::set("prod"), ScopeRef::set("cheap")]),
+        allowed_scopes: Some(vec![
+            ScopeRef::of("pool", "prod"),
+            ScopeRef::of("pool", "cheap"),
+        ]),
         enabled: true,
         created_at: 1_700_000_000,
         group: None,
@@ -335,7 +348,6 @@ async fn test_concurrent_govstate_admission_respects_cap() {
         gov.mint_signed_async(
             NewKeySpec {
                 name: "k".to_string(),
-                allowed_pools: None,
                 group: Some("team".to_string()),
                 labels: std::collections::BTreeMap::new(),
                 ..Default::default()
@@ -408,7 +420,6 @@ async fn test_charge_refund_readmit_cycle() {
         gov.mint_signed_async(
             NewKeySpec {
                 name: "k".to_string(),
-                allowed_pools: None,
                 group: Some("solo".to_string()),
                 labels: std::collections::BTreeMap::new(),
                 ..Default::default()
@@ -462,7 +473,6 @@ async fn test_try_admit_rejects_at_group_cap() {
         gov.mint_signed_async(
             NewKeySpec {
                 name: "k".to_string(),
-                allowed_pools: None,
                 group: Some("g".to_string()),
                 labels: std::collections::BTreeMap::new(),
                 ..Default::default()
@@ -644,7 +654,7 @@ async fn test_create_key_with_signed_issues_and_resolves_credential() {
         gov.mint_signed_with_credential_async(
             NewKeySpec {
                 name: "vendor-a-key".to_string(),
-                allowed_pools: Some(vec!["prod".to_string()]),
+                plane_scopes: Some(vec![busbar_contract::records::ScopeRef::of("pool", "prod")]),
                 group: None,
                 labels: std::collections::BTreeMap::new(),
                 ..Default::default()
@@ -728,7 +738,6 @@ async fn test_signed_credential_persists_across_reload() {
             gov.mint_signed_with_credential_async(
                 NewKeySpec {
                     name: "k".to_string(),
-                    allowed_pools: None,
                     group: None,
                     labels: std::collections::BTreeMap::new(),
                     ..Default::default()
@@ -770,7 +779,6 @@ async fn test_delete_key_removes_signed_credential() {
         gov.mint_signed_with_credential_async(
             NewKeySpec {
                 name: "k".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: std::collections::BTreeMap::new(),
                 ..Default::default()
@@ -825,7 +833,6 @@ async fn test_refresh_updates_both_indices_atomically() {
         .mint_signed_with_credential_async(
             NewKeySpec {
                 name: "dual-index-key".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: std::collections::BTreeMap::new(),
                 ..Default::default()
@@ -903,7 +910,6 @@ async fn test_generated_signed_credentials_are_distinct() {
             gov.mint_signed_with_credential_async(
                 NewKeySpec {
                     name: n.to_string(),
-                    allowed_pools: None,
                     group: None,
                     labels: std::collections::BTreeMap::new(),
                     ..Default::default()
@@ -933,9 +939,11 @@ async fn test_generated_signed_credentials_are_distinct() {
 
 #[tokio::test]
 async fn test_govstate_lookup_pool_allowed_refresh() {
+    // Core's member set table is the plane's whose root term is `pools` (kind `pool`).
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let store = crate::real_store::core().await;
     let mut k = sample_key("k1", "binding:k1:gen1");
-    k.allowed_scopes = Some(vec![ScopeRef::set("prod")]);
+    k.allowed_scopes = Some(vec![ScopeRef::of("pool", "prod")]);
     store.identity().put_key(&k).await.unwrap();
 
     let gov = GovState::new_with_core(store, None, None).await.unwrap();
@@ -2036,7 +2044,6 @@ async fn test_create_key_minted_id_is_free_so_mint_succeeds() {
         .unwrap();
     let spec = NewKeySpec {
         name: "first".to_string(),
-        allowed_pools: None,
         group: None,
         labels: std::collections::BTreeMap::new(),
         ..Default::default()
@@ -2063,7 +2070,6 @@ async fn test_update_key_toggles_enabled_and_rebinds_group_in_place() {
         gov.mint_signed_async(
             NewKeySpec {
                 name: "k".to_string(),
-                allowed_pools: None,
                 group: Some("growth".to_string()),
                 labels: std::collections::BTreeMap::new(),
                 ..Default::default()
@@ -2940,7 +2946,11 @@ mod signed_token {
     fn spec(name: &str, group: Option<&str>, pools: Option<Vec<&str>>) -> NewKeySpec {
         NewKeySpec {
             name: name.into(),
-            allowed_pools: pools.map(|p| p.into_iter().map(str::to_string).collect()),
+            plane_scopes: pools.map(|p| {
+                p.into_iter()
+                    .map(|pool| busbar_contract::records::ScopeRef::of("pool", pool))
+                    .collect()
+            }),
             group: group.map(str::to_string),
             labels: std::collections::BTreeMap::new(),
             ..Default::default()
@@ -3044,7 +3054,10 @@ mod signed_token {
         );
         assert!(binding.id.starts_with("vk_"));
         assert_eq!(binding.group.as_deref(), Some("growth"));
-        assert_eq!(binding.allowed_scopes, Some(vec![ScopeRef::set("fast")]));
+        assert_eq!(
+            binding.allowed_scopes,
+            Some(vec![ScopeRef::of("pool", "fast")])
+        );
 
         let resolved = g
             .verify_token(token.expose(&crate::seal::lend()), 1_500, None)
@@ -5226,6 +5239,8 @@ async fn a_long_refresh_history_does_not_lock_a_subject_out_after_a_deletion() {
 
 #[tokio::test]
 async fn an_admin_rotate_then_a_pools_change_does_not_fork_the_binding() {
+    // Core's member set table is the plane's whose root term is `pools` (kind `pool`).
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let store = crate::real_store::core().await;
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
@@ -5286,7 +5301,8 @@ async fn an_admin_rotate_then_a_pools_change_does_not_fork_the_binding() {
 
     assert_eq!(
         enabled[0].allowed_scopes,
-        Some(vec![busbar_contract::records::ScopeRef::set(
+        Some(vec![busbar_contract::records::ScopeRef::of(
+            "pool",
             "poolA".to_string()
         )]),
         "the changed pools must be persisted on the surviving binding"
@@ -5461,12 +5477,11 @@ async fn proof_one_session_mints_a_personal_key_plus_n_independent_app_tokens() 
         labels.insert("app".to_string(), label.to_string());
         let spec = NewKeySpec {
             name: format!("app-token-{label}"),
-            allowed_pools: Some(vec![pool.to_string()]),
+            plane_scopes: Some(vec![busbar_contract::records::ScopeRef::of("pool", pool)]),
             group: None,
             labels,
             minted_by: Some(admin.to_string()),
             binding_mode: Some("time-bound".to_string()),
-            plane_scopes: None,
             admin: None,
         };
         let (key, token) = gov
@@ -5540,7 +5555,6 @@ async fn proof_time_bound_expiry_is_enforced_locally() {
 
     let spec = NewKeySpec {
         name: "expiry-probe".to_string(),
-        allowed_pools: None,
         group: None,
         labels: Default::default(),
         ..Default::default()
@@ -5577,7 +5591,6 @@ async fn proof_minted_key_verifies_locally_and_never_calls_the_idp() {
     let exp = now + 30 * 86_400;
     let spec = |name: &str| NewKeySpec {
         name: name.to_string(),
-        allowed_pools: None,
         group: None,
         labels: Default::default(),
         ..Default::default()
@@ -5722,7 +5735,6 @@ async fn proof_minted_admission_is_store_state_config_signing_is_not() {
         .mint_signed_async(
             NewKeySpec {
                 name: "config-vs-store".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()
@@ -6244,14 +6256,14 @@ async fn a_role_bound_standing_follows_the_live_bindings_and_lapses_when_the_bin
     assert_eq!(now.group, None);
 
     rb = bound_table(crate::config::RoleBindingCfg {
-        allowed_pools: Some(vec!["p2".to_string()]),
+        plane_grants: pools_grant(&["p2"]),
         group: Some("finance".to_string()),
         ..Default::default()
     });
     let now = ask(&rb).expect("still bound").expect("governed");
     assert_eq!(
         now.allowed_scopes,
-        Some(vec![busbar_contract::records::ScopeRef::set("p2")])
+        Some(vec![busbar_contract::records::ScopeRef::of("pool", "p2")])
     );
     assert_eq!(now.group.as_deref(), Some("finance"));
 
@@ -6259,7 +6271,7 @@ async fn a_role_bound_standing_follows_the_live_bindings_and_lapses_when_the_bin
         principal: "alice@example.com".to_string(),
     }));
     rb = bound_table(crate::config::RoleBindingCfg {
-        allowed_pools: Some(vec![]),
+        plane_grants: pools_grant(&[]),
         ..Default::default()
     });
     assert_eq!(ask(&rb), lapsed);

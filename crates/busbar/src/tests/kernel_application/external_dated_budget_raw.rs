@@ -581,6 +581,8 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
 
 #[tokio::test]
 async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corrections() {
+    // Core's member set table is the plane's whose root term is `pools` (kind `pool`).
+    busbar_kernel::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     use busbar_contract::records::ScopeRef;
     use busbar_kernel::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
     const POOL: &str = "raw-pool";
@@ -596,7 +598,7 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
         metric: LimitMetric::Budget,
         amount: 1_000,
         per: Some(LimitWindow::Day),
-        scope: pool.map(ScopeRef::set),
+        scope: pool.map(|value| ScopeRef::of("pool", value)),
         on_exhaust: None,
         downgrade_to: None,
         on_exhaustion: None,

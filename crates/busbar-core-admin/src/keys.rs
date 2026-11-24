@@ -55,10 +55,6 @@ pub(crate) struct CreateKeyReq {
     /// is absent (a key with no group has nothing to provision).
     #[serde(default)]
     parent: Option<String>,
-    /// Member sets this key may target: a list = those sets, `["*"]` = every set, `[]` = none.
-    /// Deny by default: a mint that states no `allowed_*` member at all reaches nothing.
-    #[serde(default)]
-    allowed_pools: Option<Vec<String>>,
     /// Optional mint-time labels echoed onto this key's metric series; never interpreted by
     /// enforcement.
     #[serde(default)]
@@ -97,16 +93,14 @@ pub(crate) struct AdminReq {
     verbs: Option<Vec<String>>,
 }
 
-impl CreateKeyReq {
-    /// Deny by default (the architecture record §7): a mint that states no `allowed_*` grant at
-    /// all (`plane_stated`: whether any other kind's member was given) holds none, so the key
-    /// reaches nothing until it is granted. It is stored scoped and empty, never unscoped.
-    fn deny_by_default(&mut self, plane_stated: bool) {
-        if self.allowed_pools.is_none() && !plane_stated {
-            self.allowed_pools = Some(Vec::new());
-        }
-    }
+/// Deny by default (ARCH-DECISIONS §7): a mint that states no grant field at all (no plane's
+/// `allowed_<root term>`, the lifted `plane` is `None`) holds none, so the key reaches nothing until
+/// it is granted. It is stored scoped and empty, never unscoped.
+fn deny_by_default(plane: &mut Option<Vec<busbar_contract::records::ScopeRef>>) {
+    plane.get_or_insert_with(Vec::new);
+}
 
+impl CreateKeyReq {
     /// Whether this mint asks for an issued credential beside the token.
     fn issues_credential(&self) -> bool {
         !self.issue.is_empty()
@@ -163,14 +157,10 @@ impl CreateKeyReq {
             || self.parent.is_some()
             || self.audience.is_some()
             || self.issues_credential()
-            || has_plane_grants
-            || self
-                .allowed_pools
-                .as_ref()
-                .is_some_and(|list| !list.is_empty());
+            || has_plane_grants;
         if mixed {
             return Err(
-                "an `admin` key carries no other grant: no group, audience, member-set or plane grant, and no issued credential"
+                "an `admin` key carries no other grant: no group, audience or plane grant, and no issued credential"
                     .into(),
             );
         }
@@ -405,6 +395,27 @@ fn parse_key_if_match(
     }
 }
 
+/// The ETag basis member stating that a key holds no grant list at all (`allowed_scopes` is `None`).
+const UNSCOPED: &str = "unscoped";
+
+/// The grants `k` states, each kind under its plane's grant name `allowed_<root term>` (the kinds of
+/// one plane share it, each item stated once, in the key's order), every plane alike, a plane's
+/// member sets among them. A kind no loaded plane declares has no name to state.
+fn stated_grants(k: &VirtualKey) -> std::collections::BTreeMap<String, Vec<&str>> {
+    let mut by_field: std::collections::BTreeMap<String, Vec<&str>> =
+        std::collections::BTreeMap::new();
+    for s in k.allowed_scopes.iter().flatten() {
+        let Some(field) = busbar_kernel::plane_grants::grant::grant_field(&s.kind) else {
+            continue;
+        };
+        let values = by_field.entry(field).or_default();
+        if !values.contains(&s.value.as_str()) {
+            values.push(s.value.as_str());
+        }
+    }
+    by_field
+}
+
 /// The ETag hashes the STORED row, never the view (ADMIN-API-1.6 4.2): today's `key_meta` body
 /// plus the stored fields 1.6 added, each omitted while it holds its default, so a key minted
 /// under 1.5.5 keeps its ETag value. The derived and foreign fields (`etag`, `state`,
@@ -412,44 +423,21 @@ fn parse_key_if_match(
 /// denylist sync cannot move it; a rename or a rotation does. `origin` is fixed at import and is
 /// not hashed either, so a migrated key keeps the ETag it had.
 fn etag_basis(k: &VirtualKey) -> Value {
-    // The member set grant is the scopes of core's member set kind, read from the grant
-    // declarations (`busbar_kernel::endpoints::core_table_kind`), never spelled here.
-    let set_kind = busbar_kernel::endpoints::core_table_kind();
     let mut meta = json!({
         "id": k.id,
         "name": k.name,
-        "allowed_pools": k.allowed_scopes.as_ref().map(|list| {
-            list.iter()
-                .filter(|s| s.kind == set_kind)
-                .map(|s| s.value.as_str())
-                .collect::<Vec<_>>()
-        }),
         "group": k.group,
         "enabled": k.enabled,
         "created_at": k.created_at,
         "labels": k.labels,
     });
-
-    let mut by_kind: std::collections::BTreeMap<String, Vec<&str>> =
-        std::collections::BTreeMap::new();
-    for s in k
-        .allowed_scopes
-        .iter()
-        .flatten()
-        .filter(|s| s.kind != set_kind)
-    {
-        // Each kind under its plane's grant name, `allowed_<root term>`: the kinds of one plane
-        // share it, each item stated once. A kind no loaded plane declares has no name to state.
-        let Some(field) = busbar_kernel::plane_grants::grant::grant_field(&s.kind) else {
-            continue;
-        };
-        let values = by_kind.entry(field).or_default();
-        if !values.contains(&s.value.as_str()) {
-            values.push(s.value.as_str());
-        }
-    }
-    for (field, values) in by_kind {
+    for (field, values) in stated_grants(k) {
         meta[field] = json!(values);
+    }
+    // A key that states no grant list at all is not the key scoped to nothing: the basis says so,
+    // so the two never share an ETag. Never served (`key_meta` states it as `null` grants).
+    if k.allowed_scopes.is_none() {
+        meta[UNSCOPED] = json!(true);
     }
     let stored: [(&str, Option<Value>); 8] = [
         // The audience a key is bound to; omitted (never `null`) on a plain key.
@@ -495,6 +483,7 @@ fn key_etag(k: &VirtualKey) -> String {
 /// belong to [`key_view`], which reads what the row cannot say.
 fn key_meta(k: &VirtualKey) -> Value {
     let mut meta = etag_basis(k);
+    fill_grants(&mut meta, k);
     for field in [
         "expires_at",
         "deleted_at",
@@ -515,6 +504,23 @@ fn key_meta(k: &VirtualKey) -> Value {
     };
     meta["etag"] = json!(key_etag(k));
     meta
+}
+
+/// The view's grants: every grant field a loaded plane names (`allowed_<root term>`), each the key's
+/// list of that grant, `[]` where a scoped key holds none of it, `null` on a key that states no grant
+/// list at all. The basis's unscoped marker is not served.
+fn fill_grants(meta: &mut Value, k: &VirtualKey) {
+    if let Value::Object(fields) = meta {
+        fields.remove(UNSCOPED);
+    }
+    for field in busbar_kernel::plane_grants::grant::grant_fields() {
+        if meta.get(&field).is_none() {
+            meta[field] = match k.allowed_scopes {
+                Some(_) => json!([]),
+                None => Value::Null,
+            };
+        }
+    }
 }
 
 /// The shape an issued credential mints with (IF §12.8): the declaring auth plugin's D_ISSUED_SHAPE, read from
@@ -596,12 +602,8 @@ async fn key_view_of(
 
 /// The one spelling of "every item of this kind" in a grant is `["*"]` (GRANT-SCOPE rule 3): `*`
 /// is legal only as the sole member of one kind's list, and no item of any kind is named `*`.
-/// `primary` is the primary member-set grant's member, `plane` every plane grant
-/// (`allowed_<root term>`) member.
-fn wildcard_refusal(
-    primary: Option<&[String]>,
-    plane: Option<&[busbar_contract::records::ScopeRef]>,
-) -> Option<String> {
+/// `plane` is every grant field's (`allowed_<root term>`) lifted scopes, every plane alike.
+fn wildcard_refusal(plane: Option<&[busbar_contract::records::ScopeRef]>) -> Option<String> {
     let mut by_kind: std::collections::BTreeMap<&str, Vec<&str>> =
         std::collections::BTreeMap::new();
     for scope in plane.into_iter().flatten() {
@@ -610,10 +612,8 @@ fn wildcard_refusal(
             .or_default()
             .push(scope.value.as_str());
     }
-    let primary = primary.map(|list| list.iter().map(String::as_str).collect::<Vec<_>>());
-    primary
-        .iter()
-        .chain(by_kind.values())
+    by_kind
+        .values()
         .any(|list| list.len() > 1 && list.contains(&"*"))
         .then(|| {
             "`*` stands alone: `[\"*\"]` grants every item of one kind, and no item is named `*`"
@@ -621,7 +621,7 @@ fn wildcard_refusal(
         })
 }
 
-fn lift_plane_grants(
+pub(crate) fn lift_plane_grants(
     body: Value,
 ) -> Option<(Value, Option<Vec<busbar_contract::records::ScopeRef>>)> {
     let Value::Object(mut fields) = body else {
@@ -655,6 +655,13 @@ fn lift_plane_grants(
                 });
             }
         }
+    }
+    // One canonical order (kind, then item), whatever order the body stated them in: two mints of
+    // the same scopes store the same bytes, hash to the same ETag and admit alike.
+    if let Some(list) = plane.as_mut() {
+        list.sort_by(|a, b| {
+            (a.kind.as_str(), a.value.as_str()).cmp(&(b.kind.as_str(), b.value.as_str()))
+        });
     }
     Some((Value::Object(fields), plane))
 }
@@ -1258,7 +1265,7 @@ async fn create_key_owned(
                 .ok()
                 .map(|req| (req, plane))
         });
-    let (mut req, plane_scopes) = match parsed {
+    let (req, mut plane_scopes) = match parsed {
         Some(req) => req,
         None => {
             diag_debug!(
@@ -1282,7 +1289,7 @@ async fn create_key_owned(
         );
     }
 
-    if let Some(message) = wildcard_refusal(req.allowed_pools.as_deref(), plane_scopes.as_deref()) {
+    if let Some(message) = wildcard_refusal(plane_scopes.as_deref()) {
         return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
     }
 
@@ -1308,9 +1315,9 @@ async fn create_key_owned(
         if !full {
             return key_effect_forbidden(who);
         }
-        req.allowed_pools = Some(Vec::new());
+        plane_scopes = Some(Vec::new());
     }
-    req.deny_by_default(plane_scopes.is_some());
+    deny_by_default(&mut plane_scopes);
 
     if req.name.len() > MAX_KEY_NAME_LEN {
         return key_err(
@@ -1378,13 +1385,9 @@ async fn create_key_owned(
 
     let requested_binding_mode = busbar_kernel::governance::SELF_KEY_BINDING_MODE_APP;
 
-    let requested_scopes = busbar_kernel::governance::grant_scopes([
-        busbar_kernel::governance::member_set_grant(req.allowed_pools.clone()),
-        plane_scopes.clone(),
-    ]);
     let mint_req = MintRequest::new(
         caller_roles,
-        requested_scopes.as_deref(),
+        plane_scopes.as_deref(),
         requested_ttl,
         explicit,
         Some(requested_binding_mode),
@@ -1393,8 +1396,6 @@ async fn create_key_owned(
         Ok(ttl) => now.saturating_add(ttl),
         Err(msg) => return key_err(who, &AdminError::Validation(msg), Cond::KeyExpiryFields),
     };
-
-    let set_grant = req.allowed_pools;
 
     if req.group.is_none() && req.parent.is_some() {
         return key_err(
@@ -1430,7 +1431,6 @@ async fn create_key_owned(
 
     let spec = NewKeySpec {
         name: req.name,
-        allowed_pools: set_grant,
         plane_scopes,
         group: req.group.clone(),
         labels: req.labels,
@@ -1723,6 +1723,13 @@ async fn create_key_owned(
 /// A single `Option<T>` could not tell absent from present-null, so a binding could never be
 /// cleared once set. `enabled` is a plain `Option<bool>` (a bool has no clear state). The 1.4.x
 /// cap fields (`rpm_limit`/`tpm_limit`/`max_budget_cents`) are GONE: limits live on the group.
+///
+/// Grants are each loaded plane's `allowed_<root term>` (a plane's member sets among the kinds it
+/// grants), lifted from the body before it is read here: each stated field replaces the key's grant
+/// of every kind its plane declares, by the mint's rules (a list = those items, `["*"]` alone = every
+/// item, `[]` = none); a kind not stated keeps its grant, except on a key minted with no grant at
+/// all, which is then held deny-by-default like a mint stating only these kinds. A field naming no
+/// loaded plane's grant is an unknown member and refuses the body.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
@@ -1734,12 +1741,6 @@ pub(crate) struct UpdateKeyReq {
     #[serde(default, deserialize_with = "double_option")]
     #[cfg_attr(feature = "openapi-schema", schemars(with = "Option<String>"))]
     group: Option<Option<String>>,
-    /// Replace the key's member-set grant, by the mint's rules: a list = those sets, `["*"]`
-    /// alone = every set, `[]` = none. Each `allowed_<root term>` a loaded plane declares replaces
-    /// that kind's grant the same way; a kind not stated keeps its grant, except on a key minted with
-    /// no grant at all, which is then held deny-by-default like a mint stating only these kinds.
-    #[serde(default)]
-    allowed_pools: Option<Vec<String>>,
     /// Replace the key's labels (the whole map), by the mint's label rules.
     #[serde(default)]
     labels: Option<std::collections::BTreeMap<String, String>>,
@@ -1750,18 +1751,22 @@ pub(crate) struct UpdateKeyReq {
     expires_at: Option<Option<u64>>,
 }
 
-/// The grant kinds a PATCH body states (a non-null primary member-set grant or plane
-/// `allowed_<term>`), each to be replaced whole, an empty list included.
+/// The grant kinds a PATCH body states (each non-null plane grant `allowed_<root term>`: every
+/// kind its plane declares), each to be replaced whole, an empty list included. The same reading
+/// [`lift_plane_grants`] lifts by, so a stated kind is replaced by exactly the scopes lifted for it.
 fn stated_grant_kinds(body: &Value) -> Vec<String> {
     let Value::Object(fields) = body else {
         return Vec::new();
     };
-    let mut kinds = Vec::new();
+    let mut kinds: Vec<String> = Vec::new();
     for (field, _) in fields.iter().filter(|(_, value)| !value.is_null()) {
-        if field == "allowed_pools" {
-            kinds.push(busbar_kernel::endpoints::core_table_kind().to_string());
-        } else if let Some(plane) = busbar_kernel::governance::plane_grant_kinds(field) {
-            kinds.extend(plane);
+        for kind in busbar_kernel::governance::plane_grant_kinds(field)
+            .into_iter()
+            .flatten()
+        {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
         }
     }
     kinds
@@ -1770,7 +1775,9 @@ fn stated_grant_kinds(body: &Value) -> Vec<String> {
 /// A key's grants, labels and expiry as its view states them: what a `key.patch` audit row
 /// carries before and after.
 fn grant_view(k: &VirtualKey) -> Value {
-    let Value::Object(basis) = etag_basis(k) else {
+    let mut view = etag_basis(k);
+    fill_grants(&mut view, k);
+    let Value::Object(basis) = view else {
         return Value::Null;
     };
     Value::Object(
@@ -1877,7 +1884,7 @@ async fn update_key_owned(
         /// caller's mint-policy ceiling).
         Refused(String, Cond),
     }
-    if let Some(message) = wildcard_refusal(req.allowed_pools.as_deref(), plane_scopes.as_deref()) {
+    if let Some(message) = wildcard_refusal(plane_scopes.as_deref()) {
         return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
     }
     if let Some(Err(msg)) = req.labels.as_ref().map(validate_mint_labels) {
@@ -1924,7 +1931,6 @@ async fn update_key_owned(
         let UpdateKeyReq {
             enabled,
             group,
-            allowed_pools: set_grant,
             labels,
             expires_at,
         } = req;
@@ -1992,20 +1998,13 @@ async fn update_key_owned(
                         .filter(|scope| !stated_kinds.contains(&scope.kind))
                         .cloned()
                         .collect();
-                    list.extend(
-                        busbar_kernel::governance::grant_scopes([
-                            busbar_kernel::governance::member_set_grant(set_grant),
-                            plane_scopes,
-                        ])
-                            .into_iter()
-                            .flatten(),
-                    );
+                    list.extend(plane_scopes.into_iter().flatten());
                     list
                 });
                 if let Some(list) = allowed_scopes.as_deref() {
                     if before.admin.is_some() && !list.is_empty() {
                         return Ok(UpdateOutcome::Refused(
-                            "an `admin` key carries no other grant: no member-set or plane grant".into(),
+                            "an `admin` key carries no other grant: no plane grant".into(),
                             Cond::MalformedBody,
                         ));
                     }
@@ -2812,3 +2811,7 @@ mod applied_key_outcomes;
 #[cfg(test)]
 #[path = "tests/key_answer_wipe_tests.rs"]
 mod key_answer_wipe_tests;
+
+#[cfg(test)]
+#[path = "tests/key_grant_generated_tests.rs"]
+mod key_grant_generated_tests;

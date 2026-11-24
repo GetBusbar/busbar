@@ -185,7 +185,6 @@ async fn test_admin_v1_patch_no_op_on_an_already_counted_key_is_not_an_admission
         gov.mint_signed_async(
             NewKeySpec {
                 name: name.to_string(),
-                allowed_pools: None,
                 group: Some("capped".to_string()),
                 labels: Default::default(),
                 ..Default::default()

@@ -231,16 +231,11 @@ pub fn grant_kind_in<'d>(
     grant_kinds_in(planes, field).and_then(|kinds| kinds.first().copied())
 }
 
-/// The member set grant every build reads (`allowed_pools`, kind `pool`): the one grant 1.5.5 had, held
-/// by the contract's own record shapes ([`ScopeRef::set`]), so it is named whatever plane is
-/// loaded.
-const POOL_PLANE: (&str, &[&str]) = ("pools", &["pool"]);
-
-/// The grant field of the one grant every build reads ([`POOL_PLANE`]): the field a 1.5.5 grant
-/// list (a role binding's or a mint ceiling's) is written under.
+/// The grant field of the plane whose root term is `term`: `allowed_<term>`, the term exactly as the
+/// plane states it. An empty term names no field.
 #[must_use]
-pub fn carried_grant_field() -> String {
-    format!("{GRANT_FIELD_PREFIX}{}", POOL_PLANE.0)
+pub fn grant_field_of_term(term: &str) -> Option<String> {
+    (!term.is_empty()).then(|| format!("{GRANT_FIELD_PREFIX}{term}"))
 }
 
 /// The root terms the loaded plane images describe, each with the scope kinds its routes state and
@@ -282,25 +277,61 @@ pub fn declare_root_term<'a>(term: &str, kinds: impl IntoIterator<Item = &'a str
     }
 }
 
-/// The loaded planes' declarations, `(root term, scope kinds)`: the member set grant, the registered
-/// planes, then the planes the loaded images describe.
+/// The loaded planes' declarations, `(root term, scope kinds)`: the registered planes, then the planes
+/// the loaded images describe. Core adds none of its own: with no plane loaded, no field names a grant.
 fn declared_planes() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
     let described = DESCRIBED
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    std::iter::once(POOL_PLANE)
-        .chain(
-            crate::plane_driver::registry::plane_decls()
-                .iter()
-                .map(|decl| {
-                    (
-                        decl.declaration.config_section,
-                        decl.declaration.scope_kinds,
-                    )
-                }),
-        )
+    crate::plane_driver::registry::plane_decls()
+        .iter()
+        .map(|decl| {
+            (
+                decl.declaration.config_section,
+                decl.declaration.scope_kinds,
+            )
+        })
         .chain(described)
+}
+
+/// Every grant field a loaded plane names (`allowed_<root term>` of each plane declaring a kind), once
+/// each, in declaration order: the grants a key view states, `[]` where the key holds none of them.
+#[must_use]
+pub fn grant_fields() -> Vec<String> {
+    let mut fields: Vec<String> = Vec::new();
+    for (term, kinds) in declared_planes() {
+        if kinds.is_empty() {
+            continue;
+        }
+        if let Some(field) = grant_field_of_term(term) {
+            if !fields.contains(&field) {
+                fields.push(field);
+            }
+        }
+    }
+    fields
+}
+
+/// The kinds the fallback plane's grant grants (`allowed_<its root term>`): the kinds core's own member
+/// set table is granted under. The fallback plane is the one [`fallback_key`] names; with no plane
+/// registered, the first plane a loaded image describes. `None` with no plane loaded at all: then no
+/// member set of core's table can be granted.
+///
+/// [`fallback_key`]: crate::plane_driver::dispatch::fallback_key
+#[must_use]
+pub fn fallback_grant_kinds() -> Option<&'static [&'static str]> {
+    let term = match crate::plane_driver::registry::plane_decl_for(
+        crate::plane_driver::dispatch::fallback_key(),
+    ) {
+        Some(decl) => decl.declaration.config_section,
+        None => DESCRIBED
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .first()
+            .map(|(term, _)| *term)?,
+    };
+    grant_kinds(&grant_field_of_term(term)?)
 }
 
 /// [`grant_field_in`] over the loaded planes: the one place a grant field is named.

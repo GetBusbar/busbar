@@ -53,6 +53,7 @@ fn issued_token(aud: &str, held: &str) -> String {
 /// `keys`. `audience`: the resource the route is bound to. `bound_read`: the issued scope `read` is
 /// bound under the reserved name to the pool the route selects.
 fn issued_route(keys: bool, audience: Option<&str>, bound_read: bool) -> Fixture {
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let issuer = crate::issuer::issuer_seam_tests::owner();
     let mut f = fixture_editing(true, true, Vec::new(), false, |app| {
         app.public_url = Some(PUBLIC_URL.into());
@@ -63,11 +64,13 @@ fn issued_route(keys: bool, audience: Option<&str>, bound_read: bool) -> Fixture
                 BTreeMap::from([(
                     "read".into(),
                     crate::config::RoleBindingCfg {
-                        allowed_pools: Some(vec!["chat".into()]),
                         group: Some("g".into()),
                         admin_scope: None,
                         verbs: None,
-                        plane_grants: BTreeMap::new(),
+                        plane_grants: BTreeMap::from([(
+                            "allowed_pools".into(),
+                            vec!["chat".into()],
+                        )]),
                     },
                 )]),
             );

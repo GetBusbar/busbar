@@ -159,12 +159,12 @@ pub(crate) fn lane_body(snap: busbar_kernel::store::LaneSnapshot, t: u64) -> Val
 }
 
 /// The grant kind of core's own member set table (`governance::set_allowed`): the first kind the
-/// carried grant field grants ([`grant::carried_grant_field`](crate::plane_grants::grant::carried_grant_field)),
-/// read from the grant declarations, never spelled here. The kind a catalog judges with where no seat
-/// declares a walk kind; empty (judging nothing) where no declaration names the field.
+/// fallback plane's grant grants ([`grant::fallback_grant_kinds`](crate::plane_grants::grant::fallback_grant_kinds)),
+/// read from the declarations, never spelled here. The kind a catalog judges with where no seat
+/// declares a walk kind; empty (judging nothing, so granting nothing) where no plane is loaded.
 #[must_use]
 pub fn core_table_kind() -> &'static str {
-    crate::plane_grants::grant::grant_kinds(&crate::plane_grants::grant::carried_grant_field())
+    crate::plane_grants::grant::fallback_grant_kinds()
         .and_then(|kinds| kinds.first().copied())
         .unwrap_or("")
 }

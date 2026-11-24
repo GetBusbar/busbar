@@ -1507,37 +1507,23 @@ pub(crate) fn grant_union(
     Some(union)
 }
 
-/// A key's whole grant: every stated grant list (the member set grant, [`member_set_grant`], and
-/// each plane's `allowed_<root term>` scopes), in order; `None` only when no list is stated.
-pub fn grant_scopes(
-    grants: impl IntoIterator<Item = Option<Vec<busbar_contract::records::ScopeRef>>>,
-) -> Option<Vec<busbar_contract::records::ScopeRef>> {
-    crate::off_path::governance::state::mod_grant_scopes(grants)
-}
-
-/// The member sets a key or binding states under the carried grant field, as scopes of core's
-/// member set kind ([`crate::endpoints::core_table_kind`]); `None` when it states none.
-pub fn member_set_grant(
-    member_sets: Option<Vec<String>>,
-) -> Option<Vec<busbar_contract::records::ScopeRef>> {
-    crate::off_path::governance::state::member_set_scopes(member_sets)
-}
-
 // Read only off the request path, by configuration parse and validation and the admin mint.
 pub use crate::off_path::governance::state::plane_grant_kinds;
 
-/// Whether `field` has the shape of a plane grant: `allowed_` and a nonempty root term, other than
-/// the grant field of core's own member set table (`allowed_<core_table_kind()>s`, a named field
-/// wherever it is accepted). What a configuration parse holds before any plane is loaded; whether a
+/// Whether `field` has the shape of a plane grant: `allowed_` and a nonempty root term. Every grant
+/// is one (a plane's member sets are granted under its generated field like its other kinds): no
+/// field is core's own. What a configuration parse holds before any plane is loaded; whether a
 /// loaded plane's root term is named is validation's to say ([`plane_grant_kinds`]).
 pub fn is_plane_grant_field(field: &str) -> bool {
-    field.strip_prefix("allowed_").is_some_and(|term| {
-        !term.is_empty() && term.strip_suffix('s') != Some(crate::endpoints::core_table_kind())
-    })
+    field
+        .strip_prefix("allowed_")
+        .is_some_and(|term| !term.is_empty())
 }
 
+/// Whether a loaded plane declares `kind` (a registered plane's scope kind, or a kind a mounted or
+/// described plane states). No kind is core's own, so none is excluded.
 pub fn plane_declares_kind(kind: &str) -> bool {
-    kind != crate::endpoints::core_table_kind()
+    !kind.is_empty()
         && (crate::plane_driver::registry::scope_kind_index(kind).is_some()
             || crate::plane_driver::port_routes::kind_stated(kind))
 }
@@ -2545,13 +2531,10 @@ pub mod signing;
 #[derive(Default)]
 pub struct NewKeySpec {
     pub name: String,
-    /// Grants on core's own member set table, with the intent carried intact: `None` = the mint
-    /// body OMITTED this field = ALL member sets; `Some(list)` = exactly those; `Some([])` = NONE.
-    pub allowed_pools: Option<Vec<String>>,
-    /// Plane-kind grants (`allowed_<root term>` at mint, W9): `None` = the mint named no plane-kind
-    /// field; `Some(list)` = it named at least one (the list possibly empty). Combined with
-    /// the member set grant above by [`grant_scopes`]: naming any grant field makes the key's grant exactly
-    /// the scopes named, across every kind.
+    /// The key's grant, every kind alike (each plane's `allowed_<root term>` at mint, a plane's member
+    /// sets among them): `None` = the mint named no grant field, and the key is stored unscoped;
+    /// `Some(list)` = it named at least one (the list possibly empty), and the key's grant is exactly
+    /// the scopes named, across every kind (`Some([])` = none).
     pub plane_scopes: Option<Vec<busbar_contract::records::ScopeRef>>,
     /// Optional `groups:` binding (validated to exist at mint).
     pub group: Option<String>,

@@ -352,13 +352,17 @@ async fn a_ticket_runs_under_what_its_issuer_holds_now() {
     let ticket = rig.mint("alice", &key, TICKET_DOOR).await;
     // The operator narrowed the key after the mint.
     let mut narrowed = (*key).clone();
-    narrowed.allowed_scopes = Some(vec![busbar_contract::records::ScopeRef::set("small")]);
+    narrowed.allowed_scopes = Some(vec![busbar_contract::records::ScopeRef::of(
+        "pool", "small",
+    )]);
     rig.book.put(narrowed);
     let (arrived, _request, _owner) = rig.arrive(1, bearer(&ticket)).await;
     let authorization = arrived.unwrap().complete().await.unwrap();
     assert_eq!(
         authorization.key().allowed_scopes,
-        Some(vec![busbar_contract::records::ScopeRef::set("small")]),
+        Some(vec![busbar_contract::records::ScopeRef::of(
+            "pool", "small"
+        )]),
         "the request runs under the standing key, never the one the ticket remembers"
     );
 }

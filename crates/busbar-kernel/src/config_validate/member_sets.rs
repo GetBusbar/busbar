@@ -63,12 +63,16 @@ fn named_group<'a>(plan: &'a CatalogPlan, name: &str) -> Option<&'a MemberSetCfg
     matches!(set.kind, RouteKind::NamedMemberSet(_)).then_some(&set.config)
 }
 
-/// Whether any plane holds a named member set `name`: what a `groups:` budget's scope may name.
-pub(super) fn named_group_exists(cfg: &RootCfg, name: &str) -> bool {
+/// Whether a plane declaring scope kind `kind` holds a named member set `name`: what a `groups:`
+/// limit written `{ <kind>: <name> }` (and its `downgrade_to: <name>`) may name. A set of a plane
+/// that does not declare `kind` is not one such a limit can be scoped to.
+pub(super) fn named_group_exists(cfg: &RootCfg, kind: &str, name: &str) -> bool {
     cfg.grammar.provider_catalogs().is_some_and(|catalogs| {
-        catalogs
-            .values()
-            .any(|plan| named_group(plan, name).is_some())
+        catalogs.iter().any(|(instance, plan)| {
+            crate::plane_driver::registry::plane_decl_for(instance)
+                .is_some_and(|decl| decl.scope_kinds.iter().any(|k| *k == kind))
+                && named_group(plan, name).is_some()
+        })
     })
 }
 

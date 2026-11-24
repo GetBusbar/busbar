@@ -18,7 +18,6 @@ use busbar_contract::member_set::{
     MEMBER_NAME_KEY as NAME_KEY, MEMBER_TIER_KEY as TIER_KEY, SET_MEMBERS_KEY as MEMBERS_KEY,
     SET_MEMBER_GRANTED_KEY as GRANTED_KEY,
 };
-use busbar_contract::section::RESERVED_POOLS_KEY as RESERVED_SETS_KEY;
 
 use crate::governance::PLANE_LANE_SEP;
 use crate::plane_driver::port_egress::SeatMemberSet;
@@ -227,8 +226,7 @@ const FALLBACK_KEY: &str = "fallback_set";
 /// THE ONE READER of a plane's member groups (ONE-PATH step 5, every plane alike; D_GROUP_PATH).
 /// `block` is the plane's whole root block, `group_paths` its D_GROUP_PATH pointers and
 /// `upstream_paths` its D_UPSTREAM_PATH pointers (RFC 6901, each ending in its only `*`). A plane
-/// that declares no group path keeps its groups under the block's reserved member-set word
-/// ([`RESERVED_SETS_KEY`]).
+/// that declares no group path has no member groups.
 ///
 /// At each path, an entry that writes `members` is a group; any other entry is the plane's own
 /// setting, as is the key leading to the plane's registrations and, at the block's top level, each
@@ -266,8 +264,7 @@ pub fn declared_groups_in(
 }
 
 /// THE ONE LOCATOR of a plane's member groups: every group entry at the plane's D_GROUP_PATH
-/// pointers (the block's reserved member-set word, [`RESERVED_SETS_KEY`], when it states none),
-/// as `(name, where, entry)`, in written order. [`declared_groups`] reads each with the section
+/// pointers (none when it states none: core holds no set key of its own), as `(name, where, entry)`, in written order. [`declared_groups`] reads each with the section
 /// walk's reader; a plane whose members the provider catalog resolves has each read with core's
 /// group grammar (ROOT-TERM-CUT G4). Which entries are groups is decided here once for both.
 ///
@@ -290,18 +287,14 @@ pub fn group_entries<'b>(
             || crate::config::prepass::PLANE_RATE_CARD_KEYS.contains(&name)
             || [PLANE_ROUTES_KEY, PLANE_INSECURE_TRANSPORT_KEY].contains(&name)
     };
-    let parents = if group_paths.is_empty() {
-        vec![vec![RESERVED_SETS_KEY.to_owned()]]
-    } else {
-        group_paths
-            .iter()
-            .map(|pointer| {
-                pointer_parent(pointer).ok_or_else(|| {
-                    format!("group path `{pointer}` is no RFC 6901 pointer ending in its only `*`")
-                })
+    let parents = group_paths
+        .iter()
+        .map(|pointer| {
+            pointer_parent(pointer).ok_or_else(|| {
+                format!("group path `{pointer}` is no RFC 6901 pointer ending in its only `*`")
             })
-            .collect::<Result<Vec<_>, _>>()?
-    };
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let registrations: Vec<Vec<String>> = upstream_paths
         .iter()
         .filter_map(|pointer| pointer_parent(pointer))
@@ -420,7 +413,10 @@ fn declared_group(
             .get(NAME_KEY)
             .or_else(|| member_noun.and_then(|noun| member.get(noun)))
             .and_then(Value::as_str)
-            .ok_or_else(|| format!("member {at} names no entry (expected `{NAME_KEY}`)"))?;
+            .ok_or_else(|| match member_noun.filter(|noun| *noun != NAME_KEY) {
+                Some(noun) => format!("member {at} names no entry: write `{NAME_KEY}` or `{noun}`"),
+                None => format!("member {at} names no entry: write `{NAME_KEY}`"),
+            })?;
         let tier = match member.get(TIER_KEY) {
             None => None,
             // A word is the member's label for hooks (docs/configuration.md, `tier`: the 1.5.5

@@ -134,7 +134,7 @@ async fn the_remaining_count_of_each_unit_budget_is_carried_split_hard_and_finis
         &counts(&[("widgets", 1_000)]),
         NOW,
     );
-    let remaining = g.session_budget_remaining(&cm, &k, NOW, "");
+    let remaining = g.session_budget_remaining(&cm, &k, NOW, "", "");
     assert_eq!(remaining.hard, None, "no money budget on the chain");
     assert_eq!(remaining.finish, None);
     assert_eq!(
@@ -156,7 +156,7 @@ async fn a_unit_budget_past_its_cap_has_none_left_and_a_chain_without_one_carrie
     let cm = rates(&[format!("{{ budget: 10, of: {SUM}, per: month }}")]);
     let k = key("vk_blive_remaining_dry");
     g.record_usage(&cm, &k, "", &lane(PLANE), &counts(&[("gadgets", 25)]), NOW);
-    let remaining = g.session_budget_remaining(&cm, &k, NOW, "");
+    let remaining = g.session_budget_remaining(&cm, &k, NOW, "", "");
     assert_eq!(remaining.units.len(), 1);
     assert_eq!(
         remaining.units[0].hard,
@@ -165,7 +165,7 @@ async fn a_unit_budget_past_its_cap_has_none_left_and_a_chain_without_one_carrie
     );
 
     let money_only = rates(&["{ budget: 1, per: month }".to_string()]);
-    let remaining = g.session_budget_remaining(&money_only, &k, NOW, "");
+    let remaining = g.session_budget_remaining(&money_only, &k, NOW, "", "");
     assert!(remaining.units.is_empty(), "money is never a unit budget");
     assert!(remaining.hard.is_some(), "the money figure is unchanged");
     assert_eq!(SessionRemaining::default().units.len(), 0);

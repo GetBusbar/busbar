@@ -1394,7 +1394,7 @@ diagnostics! {
 
     CONFIG_MEMBER_SET_MEMBERS_INVALID = 3105, Config, Fatal, "config-member-set-members-invalid", "1.6.0", false,
         "A member set's member list is invalid",
-        "A member set has no members, a member's `weight` is 0, a member's `attempt_timeout_ms` is 0 or above the 30-year ceiling, or a member names a registration that is not defined (or whose provider is not). A member set with no routable member answers every request with a misleading 503.",
+        "A member set has no members, a member written as a mapping names no entry (it writes neither `name` nor the plane's own word for one member), a member's `weight` is 0, a member's `attempt_timeout_ms` is 0 or above the 30-year ceiling, or a member names a registration that is not defined (or whose provider is not). A member set with no routable member answers every request with a misleading 503.",
         "Fix the member the message names under `<root term>.<set>.members:`: name a member registered at the plane's declared member path, use a weight of at least 1 and a positive timeout, or remove the set."
         => config_member_set_members_invalid(detail) "{detail}",
         example "<root term>:\n  default:\n    members: [first, secnod]   # typo",
@@ -1567,12 +1567,12 @@ diagnostics! {
         detail "provider 'example-provider' has unknown protocol 'alpah': must be one of: alpha, beta";
 
     CONFIG_PLANE_MEMBER_SET_INVALID = 3127, Config, Fatal, "config-plane-pool-invalid", "1.6.0", false,
-        "A plane section's failover member set is invalid",
-        "A failover member set inside a plane section (at the set path the plane declares) cannot fail over as written: it has fewer than two members or more than the breaker's lane table holds, it shares its name with a registration, it names a member twice, a member belongs to another plane or is not defined, a member sits in two member sets, or a `repeatable:` entry is empty.",
-        "Fix the member set the message names: list two or more distinct members defined in the same plane section, give the set its own name, and keep each registration in at most one member set."
+        "A plane section's member set is invalid",
+        "A member set in a plane section (at a set path the plane declares) is not one its walk can be built from: under a set key the plane declared, the key holds no map of named sets, a set is no map, writes no `members:` list, has a `member_granted` that is neither true nor false, or a `breaker:` block with a field the breaker does not have; a member's `tier` is neither a word nor an unsigned integer that fits u32; one set name is held by two of the plane's set paths; a set writes a key core does not read and the plane's schema does not state; a set writes `hooks:`, which no section set honours; or a set shares its name with a registration of the section, or a member is another plane's registration or no registration of the section.",
+        "Fix the member set the message names: write it under the set path the plane declares as `<name>: { members: [..] }`, name only members registered in the same plane section, give the set its own name, and attach ordering and gating hooks through the section's `hooks:`."
         => config_plane_member_set_invalid(detail) "{detail}",
-        example "<root term>:\n  <set path>:\n    search: { members: [only-one] }",
-        detail "<root term>.search: a failover <set noun> needs at least TWO members (it has 1). A <set noun> with one member has nowhere to fail over to, so it changes nothing; remove it or add the second registration";
+        example "<root term>:\n  <set key>:\n    search: { members: [missing] }",
+        detail "<root term>: member group `search`: member `missing` names no registration of the `<root term>:` section";
 
     CONFIG_PROVIDER_REFERENCE_UNKNOWN = 3128, Config, Fatal, "config-provider-reference-unknown", "1.6.0", false,
         "A reference names a provider that is not defined or speaks the wrong protocol",

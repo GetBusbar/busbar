@@ -25,8 +25,8 @@ pub struct ProviderPlane {
     /// core's member grammar and served by this plane alone (ROOT-TERM-CUT G4). Empty: the plane
     /// keeps none of its own.
     pub member_paths: Vec<String>,
-    /// Where the plane keeps its member sets in its block (D_GROUP_PATH; the walker's transitional
-    /// fallback when it states none), read by the one member-set reader for its own members.
+    /// Where the plane keeps its member sets in its block (D_GROUP_PATH; none when it states none),
+    /// read by the one member-set reader for its own members.
     pub group_paths: Vec<String>,
     /// The words an operator reads for the plane's member sets and members (its `noun.*` slots):
     /// every refusal and view of them is written in these.

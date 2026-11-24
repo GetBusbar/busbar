@@ -15,9 +15,11 @@ fn req<'a>(
     MintRequest::new(roles, scopes, ttl, explicit, None)
 }
 
-/// A ceiling's grant fields: `list` under the grant field of the one grant every build reads.
+/// A ceiling's grant fields: `list` under the grant of the plane whose root term is `pools` (kind
+/// `pool`, declared here as that plane's describe would).
 fn carried(list: Vec<String>) -> std::collections::BTreeMap<String, Vec<String>> {
-    std::collections::BTreeMap::from([(crate::plane_grants::grant::carried_grant_field(), list)])
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
+    std::collections::BTreeMap::from([("allowed_pools".to_string(), list)])
 }
 
 fn role_policy(role: &str, ceiling: RoleCeiling, block_max_ttl: Option<u64>) -> MintPolicy {
@@ -43,9 +45,9 @@ fn mint_ceiling_of_named_pools_refuses_a_grant_of_another_kind() {
         None,
     );
     let roles = vec!["app-admin".to_string()];
-    let pools = vec![ScopeRef::set("fast")];
+    let pools = vec![ScopeRef::of("pool", "fast")];
     let with_other = vec![
-        ScopeRef::set("fast"),
+        ScopeRef::of("pool", "fast"),
         ScopeRef {
             kind: "beta_server".to_string(),
             value: "fast".to_string(),
@@ -100,7 +102,7 @@ fn mint_ceiling_judges_every_scope_by_its_kind() {
         .expect_err("every grant under a capped ceiling is an over-ask");
     assert!(err.contains("allowed_<root term>"), "got: {err}");
 
-    let bad = vec![ScopeRef::set("slow")];
+    let bad = vec![ScopeRef::of("pool", "slow")];
     let err = policy
         .check_mint(&MintRequest::new(&roles, Some(&bad), DAY, true, None))
         .expect_err("a value outside the kind's cap is refused");
@@ -115,7 +117,7 @@ fn mint_ceiling_judges_every_scope_by_its_kind() {
 #[test]
 fn mint_ceiling_wildcard_is_only_the_sole_member() {
     let roles = vec!["app-admin".to_string()];
-    let any = vec![ScopeRef::set("anything"), ScopeRef::set("*")];
+    let any = vec![ScopeRef::of("pool", "anything"), ScopeRef::of("pool", "*")];
     let wildcard = role_policy(
         "app-admin",
         RoleCeiling {
@@ -152,18 +154,18 @@ fn mint_ceiling_wildcard_is_only_the_sole_member() {
         },
         None,
     );
-    let star = vec![ScopeRef::set("*")];
+    let star = vec![ScopeRef::of("pool", "*")];
     assert!(
         mixed
             .check_mint(&MintRequest::new(&roles, Some(&star), DAY, true, None))
             .is_err(),
         "a mixed list never widens to every item"
     );
-    let b = vec![ScopeRef::set("b")];
+    let b = vec![ScopeRef::of("pool", "b")];
     assert!(mixed
         .check_mint(&MintRequest::new(&roles, Some(&b), DAY, true, None))
         .is_err());
-    let a = vec![ScopeRef::set("a")];
+    let a = vec![ScopeRef::of("pool", "a")];
     assert!(mixed
         .check_mint(&MintRequest::new(&roles, Some(&a), DAY, true, None))
         .is_ok());
@@ -201,7 +203,7 @@ fn mint_ceiling_caps_a_plane_grant_written_under_its_own_field() {
         .check_mint(&req(&roles, Some(&outside), DAY, true))
         .expect_err("a value outside the plane grant's list is refused");
     assert!(err.contains("e05_server 'billing'"), "got: {err}");
-    let pools = vec![ScopeRef::set("fast")];
+    let pools = vec![ScopeRef::of("pool", "fast")];
     let err = policy
         .check_mint(&req(&roles, Some(&pools), DAY, true))
         .expect_err("a kind the ceiling does not grant is refused");
@@ -263,12 +265,15 @@ fn mint_ceiling_role_pool_subset_is_enforced() {
     );
     let roles = vec!["app-admin".to_string()];
 
-    let ok = vec![ScopeRef::set("growth")];
+    let ok = vec![ScopeRef::of("pool", "growth")];
     assert!(policy
         .check_mint(&req(&roles, Some(&ok), DAY, true))
         .is_ok());
 
-    let bad = vec![ScopeRef::set("growth"), ScopeRef::set("secret")];
+    let bad = vec![
+        ScopeRef::of("pool", "growth"),
+        ScopeRef::of("pool", "secret"),
+    ];
     let err = policy
         .check_mint(&req(&roles, Some(&bad), DAY, true))
         .expect_err("a pool outside the ceiling must be refused");

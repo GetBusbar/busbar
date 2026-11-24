@@ -139,9 +139,25 @@ struct Parsed {
 }
 
 fn parse<'a>(labels: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<Parsed> {
+    // The member set label's key is the word the plane named by the series' own `plane` label
+    // states, so each plane's phase series carries its own word (or none).
+    let mut pairs = [("", ""); 5];
+    let mut held = 0;
+    for pair in labels {
+        if held == pairs.len() {
+            return None;
+        }
+        pairs[held] = pair;
+        held += 1;
+    }
+    let pairs = &pairs[..held];
+    let member_set = pairs
+        .iter()
+        .find(|(name, _)| *name == "plane")
+        .and_then(|(_, plane)| crate::telemetry::MetricWords::of_plane(plane).member_set);
     parse_with_words(
-        labels,
-        crate::telemetry::metric_word(busbar_contract::plane::metric_labels::MEMBER_SET_LABEL),
+        pairs.iter().copied(),
+        member_set,
         crate::telemetry::producer_drive(),
     )
 }

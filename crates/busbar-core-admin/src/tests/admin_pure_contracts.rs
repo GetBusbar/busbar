@@ -140,36 +140,41 @@ fn a_wildcard_grant_stands_alone() {
         kind: kind.into(),
         value: value.into(),
     };
-    let star = vec!["*".to_string()];
-    let mixed = vec!["*".to_string(), "a".to_string()];
-    assert_eq!(super::wildcard_refusal(None, None), None);
-    assert_eq!(super::wildcard_refusal(Some(&star), None), None);
-    assert!(super::wildcard_refusal(Some(&mixed), None).is_some());
+    assert_eq!(super::wildcard_refusal(None), None);
+    assert_eq!(super::wildcard_refusal(Some(&[scope("zed", "*")])), None);
+    assert!(super::wildcard_refusal(Some(&[scope("zed", "*"), scope("zed", "a")])).is_some());
     assert_eq!(
-        super::wildcard_refusal(None, Some(&[scope("zed", "*"), scope("yak", "b")])),
+        super::wildcard_refusal(Some(&[scope("zed", "*"), scope("yak", "b")])),
         None
     );
-    assert!(super::wildcard_refusal(None, Some(&[scope("zed", "*"), scope("zed", "b")])).is_some());
+    assert!(super::wildcard_refusal(Some(&[scope("zed", "*"), scope("zed", "b")])).is_some());
 }
 
 /// ARCH-DECISIONS §7: a key minted with no `allowed_*` member reaches nothing. The mint stores it
 /// scoped and empty (never unscoped); a stated grant of any kind is kept as written.
 #[test]
 fn a_mint_with_no_grant_reaches_nothing() {
-    let req =
-        |body: serde_json::Value| -> super::CreateKeyReq { serde_json::from_value(body).unwrap() };
-    let mut bare = req(serde_json::json!({"name": "bare"}));
-    bare.deny_by_default(false);
-    assert_eq!(bare.allowed_pools, Some(Vec::new()));
+    let scope = |kind: &str, value: &str| busbar_contract::records::ScopeRef {
+        kind: kind.into(),
+        value: value.into(),
+    };
+    let mut bare = None;
+    super::deny_by_default(&mut bare);
+    assert_eq!(bare, Some(Vec::new()));
 
-    let mut other_kind = req(serde_json::json!({"name": "other"}));
-    other_kind.deny_by_default(true);
+    let mut empty = Some(Vec::new());
+    super::deny_by_default(&mut empty);
     assert_eq!(
-        other_kind.allowed_pools, None,
-        "another kind's grant scopes the key"
+        empty,
+        Some(Vec::new()),
+        "a stated `[]` stays scoped and empty"
     );
 
-    let mut all = req(serde_json::json!({"name": "all", "allowed_pools": ["*"]}));
-    all.deny_by_default(false);
-    assert_eq!(all.allowed_pools, Some(vec!["*".to_string()]));
+    let mut all = Some(vec![scope("zed", "*")]);
+    super::deny_by_default(&mut all);
+    assert_eq!(
+        all,
+        Some(vec![scope("zed", "*")]),
+        "a stated grant of any kind is kept as written"
+    );
 }

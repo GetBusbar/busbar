@@ -38,7 +38,7 @@ fn configured_resource(resource: Option<&str>) -> (RootCfg, CatalogPlan) {
         protocols: ["wire".to_owned()].into(),
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
         member_paths: vec!["/models/*".to_owned()],
-        group_paths: Vec::new(),
+        group_paths: vec!["/pools/*".to_owned()],
         words: busbar_contract::member_set::MemberSetWords {
             set: "pool",
             sets: "pools",

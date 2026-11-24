@@ -379,21 +379,31 @@ fn role_bindings_view(bindings: &super::RoleBindings) -> Value {
     json!(bindings
         .iter()
         .map(|(provider, roles)| {
-            (provider, roles.iter().map(|(role, binding)| {
-        let (verbs, verbs_state) = match binding.verb_grant() {
-            Some(Ok(super::VerbGrant::All)) => (json!("*"), "present"),
-            Some(Ok(super::VerbGrant::Named(names))) => (json!(names), "present"),
-            // A malformed value has no safe policy projection. Never copy arbitrary JSON here.
-            Some(Err(_)) => (Value::Null, "unavailable"),
-            None => (Value::Null, "absent"),
-        };
-        let mut view = json!({"allowed_pools": binding.allowed_pools, "group": binding.group,
+            (
+                provider,
+                roles
+                    .iter()
+                    .map(|(role, binding)| {
+                        let (verbs, verbs_state) = match binding.verb_grant() {
+                            Some(Ok(super::VerbGrant::All)) => (json!("*"), "present"),
+                            Some(Ok(super::VerbGrant::Named(names))) => (json!(names), "present"),
+                            // A malformed value has no safe policy projection. Never copy arbitrary JSON here.
+                            Some(Err(_)) => (Value::Null, "unavailable"),
+                            None => (Value::Null, "absent"),
+                        };
+                        let mut view = json!({"group": binding.group,
             "admin_scope": binding.admin_scope, "verbs": verbs, "verbs_state": verbs_state});
-        for (field, names) in &binding.plane_grants {
-            view[field] = json!(names);
-        }
-        (role, view)
-    }).collect::<BTreeMap<_, _>>())
+                        // Every loaded plane's grant field, `null` where the binding states none.
+                        for field in crate::plane_grants::grant::grant_fields() {
+                            view[field.as_str()] = Value::Null;
+                        }
+                        for (field, names) in &binding.plane_grants {
+                            view[field] = json!(names);
+                        }
+                        (role, view)
+                    })
+                    .collect::<BTreeMap<_, _>>(),
+            )
         })
         .collect::<BTreeMap<_, _>>())
 }

@@ -191,7 +191,7 @@ fn plane_owned(
                 protocols: ["dialect-a".to_owned(), "dialect-b".to_owned()].into(),
                 schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
                 member_paths: vec!["/models/*".to_owned()],
-                group_paths: Vec::new(),
+                group_paths: vec!["/pools/*".to_owned()],
                 words: busbar_contract::member_set::MemberSetWords {
                     set: "pool",
                     sets: "pools",
@@ -229,10 +229,8 @@ fn core_projects_no_models_or_pools_section_of_its_own() {
     // kernel-owned projection names neither, so it can never shadow a plane stating `pools`.
     let (cfg, _) = plane_owned("models:\n  m: {provider: p}\n");
     let sections = super::kernel_sections(&cfg).expect("projectable sections");
-    for key in [
-        busbar_contract::section::RESERVED_MODELS_KEY,
-        busbar_contract::section::RESERVED_POOLS_KEY,
-    ] {
+    // The llm plane's own words (its member key and its root term), spelled here by the test alone.
+    for key in ["models", "pools"] {
         assert!(sections.get(key).is_none(), "core projected `{key}`");
     }
 }
@@ -275,27 +273,55 @@ fn a_models_second_provider_entry_hands_its_protocol_to_the_plane() {
     );
 }
 
-/// A pool member written as a mapping that names no entry (`{weight: 3}`, no `model`) refuses the load,
-/// naming the pool and the member's position: it never vanishes and leaves the pool a smaller one.
+/// A pool member written as a mapping that names no entry (`{weight: 3}`, no `model`) refuses the load
+/// under the member-set members code, naming the pool, the member's position and the keys a member
+/// names its entry by: it never vanishes and leaves the pool a smaller one. The llm plane states
+/// `model` as its member noun, so a `{model: m}` member is named.
 #[test]
 fn pool_member_map_without_a_name_is_refused() {
+    let words = busbar_contract::member_set::MemberSetWords {
+        set: "pool",
+        sets: "pools",
+        member: "model",
+        members: "models",
+    };
+    busbar_kernel::test_hooks::member_sets::bind(&[
+        busbar_kernel::test_hooks::member_sets::Described {
+            key: "llm",
+            fallback: true,
+            root_term: "pools",
+            words,
+            scope_kinds: &["pool"],
+            member_paths: &["/models/*"],
+            member_set_paths: &["/*"],
+        },
+    ]);
     let read = |section: &str| {
         let value: busbar_contract::yaml::Value =
             busbar_contract::yaml::from_str(section).expect("the section parses");
+        let declared = crate::root::plane_seats::DeclaredPaths {
+            groups: vec!["/*".into()],
+            upstreams: vec!["/models/*".into()],
+            ..Default::default()
+        };
         crate::root::plane_seats::section_groups(
             &std::collections::BTreeMap::from([("llm", value)]),
-            &std::collections::BTreeMap::new(),
+            &std::collections::BTreeMap::from([("llm".to_owned(), declared)]),
         )
     };
-    let refused = read("models:\n  m: {}\npools:\n  p:\n    members: [{model: m}, {weight: 3}]\n")
+    let refused = read("models:\n  m: {}\np:\n  members: [{model: m}, {weight: 3}]\n")
         .expect_err("a member that names no entry refuses the load instead of vanishing");
     assert!(
-        refused.contains("/pools/p"),
-        "the refusal names the pool where it is written: {refused}"
+        refused.starts_with("BUSBAR-3105: "),
+        "refused under the member-set members code: {refused}"
     );
     assert!(
-        refused.contains("member 1 names no entry"),
-        "the refusal names the member: {refused}"
+        refused.contains("/p: `members` 1: a model names no entry: write `name` or `model`"),
+        "the refusal names the pool, the member and the plane's own member key: {refused}"
+    );
+    assert!(
+        !refused.contains("`members` 0"),
+        "`{{model: m}}` is named by the plane's own member noun: {refused}"
     );
 
     // The kernel's one reader holds the same: a mapping that names no entry is no member.
@@ -308,24 +334,21 @@ fn pool_member_map_without_a_name_is_refused() {
         member_paths: &["/models/*"],
         set_paths: &["/*"],
         scope_kinds: &[],
-        words: busbar_contract::member_set::MemberSetWords {
-            set: "pool",
-            sets: "pools",
-            member: "model",
-            members: "models",
-        },
+        words,
         want_keys: &[],
     };
     let member = busbar_kernel::config::member_sets::read_sets(&block, &decl, &|_: &str| false)
         .expect_err("a member mapping with no name is refused");
     assert!(
-        member.join("\n").contains("missing field `name`"),
+        member.join("\n").starts_with("BUSBAR-3105: ")
+            && member
+                .join("\n")
+                .contains("a model names no entry: write `name` or `model`"),
         "{member:?}"
     );
 
-    let named =
-        read("models:\n  m: {}\n  n: {}\npools:\n  p:\n    members: [{name: m}, {name: n}]\n")
-            .expect("named members read");
+    let named = read("models:\n  m: {}\n  n: {}\np:\n  members: [{name: m}, {name: n}]\n")
+        .expect("named members read");
     assert!(named["llm"].contains_key("p"), "the named pool is read");
 }
 

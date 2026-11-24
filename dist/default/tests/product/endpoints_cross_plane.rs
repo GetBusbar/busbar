@@ -39,8 +39,12 @@ fn vkey(allowed_pools: &[&str]) -> Arc<VirtualKey> {
         id: "k-test".to_string(),
         generation_hash: "deadbeef".to_string(),
         name: "test".to_string(),
-        allowed_scopes: (!allowed_pools.is_empty())
-            .then(|| allowed_pools.iter().map(|s| ScopeRef::set(*s)).collect()),
+        allowed_scopes: (!allowed_pools.is_empty()).then(|| {
+            allowed_pools
+                .iter()
+                .map(|s| ScopeRef::of("pool", *s))
+                .collect()
+        }),
         enabled: true,
         created_at: 1_700_000_000,
         group: None,
@@ -902,7 +906,8 @@ async fn healthz_with_model_lanes_every_cell_open_stays_unready_beside_an_opened
              {pools}:\n  models:\n    {MODEL}:\n      provider: upstream\n  insecure_transport: \
              {{ accept: plaintext, reason: \"loopback refusing upstream\" }}\n  {POOL}:\n    \
              members:\n      - {{ model: {MODEL} }}\n",
-            pools = busbar_contract::section::RESERVED_POOLS_KEY,
+            // The llm plane's own root term (its D_ROOT_TERM), spelled by the test.
+            pools = "pools",
         ),
         catalog: format!(
             "upstream:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{port}\"\n  \
