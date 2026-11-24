@@ -9,8 +9,13 @@
 //! chain whose clock is behind. A position alone cannot see it. So a cursor carries, per chain that
 //! has rows behind it, a fixed-size digest of what the reader was handed:
 //!
-//! - `head`: the chain's newest row the reader passed. The rows reached from it by `prev_hash` are
-//!   the chain's line; every other row behind the cursor is OFF the line (a fork, or a late row).
+//! - `segments`: the runs of the chain's line the reader passed, newest first, at most
+//!   [`MAX_SEGMENTS`]: each its newest row (`head`) and the lowest `seq` it reaches (`floor`). The
+//!   rows reached from a head by `prev_hash`, down to its floor, are ON the line; every other row
+//!   behind the cursor is OFF it (a fork, a late row, or a row below a gap past the last segment).
+//!   The floor is what makes a row that arrives later ON the line visible: a row filling a gap the
+//!   reader passed, or extending the line below its bottom, lies below a floor, so it is off the
+//!   line and moves the digest (Designer 2 CHANGE 13:28 point 2), and is served exactly once.
 //! - `forks` and `digest`: how many off-line rows the reader was handed, and an order-free digest of
 //!   their `(seq, hash)` (the XOR of one 16-byte SHA-256 prefix per row, so a re-read can fold rows as
 //!   it serves them).
@@ -50,6 +55,11 @@ use crate::hashing::Sha256;
 /// Past this many off-line rows behind a cursor, a pass serves the chain complete (`overflow`).
 pub const FORK_BOUND: u64 = 32;
 
+/// The most runs of one chain's line a cursor names. A chain with more gaps behind the cursor
+/// carries the rows below its last named run in the digest instead: still handed, never skipped; a
+/// row that later fills one of those gaps re-reads them (a repeat, flagged `late`).
+pub const MAX_SEGMENTS: usize = 8;
+
 /// A 16-byte SHA-256 prefix.
 pub type Digest16 = [u8; 16];
 
@@ -66,14 +76,22 @@ pub struct CursorEvidence {
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChainEvidence {
     pub chain: String,
-    /// [`row_tag`] of the chain's newest row the reader passed; `None` when it passed none of the
-    /// chain's line (every row it was handed came in a pass).
-    pub head: Option<Digest16>,
+    /// The runs of the chain's line the reader passed, newest first (see the module
+    /// documentation); empty when it passed none (every row it was handed came in a pass).
+    pub segments: Vec<Segment>,
     /// How many off-line rows the reader was handed, and their [`set_digest`].
     pub forks: u64,
     pub digest: Digest16,
     /// A re-read in progress.
     pub pass: Option<ForkPass>,
+}
+
+/// One run of a chain's line: the rows reached by `prev_hash` from the row [`row_tag`] names
+/// `head`, each with a `seq` below the one before it, down to `floor`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Segment {
+    pub head: Digest16,
+    pub floor: u64,
 }
 
 /// A re-read of one chain in progress: what it served so far.
@@ -139,11 +157,10 @@ fn prefix(digest: &[u8; 32]) -> Digest16 {
 }
 
 const VERSION: u8 = 4;
-const HAS_HEAD: u8 = 1;
 const HAS_PASS: u8 = 2;
 const PASS_OVERFLOW: u8 = 4;
 const PASS_MARKER: u8 = 8;
-const FLAGS: u8 = HAS_HEAD | HAS_PASS | PASS_OVERFLOW | PASS_MARKER;
+const FLAGS: u8 = HAS_PASS | PASS_OVERFLOW | PASS_MARKER;
 /// The tag's length: a full HMAC-SHA256.
 const TAG: usize = 32;
 
@@ -201,9 +218,6 @@ pub fn encode(base: &str, evidence: &CursorEvidence, scope: &str) -> String {
     for chain in &evidence.chains {
         put_bytes(&mut out, chain.chain.as_bytes());
         let mut flags = 0;
-        if chain.head.is_some() {
-            flags |= HAS_HEAD;
-        }
         if let Some(pass) = &chain.pass {
             flags |= HAS_PASS;
             if pass.overflow {
@@ -214,8 +228,10 @@ pub fn encode(base: &str, evidence: &CursorEvidence, scope: &str) -> String {
             }
         }
         out.push(flags);
-        if let Some(head) = &chain.head {
-            out.extend_from_slice(head);
+        put_varint(&mut out, chain.segments.len() as u64);
+        for segment in &chain.segments {
+            out.extend_from_slice(&segment.head);
+            put_varint(&mut out, segment.floor);
         }
         put_counted(&mut out, chain.forks, &chain.digest);
         if let Some(pass) = &chain.pass {
@@ -265,11 +281,18 @@ pub fn decode(text: &str, scope: &str) -> Option<(String, CursorEvidence)> {
         {
             return None;
         }
-        let head = if flags & HAS_HEAD != 0 {
-            Some(at.digest()?)
-        } else {
-            None
-        };
+        let runs = at.varint()?;
+        if runs > MAX_SEGMENTS as u64 {
+            return None;
+        }
+        let mut segments = Vec::new();
+        for _ in 0..runs {
+            let head = at.digest()?;
+            segments.push(Segment {
+                head,
+                floor: at.varint()?,
+            });
+        }
         let (forks, digest) = at.counted()?;
         let pass = if flags & HAS_PASS != 0 {
             let (forks, digest) = at.counted()?;
@@ -289,7 +312,7 @@ pub fn decode(text: &str, scope: &str) -> Option<(String, CursorEvidence)> {
         };
         chains.push(ChainEvidence {
             chain,
-            head,
+            segments,
             forks,
             digest,
             pass,

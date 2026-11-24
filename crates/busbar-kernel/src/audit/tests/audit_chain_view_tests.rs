@@ -700,12 +700,21 @@ fn a_fork_arriving_below_a_running_reread_is_served_by_one_more_pass() {
 /// refused, never interpreted.
 #[test]
 fn a_v4_cursor_round_trips_and_an_edited_one_is_refused() {
-    use crate::audit::cursor::{ChainEvidence, CursorEvidence, ForkPass};
+    use crate::audit::cursor::{ChainEvidence, CursorEvidence, ForkPass, Segment};
     let evidence = CursorEvidence {
         chains: vec![
             ChainEvidence {
                 chain: "node_a".into(),
-                head: Some(crate::audit::cursor::row_tag("m")),
+                segments: vec![
+                    Segment {
+                        head: crate::audit::cursor::row_tag("m"),
+                        floor: 1,
+                    },
+                    Segment {
+                        head: crate::audit::cursor::row_tag("k"),
+                        floor: 300,
+                    },
+                ],
                 forks: 2,
                 digest: [7; 16],
                 pass: Some(ForkPass {
