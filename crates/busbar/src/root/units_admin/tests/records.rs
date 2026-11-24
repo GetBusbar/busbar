@@ -443,12 +443,24 @@ fn card(output: f64) -> busbar_kernel_ledger::cost::RateCard {
     crate::root::kernel::rate_card_from_config(
         [(
             "lane",
-            busbar_contract::billing::RawTierRates {
-                input: representable_nano_rate(0.0),
-                output: representable_nano_rate(output),
-                cache_read: representable_nano_rate(0.0),
-                cache_write: representable_nano_rate(0.0),
-            },
+            [
+                (
+                    busbar_contract::records::UNIT_INPUT,
+                    representable_nano_rate(0.0),
+                ),
+                (
+                    busbar_contract::records::UNIT_OUTPUT,
+                    representable_nano_rate(output),
+                ),
+                (
+                    busbar_contract::records::UNIT_CACHE_READ,
+                    representable_nano_rate(0.0),
+                ),
+                (
+                    busbar_contract::records::UNIT_CACHE_WRITE,
+                    representable_nano_rate(0.0),
+                ),
+            ],
         )],
         0,
         true,

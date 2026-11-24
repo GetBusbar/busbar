@@ -246,13 +246,12 @@ impl CardFields {
             self.rate_card.as_ref(),
             &self.plane_rate_cards,
         );
-        let (mut lanes, mut units) = (Vec::new(), Vec::new());
-        for (lane, e) in composed.iter().flatten() {
-            lanes.push((lane.clone(), e.raw_tier_rates()));
-            for (class, rate) in &e.units {
-                units.push((lane.clone(), class.clone(), rate.nanos_per_unit()));
-            }
-        }
+        let mut units = Vec::new();
+        let lanes = composed
+            .iter()
+            .flatten()
+            .map(|(lane, e)| (lane.clone(), e.class_rates()))
+            .collect();
         for (kind, instances) in &self.plugin_rate_cards {
             for (namespace, classes) in instances {
                 let lane = busbar_kernel_ledger::cost::measurement_lane(kind, namespace);
@@ -281,9 +280,9 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
 /// A rate card's rates, owned: what [`crate::rate_apply::RawRates`] borrows.
 #[derive(Debug, Clone)]
 pub struct CardRates {
-    /// `(lane, its four tier rates)`.
-    pub lanes: Vec<(String, busbar_contract::billing::RawTierRates)>,
-    /// `(lane, open class, nano-units per unit)`.
+    /// `(lane, every unit the lane prices)`.
+    pub lanes: Vec<(String, busbar_contract::billing::ClassRates)>,
+    /// `(common measurement lane, unit, nano-units per unit)`.
     pub units: Vec<(String, String, u64)>,
     /// The flat per-request figure.
     pub flat_minor: i64,
