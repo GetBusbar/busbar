@@ -684,3 +684,161 @@ async fn a_restart_over_a_journal_with_an_open_unit_charges_it_once() {
     );
     assert_eq!(metering(&third, &key, now).await, billed);
 }
+
+/// WHO: the settlement flusher over a unit that ended in this process.
+/// DOES: (K4A, e8a314bf) the flusher seals the unit's terminal vector here, so each revision-0
+/// Intent, which carries its first-send time, is kept as sent here and the pass drives it to
+/// Settled: the unit is removed in one pass.
+/// WHY: building the terminal vector with a bare `initial()` dropped the `sent_here` fact that
+/// `stage` used to record, so every Intent landed unknown and no terminal unit ever settled.
+#[tokio::test]
+async fn a_live_terminal_intent_is_marked_sent_here_and_settles() {
+    let store = crate::real_store::core().await;
+    let journal = Arc::new(Journal::default());
+    let sink = crate::governance::unit_checkpoint_store::fixture::sink().await;
+    let cm = grouped_cost();
+    let key = key("vk_k4a_live_terminal", Some("g"));
+    store.identity().put_key(&key).await.unwrap();
+    let now = crate::store::now();
+    let gov = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    attach(&gov, &journal, &sink).await;
+    let grant = gov.try_admit(&cm, &key, "", now).expect("admitted");
+    let mut unit = laneless_unit(&cm, &key, now, 0x81);
+    unit.metered = true;
+    unit.provider = Some("k4a-live".into());
+    assert!(gov.finish_unit_checkpoint(unit.clone()));
+    drop(grant);
+
+    let item = gov
+        .unit_flush_item(unit.id)
+        .unwrap()
+        .expect("the ended unit is in custody");
+    assert!(item.sealed_here, "this process sealed the terminal vector");
+    let terminal = item
+        .snapshot
+        .terminal
+        .clone()
+        .expect("the terminal is sealed");
+    assert!(
+        !terminal.is_empty(),
+        "the metered unit has a terminal operation"
+    );
+    for event in &terminal {
+        assert_eq!(event.revision, 0);
+        assert_eq!(
+            event.state,
+            crate::governance::recovery::RecoveryState::Intent
+        );
+        assert!(event.first_sent_at_ms.is_some(), "a first-send time");
+    }
+    let sent = vec![true; terminal.len()];
+    for result in gov.keep_recovery_events(&terminal, &sent).await {
+        result.unwrap();
+    }
+    for event in &terminal {
+        assert!(
+            gov.recovery_sent_here(event.operation_id),
+            "a live terminal Intent is marked sent here"
+        );
+    }
+
+    // A second live unit is left wholly to the flusher: its own phase T marks it.
+    let grant = gov.try_admit(&cm, &key, "", now).expect("admitted");
+    let mut other = laneless_unit(&cm, &key, now, 0x83);
+    other.metered = true;
+    other.provider = Some("k4a-live".into());
+    assert!(gov.finish_unit_checkpoint(other.clone()));
+    drop(grant);
+
+    gov.flush_unit_checkpoints().await.unwrap();
+    for id in [unit.id, other.id] {
+        assert!(
+            !gov.unit_checkpoint_pending(&id),
+            "the live unit settled and left the book"
+        );
+    }
+    assert!(sink.replay().await.unwrap().is_empty(), "and the Store");
+}
+
+/// WHO: a restarted process whose Store holds a unit already sealed (terminal vector persisted)
+/// by a process that died before selecting it.
+/// DOES: (K4A) the replayed terminal is not sealed here: its Intents are kept without the
+/// `sent_here` mark, land unknown, and the unit stays in custody. A later pass, and a keep that
+/// names the now-selected Intent as sent here, mark nothing either.
+/// WHY: the dead process may have sent those operations; their landing is unknown here.
+#[tokio::test]
+async fn a_store_recovered_terminal_intent_is_never_marked_sent_here() {
+    let store = crate::real_store::core().await;
+    let journal = Arc::new(Journal::default());
+    let sink = crate::governance::unit_checkpoint_store::fixture::sink().await;
+    let cm = grouped_cost();
+    let key = key("vk_k4a_recovered_terminal", Some("g"));
+    store.identity().put_key(&key).await.unwrap();
+    let now = crate::store::now();
+
+    // The first process seals the unit's terminal and persists it, then dies before phase T.
+    let first = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    attach(&first, &journal, &sink).await;
+    let grant = first.try_admit(&cm, &key, "", now).expect("admitted");
+    let mut unit = laneless_unit(&cm, &key, now, 0x82);
+    unit.metered = true;
+    unit.provider = Some("k4a-recovered".into());
+    assert!(first.finish_unit_checkpoint(unit.clone()));
+    drop(grant);
+    let item = first
+        .unit_flush_item(unit.id)
+        .unwrap()
+        .expect("the ended unit is in custody");
+    let terminal = item
+        .snapshot
+        .terminal
+        .clone()
+        .expect("the terminal is sealed");
+    assert!(
+        !terminal.is_empty(),
+        "the metered unit has a terminal operation"
+    );
+    sink.persist(&item.snapshot).await.unwrap();
+    drop(first);
+
+    // The restart replays the sealed terminal from the Store.
+    let second = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    attach(&second, &journal, &sink).await;
+    let assert_unmarked = |when: &str| {
+        for event in &terminal {
+            assert!(
+                !second.recovery_sent_here(event.operation_id),
+                "{when}: a Store-recovered Intent is never marked sent here"
+            );
+            assert_eq!(
+                second.recovery_initial_event(event.operation_id).as_ref(),
+                Some(event),
+                "{when}: the replayed Intent is the selected initial custody"
+            );
+            assert_ne!(
+                second.recovery_event(event.operation_id).map(|e| e.state),
+                Some(crate::governance::recovery::RecoveryState::Settled),
+                "{when}: an Intent of unknown landing does not settle"
+            );
+        }
+        assert!(
+            second.unit_checkpoint_pending(&unit.id),
+            "{when}: the unit stays in custody"
+        );
+    };
+    assert_unmarked("after the boot flush");
+    assert!(
+        second.flush_unit_checkpoints().await.is_err(),
+        "the unit still awaits resolution"
+    );
+    assert_unmarked("after another pass");
+    let sent = vec![true; terminal.len()];
+    let _ = second.keep_recovery_events(&terminal, &sent).await;
+    assert_unmarked("after a sent-here keep of a selected Intent");
+}

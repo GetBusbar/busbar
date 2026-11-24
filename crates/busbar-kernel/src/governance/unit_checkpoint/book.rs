@@ -75,6 +75,9 @@ pub(crate) struct Pending {
     snapshot: UnitCheckpoint,
     persisted: Option<u64>,
     recovered: bool,
+    /// K4A: this process sealed the entry's terminal vector (`set_terminal`), so its revision-0
+    /// Intents are first sent here. False for a terminal replayed from the Store. RAM only.
+    sealed_here: bool,
     /// The unit's live audit line, carried from the root's seal (SHUTDOWN-HANG F1a). RAM only.
     audit: Option<Carried>,
     memory_selected: bool,
@@ -128,6 +131,7 @@ impl Pending {
             snapshot,
             persisted,
             recovered,
+            sealed_here: false,
             audit: None,
             memory_selected: false,
             fee_completion: None,
@@ -628,6 +632,9 @@ impl PendingEdit<'_> {
             }
             _ => {}
         }
+        if snapshot.terminal != self.entry.snapshot.terminal {
+            self.entry.sealed_here = false;
+        }
         self.entry.snapshot = snapshot;
     }
 
@@ -665,6 +672,12 @@ impl PendingEdit<'_> {
     pub(super) fn set_terminal(&mut self, events: Vec<RecoveryEvent>, revision: u64) {
         self.entry.snapshot.terminal = Some(events);
         self.entry.snapshot.revision = revision;
+        self.entry.sealed_here = true;
+    }
+
+    /// Whether this process sealed the entry's terminal vector (see `Pending::sealed_here`).
+    pub(super) fn sealed_here(&self) -> bool {
+        self.entry.sealed_here
     }
 
     pub(crate) fn set_persisted(&mut self, revision: u64) {

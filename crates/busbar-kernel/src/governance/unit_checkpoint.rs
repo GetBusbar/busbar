@@ -966,6 +966,7 @@ impl GovState {
             snapshot: entry.snapshot().clone(),
             persisted: entry.persisted(),
             recovered: entry.is_recovered(),
+            sealed_here: entry.sealed_here(),
             awaiting_terminal_reader: entry.awaiting_terminal_reader(),
             ordinary_signal: entry.ordinary_signal().cloned(),
             failed: None,
@@ -1025,6 +1026,9 @@ pub(crate) struct UnitFlushItem {
     pub(crate) snapshot: UnitCheckpoint,
     pub(crate) persisted: Option<u64>,
     pub(crate) recovered: bool,
+    /// K4A: this process sealed the snapshot's terminal vector, so its revision-0 Intents were
+    /// first sent here (see `Pending::sealed_here`). False for a terminal replayed from the Store.
+    pub(crate) sealed_here: bool,
     pub(crate) awaiting_terminal_reader: bool,
     pub(crate) ordinary_signal: Option<Arc<ordinary_completion::OrdinarySignal>>,
     pub(crate) failed: Option<RecordStoreError>,

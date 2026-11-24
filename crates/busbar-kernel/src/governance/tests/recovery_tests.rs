@@ -975,6 +975,50 @@ async fn foreign_adoption_lost_reply_retains_exact_children_and_sends_only_after
     );
 }
 
+/// K4A: an adopted operation is never marked sent here, neither by the adoption nor by a later
+/// keep that names its revision-0 Intent as sent here (the live-terminal mark of
+/// `keep_recovery_events` applies only to an unselected, unadopted operation).
+#[tokio::test]
+async fn an_adopted_intent_is_never_marked_sent_here() {
+    use super::super::GovState;
+    let store = crate::real_store::core().await;
+    let sink = Arc::new(Journal::default());
+    let original = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    original.attach_recovery_sink(sink.clone()).await.unwrap();
+    let intent = raw_intent(&original, 7).await;
+    assert!(original.recovery_sent_here(intent.operation_id));
+    sink.make_foreign(intent.operation_id, 19);
+    drop(original);
+    let gov = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    gov.attach_recovery_sink(sink.clone()).await.unwrap();
+    let resolution = RecoveryResolution {
+        operation_id: intent.operation_id,
+        body_fingerprint: intent.body_fingerprint,
+        expected_revision: intent.revision,
+        verdict: RecoveryVerdict::NotLanded,
+        sender_quiesced: true,
+        backend_quiesced: true,
+        actor: "adopter".into(),
+        reason: "all old senders disarmed and backend mutations settled".into(),
+    };
+    let cost = crate::cost::CostBasis::flat(0);
+    let settled = gov.recovery().resolve(&cost, resolution).await.unwrap();
+    assert_eq!(settled.state, RecoveryState::Settled);
+    assert!(
+        !gov.recovery_sent_here(intent.operation_id),
+        "the adopt path leaves the operation unmarked"
+    );
+    let _ = gov.keep_recovery_events(&[intent.clone()], &[true]).await;
+    assert!(
+        !gov.recovery_sent_here(intent.operation_id),
+        "a sent-here keep never marks an adopted operation"
+    );
+}
+
 #[tokio::test]
 async fn foreign_reaffirmation_preserves_original_decision_audit_and_rejects_opposite_choice() {
     use super::super::GovState;
