@@ -239,6 +239,21 @@ impl TailBook {
         out
     }
 
+    /// RED STUB (P-STALL, replaced by the fix): outboxes registered.
+    #[cfg(test)]
+    fn registered(&self) -> usize {
+        self.outboxes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// RED STUB (P-STALL, replaced by the fix): slots free for reuse.
+    #[cfg(test)]
+    fn free_slots(&self) -> usize {
+        0
+    }
+
     /// Tails waiting in the outboxes (summed by the flusher, never on the request path).
     fn waiting(&self) -> usize {
         self.outboxes()
