@@ -57,3 +57,10 @@ threads-required = "num-test-threads"
 filter = 'binary(e2e_load_smoke)'
 threads-required = 4
 slow-timeout = { period = "120s", terminate-after = 2 }
+
+# The A2A cross-dialect table (dist/default/tests/e2e_xdialect.rs, e2e_xdialect_a2a) runs 150 cells against one
+# booted node at about 2 s a cell (loop 40027 was stopped at 120 s after 51 of them). It is given a stated limit
+# instead of whatever slow-timeout a profile sets: marked slow at 120 s, stopped at 480 s.
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-default::e2e_xdialect) & test(=e2e_xdialect_a2a)'
+slow-timeout = { period = "120s", terminate-after = 4 }
