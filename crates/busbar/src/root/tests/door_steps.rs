@@ -267,9 +267,9 @@ fn a_planes_own_member_numbers_reach_its_targets_exactly() {
 #[test]
 fn a_models_second_provider_entry_hands_its_protocol_to_the_plane() {
     let (_, plan) = plane_owned("models:\n  over:\n    provider: q\n  plain:\n    provider: p\n");
-    assert_eq!(own_target(&plan, "over", "over").dialect, "dialect-b");
+    assert_eq!(own_target(&plan, "over", "over").protocol, "dialect-b");
     assert_eq!(
-        own_target(&plan, "plain", "plain").dialect,
+        own_target(&plan, "plain", "plain").protocol,
         "dialect-a",
         "a model naming no protocol speaks its provider's"
     );
