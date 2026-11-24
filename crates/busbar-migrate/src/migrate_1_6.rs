@@ -238,7 +238,7 @@ fn carry_worker_threads(root: &mut Pairs, resolved: &Value, report: &mut Vec<Str
 fn unfold_zero_cache_write(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) {
     let lanes = resolved
         .as_mapping()
-        .map(busbar_kernel::config::zero_cache_write_lanes)
+        .map(zero_cache_write_lanes)
         .unwrap_or_default();
     let Some(table) = mapping_mut(root, "rate_card") else {
         return;
@@ -253,6 +253,28 @@ fn unfold_zero_cache_write(root: &mut Pairs, resolved: &Value, report: &mut Vec<
             }
         }
     }
+}
+
+/// The lanes of a 1.5.5 root `rate_card:` mapping whose `cache_write_utok` is the number 0 (`0` or
+/// `0.0`): 1.5.5's "no separate write tariff" (1.5.5 billed cache writes inside the input and wrote
+/// `0` into every rate card), never a free write class. Root entries only (a plane-qualified lane is
+/// no 1.5.5 shape), and only a number (a non-number is refused downstream as written).
+pub(crate) fn zero_cache_write_lanes(root: &Pairs) -> Vec<String> {
+    let Some(rate_card) = root.get_key("rate_card").and_then(Value::as_mapping) else {
+        return Vec::new();
+    };
+    rate_card
+        .iter()
+        .filter(|(_, entry)| {
+            entry
+                .get("cache_write_utok")
+                .and_then(Value::as_f64)
+                .is_some_and(|rate| rate == 0.0)
+        })
+        .filter_map(|(lane, _)| lane.as_str())
+        .filter(|lane| !lane.contains(busbar_kernel_ledger::cost::PLANE_LANE_SEP))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// `security.blocked_metadata_hosts` entries that name no host matched nothing on 1.5.5, and 1.6.0
@@ -391,13 +413,17 @@ pub(crate) fn escape_control(text: &str) -> String {
 /// `rate_card`). Before the rate card moves to a plane's own rate card, where an unpriced class is not
 /// defaulted, that rate is written out on every lane that omits it, the input's value as written
 /// (a reference stays a reference), so no figure changes. One line per lane.
+/// A `null` write rate is 1.5.5's omitted one (its field was optional) and is written the same way.
 pub(crate) fn spell_write_rate(table: &mut Pairs, report: &mut Vec<String>) {
     for (lane, entry) in table.iter_mut() {
         let Value::Map(fields) = entry else { continue };
-        if fields.contains_key("cache_write_utok") {
+        if states_write_rate(fields) {
             continue;
         }
         let Some(input) = fields.get_key("input_utok").cloned() else {
+            // No input rate: 1.5.5 billed the input, and so the write, at 0, which the move writes
+            // for a lane that omits both; a `null` write rate is dropped to read as omitted.
+            remove_kept(fields, "cache_write_utok");
             continue;
         };
         fields.insert_key("cache_write_utok", input);
@@ -409,6 +435,14 @@ pub(crate) fn spell_write_rate(table: &mut Pairs, report: &mut Vec<String>) {
     }
 }
 
+/// Whether a 1.5.5 rate card entry states its write rate: `cache_write_utok` present and not `null`
+/// (1.5.5 read a `null` as the field omitted).
+fn states_write_rate(entry: &Pairs) -> bool {
+    entry
+        .get_key("cache_write_utok")
+        .is_some_and(|rate| !rate.is_null())
+}
+
 /// A write tier's rate key and, when exact, the rate value and its rendering.
 type WriteRate = (&'static str, Option<(Value, String)>);
 
@@ -416,7 +450,7 @@ type WriteRate = (&'static str, Option<(Value, String)>);
 /// when present (never falling back), else `input_utok`. `Ok(None)`: not an exact rate (the units
 /// stay unpriced). A template slot refuses by 1t: the rate would be computed from it.
 fn write_unit_rate(lane: &str, entry: &Pairs, missing: &[&str]) -> Result<WriteRate, Refusal> {
-    let key = if entry.contains_key("cache_write_utok") {
+    let key = if states_write_rate(entry) {
         "cache_write_utok"
     } else {
         "input_utok"

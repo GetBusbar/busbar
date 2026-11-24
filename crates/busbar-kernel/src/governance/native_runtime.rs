@@ -94,9 +94,7 @@ pub(crate) fn model_lanes(
 
 /// The bucket's count of every sum in the one list ([`units::each_unit_name`] filtered by
 /// [`units::is_sum`]), in the list's order: the cell's rows ([`BudgetCell::unit_total`]) plus each
-/// observed lane ([`units::total_of`]). With it, the count of the FIRST name the list yields when
-/// that name is a sum (the list yields the bridged sum first), else zero: the figure
-/// [`DerivedUsage::tokens`] reports. No name is held here: every one comes from the list.
+/// observed lane ([`units::total_of`]). No name is held here: every one comes from the list.
 /// `Err`: an observed lane takes a sum out of the count range.
 ///
 /// [`units::each_unit_name`]: crate::governance::units::each_unit_name
@@ -105,15 +103,11 @@ pub(crate) fn model_lanes(
 pub(crate) fn sum_counts(
     cell: &BudgetCell,
     observed: &crate::persistence::observations::BudgetTotal,
-) -> RecordStoreResult<(Count, UnitCounts)> {
+) -> RecordStoreResult<UnitCounts> {
     use crate::governance::units;
     let mut counts = UnitCounts::new();
-    let mut first: Option<&'static str> = None;
     let mut overflow = false;
     units::each_unit_name(|name| {
-        if first.is_none() {
-            first = Some(name);
-        }
         if !units::is_sum(name) {
             return;
         }
@@ -137,10 +131,7 @@ pub(crate) fn sum_counts(
     if overflow {
         return Err(RecordStoreError("observation unit count overflow".into()));
     }
-    let lead = first
-        .and_then(|first| counts.iter().find(|(name, _)| *name == first))
-        .map_or(Count::ZERO, |(_, total)| *total);
-    Ok((lead, counts))
+    Ok(counts)
 }
 
 impl GovState {
@@ -208,7 +199,7 @@ impl GovState {
         if observed.spent_nanos == 0 && observed.units.is_empty() {
             return self.price_cell(cost, include_request_fee, cell);
         }
-        let (tokens, units) = sum_counts(cell, observed)?;
+        let units = sum_counts(cell, observed)?;
         let spend = cell
             .spend(cost, include_request_fee)
             .and_then(|ordinary| ordinary.checked_add(Money::of_nanos(observed.spent_nanos)?));
@@ -217,7 +208,6 @@ impl GovState {
             .and_then(Money::minor_i64)
             .map(|spend_cents| DerivedUsage {
                 spend_cents,
-                tokens,
                 requests: cell.requests,
                 units,
             }))

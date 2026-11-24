@@ -92,7 +92,7 @@ const OPEN_CLASSES: &[&str] = &[
     "interactions_priority_cache_read_tokens",
 ];
 
-/// One `rate_card:` entry: no token price, `images` at `images`, every other open class 0.
+/// One `rate_card:` entry: every token class free, `images` at `images`, every other open class 0.
 fn rate_entry(model: &str, images: u128) -> String {
     let units: Vec<String> = OPEN_CLASSES
         .iter()
@@ -105,7 +105,7 @@ fn rate_entry(model: &str, images: u128) -> String {
         })
         .collect();
     format!(
-        "  {model}: {{ input_utok: 0, output_utok: 0, units: {{ {} }} }}\n",
+        "  {model}: {{ units: {{ input: 0, output: 0, cache_read: 0, cache_write: 0, {} }} }}\n",
         units.join(", ")
     )
 }

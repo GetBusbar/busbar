@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::super::fold_adjustments;
-use busbar_contract::records::{MeteringRow, UNIT_INPUT};
+use busbar_contract::records::MeteringRow;
+use busbar_contract::test_units::UNIT_INPUT;
 use busbar_kernel::cost::{CostBasis, History};
 use busbar_kernel::governance::UsageAdjustment;
 use std::collections::BTreeMap;
@@ -15,13 +16,12 @@ const OTHER_ERA: u64 = 1;
 fn zero_cost() -> CostBasis {
     let rates = BTreeMap::from([(
         LANE.into(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 0.0,
-            output_utok: 0.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 0),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
+        ]),
     )]);
     CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new())
 }

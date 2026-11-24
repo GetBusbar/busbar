@@ -51,6 +51,7 @@ mod raw_provenance;
 async fn holder_opening(card: RateCard) -> (&'static Holder, tokio::sync::MutexGuard<'static, ()>) {
     static HOLDER: std::sync::OnceLock<&'static Holder> = std::sync::OnceLock::new();
     let serial = SERIAL.lock().await;
+    declare_fallback_sum();
     let holder = *HOLDER.get_or_init(|| {
         let opening = Arc::new(History::opening(history_card(0.0), 0));
         let holder: &'static Holder = Box::leak(Box::new(Holder(
@@ -68,18 +69,72 @@ async fn holder_opening(card: RateCard) -> (&'static Holder, tokio::sync::MutexG
     (holder, serial)
 }
 
-fn history_card(input_utok: f64) -> RateCard {
-    RateCard::from_micro_rates([(LaneClass::new("m", "input"), input_utok)], 0)
+/// The sum these cases read back by name (`DerivedUsage::unit_count`): the plane that owns the bare
+/// lanes declares it over the classes these cases ledger, as a plane image states it
+/// (`D_UNIT_SUM`). Core derives no sum of its own. Installing it again changes nothing.
+fn declare_fallback_sum() {
+    use busbar_kernel::governance::units::{install_unit_sums, UnitSum};
+    install_unit_sums(vec![UnitSum {
+        name: "tokens".into(),
+        plane: "dated-budget-fallback".into(),
+        fallback: true,
+        classes: ["input", "output", "cache_read", "cache_write"]
+            .map(Box::<str>::from)
+            .into(),
+    }])
+    .expect("the fallback plane's sum installs");
 }
 
-fn cost(input_utok: f64, cap: u64) -> CostBasis {
+/// Core derives no unit sum of its own: with no plane image's declaration installed, the name
+/// the 1.5.5 caps used is no unit, nothing counts toward it, and the unit list does not name it.
+/// Run in a fresh process, so no other case's declaration is installed.
+#[tokio::test]
+async fn core_derives_no_unit_sum_of_its_own() {
+    use busbar_kernel::governance::units::{counts_toward, each_unit_name, is_sum, unit_name};
+    const CHILD: &str = "BUSBAR_CORE_DERIVES_NO_UNIT_SUM_OF_ITS_OWN";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "core_derives_no_unit_sum_of_its_own",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .expect("run the case in a fresh process");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    assert_eq!(unit_name("tokens"), None);
+    assert!(!is_sum("tokens"));
+    assert!(!counts_toward("tokens", "m", "input"));
+    let mut listed = false;
+    each_unit_name(|name| listed |= name == "tokens");
+    assert!(!listed, "the unit list names no sum no plane declared");
+}
+
+fn history_card(input_micros: f64) -> RateCard {
+    RateCard::from_micro_rates([(LaneClass::new("m", "input"), input_micros)], 0)
+}
+
+/// The card prices `input` at `input_nanos` nano-units per unit, `output` and `cache_read` at 0 and
+/// `cache_write` at the input rate (the four cells this fixture priced
+/// before, at the same rates).
+fn cost(input_nanos: u64, cap: u64) -> CostBasis {
     use busbar_kernel::config::groups::{LimitCfg, LimitMetric, LimitWindow};
     let card = BTreeMap::from([(
         "m".to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok,
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, input_nanos),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, input_nanos),
+        ]),
     )]);
     let groups = BTreeMap::from([(
         "team".to_string(),
@@ -125,7 +180,7 @@ async fn a_card_edit_mid_window_prices_every_budget_read_and_the_gate_at_the_car
         .unwrap();
     let now = busbar_kernel::store::now();
 
-    let before = cost(20.0, 1_300);
+    let before = cost(20_000, 1_300);
     gov.try_admit(&before, &key, "", now)
         .expect("under the cap");
     gov.record_usage(&before, &key, "", "m", &input(300_000), now);
@@ -144,7 +199,7 @@ async fn a_card_edit_mid_window_prices_every_budget_read_and_the_gate_at_the_car
         *history = Arc::new(next);
     }
     std::thread::sleep(std::time::Duration::from_millis(2));
-    let after = cost(10.0, 1_300);
+    let after = cost(10_000, 1_300);
     gov.try_admit(&after, &key, "", now)
         .expect("600 spent, under the cap");
     gov.record_usage(&after, &key, "", "m", &input(900_000), now);
@@ -264,14 +319,14 @@ async fn a_clean_restart_after_a_card_edit_keeps_identical_money_and_headroom() 
         (group, own, headroom)
     };
 
-    let before = cost(20.0, 1_000_000);
+    let before = cost(20_000, 1_000_000);
     let gov = GovState::new_with_core(store.clone(), None, None)
         .await
         .unwrap();
     gov.try_admit(&before, &key, "", now).expect("admits");
     gov.record_usage(&before, &key, "", "m", &input(300_000), now);
     edit_card(holder, history_card(10.0));
-    let after = cost(10.0, 1_000_000);
+    let after = cost(10_000, 1_000_000);
     gov.try_admit(&after, &key, "", now).expect("admits");
     gov.record_usage(&after, &key, "", "m", &input(900_000), now);
     let seen = reads(&gov, &after).await;
@@ -383,7 +438,7 @@ async fn a_durable_row_prices_as_the_cell_hydrated_from_it_after_a_card_edit() {
     };
     store.identity().put_key(&key).await.unwrap();
     let now = busbar_kernel::store::now();
-    let current = cost(10.0, 1_000_000);
+    let current = cost(10_000, 1_000_000);
     let team = &current.group_named("team").expect("configured").buckets[0];
     let key_window = budget_window(WINDOW_TOTAL, now);
     let team_window = budget_window(team.window, now);
@@ -451,10 +506,12 @@ async fn a_durable_row_prices_as_the_cell_hydrated_from_it_after_a_card_edit() {
 fn fee_cost(fee_cents: i64) -> CostBasis {
     let card = BTreeMap::from([(
         "m".to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 1.0,
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
+        ]),
     )]);
     let groups = BTreeMap::from([(
         "team".to_string(),
@@ -658,7 +715,7 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
     let today = busbar_kernel::store::now();
     let yesterday = today - 86_400;
 
-    let card_a = cost(20.0, 1_000_000);
+    let card_a = cost(20_000, 1_000_000);
     gov.record_usage(&card_a, &key, "", "m", &input(300_000), yesterday);
     metered(store.as_ref(), &key.id, yesterday, 300_000, 0).await;
     gov.flush_budgets().await;
@@ -677,7 +734,7 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
         *history = Arc::new(next);
     }
     std::thread::sleep(std::time::Duration::from_millis(2));
-    let card_b = cost(10.0, 1_000_000);
+    let card_b = cost(10_000, 1_000_000);
     gov.record_usage(&card_b, &key, "", "m", &input(100_000), today);
     metered(store.as_ref(), &key.id, today, 100_000, edit_ms).await;
 
@@ -704,7 +761,7 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
             .derived_bucket_usage_async(&card_b, &team.bucket_id, team.window, true, at)
             .await
             .expect("priced");
-        (read.tokens, read.spend_cents)
+        (read.unit_count("tokens"), read.spend_cents)
     };
     assert_eq!(
         window(yesterday).await,
@@ -722,7 +779,7 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
         .expect("priced")
         .expect("the key exists");
     assert_eq!(
-        (key_read.tokens, key_read.spend_cents),
+        (key_read.unit_count("tokens"), key_read.spend_cents),
         (busbar_contract::Count::from(300_000u64), 500),
         "200,000 at A and 100,000 at B (600 = the correction taken off B's segment)"
     );
@@ -760,7 +817,7 @@ async fn a_correction_whose_window_no_longer_holds_its_segment_is_refused_and_mo
         .unwrap();
     let today = busbar_kernel::store::now();
     let yesterday = today - 86_400;
-    let card = cost(20.0, 1_000_000);
+    let card = cost(20_000, 1_000_000);
 
     metered(store.as_ref(), &key.id, yesterday, 1_000, 0).await;
 
@@ -778,7 +835,11 @@ async fn a_correction_whose_window_no_longer_holds_its_segment_is_refused_and_mo
             .derived_bucket_usage_async(&card, &team.bucket_id, team.window, true, today)
             .await
             .expect("priced");
-        (key_read.tokens, team_read.tokens, team_read.spend_cents)
+        (
+            key_read.unit_count("tokens"),
+            team_read.unit_count("tokens"),
+            team_read.spend_cents,
+        )
     };
     assert_eq!(
         reads(&gov).await,

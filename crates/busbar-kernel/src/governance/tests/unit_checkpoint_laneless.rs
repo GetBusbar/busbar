@@ -33,7 +33,7 @@ fn grouped_cost() -> CostBasis {
             ),
         )],
         0,
-        &[(MODEL, 1.0, 1.0)],
+        &[(MODEL, 1_000, 1_000)],
     )
 }
 
@@ -217,7 +217,7 @@ async fn a_correction_cut_and_its_custody_restore_leave_no_unnamed_lane_row() {
     journal
         .fail_after_write
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), -60)]);
+    let delta = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.into(), -60)]);
     let adjustment = crate::governance::Adjustment {
         key_id: &key.id,
         pool: "",
@@ -595,7 +595,7 @@ async fn a_restart_over_a_journal_with_an_open_unit_charges_it_once() {
     open.metered = true;
     open.audit = Some(b"{}".to_vec().into());
     open.units = BTreeMap::from([(
-        busbar_contract::records::UNIT_INPUT.into(),
+        busbar_contract::test_units::UNIT_INPUT.into(),
         busbar_contract::Count::from(TOKENS),
     )]);
     let none: BTreeMap<String, i64> = targets(&cm, &key, now)

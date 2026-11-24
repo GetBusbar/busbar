@@ -22,67 +22,32 @@ pub(super) fn llm_lane(model: &str) -> String {
     format!("{LLM}{}{model}", busbar_kernel::governance::PLANE_LANE_SEP)
 }
 
-/// The 1.5.5 per-token fields of a card entry and the usage class each one prices in a plane card.
-const TOKEN_RATE_CLASSES: [(&str, &str); 4] = [
-    ("input_utok", "input"),
-    ("output_utok", "output"),
-    ("cache_read_utok", "cache_read"),
-    ("cache_write_utok", "cache_write"),
-];
-
-/// A per-token rate as a plane card's `units.<class>` holds it, the identical figure: an integer
-/// when whole, else its exact decimal text (a unit rate refuses a bare float).
-fn exact_unit_rate(rate: &serde_json::Value) -> serde_json::Value {
-    let rate = rate.as_f64().expect("a per-token rate is a number");
-    if rate.fract() == 0.0 {
-        serde_json::json!(rate as u64)
-    } else {
-        serde_json::json!(rate.to_string())
-    }
+/// An llm card entry pricing the plane's four per-token classes at the given exact nano-unit rates
+/// per token, every class written (a `units` entry leaves nothing to a default: an unwritten class
+/// is unpriced). What a 1.5.5 entry's `*_utok` fields became, an absent write rate spelled at the
+/// input rate 1.5.5 priced it at.
+pub(super) fn token_entry(
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+) -> busbar_kernel::config::RateEntryCfg {
+    busbar_kernel::config::RateEntryCfg::of([
+        (busbar_contract::test_units::UNIT_INPUT, input),
+        (busbar_contract::test_units::UNIT_OUTPUT, output),
+        (busbar_contract::test_units::UNIT_CACHE_READ, cache_read),
+        (busbar_contract::test_units::UNIT_CACHE_WRITE, cache_write),
+    ])
 }
 
-/// Move a card entry's 1.5.5 per-token fields under its `units:`, each at its identical figure, and
-/// return those units. A plane card prices every class under `units:` (an unpriced class is not
-/// defaulted), so an omitted write rate is first spelled at the input rate 1.5.5 priced it at.
+/// A card entry's `units:` mapping, created empty when the entry names none.
 fn units_of(
     row: &mut serde_json::Map<String, serde_json::Value>,
 ) -> &mut serde_json::Map<String, serde_json::Value> {
-    if !row.contains_key("cache_write_utok") {
-        if let Some(input) = row.get("input_utok").cloned() {
-            row.insert("cache_write_utok".to_string(), input);
-        }
-    }
-    let mut priced = serde_json::Map::new();
-    for (field, class) in TOKEN_RATE_CLASSES {
-        if let Some(rate) = row.remove(field) {
-            priced.insert(class.to_string(), exact_unit_rate(&rate));
-        }
-    }
-    let units = row
-        .entry("units")
+    row.entry("units")
         .or_insert_with(|| serde_json::json!({}))
         .as_object_mut()
-        .expect("explicit named unit rates");
-    for (class, rate) in priced {
-        assert!(
-            units.insert(class, rate).is_none(),
-            "a class is priced once"
-        );
-    }
-    units
-}
-
-/// `entry` as the LLM plane's card holds it: its per-token figures under `units:` ([`units_of`]).
-/// What a signed rate-history amendment of an llm lane states, so it prices as the configured card.
-pub(super) fn plane_entry(
-    entry: busbar_kernel::config::RateEntryCfg,
-) -> busbar_kernel::config::RateEntryCfg {
-    let mut row = match serde_json::to_value(entry).expect("a rate entry serializes") {
-        serde_json::Value::Object(row) => row,
-        other => panic!("a rate entry is an object: {other}"),
-    };
-    units_of(&mut row);
-    serde_json::from_value(serde_json::Value::Object(row)).expect("the plane entry reads back")
+        .expect("explicit named unit rates")
 }
 
 /// [`complete_usage_fixture`] over a JSON-facade document (#162): the round trip through this file's value type
@@ -208,7 +173,7 @@ async fn the_usage_read_prices_through_the_kernels_rate_dater() {
         "store": { "module": module, "settings": settings },
         "pools": {"rate_card": BTreeMap::from([(
             LANE,
-            busbar_kernel::config::RateEntryCfg { input_utok: 10.0, ..Default::default() },
+            token_entry(10_000, 0, 0, 10_000),
         )])},
         "advanced": {  },
     });

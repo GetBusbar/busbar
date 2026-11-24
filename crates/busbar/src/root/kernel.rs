@@ -904,16 +904,16 @@ impl PriceTableForm {
     }
 }
 
-/// Materialize amendments in the existing stored-card format wherever it can hold them.
+/// Materialize amendments onto the stored card: each cell lands under its unit's name at its exact
+/// rate in its lane's entry (or its measurement's rates), so the lane's other units keep their
+/// stored prices.
 pub(crate) fn cells_onto(
     card: &mut busbar_kernel::config::card::RateCardFields,
     cells: &[(busbar_kernel_ledger::cost::LaneClass, u64)],
 ) {
-    use busbar_contract::records::RESERVED_UNITS;
     use busbar_kernel_ledger::cost::{split_measurement_lane, split_plane_lane, UnitRate};
-    use std::collections::{btree_map::Entry, BTreeMap};
+    use std::collections::BTreeMap;
 
-    let mut lanes: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
     for (cell, nanos) in cells {
         if let Some((kind, namespace)) = split_measurement_lane(&cell.lane) {
             card.plugin_rate_cards
@@ -922,75 +922,19 @@ pub(crate) fn cells_onto(
                 .entry(namespace.to_string())
                 .or_default()
                 .insert(cell.class.clone(), UnitRate::from_nanos(*nanos));
-        } else {
-            lanes
-                .entry(split_plane_lane(&cell.lane))
-                .or_default()
-                .insert(cell.class.as_str(), *nanos);
+            continue;
         }
-    }
-
-    for ((plane, lane), rates) in lanes {
+        let (plane, lane) = split_plane_lane(&cell.lane);
         let target = if plane.is_empty() {
             card.rate_card.get_or_insert_with(BTreeMap::new)
         } else {
             card.plane_rate_cards.entry(plane.to_string()).or_default()
         };
-        let entry = match target.entry(lane.to_string()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry)
-                if RESERVED_UNITS.iter().all(|class| rates.contains_key(class)) =>
-            {
-                entry.insert(Default::default())
-            }
-            Entry::Vacant(entry) => {
-                // The old format always reconstructs four token cells for a named lane. Keep
-                // the historical encoding for a new lane that cannot round-trip sparsely.
-                let entry = entry.insert(Default::default());
-                for (class, nanos) in rates {
-                    set_legacy_cell(entry, class, nanos);
-                }
-                continue;
-            }
-        };
-        if !entry.prices_tokens_by_units()
-            && RESERVED_UNITS.iter().any(|class| rates.contains_key(class))
-        {
-            // Capture the original tiers, including the inherited cache-write price, before
-            // any correction can change how a tier resolves. Leave legacy source figures in
-            // place so history can still describe a sibling whose rate could not be represented.
-            let tiers = entry.raw_tier_rates();
-            entry
-                .units
-                .extend(tiers.units().into_iter().filter_map(|(class, nanos)| {
-                    nanos.map(|nanos| (class.to_string(), UnitRate::from_nanos(nanos)))
-                }));
-        }
-        entry.units.extend(
-            rates
-                .into_iter()
-                .map(|(class, nanos)| (class.to_string(), UnitRate::from_nanos(nanos))),
-        );
-    }
-}
-
-fn set_legacy_cell(entry: &mut busbar_kernel::config::RateEntryCfg, class: &str, nanos: u64) {
-    let micro = || {
-        format!("{}.{:03}", nanos / 1000, nanos % 1000)
-            .parse()
-            .unwrap_or(0.0)
-    };
-    match class {
-        busbar_contract::records::UNIT_INPUT => entry.input_utok = micro(),
-        busbar_contract::records::UNIT_OUTPUT => entry.output_utok = micro(),
-        busbar_contract::records::UNIT_CACHE_READ => entry.cache_read_utok = micro(),
-        busbar_contract::records::UNIT_CACHE_WRITE => entry.cache_write_utok = Some(micro()),
-        other => {
-            entry.units.insert(
-                other.to_string(),
-                busbar_kernel_ledger::cost::UnitRate::from_nanos(nanos),
-            );
-        }
+        target
+            .entry(lane.to_string())
+            .or_default()
+            .units
+            .insert(cell.class.clone(), UnitRate::from_nanos(*nanos));
     }
 }
 
@@ -1002,21 +946,12 @@ pub(crate) fn legacy_cells_onto(
     fee: Option<i64>,
 ) -> busbar_kernel::config::card::RateCardFields {
     let mut composed = base.composed().unwrap_or_default();
+    // Every cell lands under its unit's name at its exact rate, as the card prices it.
     for (lane, class, nanos) in cells {
-        let entry = composed.entry(lane.clone()).or_default();
-        // A unit lands where the lane prices it: a measurement lane, and a lane that prices its
-        // classes under `units` (`RateEntryCfg::class_rates` reads nothing else there), take the
-        // exact rate under `units`.
-        if busbar_kernel_ledger::cost::split_measurement_lane(lane).is_some()
-            || entry.prices_tokens_by_units()
-        {
-            entry.units.insert(
-                class.clone(),
-                busbar_kernel_ledger::cost::UnitRate::from_nanos(*nanos),
-            );
-            continue;
-        }
-        set_legacy_cell(entry, class, *nanos);
+        composed.entry(lane.clone()).or_default().units.insert(
+            class.clone(),
+            busbar_kernel_ledger::cost::UnitRate::from_nanos(*nanos),
+        );
     }
     let present = base.rate_card.is_some()
         || !base.plane_rate_cards.is_empty()

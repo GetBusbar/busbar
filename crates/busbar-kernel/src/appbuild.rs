@@ -578,21 +578,6 @@ pub fn read_config_documents<'a>(
         busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(&interpolated_config)
     {
         use busbar_contract::yaml::{MappingExt as _, ValueExt as _};
-        // Startup unfolds a literal 1.5.5 `cache_write_utok: 0` before this reader; one that still
-        // arrives (a runtime edit, or an env-interpolated value) is refused rather than made free.
-        // Admin-API zeros live in the overlay patch, applied below, and are not touched.
-        if let Some(member) = doc
-            .as_mapping()
-            .and_then(|root| config::zero_cache_write_lanes(root).into_iter().next())
-        {
-            return Err(format!(
-                "config.yaml: rate_card.{member}.cache_write_utok: 0 is refused. In a root \
-                 rate_card it is the 1.5.5 spelling of 'no separate write tariff' and would make \
-                 cache writes free. Remove the key (writes price at input_utok) or set free writes \
-                 through the admin API."
-            ));
-        }
-
         let keys: Vec<&str> = doc
             .as_mapping()
             .into_iter()
@@ -2171,7 +2156,7 @@ async fn build_app_native(
         .rate_card
         .iter()
         .flatten()
-        .map(|(lane, e)| (lane.clone(), e.class_rates()))
+        .map(|(lane, e)| (lane.clone(), e.class_rates_on(lane)))
         .collect();
     let resolved_rates = config::card::RateCardRates {
         lanes,
