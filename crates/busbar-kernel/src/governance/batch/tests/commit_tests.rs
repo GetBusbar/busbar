@@ -3,14 +3,14 @@
 
 //! M10 MW: money's own per-node candidate per tick, through the REAL candidate path: a
 //! [`MoneyWriter`] over the in-tree memory Store behind a fault wrapper that can declare a request
-//! bound, refuse a commit before the Store sees it, apply one and lose its reply, or apply one and
-//! never answer (the stalled audit destination). Every commit the wrapper forwards is one Store
-//! commit. Every money assertion reads the Store (`read_bucket`, the watermark row), never the
-//! writer's memory alone. Made-up units: widgets and gadgets.
+//! bound, accept less than it declares, refuse a commit before the Store sees it, apply one and
+//! lose its reply, or apply one and never answer (the stalled audit destination). Every commit the
+//! wrapper forwards is one Store commit. Every money assertion reads the Store (`read_bucket`, the
+//! watermark row), never the writer's memory alone. Made-up units: widgets and gadgets.
 
 use super::*;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -19,6 +19,7 @@ use busbar_contract::persistence::{
     Scan,
 };
 use busbar_kernel_ledger::cost::RawRateEra;
+use tokio::time::Instant;
 
 use crate::governance::batch::fold;
 use crate::governance::persistence::node_cells::read_bucket;
@@ -34,6 +35,10 @@ const LANE: &str = "widget-lane";
 const PATIENCE: Duration = Duration::from_secs(60);
 /// An audit line row of the stalled audit destination (not money's).
 const AUDIT: [u8; 16] = *b"test.audit.line\0";
+/// A caller-id receipt row family (a stand-in for IX-D's run rows).
+const RECEIPT: [u8; 16] = *b"test.receipt.v1\0";
+/// Ticks a test drives before it calls a writer stuck.
+const TICKS_TO_SETTLE: usize = 32;
 
 /// The memory Store behind the faults, counting and keeping every commit it forwards.
 struct Faults {
@@ -51,6 +56,9 @@ struct Faults {
     lose_reply: AtomicBool,
     /// Apply the next commit and never answer.
     never_answer: AtomicBool,
+    /// The instance accepts less than it declares (0: as declared): a commit whose encoding does
+    /// not fit is refused (`Failure::Refused`, as the plugin adapter maps a capacity refusal).
+    accept: AtomicUsize,
 }
 
 impl Faults {
@@ -64,6 +72,7 @@ impl Faults {
             allow: Mutex::new(None),
             lose_reply: AtomicBool::new(false),
             never_answer: AtomicBool::new(false),
+            accept: AtomicUsize::new(0),
         })
     }
     fn commits(&self) -> usize {
@@ -71,6 +80,9 @@ impl Faults {
     }
     fn sent_since(&self, from: usize) -> Vec<PreparedCandidate> {
         self.sent.lock().unwrap()[from..].to_vec()
+    }
+    fn attempts(&self) -> usize {
+        self.commits() + self.refused.lock().unwrap().len()
     }
 }
 
@@ -103,7 +115,19 @@ impl PersistenceBackend for Faults {
                     None => false,
                 }
             };
-            if exhausted || self.refuse.load(Ordering::SeqCst) {
+            let accept = self.accept.load(Ordering::SeqCst);
+            let too_large = accept != 0 && {
+                let mut out =
+                    busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(accept);
+                busbar_ports::codec::store::encode_candidate(
+                    &mut out,
+                    &prepared,
+                    &key,
+                    &crate::seal::lend(),
+                )
+                .is_err()
+            };
+            if exhausted || too_large || self.refuse.load(Ordering::SeqCst) {
                 self.refused.lock().unwrap().push(prepared);
                 return Err(Failure::Refused);
             }
@@ -154,10 +178,27 @@ async fn writer(faults: &Arc<Faults>) -> Arc<CoreStore> {
     core
 }
 
+fn latch() -> Arc<MoneyLatch> {
+    MoneyLatch::new(Duration::from_millis(100), 1_000_000, Instant::now())
+}
+
 async fn open(store: &Arc<CoreStore>, node: u64) -> MoneyWriter {
-    MoneyWriter::open(Arc::clone(store), node)
+    MoneyWriter::open(Arc::clone(store), node, latch())
         .await
         .expect("a fresh node opens")
+}
+
+async fn open_again(store: &Arc<CoreStore>, node: u64) -> Result<MoneyWriter, MoneyCommitError> {
+    MoneyWriter::open(Arc::clone(store), node, latch()).await
+}
+
+/// Every tail gets a handle unique in the test binary.
+fn ids(tails: &[MoneyTail]) -> Vec<(TailId, MoneyTail)> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    tails
+        .iter()
+        .map(|tail| (TailId(NEXT.fetch_add(1, Ordering::Relaxed)), tail.clone()))
+        .collect()
 }
 
 fn key(segment: Segment) -> CellKey {
@@ -197,15 +238,34 @@ fn unit(widgets: i128) -> MoneyTail {
     tail
 }
 
-/// A unit whose three widget kinds no other unit counts: every such unit adds three rows.
-fn spread(i: usize) -> MoneyTail {
+/// A unit counting only `micros` of one widget kind.
+fn only(kind: &str, micros: i128) -> MoneyTail {
+    let mut tail = MoneyTail::new();
+    tail.add_cell(
+        key(Segment::Unit {
+            lane: LANE.into(),
+            unit: kind.into(),
+            era: None,
+        }),
+        micros,
+    )
+    .unwrap();
+    tail
+}
+
+/// A unit whose `kinds` widget kinds (each named with `name_len` bytes) no other unit counts.
+fn spread_with(i: usize, kinds: usize, name_len: usize) -> MoneyTail {
     let mut tail = MoneyTail::new();
     tail.add_cell(key(Segment::Requests), 1).unwrap();
-    for kind in ["a", "b", "c"] {
+    for kind in 0..kinds {
+        let mut name = format!("widget-{i}-{kind}-");
+        while name.len() < name_len {
+            name.push('w');
+        }
         tail.add_cell(
             key(Segment::Unit {
                 lane: LANE.into(),
-                unit: format!("widget-{i}-{kind}"),
+                unit: name,
                 era: None,
             }),
             1_000_000,
@@ -213,6 +273,11 @@ fn spread(i: usize) -> MoneyTail {
         .unwrap();
     }
     tail
+}
+
+/// A unit whose three widget kinds no other unit counts: every such unit adds three rows.
+fn spread(i: usize) -> MoneyTail {
+    spread_with(i, 3, 0)
 }
 
 /// What the Store holds for the bucket, summed across every node.
@@ -286,6 +351,36 @@ fn puts(candidate: &PreparedCandidate) -> Vec<(Address, Vec<u8>)> {
         .collect()
 }
 
+/// The guard of a batch that follows `watermark`.
+fn guarded_by(node: u64, watermark: Watermark) -> Vec<(Address, Option<Vec<u8>>)> {
+    vec![(
+        watermark_address(node).unwrap(),
+        Some(watermark.encode(node)),
+    )]
+}
+
+/// Tick until the writer holds nothing (or fail): every outcome, in order.
+async fn settle(money: &mut MoneyWriter, first: Vec<(TailId, MoneyTail)>) -> Vec<TickOutcome> {
+    let mut outcomes = vec![money.tick(first).await];
+    while money.pending() > 0 || outcomes.last().unwrap().end != TickEnd::Applied {
+        assert!(
+            outcomes.len() < TICKS_TO_SETTLE,
+            "the writer settles: {outcomes:?}"
+        );
+        assert!(!outcomes.last().unwrap().terminal(), "{outcomes:?}");
+        outcomes.push(money.tick(Vec::new()).await);
+    }
+    outcomes
+}
+
+/// Every handle each outcome reports committed, in order.
+fn committed(outcomes: &[TickOutcome]) -> Vec<TailId> {
+    outcomes
+        .iter()
+        .flat_map(|outcome| outcome.committed.iter().copied())
+        .collect()
+}
+
 /// A lost ack after the batch committed: the IDENTICAL retained candidate is re-driven (same
 /// attempt id, same bytes), the Store answers its replay, and the money applies once. Tails that
 /// arrive during the doubt never change the retained candidate: they ride the next batch.
@@ -294,31 +389,38 @@ async fn a_lost_ack_applies_the_money_batch_once() {
     let faults = Faults::new(None);
     let store = writer(&faults).await;
     let mut money = open(&store, 11).await;
+    let taken = money.watermark();
+    assert_eq!(taken.seq, 0, "open takes the node at sequence 0");
     let first: Vec<MoneyTail> = (0..3).map(|i| unit(1_500_000 + i)).collect();
     faults.lose_reply.store(true, Ordering::SeqCst);
     let from = faults.commits();
-    let doubt = money.tick(first.clone()).await;
+    let doubt = money.tick(ids(&first)).await;
     assert!(
         matches!(doubt.end, TickEnd::Uncertain(_)),
         "a lost reply is not applied: {doubt:?}"
     );
     assert_eq!(doubt.chunks, 0);
+    assert!(
+        doubt.committed.is_empty(),
+        "no tail learns of a commit in doubt"
+    );
     assert!(matches!(doubt.pass(), Pass::Unavailable(_)));
     assert_eq!(
         money.own(),
         &OwnTotals::default(),
         "nothing adopted in doubt"
     );
-    assert_eq!(money.watermark(), None);
+    assert_eq!(money.watermark(), taken);
     assert_eq!(money.pending(), 3, "the tails stay held");
     let later = unit(2_000_000);
-    let settled = money.tick([later.clone()]).await;
+    let settled = money.tick(ids(&[later.clone()])).await;
     assert_eq!(settled.end, TickEnd::Applied, "{settled:?}");
     assert_eq!(settled.pass(), Pass::Applied);
     assert_eq!(
         settled.chunks, 2,
         "the retained batch, then the new tail's batch"
     );
+    assert_eq!(settled.committed.len(), 4);
     let sent = faults.sent_since(from);
     assert_eq!(sent.len(), 3);
     assert_eq!(
@@ -336,7 +438,7 @@ async fn a_lost_ack_applies_the_money_batch_once() {
     assert_eq!(stored(&store).await, expected(all.iter()), "applied once");
     let watermark = watermark_of(&store, 11).await.expect("a watermark");
     assert_eq!(watermark.seq, 2);
-    assert_eq!(Some(watermark), money.watermark());
+    assert_eq!(watermark, money.watermark());
     assert_eq!(money.pending(), 0);
 }
 
@@ -351,20 +453,20 @@ async fn a_kill_after_commit_before_ack_bills_once() {
     {
         let mut money = open(&store, 21).await;
         faults.lose_reply.store(true, Ordering::SeqCst);
-        let doubt = money.tick(held.clone()).await;
+        let doubt = money.tick(ids(&held)).await;
         assert!(matches!(doubt.end, TickEnd::Uncertain(_)), "{doubt:?}");
         // Killed here: the writer and its retained attempt die with the process.
     }
     let restarted = writer(&faults).await;
-    let from = faults.commits();
     assert!(
         matches!(
-            MoneyWriter::open(Arc::clone(&restarted), 21).await,
+            open_again(&restarted, 21).await,
             Err(MoneyCommitError::NotFresh)
         ),
         "a restart never reuses a node that committed"
     );
     let mut fresh = open(&restarted, 22).await;
+    let from = faults.commits();
     let idle = fresh.tick(Vec::new()).await;
     assert_eq!(idle.end, TickEnd::Applied);
     assert_eq!(idle.chunks, 0);
@@ -375,7 +477,7 @@ async fn a_kill_after_commit_before_ack_bills_once() {
         "billed once"
     );
     assert_eq!(watermark_of(&restarted, 21).await.map(|w| w.seq), Some(1));
-    assert_eq!(watermark_of(&restarted, 22).await, None);
+    assert_eq!(watermark_of(&restarted, 22).await.map(|w| w.seq), Some(0));
 }
 
 /// A writer taken over by a successor is fenced by the store's writer fence: its batch applies
@@ -386,26 +488,26 @@ async fn a_zombie_writer_is_fenced() {
     let first = writer(&faults).await;
     let mut zombie = open(&first, 31).await;
     let before = unit(1_000_000);
-    assert_eq!(zombie.tick([before.clone()]).await.end, TickEnd::Applied);
+    assert_eq!(
+        zombie.tick(ids(&[before.clone()])).await.end,
+        TickEnd::Applied
+    );
     let successor = writer(&faults).await;
     take_over(&successor, first.authority().expect("the first writer"))
         .await
         .expect("the successor takes the first writer over");
-    let fenced = zombie.tick([unit(9_000_000)]).await;
+    let fenced = zombie.tick(ids(&[unit(9_000_000)])).await;
     assert!(
         matches!(fenced.end, TickEnd::Fenced(_)),
         "the zombie is fenced: {fenced:?}"
     );
     assert!(matches!(fenced.pass(), Pass::Fenced(_)));
+    assert!(fenced.terminal());
     assert_eq!(fenced.chunks, 0);
-    let from = faults.commits() + faults.refused.lock().unwrap().len();
-    let again = zombie.tick([unit(3)]).await;
+    let from = faults.attempts();
+    let again = zombie.tick(ids(&[unit(3)])).await;
     assert!(matches!(again.end, TickEnd::Fenced(_)), "sticky: {again:?}");
-    assert_eq!(
-        faults.commits() + faults.refused.lock().unwrap().len(),
-        from,
-        "a fenced writer never sends again"
-    );
+    assert_eq!(faults.attempts(), from, "a fenced writer never sends again");
     assert_eq!(
         stored(&successor).await,
         expected([before].iter()),
@@ -414,9 +516,9 @@ async fn a_zombie_writer_is_fenced() {
     assert_eq!(watermark_of(&successor, 31).await.map(|w| w.seq), Some(1));
 }
 
-/// Two nodes on one bucket, 1,000 ticks (half concurrent, half sequential in alternating order):
-/// zero conflicts, one commit per node per tick, and the fleet sum is exact (fractions and a dated
-/// era included). The candidates carry no predicate another node can make false.
+/// Two nodes on one bucket, 1,000 ticks (a third concurrent, the rest sequential in alternating
+/// order): zero conflicts, one commit per node per tick, and the fleet sum is exact (fractions and
+/// a dated era included). The candidates carry no predicate another node can make false.
 #[tokio::test]
 async fn two_nodes_on_one_bucket_for_1000_ticks_have_zero_conflicts_and_an_exact_sum() {
     const TICKS: u64 = 1_000;
@@ -426,16 +528,20 @@ async fn two_nodes_on_one_bucket_for_1000_ticks_have_zero_conflicts_and_an_exact
     let mut left = open(&left_store, 41).await;
     let mut right = open(&right_store, 42).await;
     let from = faults.commits();
+    let one = unit(250_000);
     for tick in 0..TICKS {
         let (a, b) = match tick % 3 {
-            0 => tokio::join!(left.tick([unit(250_000)]), right.tick([unit(250_000)])),
+            0 => tokio::join!(
+                left.tick(ids(&[one.clone()])),
+                right.tick(ids(&[one.clone()]))
+            ),
             1 => {
-                let a = left.tick([unit(250_000)]).await;
-                (a, right.tick([unit(250_000)]).await)
+                let a = left.tick(ids(&[one.clone()])).await;
+                (a, right.tick(ids(&[one.clone()])).await)
             }
             _ => {
-                let b = right.tick([unit(250_000)]).await;
-                (left.tick([unit(250_000)]).await, b)
+                let b = right.tick(ids(&[one.clone()])).await;
+                (left.tick(ids(&[one.clone()])).await, b)
             }
         };
         assert_eq!((a.end, a.chunks), (TickEnd::Applied, 1), "tick {tick}");
@@ -447,7 +553,6 @@ async fn two_nodes_on_one_bucket_for_1000_ticks_have_zero_conflicts_and_an_exact
     assert_eq!(faults.commits() - from, usize::try_from(2 * TICKS).unwrap());
     let total = i128::from(2 * TICKS);
     let sum = stored(&left_store).await;
-    let one = unit(250_000);
     for (cell, per_unit) in expected([one].iter()) {
         assert_eq!(sum.get(&cell), Some(&(per_unit * total)), "{cell:?}");
     }
@@ -475,6 +580,7 @@ async fn a_money_batch_never_waits_on_the_audit_destination() {
     let faults = Faults::new(None);
     let store = writer(&faults).await;
     let mut money = open(&store, 51).await;
+    let taken = money.watermark();
     let line = Address {
         namespace: AUDIT,
         key: b"line-1".to_vec(),
@@ -499,7 +605,7 @@ async fn a_money_batch_never_waits_on_the_audit_destination() {
     let audit_flush = store.submit(audit);
     tokio::pin!(audit_flush);
     let held: Vec<MoneyTail> = (0..5).map(|i| unit(10 + i)).collect();
-    let money_tick = tokio::time::timeout(PATIENCE, money.tick(held.clone()));
+    let money_tick = tokio::time::timeout(PATIENCE, money.tick(ids(&held)));
     tokio::pin!(money_tick);
     let outcome = tokio::select! {
         biased;
@@ -525,7 +631,7 @@ async fn a_money_batch_never_waits_on_the_audit_destination() {
     }
     assert_eq!(
         predicates(money_candidate),
-        vec![(watermark_address(51).unwrap(), None)],
+        guarded_by(51, taken),
         "money's only guard is its own watermark: nothing of the audit candidate"
     );
     assert_eq!(stored(&store).await, expected(held.iter()));
@@ -539,25 +645,30 @@ async fn a_large_tick_commits_as_consecutive_chunks_each_advancing_the_watermark
     let faults = Faults::new(Some(96 * 1024));
     let store = writer(&faults).await;
     let mut money = open(&store, 61).await;
+    let taken = money.watermark();
     let held: Vec<MoneyTail> = (0..40).map(spread).collect();
+    let tagged = ids(&held);
     let from = faults.commits();
-    let outcome = money.tick(held.clone()).await;
+    let outcome = money.tick(tagged.clone()).await;
     assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
     assert!(outcome.chunks >= 3, "split into chunks: {outcome:?}");
-    assert_eq!(outcome.tails, held.len());
+    assert_eq!(
+        outcome.committed,
+        tagged.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+    );
     let sent = faults.sent_since(from);
     assert_eq!(
         sent.len(),
         outcome.chunks as usize,
         "one store commit per chunk"
     );
-    let mut previous: Option<Watermark> = None;
+    let mut previous = taken;
+    let mut previous_bytes = Some(taken.encode(61));
     for (index, candidate) in sent.iter().enumerate() {
         let guards = predicates(candidate);
         assert_eq!(guards.len(), 1);
         assert_eq!(
-            guards[0].1,
-            previous.map(|watermark| watermark.encode(61)),
+            guards[0].1, previous_bytes,
             "chunk {index} is guarded by the previous watermark"
         );
         let written = written_watermark(candidate, 61).expect("each chunk writes W");
@@ -567,9 +678,10 @@ async fn a_large_tick_commits_as_consecutive_chunks_each_advancing_the_watermark
             "each chunk advances W by one"
         );
         assert!(puts(candidate).len() <= 32, "rows within the lowered bound");
-        previous = Some(written);
+        previous = written;
+        previous_bytes = Some(written.encode(61));
     }
-    assert_eq!(watermark_of(&store, 61).await, previous);
+    assert_eq!(watermark_of(&store, 61).await, Some(previous));
     assert_eq!(stored(&store).await, expected(held.iter()));
 }
 
@@ -584,12 +696,13 @@ async fn a_crash_between_chunks_leaves_exactly_the_committed_chunks() {
     let committed = {
         let mut money = open(&store, 71).await;
         *faults.allow.lock().unwrap() = Some(2);
-        let outcome = money.tick(held.clone()).await;
+        let outcome = money.tick(ids(&held)).await;
         assert!(matches!(outcome.end, TickEnd::Uncertain(_)), "{outcome:?}");
         assert_eq!(outcome.chunks, 2);
-        assert!(outcome.tails > 0 && outcome.tails < held.len());
-        assert_eq!(money.pending(), held.len() - outcome.tails);
-        outcome.tails
+        let committed = outcome.committed.len();
+        assert!(committed > 0 && committed < held.len());
+        assert_eq!(money.pending(), held.len() - committed);
+        committed
         // Crash here.
     };
     *faults.allow.lock().unwrap() = None;
@@ -605,8 +718,10 @@ async fn a_crash_between_chunks_leaves_exactly_the_committed_chunks() {
     assert_eq!(stored(&restarted).await, expected(held[..committed].iter()));
 }
 
-/// After a restart the new process is a fresh node: its first batch is guarded by `Absent` on
-/// its OWN watermark, it starts at sequence 1, and the old node's rows and watermark are untouched.
+/// After a restart the new process is a fresh node: it takes its OWN watermark at sequence 0, its
+/// first batch is guarded by exactly that take and lands at sequence 1, and the old node's rows and
+/// watermark are untouched. (Expectation changed with designer 1's point 4: the take replaces the
+/// first batch's `Absent`.)
 #[tokio::test]
 async fn a_fresh_node_after_restart_starts_its_own_watermark() {
     let faults = Faults::new(None);
@@ -615,31 +730,34 @@ async fn a_fresh_node_after_restart_starts_its_own_watermark() {
     let (old_watermark, old_rows) = {
         let mut money = open(&store, 81).await;
         for tail in &old {
-            assert_eq!(money.tick([tail.clone()]).await.end, TickEnd::Applied);
+            assert_eq!(money.tick(ids(&[tail.clone()])).await.end, TickEnd::Applied);
         }
         (money.watermark(), money.own().usage.clone())
     };
-    assert_eq!(old_watermark.map(|w| w.seq), Some(3));
+    assert_eq!(old_watermark.seq, 3);
     let restarted = writer(&faults).await;
     assert!(matches!(
-        MoneyWriter::open(Arc::clone(&restarted), 81).await,
+        open_again(&restarted, 81).await,
         Err(MoneyCommitError::NotFresh)
     ));
     let mut fresh = open(&restarted, 82).await;
+    let taken = fresh.watermark();
+    assert_eq!(taken.seq, 0);
+    assert_eq!(watermark_of(&restarted, 82).await, Some(taken));
     let from = faults.commits();
     let new = unit(5_000);
-    assert_eq!(fresh.tick([new.clone()]).await.end, TickEnd::Applied);
+    assert_eq!(fresh.tick(ids(&[new.clone()])).await.end, TickEnd::Applied);
     let sent = faults.sent_since(from);
     assert_eq!(sent.len(), 1);
     assert_eq!(
         predicates(&sent[0]),
-        vec![(watermark_address(82).unwrap(), None)],
-        "a fresh node's first batch: Absent on its own watermark"
+        guarded_by(82, taken),
+        "a fresh node's first batch: its own take"
     );
-    assert_eq!(fresh.watermark().map(|w| w.seq), Some(1));
+    assert_eq!(fresh.watermark().seq, 1);
     assert_eq!(
         watermark_of(&restarted, 81).await,
-        old_watermark,
+        Some(old_watermark),
         "untouched"
     );
     let read = read_bucket(&restarted, BUCKET, WINDOW).await.unwrap();
@@ -659,13 +777,14 @@ async fn commits_per_tick_is_constant_at_two_request_rates() {
     for (node, rate) in [(91u64, 10usize), (92, 1_000)] {
         let mut money = open(&store, node).await;
         let from = faults.commits();
+        let tails: Vec<MoneyTail> = (0..rate).map(|_| unit(1_000)).collect();
         for _ in 0..TICKS {
-            let outcome = money.tick((0..rate).map(|_| unit(1_000))).await;
+            let outcome = money.tick(ids(&tails)).await;
             assert_eq!(outcome.end, TickEnd::Applied);
-            assert_eq!(outcome.tails, rate);
+            assert_eq!(outcome.committed.len(), rate);
         }
         per_tick.push((faults.commits() - from) / TICKS);
-        assert_eq!(money.watermark().map(|w| w.seq), Some(TICKS as u64));
+        assert_eq!(money.watermark().seq, TICKS as u64);
     }
     assert_eq!(per_tick, vec![1, 1], "one commit per tick at both rates");
 }
@@ -679,7 +798,7 @@ async fn a_send_that_applied_nothing_is_rebuilt_only_after_the_watermark_read_un
     let mut money = open(&store, 101).await;
     faults.refuse.store(true, Ordering::SeqCst);
     let held = vec![unit(42), unit(43)];
-    let refused = money.tick(held.clone()).await;
+    let refused = money.tick(ids(&held)).await;
     assert!(matches!(refused.end, TickEnd::Uncertain(_)), "{refused:?}");
     assert_eq!(
         money.stats().sends,
@@ -709,35 +828,356 @@ async fn a_send_that_applied_nothing_is_rebuilt_only_after_the_watermark_read_un
     assert_eq!(stored(&store).await, expected(held.iter()));
 }
 
-/// On a watermark conflict the writer reads W: equal to its own target means applied; anything
-/// else is refused (sticky, paged) and never retried.
+/// A watermark that is not this node's own (written behind its back) refuses the writer: TERMINAL
+/// (B6 `Pass::Fenced`, never `Unavailable`), paged, and never sent again. Replaces the
+/// three-writers-of-one-id fixture, which the fresh-node take now refuses at open.
 #[tokio::test]
-async fn a_watermark_conflict_is_applied_only_when_the_watermark_is_this_batch() {
+async fn a_foreign_watermark_refuses_the_writer_terminally_and_it_never_sends_again() {
     let faults = Faults::new(None);
     let store = writer(&faults).await;
-    // Three writers of one node id opened before any commit (a misconfigured double start).
-    let mut first = open(&store, 111).await;
-    let mut same = open(&store, 111).await;
-    let mut other = open(&store, 111).await;
-    let held = vec![unit(7)];
-    assert_eq!(first.tick(held.clone()).await.end, TickEnd::Applied);
-    let replayed = same.tick(held.clone()).await;
-    assert_eq!(
-        replayed.end,
-        TickEnd::Applied,
-        "W equals this batch's target"
+    let mut money = open(&store, 111).await;
+    let foreign = Watermark {
+        seq: 5,
+        digest: [7; 32],
+    };
+    let at = watermark_address(111).unwrap();
+    let overwrite = PreparedCandidate::new(Candidate {
+        id: store.next_id().unwrap(),
+        codec: CANDIDATE_VERSION,
+        predicates: Vec::new(),
+        mutations: vec![Mutation::Put {
+            address: at,
+            value: Secret::new(foreign.encode(111)),
+        }],
+        time: None,
+        result: Secret::new(Vec::new()),
+    })
+    .unwrap();
+    store.submit(overwrite).await.unwrap();
+    let refused = money.tick(ids(&[unit(8)])).await;
+    assert!(matches!(refused.end, TickEnd::Refused(_)), "{refused:?}");
+    assert!(refused.terminal());
+    assert!(
+        matches!(refused.pass(), Pass::Fenced(_)),
+        "a refused writer is terminal, never Unavailable"
     );
-    assert_eq!(same.stats().conflicts, 1);
-    assert_eq!(same.watermark(), first.watermark());
-    let foreign = other.tick([unit(8)]).await;
-    assert!(matches!(foreign.end, TickEnd::Refused(_)), "{foreign:?}");
-    let sends = other.stats().sends;
-    let again = other.tick([unit(9)]).await;
+    let sends = money.stats().sends;
+    let again = money.tick(ids(&[unit(9)])).await;
     assert!(matches!(again.end, TickEnd::Refused(_)));
     assert_eq!(
-        other.stats().sends,
+        money.stats().sends,
         sends,
         "a refused writer never sends again"
     );
+    assert_eq!(stored(&store).await, BTreeMap::new());
+    assert_eq!(
+        watermark_of(&store, 111).await,
+        Some(foreign),
+        "never overwritten"
+    );
+}
+
+/// Designer 1 point 4: a double-started node id is refused at open (the fresh-node take), from the
+/// same process or another; the first writer keeps committing and nothing is lost or doubled.
+#[tokio::test]
+async fn a_double_started_node_id_is_refused_at_open() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let other_process = writer(&faults).await;
+    let mut first = open(&store, 121).await;
+    assert!(matches!(
+        open_again(&store, 121).await,
+        Err(MoneyCommitError::NotFresh)
+    ));
+    assert!(matches!(
+        open_again(&other_process, 121).await,
+        Err(MoneyCommitError::NotFresh)
+    ));
+    assert!(matches!(
+        open_again(&store, 0).await,
+        Err(MoneyCommitError::NodeZero)
+    ));
+    let held = vec![unit(7), unit(8)];
+    assert_eq!(first.tick(ids(&held)).await.end, TickEnd::Applied);
+    assert_eq!(stored(&store).await, expected(held.iter()));
+    assert_eq!(watermark_of(&store, 121).await.map(|w| w.seq), Some(1));
+}
+
+/// Designer 1 point 1: every tail learns that ITS batch committed: a tail with no money at once, the
+/// rest with the chunk that carried them, nothing reported for a batch in doubt.
+#[tokio::test]
+async fn every_tail_learns_that_its_own_batch_committed() {
+    let faults = Faults::new(Some(96 * 1024));
+    let store = writer(&faults).await;
+    let mut money = open(&store, 131).await;
+    let mut held: Vec<MoneyTail> = (0..30).map(spread).collect();
+    held.insert(3, MoneyTail::new());
+    let tagged = ids(&held);
+    let empty = tagged[3].0;
+    faults.lose_reply.store(true, Ordering::SeqCst);
+    let doubt = money.tick(tagged.clone()).await;
+    assert!(matches!(doubt.end, TickEnd::Uncertain(_)), "{doubt:?}");
+    assert_eq!(doubt.committed, vec![empty], "only the tail with no money");
+    let outcomes = settle(&mut money, Vec::new()).await;
+    assert!(outcomes.iter().map(|o| o.chunks).sum::<u32>() >= 2);
+    let mut all = doubt.committed.clone();
+    all.extend(committed(&outcomes));
+    let mut want: Vec<TailId> = tagged.iter().map(|(id, _)| *id).collect();
+    want.sort();
+    all.sort();
+    assert_eq!(all, want, "every tail exactly once");
+    assert_eq!(stored(&store).await, expected(held.iter()));
+}
+
+/// SubmitResult::Busy (another caller drives the retained attempt): the writer keeps the IDENTICAL
+/// attempt and re-drives it later; the money applies once.
+#[tokio::test]
+async fn a_busy_attempt_is_redriven_identically_and_applies_once() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 141).await;
+    let held = vec![unit(11), unit(12)];
+    faults.lose_reply.store(true, Ordering::SeqCst);
+    let doubt = money.tick(ids(&held)).await;
+    assert!(matches!(doubt.end, TickEnd::Uncertain(_)));
+    let retained = money
+        .in_flight()
+        .expect("the uncertain attempt is retained");
+    faults.never_answer.store(true, Ordering::SeqCst);
+    let other_driver = store.retry(retained);
+    tokio::pin!(other_driver);
+    let busy = tokio::select! {
+        biased;
+        answered = &mut other_driver => panic!("the other driver answered: {answered:?}"),
+        outcome = money.tick(Vec::new()) => outcome,
+    };
+    assert!(matches!(busy.end, TickEnd::Uncertain(_)), "{busy:?}");
+    assert_eq!(
+        money.in_flight(),
+        Some(retained),
+        "the same attempt is kept"
+    );
+    drop(other_driver);
+    let settled = money.tick(Vec::new()).await;
+    assert_eq!(settled.end, TickEnd::Applied, "{settled:?}");
+    assert_eq!(settled.committed.len(), 2);
+    assert_eq!(stored(&store).await, expected(held.iter()), "applied once");
+    assert_eq!(watermark_of(&store, 141).await.map(|w| w.seq), Some(1));
+}
+
+/// Designer 1 point 2: a store that accepts less than it declares refuses the batch for size; the
+/// writer halves it (and keeps halving) until it fits: everything commits once, nothing is
+/// refused, and the halving is undone after the batches commit.
+#[tokio::test]
+async fn a_chunk_the_store_refuses_for_size_is_halved_and_everything_commits_once() {
+    let faults = Faults::new(Some(256 * 1024));
+    faults.accept.store(24 * 1024, Ordering::SeqCst);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 151).await;
+    let held: Vec<MoneyTail> = (0..40).map(|i| spread_with(i, 3, 200)).collect();
+    let tagged = ids(&held);
+    let outcomes = settle(&mut money, tagged.clone()).await;
+    assert!(money.stats().halvings >= 1, "{:?}", money.stats());
+    assert!(outcomes.iter().all(|o| o.refused.is_empty()));
+    let mut all = committed(&outcomes);
+    all.sort();
+    let mut want: Vec<TailId> = tagged.iter().map(|(id, _)| *id).collect();
+    want.sort();
+    assert_eq!(all, want);
+    assert_eq!(stored(&store).await, expected(held.iter()));
+}
+
+/// Designer 1 point 2: one tail that alone encodes over the store's bound (checked against the
+/// REAL encoding before it is sent) is refused alone, counted and reported; the rest commit.
+#[tokio::test]
+async fn a_tail_that_alone_encodes_over_the_bound_is_refused_alone_and_the_rest_commit() {
+    let faults = Faults::new(Some(80 * 1024));
+    let store = writer(&faults).await;
+    let mut money = open(&store, 161).await;
+    let huge = spread_with(1, 100, 1_000);
+    let small = vec![unit(3), unit(4)];
+    let tagged = ids(&[huge, small[0].clone(), small[1].clone()]);
+    let from = faults.attempts();
+    let outcome = money.tick(tagged.clone()).await;
+    assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
+    assert_eq!(outcome.refused, vec![(tagged[0].0, Refusal::TooLarge)]);
+    assert_eq!(outcome.committed, vec![tagged[1].0, tagged[2].0]);
+    assert_eq!(money.stats().refused_tails, 1);
+    assert_eq!(
+        faults.attempts() - from,
+        1,
+        "the oversized batch is never sent"
+    );
+    assert_eq!(stored(&store).await, expected(small.iter()));
+}
+
+/// Designer 1 point 2: a tail whose total would leave the exact range is refused ALONE; the writer
+/// is not stuck and the next tail commits.
+#[tokio::test]
+async fn a_tail_whose_total_overflows_is_refused_alone_and_the_writer_keeps_moving() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 171).await;
+    let near = only("widgets", i128::MAX - 10);
+    let over = only("widgets", 100);
+    let fine = only("widgets", 5);
+    let tagged = ids(&[near.clone(), over, fine.clone()]);
+    let outcome = money.tick(tagged.clone()).await;
+    assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
+    assert!(!outcome.terminal());
+    assert_eq!(outcome.refused.len(), 1);
+    assert_eq!(outcome.refused[0].0, tagged[1].0);
+    assert!(matches!(outcome.refused[0].1, Refusal::Overflow(_)));
+    assert_eq!(outcome.committed, vec![tagged[0].0, tagged[2].0]);
+    assert_eq!(money.stats().refused_tails, 1);
+    assert_eq!(stored(&store).await, expected([near, fine].iter()));
+}
+
+/// Section 4 point 1: receipt rows ride the money candidate (`Absent`), commit with it, and a rider
+/// whose row is already stored leaves the batch with what was read (its owner judges it) while the
+/// node's money commits without it.
+#[tokio::test]
+async fn a_receipt_rider_commits_in_the_money_batch_and_a_conflicted_one_leaves_it() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 181).await;
+    let receipt = Address {
+        namespace: RECEIPT,
+        key: b"run-1".to_vec(),
+    };
+    let rider = |id: u64, body: &[u8], widgets: i128| Rider {
+        id: RiderId(id),
+        kind: RiderKind::Receipt,
+        predicates: vec![(receipt.clone(), Expect::Absent)],
+        puts: vec![(receipt.clone(), Secret::new(body.to_vec()))],
+        money: Some(only("run-widgets", widgets)),
+    };
+    money.ride(rider(1, b"receipt one", 40));
+    let first = vec![unit(1)];
+    let from = faults.commits();
+    let outcome = money.tick(ids(&first)).await;
+    assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
+    assert_eq!(outcome.riders, vec![RiderEnd::Committed(RiderId(1))]);
+    let sent = faults.sent_since(from);
+    assert_eq!(sent.len(), 1, "the rider rode the money batch");
+    assert!(predicates(&sent[0]).contains(&(receipt.clone(), None)));
+    // The same run's receipt again (another poll): its Absent fails; it leaves the batch.
+    money.ride(rider(2, b"receipt two", 1_000));
+    let second = vec![unit(2)];
+    let outcome = money.tick(ids(&second)).await;
+    assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
+    assert_eq!(
+        outcome.riders,
+        vec![RiderEnd::Conflicted {
+            id: RiderId(2),
+            seen: vec![Some(b"receipt one".to_vec())],
+        }]
+    );
+    assert_eq!(
+        outcome.committed.len(),
+        1,
+        "the node's money commits without it"
+    );
+    let run_money = vec![only("run-widgets", 40)];
+    let all: Vec<MoneyTail> = first
+        .iter()
+        .chain(&second)
+        .chain(&run_money)
+        .cloned()
+        .collect();
+    assert_eq!(
+        stored(&store).await,
+        expected(all.iter()),
+        "the conflicted rider's money is not billed"
+    );
+}
+
+/// Section 4 point 5: the one limit function max(2 s, 3 x interval).
+#[test]
+fn the_stall_limit_is_max_two_seconds_or_three_intervals() {
+    assert_eq!(
+        stall_limit(Duration::from_millis(100)),
+        Duration::from_secs(2)
+    );
+    assert_eq!(stall_limit(Duration::from_secs(1)), Duration::from_secs(3));
+    let start = Instant::now();
+    let latch = MoneyLatch::new(Duration::from_millis(100), 10, start);
+    assert_eq!(latch.limit(), Duration::from_secs(2));
+    latch.set_interval(Duration::from_secs(5));
+    assert_eq!(
+        latch.limit(),
+        Duration::from_secs(15),
+        "derived at each check"
+    );
+}
+
+/// The latch stalls past the limit since the last committed money batch (refusing money-bearing
+/// requests, counted) and the next committed batch clears it.
+#[test]
+fn the_money_latch_stalls_past_the_limit_and_clears_on_the_next_commit() {
+    let start = Instant::now();
+    let latch = MoneyLatch::new(Duration::from_millis(100), 10, start);
+    assert!(!latch.observe(start + Duration::from_millis(1_900)));
+    assert!(latch.admit());
+    assert!(latch.observe(start + Duration::from_millis(2_100)));
+    assert!(latch.stalled());
+    assert!(
+        !latch.admit(),
+        "a stalled latch refuses money-bearing requests"
+    );
+    assert_eq!(latch.refused(), 1);
+    latch.committed(start + Duration::from_millis(2_200));
+    assert!(!latch.stalled());
+    assert!(latch.admit());
+    assert!(!latch.observe(start + Duration::from_millis(4_000)));
+}
+
+/// The outbox is bounded: past the bound a request is refused, counted; a committed (or refused)
+/// tail returns its place.
+#[test]
+fn the_outbox_bound_refuses_past_it_and_counts() {
+    let latch = MoneyLatch::new(Duration::from_millis(100), 2, Instant::now());
+    assert!(latch.admit());
+    assert!(latch.admit());
+    assert!(!latch.admit(), "the bound is reached");
+    assert_eq!(latch.refused(), 1);
+    assert_eq!(latch.held(), 2);
+    latch.release(1);
+    assert!(latch.admit());
+    latch.release(5);
+    assert_eq!(latch.held(), 0, "never below zero");
+}
+
+/// The writer drives its own latch: a store that commits nothing stalls it after the limit (the
+/// writer's own check after a failed tick), and the next committed batch clears it and returns
+/// every outbox place.
+#[tokio::test]
+async fn a_store_that_commits_nothing_stalls_the_money_latch_and_the_next_commit_clears_it() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let start = Instant::now();
+    let latch = MoneyLatch::new(Duration::from_millis(100), 8, start);
+    let mut money = MoneyWriter::open(Arc::clone(&store), 191, Arc::clone(&latch))
+        .await
+        .unwrap();
+    assert!(latch.admit() && latch.admit());
+    faults.refuse.store(true, Ordering::SeqCst);
+    let held = vec![unit(1), unit(2)];
+    assert!(matches!(
+        money.tick(ids(&held)).await.end,
+        TickEnd::Uncertain(_)
+    ));
+    assert!(
+        latch.observe(Instant::now() + Duration::from_secs(3)),
+        "no committed money batch past the limit"
+    );
+    assert!(!latch.admit(), "money-bearing requests are refused");
+    faults.refuse.store(false, Ordering::SeqCst);
+    assert_eq!(money.tick(Vec::new()).await.end, TickEnd::Applied);
+    assert!(
+        !latch.stalled(),
+        "the next committed batch clears the latch"
+    );
+    assert_eq!(latch.held(), 0, "every committed tail returned its place");
     assert_eq!(stored(&store).await, expected(held.iter()));
 }
