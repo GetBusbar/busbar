@@ -51,7 +51,6 @@ crates/busbar-contract/src/abi/sdk/test_support/watch.rs	313	abi::sdk::test_supp
 crates/busbar-contract/src/abi/sdk/tests/store_conditional_tests.rs	667	abi::sdk::tests::store_conditional_tests	0
 crates/busbar-contract/src/abi/sdk/wipe.rs	92	abi::sdk::wipe	1
 crates/busbar-contract/src/abi/secret/mod.rs	174	abi::secret	21
-crates/busbar-contract/src/abi/shared.rs	242	abi::shared	1
 crates/busbar-contract/src/abi/store/mod.rs	22	abi::store	15
 crates/busbar-contract/src/abi/store/v4.rs	716	abi::store::v4	2
 crates/busbar-contract/src/abi/transport/adopted_session.rs	99	abi::transport::adopted_session	2
