@@ -28,8 +28,8 @@ pub mod tail;
 pub use build::{admitted, fee_count, metered, unit_counts, SessionCursor};
 pub use fold::{fold, CellSum, FoldError, MoneyBatch};
 pub use hydrate::{
-    bucket_totals, metering_totals, BucketTotals, ColdReadPolicy, ColdReads, ColdTick,
-    HydrateRefusal,
+    bucket_totals, metering_totals, metering_totals_and_deficits, BucketDeficits, BucketTotals,
+    ColdReadPolicy, ColdReads, ColdTick, DeficitAt, Deficits, HydrateRefusal,
 };
 pub use item::{decode_range, range_tails, OutboxItem, TailBytes};
 pub use seam::{Built, TailEvent};
