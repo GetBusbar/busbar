@@ -8,8 +8,9 @@ use std::time::Instant;
 
 use busbar_contract::caps::IdempotencyKey;
 use busbar_contract::ids::RecordSchemaId;
-use busbar_contract::kinds::codes::{Outcome, Span};
+use busbar_contract::kinds::codes::Outcome;
 use busbar_contract::kinds::RecordBytes;
+use busbar_contract::records::size_limits::Span;
 use busbar_contract::records::Retention;
 use busbar_contract::services::codes::service::{self as svc, ItemSpan, MAX_SPANS};
 use busbar_contract::services::{
