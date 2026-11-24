@@ -311,10 +311,11 @@ button for each such provider:
 - **GitHub and OIDC sign in by redirect.** Busbar sends the browser to the identity provider,
   which returns it to `<public_url>/auth/token`. Busbar creates the state and nonce and checks the
   state before the plugin is called; the plugin checks the nonce against the identity provider's
-  answer. Busbar accepts each sign-in once and sends the browser only to an origin the provider's
-  settings name: the origins of its `https` settings URLs (`http` only on a loopback IP), such as
-  `issuer`, `authorization_endpoint` or `authorize_base`. An authorization URL the plugin answers on
-  any other origin is refused (502) and audited. Each source may begin
+  answer. Busbar accepts each sign-in once and sends the browser only to the origin of the authorization
+  endpoint the provider's settings name: `authorize_base`, `authorization_endpoint`, `authorize_url`
+  or `issuer` (`http` only on a loopback IP); no other setting qualifies. An authorization URL the
+  plugin answers on any other origin is refused (502) and audited. A redirect provider whose
+  settings name no authorization endpoint is refused at boot. Each source may begin
   `auth.login_limits.per_source.max_submissions_per_minute` redirect sign-ins a minute (429 past it).
 - **LDAP signs in through a credential form.** Busbar serves a username and password form and
   forwards only those two fields to the plugin. The [login attempt limits](configuration.md#login-attempt-limits)
