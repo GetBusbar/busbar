@@ -274,10 +274,19 @@ pub(crate) async fn bind_split(
         super::records_capture::USER_KEY_INFO,
     ));
     // BYOK-MODEL rule 8: the key a caller's upstream key is fingerprinted under in records (never the value).
-    busbar_kernel::auth_bindings::caller_source::bind_fingerprint_key(key.derived_key(
+    // Derived once, held at once in a wiping type (the plain copy is wiped here), stated with the key's id as
+    // its generation: fingerprints compare only within one generation.
+    let mut raw = key.derived_key(
         deployment_id.as_bytes(),
         busbar_kernel::auth_bindings::caller_source::FINGERPRINT_KEY_INFO,
-    ));
+    );
+    busbar_kernel::auth_bindings::caller_source::bind_fingerprint_key(
+        busbar_kernel::auth_bindings::caller_source::FingerprintKey::new(
+            busbar_contract::redacted::Secret::new(raw),
+            key.key_id(),
+        ),
+    );
+    zeroize::Zeroize::zeroize(&mut raw);
     // Live and final pages are signed by a fresh per-boot key that the Bootstrap key certifies
     // (delegated audit certificate v2, bound to this node, chain sequence and predecessor) before
     // the notary signs its first live page; the deployment key itself signs only Bootstrap work.

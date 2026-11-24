@@ -427,6 +427,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "diagnostic.raised",
     "dtls_fingerprint_mismatch",
     "egress.caller_credential_refused",
+    "egress.caller_credential_used",
     "egress.credential_in_clear_admitted",
     "egress.dial_refused",
     "egress.insecure_transport_refused",
