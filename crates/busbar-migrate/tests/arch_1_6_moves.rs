@@ -131,6 +131,12 @@ fn declared(map: &[(&str, &str)]) -> Facts {
             ),
         ],
         legacy: Some(legacy_plane(map)),
+        // The 1.5.5 grant and routed entries as the plane that owned 1.5.5's member sets declares them.
+        reach: Some(busbar_migrate::LegacyReach {
+            term: "pools".to_owned(),
+            kind: "pool".to_owned(),
+            routed: vec![vec!["models".to_owned()]],
+        }),
         ..Moves::default()
     };
     facts
@@ -796,6 +802,8 @@ const STAMPED: records::Inputs<'static> = records::Inputs {
     seal: None,
     self_id: None,
     stamped: true,
+    // The scope kind the plane declaring the 1.5.5 names states (test data, as the boot hands it in).
+    grant_kind: Some("pool"),
 };
 
 fn token_columns() -> Vec<(&'static str, &'static str)> {

@@ -7,7 +7,7 @@
 //! (§A3 1t). `module:` values and settings bags are left as written: plugins own them (step 2).
 //!
 //! Not here, by the dead-pass rule: nothing converts a marker's input (1a refuses it) or a section a
-//! plane owns (its plane's own `migrate`). 1.5.5 had no tool, agent, stream or decision section and no
+//! plane owns (its plane's own `migrate`). 1.5.5 had no section for any plane but the one it ran, and no
 //! `transport:` or `trust:` section, so no pass converts one.
 
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
@@ -42,8 +42,19 @@ pub(crate) fn run(
     drop_hostless_metadata_entries(root, resolved, report);
     price_open_units(root, facts, report)?;
     write_absent_auth(root, resolved, report);
-    bind_ungoverned_principals(root, report);
-    keep_group_reach(root, report);
+    let grant = group_grant(facts);
+    bind_ungoverned_principals(
+        root,
+        grant
+            .as_ref()
+            .map(|(field, kind)| (field.as_str(), kind.as_str())),
+        report,
+    );
+    keep_group_reach(
+        root,
+        grant.as_ref().map(|(field, _)| field.as_str()),
+        report,
+    );
     crate::former_builtins::carry_exporters(
         root,
         resolved,
@@ -346,7 +357,7 @@ fn retire_metadata_carve_outs(root: &mut Pairs, report: &mut Vec<String>) {
 /// with no `auth:` block, or a null one, as an open relay, and 1.6.0 refuses to boot one by omission
 /// (BUSBAR-8014). The upgrade writes the explicit spelling of what 1.5.5 served,
 /// `auth: { chain: [anonymous] }`, and [`bind_ungoverned_principals`] then writes the binding that
-/// keeps the 1.5.5 reach (`role_bindings.anonymous."*": { <GROUP_GRANT>: ["*"] }`). One loud
+/// keeps the 1.5.5 reach (`role_bindings.anonymous."*": { <group grant>: ["*"] }`). One loud
 /// BUSBAR-8014 line says the node still serves callers that present no credential and how to close
 /// it. Decided on the resolved document, as 1.5.5 decided it.
 fn write_absent_auth(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) {
@@ -542,16 +553,31 @@ fn price_open_units(
     Ok(())
 }
 
-/// The 1.5.5 grant key a role binding and a stored key carried; 1.5.5 judged no other kind.
-pub(crate) const GROUP_GRANT: &str = "allowed_pools";
+/// The 1.5.5 grant a role binding and a stored key carried (1.5.5 judged no other kind): the grant
+/// field of the plane that declares the 1.5.5 names ([`crate::LegacyReach`]), named by the one rule
+/// that names a grant field (`allowed_<root term>`, the kernel's `grant_field_in`), and the scope kind
+/// it grants; never a core literal. `None` when no installed plane declares them: no plane owns the
+/// 1.5.5 member sets, so a grant would reach nothing and no pass writes one.
+pub(crate) fn group_grant(facts: &Facts) -> Option<(String, String)> {
+    let reach = facts.moves.reach.as_ref()?;
+    let kinds = [reach.kind.as_str()];
+    let field = busbar_kernel::plane_grants::grant::grant_field_in(
+        [(reach.term.as_str(), &kinds[..])],
+        &reach.kind,
+    )?;
+    Some((field, reach.kind.clone()))
+}
 /// The 1.6.0 spelling of "every item of the kind".
 pub(crate) const EVERY: &str = "*";
 
-/// KEY ACCESS = DENY BY DEFAULT (owner, ARCH-DECISIONS.md §7): in 1.6.0 a binding with no
-/// `allowed_*` reaches nothing, and in 1.5.5 (one plane only) an omitted `GROUP_GRANT` was
-/// every item. Each role binding that states none gains `<GROUP_GRANT>: ["*"]`, so it reaches what it
+/// KEY ACCESS = DENY BY DEFAULT (owner, the architecture rulings doc §7): in 1.6.0 a binding with no
+/// `allowed_*` reaches nothing, and in 1.5.5 (one plane only) an omitted group grant ([`group_grant`]) was
+/// every item. Each role binding that states none gains `<grant>: ["*"]`, so it reaches what it
 /// reached; a stated list is kept exactly, and no other kind is written. One line names them all.
-fn keep_group_reach(root: &mut Pairs, report: &mut Vec<String>) {
+fn keep_group_reach(root: &mut Pairs, grant: Option<&str>, report: &mut Vec<String>) {
+    let Some(grant) = grant else {
+        return;
+    };
     let Some(bindings) =
         mapping_mut(root, "auth").and_then(|auth| mapping_mut(auth, "role_bindings"))
     else {
@@ -566,10 +592,10 @@ fn keep_group_reach(root: &mut Pairs, report: &mut Vec<String>) {
             let (Some(role), Value::Map(fields)) = (role.as_str(), binding) else {
                 continue;
             };
-            if fields.contains_key(GROUP_GRANT) {
+            if fields.contains_key(grant) {
                 continue;
             }
-            fields.insert_key(GROUP_GRANT, Value::Array(vec![Value::from(EVERY)]));
+            fields.insert_key(grant, Value::Array(vec![Value::from(EVERY)]));
             kept.push(format!(
                 "{}.\"{}\"",
                 escape_control(provider),
@@ -579,7 +605,7 @@ fn keep_group_reach(root: &mut Pairs, report: &mut Vec<String>) {
     }
     if !kept.is_empty() {
         report.push(format!(
-            "auth.role_bindings: `{GROUP_GRANT}: [\"{EVERY}\"]` written on {} (no `{GROUP_GRANT}` on \
+            "auth.role_bindings: `{grant}: [\"{EVERY}\"]` written on {} (no `{grant}` on \
              1.5.5 meant every item, and 1.6.0 grants nothing a binding does not name); review and \
              narrow them",
             kept.join(", ")
@@ -589,9 +615,17 @@ fn keep_group_reach(root: &mut Pairs, report: &mut Vec<String>) {
 
 /// 1.5.5 admitted a principal of a non-`keys` chain provider with no grant; 1.6.0 refuses one
 /// (401) unless a binding grants it. Each such provider gains a `"*"` binding granting every item
-/// (`<GROUP_GRANT>: ["*"]`: a binding that names no grant reaches nothing, ARCH-DECISIONS §7), which
-/// keeps 1.5.5's access, unless it has one.
-fn bind_ungoverned_principals(root: &mut Pairs, report: &mut Vec<String>) {
+/// (`<grant>: ["*"]`, [`group_grant`]: a binding that names no grant reaches nothing, the architecture
+/// rulings doc §7), which keeps 1.5.5's access, unless it has one. With no grant key no plane owns
+/// what 1.5.5 reached, and nothing is written.
+fn bind_ungoverned_principals(
+    root: &mut Pairs,
+    grant: Option<(&str, &str)>,
+    report: &mut Vec<String>,
+) {
+    let Some((grant, kind)) = grant else {
+        return;
+    };
     let role = busbar_kernel::config::auth::UNGOVERNED_ROLE;
     let Some(auth) = mapping_mut(root, "auth") else {
         return;
@@ -621,7 +655,7 @@ fn bind_ungoverned_principals(root: &mut Pairs, report: &mut Vec<String>) {
         }
         let had_roles = !table.is_empty();
         let mut every_item = Pairs::new();
-        every_item.insert_key(GROUP_GRANT, Value::Array(vec![Value::from(EVERY)]));
+        every_item.insert_key(grant, Value::Array(vec![Value::from(EVERY)]));
         table.insert_key(role, Value::Map(every_item));
         let who = if had_roles {
             "a principal it identifies that asserts no roles"
@@ -636,13 +670,7 @@ fn bind_ungoverned_principals(root: &mut Pairs, report: &mut Vec<String>) {
         ));
         report.push(
             busbar_kernel::diagnostics::coded::migrate_ungoverned_binding_added(
-                &provider,
-                role,
-                who,
-                GROUP_GRANT
-                    .strip_prefix("allowed_")
-                    .map_or(GROUP_GRANT, |term| term.strip_suffix('s').unwrap_or(term)),
-                GROUP_GRANT,
+                &provider, role, who, kind, grant,
             )
             .into(),
         );

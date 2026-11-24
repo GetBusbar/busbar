@@ -267,6 +267,7 @@ fn group_paths() -> GroupPaths {
         term: "xyz".to_owned(),
         groups: vec!["/*".to_owned()],
         upstreams: vec!["/models/*".to_owned()],
+        legacy_member_key: Some("model".to_owned()),
     }
 }
 
@@ -349,15 +350,16 @@ fn a_malformed_group_is_dropped_with_a_warning_and_never_refused() {
     }
 }
 
-/// A plane that declares no group path keeps its groups under its block's reserved `pools:`; only
-/// those are rewritten.
+/// A plane that declares no group path keeps its groups under its block's reserved `pools:`, the
+/// pointer the boot hands in for it (`root::migrate::moves_of`); only those are rewritten.
 #[test]
 fn a_plane_with_no_group_path_has_its_reserved_pools_rewritten() {
     let moves = Moves {
         groups: vec![GroupPaths {
             term: "tools".to_owned(),
-            groups: Vec::new(),
+            groups: vec!["/pools/*".to_owned()],
             upstreams: vec!["/servers/*".to_owned()],
+            legacy_member_key: Some("model".to_owned()),
         }],
         ..Moves::default()
     };
@@ -412,6 +414,7 @@ fn a_1_5_5_pool_keeps_every_routing_and_money_setting_through_the_move() {
             term: "xyz".to_owned(),
             groups: vec!["/pools/*".to_owned()],
             upstreams: vec!["/models/*".to_owned()],
+            legacy_member_key: Some("model".to_owned()),
         }],
         ..Moves::default()
     };

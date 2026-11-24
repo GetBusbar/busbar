@@ -95,11 +95,30 @@ pub struct Moves {
     /// Where each installed plane keeps its member groups and its registrations in its block
     /// (`D_GROUP_PATH`, `D_UPSTREAM_PATH`): the groups [`Moves`] writes in the one member shape.
     pub groups: Vec<GroupPaths>,
+    /// What a 1.5.5 node granted and routed by, as the plane that declares the 1.5.5 names states it;
+    /// `None` when no installed plane declares them (no grant is written, no 1.5.5 entry is routed).
+    /// Apart from [`Moves::legacy`]: it moves nothing, it only names.
+    pub reach: Option<LegacyReach>,
+}
+
+/// The 1.5.5 grant and routed entries of the plane that declares the 1.5.5 names (`D_LEGACY_CLASS`),
+/// as that plane declares them: core spells none of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LegacyReach {
+    /// Its root term (`D_ROOT_TERM`): a 1.5.5 grant is that plane's grant, `allowed_<root term>`.
+    pub term: String,
+    /// The scope kind it declares a grant is checked under (its routes' walk kind, else
+    /// `D_CHECKED_KIND`): the stored kind of a 1.5.5 grant.
+    pub kind: String,
+    /// The 1.5.5 root sections of routed entries it adopts (`D_ADOPTS_ROOT` `AR_FROM`, one key per
+    /// segment), each entry naming the `provider` it reaches.
+    pub routed: Vec<Vec<String>>,
 }
 
 /// Where one plane's member groups and registrations sit inside its block (`D_GROUP_PATH`,
-/// `D_UPSTREAM_PATH`, RFC 6901 pointers each ending in its only `*`). A plane that declares no group
-/// path keeps its groups under the block's reserved group key.
+/// `D_UPSTREAM_PATH`, RFC 6901 pointers each ending in its only `*`), and the member noun it declares.
+/// Only the group pointers handed in are rewritten: for a plane that declares no group path the boot
+/// hands in the block's reserved group pointer, where the one group reader reads its groups.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupPaths {
     /// The plane's root term.
@@ -108,6 +127,10 @@ pub struct GroupPaths {
     pub groups: Vec<String>,
     /// `D_UPSTREAM_PATH`.
     pub upstreams: Vec<String>,
+    /// The plane's declared member noun (`noun.member`): the key a 1.5.5 member of its groups named
+    /// its entry by, rewritten to the one member key. `None` when the plane states no member noun:
+    /// it had no 1.5.5 spelling, and no member key is renamed.
+    pub legacy_member_key: Option<String>,
 }
 
 /// One legacy root path a plane adopts (`D_ADOPTS_ROOT`).
@@ -653,22 +676,17 @@ fn group_refusal(name: &str, entry: &Value) -> Option<String> {
 /// without a word: the upgrade removes it and says so, and the boot is never refused for it.
 fn member_shape(root: &mut Pairs, paths: &GroupPaths, report: &mut Vec<String>) {
     use busbar_contract::member_set::{MEMBER_NAME_KEY, SET_MEMBERS_KEY};
-    use busbar_contract::section::{
-        PLANE_RESERVED_WORDS, POOL_MEMBER_MODEL_KEY, RESERVED_POOLS_KEY,
-    };
+    use busbar_contract::section::PLANE_RESERVED_WORDS;
     let term = paths.term.as_str();
+    let legacy_key = paths.legacy_member_key.as_deref();
     let Some(Value::Map(block)) = root.get_key_mut(term) else {
         return;
     };
-    let parents: Vec<Vec<String>> = if paths.groups.is_empty() {
-        vec![vec![RESERVED_POOLS_KEY.to_owned()]]
-    } else {
-        paths
-            .groups
-            .iter()
-            .filter_map(|pointer| pointer_parent(pointer))
-            .collect()
-    };
+    let parents: Vec<Vec<String>> = paths
+        .groups
+        .iter()
+        .filter_map(|pointer| pointer_parent(pointer))
+        .collect();
     let registrations: Vec<Vec<String>> = paths
         .upstreams
         .iter()
@@ -704,15 +722,16 @@ fn member_shape(root: &mut Pairs, paths: &GroupPaths, report: &mut Vec<String>) 
                     let Some(fields) = member.as_mapping_mut() else {
                         continue;
                     };
+                    let Some(legacy_key) = legacy_key else {
+                        continue;
+                    };
                     if fields.contains_key(MEMBER_NAME_KEY)
-                        || !fields
-                            .get_key(POOL_MEMBER_MODEL_KEY)
-                            .is_some_and(Value::is_string)
+                        || !fields.get_key(legacy_key).is_some_and(Value::is_string)
                     {
                         continue;
                     }
                     for (key, _) in fields.iter_mut() {
-                        if key.as_str() == Some(POOL_MEMBER_MODEL_KEY) {
+                        if key.as_str() == Some(legacy_key) {
                             *key = Value::from(MEMBER_NAME_KEY);
                         }
                     }
@@ -723,9 +742,9 @@ fn member_shape(root: &mut Pairs, paths: &GroupPaths, report: &mut Vec<String>) 
                 dropped.push((name.to_owned(), format!("{at}: {}", escape_control(&why))));
                 continue;
             }
-            if renamed {
+            if let (true, Some(legacy_key)) = (renamed, legacy_key) {
                 report.push(format!(
-                    "{at}.{SET_MEMBERS_KEY}: each `{{{POOL_MEMBER_MODEL_KEY}: <entry>}}` member is \
+                    "{at}.{SET_MEMBERS_KEY}: each `{{{legacy_key}: <entry>}}` member is \
                      now `{{{MEMBER_NAME_KEY}: <entry>}}`, the one member shape every plane's \
                      group is read in; its other settings are as written"
                 ));

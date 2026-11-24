@@ -501,7 +501,7 @@ fn an_adopted_root_card_is_still_priced_by_the_legacy_map() {
                 ("cache_write_utok".to_owned(), "cache_write".to_owned()),
             ],
         }),
-        ..Moves::default()
+        ..facts().moves
     };
     let planned =
         plan(&Inputs::new(&path, &declared, &accept)).unwrap_or_else(|refusal| panic!("{refusal}"));

@@ -686,6 +686,8 @@ fn run_blocking_renamed(
             epoch,
         )
     };
+    // A 1.5.5 key's grant is carried under the scope kind the admitted plane that owned the 1.5.5
+    // names declares (`legacy_map` above); with none, a 1.5.5 key row refuses CONFIG.
     let inputs = records::Inputs {
         seal: keys.at_rest.is_some().then_some(&seal as records::Seal<'_>),
         self_id: keys
@@ -693,6 +695,7 @@ fn run_blocking_renamed(
             .is_some()
             .then_some(&self_id as records::SelfId<'_>),
         stamped,
+        grant_kind: legacy_map.as_ref().map(|map| map.kind.as_str()),
     };
     // With no admitted plane's map, a legacy usage row refuses CONFIG.
     let report = records::run_renamed(store, &inputs, legacy.as_ref(), renamed)

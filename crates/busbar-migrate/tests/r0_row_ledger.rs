@@ -178,6 +178,8 @@ const STAMPED: records::Inputs<'static> = records::Inputs {
     seal: None,
     self_id: None,
     stamped: true,
+    // The scope kind the plane declaring the 1.5.5 names states (test data, as the boot hands it in).
+    grant_kind: Some("pool"),
 };
 
 /// The plane's `D_LEGACY_CLASS` map for the 1.5.5 count columns it owned.
