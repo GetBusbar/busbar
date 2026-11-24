@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! PLUGIN-FAULT-POLICY v3 N7: what a caller is told while an instance is open. Every kind's port answers its
+//! open instance `CallError::Quarantined` before any plugin entry (each kind's own answer is built on that), and
+//! the auth door states the open provider's remaining cooldown as its 503's `Retry-After`, read here.
+
+use busbar_plugin_abi::fail::FaultReason;
+
+use super::breaker_tests::record;
+use super::*;
+
+#[test]
+fn an_open_auth_instance_states_its_remaining_cooldown() {
+    let table = Arc::new(SlotTable::new());
+    set_health_sink(super::health_sink_tests::test_sink);
+    let lease = table.alloc(record(KindCode::Auth, "n7-auth"), &[50_000; 64]);
+    let other = table.alloc(record(KindCode::Hook, "n7-hook"), &[50_000; 64]);
+    let now = unix_now();
+    assert_eq!(table.open_cooldown(KindCode::Auth, now), None, "none open");
+    for _ in 0..3 {
+        table.fault(lease.slot(), false, FaultReason::MissingFail);
+        table.fault(other.slot(), false, FaultReason::MissingFail);
+    }
+    let left = table
+        .open_cooldown(KindCode::Auth, now)
+        .expect("an open auth instance states its cooldown");
+    assert!(
+        (1..=3).contains(&left),
+        "an auth instance's base cooldown is 2 s (within its jitter): {left} s"
+    );
+    assert_eq!(
+        table.open_cooldown(KindCode::Auth, now + 3_600),
+        Some(0),
+        "the cooldown passed: a probe may enter now"
+    );
+    table.fault(lease.slot(), false, FaultReason::BadToken);
+    assert_eq!(
+        table.open_cooldown(KindCode::Auth, now),
+        None,
+        "a stopped instance has no cooldown: it does not recover by itself"
+    );
+}
