@@ -9,7 +9,9 @@ use crate::audit::journal::NeutralBody;
 use crate::audit::stream_registry::{self, Decode, StreamRecord};
 use crate::audit::{verify_chain, ChainBreak, Framing};
 use crate::audit_ring::{AuditData, AuditEntry, AuditPosition, MAX_AUDIT_ENTRIES};
-use crate::host_records_async::{AsyncHistory, HistoryCollection, HistoryMode, HistoryOutcome};
+use crate::host_records_async::{
+    AsyncHistory, HistoryCollection, HistoryError, HistoryMode, HistoryOutcome,
+};
 use crate::persistence::facade::CoreStore;
 use crate::store::plane_view::{encode, KIND_AUDIT};
 use busbar_contract::export_calls::{ExportLossFacts, ExportLossKind};
@@ -1389,6 +1391,40 @@ pub const AUDIT_RETRY_AFTER_S: u64 = 1;
 /// The most queued originals one drain pass appends in one journal group (PERF-1-AUDIT C.3).
 const DRAIN_GROUP: usize = 64;
 
+/// The admin audit timeout: how long one background drain pass may take, and how long a
+/// foreground send (an admin answer's `flush_pending`) found busy waits for the send of the same
+/// original already in progress.
+const AUDIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The longest a background pass joins one busy send. Shorter than [`AUDIT_TIMEOUT`], so the pass
+/// ends by its own decision, never by its outer timer.
+const PASS_JOIN_CAP: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The time a background pass keeps after a join for one more send before its deadline.
+const PASS_SEND_ROOM: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How long a send found busy may join the send of the same operation already in progress.
+#[derive(Clone, Copy)]
+enum JoinBound {
+    /// An admin answer, shutdown flush or attach: one full [`AUDIT_TIMEOUT`] per send.
+    Foreground,
+    /// A background pass its outer timer drops at this instant: join for at most
+    /// [`PASS_JOIN_CAP`] and never past the deadline less [`PASS_SEND_ROOM`], so the pass ends
+    /// with a definite `Busy` (or moves on) before the timer can drop it mid-send.
+    Pass(tokio::time::Instant),
+}
+
+impl JoinBound {
+    fn until(self, now: tokio::time::Instant) -> tokio::time::Instant {
+        match self {
+            Self::Foreground => now + AUDIT_TIMEOUT,
+            Self::Pass(deadline) => {
+                (now + PASS_JOIN_CAP).min(deadline.checked_sub(PASS_SEND_ROOM).unwrap_or(now))
+            }
+        }
+    }
+}
+
 /// How often, and how long apart, a request retries handing the rows it holds to the queue
 /// before the queue's own hold takes them and the request reports its publication unconfirmed.
 const HELD_TRANSFER_TRIES: u32 = 100;
@@ -2387,12 +2423,7 @@ fn drain_pending_audit() {
         let mut drained = false;
         owner
             .run(async {
-                drained = match tokio::time::timeout(
-                    std::time::Duration::from_secs(2),
-                    drain_native(&PENDING_AUDIT, &AUDIT_LOG, native),
-                )
-                .await
-                {
+                drained = match drain_pass(&PENDING_AUDIT, &AUDIT_LOG, native).await {
                     Ok(Ok(())) => true,
                     Ok(Err(error)) => {
                         tracing::warn!("{error}");
@@ -2413,6 +2444,21 @@ fn drain_pending_audit() {
             crate::audit::events::retry_held_events();
         }
     });
+}
+
+/// One background drain pass, bounded by [`AUDIT_TIMEOUT`]. Its joins of a busy send end before
+/// that deadline ([`JoinBound::Pass`]), so a pass that meets a busy front returns `Busy` itself.
+async fn drain_pass(
+    queue: &PendingAuditQueue,
+    log: &PlaneAuditLog,
+    native: Arc<NativeAudit>,
+) -> Result<RecordStoreResult<()>, tokio::time::error::Elapsed> {
+    let deadline = tokio::time::Instant::now() + AUDIT_TIMEOUT;
+    tokio::time::timeout_at(
+        deadline,
+        drain_native_bounded(queue, log, native, JoinBound::Pass(deadline)),
+    )
+    .await
 }
 
 /// Resolve retained audit originals during orderly shutdown or an explicit retry.
@@ -3315,6 +3361,51 @@ fn redispatch_confirmed(native: &NativeAudit, prepared: &PreparedAudit, origin: 
     }
 }
 
+/// Send one audit original (or pinned group) under its retained operation, joining a send of
+/// that same operation already in progress. `Busy` means another sender holds this exact
+/// operation mid-send (a cancelled drain left it in doubt and the store's settler took it):
+/// re-sending the same operation and envelope is the store's idempotent re-check, which finds the
+/// retained attempt or the stored record and never writes a second one. Wait for that send,
+/// re-checking at 10 ms doubling to 100 ms, until `bound` (one [`AUDIT_TIMEOUT`] in the
+/// foreground; less than the time left in a background pass), then re-check once more. Every
+/// other outcome returns at once; still `Busy` at the cap returns `Busy`, which the caller
+/// refuses exactly as before. No lock is taken here.
+///
+/// The store guarantee this relies on (crates/busbar-kernel/src/persistence, at this commit):
+/// - logical.rs:75-103: a claim of an operation already registered with the SAME request digest
+///   returns `Retained(pending id)` (or `Busy` while its planner has not bound an attempt); a
+///   different digest is `OperationConflict`, never a new plan.
+/// - history.rs:748 (`append_with_id`, via `write`) and history.rs:679 (`append_group_with_id`):
+///   `Retained(id)` goes straight to `retry(id)`; nothing is planned or written anew. The group
+///   digest covers every member's metadata and body (history.rs:658-670), so the group append
+///   has the same guarantee and the group path joins too.
+/// - facade.rs:699-737: `retry` re-drives the one retained `Attempt`; while another sender drives
+///   it the answer is `SubmitResult::Busy` with no backend call.
+/// - commit.rs:276-286: an attempt makes at most one native commit with the exact original
+///   candidate and key; in flight it answers `Busy`, resolved it answers its stored decision.
+/// - Once resolved, the entry is removed (facade.rs:758-772) and a re-send replans: an identical
+///   stored row is an exact replay that puts no record (history.rs:789-797, group 686-699).
+async fn send_joining<F, Fut>(bound: JoinBound, mut send: F) -> Result<HistoryOutcome, HistoryError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<HistoryOutcome, HistoryError>>,
+{
+    let deadline = bound.until(tokio::time::Instant::now());
+    let mut pause = std::time::Duration::from_millis(10);
+    loop {
+        let outcome = send().await;
+        if !matches!(outcome, Ok(HistoryOutcome::Busy(_))) {
+            return outcome;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return outcome;
+        }
+        tokio::time::sleep(pause.min(deadline - now)).await;
+        pause = (pause * 2).min(std::time::Duration::from_millis(100));
+    }
+}
+
 /// What one journal-group attempt did (PERF-1-AUDIT C.3).
 enum GroupPass {
     /// No group at the front (fewer than two fresh originals of one chain): one-by-one.
@@ -3334,6 +3425,7 @@ async fn drain_group(
     queue: &PendingAuditQueue,
     log: &PlaneAuditLog,
     native: &Arc<NativeAudit>,
+    bound: JoinBound,
 ) -> RecordStoreResult<GroupPass> {
     let changed = || RecordStoreError("audit queue original changed".into());
     let (pinned, mut members) = {
@@ -3409,11 +3501,12 @@ async fn drain_group(
         }
         views.push(prepared.envelope.view());
     }
-    let outcome = native
-        .storage
-        .history
-        .append_group_with_id(operation, &views)
-        .await;
+    let history = &native.storage.history;
+    let members_views = &views;
+    let outcome = send_joining(bound, move || {
+        history.append_group_with_id(operation, members_views)
+    })
+    .await;
     drop(views);
     match outcome {
         Ok(HistoryOutcome::Applied) => {}
@@ -3485,10 +3578,21 @@ async fn drain_group(
     Ok(GroupPass::Applied)
 }
 
+/// Drain in the foreground (admin answer, shutdown flush, attach): a busy send is joined for one
+/// full [`AUDIT_TIMEOUT`].
 async fn drain_native(
     queue: &PendingAuditQueue,
     log: &PlaneAuditLog,
     native: Arc<NativeAudit>,
+) -> RecordStoreResult<()> {
+    drain_native_bounded(queue, log, native, JoinBound::Foreground).await
+}
+
+async fn drain_native_bounded(
+    queue: &PendingAuditQueue,
+    log: &PlaneAuditLog,
+    native: Arc<NativeAudit>,
+    bound: JoinBound,
 ) -> RecordStoreResult<()> {
     let _driving = native.storage.driving.lock().await;
     if !native.storage.ready.load(Ordering::Acquire) {
@@ -3508,7 +3612,7 @@ async fn drain_native(
             return Ok(());
         };
         if singles == 0 {
-            match drain_group(queue, log, &native).await? {
+            match drain_group(queue, log, &native, bound).await? {
                 GroupPass::Applied => continue,
                 GroupPass::FellBack(n) => {
                     singles = n;
@@ -3552,11 +3656,12 @@ async fn drain_native(
                 "audit attempt belongs to another native attachment".into(),
             ));
         }
-        let outcome = native
-            .storage
-            .history
-            .append_with_id(pending.operation, prepared.envelope.view())
-            .await;
+        let history = &native.storage.history;
+        let operation = pending.operation;
+        let outcome = send_joining(bound, move || {
+            history.append_with_id(operation, prepared.envelope.view())
+        })
+        .await;
         match outcome {
             Ok(HistoryOutcome::Applied) => {}
             Ok(HistoryOutcome::Conflict) | Err(crate::host_records_async::HistoryError::Fork) => {
