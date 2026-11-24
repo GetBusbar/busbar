@@ -142,6 +142,97 @@ async fn kill(live: &CoreStore, dead: &CoreStore) -> WriterAuthority {
     authority
 }
 
+/// The closed writer row's bytes (`retired_through = admitted_through = u64::MAX`).
+fn closed_writer() -> Vec<u8> {
+    control::Writer {
+        retired_through: u64::MAX,
+        admitted_through: u64::MAX,
+    }
+    .encode()
+    .unwrap()
+    .to_vec()
+}
+
+/// Advance the dataset root's writer epoch past every running writer, the way a record-format
+/// opening does it (startup.rs `open`): in one candidate, the root at epoch + 1, the manifest
+/// naming a fresh registrar at that epoch, and the registrar's open writer row. No writer row is
+/// closed: every writer of the old epoch is fenced by the root alone. Answers a writer started
+/// at the new epoch.
+async fn advance_root(world: &World) -> Arc<CoreStore> {
+    use crate::persistence::startup::{manifest_address, Manifest};
+    let store = &world.live;
+    let mut values = read(store, vec![root_address(), manifest_address()])
+        .await
+        .unwrap()
+        .into_iter();
+    let root_bytes = values.next().flatten().expect("the dataset root");
+    let manifest_bytes = values.next().flatten().expect("the manifest");
+    let root = control::Dataset::decode(root_bytes.expose(&crate::seal::lend())).unwrap();
+    let manifest = Manifest::decode(manifest_bytes.expose(&crate::seal::lend()))
+        .ok()
+        .expect("the manifest decodes");
+    let epoch = root.writer_epoch + 1;
+    let registrar = [0x7a; 16];
+    let next = Manifest {
+        registrar: WriterAuthority {
+            writer_epoch: epoch,
+            writer: registrar,
+            execution_epoch: 1,
+        },
+        ..manifest
+    };
+    let advanced = control::Dataset {
+        writer_epoch: epoch,
+        ..root
+    }
+    .encode()
+    .unwrap()
+    .to_vec();
+    let mut mutations = vec![
+        Mutation::Put {
+            address: root_address(),
+            value: Secret::new(advanced),
+        },
+        Mutation::Put {
+            address: manifest_address(),
+            value: Secret::new(next.encode().to_vec()),
+        },
+    ];
+    mutations.extend(
+        control::writer_put(
+            registrar,
+            None,
+            control::Writer {
+                retired_through: 0,
+                admitted_through: 1,
+            },
+        )
+        .unwrap(),
+    );
+    let candidate = PreparedCandidate::new(Candidate {
+        id: store.next_id().expect("the writer stamps"),
+        codec: CANDIDATE_VERSION,
+        predicates: vec![
+            exact(root_address(), root_bytes),
+            exact(manifest_address(), manifest_bytes),
+            Predicate {
+                address: writer_address(registrar),
+                expected: ExpectedValue::Absent,
+            },
+        ],
+        mutations,
+        time: None,
+        result: Secret::new(Vec::new()),
+    })
+    .expect("a valid root advance");
+    let submission = store.submit(candidate).await.expect("admitted");
+    assert!(
+        matches!(submission.result, SubmitResult::Decided(ref decision) if matches!(**decision, Decision::Applied(_))),
+        "the dataset root advances"
+    );
+    crate::real_store::started_over(world.backend.clone()).await
+}
+
 fn unit(bucket: &str, window: u64, lane: &str, unit: &str, era: &str) -> UsageCell {
     UsageCell {
         bucket: bucket.into(),
@@ -460,6 +551,251 @@ async fn a_node_that_is_not_proven_dead_is_never_compacted() {
             let kept = after.get(key).and_then(|held| held.get(&keep));
             assert_eq!(kept, nodes.get(&keep), "{key:?} node {keep}");
         }
+    }
+}
+
+/// Fact 3's other branch: no writer row is closed, but the dataset root's writer epoch has passed
+/// the epoch the nodes were taken at. The root alone proves them dead, and the candidate carries
+/// the root, exactly as read, as the predicate of that fact.
+#[tokio::test]
+async fn a_node_whose_writer_epoch_the_root_has_passed_is_proven_dead_by_the_root() {
+    let world = world(2).await;
+    for (seed, node) in world.dead_nodes.iter().enumerate() {
+        let seed = seed as u64 + 1;
+        write(&world.dead, *node, &usage(seed), &corrections(seed)).await;
+    }
+    write(&world.live, world.live_node, &usage(100), &corrections(100)).await;
+    let before = rows(&world.live, &BOTH).await;
+    let mut all = world.dead_nodes.clone();
+    all.push(world.live_node);
+    // Both writers open, the root at their epoch: nothing is proven.
+    for node in &all {
+        assert!(prove(&world.live, *node).await.unwrap().is_none());
+    }
+    let old = world.dead.authority().expect("the old writer's authority");
+    let fresh = advance_root(&world).await;
+    assert!(fresh.authority().expect("the new writer").writer_epoch > old.writer_epoch);
+
+    for node in &all {
+        let proof = prove(&fresh, *node)
+            .await
+            .unwrap()
+            .expect("a node of a writer epoch the root has passed is proven dead");
+        let addresses: Vec<&Address> = proof.rows.iter().map(|(at, _)| at).collect();
+        assert!(
+            addresses
+                == [
+                    &id_address(*node).unwrap(),
+                    &owner_address(*node),
+                    &root_address()
+                ],
+            "the proof is the assignment, the owner row and the root (no writer row)"
+        );
+        let root = proof.rows[2].1.as_ref().expect("the root as read");
+        let root = control::Dataset::decode(root.expose(&crate::seal::lend())).unwrap();
+        assert!(root.writer_epoch > old.writer_epoch);
+    }
+    // Neither old writer row is closed: the root is what proves them.
+    for writer in [old.writer, world.live.authority().unwrap().writer] {
+        let row = read(&fresh, vec![writer_address(writer)])
+            .await
+            .unwrap()
+            .pop()
+            .flatten()
+            .expect("the old writer row");
+        assert!(row.expose(&crate::seal::lend()) != &closed_writer());
+    }
+    // The store itself fences the old writers from now on.
+    let late = PreparedCandidate::new(Candidate {
+        id: world.dead.next_id().expect("ids are local"),
+        codec: CANDIDATE_VERSION,
+        predicates: Vec::new(),
+        mutations: node_cell_puts(
+            world.dead_nodes[0],
+            [(&usage(1)[0].0, 1i128)],
+            &BTreeMap::new(),
+        )
+        .unwrap()
+        .mutations,
+        time: None,
+        result: Secret::new(vec![0]),
+    })
+    .unwrap();
+    let (submission, cause) = world.dead.submit_traced(late).await.unwrap();
+    assert!(
+        matches!(submission.result, SubmitResult::NoEffect(Failure::Refused))
+            && cause == Some(NoEffectCause::Fenced),
+        "a late write of a node of the passed epoch is fenced"
+    );
+
+    // The candidate guards the root exactly as read; the run folds every node exactly.
+    let (seen, proofs) = observe::<UsageCell>(&fresh, &BOTH, WINDOW).await.unwrap();
+    let planned = plan(&fresh, &seen, &proofs, STORE_REQUEST_BOUND)
+        .unwrap()
+        .expect("a fold of the passed epoch's nodes");
+    assert!(planned
+        .candidate
+        .candidate()
+        .predicates
+        .iter()
+        .any(|predicate| {
+            predicate.address == root_address()
+                && matches!(predicate.expected, ExpectedValue::Exact(_))
+        }));
+    let mut compactor = Compactor::new(&fresh, None);
+    let done = compactor.compact_usage(&fresh, &BOTH).await.unwrap();
+    assert!(done.chunks >= 1 && done.rows_deleted > 0);
+    let after = rows(&fresh, &BOTH).await;
+    assert_eq!(sums(&after), sums(&before), "every sum is unchanged");
+    for (key, count) in rows_of(&after, &all) {
+        assert!(count <= 1, "{key:?} keeps {count} dead rows");
+    }
+}
+
+/// `O@0` bytes naming `authority`'s writer (`journal.rs` `owner_bytes`).
+fn owner_row(authority: WriterAuthority) -> Vec<u8> {
+    [
+        OWNER_MAGIC.as_slice(),
+        &authority.writer_epoch.to_le_bytes(),
+        &authority.writer,
+    ]
+    .concat()
+}
+
+/// Plan the next chunk at `WINDOW` from a fresh observation.
+async fn plan_now(store: &CoreStore) -> Plan {
+    let (seen, proofs) = observe::<UsageCell>(store, &BOTH, WINDOW).await.unwrap();
+    plan(store, &seen, &proofs, STORE_REQUEST_BOUND)
+        .unwrap()
+        .expect("a fold of the dead nodes")
+}
+
+/// The expected value `planned` guards `at` with, if any.
+fn guarded<'a>(planned: &'a Plan, at: &Address) -> Option<&'a ExpectedValue> {
+    planned
+        .candidate
+        .candidate()
+        .predicates
+        .iter()
+        .find(|predicate| predicate.address == *at)
+        .map(|predicate| &predicate.expected)
+}
+
+/// Submit `planned` and assert it conflicted and moved nothing.
+async fn conflicts(world: &World, planned: Plan, before: &Cells) {
+    let submission = world
+        .live
+        .submit(planned.candidate)
+        .await
+        .expect("admitted");
+    assert!(
+        matches!(submission.result, SubmitResult::Decided(ref decision) if matches!(**decision, Decision::ConditionConflict)),
+        "a death fact that changed fails the candidate"
+    );
+    assert!(rows(&world.live, &BOTH).await == *before, "nothing moved");
+}
+
+/// M10-DEATH-PROOF: ALL THREE stored facts are predicates of the compaction candidate, so the
+/// death is re-checked atomically with the fold: (1) the assignment `id:<n>` exactly as read,
+/// (2) the journal owner row `O@0`: Absent when absent (it must stay absent), Exact when it names
+/// the node's own writer, (3) the closed writer row exactly. A fact that changes between plan and
+/// commit (either owner case) makes the candidate conflict and move nothing; the next plan judges
+/// the node afresh.
+#[tokio::test]
+async fn every_death_fact_is_a_predicate_of_the_compaction_candidate() {
+    let world = populated(4).await;
+    let dead = world.dead.authority().expect("the dead writer's authority");
+    let live = world.live.authority().expect("the live writer's authority");
+    // Node 1's journal is owned by its own (now closed) writer: its O@0 row names that writer.
+    let (absent, owned) = (world.dead_nodes[0], world.dead_nodes[1]);
+    apply(
+        &world.live,
+        vec![Mutation::Put {
+            address: owner_address(owned),
+            value: Secret::new(owner_row(dead)),
+        }],
+    )
+    .await;
+    let before = rows(&world.live, &BOTH).await;
+
+    let planned = plan_now(&world.live).await;
+    for node in &world.dead_nodes {
+        match guarded(&planned, &id_address(*node).unwrap()) {
+            Some(ExpectedValue::Exact(value)) => assert_eq!(
+                parse_assignment(*node, value.expose(&crate::seal::lend())),
+                Some((dead.writer_epoch, dead.writer)),
+                "fact 1: the node's assignment to its writer"
+            ),
+            _ => panic!("fact 1 is not an Exact predicate of the candidate"),
+        }
+        match guarded(&planned, &owner_address(*node)) {
+            Some(ExpectedValue::Exact(value)) if *node == owned => assert_eq!(
+                value.expose(&crate::seal::lend()),
+                &owner_row(dead),
+                "fact 2: the owner row naming the node's own writer, exactly"
+            ),
+            Some(ExpectedValue::Absent) if *node != owned => {}
+            _ => panic!("fact 2 is not the right predicate of the candidate"),
+        }
+    }
+    match guarded(&planned, &writer_address(dead.writer)) {
+        Some(ExpectedValue::Exact(value)) => assert_eq!(
+            value.expose(&crate::seal::lend()),
+            &closed_writer(),
+            "fact 3: the writer row is closed for good"
+        ),
+        _ => panic!("fact 3 is not an Exact predicate of the candidate"),
+    }
+
+    // Fact 2, Absent case, changes between plan and commit: an absent owner row appears naming
+    // another writer (a cold custody transfer). The candidate conflicts and moves nothing.
+    apply(
+        &world.live,
+        vec![Mutation::Put {
+            address: owner_address(absent),
+            value: Secret::new(owner_row(live)),
+        }],
+    )
+    .await;
+    conflicts(&world, planned, &before).await;
+    assert!(prove(&world.live, absent).await.unwrap().is_none());
+
+    // Fact 2, Exact case: planned afresh, the owned node's row is guarded Exact; it changes to
+    // name another writer before the commit. The candidate conflicts and moves nothing.
+    let planned = plan_now(&world.live).await;
+    assert!(matches!(
+        guarded(&planned, &owner_address(owned)),
+        Some(ExpectedValue::Exact(_))
+    ));
+    apply(
+        &world.live,
+        vec![Mutation::Put {
+            address: owner_address(owned),
+            value: Secret::new(owner_row(live)),
+        }],
+    )
+    .await;
+    conflicts(&world, planned, &before).await;
+    assert!(prove(&world.live, owned).await.unwrap().is_none());
+
+    // Only the nodes still proven fold; the two whose journal moved are untouched.
+    let mut compactor = Compactor::new(&world.live, None);
+    compactor.compact_usage(&world.live, &BOTH).await.unwrap();
+    let after = rows(&world.live, &BOTH).await;
+    assert_eq!(sums(&after), sums(&before), "every sum is unchanged");
+    for (key, nodes) in &before {
+        for moved in [absent, owned] {
+            let kept = after.get(key).and_then(|held| held.get(&moved));
+            assert_eq!(
+                kept,
+                nodes.get(&moved),
+                "{key:?}: the unproven node {moved} is untouched"
+            );
+        }
+    }
+    let others: Vec<u64> = world.dead_nodes[2..].to_vec();
+    for (key, count) in rows_of(&after, &others) {
+        assert!(count <= 1, "{key:?} keeps {count} dead rows");
     }
 }
 
