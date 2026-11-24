@@ -462,6 +462,20 @@ impl WorkOutcome<'_> {
 /// A rendezvous accept answer: the local session description and the bridge the session holds.
 pub type RendezvousAnswer = (Box<str>, Box<dyn Held>);
 
+/// A datagram leg's dial on the services' media rendezvous (`Services::media`): the local offer and the dialled
+/// bridge held as a [`MediaHeld`]. No media service = `Unavailable`, and nothing is dialled.
+pub fn dial_on<'a>(
+    media: Option<&'a crate::media::Rendezvous<dyn crate::media::DatagramCarrier>>,
+    route: u32,
+    opening: &'a [u8],
+) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
+    Box::pin(async move {
+        let media = media.ok_or(RecordsDenied::Unavailable)?;
+        let (offer, bridge) = media.dial(route, opening).await?;
+        Ok((offer, Box::new(MediaHeld::new(bridge)) as Box<dyn Held>))
+    })
+}
+
 /// What resolving an intent needs from core. A call that reaches the store, the push queue or a kernel service is
 /// awaited on the session's task (`BoxFut`: the host is a trait object the seat holds, so its future is boxed, one
 /// allocation per intent the plane states; a session that states none pays none). The pure reads stay synchronous.
@@ -604,6 +618,15 @@ pub trait IntentHost: Send + Sync {
         &'a self,
         _route: u32,
         _offer: &'a str,
+    ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    /// A datagram leg's dial on `route` with `opening` (an upstream exchange on CARRIER_DATAGRAM, §12.13): the
+    /// local offer and the dialled bridge the session holds under the exchange. The default is unavailable.
+    fn rendezvous_dial<'a>(
+        &'a self,
+        _route: u32,
+        _opening: &'a [u8],
     ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
         Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
     }
