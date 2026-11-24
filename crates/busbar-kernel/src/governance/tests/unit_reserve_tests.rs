@@ -15,7 +15,7 @@ use busbar_contract::count::Count;
 use busbar_kernel_ledger::cost::PLANE_LANE_SEP;
 
 use crate::config::groups::{GroupCfg, LimitCfg};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitTarget};
 use crate::governance::unit_window::CellKey;
 use crate::governance::units::{install_unit_sums, UnitSum};
@@ -57,7 +57,7 @@ fn limit(yaml: &str) -> LimitCfg {
     busbar_contract::yaml::from_str(yaml).expect("the limit parses")
 }
 
-fn rates(limits: &[String]) -> CostModel {
+fn rates(limits: &[String]) -> CostBasis {
     let mut groups = BTreeMap::new();
     groups.insert(
         "g".to_string(),
@@ -68,10 +68,10 @@ fn rates(limits: &[String]) -> CostModel {
             ..Default::default()
         },
     );
-    CostModel::resolve_parts(None, 0, &groups)
+    CostBasis::resolve_parts(None, 0, &groups)
 }
 
-fn monthly_budget(cap: u64) -> CostModel {
+fn monthly_budget(cap: u64) -> CostBasis {
     rates(&[format!("{{ budget: {cap}, of: {SUM}, per: month }}")])
 }
 
@@ -151,7 +151,7 @@ fn requests(g: &GovState) -> u64 {
 
 fn admit(
     g: &GovState,
-    cm: &CostModel,
+    cm: &CostBasis,
     k: &VirtualKey,
     estimates: &[(&'static str, u64)],
     now: u64,
@@ -161,7 +161,7 @@ fn admit(
 
 fn settle(
     g: &GovState,
-    cm: &CostModel,
+    cm: &CostBasis,
     k: &VirtualKey,
     grant: &crate::governance::AdmitGrant,
     actual: &[(&str, u64)],

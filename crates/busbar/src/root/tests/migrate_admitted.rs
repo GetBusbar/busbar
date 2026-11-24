@@ -27,9 +27,15 @@ use crate::root::migrate_records::{self, Keys, Store};
 /// The admitted plane's root term: no build links a plane by it.
 const TERM: &str = "widget_lanes";
 
-/// The 1.5.5 rate card field names, by the kernel's own list (`RateEntryCfg::LEGACY_RATE_FIELDS`).
+/// The 1.5.5 rate card field names, in `busbar_contract::records::RESERVED_UNITS` position order.
+/// 1.6.0 core reads none of them (a rate card entry is `units` only), so the test states them.
 fn rate_fields() -> [&'static str; 4] {
-    busbar_kernel::config::RateEntryCfg::LEGACY_RATE_FIELDS
+    [
+        "input_utok",
+        "output_utok",
+        "cache_read_utok",
+        "cache_write_utok",
+    ]
 }
 
 /// The 1.5.5 count columns, by the migrator's own list.

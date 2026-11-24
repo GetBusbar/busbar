@@ -37,22 +37,19 @@ fn raw_cost(rate: f64, fee: i64) -> CostBasis {
             ..Default::default()
         },
     );
-    let card = BTreeMap::from([(
-        RAW_MODEL.to_string(),
-        {
-            // Every token class written, as a 1.5.5 entry pricing only its input became: output
-            // and cache reads at 0, cache writes at the input rate.
-            let input = busbar_kernel_ledger::cost::representable_nano_rate(rate)
-                .expect("a whole number of nano-units");
-            busbar_kernel::config::RateEntryCfg::of([
-                (UNIT_INPUT, input),
-                (busbar_contract::records::UNIT_OUTPUT, 0),
-                (busbar_contract::records::UNIT_CACHE_READ, 0),
-                (busbar_contract::records::UNIT_CACHE_WRITE, input),
-                (OPEN_UNIT, OPEN_UNIT_MICROS * 1_000),
-            ])
-        },
-    )]);
+    let card = BTreeMap::from([(RAW_MODEL.to_string(), {
+        // Every token class written, as a 1.5.5 entry pricing only its input became: output
+        // and cache reads at 0, cache writes at the input rate.
+        let input = busbar_kernel_ledger::cost::representable_nano_rate(rate)
+            .expect("a whole number of nano-units");
+        busbar_kernel::config::RateEntryCfg::of([
+            (UNIT_INPUT, input),
+            (busbar_contract::records::UNIT_OUTPUT, 0),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, input),
+            (OPEN_UNIT, OPEN_UNIT_MICROS * 1_000),
+        ])
+    })]);
     CostBasis::resolve_parts(Some(&card), fee, &groups)
 }
 
@@ -120,6 +117,9 @@ fn accrue(
 
 #[tokio::test]
 async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() {
+    // The reads below name the fallback plane's sum `tokens`, which a plane image declares in
+    // production: this case declares it (core derives no sum of its own).
+    busbar_kernel::governance::units::install_fixture_plane_units();
     let (holder, _serial) = holder_opening(raw_card(1.0, OPENING_FEE)).await;
     holder.1.store(true, std::sync::atomic::Ordering::Relaxed);
     let store = real_store::core().await;
@@ -387,6 +387,8 @@ async fn malformed_versioned_budget_provenance_refuses_instead_of_repricing_as_l
 
 #[tokio::test]
 async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entry() {
+    // The usage read names the fallback plane's sum `tokens`: declared here, as a plane image would.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     use busbar_contract::abi::plane::UnitCount;
     use busbar_contract::caps::{CallId, OriginKind, ReasonCode};
     use busbar_contract::measurement::UNITS_REPORTED;
@@ -510,6 +512,8 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
 
 #[tokio::test]
 async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corrections() {
+    // The usage reads name the fallback plane's sum `tokens`: declared here, as a plane image would.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     use busbar_contract::records::ScopeRef;
     use busbar_kernel::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
     const POOL: &str = "raw-pool";
