@@ -340,8 +340,9 @@ fn refusal_class(
 
 /// One `self_serve.mint` row, outcome `rejected`, on `exchange:<module>#<reason>` for a refused
 /// exchange of a verified identity: at most once per (module, principal, reason) per 60 s. Only
-/// the module, reason class and principal id are written, never the token. An unsafe subject (the
-/// `BadSubject` case) is never written: it is attributed to the host and keyed by module.
+/// the module, reason class and principal id are written, never the token. A subject unsafe as a
+/// self-serve subject is never written, whatever the reason: the row is attributed to the host
+/// and the window keyed by module.
 #[cold]
 #[inline(never)]
 fn audit_exchange_refusal(error: &ExchangeError, module: &str, principal: &str) {
@@ -368,10 +369,12 @@ fn audit_exchange_refusal_at(
     let Some((reason, diag)) = refusal_class(error) else {
         return;
     };
-    let principal = if matches!(error, ExchangeError::BadSubject) {
-        ""
-    } else {
+    // The subject is tested here for every reason: `SelfMintDisabled` and `Unbound` are raised
+    // before the mint's own subject check, so an unsafe subject reaches this point under them too.
+    let principal = if super::self_keys::self_sub_safe(principal) {
         principal
+    } else {
+        ""
     };
     crate::diag_debug!(diag, module = %module, reason, "token-exchange refused");
     // Repeats inside a window are counted, never dropped: the next row written for the key states
