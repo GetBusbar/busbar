@@ -895,8 +895,20 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     s.exhausted_wait.set(retry_after);
                     detail
                 }
-                Pick::Vetoed { text, .. } => text,
+                Pick::Vetoed { text, .. } => {
+                    tracing::warn!(
+                        picks = n,
+                        text,
+                        "DIAG-B10 the egress walk exhausted on a veto"
+                    );
+                    text
+                }
                 Pick::Refused(reason) => {
+                    tracing::warn!(
+                        picks = n,
+                        reason = reason.as_str(),
+                        "DIAG-B10 the egress walk exhausted on a refusal"
+                    );
                     if s.log.is_none() {
                         return None;
                     }
