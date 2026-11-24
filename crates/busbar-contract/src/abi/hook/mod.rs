@@ -124,11 +124,13 @@
 //!   method + auth: a bare path string cannot state none/key/admin auth), a
 //!   Statement fact the plugin states once; `serve` is the op the kernel calls per matched
 //!   request.
-//! - Signal ids ([`signal`]) are numbered in the OLD `Signal` enum's declared order
-//!   (`busbar-contract/src/signal.rs`): `RequestedModel, RequestTotalChars, RequestMessageCount,
-//!   RequestToolCount, RequestSystemChars, CandidateBreakerState, CandidateErrorRate,
-//!   CandidateLatencyP95Ms, RoutingPolicy, ResponseTokensOut`. `CandidateErrorRate` and
-//!   `ResponseTokensOut` are RETIRED: their ids stay (the catalog is append-only, an old config
+//! - Signal ids ([`signal`]) are numbered in the `Signal` enum's declared order
+//!   (`busbar-contract/src/signal.rs`): `RequestedMember, RequestTotalChars, RequestMessageCount,
+//!   RequestSystemChars, CandidateBreakerState, CandidateErrorRate,
+//!   CandidateLatencyP95Ms, RoutingPolicy, ResponseUnitsOut`. 1.5.5's `RequestToolCount` (id 3) is gone
+//!   from core (a plane that has a count of declared definitions states it as its own projection field), so
+//!   every later id is one lower than in 1.5.5; the 1.5.5 to 1.6.0 mapping is `docs/migration-1.6.md`. `CandidateErrorRate` and
+//!   `ResponseUnitsOut` are RETIRED: their ids stay (the catalog is append-only, an old config
 //!   parses) and the kernel drops them at config load with a warning (`signal::configured`).
 //! - `configure`/`status`/`describe`'s `in` beyond the shared [`InHead`] is only what B.4 states
 //!   (configure: a version + settings; status/describe: nothing extra) — no other 1.5.5 status
@@ -261,8 +263,6 @@ pub struct SignalEntry {
 
 /// [`RequestView::flags`]: `max_tokens` is present.
 pub const REQUEST_HAS_MAX_TOKENS: u32 = 1 << 0;
-/// [`RequestView::flags`]: the request declares tool definitions.
-pub const REQUEST_HAS_TOOLS: u32 = 1 << 1;
 /// [`RequestView::flags`]: the request is streamed.
 pub const REQUEST_STREAM: u32 = 1 << 2;
 /// The projecting plane attests that its text projection represents the whole prompt.
@@ -287,7 +287,7 @@ pub struct RequestView {
     pub total_chars: u64,
     /// The `max_tokens`, meaningful only when [`REQUEST_HAS_MAX_TOKENS`] is set.
     pub max_tokens: u32,
-    /// [`REQUEST_HAS_MAX_TOKENS`] | [`REQUEST_HAS_TOOLS`] | [`REQUEST_STREAM`].
+    /// [`REQUEST_HAS_MAX_TOKENS`] | [`REQUEST_STREAM`] (bit 1 was 1.5.5's tools flag; it is not reused).
     pub flags: u32,
     /// The requested/reported signals ([`SignalEntry`]), in push order.
     pub signals: *const SignalEntry,
