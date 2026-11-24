@@ -116,8 +116,6 @@ fn ticket_id() -> Result<String, TicketRefusal> {
     Ok(hex::encode(raw))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LegacyTicketError;
 pub(crate) fn valid_ticket_id(id: &str) -> bool {
     id.len() == 32
         && id

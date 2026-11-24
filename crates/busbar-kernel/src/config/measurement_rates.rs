@@ -24,13 +24,13 @@ pub fn validate(cards: &PluginRateCards) -> Result<(), String> {
         }
         for (namespace, classes) in instances {
             valid_name(namespace, "configured namespace")?;
-            if classes.len() > busbar_contract::abi::measurement::MAX_MEASUREMENT_CLASSES {
+            if classes.len() > busbar_contract::measurement::MAX_MEASUREMENT_CLASSES {
                 return Err(format!(
                     "plugin_rate_cards.{kind}.{namespace}: too many classes"
                 ));
             }
             for class in classes.keys() {
-                if !busbar_contract::abi::measurement::valid_name(class.as_bytes()) {
+                if !busbar_contract::measurement::valid_name(class.as_bytes()) {
                     return Err(format!(
                         "plugin_rate_cards.{kind}.{namespace}: invalid measurement class '{class}'"
                     ));
