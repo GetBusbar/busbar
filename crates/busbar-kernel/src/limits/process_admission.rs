@@ -58,8 +58,9 @@ pub struct ProcessAdmission {
     /// Low word: all bytes. High word: Data bytes. Both change in one transaction. Data credit
     /// idle on a core is counted here as charged, so this word alone bounds the process.
     bytes: AtomicU64,
-    /// Per-core Data credit; absent when the Data budget is too small to batch.
-    credit: Option<CoreCredit>,
+    /// Per-core Data credit. A budget too small to batch has batch 0: every charge but an empty
+    /// one then falls through to the shared word on the same path.
+    credit: CoreCredit,
     /// Test tally: read-modify-writes on `bytes`, the line every core shares.
     #[cfg(test)]
     shared_rmw: std::sync::atomic::AtomicUsize,
@@ -127,7 +128,7 @@ impl ProcessAdmission {
     #[must_use]
     pub fn used(&self) -> (usize, usize) {
         let (total, data) = unpack(self.bytes.load(Ordering::Relaxed));
-        let idle = self.credit.as_ref().map_or(0, CoreCredit::idle);
+        let idle = self.credit.idle();
         (
             total.saturating_sub(idle) as usize,
             data.saturating_sub(idle) as usize,
@@ -217,21 +218,19 @@ impl ProcessAdmission {
     /// credit, a larger charge and every Operator charge use the shared word, exactly as before.
     fn reserve(&self, class: AdmissionClass, bytes: usize) -> Result<u32, CapacityDenied> {
         let bytes = u32::try_from(bytes).map_err(|_| CapacityDenied)?;
-        match &self.credit {
-            Some(credit) if class == AdmissionClass::Data && bytes <= credit.batch => {
-                let core = credit.core();
-                if core.take(bytes) {
-                    return Ok(bytes);
-                }
-                // Refill: draw one batch, keep this charge, leave the rest on this core.
-                if self.draw(AdmissionClass::Data, credit.batch).is_ok() {
-                    core.0.fetch_add(credit.batch - bytes, Ordering::Relaxed);
-                    return Ok(bytes);
-                }
-                self.reserve_shared(class, bytes)?;
+        let credit = &self.credit;
+        if class == AdmissionClass::Data && bytes <= credit.batch {
+            let core = credit.core();
+            if core.take(bytes) {
+                return Ok(bytes);
             }
-            _ => self.reserve_shared(class, bytes)?,
+            // Refill: draw one batch, keep this charge, leave the rest on this core.
+            if self.draw(AdmissionClass::Data, credit.batch).is_ok() {
+                core.0.fetch_add(credit.batch - bytes, Ordering::Relaxed);
+                return Ok(bytes);
+            }
         }
+        self.reserve_shared(class, bytes)?;
         Ok(bytes)
     }
 
@@ -241,15 +240,12 @@ impl ProcessAdmission {
         if self.draw(class, bytes).is_ok() {
             return Ok(());
         }
-        if let Some(credit) = &self.credit {
-            let idle = credit.reclaim();
-            if idle == 0 {
-                return Err(CapacityDenied);
-            }
-            self.give_back(AdmissionClass::Data, idle);
-            return self.draw(class, bytes);
+        let idle = self.credit.reclaim();
+        if idle == 0 {
+            return Err(CapacityDenied);
         }
-        Err(CapacityDenied)
+        self.give_back(AdmissionClass::Data, idle);
+        self.draw(class, bytes)
     }
 
     /// One transaction on the shared word: charge both words, or neither.
@@ -280,14 +276,14 @@ impl ProcessAdmission {
     /// Release `bytes`. Data credit is fungible: a small release returns to this core's credit,
     /// which hands everything above one batch back once it holds more than two.
     fn release(&self, class: AdmissionClass, bytes: u32) {
-        match &self.credit {
-            Some(credit) if class == AdmissionClass::Data && bytes <= credit.batch => {
-                if let Some(excess) = credit.core().deposit(bytes, credit.batch) {
-                    self.give_back(AdmissionClass::Data, excess);
-                }
+        let credit = &self.credit;
+        if class == AdmissionClass::Data && bytes <= credit.batch {
+            if let Some(excess) = credit.core().deposit(bytes, credit.batch) {
+                self.give_back(AdmissionClass::Data, excess);
             }
-            _ => self.give_back(class, bytes),
+            return;
         }
+        self.give_back(class, bytes);
     }
 
     fn give_back(&self, class: AdmissionClass, bytes: u32) {
@@ -329,17 +325,17 @@ struct CoreLine(AtomicU32);
 
 impl CoreCredit {
     /// Batch so that idle credit can never hold more than an eighth of the Data budget; a budget
-    /// too small for a batch of one byte keeps every charge on the shared word.
-    fn new(data_byte_limit: u32) -> Option<Self> {
+    /// too small for a batch of one byte gets batch 0, so no core ever holds idle credit.
+    fn new(data_byte_limit: u32) -> Self {
         let stripes = crate::topology::worker_stripes().max(1);
         let per_core = u32::try_from(stripes)
             .unwrap_or(u32::MAX)
             .saturating_mul(16);
         let batch = (data_byte_limit / per_core).min(CREDIT_BATCH);
-        (batch > 0).then(|| Self {
+        Self {
             batch,
             cores: (0..stripes).map(|_| CoreLine::default()).collect(),
-        })
+        }
     }
 
     fn core(&self) -> &CoreLine {
