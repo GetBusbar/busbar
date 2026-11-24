@@ -897,6 +897,64 @@ impl RateEntryCfg {
         out
     }
 
+    /// The member classes each unit of this entry that names a sum expands to on the rate card key
+    /// `lane`, through the sums installed NOW (`governance::units::declared_sums`), exactly as
+    /// [`RateEntryCfg::priced_on`] expands them: by unit, the classes of every sum of that name the
+    /// lane's plane declared, in declaration order. A unit that names no sum is absent; a common
+    /// measurement lane expands nothing. A card records this when it enters the rate history
+    /// (`RateCardFields::with_sums_recorded`), so a later image's members never re-price it.
+    #[must_use]
+    pub fn sum_members_on(&self, lane: &str) -> std::collections::BTreeMap<String, Vec<String>> {
+        let mut out = std::collections::BTreeMap::new();
+        if busbar_kernel_ledger::cost::split_measurement_lane(lane).is_some() {
+            return out;
+        }
+        for unit in self.units.keys() {
+            let members: Vec<String> = crate::governance::units::declared_sums()
+                .iter()
+                .filter(|sum| *sum.name == **unit && sum.owns(lane))
+                .flat_map(|sum| sum.classes.iter().map(|class| class.to_string()))
+                .collect();
+            if !members.is_empty() {
+                out.insert(unit.clone(), members);
+            }
+        }
+        out
+    }
+
+    /// Every `(class, rate)` this entry prices through RECORDED sum members, in `units` order: a
+    /// unit `members` names gives each of its recorded classes at its rate; any other unit gives
+    /// itself. The installed sums are never read, so a rate history entry prices what it priced
+    /// when it was applied, whatever a later plane image declares under the same name.
+    #[must_use]
+    pub fn priced_through<'a>(
+        &'a self,
+        members: Option<&'a std::collections::BTreeMap<String, Vec<String>>>,
+    ) -> Vec<(&'a str, UnitRate)> {
+        let mut out = Vec::with_capacity(self.units.len());
+        for (unit, rate) in &self.units {
+            match members.and_then(|members| members.get(unit)) {
+                Some(classes) => out.extend(classes.iter().map(|class| (class.as_str(), *rate))),
+                None => out.push((unit.as_str(), *rate)),
+            }
+        }
+        out
+    }
+
+    /// [`RateEntryCfg::priced_through`] as the rate card's price view, as
+    /// [`RateEntryCfg::class_rates_on`] builds it from the installed sums.
+    #[must_use]
+    pub fn class_rates_through(
+        &self,
+        members: Option<&std::collections::BTreeMap<String, Vec<String>>>,
+    ) -> busbar_contract::billing::ClassRates {
+        busbar_contract::billing::ClassRates::from_pairs(
+            self.priced_through(members)
+                .into_iter()
+                .map(|(class, rate)| (class, Some(rate.nanos_per_unit()))),
+        )
+    }
+
     /// Every class this entry prices on `lane` through more than one of its units, with those
     /// units in `units` order: a sum and one of its members, or two sums that both add the class.
     /// Validation refuses each, naming the class and the units.
