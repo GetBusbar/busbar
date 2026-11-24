@@ -1924,13 +1924,39 @@ fn record_group_version(installed: &Arc<busbar_kernel::state::App>, actor: &str,
 }
 
 pub(crate) async fn get_audit(
+    headers: axum::http::HeaderMap,
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    get_audit_on(q, &busbar_kernel::audit::auditlog::AUDIT_LOG).await
+    // A cursor too long for a URL (more than 2 KB: a fleet of many chains) comes in this header.
+    let header = match headers.get(cursor::CURSOR_HEADER).map(|v| v.to_str()) {
+        None => None,
+        Some(Ok(value)) => Some(value.to_owned()),
+        Some(Err(_)) => {
+            return err_json_cond(
+                &AdminError::Validation("invalid pagination cursor".into()),
+                Cond::MalformedCursor,
+            )
+        }
+    };
+    get_audit_on_with(
+        q,
+        header.as_deref(),
+        &busbar_kernel::audit::auditlog::AUDIT_LOG,
+    )
+    .await
 }
 
+#[cfg(test)]
 pub(super) async fn get_audit_on(
     q: std::collections::HashMap<String, String>,
+    log: &busbar_kernel::audit::auditlog::PlaneAuditLog,
+) -> Response {
+    get_audit_on_with(q, None, log).await
+}
+
+pub(super) async fn get_audit_on_with(
+    q: std::collections::HashMap<String, String>,
+    header_cursor: Option<&str>,
     log: &busbar_kernel::audit::auditlog::PlaneAuditLog,
 ) -> Response {
     use busbar_kernel::audit::auditlog::{AuditQuery, AuditReadError};
@@ -1941,8 +1967,11 @@ pub(super) async fn get_audit_on(
             "action", "resource", "order", "severity", "kind", "instance", "chain",
         ],
     );
-    let w = ok_or_respond!(boxed cursor::window(
+    // The reader scope a feed cursor is tagged for: this read and its filters.
+    let scope = format!("audit.{filter}");
+    let w = ok_or_respond!(boxed cursor::window_with(
         &q,
+        header_cursor,
         "audit",
         &filter,
         crate::v1::contract::LIST_LIMIT_DEFAULT
@@ -1979,7 +2008,7 @@ pub(super) async fn get_audit_on(
     };
     let after = match &w.after {
         None => None,
-        Some(key) => match AuditPosition::parse(key) {
+        Some(key) => match AuditPosition::parse_in(key, &scope) {
             Some(at) => Some(at),
             None => {
                 return err_json_cond(
@@ -2042,7 +2071,7 @@ pub(super) async fn get_audit_on(
         page.truncated
             .then_some(page.last_position.as_ref())
             .flatten()
-            .map(|at| cursor::encode("audit", &filter, &at.key()))
+            .map(|at| cursor::encode_key("audit", &filter, &at.key_in(&scope)))
     } else {
         let past = page
             .last_position
@@ -2050,7 +2079,7 @@ pub(super) async fn get_audit_on(
             .or_else(|| page.scanned_to.clone())
             .or_else(|| read.after.clone())
             .unwrap_or_default();
-        Some(cursor::encode("audit", &filter, &past.key()))
+        Some(cursor::encode_key("audit", &filter, &past.key_in(&scope)))
     };
     let mut body = json!(page);
     body["next_cursor"] = json!(next_cursor);
