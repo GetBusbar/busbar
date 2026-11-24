@@ -218,6 +218,7 @@ fn a_native_images_slots_are_the_positions_its_describe_declared() {
         ],
         schema: None,
         metrics: Vec::new(),
+        endpoint_paths: Box::default(),
     };
     let digest = [0x5a; 32];
     crate::cold::rows::record_declared(&digest, &described);
@@ -278,6 +279,7 @@ fn an_admitted_images_row_schema_is_the_schema_its_describe_declared() {
         items: Vec::new(),
         schema: Some(live.into()),
         metrics: Vec::new(),
+        endpoint_paths: Box::default(),
     };
     crate::cold::rows::record_declared(&digest, &described);
     assert_eq!(

@@ -926,6 +926,7 @@ fn a_claim_conflict_names_both_files() {
         items: Vec::new(),
         schema: None,
         metrics: Vec::new(),
+        endpoint_paths: Box::default(),
     };
     let dropped = || Signer::Dropped {
         verdict: crate::sign::Verdict::Trusted {

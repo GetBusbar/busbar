@@ -375,16 +375,17 @@ pub(crate) fn decode_described(
         ));
     }
     crate::upstream_paths::validate(kind, &items)?;
-    // INTERFACE-MOVE row 17: the endpoint positions are judged once, here; `Described::endpoint_paths` reads them.
-    busbar_ports::codec::endpoint_paths::decode_endpoint_paths(
+    // INTERFACE-MOVE row 17: the endpoint positions are decoded and judged once, here, and kept on the Described.
+    let endpoint_paths = busbar_ports::codec::endpoint_paths::decode_endpoint_paths(
         items.iter().map(|(t, b)| (*t, b.as_slice())),
     )
     .map_err(|_| {
         invalid(
             "describe.endpoint_path",
             "an invalid endpoint-path declaration",
-            "at most 16 distinct RFC 6901 pointers, never \"\" and never a D_TRUST_PATH position, each with \
-             purpose fetch (1) or browser-redirect (2) and a zero reserved field",
+            "at most 16 RFC 6901 pointers, none overlapping another, never \"\" and never a D_TRUST_PATH \
+             position, each of at most 8 tokens and 256 bytes with a literal first token and `*` in at most one \
+             token, with purpose fetch (1) or browser-redirect (2) and a zero reserved field",
         )
     })?;
     if kind == KindCode::Auth {
@@ -412,6 +413,7 @@ pub(crate) fn decode_described(
         items,
         schema,
         metrics,
+        endpoint_paths,
     })
 }
 
@@ -1585,7 +1587,7 @@ impl Registry {
         if let Some(pointer) = crate::instance::operator_hosts::settled_unwritten_host(
             operator.as_ref(),
             &settled,
-            &described.endpoint_paths(),
+            described.endpoint_paths(),
             &secret_paths,
         ) {
             return Err(introduced_host_refused(s.name, &pointer));
@@ -2265,6 +2267,7 @@ mod tests {
             items: vec![(rec.tag, rec.body.to_vec())],
             schema: None,
             metrics: Vec::new(),
+            endpoint_paths: Box::default(),
         }
     }
 

@@ -115,6 +115,7 @@ fn attempt_usage_support_requires_declared_attempt_classes_and_refuses_the_retir
                 .collect(),
             schema: None,
             metrics: Vec::new(),
+            endpoint_paths: Box::default(),
         }
     };
     // CN1 (designer ruling DELETE): the loader refuses either fact at load, naming it, so no image
