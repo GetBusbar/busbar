@@ -1000,3 +1000,23 @@ fn a_step_past_the_deadline_warns_busbar_4069_not_4002() {
         "a deadline is not a saturated offload: {warns:?}"
     );
 }
+
+/// Review 2B point 4: `POST /auth/token` enters the hosted credential-form seam only when this
+/// generation serves a credential (form) login: a bound method whose login kind is credential.
+/// With [`CREDENTIAL_LOGIN_OFFERED`] false the bind refuses every credential login, so no served
+/// generation has one and every POST goes straight to the headless exchange; a generation with no
+/// hosted login, or only redirect logins, enters it neither.
+#[test]
+fn the_credential_form_seam_is_entered_only_for_a_bound_credential_login() {
+    let mut none = (*crate::inbound::native::tests::app()).clone();
+    none.login_methods = Arc::new(LoginMethods::empty());
+    assert!(!credential_form_served(&none), "no hosted login");
+    assert!(
+        !credential_form_served(&bound_app(RecordingPort::new(FB_LOGIN_REDIRECT))),
+        "a redirect login only"
+    );
+    assert!(
+        credential_form_served(&bound_app(RecordingPort::new(FB_LOGIN_CREDENTIAL))),
+        "a bound credential login (offered, as the held LDAP pin bump offers it)"
+    );
+}
