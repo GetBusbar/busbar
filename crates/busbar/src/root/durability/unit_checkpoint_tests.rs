@@ -707,6 +707,390 @@ async fn actual_store_terminal_replay_after_apply_before_ack_does_not_double_cha
     stop(&resumed);
 }
 
+/// The real recovery sink, recording every revision-0 original Intent it is asked to select:
+/// a removed terminal leaves no Store trace of them, so a test that replays one keeps its own copy.
+struct RecordIntents {
+    inner: Arc<dyn RecoverySink>,
+    intents: std::sync::Mutex<Vec<RecoveryEvent>>,
+}
+
+impl RecordIntents {
+    fn record(&self, event: &RecoveryEvent) {
+        if event.revision == 0 && event.state == RecoveryState::Intent {
+            let mut intents = self.intents.lock().unwrap();
+            if !intents.contains(event) {
+                intents.push(event.clone());
+            }
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl RecoverySink for RecordIntents {
+    async fn persist(&self, event: &RecoveryEvent) -> Result<(), RecoveryError> {
+        self.record(event);
+        self.inner.persist(event).await
+    }
+    async fn persist_batch(&self, events: &[RecoveryEvent]) -> Vec<Result<(), RecoveryError>> {
+        for event in events {
+            self.record(event);
+        }
+        self.inner.persist_batch(events).await
+    }
+    async fn replay(&self) -> Result<Vec<RecoveryEvent>, RecoveryError> {
+        self.inner.replay().await
+    }
+    fn release(&self, operation_id: [u8; 16]) {
+        self.inner.release(operation_id)
+    }
+    async fn replay_selections(
+        &self,
+    ) -> Result<Vec<busbar_kernel::governance::recovery::RecoverySelection>, RecoveryError> {
+        self.inner.replay_selections().await
+    }
+    async fn verify_checkpoint(&self, event: &RecoveryEvent) -> Result<(), RecoveryError> {
+        self.inner.verify_checkpoint(event).await
+    }
+    async fn confirm_owned_checkpoint(&self, event: &RecoveryEvent) -> Result<(), RecoveryError> {
+        self.inner.confirm_owned_checkpoint(event).await
+    }
+    async fn verify_origin(&self, event: &RecoveryEvent) -> Result<(), RecoveryError> {
+        self.inner.verify_origin(event).await
+    }
+}
+
+/// A terminal whose original Intents are selected in the Store but whose selection reply is
+/// lost: the ledger never saw them.
+struct LoseIntentAck {
+    inner: Arc<dyn RecoverySink>,
+}
+
+#[async_trait::async_trait]
+impl RecoverySink for LoseIntentAck {
+    async fn replay(&self) -> Result<Vec<RecoveryEvent>, RecoveryError> {
+        self.inner.replay().await
+    }
+    async fn persist(&self, event: &RecoveryEvent) -> Result<(), RecoveryError> {
+        self.inner.persist(event).await?;
+        if event.revision == 0 && event.state == RecoveryState::Intent {
+            return Err(RecoveryError::Unavailable(
+                "planted lost selection reply before the ledger write".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn resolution_of(
+    item: &busbar_kernel::governance::recovery::RecoveryItem,
+    verdict: RecoveryVerdict,
+    reason: &str,
+) -> RecoveryResolution {
+    RecoveryResolution {
+        operation_id: item.operation_id,
+        body_fingerprint: item.body_fingerprint,
+        expected_revision: item.revision,
+        verdict,
+        sender_quiesced: true,
+        backend_quiesced: true,
+        actor: "checkpoint-test-owner".into(),
+        reason: reason.into(),
+    }
+}
+
+/// The money evidence a re-post would change: the unit's lifetime usage cell and its metering rows.
+async fn ledger_evidence(
+    store: &CoreStore,
+    report: &UnitCheckpoint,
+) -> (
+    busbar_contract::records::UsageLedger,
+    Vec<busbar_contract::records::MeteringRow>,
+) {
+    (
+        store
+            .ledger()
+            .get_usage(&report.principal, 0)
+            .await
+            .unwrap(),
+        store
+            .ledger()
+            .list_metering(busbar_kernel::governance::metering_bucket(report.arrived))
+            .await
+            .unwrap(),
+    )
+}
+
+/// One terminal unit lands its widgets once and is removed: its receipts and recovery heads are
+/// deleted with no tombstone. After a restart a stale keep re-selects its original Intents over
+/// the absent heads; never sent by this process, they quarantine as LandedUnknown with NO
+/// receipt. Returns the restarted governor and the quarantined operations.
+async fn removed_then_reselected(
+    fixture: &ActualStore,
+    host: &str,
+) -> (
+    Arc<CoreStore>,
+    TestBook,
+    GovState,
+    UnitCheckpoint,
+    Vec<busbar_kernel::governance::recovery::RecoveryItem>,
+) {
+    let store = fixture.open().await;
+    let book = opened(store.clone(), host).await;
+    let gov = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    let recorder = Arc::new(RecordIntents {
+        inner: recovery_sink(&book),
+        intents: Default::default(),
+    });
+    gov.attach_recovery_sink(recorder.clone()).await.unwrap();
+    gov.attach_unit_checkpoint_sink(unit_checkpoint_sink(&book))
+        .await
+        .unwrap();
+    let report = unit();
+    assert!(gov.finish_unit_checkpoint(report.clone()));
+    gov.flush_unit_checkpoints().await.unwrap();
+    let originals = recorder.intents.lock().unwrap().clone();
+    assert!(!originals.is_empty(), "the terminal made ledger operations");
+    assert_eq!(
+        total(store.as_ref(), &report).await,
+        Count::parse("0.125").unwrap(),
+        "the terminal landed its widgets once"
+    );
+    assert!(
+        unit_checkpoint_sink(&book)
+            .replay()
+            .await
+            .unwrap()
+            .is_empty(),
+        "the settled terminal was removed"
+    );
+    let heads = recovery_sink(&book).replay().await.unwrap();
+    for original in &originals {
+        assert!(
+            heads
+                .iter()
+                .all(|event| event.operation_id != original.operation_id),
+            "removal deletes the recovery head and leaves no tombstone"
+        );
+    }
+    stop(&book);
+    drop(gov);
+    drop(recorder);
+    drop(book);
+    drop(store);
+
+    let store = fixture.open().await;
+    let resumed = opened(store.clone(), host).await;
+    let stale = recovery_sink(&resumed);
+    for original in &originals {
+        stale.persist(original).await.unwrap();
+    }
+    drop(stale);
+    let gov = governor(store.clone(), &resumed).await;
+    gov.flush_budgets().await;
+    let unknown: Vec<_> = gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|item| {
+            originals
+                .iter()
+                .any(|original| original.operation_id == item.operation_id)
+        })
+        .collect();
+    assert_eq!(unknown.len(), originals.len());
+    assert!(
+        unknown
+            .iter()
+            .all(|item| item.state == RecoveryState::LandedUnknown && item.can_resolve),
+        "a re-selected original is never resent: it quarantines with its receipt absent"
+    );
+    assert_eq!(
+        total(store.as_ref(), &report).await,
+        Count::parse("0.125").unwrap(),
+        "quarantine charges nothing"
+    );
+    (store, resumed, gov, report, unknown)
+}
+
+/// RESOLVE-EVIDENCE: after a removal the receipt is gone, so "receipt absent" is not evidence the
+/// operation did not land. The ledger cells hold its widgets, so the admin resolve verb refuses
+/// not_landed (which would re-post the charge under a fresh operation id) and charges nothing.
+#[tokio::test]
+async fn actual_store_removed_terminal_refuses_not_landed_when_ledger_cells_hold_it() {
+    let fixture = ActualStore::new();
+    let host = format!(
+        "unit-checkpoint-removed-refuse-{}",
+        hex::encode(busbar_kernel::door::op_id().0)
+    );
+    let (store, resumed, gov, report, unknown) = removed_then_reselected(&fixture, &host).await;
+    let before = ledger_evidence(store.as_ref(), &report).await;
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(None, 0, &Default::default());
+    for item in &unknown {
+        let refused = gov
+            .recovery()
+            .resolve(
+                &cost,
+                resolution_of(
+                    item,
+                    RecoveryVerdict::NotLanded,
+                    "the ledger receipt is absent",
+                ),
+            )
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(RecoveryError::Conflict(reason)) if reason.contains("ledger cells")
+            ),
+            "not_landed over ledger cells that hold the operation must be refused: {refused:?}"
+        );
+    }
+    gov.flush_budgets().await;
+    assert_eq!(
+        ledger_evidence(store.as_ref(), &report).await,
+        before,
+        "a refused verdict re-posts nothing"
+    );
+    assert_eq!(
+        total(store.as_ref(), &report).await,
+        Count::parse("0.125").unwrap(),
+        "the widgets are charged exactly once"
+    );
+    for item in gov.recovery().list(None, 100).await.unwrap() {
+        if unknown
+            .iter()
+            .any(|refused| refused.operation_id == item.operation_id)
+        {
+            assert_eq!(item.state, RecoveryState::LandedUnknown);
+        }
+    }
+    stop(&resumed);
+}
+
+/// The same removed terminal resolved `landed`: the verdict the cells support settles every
+/// operation and charges nothing more.
+#[tokio::test]
+async fn actual_store_removed_terminal_resolves_landed_without_charging_again() {
+    let fixture = ActualStore::new();
+    let host = format!(
+        "unit-checkpoint-removed-landed-{}",
+        hex::encode(busbar_kernel::door::op_id().0)
+    );
+    let (store, resumed, gov, report, unknown) = removed_then_reselected(&fixture, &host).await;
+    let before = ledger_evidence(store.as_ref(), &report).await;
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(None, 0, &Default::default());
+    for item in &unknown {
+        let settled = gov
+            .recovery()
+            .resolve(
+                &cost,
+                resolution_of(
+                    item,
+                    RecoveryVerdict::Landed,
+                    "the ledger cells hold this operation's widgets",
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(settled.state, RecoveryState::Settled);
+    }
+    gov.flush_budgets().await;
+    assert_eq!(
+        ledger_evidence(store.as_ref(), &report).await,
+        before,
+        "landed posts nothing"
+    );
+    assert_eq!(
+        total(store.as_ref(), &report).await,
+        Count::parse("0.125").unwrap()
+    );
+    stop(&resumed);
+}
+
+/// No regression: a terminal whose originals never reached the ledger (its cells hold no row)
+/// still resolves `not_landed`, and the re-post charges the widgets exactly once.
+#[tokio::test]
+async fn actual_store_unlanded_terminal_still_resolves_not_landed_once() {
+    let fixture = ActualStore::new();
+    let store = fixture.open().await;
+    let host = format!(
+        "unit-checkpoint-unlanded-{}",
+        hex::encode(busbar_kernel::door::op_id().0)
+    );
+    let book = opened(store.clone(), &host).await;
+    let gov = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    gov.attach_recovery_sink(Arc::new(LoseIntentAck {
+        inner: recovery_sink(&book),
+    }))
+    .await
+    .unwrap();
+    gov.attach_unit_checkpoint_sink(unit_checkpoint_sink(&book))
+        .await
+        .unwrap();
+    let report = unit();
+    assert!(gov.finish_unit_checkpoint(report.clone()));
+    assert!(gov.flush_unit_checkpoints().await.is_err());
+    assert_eq!(
+        total(store.as_ref(), &report).await,
+        Count::ZERO,
+        "the originals never reached the ledger"
+    );
+    stop(&book);
+    drop(gov);
+    drop(book);
+    drop(store);
+
+    let store = fixture.open().await;
+    let resumed = opened(store.clone(), &host).await;
+    let gov = governor(store.clone(), &resumed).await;
+    gov.flush_budgets().await;
+    let unknown: Vec<_> = gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|item| item.state == RecoveryState::LandedUnknown)
+        .collect();
+    assert!(!unknown.is_empty());
+    assert_eq!(total(store.as_ref(), &report).await, Count::ZERO);
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(None, 0, &Default::default());
+    for item in &unknown {
+        gov.recovery()
+            .resolve(
+                &cost,
+                resolution_of(
+                    item,
+                    RecoveryVerdict::NotLanded,
+                    "the ledger cells hold no row for this operation",
+                ),
+            )
+            .await
+            .unwrap();
+    }
+    gov.flush_budgets().await;
+    assert_eq!(
+        total(store.as_ref(), &report).await,
+        Count::parse("0.125").unwrap(),
+        "not_landed re-posts the widgets exactly once"
+    );
+    for item in gov.recovery().list(None, 100).await.unwrap() {
+        if unknown
+            .iter()
+            .any(|resolved| resolved.operation_id == item.operation_id)
+        {
+            assert_eq!(item.state, RecoveryState::Settled);
+        }
+    }
+    stop(&resumed);
+}
+
 #[tokio::test]
 async fn actual_store_rejects_checkpoint_head_whose_evidence_was_changed() {
     let fixture = ActualStore::new();
