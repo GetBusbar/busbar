@@ -257,7 +257,7 @@ impl BreakerUnit {
     /// Declare `budget` as the destination's lifetime request budget, the same count every
     /// destination handed it draws on: one destination's `max_requests` is lane-global, spent and
     /// refunded across every member set the destination is a member of (docs/circuit-breaker.md).
-    pub fn share_budget(&self, destination: DestinationId, budget: Arc<LifetimeBudget>) {
+    fn share_budget(&self, destination: DestinationId, budget: Arc<LifetimeBudget>) {
         self.destinations
             .write()
             .unwrap_or_else(|e| e.into_inner())

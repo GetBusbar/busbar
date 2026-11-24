@@ -214,8 +214,7 @@ fn an_edit_no_change_claims_refuses_verify() {
         1,
         &facts(),
     )
-    .err()
-    .expect("an edit no change claims");
+    .expect_err("an edit no change claims");
     assert_eq!(refusal.word(), "VERIFY", "{refusal}");
     assert!(refusal.to_string().contains("`listen`"), "{refusal}");
 
@@ -250,8 +249,7 @@ fn an_op_never_overwrites_an_occupied_destination() {
         1,
         &facts(),
     )
-    .err()
-    .expect("occupied");
+    .expect_err("occupied");
     assert_eq!(refusal.word(), "CONFIG", "{refusal}");
     assert!(refusal.to_string().contains("`admin_address`"), "{refusal}");
 
@@ -311,8 +309,7 @@ fn an_op_never_overwrites_an_occupied_destination() {
         1,
         &facts(),
     )
-    .err()
-    .expect("occupied under the star");
+    .expect_err("occupied under the star");
     assert_eq!(refusal.word(), "CONFIG", "{refusal}");
     assert!(
         refusal.to_string().contains("`groups.a.entries`"),
@@ -373,9 +370,7 @@ fn an_op_removes_refuses_and_reports_by_path() {
         steps: &steps,
         target: 2,
     };
-    let refusal = run(ladder, "config_version: 1\ngone: 1\n", 1, &facts())
-        .err()
-        .expect("refused");
+    let refusal = run(ladder, "config_version: 1\ngone: 1\n", 1, &facts()).expect_err("refused");
     assert_eq!(
         refusal.to_string(),
         "CONFIG: `gone`: format 2 has no such setting; remove it; nothing was written"
@@ -437,9 +432,7 @@ fn an_unadopted_legacy_root_is_named_with_its_remedy() {
 
     // The strict parse refuses the section: its refusal carries the remedy.
     let refuse = |_: &str, _: Option<&str>| Err("unknown field `legacy_widgets`".to_owned());
-    let refusal = plan(&Inputs::new(&path, &listed, &refuse))
-        .err()
-        .expect("strict parse");
+    let refusal = plan(&Inputs::new(&path, &listed, &refuse)).expect_err("strict parse");
     assert!(refusal.to_string().contains(&line), "{refusal}");
 
     // A plugin that adopts it moves it, and nothing is named.
@@ -708,17 +701,13 @@ fn a_1_x_config_no_step_reads_is_refused_in_the_same_words() {
         steps: &STEPS,
         target: 1,
     };
-    let refusal = run(shipped, FIXTURE_1_X, 0, &facts())
-        .err()
-        .expect("no step from the 1.x shape");
+    let refusal = run(shipped, FIXTURE_1_X, 0, &facts()).expect_err("no step from the 1.x shape");
     assert_eq!(refusal.to_string(), expected);
 
     let scratch = Scratch::new();
     let path = scratch.deployment(FIXTURE_1_X);
     let never = |_: &str, _: Option<&str>| -> Result<(), String> { panic!("refused first") };
-    let refusal = plan(&Inputs::new(&path, &facts(), &never))
-        .err()
-        .expect("the plan refuses it");
+    let refusal = plan(&Inputs::new(&path, &facts(), &never)).expect_err("the plan refuses it");
     assert_eq!(refusal.to_string(), expected);
     assert_eq!(scratch.names(), ["config.yaml", "providers.yaml"]);
 }
