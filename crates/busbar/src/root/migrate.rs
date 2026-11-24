@@ -562,9 +562,17 @@ pub(crate) fn config_dir(config: &Path) -> PathBuf {
 /// never dropped by default).
 fn facts() -> Result<busbar_migrate::Facts, String> {
     let (units, moves) = admitted()?;
+    // A class the plane declares a 1.5.5 name for was priced by that 1.5.5 field (converted by
+    // the price-table move); every other class it bills was one 1.5.5 priced at nothing.
+    let named = |class: &str| {
+        moves
+            .legacy
+            .as_ref()
+            .is_some_and(|plane| plane.classes.iter().any(|(_, named)| named == class))
+    };
     let mut open_units: Vec<String> = Vec::new();
     for plane in units.iter().filter(|plane| plane.legacy) {
-        for class in plane.open_classes() {
+        for class in plane.priced_classes().filter(|class| !named(class)) {
             if !open_units.iter().any(|unit| unit == class) {
                 open_units.push(class.to_owned());
             }
