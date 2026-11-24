@@ -1139,7 +1139,7 @@ fn unnamed_lanes_refusal(
         .map(|l| format!("    {l}: {{ units: {{ {zero} }} }}\n"))
         .collect();
     format!(
-        "{section}.rate_card is present but {n} {subject}{plural} no rate entry (a present card is \
+        "{section}.rate_card is present but {n} {subject}{plural} no rate entry (a present rate card is \
          AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
          Paste these under {section}.rate_card and fill in your rates:\n\n{stub}",
         n = missing.len(),
@@ -1454,7 +1454,7 @@ pub fn storeless_refusals(cfg: &RootCfg) -> Vec<String> {
     }
     if cfg.issuer.is_some() {
         refusals.push(format!(
-            "issuer: the core OAuth issuer keeps its clients, grants and tokens in the store; \
+            "issuer: the core issuer keeps its clients, grants and tokens in the store; \
              {REMEDY}, or remove issuer"
         ));
     }
