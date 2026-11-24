@@ -917,6 +917,11 @@ impl<'h> Resolver<'h> {
         self
     }
 
+    /// The session's books ([`Self::with_books`]), the one place its AUDIT rows are written. `None`: none.
+    pub(super) fn books(&self) -> Option<&'h dyn super::port_serve::Books> {
+        self.books
+    }
+
     /// One media row (`crate::media::unit`: opened or refused) on the session's books, and in the trace.
     #[cold]
     fn media_audit(&self, verdict: u32, action: &'static str, resource: String) {

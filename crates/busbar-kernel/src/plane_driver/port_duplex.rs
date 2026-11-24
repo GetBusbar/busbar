@@ -55,6 +55,8 @@ use busbar_plugin_abi::plane::{
 use busbar_plugin_abi::records::Reply;
 use busbar_ports::codec::plane::encode_refusal;
 
+use super::port_money::AuditRow;
+use super::port_serve::Books;
 use super::port_session::{
     hand_out, policy_end, screen_out, Answer, Calls, Effects, OutputWindow, SessionError, Task,
     ToClient, Violation,
@@ -444,6 +446,8 @@ pub(super) struct Asked {
     pub(super) client_end: bool,
     /// The plane wrote body bytes on the message exchange.
     pub(super) breach: bool,
+    /// The AUDIT rows the answers stated, in answer order: the relay books them ([`Relay::apply`]).
+    pub(super) audits: Vec<AuditRow>,
 }
 
 impl Asked {
@@ -467,6 +471,7 @@ impl Asked {
             self.up_end |= exchange.end;
             self.up_cut |= exchange.cut;
         }
+        self.audits.append(&mut answer.audits);
         self.finish |= answer.finish;
         if answer.wake_at.is_some() {
             self.wake_at = answer.wake_at;
@@ -492,6 +497,8 @@ struct Relay<'a, R> {
     rest: &'a mut R,
     client: &'a ClientMessages,
     effects: &'a dyn Effects,
+    /// The session's books: every AUDIT row a relayed answer states is written there, once.
+    books: Option<&'a dyn Books>,
     /// The far end's answer is still read.
     up_open: bool,
     /// The far end still takes messages (an open body whose end went out is still read, never written).
@@ -552,6 +559,13 @@ impl<R: UpChunks> Relay<'_, R> {
         asked.take(&mut answer);
         if asked.breach {
             return Err(SessionError::Violation(Violation::BadRecords));
+        }
+        // The rows the plane stated go on the session's books (as `port_serve::absorb` books a request
+        // answer's), whatever the caller is handed next.
+        if let Some(books) = self.books {
+            for row in &asked.audits {
+                books.audit(row);
+            }
         }
         self.effects.observed_usage(task.usage());
         // OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4): on a unit whose selection holds an output gate a
@@ -744,12 +758,14 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
     client: &ClientMessages,
     asked: Asked,
     effects: &dyn Effects,
+    books: Option<&dyn Books>,
 ) -> Result<Relayed, SessionError> {
     let queued = rest.take_queued();
     let mut relay = Relay {
         rest,
         client,
         effects,
+        books,
         up_open: true,
         up_writes: true,
         client_open: true,
@@ -773,6 +789,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
         }
         first.finish = asked.finish;
         first.wake_at = asked.wake_at;
+        first.audits = asked.audits;
         if asked.breach {
             return Err(SessionError::Violation(Violation::BadRecords));
         }
