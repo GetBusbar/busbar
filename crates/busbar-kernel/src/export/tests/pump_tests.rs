@@ -1928,6 +1928,19 @@ fn open_failure_raises_7074_once_and_counts_each_attempt() {
         raised[0].contains(path),
         "the line names the path: {raised:?}"
     );
+    // The OS words the lane reports for this open, as this platform renders them.
+    let os = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .unwrap_err()
+        .to_string();
+    // (The lane's bounded word set may be full in a long test process: then it says OS_REFUSED.)
+    assert!(
+        raised[0].contains(&format!("error={os}"))
+            || raised[0].contains(&format!("error={}", crate::host_disk::OS_REFUSED)),
+        "the line carries the OS words {os:?}: {raised:?}"
+    );
     assert_eq!(
         calls.try_iter().count(),
         super::DELIVER_ATTEMPTS as usize,
