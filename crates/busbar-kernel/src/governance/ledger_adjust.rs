@@ -262,13 +262,9 @@ impl GovState {
         adj: &Adjustment<'_, Count>,
         action_id: Option<&str>,
     ) -> RecordStoreResult<Result<(), AdjustRefused>> {
+        // THE SWITCH (D4, one-way): no correction custody to resume; the correction is one
+        // candidate of its own, below.
         let _claim = self.correction_claims.claim_async(adj.key_id.into()).await;
-        if crate::governance::batch::seam::building() {
-            return self.correct_usage_cold(cost, adj, action_id).await;
-        }
-        if self.resume_usage_correction(adj, action_id).await? {
-            return Ok(Ok(()));
-        }
         if let Err(refused) = check_epoch(adj.rate_card_epoch_ms, crate::store::now_ms()) {
             return Ok(Err(refused));
         }
@@ -299,10 +295,7 @@ impl GovState {
             }));
         }
 
-        let epoch = at / 1_000;
-
-        let day = crate::governance::metering_bucket(epoch);
-        self.correct_usage(cost, adj, day, action_id).await
+        self.correct_usage_cold(cost, adj, action_id).await
     }
 
     /// THE SWITCH (D4): a correction is ONE candidate of its own (C1/C2X: its own signed
@@ -321,12 +314,8 @@ impl GovState {
             apply_correction_candidate, correction_op_id, correction_targets, CorrectionOutcome,
             StoreCorrectionCells,
         };
-        if let Err(refused) = check_epoch(adj.rate_card_epoch_ms, crate::store::now_ms()) {
-            return Ok(Err(refused));
-        }
-        if nonzero(adj.delta).next().is_none() {
-            return Ok(Err(AdjustRefused::Empty));
-        }
+        // The caller checked the epoch, the delta, the key's existence and the rate-card entry;
+        // the key is read again for its chain (the correction's targets).
         let key = match self.core_store()?.identity().get_key(adj.key_id).await {
             Ok(Some(key)) => key,
             Ok(None) => return Ok(Err(AdjustRefused::UnknownKey)),

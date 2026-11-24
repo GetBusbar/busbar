@@ -25,6 +25,16 @@ use tokio::time::Instant;
 /// catalogue's "durability unavailable" (A8). A health check is never judged by it.
 pub(crate) const STALL_LIMIT: Duration = Duration::from_secs(2);
 
+/// THE ONE STALL LIMIT (audit and money alike): [`STALL_LIMIT`], or three flush intervals when
+/// `advanced.usage_flush_interval_ms` is longer, so a slow interval is never judged a stall.
+/// Read at each judgement: a live interval change applies at once.
+#[must_use]
+pub(crate) fn stall_limit() -> Duration {
+    STALL_LIMIT.max(Duration::from_millis(
+        busbar_kernel::limits::usage_flush_interval_ms().saturating_mul(3),
+    ))
+}
+
 /// Refusals of one (listener, reason) on one core since the last pull.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RefusalCount {
@@ -255,7 +265,8 @@ impl CoreFlusher {
     pub(crate) fn stalled(&self, now: Instant) -> bool {
         let last = self.last_good_ms.load(Ordering::Acquire);
         last != 0
-            && now.saturating_duration_since(self.epoch + Duration::from_millis(last)) > STALL_LIMIT
+            && now.saturating_duration_since(self.epoch + Duration::from_millis(last))
+                > stall_limit()
     }
 }
 

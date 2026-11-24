@@ -597,20 +597,9 @@ impl RequestAllocation {
             return;
         }
         if let Some(governance) = &self.downgrades {
-            // THE SWITCH (E3, B5 part B): admission makes no store call. It opens this node's
-            // lease in memory; the tick renews grants into it ahead of use.
-            if crate::governance::batch::seam::building() {
-                governance.open_fleet_leases(&self.cost, &self.key, self.arrived);
-                return;
-            }
-            self.fleet_admission = governance
-                .prepare_fleet_admission(
-                    &self.cost,
-                    &self.key,
-                    self.context.instance(),
-                    self.arrived,
-                )
-                .await;
+            // THE SWITCH (E3, B5 part B, one-way): admission makes no store call. It opens this
+            // node's lease in memory; the tick renews grants into it ahead of use.
+            governance.open_fleet_leases(&self.cost, &self.key, self.arrived);
         }
     }
     /// Bind this native unit's authorized resource selection: its walk grants become the

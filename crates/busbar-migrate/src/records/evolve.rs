@@ -29,8 +29,11 @@ use busbar_contract::secure::SecureVec;
 
 use super::{continuation, Audit, Candidate, Committed, RecordStore, Refusal, StoreFail, PAGE};
 
-/// The record format this busbar reads and writes (the kernel manifest's).
-pub const RECORD_FORMAT: u32 = 2;
+/// The record format this busbar reads and writes (the kernel manifest's). 3: THE MONEY SWITCH
+/// (M10 cold path): money lives in per-node rows and a watermark the old pipeline cannot read, so
+/// a store this build opened refuses every build at format 2 (`Format::Newer`, coded) instead of
+/// letting an old binary write the frozen shared cells beside the node rows.
+pub const RECORD_FORMAT: u32 = 3;
 
 /// One record-format step, `from` → `from + 1`.
 #[derive(Clone, Copy)]
@@ -49,15 +52,29 @@ pub type Convert = fn(NamespaceId, &[u8], &[u8]) -> Result<SecureVec, Refusal>;
 
 /// Format 2 admits budget segments with an accrual day. Existing records and frozen replay
 /// bodies already have valid format-2 representations, so the step advances only the manifest.
-pub const RECORD_STEPS: &[RecordStep] = &[RecordStep {
-    from: 1,
-    namespaces: &[],
-    convert: |_, _, _| {
-        Err(Refusal::Verify(
-            "the manifest-only step received a row".into(),
-        ))
+/// Format 3 (THE MONEY SWITCH) changes no existing row: the frozen shared cells stay as the base
+/// readers add node rows to, and a store holding pre-release custody is refused before any step
+/// (BUSBAR-9029). Its step advances only the manifest, so an old build can no longer open it.
+pub const RECORD_STEPS: &[RecordStep] = &[
+    RecordStep {
+        from: 1,
+        namespaces: &[],
+        convert: |_, _, _| {
+            Err(Refusal::Verify(
+                "the manifest-only step received a row".into(),
+            ))
+        },
     },
-}];
+    RecordStep {
+        from: 2,
+        namespaces: &[],
+        convert: |_, _, _| {
+            Err(Refusal::Verify(
+                "the manifest-only money-switch step received a row".into(),
+            ))
+        },
+    },
+];
 
 /// Whether the production chain has a step from format `from` (admission's Older/Migrating test).
 #[must_use]
