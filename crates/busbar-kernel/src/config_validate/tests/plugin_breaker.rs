@@ -1,83 +1,177 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PLUGIN-FAULT-POLICY N3: a plugin instance's `breaker:` block is the member-set block: the same
-//! type, so the same keys and defaults, and the same validator, so the same refusals in the same
-//! words, naming the instance.
+//! PLUGIN-FAULT-POLICY N3 (ruling PFP-N3-CONFIG-KEY): every plugin instance's breaker is written in
+//! ONE core-owned place, `plugins.breakers.<instance>`, for every kind. A block is a partial overlay:
+//! each field it omits is the instance's KIND default, never the upstream one. An instance name no
+//! section configures is refused, and so is a key the block does not take.
+
+use std::collections::{BTreeMap, HashMap};
 
 use busbar_contract::plugin::Kind;
 use busbar_kernel_breaker::cfg::{plugin_cell_cfg, TripMode};
 
-use super::{check_member_set_breaker, check_plugin_instance_breaker};
+use super::check_plugin_breakers;
 use crate::config::sets::plugin_breaker_cfg;
-use crate::config::BreakerCfg;
+use crate::config::{Grammar, PluginBreakerCfg, PluginsCfg};
 
-fn block(yaml: &str) -> BreakerCfg {
-    busbar_contract::yaml::from_str(yaml).expect("the member-set breaker block reads it")
+fn plugins(yaml: &str) -> Result<PluginsCfg, String> {
+    busbar_contract::yaml::from_str::<PluginsCfg>(yaml).map_err(|e| e.to_string())
+}
+
+fn breakers(yaml: &str) -> BTreeMap<String, PluginBreakerCfg> {
+    plugins(yaml)
+        .unwrap_or_else(|e| panic!("{yaml:?} reads: {e}"))
+        .breakers
 }
 
 #[test]
-fn a_plugin_instance_breaker_block_takes_the_upstream_schema_and_refusals() {
-    let written = block(
-        "base_cooldown_secs: 4\nmax_cooldown_secs: 60\ntrip: { mode: consecutive, consecutive_n: 5 }",
+fn a_partial_block_keeps_the_kind_defaults() {
+    // One key written for an auth instance: everything else is the AUTH default (a 2 s base), not
+    // the upstream 15 s.
+    let written = breakers("breakers:\n  corp:\n    max_cooldown_secs: 60\n");
+    let auth = plugin_cell_cfg(Kind::Auth);
+    let cfg = plugin_breaker_cfg(Kind::Auth, written.get("corp"));
+    assert_eq!(cfg.max_cooldown_secs, 60);
+    assert_eq!(cfg.base_cooldown_secs, auth.base_cooldown_secs);
+    assert_eq!(cfg.base_cooldown_secs, 2);
+    assert_eq!(cfg.trip, auth.trip);
+    assert_eq!(cfg.honor_retry_after, auth.honor_retry_after);
+    assert_eq!(
+        cfg.bench_below_trip_threshold,
+        auth.bench_below_trip_threshold
     );
-    let mut errors = Vec::new();
-    check_plugin_instance_breaker(Kind::Auth, "corp", &written, &mut errors);
-    assert!(errors.is_empty(), "{errors:?}");
-    let cell = plugin_breaker_cfg(Kind::Auth, Some(&written));
-    assert_eq!(cell.base_cooldown_secs, 4);
-    assert_eq!(cell.max_cooldown_secs, 60);
-    assert_eq!(cell.trip.mode, TripMode::Consecutive);
-    assert_eq!(cell.trip.consecutive_n, 5);
-    assert!(!cell.bench_below_trip_threshold);
 
-    // No block: the kind's defaults. A block with no `trip:` keeps the plugin trip.
-    for kind in [Kind::Auth, Kind::Store, Kind::Hook] {
+    // A `trip:` that writes only the count keeps the kind's mode (consecutive) and cooldowns.
+    let written = breakers("breakers:\n  durable:\n    trip: { consecutive_n: 5 }\n");
+    let store = plugin_cell_cfg(Kind::Store);
+    let cfg = plugin_breaker_cfg(Kind::Store, written.get("durable"));
+    assert_eq!(cfg.trip.mode, TripMode::Consecutive);
+    assert_eq!(cfg.trip.consecutive_n, 5);
+    assert_eq!(cfg.base_cooldown_secs, store.base_cooldown_secs);
+    assert_eq!(cfg.max_cooldown_secs, store.max_cooldown_secs);
+
+    // Every field written: each is taken.
+    let written = breakers(
+        "breakers:\n  audit:\n    base_cooldown_secs: 4\n    max_cooldown_secs: 30\n    \
+         trip: { consecutive_n: 2 }\n",
+    );
+    let cfg = plugin_breaker_cfg(Kind::Hook, written.get("audit"));
+    assert_eq!(cfg.base_cooldown_secs, 4);
+    assert_eq!(cfg.max_cooldown_secs, 30);
+    assert_eq!(cfg.trip.consecutive_n, 2);
+    assert_eq!(cfg.trip.mode, TripMode::Consecutive);
+
+    // No block, or an empty one: exactly the kind's defaults, for every kind.
+    let empty = breakers("breakers:\n  any: {}\n");
+    for kind in Kind::ALL {
         assert_eq!(
             plugin_breaker_cfg(kind, None),
             plugin_cell_cfg(kind),
             "{kind}"
         );
+        assert_eq!(
+            plugin_breaker_cfg(kind, empty.get("any")),
+            plugin_cell_cfg(kind),
+            "{kind}"
+        );
     }
-    let cooldowns_only = plugin_breaker_cfg(Kind::Hook, Some(&block("base_cooldown_secs: 7")));
-    assert_eq!(cooldowns_only.base_cooldown_secs, 7);
-    assert_eq!(cooldowns_only.trip, plugin_cell_cfg(Kind::Hook).trip);
+    assert!(PluginsCfg::default().breakers.is_empty());
+    assert!(breakers("enabled: false\n").is_empty());
+}
 
-    // A key the upstream block does not take is refused by the same type.
-    let unknown =
-        busbar_contract::yaml::from_str::<BreakerCfg>("base_cooldown_secs: 4\nwindow_s: 3")
-            .expect_err("an unknown key is refused")
-            .to_string();
-    assert!(unknown.contains("window_s"), "{unknown}");
-
-    // An out-of-range block is refused with the upstream message, naming the instance.
-    for invalid in [
-        "base_cooldown_secs: 0",
-        "base_cooldown_secs: 30\nmax_cooldown_secs: 10",
-        "trip: { mode: consecutive, consecutive_n: 0 }",
+#[test]
+fn an_unknown_instance_or_key_is_refused() {
+    // A key the block does not take fails the parse, naming it: no upstream-only key (`window_secs`,
+    // `threshold`, `trip.mode`; a plugin cell always trips on a streak) and no key of its own.
+    for (yaml, key) in [
+        ("window_secs: 3", "window_secs"),
+        ("honor_retry_after: false", "honor_retry_after"),
+        ("trip: { mode: consecutive }", "mode"),
+        ("trip: { threshold: 0.5 }", "threshold"),
+        ("base_cooldown: 4", "base_cooldown"),
     ] {
-        let bad = block(invalid);
-        let mut plugin = Vec::new();
-        check_plugin_instance_breaker(Kind::Auth, "corp", &bad, &mut plugin);
-        let mut upstream = Vec::new();
-        check_member_set_breaker("auth plugin", "corp", &bad, &mut upstream);
-        assert!(!plugin.is_empty(), "`{invalid}` was accepted");
-        assert_eq!(plugin, upstream, "`{invalid}`");
+        let refused = plugins(&format!("breakers:\n  corp:\n    {yaml}\n"))
+            .expect_err("an unknown key is refused");
+        assert!(refused.contains(key), "`{yaml}`: {refused}");
+    }
+
+    // An instance name no section configures is refused, naming the configured ones.
+    let instances = BTreeMap::from([("corp", Kind::Auth), ("durable", Kind::Store)]);
+    let mut errors = Vec::new();
+    check_plugin_breakers(
+        &breakers("breakers:\n  corp: {}\n  durable: { base_cooldown_secs: 5 }\n"),
+        &instances,
+        &mut errors,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut errors = Vec::new();
+    check_plugin_breakers(
+        &breakers("breakers:\n  crop: { base_cooldown_secs: 4 }\n"),
+        &instances,
+        &mut errors,
+    );
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    for word in ["plugins.breakers.crop", "`corp`", "`durable`"] {
+        assert!(errors[0].contains(word), "{word}: {errors:?}");
+    }
+
+    // A block out of range is refused in the member-set words, naming the kind and the instance. It
+    // is judged merged over the kind default: a base above the default 120 s ceiling is refused.
+    for (yaml, words) in [
+        (
+            "base_cooldown_secs: 0",
+            "base_cooldown_secs must be >= 1 (got 0)",
+        ),
+        (
+            "max_cooldown_secs: 0",
+            "max_cooldown_secs must be >= 1 (got 0)",
+        ),
+        (
+            "base_cooldown_secs: 30\n    max_cooldown_secs: 10",
+            "max_cooldown_secs (10) must be >= base_cooldown_secs (30)",
+        ),
+        (
+            "base_cooldown_secs: 200",
+            "max_cooldown_secs (120) must be >= base_cooldown_secs (200)",
+        ),
+        (
+            "trip: { consecutive_n: 0 }",
+            "trip.consecutive_n must be >= 1 for consecutive mode (got 0)",
+        ),
+    ] {
+        let mut errors = Vec::new();
+        check_plugin_breakers(
+            &breakers(&format!("breakers:\n  corp:\n    {yaml}\n")),
+            &instances,
+            &mut errors,
+        );
+        assert!(!errors.is_empty(), "`{yaml}` was accepted");
         assert!(
-            plugin[0].contains("auth plugin 'corp' breaker "),
-            "{plugin:?}"
+            errors
+                .iter()
+                .all(|error| error.contains("auth plugin 'corp' breaker ")),
+            "`{yaml}`: {errors:?}"
+        );
+        assert!(
+            errors.iter().any(|error| error.contains(words)),
+            "`{yaml}`: {errors:?}"
         );
     }
 
-    // `error_rate` has nothing to divide by on a plugin instance (a healthy call is not counted),
-    // so it is refused rather than accepted and never met; a `trip:` that names no mode means it.
-    for no_rate in ["trip: { consecutive_n: 5 }", "trip: { mode: error_rate }"] {
-        let mut errors = Vec::new();
-        check_plugin_instance_breaker(Kind::Store, "durable", &block(no_rate), &mut errors);
-        assert_eq!(errors.len(), 1, "`{no_rate}`: {errors:?}");
-        assert!(
-            errors[0].contains("store plugin 'durable' breaker trip.mode must be `consecutive`"),
-            "{errors:?}"
-        );
-    }
+    // The configuration path refuses the unknown instance too: boot, reload and --validate alike.
+    let deploy = crate::config::deploy_from_yaml_str(
+        "plugins:\n  breakers:\n    nosuch: { base_cooldown_secs: 4 }\n",
+        &Grammar::empty(),
+    )
+    .expect("the document parses");
+    let refused = crate::config::resolve(&deploy, &HashMap::new())
+        .err()
+        .expect("an unknown instance is refused");
+    assert!(
+        refused
+            .iter()
+            .any(|error| error.contains("plugins.breakers.nosuch")),
+        "{refused:?}"
+    );
 }
