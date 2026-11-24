@@ -1107,23 +1107,6 @@ impl Shared {
         self.put_body(name, id, encode(name, value)?).await
     }
 
-    pub(crate) async fn delete(&self, name: &str, id: impl Into<Key>) -> Result<(), StorageError> {
-        if atomic_kind(name) {
-            return Err(StorageError::new(
-                "oauth_as store: authoritative records retire through CAS",
-            ));
-        }
-        let key: Key = id.into();
-        let schema = Self::schema(name);
-        self.settle(schema, Some(key.as_bytes())).await?;
-        self.submit(Candidate {
-            predicates: vec![],
-            mutations: vec![Mutation::Delete { schema, key }],
-        })
-        .await
-        .map(drop)
-    }
-
     async fn claim(&self, name: &str, token: &str, expires_at: u64) -> Result<bool, StorageError> {
         let kind = kind(name);
         self.store

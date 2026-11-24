@@ -103,23 +103,11 @@ pub struct AuthMiddleware {
 
     pub(crate) chain: Vec<ChainEntry>,
 
-    pub(crate) readers: Vec<CredentialReader>,
-
-    /// Each configured carrier header name to the first reader (index into `readers`) it
-    /// carries for, built with the readers: a request finds its reader by the lines it holds.
-    pub(crate) reader_by_carrier: foldhash::HashMap<HeaderName, usize>,
-
     pub(crate) carriers: Vec<HeaderName>,
 
     /// The shapes core mints issued credentials with, per issued kind an admitted auth image declares (IF §12.8),
     /// loaded once per build from the root ([`crate::preflight::native_issued_shapes`]).
     pub(crate) issued: crate::issued::IssuedShapes,
-}
-
-pub(crate) struct CredentialReader {
-    pub(crate) name: std::sync::Arc<str>,
-    pub(crate) calls: std::sync::Arc<dyn AuthCalls>,
-    pub(crate) kinds: std::sync::Arc<[String]>,
 }
 
 pub(crate) struct ChainEntry {
@@ -129,13 +117,6 @@ pub(crate) struct ChainEntry {
 
     pub(crate) name: String,
 }
-
-/// A credential reader the signed path hands on: its name, its calls and the kinds it verifies.
-pub(crate) type SignedReader = (
-    std::sync::Arc<str>,
-    std::sync::Arc<dyn AuthCalls>,
-    std::sync::Arc<[String]>,
-);
 
 fn chain_verdict_of(answer: VerifyAnswer) -> Judgement {
     Judgement::answered(answer)
@@ -594,29 +575,6 @@ impl fmt::Debug for AuthMiddleware {
 }
 
 impl AuthMiddleware {
-    pub(crate) fn signed_reader(&self, headers: &HeaderMap) -> Option<SignedReader> {
-        if !self.keys_in_chain {
-            return None;
-        }
-        self.carrying_reader(headers).map(|r| {
-            (
-                std::sync::Arc::clone(&r.name),
-                std::sync::Arc::clone(&r.calls),
-                std::sync::Arc::clone(&r.kinds),
-            )
-        })
-    }
-
-    /// The first configured credential reader (in reader order) one of whose carrier lines
-    /// `headers` holds: looked up by each presented line name, never by sweeping the readers.
-    pub(crate) fn carrying_reader(&self, headers: &HeaderMap) -> Option<&CredentialReader> {
-        let first = headers
-            .keys()
-            .filter_map(|name| self.reader_by_carrier.get(name).copied())
-            .min()?;
-        self.readers.get(first)
-    }
-
     pub fn is_open(&self) -> bool {
         self.chain.is_empty() && !self.keys_in_chain && !self.native
     }
@@ -1754,10 +1712,6 @@ pub(crate) fn scoped_unauthorized_with_completion_taps(
     )
 }
 
-pub(crate) fn verifier_unavailable_response() -> Response {
-    crate::limits::admission::inbound_overloaded_response()
-}
-
 fn identity_refusal_response(
     refusal: IdentityRefusal,
     admission: Option<&crate::plane_driver::dispatch::PlaneAdmission>,
@@ -2805,30 +2759,6 @@ mod caller_custody_tests;
 #[cfg(test)]
 #[path = "tests/one_authn_tests.rs"]
 mod one_authn_tests;
-
-// Script only the plugin boundary; the regression runs the ordinary inbound host.
-#[cfg(test)]
-impl AuthMiddleware {
-    pub(crate) fn inbound_reader_fixture(
-        calls: std::sync::Arc<dyn AuthCalls>,
-        carrier: &'static str,
-    ) -> Self {
-        let carrier = HeaderName::from_static(carrier);
-        Self {
-            keys_in_chain: true,
-            native: false,
-            chain: Vec::new(),
-            readers: vec![CredentialReader {
-                name: "reader".into(),
-                calls,
-                kinds: std::sync::Arc::from([]),
-            }],
-            reader_by_carrier: std::iter::once((carrier.clone(), 0)).collect(),
-            carriers: vec![carrier],
-            issued: crate::issued::IssuedShapes::default(),
-        }
-    }
-}
 
 #[cfg(test)]
 #[path = "tests/admin_grant_tests.rs"]
