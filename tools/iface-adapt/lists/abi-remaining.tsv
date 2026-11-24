@@ -42,7 +42,6 @@ crates/busbar-contract/src/abi/sdk/store/mod.rs	6	abi::sdk::store	3
 crates/busbar-contract/src/abi/sdk/store/v4/mod.rs	6	abi::sdk::store::v4	1
 crates/busbar-contract/src/abi/sdk/store/v4/slot.rs	166	abi::sdk::store::v4::slot	1
 crates/busbar-contract/src/abi/sdk/test_support/canary.rs	301	abi::sdk::test_support::canary	1
-crates/busbar-contract/src/abi/sdk/test_support/cpu.rs	24	abi::sdk::test_support::cpu	0
 crates/busbar-contract/src/abi/sdk/test_support/metric-recording.json	208	abi::sdk::test_support::metric-recording.json	0
 crates/busbar-contract/src/abi/sdk/test_support/metric-snapshot.json	491	abi::sdk::test_support::metric-snapshot.json	0
 crates/busbar-contract/src/abi/sdk/test_support/metrics.rs	14	abi::sdk::test_support::metrics	1
