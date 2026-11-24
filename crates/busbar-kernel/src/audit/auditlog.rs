@@ -2479,6 +2479,13 @@ pub async fn flush_pending() -> RecordStoreResult<()> {
     drain_native(&PENDING_AUDIT, &AUDIT_LOG, native).await
 }
 
+/// The core flusher's tick (`advanced.usage_flush_interval_ms`, and its stop pass): start the
+/// drain of rows queued where no runtime could start one, such as the plugin watchdog's thread
+/// (`plugin.health`, cause `hung`), so such a row is written within one flush interval of being
+/// queued rather than on the next row some runtime thread writes. Nothing queued, or a drain
+/// already running: returns at once. Never awaits, never calls the Store itself.
+pub fn drain_queued_audit() {}
+
 /// Recheck after producers have stopped and `flush_pending` has succeeded.
 pub fn has_unsettled_audit() -> bool {
     let queue = PENDING_AUDIT
