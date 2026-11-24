@@ -751,34 +751,19 @@ pub(crate) fn moves_of(
                         into: split(into),
                     }),
             );
-        let mut groups: Vec<String> = describe
+        let groups: Vec<String> = describe
             .group_paths
             .iter()
             .map(|path| path.to_string())
             .collect();
-        if groups.is_empty() {
-            // A plane that declares no group path keeps its groups under the block's reserved
-            // group key, where the one group reader (plane_seats `DeclaredPaths`) reads them: the
-            // upgrade rewrites the same groups the boot reads. Dies once every plane declares its
-            // own D_GROUP_PATH.
-            groups.push(format!(
-                "/{}/*",
-                busbar_contract::section::RESERVED_POOLS_KEY
-            ));
-        }
         // The key a 1.5.5 member of its groups named its entry by: the plane's declared member noun
-        // (`D_METRIC_LABEL` `noun.member`). The plane that declares the 1.5.5 names and states no noun had
-        // the held 1.5.5 spelling; any other plane had no 1.5.5 shape, and
-        // no member key of its groups is renamed.
+        // (`D_METRIC_LABEL` `noun.member`). A plane that states no noun had no 1.5.5 spelling, and no
+        // member key of its groups is renamed (the boot then refuses a member naming no entry, 3105).
         let legacy_member_key = describe
             .metric_labels
             .iter()
             .find(|(slot, _)| &**slot == busbar_contract::plane::metric_labels::NOUN_MEMBER)
-            .map(|(_, word)| word.to_string())
-            .or_else(|| {
-                (!describe.legacy_classes.is_empty())
-                    .then(|| busbar_contract::section::POOL_MEMBER_MODEL_KEY.to_owned())
-            });
+            .map(|(_, word)| word.to_string());
         moves.groups.push(busbar_migrate::GroupPaths {
             term: term.to_owned(),
             groups,

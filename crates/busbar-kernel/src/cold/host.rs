@@ -149,8 +149,8 @@ pub(crate) fn telemetry_keep_counter(
 
 /// The first unbanked breaker trip for `(set, lane)`: register its counter and keep the handle.
 #[cold]
-pub(crate) fn telemetry_breaker_trip_first(set_label: &str, lane_label: &str) {
-    let words = crate::telemetry::MetricWords::of_fallback();
+pub(crate) fn telemetry_breaker_trip_first(plane: &str, set_label: &str, lane_label: &str) {
+    let words = crate::telemetry::MetricWords::of_plane(plane);
     let counter = metrics::counter!(
         crate::snapshot::BREAKER_TRIPS_TOTAL,
         crate::telemetry::stated_labels([
@@ -159,12 +159,14 @@ pub(crate) fn telemetry_breaker_trip_first(set_label: &str, lane_label: &str) {
         ])
     );
     counter.increment(1);
-    telemetry_keep_counter(
-        &crate::telemetry::UNBANKED_BREAKER_TRIPS,
-        set_label,
-        lane_label,
-        counter,
-    );
+    if crate::telemetry::keeps(plane) {
+        telemetry_keep_counter(
+            &crate::telemetry::UNBANKED_BREAKER_TRIPS,
+            set_label,
+            lane_label,
+            counter,
+        );
+    }
 }
 
 /// The first `busbar_unit_refusals_total` for `(instance, reason)`: register its counter and keep
@@ -187,14 +189,14 @@ pub(crate) fn telemetry_unit_refusal_first(instance: &str, reason: &str) {
 
 /// The first unbanked failover for `(set, reason)`: register its counter and keep the handle.
 #[cold]
-pub(crate) fn telemetry_failover_first(set_label: &str, reason: &'static str) {
-    let words = crate::telemetry::MetricWords::of_fallback();
+pub(crate) fn telemetry_failover_first(plane: &str, set_label: &str, reason: &'static str) {
+    let words = crate::telemetry::MetricWords::of_plane(plane);
     let counter = metrics::counter!(
         crate::snapshot::FAILOVERS_TOTAL,
         crate::telemetry::stated_labels([(words.member_set, set_label), (Some("reason"), reason)])
     );
     counter.increment(1);
-    if crate::snapshot::recorder_installed() {
+    if crate::telemetry::keeps(plane) && crate::snapshot::recorder_installed() {
         crate::telemetry::UNBANKED_FAILOVERS
             .write()
             .unwrap_or_else(|p| p.into_inner())
@@ -207,14 +209,14 @@ pub(crate) fn telemetry_failover_first(set_label: &str, reason: &'static str) {
 /// The member set-depth gauge's first sight of a member set label: register its gauge, set it and keep
 /// the handle (another thread may have kept one since the caller looked: either is the same series).
 #[cold]
-pub(crate) fn telemetry_member_set_queued_first(set_label: &str, depth: i64) {
-    let words = crate::telemetry::MetricWords::of_fallback();
+pub(crate) fn telemetry_member_set_queued_first(plane: &str, set_label: &str, depth: i64) {
+    let words = crate::telemetry::MetricWords::of_plane(plane);
     let gauge = metrics::gauge!(
         crate::snapshot::MEMBER_SET_QUEUED,
         crate::telemetry::stated_labels([(words.member_set, set_label)])
     );
     gauge.set(depth as f64);
-    if crate::snapshot::recorder_installed() {
+    if crate::telemetry::keeps(plane) && crate::snapshot::recorder_installed() {
         crate::telemetry::UNBANKED_MEMBER_SET_QUEUED
             .write()
             .unwrap_or_else(|p| p.into_inner())
@@ -238,8 +240,8 @@ pub(crate) fn telemetry_translation_first(from: &str, to: &str) {
 /// The first unbanked upstream attempt for `(set, lane)`: register its counter and keep the
 /// handle.
 #[cold]
-pub(crate) fn telemetry_upstream_attempt_first(set_label: &str, lane_label: &str) {
-    let words = crate::telemetry::MetricWords::of_fallback();
+pub(crate) fn telemetry_upstream_attempt_first(plane: &str, set_label: &str, lane_label: &str) {
+    let words = crate::telemetry::MetricWords::of_plane(plane);
     let counter = metrics::counter!(
         crate::telemetry::UPSTREAM_ATTEMPTS_TOTAL,
         crate::telemetry::stated_labels([
@@ -248,23 +250,26 @@ pub(crate) fn telemetry_upstream_attempt_first(set_label: &str, lane_label: &str
         ])
     );
     counter.increment(1);
-    telemetry_keep_counter(
-        &crate::telemetry::UNBANKED_ATTEMPTS,
-        set_label,
-        lane_label,
-        counter,
-    );
+    if crate::telemetry::keeps(plane) {
+        telemetry_keep_counter(
+            &crate::telemetry::UNBANKED_ATTEMPTS,
+            set_label,
+            lane_label,
+            counter,
+        );
+    }
 }
 
 /// The first unbanked upstream failure for `(set, lane, disposition)`: register its counter and
 /// keep the handle.
 #[cold]
 pub(crate) fn telemetry_upstream_failure_first(
+    plane: &str,
     set_label: &str,
     lane_label: &str,
     disposition: &'static str,
 ) {
-    let words = crate::telemetry::MetricWords::of_fallback();
+    let words = crate::telemetry::MetricWords::of_plane(plane);
     let counter = metrics::counter!(
         crate::telemetry::UPSTREAM_FAILURES_TOTAL,
         crate::telemetry::stated_labels([
@@ -274,7 +279,7 @@ pub(crate) fn telemetry_upstream_failure_first(
         ])
     );
     counter.increment(1);
-    if crate::snapshot::recorder_installed() {
+    if crate::telemetry::keeps(plane) && crate::snapshot::recorder_installed() {
         crate::telemetry::UNBANKED_FAILURES
             .write()
             .unwrap_or_else(|p| p.into_inner())

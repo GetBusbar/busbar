@@ -1132,7 +1132,6 @@ fn test_validate_rejects_bad_chain_and_role_binding_scopes() {
         std::collections::BTreeMap::from([(
             "viewers".to_string(),
             config::RoleBindingCfg {
-                allowed_pools: None,
                 group: None,
                 admin_scope: Some("readonly".to_string()),
                 verbs: None,
@@ -1227,7 +1226,6 @@ fn validate_admin_scope_mint_now_errors() {
         std::collections::BTreeMap::from([(
             "portal".to_string(),
             config::RoleBindingCfg {
-                allowed_pools: None,
                 group: None,
                 admin_scope: Some("mint".to_string()),
                 verbs: None,
@@ -3671,7 +3669,7 @@ fn test_validate_groups_faults_are_named_with_fixes() {
 
     let mut cfg = cost_cfg(&["m"]);
     let mut bad = limit_requests_per_minute(5);
-    bad.scope = Some(busbar_contract::records::ScopeRef::set("nope"));
+    bad.scope = Some(busbar_contract::records::ScopeRef::of("pool", "nope"));
     cfg.groups
         .insert("team".to_string(), group(None, vec![bad]));
     let errs = validate(&cfg).expect_err("a dangling pool qualifier must fail");
@@ -3682,7 +3680,7 @@ fn test_validate_groups_faults_are_named_with_fixes() {
     );
     let mut cfg = cost_cfg(&["m"]);
     let mut tmpl = limit_requests_per_minute(5);
-    tmpl.scope = Some(busbar_contract::records::ScopeRef::set("nope"));
+    tmpl.scope = Some(busbar_contract::records::ScopeRef::of("pool", "nope"));
     let mut g = group(None, vec![limit_requests_per_minute(5)]);
     g.child_default = Some(config::groups::ChildDefault { limits: vec![tmpl] });
     cfg.groups.insert("team".to_string(), g);
@@ -3694,7 +3692,7 @@ fn test_validate_groups_faults_are_named_with_fixes() {
     );
     let mut cfg = cost_cfg(&["m"]);
     let mut ok = limit_requests_per_minute(5);
-    ok.scope = Some(busbar_contract::records::ScopeRef::set("pool1"));
+    ok.scope = Some(busbar_contract::records::ScopeRef::of("pool", "pool1"));
     cfg.groups.insert("team".to_string(), group(None, vec![ok]));
     validate(&cfg).expect("a pool qualifier naming a real pool must pass");
 
@@ -3781,7 +3779,6 @@ fn test_validate_role_binding_module_must_be_in_a_chain() {
 #[test]
 fn test_validate_role_binding_group_must_exist() {
     let binding = config::RoleBindingCfg {
-        allowed_pools: None,
         group: Some("squad".to_string()),
         admin_scope: None,
         verbs: None,

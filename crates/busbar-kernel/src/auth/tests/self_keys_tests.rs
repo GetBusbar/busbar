@@ -42,12 +42,21 @@ fn principal(id: &str, roles: &[&str]) -> Principal {
     }
 }
 
+/// A binding's grant of the member sets `names` under the plane whose root term is `pools` (kind
+/// `pool`, declared here as that plane's describe would): `allowed_pools`, its generated field.
+fn pools_grant(names: &[&str]) -> BTreeMap<String, Vec<String>> {
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
+    BTreeMap::from([(
+        "allowed_pools".to_string(),
+        names.iter().map(|name| (*name).to_string()).collect(),
+    )])
+}
+
 fn bindings(module: &str, role: &str, group: Option<&str>) -> RoleBindings {
     let mut inner = BTreeMap::new();
     inner.insert(
         role.to_string(),
         RoleBindingCfg {
-            allowed_pools: None,
             group: group.map(str::to_string),
             admin_scope: None,
             verbs: None,
@@ -198,12 +207,14 @@ async fn issued_token_verifies_through_the_unchanged_path() {
 #[tokio::test]
 async fn re_login_updates_allowed_pools_when_they_change() {
     use busbar_contract::records::ScopeRef;
+    // Core's member set table is the plane's whose root term is `pools` (kind `pool`).
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let gov = gov().await;
     let (b1, _t1) = gov
         .issue_self("sam", "corp", Some(vec!["poolA".into()]), 5000, 1000)
         .await
         .unwrap();
-    assert_eq!(b1.allowed_scopes, Some(vec![ScopeRef::set("poolA")]));
+    assert_eq!(b1.allowed_scopes, Some(vec![ScopeRef::of("pool", "poolA")]));
 
     let (b2, _t2) = gov
         .issue_self("sam", "corp", Some(vec!["poolB".into()]), 6000, 2000)
@@ -215,7 +226,7 @@ async fn re_login_updates_allowed_pools_when_they_change() {
     );
     assert_eq!(
         b2.allowed_scopes,
-        Some(vec![ScopeRef::set("poolB")]),
+        Some(vec![ScopeRef::of("pool", "poolB")]),
         "a changed allowed_pools must take effect on re-login, not keep the stale set"
     );
 }
@@ -526,10 +537,7 @@ fn a_role_pool_ceiling_refuses_a_self_serve_key_over_it() {
     policy.ceilings.insert(
         "eng".to_string(),
         crate::governance::mint_policy::RoleCeiling {
-            grants: std::collections::BTreeMap::from([(
-                crate::plane_grants::grant::carried_grant_field(),
-                vec!["pool-a".to_string()],
-            )]),
+            grants: pools_grant(&["pool-a"]),
             ..Default::default()
         },
     );
@@ -747,21 +755,19 @@ fn later_role_group_used_when_earlier_role_bound_but_groupless() {
     inner.insert(
         "A".to_string(),
         RoleBindingCfg {
-            allowed_pools: Some(vec!["pool-a".to_string()]),
             group: None,
             admin_scope: None,
             verbs: None,
-            plane_grants: Default::default(),
+            plane_grants: pools_grant(&["pool-a"]),
         },
     );
     inner.insert(
         "B".to_string(),
         RoleBindingCfg {
-            allowed_pools: Some(vec!["pool-b".to_string()]),
             group: Some("x".to_string()),
             admin_scope: None,
             verbs: None,
-            plane_grants: Default::default(),
+            plane_grants: pools_grant(&["pool-b"]),
         },
     );
     let mut rb: RoleBindings = BTreeMap::new();
@@ -778,11 +784,11 @@ fn later_role_group_used_when_earlier_role_bound_but_groupless() {
         "pools must be the union across ALL granting bindings: {pools:?}"
     );
     assert!(
-        pools.contains(&busbar_contract::records::ScopeRef::set("pool-a")),
+        pools.contains(&busbar_contract::records::ScopeRef::of("pool", "pool-a")),
         "role A's pool must be in the union: {pools:?}"
     );
     assert!(
-        pools.contains(&busbar_contract::records::ScopeRef::set("pool-b")),
+        pools.contains(&busbar_contract::records::ScopeRef::of("pool", "pool-b")),
         "role B's pool must be in the union: {pools:?}"
     );
 }
@@ -793,7 +799,6 @@ fn omitted_pools_on_any_granting_binding_widens_union_to_all_pools() {
     inner.insert(
         "A".to_string(),
         RoleBindingCfg {
-            allowed_pools: None,
             group: None,
             admin_scope: None,
             verbs: None,
@@ -803,11 +808,10 @@ fn omitted_pools_on_any_granting_binding_widens_union_to_all_pools() {
     inner.insert(
         "B".to_string(),
         RoleBindingCfg {
-            allowed_pools: Some(vec!["pool-b".to_string()]),
             group: Some("x".to_string()),
             admin_scope: None,
             verbs: None,
-            plane_grants: Default::default(),
+            plane_grants: pools_grant(&["pool-b"]),
         },
     );
     let mut rb: RoleBindings = BTreeMap::new();

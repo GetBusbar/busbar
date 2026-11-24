@@ -129,13 +129,17 @@ pub(super) fn schema_document() -> Value {
     definitions.insert("IdentityProvider".into(), identity);
     let modes =
         nullable(json!({"type":"array","items":{"enum":["time-bound","user-bound","both"]}}));
-    // The one grant every build carries (the 1.5.5 grant list, three-state: null = every member
-    // set): its field name is the kernel's, never spelled here.
-    let carried = busbar_kernel::plane_grants::grant::carried_grant_field();
+    // A grant is `allowed_<root term>`, every plane alike (a plane's member sets among the kinds it
+    // grants): the owner accepts any nonempty root term after allowed_ and never appends an s;
+    // whether a loaded plane declares the term is runtime validation's. Three-state as the owning
+    // parser reads it: a list, or `null` (no list). Dot matches line terminators too: the owning
+    // parser uses a string prefix, not ASCII IDs.
+    let plane_grant = "^allowed_[\\s\\S]+$";
     let mut ceiling = object(json!({
         "max_ttl":nullable(json!({"type":"string"})), "binding_modes":modes
     }));
-    ceiling["properties"][carried.as_str()] = nullable(strings());
+    ceiling["patternProperties"] = json!({});
+    ceiling["patternProperties"][plane_grant] = nullable(strings());
     definitions.insert("MintCeiling".into(), ceiling);
     definitions.insert(
         "AuthPolicy".into(),
@@ -153,25 +157,8 @@ pub(super) fn schema_document() -> Value {
         "admin_scope":scope,"verbs":{"anyOf":[{"const":"*"},{"type":"array","items":{"enum":verb_names}},{"type":"null"}],
             "x-busbar-runtime-validation":"Names must be declared by this build's admin verb table."}
     }));
-    // A plane grant is `allowed_<root term>`: the owner accepts any nonempty root term after
-    // allowed_, except the carried grant (owned above), and never appends an s; whether a loaded plane declares
-    // the term is runtime validation's. Dot matches line terminators too: the owning parser uses a
-    // string prefix, not ASCII IDs.
-    let carried_term: String = carried
-        .strip_prefix("allowed_")
-        .unwrap_or(carried.as_str())
-        .chars()
-        .flat_map(|c| {
-            (!c.is_ascii_alphanumeric() && c != '_')
-                .then_some('\\')
-                .into_iter()
-                .chain([c])
-        })
-        .collect();
-    let plane_grant = format!("^allowed_(?!{carried_term}$)[\\s\\S]+$");
-    binding["properties"][carried.as_str()] = nullable(strings());
     binding["patternProperties"] = json!({});
-    binding["patternProperties"][plane_grant] = strings();
+    binding["patternProperties"][plane_grant] = nullable(strings());
     binding["x-busbar-runtime-validation"] = json!([
         "plane grant root terms must be declared by an installed plane",
         "verb names must exist in the closed admin table",
