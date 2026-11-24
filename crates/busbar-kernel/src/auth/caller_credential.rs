@@ -118,9 +118,11 @@ impl CallerCredential {
     }
 
     /// The handle an egress input holds (an outbound auth call's caller credential): the one
-    /// buffer, shared, never a copy of it.
+    /// buffer, shared, never a copy of it. Its one remaining reader is the far end's Configured-binding
+    /// lend (no production constructor; phase B deletes both): the per-request lend copy it fed
+    /// (`UnitRecords::lend`, `LendCredential`) is deleted.
     #[must_use]
-    pub fn lend(&self) -> busbar_contract::SharedSecret {
+    pub(crate) fn lend(&self) -> busbar_contract::SharedSecret {
         self.0.clone()
     }
 }
