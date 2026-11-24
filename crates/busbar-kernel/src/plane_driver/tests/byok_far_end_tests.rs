@@ -375,6 +375,7 @@ async fn rig_control_401() -> Vec<(DestinationId, Outcome)> {
     far.judged(&t, FAULT_HARD);
     drop(far);
     let observed = r.book.observed.lock().unwrap().clone();
+    drop(r);
     observed
 }
 
