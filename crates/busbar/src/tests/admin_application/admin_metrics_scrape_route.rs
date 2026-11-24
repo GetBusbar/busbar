@@ -8,8 +8,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::abi::mechanism::endpoint::{EndpointRequest, EndpointResponse};
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_contract::kinds::codes::endpoint::{EndpointRequest, EndpointResponse};
 use busbar_contract::route::{Route, RouteAuth, RouteMethod};
 use busbar_kernel::plugin_routes::{PluginHttpDispatch, RouteDecl, RouteKind};
 

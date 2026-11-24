@@ -1313,7 +1313,7 @@ fn begin_task<'a>(
 }
 
 fn assert_generic_effects_refused(f: &Fixture, context: &InvocationContext) {
-    use busbar_contract::abi::mechanism::call::Outcome;
+    use busbar_contract::kinds::codes::Outcome;
     use busbar_contract::services::codes::{OUTBOUND_BIND, OUTBOUND_PUBLISH, OUTBOUND_REVOKE};
     use busbar_contract::services::{OutboundAuthorization, Ran};
     let nested: Arc<Mutex<Option<crate::host_services::NestReply>>> = Arc::default();

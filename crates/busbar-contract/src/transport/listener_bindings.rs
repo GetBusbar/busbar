@@ -35,8 +35,7 @@ pub fn resolve<'a>(
 
 /// Read bounded bindings, refusing duplicate slots and claims outside the owning declaration.
 pub fn read(extensions: &[u8], claims: &[&str]) -> Result<Vec<ListenerBinding>, String> {
-    let Some(bytes) = crate::abi::mechanism::extensions::get(extensions, EXT_LISTENER_BINDINGS)
-    else {
+    let Some(bytes) = crate::extensions::get(extensions, EXT_LISTENER_BINDINGS) else {
         return Ok(Vec::new());
     };
     if bytes.len() > 64 * 1024 {

@@ -59,8 +59,8 @@ pub mod walk_telemetry;
 
 use std::sync::Arc;
 
-use busbar_contract::abi::plane::UnitCount;
 use busbar_contract::caps::ReasonCode;
+use busbar_contract::measurement::UnitCount;
 use busbar_contract::plane::codes::{class_of, RefusalClass};
 
 pub use answer::PlaneAnswer;

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE CONNECTION VOCABULARY of [`crate::conn::Conns`]: [`ConnError`] and the connector's codes ([`connector`]).
+//! [`ConnError`], why a connection operation did not answer: moved out of the old plugin interface
+//! folder `abi/` (`abi::host::conn`).
 
 /// Why a connection operation did not answer with what was asked. The refusals carry the text an
 /// operator reads.
@@ -77,5 +78,3 @@ impl std::fmt::Display for ConnError {
 }
 
 impl std::error::Error for ConnError {}
-
-pub mod connector;

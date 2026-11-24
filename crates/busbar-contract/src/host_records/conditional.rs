@@ -4,10 +4,10 @@
 //! Shared conditional host-record candidate and result codecs. Historical extension keys remain exact.
 
 use super::dedupe::{Body, Dedupe};
-use crate::abi::mechanism::call::Outcome;
 use crate::abi::sdk::secret_bytes::SecretBytes;
 use crate::bounded::MAX_RECORD_BYTES;
 use crate::kinds::codes::extensions;
+use crate::kinds::codes::Outcome;
 use crate::records::size_limits::HARD_MAX_BYTES;
 use crate::records::OpId;
 use crate::secure::{SecureString, SecureVec};

@@ -29,9 +29,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use busbar_contract::abi::host::conn::connector::{
-    EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE,
-};
+use busbar_contract::conn::codes::{EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE};
 use busbar_contract::secret_ref::{SecretRef, Sugars};
 use busbar_contract::secure::SecureVec;
 use busbar_contract::services::codes::DEST_INTERNAL;

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_contract::abi::mechanism::endpoint::{EndpointRequest, EndpointResponse};
+use busbar_contract::kinds::codes::endpoint::{EndpointRequest, EndpointResponse};
 use busbar_contract::route::{Route, RouteAuth, RouteMethod};
 use std::sync::Arc;
 

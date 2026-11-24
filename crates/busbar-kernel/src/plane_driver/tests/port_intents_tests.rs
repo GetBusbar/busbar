@@ -2923,7 +2923,7 @@ fn work_reaches_the_host_with_the_requests_identity() {
 /// `KernelServices::trust_rule_by`), so a route with or without trust verbs, with or without
 /// custody, decides nothing. S-C4/S-C5/S-C6 therefore reduce to this one test.
 mod trust_relay {
-    use busbar_contract::abi::host::service::op as service_op;
+    use busbar_contract::services::codes::service::op as service_op;
     use busbar_plugin_abi::plane::{DISTRUST_UNKNOWN, TRUST_VERIFY};
 
     use super::*;

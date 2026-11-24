@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use busbar_contract::abi::transport::route::METHOD_GET;
+use busbar_contract::route::METHOD_GET;
 use busbar_plugin_abi::fail::{refused::R_INVALID, Fail};
 use busbar_plugin_abi::host::Host;
 use busbar_plugin_abi::need::ChainBytes;

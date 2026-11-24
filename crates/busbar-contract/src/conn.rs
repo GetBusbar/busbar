@@ -14,11 +14,12 @@ use crate::secure::SecureString;
 use crate::transport::wire::{WireFault, WireStatusClass};
 use crate::transport::ConnFacts;
 
-/// Why a connection operation did not answer: plugin interface, defined with its lowering in
-/// [`crate::abi::host::conn`]; named here for the host's callers.
-pub use crate::abi::host::conn::ConnError;
+mod error;
 /// The frozen bytes an [`OpenDesc`] carries its body in.
 pub use bytes::Bytes;
+/// Why a connection operation did not answer: core's own, moved out of the old plugin interface
+/// folder `abi/`.
+pub use error::ConnError;
 
 /// Typed, declaration-directed inbound listener admission.
 pub mod inbound;

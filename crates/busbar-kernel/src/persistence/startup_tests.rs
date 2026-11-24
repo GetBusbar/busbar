@@ -783,7 +783,7 @@ async fn first_start_entitlement_is_exact_caller_scoped_and_ends_at_confirmed_re
         host_record_bootstrap::ENTITLEMENT,
         host_services::{InstanceFacts, KernelServices},
     };
-    use busbar_contract::{abi::mechanism::KindCode, services::Caller};
+    use busbar_contract::{kinds::codes::KindCode, services::Caller};
     let backend = Arc::new(Backend::default());
     let store = admitted(&mut startup(&backend, true)).await;
     let proof = store.first_start().unwrap();

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_contract::{abi::mechanism::door::REWRITE_SUGAR, secret_ref::Sugars};
+use busbar_contract::{plugin_settings::sugar_words::REWRITE_SUGAR, secret_ref::Sugars};
 
 #[test]
 fn native_document_uses_admitted_source_declarations() {

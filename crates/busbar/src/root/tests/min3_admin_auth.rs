@@ -1056,7 +1056,7 @@ impl busbar_ports::auth::AuthPort for Responder {
         None
     }
     fn responder(&self) -> Option<u32> {
-        Some(busbar_contract::abi::transport::route::METHOD_OPTIONS)
+        Some(busbar_contract::route::METHOD_OPTIONS)
     }
     fn verify<'a>(
         &'a self,

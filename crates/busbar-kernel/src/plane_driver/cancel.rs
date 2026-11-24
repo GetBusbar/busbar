@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_contract::abi::plane::UnitCount;
 use busbar_contract::caps::ReasonCode;
+use busbar_contract::measurement::UnitCount;
 #[cfg(test)]
 use busbar_contract::plane::codes::{
     cancel_bills_reported_units, CANCEL_ABORTED, CANCEL_FAILED, CANCEL_OK_PARTIAL,

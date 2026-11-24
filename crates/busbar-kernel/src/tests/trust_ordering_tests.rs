@@ -7,10 +7,7 @@ use crate::{
     host_services::{TrustRefused, DECISION_UNKEPT},
     trust::book::{Distrust, Reviewed, Ruling},
 };
-use busbar_contract::{
-    abi::{host::service as svc, mechanism::call::Outcome},
-    services::Ran,
-};
+use busbar_contract::{kinds::codes::Outcome, services::codes::service as svc, services::Ran};
 use native::*;
 use std::sync::{atomic::Ordering, Arc};
 

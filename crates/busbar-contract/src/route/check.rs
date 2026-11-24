@@ -3,13 +3,14 @@
 
 //! THE TRANSPORT KIND'S ANSWER VALIDATORS, which live beside the shapes they judge: one pure `check_<op>` per answer, built from the shared helpers in
 
-use super::route::{FIELD_PRESENT, METHOD_ANY, PATH_CONTAINS, PATH_EXACT};
 use super::{AuthPoints, POINT_HEAD, POINT_HEAD_BODY, POINT_PEER};
-use crate::abi::mechanism::check::{bits, code, fault, Fault, Rule};
+use super::{FIELD_PRESENT, METHOD_ANY, PATH_CONTAINS, PATH_EXACT};
+use crate::records::size_limits::{bits, code, fault, Fault, Rule};
 
 /// The auth points a transport offers, read from its Statement's `extensions`
 pub fn check_offered_points(extensions: &[u8]) -> Result<AuthPoints, Fault> {
-    let Some(value) = crate::abi::mechanism::extensions::get(extensions, super::EXT_OFFERED_POINTS)
+    let Some(value) =
+        crate::extensions::get(extensions, crate::transport::codes::EXT_OFFERED_POINTS)
     else {
         return Ok(AuthPoints(POINT_HEAD | POINT_HEAD_BODY));
     };
@@ -23,8 +24,8 @@ pub fn check_offered_points(extensions: &[u8]) -> Result<AuthPoints, Fault> {
 }
 
 /// A route's CONTENT, read: a method set inside the vocabulary and not empty, a known path form, a
-pub fn check_route_view(r: &super::route::RouteView<'_>) -> Result<(), Fault> {
-    use super::route::{pattern_segments, FIELD_VALUE_PREFIX, PATH_PATTERN, PATH_PREFIX};
+pub fn check_route_view(r: &super::RouteView<'_>) -> Result<(), Fault> {
+    use super::{pattern_segments, FIELD_VALUE_PREFIX, PATH_PATTERN, PATH_PREFIX};
     if r.methods == 0 {
         return Err(fault(Rule::Missing, "route.methods"));
     }

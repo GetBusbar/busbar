@@ -6,12 +6,13 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use busbar_contract::abi::host::service::{self as svc, ItemSpan, MAX_SPANS};
-use busbar_contract::abi::mechanism::call::{Outcome, Span};
 use busbar_contract::caps::IdempotencyKey;
 use busbar_contract::ids::RecordSchemaId;
+use busbar_contract::kinds::codes::Outcome;
 use busbar_contract::kinds::RecordBytes;
+use busbar_contract::records::size_limits::Span;
 use busbar_contract::records::Retention;
+use busbar_contract::services::codes::service::{self as svc, ItemSpan, MAX_SPANS};
 use busbar_contract::services::{
     merge_list, Caller, Later, NestAsk, Ran, Reading, RecordsList, Stored,
 };
@@ -552,12 +553,12 @@ pub struct InstanceFacts {
     /// an index into [`InstanceFacts::record_kinds`]): a record write of one is APPENDED to its
     /// chain, framed and sealed by the host and verified when read (`crate::host_chains`), never
     /// put.
-    pub record_chains: Vec<busbar_contract::abi::plane::RecordChain>,
+    pub record_chains: Vec<busbar_contract::plane::codes::RecordChain>,
     /// Its record kinds' retention rules, as its tail declares them
     /// (`PlaneTail::record_retentions`, each `kind` an index into [`InstanceFacts::record_kinds`]):
     /// every purge of a listed kind passes its rule ([`KernelServices::record_retention`]); every
     /// other kind is purged by age.
-    pub record_retentions: Vec<busbar_contract::abi::plane::RecordRetention>,
+    pub record_retentions: Vec<busbar_contract::plane::codes::RecordRetention>,
     /// The issued-id prefix its Statement declares (`MARK_WORD_ISSUED_ID_PREFIX`): what leads every
     /// ticket minted for it. `None` = it mints no ticket, and `ticket.mint` is refused.
     pub ticket_prefix: Option<String>,
@@ -669,8 +670,6 @@ pub const TICKET_NO_PRINCIPAL: &str = "no ticket is minted outside a unit with a
 pub const TICKET_NO_PREFIX: &str = "no ticket is minted for an instance that declares no prefix";
 
 pub const TICKET_NO_PRESS: &str = "this host mints no tickets";
-
-pub const TICKET_NOT_HELD: &str = "no ticket record is held for this unit";
 
 pub(crate) const RESERVED_RECORD_KINDS: &[&str] = &[
     recovery_runtime::CALLERS,
@@ -2843,7 +2842,7 @@ impl KernelServices {
     pub fn usage_observation_input(
         &self,
         caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
+        ticket: busbar_contract::services::codes::Ticket,
         unit: Option<u64>,
     ) -> Option<Vec<u8>> {
         self.observation_input(caller, ticket, unit)
@@ -2852,7 +2851,7 @@ impl KernelServices {
     pub fn usage_observation_submit(
         &self,
         caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
+        ticket: busbar_contract::services::codes::Ticket,
         unit: Option<u64>,
         observation: busbar_contract::observation::Observation<'static>,
         done: busbar_contract::services::ObservationDone,
@@ -2863,7 +2862,7 @@ impl KernelServices {
     pub fn usage_observation_scope(
         &self,
         caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
+        ticket: busbar_contract::services::codes::Ticket,
         unit: Option<u64>,
         request: busbar_contract::observation::ScopeRequest,
         done: busbar_contract::services::ObservationDone,
@@ -3461,19 +3460,6 @@ impl KernelServices {
         })
     }
 
-    /// `ticket.take`: the record of the ticket that admitted `unit`, once.
-    pub fn ticket_take(&self, _caller: &Caller, unit: Option<u64>) -> Stored {
-        match unit.and_then(|u| self.units.take_ticket(u)) {
-            Some(Some(record)) => Stored {
-                bytes: record,
-                spans: Vec::new(),
-                ..Stored::ready(svc::TICKET_TAKEN)
-            },
-            Some(None) => Stored::ready(svc::TICKET_NONE),
-            None => Stored::refused(TICKET_NOT_HELD),
-        }
-    }
-
     /// `trust.sight` with `TRUST_UNREACHABLE`: the plane could not reach `counterparty`.
     pub fn trust_unreached(&self, caller: &Caller, counterparty: &str) -> Stored {
         match self.trust.last_verdict(caller.namespace(), counterparty) {
@@ -3481,46 +3467,6 @@ impl KernelServices {
             Err(Unjudged::UnknownInstance) => Stored::refused(NOT_ADMITTED),
             Err(Unjudged::UnknownCounterparty) => Stored::refused(NOT_A_COUNTERPARTY),
         }
-    }
-
-    /// `trust.state`: the kernel's trust state of `counterparty` and its items.
-    pub fn trust_state(&self, caller: &Caller, counterparty: &str) -> Stored {
-        let all = self.trust.rows();
-        let rows = || {
-            all.iter().filter(|r| {
-                r.instance.as_str() == caller.namespace().as_ref() && r.counterparty == counterparty
-            })
-        };
-        let Some(whole) = rows().find(|r| r.item.is_none()) else {
-            return Stored::refused(if self.facts(caller).is_some() {
-                NOT_A_COUNTERPARTY
-            } else {
-                NOT_ADMITTED
-            });
-        };
-        let mut stored = Stored::ready(key_code(whole.state));
-        let cap = usize::try_from(MAX_SPANS).unwrap_or(usize::MAX);
-        for row in rows().filter(|r| r.item.is_some()).take(cap) {
-            let item = row.item.as_deref().unwrap_or_default();
-            let off = stored.bytes.len();
-            stored.bytes.extend_from_slice(item.as_bytes());
-            // The value: `state\0approved\0seen`, written straight into the answer.
-            let value_off = stored.bytes.len();
-            stored.bytes.extend_from_slice(row.state.word().as_bytes());
-            stored.bytes.push(0);
-            stored
-                .bytes
-                .extend_from_slice(row.approved.as_deref().unwrap_or_default().as_bytes());
-            stored.bytes.push(0);
-            stored
-                .bytes
-                .extend_from_slice(row.seen.as_deref().unwrap_or_default().as_bytes());
-            let value_len = stored.bytes.len() - value_off;
-            stored
-                .spans
-                .push(span(off, item.len(), value_off, value_len));
-        }
-        stored
     }
 
     /// `trust.sight_item`: record the digest `item` of `counterparty` is offered at now.
@@ -4061,17 +4007,6 @@ mod trust_resolution_tests;
 #[cfg(test)]
 #[path = "tests/host_nest_tests.rs"]
 mod host_nest_tests;
-
-#[must_use]
-pub(crate) fn key_code(state: KeyState) -> u64 {
-    match state {
-        KeyState::New => svc::KEY_NEW,
-        KeyState::Same => svc::KEY_SAME,
-        KeyState::Drifted => svc::KEY_DRIFTED,
-        KeyState::Quarantined => svc::KEY_QUARANTINED,
-        KeyState::Approved => svc::KEY_APPROVED,
-    }
-}
 
 #[must_use]
 pub(crate) fn sight_code(sight: Sight) -> u64 {

@@ -125,7 +125,7 @@ impl Request {
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
         self.validate()?;
         let bytes = crate::json::to_vec(self).map_err(|_| "invalid usage correction encoding")?;
-        if crate::abi::mechanism::extensions::entry_len(INTENT, &bytes) as u64
+        if crate::extensions::entry_len(INTENT, &bytes) as u64
             > crate::records::size_limits::HARD_MAX_BYTES
         {
             return Err("usage correction exceeds ABI byte bound");

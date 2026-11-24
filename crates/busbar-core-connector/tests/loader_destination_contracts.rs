@@ -4,14 +4,14 @@
 // Futures over the serving App's credential custody graph prove Send through more than the
 // default 128 auto-trait steps (see busbar-kernel's lib.rs); the graph is acyclic.
 #![recursion_limit = "256"]
-use busbar_contract::abi::host::service::{
-    DEST_ALLOWED, DEST_EXPLAIN, DEST_REFUSE_PRIVATE, DEST_RESOLVE,
-};
-use busbar_contract::abi::mechanism::call::Outcome;
 use busbar_contract::conn::codes::{
     EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE,
 };
+use busbar_contract::kinds::codes::Outcome;
 use busbar_contract::net::METADATA_HOSTS;
+use busbar_contract::services::codes::service::{
+    DEST_ALLOWED, DEST_EXPLAIN, DEST_REFUSE_PRIVATE, DEST_RESOLVE,
+};
 use busbar_contract::services::codes::{
     DEST_INTERNAL, DEST_METADATA, DEST_NO_HOST, DEST_OBFUSCATED, DEST_PLAINTEXT, DEST_SCHEME,
     DEST_UNRESOLVABLE,

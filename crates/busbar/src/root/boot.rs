@@ -600,7 +600,7 @@ fn listener_needs_from(
     )
         -> Result<(busbar_contract::plugin_settings::Settings, String), String>,
 ) -> Result<ListenerNeeds, String> {
-    use busbar_contract::abi::host::conn::connector::DIRECTION_INBOUND;
+    use busbar_contract::conn::codes::DIRECTION_INBOUND;
     let seal = busbar_kernel::seal::acquire();
     let mut binds = root;
     let mut shared = Vec::new();

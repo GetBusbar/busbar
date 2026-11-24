@@ -6,14 +6,15 @@
 pub mod codes;
 pub mod dest;
 pub mod fields;
+pub mod listener_bindings;
 pub mod registry;
 
 pub mod trust;
 pub mod wire;
 
 /// A plugin kind's native interface generation: the one ABI version type
-/// ([`crate::abi::versions::AbiVersion`]), equal or not equal and nothing else (LINT-RULES R21).
-pub use crate::abi::versions::AbiVersion;
+/// ([`crate::versions::AbiVersion`]), equal or not equal and nothing else (LINT-RULES R21).
+pub use crate::versions::AbiVersion;
 
 /// The fact keys the kernel reserves for a transport, and the transport settings.
 pub use registry::{

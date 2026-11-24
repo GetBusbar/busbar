@@ -23,8 +23,8 @@
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use busbar_contract::abi::transport::route::METHOD_POST;
 use busbar_contract::json::JsonValueTrait as _;
+use busbar_contract::route::METHOD_POST;
 use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
 use busbar_plugin_abi::fail::Fail;
 use busbar_plugin_abi::host::Host;

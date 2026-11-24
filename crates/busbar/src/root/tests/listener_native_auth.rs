@@ -392,7 +392,7 @@ fn assemble(
         served.clone(),
         &[(
             CORS_STUB.to_owned(),
-            busbar_contract::abi::auth::AuthPoints::HEAD,
+            busbar_contract::route::AuthPoints::HEAD,
         )],
         &["keys".to_owned()],
         &Default::default(),

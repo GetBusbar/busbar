@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_contract::abi::transport::listener_bindings::{resolve, ListenerBinding};
+use busbar_contract::transport::listener_bindings::{resolve, ListenerBinding};
 
 #[test]
 fn names_are_stable_and_distinct() {
