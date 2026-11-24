@@ -193,6 +193,10 @@ impl FinalFlush {
     }
 }
 
+// M10 MW: money's own per-node candidate per tick, whose outcome maps onto [`Pass`] (dark).
+#[path = "commit.rs"]
+pub mod commit;
+
 #[cfg(test)]
 #[path = "tests/final_flush_tests.rs"]
 mod tests;
