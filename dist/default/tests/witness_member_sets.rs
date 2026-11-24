@@ -23,10 +23,11 @@ mod common;
 mod e2e_support;
 mod witness_support;
 
+use std::net::TcpListener;
 use std::time::Duration;
 
 use witness_support::{
-    boot, fleet, haul, hauler, served_by, witness, Truck, NOWHERE, STICKY_HEADER,
+    boot, fleet, haul, hauler, served_by, witness, Truck, AXLES_HEADER, NOWHERE, STICKY_HEADER,
 };
 
 #[test]
@@ -52,21 +53,58 @@ fn weighted_order_follows_the_convoy_weights() {
     assert_eq!((a.hits(), b.hits()), (6, 2));
 }
 
+/// A section convoy moves a haul to another truck only while nothing has been sent (docs/circuit-breaker.md,
+/// "A REROUTE IS NOT A RETRY"): a truck that cannot be connected to is passed for the next one, while a
+/// truck that answered a dispatched haul with a failure ends the walk (a 503, no second truck dialled).
 #[test]
 fn failover_reaches_the_second_truck_on_a_retryable_failure() {
-    let (a, b) = (Truck::start(503), Truck::start(200));
-    let node = boot(
-        "witness-failover",
-        &[("a", &a), ("b", &b)],
-        "    north:\n      members: [a, b]\n",
-        "",
-    );
+    // Truck a's address refuses connections: its haul is never sent, so the walk moves on to b.
+    let rooted_a = Truck::start(200);
+    let dead = {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a port to close");
+        let port = listener.local_addr().expect("its address").port();
+        drop(listener);
+        format!("https://127.0.0.1:{port}")
+    };
+    let b = Truck::start(200);
+    let (extra_a, extra_b) = (rooted_a.rooted(), b.rooted());
+    let node = witness("witness-failover")
+        .section(&fleet(
+            &[
+                ("a", dead, extra_a.as_str()),
+                ("b", b.url(), extra_b.as_str()),
+            ],
+            "    north:\n      members: [a, b]\n",
+        ))
+        .boot();
     let key = hauler(&node, "witness-failover", &["north"]);
     assert_eq!(served_by(&haul(node.data, &key.token, "north", &[])), "b");
     assert_eq!(
-        (a.hits(), b.hits()),
-        (1, 1),
-        "the first truck was tried once, then the walk failed over to the second"
+        (rooted_a.hits(), b.hits()),
+        (0, 1),
+        "the unreachable first truck received nothing, and the walk failed over to the second"
+    );
+
+    // A truck that answers a dispatched haul with a retryable failure is not repeated elsewhere.
+    let (c, d) = (Truck::start(503), Truck::start(200));
+    let node = boot(
+        "witness-no-retry",
+        &[("c", &c), ("d", &d)],
+        "    north:\n      members: [c, d]\n",
+        "",
+    );
+    let key = hauler(&node, "witness-no-retry", &["north"]);
+    let reply = haul(node.data, &key.token, "north", &[]);
+    assert_eq!(
+        reply.status,
+        503,
+        "a dispatched haul that failed is not moved: {}",
+        reply.text()
+    );
+    assert_eq!(
+        (c.hits(), d.hits()),
+        (1, 0),
+        "the first truck was dialled once and the second never"
     );
 }
 
@@ -82,10 +120,24 @@ fn breaker_trips_after_hard_failures_and_recovers_half_open() {
     );
     let key = hauler(&node, "witness-breaker", &["north"]);
     for _ in 0..2 {
-        assert_eq!(served_by(&haul(node.data, &key.token, "north", &[])), "b");
+        let reply = haul(node.data, &key.token, "north", &[]);
+        assert_eq!(
+            reply.status,
+            503,
+            "a hard failure of a dispatched haul is not moved to b: {}",
+            reply.text()
+        );
     }
-    assert_eq!(a.hits(), 2, "two hard failures on a, each failed over to b");
-    assert_eq!(served_by(&haul(node.data, &key.token, "north", &[])), "b");
+    assert_eq!(
+        (a.hits(), b.hits()),
+        (2, 0),
+        "two hard failures on a, neither repeated on b"
+    );
+    assert_eq!(
+        served_by(&haul(node.data, &key.token, "north", &[])),
+        "b",
+        "the tripped a is skipped before anything is sent, so the haul is rerouted to b"
+    );
     assert_eq!(
         a.hits(),
         2,
@@ -204,11 +256,30 @@ fn a_raised_need_walks_to_a_truck_with_the_capacity() {
         "",
     );
     let key = hauler(&node, "witness-capacity", &["north"]);
-    assert_eq!(served_by(&haul(node.data, &key.token, "north", &[])), "b");
+    // A need a truck raises after the haul was sent does not move it (a section convoy never repeats a
+    // dispatched haul: docs/circuit-breaker.md, "A REROUTE IS NOT A RETRY").
+    let reply = haul(node.data, &key.token, "north", &[]);
+    assert_eq!(
+        reply.status,
+        503,
+        "a need raised after dispatch does not move the haul: {}",
+        reply.text()
+    );
+    assert_eq!((a.hits(), c.hits(), b.hits()), (1, 0, 0));
+    // The same need stated with the request is walked before anything is sent.
+    assert_eq!(
+        served_by(&haul(
+            node.data,
+            &key.token,
+            "north",
+            &[(AXLES_HEADER, "3")]
+        )),
+        "b"
+    );
     assert_eq!(
         (a.hits(), c.hits(), b.hits()),
         (1, 0, 1),
-        "a raised the need to 3 axles; c (2 axles) was skipped and b (4 axles) served"
+        "a need of 3 axles skipped a and c (2 axles) without dialling them, and b (4 axles) served"
     );
 }
 
