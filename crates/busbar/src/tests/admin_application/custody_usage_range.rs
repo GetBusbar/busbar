@@ -130,7 +130,7 @@ impl Fixture {
                     .map(|id| id.metering_version())
                     .unwrap_or_default(),
                 priced_from_ms: era,
-                usage_units: BTreeMap::from([("input".to_string(), i128::from(initial))]),
+                usage_units: BTreeMap::new(),
             })
             .await
             .expect("metering row");

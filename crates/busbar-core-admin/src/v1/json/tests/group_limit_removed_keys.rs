@@ -43,6 +43,24 @@ fn the_group_doors_refuse_the_removed_limit_keys() {
 
 #[test]
 fn the_group_doors_still_accept_1_5_5_limit_shapes() {
+    // A 1.5.5 limit's scope key `pool` loads because the plane that owns it declares that scope
+    // kind (core names none of its own): bind a stand-in plane stating the llm plane's words.
+    busbar_kernel::test_hooks::member_sets::bind(&[
+        busbar_kernel::test_hooks::member_sets::Described {
+            key: "group-limit-pools",
+            fallback: true,
+            root_term: "pools",
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            scope_kinds: &["pool"],
+            member_paths: &["/models/*"],
+            member_set_paths: &["/*"],
+        },
+    ]);
     let limits = r#"[{"requests":5,"per":"minute"},{"tokens":9,"per":"day"},{"budget":3,"per":"month","pool":"a","on_exhaust":"downgrade","downgrade_to":"b"},{"concurrent":2}]"#;
     serde_json::from_str::<GroupPatchReq>(&format!(r#"{{"limits":{limits}}}"#)).expect("PATCH");
     serde_json::from_str::<PutGroupReq>(&format!(r#"{{"config":{{"limits":{limits}}}}}"#))
