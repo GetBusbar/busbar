@@ -1218,6 +1218,7 @@ fn page_of_ended(
         late: late_rows > 0,
         late_rows: late_rows.to_string(),
         overflow: late_rows > 0 && overflow,
+        missing: false,
         chains,
         truncated: has_more,
         items: chosen.iter().map(|placed| placed.entry.clone()).collect(),
@@ -1746,6 +1747,66 @@ fn purged_past(
         .flatten()
 }
 
+/// One Store-path page of `placed` (sorted by (chain, seq, hash)) for `query`, where `ended` names
+/// the fleet's ended chains and `shared` says whether a cursor minted here verifies on every node
+/// that serves ([`cursor::serves_fleet`]).
+fn read_page(
+    placed: Vec<Placed<'_>>,
+    query: &AuditQuery<'_>,
+    ended: &EndedChains,
+    shared: bool,
+) -> Result<crate::audit_ring::AuditPage, AuditReadError> {
+    if let (false, Some(after)) = (query.descending, &query.after) {
+        if let Some(restart) = purged_past(&placed, after, query.chain) {
+            return Err(AuditReadError::Expired(restart));
+        }
+    }
+    if !shared {
+        return Err(AuditReadError::Unshared);
+    }
+    Ok(page_of_ended(placed, query, ended))
+}
+
+/// How long one roster scan answers audit reads: the lease TTL, within which a node's change of
+/// state shows in the roster in any case.
+const ROSTER_HOLD: std::time::Duration =
+    std::time::Duration::from_millis(crate::persistence::boot_identity::LEASE_TTL_MS);
+
+/// The roster as audit reads use it: the ended chains and how many nodes serve.
+pub(crate) type Roster = (Arc<EndedChains>, usize);
+
+/// The last roster scan, held for [`ROSTER_HOLD`]. A failed scan is not held.
+pub(crate) struct RosterCache {
+    held: Mutex<Option<(std::time::Instant, Roster)>>,
+}
+
+static ROSTER: RosterCache = RosterCache::new();
+
+impl RosterCache {
+    pub(crate) const fn new() -> Self {
+        Self {
+            held: Mutex::new(None),
+        }
+    }
+
+    /// The roster at `now`: the held scan while it is fresh, else `fetch`'s.
+    pub(crate) async fn get<F, Fut>(
+        &self,
+        now: std::time::Instant,
+        fetch: F,
+    ) -> Result<Roster, AuditReadError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<(EndedChains, usize), AuditReadError>>,
+    {
+        let _ = ROSTER_HOLD;
+        let (ended, serving) = fetch().await?;
+        let roster = (Arc::new(ended), serving);
+        *self.held.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, roster.clone()));
+        Ok(roster)
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/audit_chain_view_tests.rs"]
 mod chain_view_tests;
@@ -1934,6 +1995,7 @@ impl PlaneAuditLog {
             late: false,
             late_rows: "0".into(),
             overflow: false,
+            missing: false,
             truncated: has_more,
             items,
         }
@@ -1984,21 +2046,44 @@ impl PlaneAuditLog {
     /// identity is retired (a node `stopped`: it released its lease, or its lease was closed), which
     /// write no row past their last, and how many nodes are `live`. A process with no boot node
     /// (tests, offline utilities) serves alone and knows of no ended chain.
-    async fn roster() -> Result<(EndedChains, usize), AuditReadError> {
+    /// The scan is held for [`ROSTER_HOLD`] ([`ROSTER`]): every Store-path read and every stream
+    /// wake asks it, and the scan takes the records gate boot identity shares (Designer 2A 15:10
+    /// row 5).
+    async fn roster() -> Result<Roster, AuditReadError> {
         let Some(live) = crate::persistence::boot_identity::live() else {
-            return Ok((EndedChains::new(), 1));
+            return Ok((Arc::new(EndedChains::new()), 1));
         };
-        let nodes = live
-            .nodes()
+        ROSTER
+            .get(std::time::Instant::now(), move || async move {
+                let nodes = live
+                    .nodes()
+                    .await
+                    .map_err(|_| AuditReadError::Unavailable)?;
+                let ended: EndedChains = nodes
+                    .iter()
+                    .filter(|node| node.state == "stopped")
+                    .map(|node| node.node_id.clone())
+                    .collect();
+                let serving = nodes.iter().filter(|node| node.state == "live").count();
+                Ok::<_, AuditReadError>((ended, serving))
+            })
             .await
-            .map_err(|_| AuditReadError::Unavailable)?;
-        let ended = nodes
-            .iter()
-            .filter(|node| node.state == "stopped")
-            .map(|node| node.node_id.clone())
-            .collect();
-        let serving = nodes.iter().filter(|node| node.state == "live").count();
-        Ok((ended, serving))
+    }
+
+    /// Whether this node may hand out an audit cursor at all: `Err(Unshared)` where more than one
+    /// node serves and no cursor key is shared (`409 cursor_key_unshared`). Asked before any cursor
+    /// is minted, a restart cursor included (Designer 2A 15:10 row 4). A node without a Store serves
+    /// alone.
+    pub async fn cursor_key_shared(&self) -> Result<(), AuditReadError> {
+        if native_owner(self.kind_id).is_none() {
+            return Ok(());
+        }
+        let (_, serving) = Self::roster().await?;
+        if cursor::serves_fleet(serving) {
+            Ok(())
+        } else {
+            Err(AuditReadError::Unshared)
+        }
     }
 
     /// `list_after`, answered from the Store (with the ring) when this node has one: the fleet view
@@ -2046,17 +2131,8 @@ impl PlaneAuditLog {
         rows.dedup_by(|later, kept| {
             later.chain == kept.chain && later.seq == kept.seq && later.hash == kept.hash
         });
-        let placed = place(&rows);
-        if let (false, Some(after)) = (query.descending, &query.after) {
-            if let Some(restart) = purged_past(&placed, after, query.chain) {
-                return Err(AuditReadError::Expired(restart));
-            }
-        }
         let (ended, serving) = Self::roster().await?;
-        if !cursor::serves_fleet(serving) {
-            return Err(AuditReadError::Unshared);
-        }
-        Ok(page_of_ended(placed, query, &ended))
+        read_page(place(&rows), query, &ended, cursor::serves_fleet(serving))
     }
 
     /// The ring's newest rows first (fleet order), after `offset`, filtered.
