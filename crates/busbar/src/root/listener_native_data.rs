@@ -1359,6 +1359,26 @@ pub(super) fn refuse_prepared(
     // names no layer at all.
     let reason = failed.reason();
     let busbar_kernel::auth::native_data::DataPreparationFailed::Denied(denial) = failed else {
+        if reason == busbar_kernel::auth::native_data::DataRefused::Capacity {
+            // A request that cannot pay for its credential lines (CRED-ONCE) ends unanswered:
+            // answering would cost memory it does not have. Warned at most once a window per
+            // listener, naming how many were held back since the last warning.
+            static UNPAID: std::sync::LazyLock<busbar_kernel::refresh::Throttle> =
+                std::sync::LazyLock::new(|| {
+                    busbar_kernel::refresh::Throttle::new(std::time::Duration::from_secs(60))
+                });
+            let listener = request.binding().slot();
+            if let Some(held_back) = UNPAID.pass(listener, std::time::Instant::now()) {
+                tracing::warn!(
+                    listener,
+                    ?reason,
+                    held_back,
+                    "a data preparation ended with no answer: the request could not pay for its \
+                     credential lines (at most one warning a minute per listener)"
+                );
+            }
+            return Err(InputError::Invalid);
+        }
         tracing::warn!(
             ?reason,
             "a data preparation ended with no answer (not a denial)"
