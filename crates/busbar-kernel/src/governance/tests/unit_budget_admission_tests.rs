@@ -279,6 +279,7 @@ async fn a_unit_budget_is_dry_until_its_calendar_month_rolls() {
 
 #[tokio::test]
 async fn a_dry_unit_budget_downgrades_as_a_dry_money_budget_does() {
+    crate::tests::bind_llm_plane();
     install_fixture();
     let g = gov().await;
     let cm = rates(&[format!(
