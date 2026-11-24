@@ -45,7 +45,7 @@ use busbar_ports::codec::export::{
 };
 use busbar_ports::export::{
     AuditAnswer, AuditBatch, AuditBounds, AuditError, AuditMark, Custody, Delivered, ExportPort,
-    FamilyIn, NotDurable, RecorderNeeds, ScopeInfo, PRODUCER_SCOPES,
+    FamilyIn, NotDurable, RecorderNeeds, ScopeInfo, Unsendable, PRODUCER_SCOPES,
 };
 use busbar_ports::{CallCx, PortError};
 
@@ -277,18 +277,6 @@ pub fn audit_answer(
     }
 }
 
-/// Core's own words for an audit batch core built wrong (not contiguous, or past the stated bounds): the caller
-/// must build or split it again; nothing was sent.
-fn audit_unsendable(text: &str) -> PortError {
-    PortError::Failed {
-        code: F_LIMIT,
-        text: text.into(),
-        retry_after_s: None,
-        backend_status: None,
-        error: None,
-    }
-}
-
 /// Row 21 (W4, ruling 15:06 (1)): the heads an instance stated at open, as core takes them. A file sink (the APPEND
 /// form: the instance has a bound D_DEST_PATH destination, `dest_count` > 0) never states one: core reads that
 /// sink's head from the file itself (the last complete batch whose stamp verifies), so a stated head there is a
@@ -321,19 +309,16 @@ pub fn audit_fits(bounds: AuditBounds, max_out: usize) -> bool {
     worst.is_some_and(|worst| worst <= max_out as u128)
 }
 
-/// Row 21 (W8): whether core built `batch` so it can be sent under `bounds`. Red stub: the old shape (a retryable
-/// port failure).
+/// Row 21 (W8): whether core built `batch` so it can be sent under `bounds`. A batch core built wrong is
+/// [`AuditError::Unsendable`], never a port failure: nothing is sent and the caller must rebuild or split it,
+/// never resend it as it is (which would fail the same way for ever).
 pub fn audit_sendable(batch: &AuditBatch<'_>, bounds: AuditBounds) -> Result<(), AuditError> {
     if batch.continues().is_none() {
-        return Err(AuditError::Port(audit_unsendable(
-            "the audit batch is not one contiguous run of positions",
-        )));
+        return Err(AuditError::Unsendable(Unsendable::NotContiguous));
     }
     let count = u32::try_from(batch.lines.len()).unwrap_or(u32::MAX);
     if count > bounds.max_lines || batch.bytes() > bounds.max_bytes {
-        return Err(AuditError::Port(audit_unsendable(
-            "the audit batch exceeds the bounds the exporter stated",
-        )));
+        return Err(AuditError::Unsendable(Unsendable::PastBounds));
     }
     Ok(())
 }
@@ -530,25 +515,18 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
         &'a self,
         cx: CallCx,
         batch: &'a AuditBatch<'a>,
-    ) -> BoxFut<'a, Result<AuditAnswer, PortError>> {
+    ) -> BoxFut<'a, Result<AuditAnswer, AuditError>> {
         Box::pin(async move {
             let Some(bounds) = self.described.audit else {
-                return Err(PortError::Call(CallError::NotDeclared));
+                return Err(AuditError::Port(PortError::Call(CallError::NotDeclared)));
             };
-            if batch.continues().is_none() {
-                return Err(audit_unsendable(
-                    "the audit batch is not one contiguous run of positions",
-                ));
-            }
+            // W8: a batch core built wrong is its own error; nothing is sent.
+            audit_sendable(batch, bounds)?;
             let count = u32::try_from(batch.lines.len()).unwrap_or(u32::MAX);
-            if count > bounds.max_lines || batch.bytes() > bounds.max_bytes {
-                return Err(audit_unsendable(
-                    "the audit batch exceeds the bounds the exporter stated",
-                ));
-            }
             let inst = self.proxy.instance();
             let mut req = BufQueues::global().acquire(inst.max_out);
-            encode_audit_batch(&mut req, batch).map_err(|_| too_big())?;
+            encode_audit_batch(&mut req, batch)
+                .map_err(|_| AuditError::Unsendable(Unsendable::TooBig))?;
             let caller = Caller {
                 plugin: &inst.identity,
                 kind: KindCode::Export,
@@ -577,7 +555,7 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                     count,
                 )
                 .await
-                .map_err(PortError::Call)?;
+                .map_err(|e| AuditError::Port(PortError::Call(e)))?;
             let a = owned.answer();
             if !a.is_ok() {
                 // Not durable: the caller keeps the batch. Only the code is kept; no plugin text reaches a record.
@@ -592,9 +570,10 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                 };
                 return Ok(AuditAnswer::NotDurable(not));
             }
-            let reply = decode_audit_reply(&a).map_err(bad_records)?;
-            let answer = audit_answer(batch, reply, self.dest_count).map_err(bad_records)?;
-            super::accepted(&a, self.metrics.as_deref(), answer)
+            let reply = decode_audit_reply(&a).map_err(|e| AuditError::Port(bad_records(e)))?;
+            let answer = audit_answer(batch, reply, self.dest_count)
+                .map_err(|e| AuditError::Port(bad_records(e)))?;
+            super::accepted(&a, self.metrics.as_deref(), answer).map_err(AuditError::Port)
         })
     }
 

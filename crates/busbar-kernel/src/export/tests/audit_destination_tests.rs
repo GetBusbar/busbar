@@ -7,7 +7,8 @@
 use crate::export::audit_destination::{audit_to, declares_audit, AuditTo};
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_ports::export::{
-    AuditBatch, AuditBounds, Custody, Delivered, ExportPort, FamilyIn, RecorderNeeds, ScopeInfo,
+    AuditBatch, AuditBounds, AuditError, Custody, Delivered, ExportPort, FamilyIn, RecorderNeeds,
+    ScopeInfo,
 };
 use busbar_ports::{CallCx, PortError};
 
@@ -136,8 +137,8 @@ fn a_port_that_states_nothing_carries_no_audit_stream_and_refuses_a_batch() {
     let answer = futures::executor::block_on(sink.audit(cx, &batch));
     assert!(matches!(
         answer,
-        Err(PortError::Call(
+        Err(AuditError::Port(PortError::Call(
             busbar_plugin_abi::fail::CallError::NotDeclared
-        ))
+        )))
     ));
 }

@@ -152,7 +152,8 @@ impl AuditBatch<'_> {
 
 /// Row 21. What the exporter answered for one audit batch. Only `Durable` (and `Append` once core's disk lane has
 /// synced it) frees the batch; every other answer, and every `Err` of [`ExportPort::audit`], leaves it with the
-/// caller, which keeps it and resends the same bytes: never dropped, never diverted.
+/// caller: never dropped, never diverted. It resends the same bytes, except after [`AuditError::Unsendable`]
+/// (core built it wrong: rebuilt or split, the same lines and positions, never reissued).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditAnswer {
     /// AUDIT_ACK repeating (node, last, last_hash): the sink holds the batch durably.
@@ -204,8 +205,7 @@ pub enum Unsendable {
 impl AuditError {
     /// Whether the caller may resend the same bytes.
     pub fn resend(&self) -> bool {
-        // Red stub (W8): every error reads as resend.
-        true
+        matches!(self, AuditError::Port(_))
     }
 }
 
@@ -254,17 +254,19 @@ pub trait ExportPort: Send + Sync + 'static {
         &[]
     }
     /// Row 21: hand one audit batch (one in flight per node: the caller sends the node's next batch only after
-    /// this one is durable). `Err` is not durable either: the caller keeps the batch and resends the same bytes.
+    /// this one is durable). W8: `Err` is not durable either, and says what the caller does: `Port` = keep the
+    /// batch and resend the same bytes; `Unsendable` = core built it wrong, nothing was sent, rebuild or split it
+    /// (never resend it as it is: it would fail the same way for ever). [`AuditError::resend`] tells them apart.
     fn audit<'a>(
         &'a self,
         cx: CallCx,
         batch: &'a AuditBatch<'a>,
-    ) -> BoxFut<'a, Result<AuditAnswer, PortError>> {
+    ) -> BoxFut<'a, Result<AuditAnswer, AuditError>> {
         let _ = (cx, batch);
         Box::pin(async {
-            Err(PortError::Call(
+            Err(AuditError::Port(PortError::Call(
                 busbar_plugin_abi::fail::CallError::NotDeclared,
-            ))
+            )))
         })
     }
 }
