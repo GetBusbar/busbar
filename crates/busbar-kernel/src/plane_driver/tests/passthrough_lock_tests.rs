@@ -405,3 +405,28 @@ async fn every_passthrough_refusal_is_counted_and_audited_once_per_route_per_win
     );
     assert!(credential.table.opened.lock().unwrap().is_empty());
 }
+
+/// SEC-01 follow-up (3), the window: one route (lock, member set, provider) is due its line and
+/// audit row once per minute of the host's monotonic clock; another lock on the same set and
+/// provider is a route of its own.
+#[test]
+fn a_passthrough_refusal_is_due_once_per_route_per_window() {
+    use crate::cold::far_end::passthrough_refusal_due as due;
+    const WINDOW: u64 = 60 * 1_000_000_000;
+    assert!(
+        due("plane", "set", "sec01-window", 5),
+        "a route's first refusal"
+    );
+    assert!(
+        !due("plane", "set", "sec01-window", 5 + WINDOW - 1),
+        "held inside its window"
+    );
+    assert!(
+        due("credential", "set", "sec01-window", 6),
+        "another lock is its own route"
+    );
+    assert!(
+        due("plane", "set", "sec01-window", 5 + WINDOW),
+        "due again once its window ran out"
+    );
+}
