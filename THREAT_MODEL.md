@@ -294,7 +294,8 @@ code-execution foothold. **Mitigation:**
 
 **Limits:** compiled-in plugins are not signature-checked; they are first party by the choice of
 whoever built the binary. Panics are caught at the boundary only for plugins built with the SDK's
-door macros (`crates/busbar-contract/src/abi/sdk/boundary.rs`); the host cannot enforce that on a
+door macros (`kind!` and `plugin!`, whose every entry shim catches a panic as FAULT:
+`crates/busbar-ffi/src/shim.rs`); the host cannot enforce that on a
 hand-built library. "Plugins reach the network only through the kernel's connector" is enforced at
 build time by a dependency gate for the plugins in this project, not at runtime: native code can
 open its own sockets and files. There is no sandbox or process isolation for plugins in 1.6.0.
