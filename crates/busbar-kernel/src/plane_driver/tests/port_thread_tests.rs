@@ -102,7 +102,7 @@ impl PlanePort for Recording {
         self.crossed();
         Ok(Vec::new())
     }
-    fn dialects(&self) -> &[Box<str>] {
+    fn protocols(&self) -> &[Box<str>] {
         &[]
     }
     fn usage_classes(&self) -> &[UsageClass] {

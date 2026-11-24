@@ -5,6 +5,7 @@
 
 mod formats;
 mod growth_describe;
+mod head_read;
 mod head_span;
 mod metric_labels;
 mod mount;
@@ -13,6 +14,8 @@ mod requires_section;
 mod retain_max;
 mod retired_items;
 mod route_charges;
+mod route_issues;
 mod route_span;
 mod t_protocol;
 mod transport_declares;
+mod upstream_carrier;

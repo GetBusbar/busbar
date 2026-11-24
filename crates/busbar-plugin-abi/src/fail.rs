@@ -388,13 +388,16 @@ pub mod fact {
     pub const FACT_UNSENT: u32 = 5;
     /// Request projection (plane `request` answer when RQ_PROJECT is set; copied by core, unchanged, into the
     /// hook view). Text keys are FACT_TEXT, the rest FACT. Replaces the plane-local hook view (exchange/project.rs).
-    pub const PJ_MODEL: u32 = 0x10; // text: the member the client asked for
+    pub const PJ_MEMBER: u32 = 0x10; // text: the member the client asked for
     pub const PJ_TOTAL_CHARS: u32 = 0x11; // screenable text chars, system included
     pub const PJ_MESSAGE_COUNT: u32 = 0x12; // wire turn count
-    pub const PJ_TOOL_COUNT: u32 = 0x13; // declared callable items (0 = none)
+    // 0x13 was 1.5.5's declared-tools count; it is not core vocabulary (a plane states such a count as its own
+    // projection field) and the number is not reused.
     pub const PJ_SYSTEM_CHARS: u32 = 0x14;
     pub const PJ_STREAM: u32 = 0x15; // 1 = client asked for a stream
-    pub const PJ_MAX_TOKENS: u32 = 0x16; // client output cap, saturated
+    /// Projection keys this contract once named and never will again: 0x16 was the client output cap, which a
+    /// plane now states under its own name (`PROJECT_FIELD`). Never reused; core copies none of them.
+    pub const RETIRED_VALUES: &[(&str, u32)] = &[("PJ_MAX_TOKENS", 0x16)];
     pub const PJ_END_USER: u32 = 0x17; // text: end user as the protocol family spells it
     pub const PJ_TEXT_COMPLETE: u32 = 0x18; // 1 = every prompt item was plain text (CONVERSATION is lossless)
 }

@@ -93,6 +93,12 @@ pub mod piece {
     /// The engine found the session idle (stream 0; no blob): let go of the storage kept between
     /// messages. Sent only to an image that states `D_IDLE`.
     pub const IDLE: u32 = crate::transport::E_IDLE;
+    /// The engine asks the datagram session to discard what it queued and has not sent on the stream
+    /// (no blob, alone). Sent only to an image that states `D_FLUSH`.
+    pub const FLUSH: u32 = crate::transport::E_FLUSH;
+    /// Beside BODY only (no blob of its own): send the body at its media time, not at once. Sent only to an
+    /// image that states `D_PACED`.
+    pub const PACED: u32 = crate::transport::E_PACED;
     /// The pieces that may travel together.
     pub const TOGETHER: u32 = HEAD | BODY | TRAILERS | END;
 }

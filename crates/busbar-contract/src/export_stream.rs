@@ -30,8 +30,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// token is [`ExportStream::as_token`].
 ///
 /// `audit` is deliberately NOT here. It was a USE CASE masquerading as a data type: an auditor is a
-/// SINK whose projection includes the right streams (logs + identity + routing rulings + events +
-/// costs), which is strictly more expressive than one opaque `audit` firehose.
+/// SINK whose projection includes the right streams (`logs` + `identity` + `routing` + `events` +
+/// `costs`), which is strictly more expressive than one opaque `audit` firehose.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ExportStream {
@@ -93,11 +93,11 @@ impl ExportStream {
             ExportStream::Traces => "traces",
             ExportStream::Costs => "costs",
 
-            ExportStream::Rulings => "decisions",
+            ExportStream::Rulings => "routing",
             ExportStream::Events => "events",
             ExportStream::Identity => "identity",
-            ExportStream::ReservedRequest => "prompts",
-            ExportStream::ReservedResponse => "completions",
+            ExportStream::ReservedRequest => "request_content",
+            ExportStream::ReservedResponse => "response_content",
             ExportStream::Content => "content",
         }
     }
@@ -128,9 +128,9 @@ impl ExportStream {
                 F::CorrelationId,
                 F::Ts,
                 F::IngressProtocol,
-                F::Pool,
-                F::ModelRequested,
-                F::ModelServed,
+                F::MemberSet,
+                F::MemberRequested,
+                F::MemberServed,
                 F::Provider,
                 F::Outcome,
                 F::Status,
@@ -145,21 +145,21 @@ impl ExportStream {
                 F::Name,
                 F::Start,
                 F::DurationUs,
-                F::Pool,
+                F::MemberSet,
                 F::Ingress,
                 F::Op,
                 F::Lane,
                 F::Provider,
-                F::Model,
+                F::Member,
             ],
             ExportStream::Costs => &[
                 F::CorrelationId,
                 F::Ts,
-                F::TokensIn,
-                F::TokensOut,
+                F::UnitsIn,
+                F::UnitsOut,
                 F::CostCents,
-                F::Pool,
-                F::Model,
+                F::MemberSet,
+                F::Member,
             ],
             ExportStream::Rulings => &[
                 F::CorrelationId,

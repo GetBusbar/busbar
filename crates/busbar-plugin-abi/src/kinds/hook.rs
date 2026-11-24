@@ -111,7 +111,8 @@ crate::kind! {
             VERB_REJECT: u32 = 4;
             VERB_REWRITE: u32 = 5;
         /// Hook-only signal keys (FACT / FACT_TEXT). The request-shape signals of round 1 (requested member,
-        /// total chars, item and system counts, stream, max tokens) are the generic PJ_* keys now;
+        /// total chars, item and system counts, stream; 1.5.5's declared-tools count and output cap are no core
+        /// keys) are the generic PJ_* keys now;
         /// 0x100..=0x106 are retired.
             S_BUDGET_REMAINING_MICROS: u32 = 0x107;
             S_USER_SUBJECT: u32 = 0x108;
@@ -126,7 +127,7 @@ crate::kind! {
         /// round 6 (FACT_TEXT): the request's member set (operator name), its ingress protocol (the plane's protocol
         /// text, e.g. "alpha"), and the calling API key's id and name (operator vocabulary; absent for
         /// unkeyed callers). S_REMAINING_CANDIDATES (FACT): candidates left after this attempt.
-            S_POOL: u32 = 0x10F;
+            S_SET: u32 = 0x10F;
             S_INGRESS_PROTOCOL: u32 = 0x110;
             S_KEY_ID: u32 = 0x111;
             S_KEY_NAME: u32 = 0x112;
@@ -134,11 +135,8 @@ crate::kind! {
         /// Round 17 (today's StageView fields, contract abi/hook/mod.rs:700-719). S_STAGE (FACT): which
         /// operator stage fired the POINT_NOTIFY tap, one of STAGE_*; **present exactly on a stage tap** (today's
         /// candidate/routing/response taps) and absent on a request-stage call, so its presence is today's
-        /// "this view has a `stage` object". Key 0x115 (FACT_TEXT): the attempt's member (today's
-        /// stage member field), not the PJ_* key for the member the client asked for; absent when today's
-        /// presence bit is clear.
+        /// "this view has a `stage` object". The attempt's member at a stage tap is S_STAGE_MEMBER.
             S_STAGE: u32 = 0x114;
-            S_STAGE_MODEL: u32 = 0x115;
             STAGE_CANDIDATE: u64 = 1;
             STAGE_ROUTING: u64 = 2;
             STAGE_RESPONSE: u64 = 3;
@@ -185,7 +183,7 @@ crate::kind! {
             S_GROUP: u32 = 0x118;
         /// Signal keys this kind once named and never will again (D9): 0x119 was the plane's root term,
         /// withdrawn before it shipped (a hook knows no plane).
-            RETIRED_VALUES: &[(&str, u32)] = &[("S_PLANE", 0x119)];
+            RETIRED_VALUES: &[(&str, u32)] = &[("S_PLANE", 0x119), ("S_STAGE_MODEL", 0x115)];
         }
         // 0x0101 (the old candidate member tag; the member is C_MEMBER now) and 0x010B (the old budget member-set
         // tag) left with E01 phase 2 (D9).
