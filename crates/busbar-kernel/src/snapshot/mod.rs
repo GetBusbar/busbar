@@ -42,7 +42,7 @@ pub(crate) fn incr_plane_requests_total(
     member_set: &str,
     outcome: &'static str,
 ) {
-    let words = crate::telemetry::MetricWords::of_fallback();
+    let words = crate::telemetry::MetricWords::of_plane(plane);
     metrics::counter!(
         PLANE_REQUESTS_TOTAL,
         crate::telemetry::stated_labels([
@@ -73,7 +73,7 @@ pub(crate) fn record_plane_request_duration(
     member_set: &str,
     seconds: f64,
 ) {
-    let words = crate::telemetry::MetricWords::of_fallback();
+    let words = crate::telemetry::MetricWords::of_plane(plane);
     metrics::histogram!(
         PLANE_REQUEST_DURATION_SECONDS,
         crate::telemetry::stated_labels([
@@ -474,9 +474,8 @@ pub const LANE_INFLIGHT: &str = "busbar_lane_inflight";
 
 pub const LANE_AVAILABLE_PERMITS: &str = "busbar_lane_available_permits";
 
-/// The member-set queue-depth gauge: core's own family, named by core's kind word; its member-set
-/// label is the word the plane states. Every emitter (`cold::host`, the scrape above) and the
-/// catalogue row use this one name, so one process never emits the gauge under two names.
+/// The member-set queue-depth gauge: one kind-level family. Each series carries the member set label
+/// under the word the plane that serves it states (a plane stating none: no such label).
 pub const MEMBER_SET_QUEUED: &str = "busbar_member_set_queued";
 
 pub fn init_with(buffer: Duration) {
