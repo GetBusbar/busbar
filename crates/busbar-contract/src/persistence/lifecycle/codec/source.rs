@@ -44,9 +44,20 @@ fn json<T: Serialize>(value: &T, bounds: Bounds) -> Result<Secret<Vec<u8>>, Erro
     serde_json::to_writer(&mut writer, value).map_err(|_| Error::Bounds)?;
     Ok(writer.0.out)
 }
+impl Budget {
+    // Both sides reserve for the owned DTO in addition to the JSON blob itself.
+    fn source_json(&mut self, len: usize) -> Result<(), Error> {
+        let allocation = len
+            .checked_mul(64)
+            .and_then(|n| n.checked_add(1024))
+            .ok_or(Error::Bounds)?;
+        self.charge(0, allocation)
+    }
+}
 impl Writer {
     fn json<T: Serialize>(&mut self, value: &T) -> Result<(), Error> {
         let encoded = json(value, self.budget.bounds)?;
+        self.budget.source_json(encoded.0.len())?;
         self.blob(&encoded.0)
     }
     fn text_value(&mut self, value: &str) -> Result<(), Error> {
@@ -232,12 +243,7 @@ impl Writer {
 impl Reader<'_> {
     fn json<T: DeserializeOwned + Serialize>(&mut self) -> Result<T, Error> {
         let bytes = self.blob()?;
-        let allocation = bytes
-            .len()
-            .checked_mul(64)
-            .and_then(|n| n.checked_add(1024))
-            .ok_or(Error::Bounds)?;
-        self.budget.charge(0, allocation)?;
+        self.budget.source_json(bytes.len())?;
         let value = serde_json::from_slice(bytes).map_err(|_| Error::Corrupt)?;
         // Canonical DTO framing rejects ignored fields and ambiguous encodings.
         let canonical = json(&value, self.budget.bounds)?;
@@ -549,6 +555,56 @@ mod tests {
             )
             .is_err());
         }
+    }
+    #[test]
+    fn source_json_facts_share_the_decoders_aggregate_allocation_limit() {
+        let ledger = crate::records::UsageLedger::default();
+        let json_len = serde_json::to_vec(&ledger).unwrap().len();
+        let bucket = "bucket";
+        let model = "model";
+        let chunk = SourceChunk {
+            reader: reader(),
+            family: HistoricalFamily::Accounting,
+            group: Secret::new(vec![1]),
+            sequence: 0,
+            complete: true,
+            evidence: vec![],
+            facts: [1, 2]
+                .map(|window| HistoricalFact::Usage {
+                    bucket: bucket.into(),
+                    window,
+                    model: model.into(),
+                    requests: RequestAggregation::Sum,
+                    ledger: ledger.clone(),
+                    role: AccountingRole::Exact,
+                })
+                .into(),
+        };
+        let per_fact = size_of::<HistoricalFact>()
+            + bucket.len()
+            + model.len()
+            + json_len
+            + 64 * json_len
+            + 1024;
+        let limit = Bounds {
+            items: 2,
+            bytes: u32::try_from(chunk.group.0.len() + 2 * per_fact).unwrap(),
+        };
+        let frame = encode_source_chunk(&chunk, limit).unwrap();
+        let decoded = decode_source_chunk(&frame.0, limit).unwrap();
+        assert_eq!(encode_source_chunk(&decoded, limit).unwrap().0, frame.0);
+        let tight = Bounds {
+            bytes: limit.bytes - 1,
+            ..limit
+        };
+        assert!(matches!(
+            decode_source_chunk(&frame.0, tight),
+            Err(Error::Bounds)
+        ));
+        assert!(matches!(
+            encode_source_chunk(&chunk, tight),
+            Err(Error::Bounds)
+        ));
     }
     #[test]
     fn logical_facts_reject_cross_domain_claims_and_unknown_codecs() {
