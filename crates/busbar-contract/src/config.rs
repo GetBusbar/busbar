@@ -91,7 +91,7 @@ mod outbound_owner_tests {
     #[test]
     fn the_owner_is_the_unique_declaring_plugin() {
         let styles: [(&str, &[&str]); 2] =
-            [("a", &["bearer", "api-key"]), ("b", &["oauth-connection"])];
+            [("a", &["bearer", "api-key"]), ("b", &["caller-connection"])];
         assert_eq!(outbound_owner(&styles, "api-key"), Ok("a"));
         assert_eq!(
             outbound_owner(&styles, "jwt-bearer"),

@@ -2737,7 +2737,7 @@ mod breaker_across_applies {
 /// opened binding carries it. A `bearer` form is answered with the implicit auth instance core opens
 /// for it, holding the form's secret REFERENCE (never a value); its route selects that instance on
 /// every pool that walks it. An operator instance is selected by name. A per-caller binding
-/// (`oauth-connection`, STYLE_CALLER) selects nothing shared: its route requires the caller's own
+/// (`caller-connection`, STYLE_CALLER) selects nothing shared: its route requires the caller's own
 /// connection. A registration that binds `auth:` with no opened binding does not compose.
 #[tokio::test]
 async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled_bare() {
@@ -2766,7 +2766,7 @@ async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled
         OperatorAuth {
             name: "caller-auth",
             module: "auth-oauth",
-            style: Some("oauth-connection"),
+            style: Some("caller-connection"),
             settings_keys: Vec::new(),
         },
     ];
@@ -2774,11 +2774,11 @@ async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled
         .resolve_bindings(
             &[
                 ("auth-header", vec!["bearer"]),
-                ("auth-oauth", vec!["oauth-connection"]),
+                ("auth-oauth", vec!["caller-connection"]),
             ],
             &operator,
             &|_, style| {
-                if style == "oauth-connection" {
+                if style == "caller-connection" {
                     busbar_plugin_abi::auth::STYLE_CALLER
                 } else {
                     0
@@ -3062,7 +3062,7 @@ mod held_http_credential {
             OperatorAuth {
                 name: "caller-auth",
                 module: "auth-oauth",
-                style: Some("oauth-connection"),
+                style: Some("caller-connection"),
                 settings_keys: Vec::new(),
             },
         ];
@@ -3070,11 +3070,11 @@ mod held_http_credential {
             .resolve_bindings(
                 &[
                     ("auth-header", vec!["bearer"]),
-                    ("auth-oauth", vec!["oauth-connection"]),
+                    ("auth-oauth", vec!["caller-connection"]),
                 ],
                 &operator,
                 &|_, style| {
-                    if style == "oauth-connection" {
+                    if style == "caller-connection" {
                         busbar_plugin_abi::auth::STYLE_CALLER
                     } else {
                         0
