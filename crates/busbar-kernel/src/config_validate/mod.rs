@@ -2362,3 +2362,7 @@ mod rate_card_sums;
 #[cfg(test)]
 #[path = "tests/scoped_units.rs"]
 mod scoped_units_tests;
+
+#[cfg(test)]
+#[path = "tests/plugin_breaker.rs"]
+mod plugin_breaker_tests;
