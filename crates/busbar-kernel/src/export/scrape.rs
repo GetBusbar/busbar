@@ -32,7 +32,7 @@ async fn prepare(app: Option<&App>) -> Result<(), ScrapeRefusal> {
         }
     }
     if installed {
-        metrics::gauge!(crate::snapshot::BUILD_INFO, "version" => env!("CARGO_PKG_VERSION"))
+        metrics::gauge!(crate::snapshot::BUILD_INFO, "version" => busbar_contract::release::RELEASE)
             .set(1.0);
     }
     Ok(())

@@ -9,6 +9,8 @@ pub mod extensions;
 pub mod measurement;
 pub mod observe;
 pub mod plugin;
+/// The version this engine reports (stamped from the release tag) and its engine-range comparison.
+pub mod release;
 pub mod rendering;
 pub mod rows;
 /// SemVer 2.0 precedence for plugin version floors (#359 SEC-L11, DES-359 r3 L11).

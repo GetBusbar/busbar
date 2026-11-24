@@ -306,7 +306,7 @@ fn registry_with_floor(
     let scan = match plugins {
         None => None,
         Some(p) => Some(Scan {
-            policy: trust_policy(p, env!("CARGO_PKG_VERSION"))
+            policy: trust_policy(p, busbar_contract::release::RELEASE)
                 .map_err(|e| format!("plugins.trust is invalid: {e}"))?,
 
             data_dir: None,
@@ -1029,7 +1029,7 @@ pub(crate) fn phase_one(
 /// opened or listed as admitted. Order per archive: pin, then signature, then load. Nothing is
 /// fetched or written here.
 fn scanned_registry(plugins: &PluginsCfg) -> Result<PluginRegistry, String> {
-    let policy = trust_policy(plugins, env!("CARGO_PKG_VERSION"))
+    let policy = trust_policy(plugins, busbar_contract::release::RELEASE)
         .map_err(|e| format!("plugins.trust is invalid: {e}"))?;
     let dir = plugins
         .enabled
