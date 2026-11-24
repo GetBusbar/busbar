@@ -614,9 +614,11 @@ fn an_equal_fingerprint_at_a_lower_revision_is_admitted() {
     ];
     let stamp = own_stamp();
     let have = claims(&stamp, KindCode::Secret).of_kind;
-    let set = crate::agree::revised("secret", have, 2, 1, 3, TABLE).expect("2 is within 1..=3");
+    const BASE: &[u16] = busbar_plugin_abi::secret::tag::LIST;
+    let set =
+        crate::agree::revised("secret", have, 2, 1, 3, BASE, TABLE).expect("2 is within 1..=3");
     assert!(set.knows(0x0300) && !set.knows(0x0301));
-    assert!(crate::agree::revised("secret", have, 4, 1, 3, TABLE).is_err());
+    assert!(crate::agree::revised("secret", have, 4, 1, 3, BASE, TABLE).is_err());
     let engine = busbar_plugin_abi::versions::revision_of(KindCode::Secret);
     assert_eq!(stamp.kind_revision, engine);
     assert_eq!(stamp.layout, busbar_plugin_abi::secret::FP);
