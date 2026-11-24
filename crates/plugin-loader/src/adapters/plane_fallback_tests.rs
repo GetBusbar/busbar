@@ -272,3 +272,106 @@ fn decline_has_no_prepared_view_and_wrong_record_order_is_atomic() {
     .is_err());
     assert_eq!(callbacks, 0);
 }
+
+/// The describe of a plane that states attempt accounting: one usage class, the same class as its
+/// attempt subset, and the sum that adds it.
+fn attempt_describe() -> Reply {
+    let mut reply = Reply::new();
+    reply
+        .put_pod_tail(
+            t::D_USAGE_CLASS,
+            &p::UsageClassRec {
+                unit: p::UNIT_COUNT,
+                _r: 0,
+                expected_units: f64::NAN,
+            },
+            b"tokens.in",
+        )
+        .unwrap();
+    wire::write_attempt_class(&mut reply, "tokens.in").unwrap();
+    // The token-unit class is added by a declared sum (the pin guard refuses an image without one).
+    reply
+        .put(
+            t::D_UNIT_SUM,
+            &busbar_plugin_abi::unit_sum::body("tokens", &["tokens.in"]).unwrap(),
+        )
+        .unwrap();
+    reply
+}
+
+/// CN1 (designer ruling DELETE, 2026-11-24): attempt usage and prepared estimates are not served.
+/// A plane that declares either fact is refused at load, and the refusal names the fact it declared.
+#[test]
+fn a_plane_declaring_attempt_usage_is_refused_at_load_with_its_code() {
+    let reply = attempt_describe();
+    for (facts, code) in [
+        (p::FB_ATTEMPT_USAGE, "describe.attempt_usage"),
+        (p::FB_PREPARED_ESTIMATES, "describe.prepared_estimates"),
+        (
+            p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES,
+            "describe.attempt_usage",
+        ),
+    ] {
+        assert_eq!(
+            decode_describe(Records::new(reply.as_bytes()), p::M_UPSTREAM, facts).err(),
+            Some(DescribeInvalid(code)),
+            "facts {facts:#x}"
+        );
+    }
+}
+
+/// CN1: a plane that could load (neither fact declared) and still sends one of the attempt words is
+/// a plane fault at the answer, before any callback: one case per word.
+#[test]
+fn each_attempt_word_from_a_plane_without_its_fact_is_a_plane_fault() {
+    let selected = SelectedResource {
+        attempt: 1,
+        exchange: 0,
+        resource: "sol",
+    };
+    let usage = wire::AttemptUsage {
+        attempt: 1,
+        class: "tokens.in",
+        amount: 0,
+        scale: 0,
+        source: UsageSource::Reported,
+    };
+    let end = wire::AttemptEnd {
+        attempt: 1,
+        completeness: Completeness::Unknown,
+    };
+    let estimates = [Estimate {
+        class: "tokens.in",
+        value: EstimateValue::Unknown,
+    }];
+    let mut cases: Vec<(u16, Call, Reply)> = Vec::new();
+    let mut reply = Reply::new();
+    wire::write_selected(&mut reply, selected).unwrap();
+    cases.push((t::SELECTED_RESOURCE, Call::Upstream, reply));
+    let mut reply = Reply::new();
+    wire::write_prepared_estimates(&mut reply, selected, &estimates).unwrap();
+    cases.push((t::PREPARED_ESTIMATES, Call::Upstream, reply));
+    let mut reply = Reply::new();
+    wire::write_attempt_usage(&mut reply, usage).unwrap();
+    cases.push((t::ATTEMPT_USAGE, Call::Piece(p::FROM_UPSTREAM), reply));
+    let mut reply = Reply::new();
+    wire::write_attempt_end(&mut reply, end).unwrap();
+    cases.push((t::ATTEMPT_USAGE_END, Call::Piece(p::FROM_UPSTREAM), reply));
+    for (tag, call, reply) in cases {
+        let mut callbacks = 0;
+        assert_eq!(
+            decode_answer(
+                call,
+                false,
+                Declaration::legacy(),
+                None,
+                Some(0),
+                Records::new(reply.as_bytes()),
+                &mut |_| callbacks += 1
+            ),
+            Err(misplaced(tag)),
+            "tag {tag:#06x}"
+        );
+        assert_eq!(callbacks, 0, "tag {tag:#06x}");
+    }
+}
