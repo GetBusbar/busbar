@@ -29,8 +29,15 @@
 //!
 //! The v4 key is `v4:` and base64url (no padding) of: the position's earlier key text
 //! (length-prefixed), then per chain in ascending chain order its name, flags, head, counts and
-//! digests, then 4 check bytes (a SHA-256 prefix of everything before). A key that does not decode
-//! exactly, or whose check fails, is refused (`None`), never interpreted.
+//! digests, then a 32-byte HMAC-SHA256 tag over the reader scope the key was minted for (the
+//! operation and filters of the read: [`crate::audit_ring::AuditPosition::key_in`]) and everything
+//! before it. The tag key is derived (HKDF, label `busbar audit-cursor v1`) from the deployment's
+//! signing key, so every node that resolves the same signing key accepts the cursor of another and
+//! no cursor state is kept on a server; without a signing key it is one random key per process (a
+//! cursor then does not survive a restart: the reader gets `400 malformed_cursor` and restarts). A
+//! key minted under a signing key the node held before a rotation is still accepted while that key
+//! is among the last [`KEPT_KEYS`] installed. A key that does not decode exactly, was minted for
+//! another scope, or whose tag fails (an edited cursor), is refused (`None`), never interpreted.
 
 use base64::Engine as _;
 
@@ -134,11 +141,57 @@ const HAS_PASS: u8 = 2;
 const PASS_OVERFLOW: u8 = 4;
 const PASS_MARKER: u8 = 8;
 const FLAGS: u8 = HAS_HEAD | HAS_PASS | PASS_OVERFLOW | PASS_MARKER;
-const CHECK: usize = 4;
+/// The tag's length: a full HMAC-SHA256.
+const TAG: usize = 32;
 
-/// The v4 key text after `v4:`: `base` (the position's earlier key) and `evidence`.
+/// How many signing keys' cursor keys a node keeps accepting after a rotation.
+pub const KEPT_KEYS: usize = 16;
+
+const KEY_LABEL: &[u8] = b"busbar audit-cursor v1";
+const KEY_ID: &[u8] = b"busbar audit-cursor key id";
+
+type CursorKey = std::sync::Arc<busbar_contract::crypto::HmacSha256Key>;
+
+/// The cursor keys, newest first: the one minting, then the ones still accepted.
+static KEYS: std::sync::LazyLock<std::sync::RwLock<Vec<([u8; 32], CursorKey)>>> =
+    std::sync::LazyLock::new(|| {
+        let mut material = [0u8; 32];
+        busbar_contract::crypto::fill(&mut material)
+            .expect("OS randomness for the audit cursor key");
+        std::sync::RwLock::new(vec![derive_key(&material)])
+    });
+
+fn derive_key(material: &[u8]) -> ([u8; 32], CursorKey) {
+    let key = busbar_kernel_identity::caller_ref::derive_hmac_key(material, KEY_LABEL);
+    (key.sign(KEY_ID), std::sync::Arc::new(key))
+}
+
+/// Mint cursors under the key derived from the deployment's signing-key `material` (at boot and
+/// on every reload that installs a signing key); cursors minted under the keys before it stay
+/// accepted while they are among the last [`KEPT_KEYS`].
+pub fn install_key(material: &[u8]) {
+    let (id, key) = derive_key(material);
+    let mut keys = KEYS.write().unwrap_or_else(|e| e.into_inner());
+    if keys.first().is_some_and(|(held, _)| *held == id) {
+        return;
+    }
+    keys.retain(|(held, _)| *held != id);
+    keys.insert(0, (id, key));
+    keys.truncate(KEPT_KEYS);
+}
+
+/// The bytes the tag covers: the scope, length-prefixed, then the body.
+fn tagged(scope: &str, body: &[u8]) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(10 + scope.len() + body.len());
+    put_bytes(&mut msg, scope.as_bytes());
+    msg.extend_from_slice(body);
+    msg
+}
+
+/// The v4 key text after `v4:`: `base` (the position's earlier key) and `evidence`, tagged for
+/// the reader `scope`.
 #[must_use]
-pub fn encode(base: &str, evidence: &CursorEvidence) -> String {
+pub fn encode(base: &str, evidence: &CursorEvidence, scope: &str) -> String {
     let mut out = vec![VERSION];
     put_bytes(&mut out, base.as_bytes());
     put_varint(&mut out, evidence.chains.len() as u64);
@@ -170,21 +223,27 @@ pub fn encode(base: &str, evidence: &CursorEvidence) -> String {
             }
         }
     }
-    let check = Sha256::digest(&out);
-    out.extend_from_slice(&check[..CHECK]);
+    let tag = {
+        let keys = KEYS.read().unwrap_or_else(|e| e.into_inner());
+        keys[0].1.sign(&tagged(scope, &out))
+    };
+    out.extend_from_slice(&tag);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(out)
 }
 
-/// The base key text and evidence [`encode`] wrote; `None` for anything else.
+/// The base key text and evidence [`encode`] wrote for `scope`; `None` for anything else.
 #[must_use]
-pub fn decode(text: &str) -> Option<(String, CursorEvidence)> {
+pub fn decode(text: &str, scope: &str) -> Option<(String, CursorEvidence)> {
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(text)
         .ok()?;
-    let (body, check) = bytes.split_at_checked(bytes.len().checked_sub(CHECK)?)?;
-    if Sha256::digest(body)[..CHECK] != *check {
+    let (body, tag) = bytes.split_at_checked(bytes.len().checked_sub(TAG)?)?;
+    let msg = tagged(scope, body);
+    let keys = KEYS.read().unwrap_or_else(|e| e.into_inner());
+    if !keys.iter().any(|(_, key)| key.verify(&msg, tag).is_ok()) {
         return None;
     }
+    drop(keys);
     let mut at = Reader(body);
     if at.byte()? != VERSION {
         return None;
