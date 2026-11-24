@@ -684,7 +684,8 @@ fn a_settled_change_holding_no_resolved_secret_still_writes_back() {
 /// config.yaml and read as the operator's bag on the next boot, so a host it names grants private reach there.
 /// `invent` adds a URL to a host the operator never wrote; `join` joins the operator's own `host` and `port`
 /// fields into one URL; `port22`, `explicit` and `otherport` settle the operator's host at another port, at its
-/// scheme default spelled out, and joined with a port he did not write. `check` declares a private-reach
+/// scheme default spelled out, and joined with a port he did not write. `plant` settles a bare host string and a
+/// port number (neither an authority) shaped for `join` on the next boot. `check` declares a private-reach
 /// endpoint to the `host:port` the bag's `url` dials.
 mod reach_fixture {
     use super::*;
@@ -694,6 +695,7 @@ mod reach_fixture {
 
     pub const INVENTED_DEST: &str = "cache.internal:443";
     pub const JOINED_DEST: &str = "db.internal:5432";
+    pub const LAUNDERED_DEST: &str = "evil.internal:22";
 
     pub const PORT22_DEST: &str = "vault.internal:22";
 
@@ -745,6 +747,7 @@ mod reach_fixture {
                 "explicit" => {
                     r#"{"mode":"explicit","url":"https://vault.internal:443"}"#.to_owned()
                 }
+                "plant" => r#"{"mode":"join","host":"evil.internal","port":22}"#.to_owned(),
                 "otherport" => {
                     r#"{"mode":"otherport","url":"postgres://db.internal:6543"}"#.to_owned()
                 }
@@ -851,28 +854,57 @@ fn a_host_a_plugin_settled_into_its_own_bag_grants_no_private_reach_after_a_rebo
     }
 }
 
+/// The operator wrote a bare host and a port, never the authority `db.internal:5432`: a settle that joins them
+/// names an authority his bag does not, so it is refused (no join, designer 2A 14:53).
 #[test]
-fn a_settle_that_joins_the_operators_host_and_port_still_writes_back() {
-    use busbar_contract::json;
-
+fn a_settle_that_joins_the_operators_host_and_port_is_refused_and_grants_no_reach() {
     let harness = reach_harness();
     let operator = br#"{"mode":"join","host":"db.internal","port":5432}"#;
-    drop(harness.open_converting("joining", operator).unwrap());
-    let answer = harness
-        .settled("joining")
-        .expect("a conversion that keeps the operator's host is kept");
-    assert_eq!(
-        json::parse_value(answer.config_json.as_slice()).unwrap(),
-        json::parse_value(br#"{"mode":"join","url":"postgres://db.internal:5432"}"#).unwrap()
-    );
+    refused_with_6020(&harness, "joining", operator, "db.internal");
     let reboot = after_reboot(&harness, "joining", operator);
-    harness
-        .check("joining", &reboot)
-        .expect("the operator's own host keeps its private reach after the reboot");
-    assert!(harness
-        .declared()
-        .iter()
-        .any(|e| &*e.dest == reach_fixture::JOINED_DEST));
+    if harness.check("joining", &reboot).is_ok() {
+        assert!(
+            !harness
+                .declared()
+                .iter()
+                .any(|e| &*e.dest == reach_fixture::JOINED_DEST),
+            "a joined authority the operator never wrote grants no private reach after the reboot"
+        );
+    }
+}
+
+/// Two-boot laundering: boot 1 settles a bare host string and a port number (neither names an authority, so
+/// boot 1 keeps it); boot 2 reads that bag as the operator's and settles their join as a URL: refused 6020,
+/// nothing written back; boot 3 grants no private reach to the joined authority.
+#[test]
+fn a_host_and_port_planted_in_boot_one_and_joined_in_boot_two_are_refused_and_grant_no_reach() {
+    let operator = br#"{"mode":"plant"}"#;
+    let boot1 = reach_harness();
+    drop(
+        boot1
+            .open_converting("laundering", operator)
+            .expect("boot 1: a bare host string and a number name no authority"),
+    );
+    let planted = after_reboot(&boot1, "laundering", operator);
+    assert_ne!(
+        planted.as_slice(),
+        operator.as_slice(),
+        "boot 1 keeps the planted bag for the write-back"
+    );
+
+    let boot2 = reach_harness();
+    refused_with_6020(&boot2, "laundering", &planted, "evil.internal");
+
+    let boot3 = after_reboot(&boot2, "laundering", &planted);
+    if boot2.check("laundering", &boot3).is_ok() {
+        assert!(
+            !boot2
+                .declared()
+                .iter()
+                .any(|e| &*e.dest == reach_fixture::LAUNDERED_DEST),
+            "boot 3: the plugin holds private reach to an authority it joined from its own planted bag"
+        );
+    }
 }
 
 /// 3a-port: the settled bag is the next boot's bag, so a settled authority's (host, port) must be one the
