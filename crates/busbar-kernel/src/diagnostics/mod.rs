@@ -968,7 +968,7 @@ diagnostics! {
     APPROVAL_LEDGER_UNREACHABLE_REFUSED = 7091, Plane, Actionable, "approval-ledger-unreachable-refused", "1.6.0", true,
         "Spent-approval ledger unreachable — redemption refused — RETIRED",
         "RETIRED. Nothing emits this code. It reported an approval redemption refused because the shared spent-approval ledger could not be reached.",
-        "Nothing emits this code. A one-time approval is redeemed through the host's records.claim service.";
+        "Nothing emits this code.";
 
     PLANE_CALLLOG_EMPTY_CHAIN = 7092, Plane, Actionable, "plane-calllog-empty-chain", "1.6.0", true,
         "Durable plane call log enumerates a principal with NO records — RETIRED",

@@ -16,7 +16,6 @@ use std::sync::{mpsc, Arc};
 use std::time::Duration;
 const NOT_ADMITTED: &str = "the instance is not admitted";
 const NOT_A_KIND: &str = "not a record kind the instance declared";
-const NO_TTL: &str = "a claim states its time to live";
 const CHAIN_READ_WHOLE: &str = "a chained record kind is read whole, through records.list";
 #[path = "../src/tests/real_store.rs"]
 mod real_store;
@@ -113,13 +112,6 @@ async fn records_refuse_an_instance_the_host_never_admitted() {
         (Outcome::Refused, NOT_ADMITTED),
         "list: {s:?}"
     );
-    let (l, rx) = later();
-    let s = answer(h.records_claim(&c, "tasks", b"k", 1000, l), &rx);
-    assert_eq!(
-        (s.outcome, s.error),
-        (Outcome::Refused, NOT_ADMITTED),
-        "claim: {s:?}"
-    );
 }
 
 fn get(h: &Host, c: &Caller, kind: &str, key: &str) -> Stored {
@@ -136,14 +128,6 @@ fn list(h: &Host, kind: &str, prefix: &str, after: Option<&str>, limit: u32) -> 
         limit,
     };
     answer(h.records_list(&caller("plane"), ask, l), &rx)
-}
-
-fn claim(h: &Host, kind: &str, key: &str, ttl_ms: u64) -> Stored {
-    let (l, rx) = later();
-    answer(
-        h.records_claim(&caller("plane"), kind, key.as_bytes(), ttl_ms, l),
-        &rx,
-    )
 }
 
 fn sight_item(h: &Host, caller: &Caller, counterparty: &str, item: &str, evidence: &str) -> Stored {
@@ -173,8 +157,8 @@ fn row(k: &[u8], v: &str) -> (String, String) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn records_read_the_instances_own_writes_and_claim_once() {
-    use busbar_contract::services::codes::service::{ABSENT, CLAIM_TAKEN, CLAIM_WON, FOUND};
+async fn records_read_the_instances_own_writes() {
+    use busbar_contract::services::codes::service::{ABSENT, FOUND};
     let h = admitted().await;
     let c = caller("plane");
     assert_eq!(get(&h, &c, "tasks", "t/1").value, ABSENT);
@@ -213,18 +197,6 @@ async fn records_read_the_instances_own_writes_and_claim_once() {
     assert_eq!(
         rows(&list(&h, "tasks", "t/", None, 0)),
         [row(b"t/2", "two")]
-    );
-
-    assert_eq!(claim(&h, "tasks", "approval", 1000).value, CLAIM_WON);
-    assert_eq!(claim(&h, "tasks", "approval", 1000).value, CLAIM_TAKEN);
-    assert_eq!(claim(&h, "tasks", "another", 1000).value, CLAIM_WON);
-    let s = claim(&h, "tasks", "never", 0);
-    assert_eq!((s.outcome, s.error), (Outcome::Refused, NO_TTL), "{s:?}");
-    let s = claim(&h, "secrets", "k", 1000);
-    assert_eq!(
-        (s.outcome, s.error),
-        (Outcome::Refused, NOT_A_KIND),
-        "{s:?}"
     );
 }
 
