@@ -381,7 +381,7 @@ fn whole(base: u64, add: i128) -> RecordStoreResult<u64> {
 /// The shared rows' shapes with summed node rows added: the plain row gains every era, the dated
 /// row gains the dated ones under their stored lane names. Nothing is added when no node row
 /// exists, so a shared-only store reads back byte for byte. Only the result is checked.
-fn with_node_sums(
+pub(crate) fn with_node_sums(
     plain: &UsageLedger,
     dated: &UsageLedger,
     sums: &BTreeMap<UsageCell, i128>,

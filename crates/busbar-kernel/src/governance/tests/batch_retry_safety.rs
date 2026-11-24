@@ -61,7 +61,8 @@ use crate::governance::state::ledger_adjust::Adjustment;
 use crate::off_path::governance::correction_candidate::{
     apply_correction_candidate, plan_correction, CorrectionOutcome, OTHER_INTENT,
 };
-use crate::off_path::governance::correction_rows::{read_ledger_cell, NodeCorrectionCells};
+use crate::off_path::governance::correction_cells::NodeCorrectionCells;
+use crate::off_path::governance::correction_rows::read_ledger_cell;
 use crate::off_path::governance::persistence::identity::key_address;
 use crate::off_path::governance::persistence::ledger::receipt_row_address;
 use crate::off_path::governance::persistence::node_cells::{
@@ -630,18 +631,19 @@ async fn verified_lines(store: &CoreStore, node: u64) -> u64 {
         .sequence()
 }
 
-/// What any reader sums, through THE ONE reader (C2 `read_ledger_cell`): the frozen base, every
-/// node's usage rows and every node's correction rows of the bucket-window, the plain view over
-/// all eras (a credit lands on its dated cohort; the fleet total does not care which).
+/// What any reader sums, through THE ONE reader (C2 `read_ledger_cell`): every node's usage rows
+/// and every node's correction rows of the bucket-window (no frozen base here), the plain view
+/// over all eras (a credit lands on its dated cohort; the fleet total does not care which).
 async fn fleet(store: &CoreStore) -> BTreeMap<UsageCell, i128> {
-    let reading = read_ledger_cell(store, BUCKET, WINDOW)
+    let cell = read_ledger_cell(store, BUCKET, WINDOW)
         .await
-        .expect("the bucket reads")
-        .reading()
-        .expect("the bucket sums");
-    assert!(reading.deficits.is_empty(), "no cell sums below zero");
+        .expect("the bucket reads");
+    assert!(
+        cell.reading().expect("the bucket sums").deficits.is_empty(),
+        "no total reads below zero"
+    );
     let mut plain: BTreeMap<UsageCell, i128> = BTreeMap::new();
-    for (mut cell, total) in reading.totals {
+    for (mut cell, total) in cell.node_sums().expect("the rows sum") {
         cell.era = String::new();
         *plain.entry(cell).or_default() += total;
     }

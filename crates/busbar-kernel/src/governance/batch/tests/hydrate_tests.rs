@@ -1249,3 +1249,67 @@ async fn the_cold_read_clamps_once_per_segment_and_own_plus_others_is_the_total(
     );
     assert_eq!(deficits, Deficits::from([(DeficitAt::Segment(undated), 4)]));
 }
+
+/// Ruling M10-REFUND-AFTER-CORRECTION through boot and the cold tick (C2): node 3 corrects node 1's
+/// 5 widgets away (a correction row), then node 1 refunds the same 5 before it read the
+/// correction. Boot hydrate opens (the total reads 0, its deficit noted), the first cold tick
+/// lands ONE +5 repair row in the correction family, a second tick repairs nothing more, and later
+/// usage counts in full. RED until the facade reads the correction rows.
+#[tokio::test]
+async fn the_cold_tick_repairs_a_total_a_correction_and_a_refund_drove_below_zero_once() {
+    use crate::off_path::governance::correction_rows::{read_ledger_cell, NODE_CORRECTION};
+    let cost = cost(1_000);
+    let (bucket, window) = day_bucket(&cost);
+    let widgets = unit_row(&bucket, window, LANE, "widgets", None);
+    let core = crate::real_store::core().await;
+    let mut one = Node::new(1);
+    one.commit(&core, &[(widgets.clone(), 5_000_000)]).await;
+    submit(
+        &core,
+        vec![
+            node_cells::family_put(NODE_CORRECTION, &widgets, 3, -5_000_000).unwrap(),
+            node_cells::family_index_put(NODE_CORRECTION, window).unwrap(),
+        ],
+    )
+    .await;
+    one.commit(&core, &[(widgets.clone(), -5_000_000)]).await;
+
+    let g = gov_over(core.clone()).await;
+    let mut reads = g
+        .hydrate_node_budgets(&cost, 2, NOW)
+        .await
+        .expect("boot never refuses a total below zero");
+    assert_eq!(
+        reads.boot_deficits(),
+        &[BucketDeficits {
+            bucket: bucket.clone(),
+            window,
+            deficits: Deficits::from([(usage_at(false, LANE, widgets_unit()), 5_000_000)]),
+        }]
+    );
+    g.cold_read_tick(&mut reads, ColdReadPolicy::default(), |_, _| true, NOW)
+        .await;
+    let repaired = read_ledger_cell(&core, &bucket, window).await.unwrap();
+    assert!(repaired.reading().unwrap().deficits.is_empty(), "repaired");
+    let rows: Vec<(u64, i128)> = repaired
+        .corrections
+        .iter()
+        .map(|row| (row.node, row.total))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![(2, 5_000_000), (3, -5_000_000)],
+        "one +5 repair row"
+    );
+    g.cold_read_tick(&mut reads, ColdReadPolicy::default(), |_, _| true, NOW)
+        .await;
+    let again = read_ledger_cell(&core, &bucket, window).await.unwrap();
+    assert_eq!(again.corrections.len(), 2, "repaired once");
+    one.commit(&core, &[(widgets.clone(), 4_000_000)]).await;
+    let totals = bucket_totals(&core, &bucket, window).await.unwrap();
+    assert_eq!(
+        totals.plain.lanes,
+        vec![lane(LANE, &[("widgets", 4_000_000)])]
+    );
+    assert!(totals.deficits.is_empty());
+}
