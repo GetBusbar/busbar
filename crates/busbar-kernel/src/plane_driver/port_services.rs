@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_abi::plane::{P_END, P_HEAD};
 
 use super::plane_judge::PlaneJudge;
 use super::port_channels::Held;
@@ -81,20 +82,45 @@ pub trait UsageObservations: Send + Sync + 'static {
 }
 
 /// A media session's bridge, held by the plane session under its exchange: dropping it closes the media session.
-/// The flows it carries to and from the plane (FROM_CLIENT pieces, EX_MSG back) are the media pump's, not this
-/// holder's: a message sent through it is refused.
+/// It carries the session's flows: an EX_MSG on the exchange goes to the leg on its stream ([`Held::carry`]), and
+/// the leg's pieces (each stream's core-written P_HEAD, its messages, its end) come back on the exchange,
+/// FROM_CLIENT for an accepted leg and FROM_UPSTREAM for a dialled one ([`Held::recv`]). A message of the leg on a
+/// stream whose head this holder has not delivered (none yet, or the stream already ended) is never delivered.
 pub struct MediaHeld {
     bridge: MediaBridge,
+    /// The streams whose P_HEAD reached the plane and whose P_END has not: the only ones a message is delivered on.
+    headed: foldhash::HashSet<u64>,
 }
 
 impl MediaHeld {
     #[must_use]
     pub fn new(bridge: MediaBridge) -> Self {
-        Self { bridge }
+        Self {
+            bridge,
+            headed: foldhash::HashSet::default(),
+        }
+    }
+
+    /// Whether the leg's piece `flags` + `bytes` may reach the plane, updating the headed streams: a P_HEAD opens
+    /// its stream (once), a message needs an open one, a P_END needs one and closes it. A piece too short to name
+    /// its stream (8 bytes LE) never does.
+    fn delivers(&mut self, flags: u32, bytes: &[u8]) -> bool {
+        let Some(id) = bytes.first_chunk::<8>() else {
+            return false;
+        };
+        let stream = u64::from_le_bytes(*id);
+        if flags & P_HEAD != 0 {
+            return self.headed.insert(stream);
+        }
+        if flags & P_END != 0 {
+            return self.headed.remove(&stream);
+        }
+        self.headed.contains(&stream)
     }
 }
 
 impl Held for MediaHeld {
+    /// A media session has no channel: a message without its stream is refused ([`Held::carry`] carries).
     fn send<'a>(
         &'a mut self,
         _message: &'a [u8],
@@ -103,8 +129,25 @@ impl Held for MediaHeld {
         Box::pin(std::future::ready(Err(RecordsDenied::Invalid)))
     }
 
+    fn carry<'a>(
+        &'a mut self,
+        message: &'a [u8],
+        stream: u64,
+        flags: u32,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        self.bridge.send(stream, flags, message)
+    }
+
     fn ready(&mut self, _tail: &[u8]) -> Result<(), RecordsDenied> {
         Ok(())
+    }
+
+    fn rendezvous(&self) -> bool {
+        true
+    }
+
+    fn stream_kind(&self, stream: u64) -> Option<u32> {
+        self.bridge.stream_kind(stream)
     }
 
     fn remote<'a>(&'a mut self, description: &'a str) -> BoxFut<'a, Result<(), RecordsDenied>> {
@@ -115,10 +158,26 @@ impl Held for MediaHeld {
         self.bridge.refusal()
     }
 
+    /// The leg's next piece the plane may see; `Ended` once the session has closed. Cancel safe: a piece is taken
+    /// from the leg only when its `next` returns it, and judged and returned with no await between.
     fn recv(&mut self) -> BoxFut<'_, Option<ChannelMsg>> {
         Box::pin(async move {
-            self.bridge.closed().await;
-            Some(ChannelMsg::Ended)
+            loop {
+                let Some((from, piece)) = self.bridge.next().await else {
+                    return Some(ChannelMsg::Ended);
+                };
+                if self.delivers(piece.flags, &piece.bytes) {
+                    return Some(ChannelMsg::Piece {
+                        from,
+                        flags: piece.flags,
+                        bytes: piece.bytes.into(),
+                    });
+                }
+                tracing::debug!(
+                    flags = piece.flags,
+                    "a media piece on a stream with no head was not delivered"
+                );
+            }
         })
     }
 }

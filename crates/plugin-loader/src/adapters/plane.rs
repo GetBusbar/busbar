@@ -1485,7 +1485,15 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         }
         t::EX_MSG => {
             let (m, bytes) = rec.pod_tail::<p::ExMsg>()?;
-            check(m.flags & !(MSG_BITS | p::MSG_ASK) == 0)?;
+            check(m.flags & !(MSG_BITS | p::MSG_ASK | p::MSG_FLUSH | p::MSG_PACED) == 0)?;
+            // D-MEDIA-GENERIC-PATH: a flush is its flags word alone with no payload; a paced frame is a text or
+            // binary frame, never an ask. Whether the stream is a media stream of a rendezvous exchange is core's
+            // to judge (the kernel's write of EX_MSG: FAULT anywhere else).
+            check(m.flags & p::MSG_FLUSH == 0 || (m.flags == p::MSG_FLUSH && bytes.is_empty()))?;
+            check(
+                m.flags & p::MSG_PACED == 0
+                    || (m.flags & p::MSG_ASK == 0 && m.flags & (p::MSG_TEXT | p::MSG_BINARY) != 0),
+            )?;
             PlaneOut::ExMsg {
                 exchange: m.exchange,
                 flags: m.flags,
