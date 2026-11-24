@@ -140,7 +140,8 @@ pub trait SecretResolve: Send + Sync {
 }
 
 /// How a secret plugin refused a `resolve`: the `abi::secret::ERROR_KIND_*` code its answer carried
-/// and the operator-facing text (never secret material; the host passes it through verbatim).
+/// and the source's own text. That text is free text a plugin authored: the kernel's secret resolver
+/// (`config/secret.rs`) never relays a plugin's text into a boot/apply error (SA-14); the kind survives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretRefused {
     /// One of `abi::secret::ERROR_KIND_*`; `ERROR_KIND_INTERNAL` when the plugin faulted or timed
