@@ -194,7 +194,7 @@ fn yaml_key(name: &str) -> String {
         .ok()
         .map(|text| text.trim_end_matches('\n').to_owned())
         .filter(|text| !text.is_empty() && !text.contains('\n'))
-        .or_else(|| serde_json::to_string(name).ok())
+        .or_else(|| busbar_contract::json::to_string(name).ok())
         .unwrap_or_else(|| String::from("\"\""))
 }
 
