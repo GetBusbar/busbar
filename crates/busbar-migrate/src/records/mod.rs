@@ -631,6 +631,73 @@ fn pass(store: &dyn RecordStore, legacy: Option<&LegacyColumns<'_>>) -> Result<S
     Ok(found)
 }
 
+/// EVERY 1.5.5 COUNT COLUMN THAT HOLDS A COUNT HAS ITS CLASS (BREAKING-RELEASE, money): a read-only
+/// pass over IMPORT, made by the converting seam before anything is written. Each usage and metering
+/// row of the 1.5.5 fixed layout carries its counts in the four fixed columns ([`units::columns`]),
+/// and each count lands under the class the admitted plane's map (`legacy`, its `D_LEGACY_CLASS`)
+/// names for its column. A column holding a count that the map names no class for (or with no map
+/// at all) refuses CONFIG naming every such column: a count is never carried under a class core
+/// picked and never dropped. A map naming every column passes without a scan.
+///
+/// # Errors
+/// CONFIG naming the columns; UNKNOWN for a row 1.5.5 could not have returned; STORE.
+pub fn require_column_classes(
+    store: &dyn RecordStore,
+    legacy: Option<&LegacyColumns<'_>>,
+) -> Result<(), Refusal> {
+    let named = |column: &str| {
+        legacy.is_some_and(|map| map.columns.iter().any(|(from, _)| *from == column))
+    };
+    if units::columns(&Units::default())
+        .into_iter()
+        .all(|(column, _)| named(column))
+    {
+        return Ok(());
+    }
+    let mut unnamed: Vec<&'static str> = Vec::new();
+    let mut note = |counts: &Units| {
+        for (column, count) in units::columns(counts) {
+            if count != 0 && !named(column) && !unnamed.contains(&column) {
+                unnamed.push(column);
+            }
+        }
+    };
+    scan_all(store, |key, value| {
+        if key == SUMMARY_KEY || cells::tag_of(key) == Some(ROW) || !is_row(key) {
+            return Ok(());
+        }
+        match convert::row(key, value, None, None)?.native {
+            Native::Metering(row) => note(&row.units),
+            Native::Usage(cell) => cell.lanes.iter().for_each(|(_, lane)| note(lane)),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    if unnamed.is_empty() {
+        return Ok(());
+    }
+    let columns = unnamed
+        .iter()
+        .map(|column| format!("`{column}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(Refusal::Config(match legacy {
+        Some(map) => format!(
+            "the 1.5.5 ledger holds counts in {columns}, and the admitted plane `{}` declares no \
+             class for them (`D_LEGACY_CLASS`), so they cannot move and are never dropped or \
+             guessed; nothing was written",
+            map.term
+        ),
+        None => format!(
+            "the 1.5.5 ledger holds counts in {columns}, and no admitted plane declares a class for \
+             them (`D_LEGACY_CLASS`): the plane that served the 1.5.5 lanes is not admitted to this \
+             binary, so these counts cannot move and are never dropped or guessed. Admit that plane \
+             (a build that links it, or its signed image in the plugins directory under a current \
+             `plugins:` block), then boot again; nothing was written"
+        ),
+    }))
+}
+
 /// THE RECORDS STEP (§3 4a, §6) for a store whose records are all in the 1.5.5 fixed layout:
 /// [`run_with`] with no plane map.
 ///
