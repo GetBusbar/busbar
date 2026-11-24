@@ -45,7 +45,7 @@
       {
         "name": "usage",
         "cmd": "curl -s -H \"Authorization: Bearer $BUSBAR_ADMIN_TOKEN\" \\\n  http://127.0.0.1:8081/api/v1/admin/groups/demo/usage | jq .",
-        "out": "{\n  \"group\": \"demo\",\n  \"enabled\": true,\n  \"buckets\": [\n    { \"window\": \"minute\", \"requests\": 1, \"tokens\": 34, \"spend_cents\": 0, \"requests_cap\": 2 }\n  ],\n  \"as_of\": 1787255822\n}"
+        "out": "{\n  \"group\": \"demo\",\n  \"enabled\": true,\n  \"buckets\": [\n    { \"window\": \"minute\", \"requests\": 1, \"units\": [{ \"unit\": \"tokens\", \"count\": 34 }], \"spend_cents\": 0, \"requests_cap\": 2, \"unit_caps\": [] }\n  ],\n  \"as_of\": 1787255822\n}"
       },
       {
         "name": "deny-loop",
