@@ -135,17 +135,6 @@ pub const DISTRUST_CHANGED: u64 = 5;
 /// The item was never sighted at this counterparty: an unknown item (a 404's case).
 pub const DISTRUST_UNKNOWN_ITEM: u64 = 6;
 
-/// `trust.state`'s value: sighted (or declared) and never approved, or revoked: refused.
-pub const KEY_NEW: u64 = 1;
-/// `trust.state`'s value: approved, and its last sighting is what was approved.
-pub const KEY_SAME: u64 = 2;
-/// `trust.state`'s value: approved, and its last sighting moved from it: refused until re-approved.
-pub const KEY_DRIFTED: u64 = 3;
-/// `trust.state`'s value: quarantined: refused until re-approved (or its pin is seen again).
-pub const KEY_QUARANTINED: u64 = 4;
-/// `trust.state`'s value: approved, and not sighted since.
-pub const KEY_APPROVED: u64 = 5;
-
 /// `trust.verify` verdict: a signature verified against the root key.
 pub const SIGNED_VERIFIED: u64 = 0;
 /// `trust.verify` verdict: the document carries no signature.
@@ -185,42 +174,6 @@ pub const DISK_OPEN_FAILED: u64 = 1;
 /// A FAILED `disk.append`'s `ServiceOut::value`: the file opened, and writing the bytes failed.
 pub const DISK_APPEND_FAILED: u64 = 2;
 
-/// One request's unit, as the kernel binds it at the ABI (#74): minted on the request's first
-/// crossing, verified on every later one.
-///
-/// The kernel mints it on the request's first `auth.call` (or at `unit.hand_in` for a
-/// line whose auth is `none`), before any verdict, and the transport hands it back on every later
-/// crossing of that request. `mac` is the kernel's keyed MAC over (the request's own kernel secret,
-/// generation, owner, line, `id`): a unit replayed from another request, presented by another owner
-/// or for another line is REFUSED. All zero ([`UnitRef::NONE`]) = no unit yet.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct UnitRef {
-    /// The unit.
-    pub id: u64,
-    /// The kernel's MAC over (request secret, generation, owner, line, `id`).
-    pub mac: u64,
-}
-
-impl std::fmt::Debug for UnitRef {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("UnitRef")
-            .field("id", &self.id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl UnitRef {
-    /// No unit yet.
-    pub const NONE: Self = Self { id: 0, mac: 0 };
-
-    /// Whether this names no unit.
-    #[must_use]
-    pub const fn is_none(self) -> bool {
-        self.id == 0
-    }
-}
-
 /// [`HeadView::scheme`]: not declared. Refused off the peer point; never read as plain.
 pub const SCHEME_UNDECLARED: u8 = 0;
 
@@ -228,11 +181,6 @@ pub const SCHEME_UNDECLARED: u8 = 0;
 pub const REFUSE_STOPPED: u32 = 4;
 /// [`UnitRefuseIn::cause`]: `unit.hand_in` answered stop.
 pub const REFUSE_CHECK_FAILED: u32 = 5;
-
-/// `ticket.take`: the unit was admitted by a key, not a ticket; nothing is written.
-pub const TICKET_NONE: u64 = 0;
-/// `ticket.take`: the record of the ticket that admitted the unit, written once.
-pub const TICKET_TAKEN: u64 = 1;
 
 /// A REFUSED `ticket.mint`'s code: no ticket is minted, for a reason the reason text gives.
 pub const TICKET_REFUSED_OTHER: u32 = 0;
@@ -279,14 +227,3 @@ pub const OUTBOUND_REVOKE: u32 = 3;
 pub const OUTBOUND_PREPARE: u32 = 4;
 /// Publish a reusable sealed request body in host-held connection custody.
 pub const OUTBOUND_PUBLISH_BODY: u32 = 5;
-
-#[cfg(test)]
-mod handle_debug_tests {
-    use super::UnitRef;
-
-    #[test]
-    fn handles_format_only_the_identifier() {
-        let unit = UnitRef { id: 12, mac: 345 };
-        assert_eq!(format!("{unit:?}"), "UnitRef { id: 12, .. }");
-    }
-}
