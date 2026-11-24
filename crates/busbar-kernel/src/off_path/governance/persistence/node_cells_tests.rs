@@ -540,6 +540,28 @@ async fn metering_rows_are_per_node_and_readers_sum_them() {
     assert_eq!(read.own(2)[&widgets_row], 2);
 }
 
+/// B2E (a held session's signed remainder): a node's metering row may hold a negative class; it
+/// round-trips and the reader's total over a frozen base is exact (`checked_total`).
+#[tokio::test]
+async fn a_negative_metering_class_round_trips_and_the_reader_total_is_exact() {
+    let (_backend, store) = fixture().await;
+    let day = 1_763_942_400;
+    let widgets_row = meter(day, "widgets");
+    let write = node_cell_puts(3, [(&widgets_row, -3_000_000i128)], &BTreeMap::new()).unwrap();
+    assert!(commit(&store, Vec::new(), write.mutations).await.unwrap());
+    let read = read_metering(&store, day).await.unwrap();
+    assert_eq!(read.own(3)[&widgets_row], -3_000_000);
+    let node = read.node_sums().unwrap()[&widgets_row];
+    assert_eq!(node, -3_000_000);
+    assert_eq!(
+        checked_total(&[10_000_000, node]).unwrap(),
+        Total {
+            value: 7_000_000,
+            deficit: 0
+        }
+    );
+}
+
 #[test]
 fn the_usage_horizon_keeps_the_lifetime_window_and_current_windows() {
     assert!(!expired(0, u64::MAX));
