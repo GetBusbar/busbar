@@ -57,7 +57,7 @@ pub struct HookStageProjection<'a> {
 }
 
 /// The request projection sent to a hook. THE CONTRACT: a **default bucket** of shape/metadata
-/// signals is ALWAYS present (pool, protocol, counts, sizes, stream, max_tokens; plus every
+/// signals is ALWAYS present (pool, protocol, counts, sizes, stream, output cap; plus every
 /// candidate's metadata + live signals in `HookCandidate`) — nothing sensitive. On top of that, at
 /// most **two access-gated SECURITY fields** ride the projection, each opted in per hook by an
 /// explicit grant:
