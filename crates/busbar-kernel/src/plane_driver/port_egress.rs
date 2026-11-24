@@ -182,9 +182,10 @@ pub struct LaneBreaker<'s> {
     /// While suppressed: the reason the member's last stated hard-down gave, in the plane's own
     /// words; `None` while not suppressed or when no hard-down stated one.
     pub reason: Option<String>,
-    /// The member's last dial was refused as not trusted (its far end's key moved from its pin, or its
-    /// certificate does not name the host), in words naming the trigger: `None` once a far end of it
-    /// answered again, or while none was refused. Never a suppression: the member stays usable.
+    /// The member is on its not-trusted hold (its far end's key moved from its pin, its certificate does
+    /// not name the host, or it chains to no root the destination trusts), in words naming the trigger:
+    /// `None` once a re-dial verified and lifted the hold, or while none was placed. The hold is a
+    /// suppression of its own reason: the lane is not usable while it stands, and it closes itself.
     pub untrusted: Option<String>,
 }
 
@@ -1870,7 +1871,11 @@ impl PortUpstream for PortEgress {
                         ),
                         reason: suppressed_since
                             .and_then(|_| breaker.hard_down_reason(member.destination)),
-                        untrusted: self.egress.telemetry.untrusted_reason(member.destination),
+                        // Named while the member's not-trusted hold stands: the breaker's one fact.
+                        untrusted: breaker
+                            .held_untrusted(set.as_str(), member.destination)
+                            .then(|| self.egress.telemetry.untrusted_reason(member.destination))
+                            .flatten(),
                     },
                     reported,
                 );

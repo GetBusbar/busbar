@@ -188,12 +188,18 @@ breaker counts. Three triggers raise it:
   before the pin), and what a chain whose intermediate the far end does not send looks like.
 
 Any of them may be an interception, so it must never look like an outage, and it never trips the breaker.
-The member is not charged and records no transient failure, so the lane stays `usable` and every
-request dials and checks it again. The walk moves on to another member, which may still serve. When
-every member the walk tried was refused as not trusted, the caller gets **`403`**, refusal `R_NOT_TRUSTED` (the text is "the counterparty
+The member is not charged and records no transient failure. It is put on its own self-closing
+**not-trusted hold** instead (reason word `untrusted`): the pool passes it over for the breaker's own
+cooldown (`base_cooldown_secs`, doubling on each repeat up to `max_cooldown_secs`; the defaults where
+no `breaker:` block grades the pool), then one request re-dials it. A re-dial that verifies lifts the
+hold; one refused again holds it again, longer. A wrong certificate so costs one handshake per
+cooldown, not one per request. The hold is never a fault: it trips nothing, counts no error, and a
+pool that has not met the far end dials it on its own (and is held in turn). The walk moves on to
+another member, which may still serve. When every member the walk tried was refused as not trusted,
+or is held out as not trusted, the caller gets **`403`**, refusal `R_NOT_TRUSTED` (the text is "the counterparty
 is not trusted", the unit's reason is `untrusted`), with no `Retry-After`, because a retry meets the
-same far end. When the walk also met a member that failed for another reason (it was down, timed
-out, refused the connection) and none served, the caller gets the ordinary `503` with its usual
+same far end. When the walk also met a member that failed for another reason (it was down or passed over with its breaker
+open, timed out, refused the connection) and none served, the caller gets the ordinary `503` with its usual
 `Retry-After`; the not-trusted member is still audited and counted, and still not charged. Without
 this rule the caller would get a `503` "no upstream is available", and once
 the breaker opened that `503` would hide the cause.
@@ -211,8 +217,9 @@ The operator sees:
   word of the plane, the same one `busbar_failovers_total` carries), which is worth alerting on at
   any increase, plus `busbar_failovers_total{reason="untrusted"}`;
 - the lane's `/stats` `dead_reason` reading `untrusted (<trigger>): <the handshake's words>` while the
-  refusal stands. It clears once a far end of the member answers again. `dead` stays `false` and
-  `usable` stays `true`.
+  hold stands, with `usable: false`, `breaker_state: "open"` and the hold's `cooldown_remaining_s`.
+  It clears when a re-dial verifies. `dead` stays `false`, and the reason is never
+  `upstream hard-down`.
 
 Other certificate failures, such as an expired or not-yet-valid certificate or a CA certificate served
 as the leaf, are ordinary connection-security failures of the destination and are handled as

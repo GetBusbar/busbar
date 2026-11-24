@@ -54,7 +54,7 @@ Per-lane fields:
 | `client_fault` | Lifetime 4xx responses attributed to callers (not counted against breaker). |
 | `usable` | `true` if the lane is Closed or HalfOpen in any cell. |
 | `dead` | `true` if permanently dead (restart to clear). An auth or billing hard-down recovers on a probe, so it never sets this. |
-| `dead_reason` | A served lane with a reported hard-down shows `"upstream hard-down"` while unusable. Lanes outside the serving breaker use the lane store's reason, which is empty by default. While a member's last dial was refused as not trusted (its key moved from its pin, or its certificate does not name the host) and the lane is not hard-down, it shows `untrusted (<trigger>): <the handshake's words>`, even though the lane stays `usable`; it clears once a far end of the member answers again. |
+| `dead_reason` | A served lane with a reported hard-down shows `"upstream hard-down"` while unusable. Lanes outside the serving breaker use the lane store's reason, which is empty by default. While a member is on its not-trusted hold (its key moved from its pin, its certificate does not name the host, or it chains to no root the destination trusts) and the lane is not hard-down, it shows `untrusted (<trigger>): <the handshake's words>` (the hold's own reason word, `untrusted`); the lane is not `usable` while the hold stands, and it clears when a re-dial after the hold's cooldown verifies. |
 | `cooldown_remaining_s` | Worst-case cooldown remaining across all cells (0 if Closed). |
 | `streak` | Current consecutive failure streak (worst across cells). |
 | `budget` | Remaining `max_requests` lifetime budget (`-1` = unlimited). |
