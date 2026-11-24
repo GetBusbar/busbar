@@ -45,16 +45,16 @@ fn arrival_record() -> busbar_contract::caps::ArrivalRecord {
 fn audit_facts() -> busbar_contract::caps::AuditFacts {
     busbar_contract::caps::AuditFacts {
         op_class: busbar_contract::caps::OpClassId::new("fixture"),
-        finish: busbar_contract::FinishClass::Complete,
+        finish: busbar_contract::unit::FinishClass::Complete,
     }
 }
 
 fn encoded_frame() -> EncodedFrame {
     EncodedFrame {
-        direction: busbar_contract::Direction::Outbound,
-        stream: busbar_contract::StreamId(0),
+        direction: busbar_contract::wire::Direction::Outbound,
+        stream: busbar_contract::ids::StreamId(0),
         bytes: busbar_contract::SlabBytes::new(std::sync::Arc::from(&b""[..])),
-        meta: busbar_contract::FrameMeta::default(),
+        meta: busbar_contract::wire::FrameMeta::default(),
     }
 }
 

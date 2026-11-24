@@ -1261,7 +1261,7 @@ fn the_audit_doors_seal_the_resolved_class_and_append_to_no_ring() {
     walk.principal = Some(PrincipalId::new(AN_IDENTIFIED_OPERATOR));
     let facts = audit(&walk, &Outcome::Completed);
     assert_eq!(facts.op_class, resolved.op_class());
-    assert_eq!(facts.finish, busbar_contract::FinishClass::Complete);
+    assert_eq!(facts.finish, busbar_contract::unit::FinishClass::Complete);
 
     let walk = a_bound_unit(a_request());
     let read = walk
@@ -1289,7 +1289,7 @@ fn the_audit_doors_seal_the_resolved_class_and_append_to_no_ring() {
             ),
         );
         assert_eq!(facts.op_class, resolved.op_class());
-        assert_eq!(facts.finish, busbar_contract::FinishClass::Error);
+        assert_eq!(facts.finish, busbar_contract::unit::FinishClass::Error);
     }
 }
 
@@ -1874,8 +1874,8 @@ fn an_unresolved_unit_is_sealed_by_the_method_it_asked_with() {
         busbar_contract::caps::StepName::Decode,
         ReasonCode::DecodeFailed,
     );
-    let read = busbar_contract::OpClassId::new(OP_UNRESOLVED_READ);
-    let write = busbar_contract::OpClassId::new(OP_UNRESOLVED_WRITE);
+    let read = busbar_contract::ids::OpClassId::new(OP_UNRESOLVED_READ);
+    let write = busbar_contract::ids::OpClassId::new(OP_UNRESOLVED_WRITE);
 
     for method in ["GET", "HEAD", "head"] {
         assert_eq!(
@@ -1896,7 +1896,7 @@ fn an_unresolved_unit_is_sealed_by_the_method_it_asked_with() {
     );
     assert_eq!(
         unresolved_facts(None, refused).finish,
-        busbar_contract::FinishClass::Error
+        busbar_contract::unit::FinishClass::Error
     );
 }
 
@@ -1922,10 +1922,10 @@ fn the_refused_door_seals_the_refusal_that_happened() {
     );
     assert_eq!(
         facts.op_class,
-        busbar_contract::OpClassId::new(OP_UNRESOLVED_WRITE),
+        busbar_contract::ids::OpClassId::new(OP_UNRESOLVED_WRITE),
         "the DELETE it asked with, not the read it used to be sealed as"
     );
-    assert_eq!(facts.finish, busbar_contract::FinishClass::Error);
+    assert_eq!(facts.finish, busbar_contract::unit::FinishClass::Error);
 }
 
 const A_DAY: u64 = 1_767_225_600;

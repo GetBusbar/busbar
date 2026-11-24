@@ -241,7 +241,7 @@ pub fn migration_metering(
 fn empty_meter(d: &MeteringDelta) -> MeteringRow {
     MeteringRow {
         pricing: d.pricing.as_ref().map(|pricing| pricing.zeroed()),
-        scale: busbar_contract::COUNT_SCALE,
+        scale: busbar_contract::count::COUNT_SCALE,
         key_id: d.key_id.clone(),
         lane: d.lane.clone(),
         provider: d.provider.clone(),

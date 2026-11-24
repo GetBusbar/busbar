@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use busbar_contract::caps::{Audit, AuditFacts, Exit, Grant, OriginKind, Outcome, Pass, UnitKey};
 use busbar_contract::records::VirtualKey;
-use busbar_contract::FinishClass;
+use busbar_contract::unit::FinishClass;
 
 use super::{Kernel, UnitCtx};
 use crate::host_services::InvocationContext;

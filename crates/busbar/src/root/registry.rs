@@ -32,7 +32,7 @@ pub(crate) enum BootRefusal {
     /// Two planes of one kind declare one key.
     DuplicateKey {
         /// The kind they both are.
-        kind: busbar_contract::Kind,
+        kind: busbar_contract::plugin::Kind,
         /// The key they both declare.
         key: &'static str,
     },

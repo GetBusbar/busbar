@@ -10,7 +10,7 @@ use busbar_contract::caps::{
     Audit, Grant, OpClassId, OriginKind, Outcome, Pass, PrincipalId, VerifiedDestination,
 };
 use busbar_contract::kept::Text;
-use busbar_contract::{LaneId, UnitKey};
+use busbar_contract::{ids::LaneId, UnitKey};
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 #[path = "plane_node/retire_queue.rs"]
 mod retire_queue;
@@ -1958,12 +1958,12 @@ impl Sealing {
     }
 }
 
-pub(crate) fn audit_finish(finish: busbar_contract::FinishClass) -> RecordFinish {
+pub(crate) fn audit_finish(finish: busbar_contract::unit::FinishClass) -> RecordFinish {
     match finish {
-        busbar_contract::FinishClass::Complete => RecordFinish::Complete,
-        busbar_contract::FinishClass::TurnComplete => RecordFinish::TurnComplete,
-        busbar_contract::FinishClass::Partial => RecordFinish::Partial,
-        busbar_contract::FinishClass::Error => RecordFinish::Error,
+        busbar_contract::unit::FinishClass::Complete => RecordFinish::Complete,
+        busbar_contract::unit::FinishClass::TurnComplete => RecordFinish::TurnComplete,
+        busbar_contract::unit::FinishClass::Partial => RecordFinish::Partial,
+        busbar_contract::unit::FinishClass::Error => RecordFinish::Error,
     }
 }
 

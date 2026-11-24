@@ -43,7 +43,7 @@ impl Default for Generation {
     }
 }
 
-pub use busbar_contract::Claim;
+pub use busbar_contract::grammar::Claim;
 
 /// A claim as the registry holds it: the plane's words, and which plane said them.
 #[derive(Debug, Clone, PartialEq, Eq)]

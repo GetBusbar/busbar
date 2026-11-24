@@ -55,7 +55,7 @@ impl SecretDigest {
 
     /// Whether `stored` (32 bytes read back from a durable record) is this digest, in constant time.
     pub(crate) fn matches(&self, stored: &[u8; 32]) -> bool {
-        busbar_contract::constant_time_eq(&self.0, stored)
+        busbar_contract::redacted::constant_time_eq(&self.0, stored)
     }
 }
 
@@ -67,7 +67,7 @@ impl std::fmt::Debug for SecretDigest {
 
 impl PartialEq for SecretDigest {
     fn eq(&self, other: &Self) -> bool {
-        busbar_contract::constant_time_eq(&self.0, &other.0)
+        busbar_contract::redacted::constant_time_eq(&self.0, &other.0)
     }
 }
 

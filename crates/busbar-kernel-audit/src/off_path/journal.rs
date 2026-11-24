@@ -514,7 +514,7 @@ fn read_delegate_tail(r: &mut Reader<'_>, billing: bool) -> Option<crate::record
 }
 
 fn read_source(r: &mut Reader<'_>) -> Option<QuantitySource> {
-    use busbar_contract::ClassDirection;
+    use busbar_contract::ids::ClassDirection;
     Some(match r.num()? {
         0 => QuantitySource::Count,
         1 => QuantitySource::TransportUnits,

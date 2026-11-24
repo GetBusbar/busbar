@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_contract::{
-    ClientMode, DestinationFacts, LaneId, OpClassId, RecordSchemaId, StreamId, UpstreamAddress,
-    UpstreamIdx, VerifiedDestination,
+    dest::ClientMode, dest::DestinationFacts, dest::UpstreamAddress, dest::VerifiedDestination,
+    ids::LaneId, ids::OpClassId, ids::RecordSchemaId, ids::StreamId, ids::UpstreamIdx,
 };
 
 fn lane() -> LaneId {

@@ -6,10 +6,10 @@
 use crate::caps::capability::Consumption;
 use crate::caps::step::MeterClassId;
 use crate::caps::token::Grant;
-use crate::ClassDirection;
+use crate::ids::ClassDirection;
 
 /// The most lines one unit's usage report may carry. The journal record enforces this bound.
-pub use crate::MAX_USAGE_LINES;
+pub use crate::bounded::MAX_USAGE_LINES;
 
 /// Where in a decoded payload a locator found its value.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

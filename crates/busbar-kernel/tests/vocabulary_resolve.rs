@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_contract::MeterClassId;
+use busbar_contract::ids::MeterClassId;
 use busbar_kernel::Registration;
 
 #[test]

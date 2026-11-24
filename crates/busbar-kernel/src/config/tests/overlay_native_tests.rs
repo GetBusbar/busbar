@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[test]
 fn migration_rows_stream_bounded_current_chunks_before_manifest() {
     let doc = OverlayDoc {
-        deleted: vec!["x".repeat(busbar_contract::MAX_RECORD_BYTES + 17)],
+        deleted: vec!["x".repeat(busbar_contract::bounded::MAX_RECORD_BYTES + 17)],
         ..Default::default()
     };
     let bytes = Secret::new(serde_json::to_vec(&doc.authoring(&crate::seal::acquire())).unwrap());
@@ -22,7 +22,7 @@ fn migration_rows_stream_bounded_current_chunks_before_manifest() {
     let chunks = bytes
         .expose(&seal)
         .len()
-        .div_ceil(busbar_contract::MAX_RECORD_BYTES);
+        .div_ceil(busbar_contract::bounded::MAX_RECORD_BYTES);
     for index in 0..chunks {
         let (address, chunk) = rows.next().unwrap().unwrap();
         assert_eq!(
@@ -35,7 +35,7 @@ fn migration_rows_stream_bounded_current_chunks_before_manifest() {
             )
             .unwrap()
         );
-        assert!(chunk.expose(&seal).len() <= busbar_contract::MAX_RECORD_BYTES);
+        assert!(chunk.expose(&seal).len() <= busbar_contract::bounded::MAX_RECORD_BYTES);
         assembled.extend_from_slice(chunk.expose(&seal));
     }
     assert_eq!(&assembled, bytes.expose(&seal));
