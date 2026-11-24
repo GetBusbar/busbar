@@ -801,8 +801,8 @@ impl GovState {
 
     /// The metering row of [`Self::record_session_returned`]: the identity
     /// [`Self::meter_classes`] files the session's classes under, given the negative classes
-    /// (`MeterCounts::try_merge_session_units`). The pending row is a delta: it may net below zero
-    /// when the published part was already written; a row that nets to nothing is dropped.
+    /// (`MeterCounts::try_merge_session_units`). The pending row nets only what it still holds
+    /// (today's flusher refuses a negative class); a row that nets to nothing is dropped.
     fn meter_session_returned(
         &self,
         key: &VirtualKey,
@@ -828,23 +828,47 @@ impl GovState {
             .shard_for(&key.id)
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        match map.get_mut(&identity) {
-            Some(row) => {
-                row.try_merge_session_units(returned)?;
+        // Today's flusher refuses a negative class (`metering_flush::metering_chunk`), so the
+        // pending row only nets what it still holds: never below zero. What it cannot net (the
+        // running rows were already written) is counted with the clamps; the tail below still
+        // returns all of it (the cold path's committed rows hold what it returns).
+        let mut netted: BTreeMap<String, Count> = BTreeMap::new();
+        let mut clamped = 0usize;
+        let row = map.get_mut(&identity);
+        for (class, n) in returned {
+            let want = Count::ZERO.checked_sub(*n)?;
+            let held = row
+                .as_ref()
+                .and_then(|row| row.usage_units.get(class))
+                .map_or(Count::ZERO, |held| (*held).max(Count::ZERO));
+            let take = want.min(held);
+            if take < want {
+                clamped += 1;
+            }
+            if !take.is_zero() {
+                netted.insert(class.clone(), Count::ZERO.checked_sub(take)?);
+            }
+        }
+        if let Some(row) = row {
+            if !netted.is_empty() {
+                row.try_merge_session_units(&netted)?;
                 if row.is_zero() {
                     map.remove(&identity);
                 }
             }
-            None => {
-                if map.len() >= MAX_PENDING_METERING_PER_SHARD {
-                    return Err(CountError::OutOfRange);
-                }
-                let mut row = MeterCounts::default();
-                row.try_merge_session_units(returned)?;
-                map.insert(identity.clone(), row);
-            }
         }
         drop(map);
+        if clamped > 0 {
+            for _ in 0..clamped {
+                super::batch::build::count_session_clamped();
+            }
+            tracing::warn!(
+                key = %key.id,
+                classes = clamped,
+                reason = super::batch::build::SESSION_CLAMP_REASON,
+                "a held session's negative remainder found its metering row already written: the pending row stays at zero"
+            );
+        }
         if super::batch::seam::building() {
             let delta = super::batch::MeterDelta {
                 pricing: None,
