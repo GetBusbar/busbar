@@ -57,3 +57,22 @@ fn infinities_and_nan_are_refused() {
     );
     assert_eq!(read_count_u64(&json!(f64::MAX)), None);
 }
+
+#[test]
+fn parsed_counts_use_the_original_decimal_digits() {
+    for (text, expected) in [
+        ("1.00000000000000001", None),
+        ("0.999999999999999999", None),
+        ("20000000000000001e-16", None),
+        ("1e-400", None),
+        ("-1e-400", None),
+        ("2.7000000000000000000e1", Some(27)),
+        ("9007199254740991.0", Some((1 << 53) - 1)),
+        ("9007199254740992.0", None),
+        ("18446744073709551615", Some(u64::MAX)),
+        ("-0.0", Some(0)),
+    ] {
+        let value = crate::json::parse_value(text.as_bytes()).unwrap();
+        assert_eq!(read_count_u64(&value), expected, "{text}");
+    }
+}

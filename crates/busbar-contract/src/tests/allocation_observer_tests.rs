@@ -207,7 +207,9 @@ fn the_payload_probe_checks_only_registered_prefixes_and_records_complete_reads(
     let wiped = busbar_contract::secure::SecureVec::from(wiped);
     // SAFETY: each slice starts at its allocation base and names only its initialized prefix.
     unsafe {
+        super::watch_initialized_payload(&plain[..1]);
         super::watch_initialized_payload(&plain);
+        super::watch_initialized_payload(&plain[..1]);
         super::watch_initialized_payload(&wiped);
     }
     drop(Vec::<u8>::with_capacity(32768));

@@ -26,10 +26,10 @@ pub struct ServedBreaker {
 }
 
 impl ServedBreaker {
-    fn fold(&mut self, usable: bool, lane: &LaneBreaker<'_>) {
+    fn fold(&mut self, usable: bool, reported_hard_down: bool, lane: &LaneBreaker<'_>) {
         self.usable |= usable;
         self.cooldown_remaining_s = self.cooldown_remaining_s.max(lane.cooldown_remaining_s);
-        self.hard_down |= lane.reason.is_some();
+        self.hard_down |= reported_hard_down;
     }
 
     /// Dead: no member is usable and a hard-down stated why.
@@ -59,23 +59,23 @@ impl ServedBreaker {
 pub struct ServedLane {
     /// The lane's breaker reading.
     pub breaker: ServedBreaker,
-    /// The reason a suppressed member's stated hard-down gave.
+    /// The operator diagnostic from a suppressed member's stated hard-down.
     pub reason: Option<String>,
 }
 
 impl ServedLane {
     /// `snap`'s breaker reading replaced by this one at `t`. A hard-down is recoverable (its
     /// sticky cooldown ends in a probe), so it never sets the permanent `dead` latch: while no
-    /// member is usable the lane states the reason the hard-down gave in `dead_reason`, and its
-    /// availability is the served breaker's (the lane store's dead and budget gates still lead,
-    /// then the breaker, then capacity, as the store classifies).
+    /// member is usable, `dead_reason` gives the host's label for a reported hard-down. The plane's
+    /// reason is an operator diagnostic. Availability follows the lane store's precedence: dead
+    /// and budget gates, then the served breaker, then capacity.
     pub fn overlay(self, snap: &mut LaneSnapshot, t: u64) {
         let state = self.breaker.state(t);
         snap.usable = self.breaker.usable;
-        snap.dead_reason = self
-            .reason
-            .filter(|_| !self.breaker.usable)
-            .unwrap_or_default();
+        snap.dead_reason.clear();
+        if self.breaker.dead() {
+            snap.dead_reason.push_str("upstream hard-down");
+        }
         snap.cooldown_remaining_s = self.breaker.cooldown_remaining_s;
         snap.breaker_state = state;
         snap.availability = match (snap.availability, state) {
@@ -119,16 +119,17 @@ impl<'s> ServedLanes<'s> {
             .iter()
             .filter_map(|seat| seat.upstream.as_ref())
         {
-            upstream.lane_breakers(now, &mut |lane| {
+            upstream.lane_breakers_with_causes(now, &mut |lane, reported| {
                 if cells {
                     served
                         .cells
                         .entry((lane.pool, lane.model, lane.provider))
                         .or_default()
-                        .fold(lane.ready, &lane);
+                        .fold(lane.ready, reported.pool, &lane);
                 }
                 let held = served.lanes.entry((lane.model, lane.provider)).or_default();
-                held.breaker.fold(lane.suppressed_since.is_none(), &lane);
+                held.breaker
+                    .fold(lane.suppressed_since.is_none(), reported.destination, &lane);
                 if held.reason.is_none() {
                     held.reason = lane.reason;
                 }

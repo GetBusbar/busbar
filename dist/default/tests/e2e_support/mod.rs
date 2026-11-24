@@ -508,6 +508,7 @@ impl Deployment {
     }
 
     fn staged_under(mut self, kind: &str, variable: &str, release: bool) -> Deployment {
+        busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
         let Some(path) = std::env::var_os(variable) else {
             return self;
         };

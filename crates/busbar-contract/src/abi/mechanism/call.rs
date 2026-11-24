@@ -497,7 +497,8 @@ impl Diag {
 /// The most bytes of error or diagnostic text an entry may carry; longer is a malformed entry.
 pub const MAX_TEXT: usize = 4096;
 
-/// THE #85 ENVELOPE every reply carries: metrics and diagnostics, both by index.
+/// The per-call envelope for indexed metrics and diagnostics and cumulative measurements.
+/// Referenced data follows the per-call lifetime described on [`OutHead`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Envelope {
@@ -533,9 +534,9 @@ impl Envelope {
 /// capacity; the plugin writes at most the capacity and never hands back a pointer for a result.
 /// (ii) GENERATION DATA — only data a plugin PUBLISHES at `open`/`refresh` — stays valid until
 /// `retire` of that generation. The Door and the Statement (the Door points to it) are `'static`.
-/// (iii) PER-CALL `OutHead.error` and the `Envelope` arrays stay valid until the NEXT op on the same
-/// ticket. On [`Ticket::NONE`] they are valid only until the op returns: the
-/// host copies them before it makes any other call on that thread.
+/// (iii) PER-CALL data referenced by `OutHead.error` and the [`Envelope`] stays valid until the
+/// next op on the same ticket. On [`Ticket::NONE`], it stays valid through the return and until
+/// the next call on the same thread. The host copies it in that interval.
 /// (iv) OFF-PATH LISTS AND SECRETS are held under a lease until `release(lease)`.
 /// SIZES: the plugin writes at most `min(out.size, its own size of the struct)` bytes of an `out`,
 /// never reads an `in` beyond `in.size`, and reads an absent tail field as zero.
@@ -543,12 +544,12 @@ impl Envelope {
 /// [`super::door::MetricFamily`] and [`AbiStr`] are fixed by [`super::MECHANISM_VERSION`]; arrays of them
 /// carry no stride, so growing one is a mechanism bump.
 ///
-/// The short-buffer answer is shared by every kind: "your
-/// buffer is too small" is [`Outcome::Failed`] with each
-/// `needed_*` the answer needs above the capacity the host gave, and NOTHING applied. The host
-/// re-calls ONCE, on the same ticket, with at least `needed_*`; a second short answer is
-/// [`Outcome::Fault`]. A non-zero `needed_*` with any outcome other than FAILED is FAULT; FAILED
-/// with `0 < needed <= the capacity given` is FAULT. REFUSED never carries `needed_*`.
+/// Every kind reports a short buffer with [`Outcome::Failed`], zero in every `written_*` field,
+/// and the full required size in every `needed_*` field. A short reply applies no changes. At
+/// least one required size must exceed its corresponding capacity. With a single buffer, a
+/// nonzero `needed` within the supplied capacity is a fault. The host re-calls once on the same
+/// ticket with a capacity of at least `needed_*` for each buffer. A second short reply is
+/// [`Outcome::Fault`]. Any nonzero `needed_*` requires [`Outcome::Failed`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct OutHead {

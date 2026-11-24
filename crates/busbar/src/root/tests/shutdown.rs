@@ -522,6 +522,7 @@ impl Fixture {
             provider: Some("shutdown".into()),
             era_at: 42,
             era_entry: None,
+            budget_by_arrival_day: true,
             units: std::collections::BTreeMap::from([(
                 "work".into(),
                 busbar_contract::Count::parse("0.125").unwrap(),

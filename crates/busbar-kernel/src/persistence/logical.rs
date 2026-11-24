@@ -67,8 +67,15 @@ impl CoreStore {
         if domain.is_some_and(|call| !call.belongs_to(self)) {
             return Err(AccessError::Authority);
         }
+        // WORK serializes planning for the instance/reference across generations. Its
+        // receipt and physical attempt still use the original request identities.
+        let work = domain.and_then(DomainCall::work_id);
+        let id = work.unwrap_or(id);
         let mut pending = self.lock()?;
         if let Some(entry) = pending.logical.get(&id) {
+            if work.is_some() {
+                return Ok(LogicalClaim::Busy);
+            }
             if entry.digest != digest
                 || !domain::same_owner(entry.domain.as_ref(), domain.map(|call| &call.owner.id))
             {

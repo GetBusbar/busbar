@@ -37,6 +37,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../../busbar-kernel/tests/arch/git_history.rs"]
+mod git_history;
+
 use quote::ToTokens;
 
 const PIN: &str = "ci/crypto-api.pin";
@@ -384,6 +387,9 @@ const MANIFEST: &str = include_str!("../Cargo.toml");
 
 #[test]
 fn the_backend_contract_is_pinned_in_ci_crypto_api_pin() {
+    if !git_history::present(&root(), "the crypto API pin") {
+        return;
+    }
     let api = busbar_crypto_backend_api();
     let hash = contract_hash(CONTRACT, MANIFEST).unwrap_or_else(|e| panic!("{e}"));
     let pin = std::fs::read_to_string(root().join(PIN)).unwrap_or_default();

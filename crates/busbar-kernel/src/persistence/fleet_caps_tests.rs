@@ -129,24 +129,12 @@ async fn concurrent_claims_never_grant_a_named_unit_past_its_cap() {
     let store = crate::real_store::core().await;
     let (a, b) = (FleetCapStore::new(store.clone()), FleetCapStore::new(store));
     let mut total = 0;
+    let ask = unit_ask(1, 3);
+    let figures = Figures::default();
     for _ in 0..8 {
         let (x, y) = tokio::join!(
-            a.claim_units(
-                "group:bf@day",
-                7,
-                NO_CAPS,
-                &UNITS,
-                &unit_ask(1, 3),
-                &Figures::default()
-            ),
-            b.claim_units(
-                "group:bf@day",
-                7,
-                NO_CAPS,
-                &UNITS,
-                &unit_ask(1, 3),
-                &Figures::default()
-            ),
+            a.claim_units("group:bf@day", 7, NO_CAPS, &UNITS, &ask, &figures),
+            b.claim_units("group:bf@day", 7, NO_CAPS, &UNITS, &ask, &figures),
         );
         for claimed in [x, y] {
             if let Ok((Claimed::Granted(granted), _)) = claimed {

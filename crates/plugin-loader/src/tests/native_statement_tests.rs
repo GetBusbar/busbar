@@ -2,8 +2,10 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_artifact_metadata::rendering::{
-    read, write, Read, ReadBlob, ReadFamily, ReadMeasurementClass, ReadNeed,
+use busbar_artifact_metadata::{
+    rendering::{read, write, Read, ReadBlob, ReadFamily, ReadMeasurementClass, ReadNeed},
+    settings_schema::statement_schema,
+    BLOB_ABSENT, BLOB_JSON,
 };
 use busbar_plugin_abi::types::KindCode;
 use zerocopy::FromZeros;
@@ -52,7 +54,7 @@ fn a_native_statement_states_the_stamps_identity_and_the_describes_schema() {
     assert_eq!(stated.kind_tail_size, 0);
     assert!(stated.kind_tail.is_empty());
     assert_eq!(
-        busbar_artifact_metadata::settings_schema::statement_schema(&stated.settings_schema),
+        statement_schema(&stated.settings_schema),
         Ok(Some(SCHEMA.to_owned()))
     );
 }
@@ -86,11 +88,57 @@ fn a_describe_without_a_schema_renders_an_absent_schema() {
     )
     .expect("renders");
     let stated = read(&bytes).expect("reads back");
-    assert!(stated.settings_schema.bytes.is_empty());
-    assert_eq!(
-        busbar_artifact_metadata::settings_schema::statement_schema(&stated.settings_schema),
-        Ok(None)
-    );
+    assert_eq!(stated.settings_schema.fmt, BLOB_ABSENT);
+    assert_eq!(statement_schema(&stated.settings_schema), Ok(None));
+
+    let mut manifest = crate::sign::Manifest {
+        statement: Some(hex::encode(bytes)),
+        ..crate::sign::Manifest::default()
+    };
+    assert_eq!(manifest.settings_schema_text(), Ok(None));
+
+    manifest.settings_schema = Some(SCHEMA.into());
+    assert_eq!(manifest.settings_schema_text(), Ok(Some(SCHEMA.to_owned())));
+}
+
+#[test]
+fn a_manifest_without_a_statement_uses_the_legacy_schema() {
+    let manifest = crate::sign::Manifest {
+        settings_schema: Some(SCHEMA.into()),
+        ..crate::sign::Manifest::default()
+    };
+    assert_eq!(manifest.settings_schema_text(), Ok(Some(SCHEMA.to_owned())));
+}
+
+#[test]
+fn a_statement_schema_rejects_empty_json_and_malformed_absence() {
+    for (fmt, flags, bytes) in [
+        (BLOB_JSON, 0, b"".as_slice()),
+        (BLOB_ABSENT, 1, b"".as_slice()),
+        (BLOB_ABSENT, 0, b"{}".as_slice()),
+    ] {
+        let blob = ReadBlob {
+            fmt,
+            flags,
+            bytes: bytes.to_vec(),
+        };
+        assert!(statement_schema(&blob).is_err(), "{blob:?}");
+    }
+}
+
+#[test]
+fn a_statement_preserves_the_original_boolean_schema_text() {
+    let schema = " true\n";
+    let bytes = render(
+        &stamp(KindCode::Store, "busbar-store-native", "1.2.3"),
+        &described(KindCode::Store, Some(schema)),
+    )
+    .expect("renders");
+    let manifest = crate::sign::Manifest {
+        statement: Some(hex::encode(bytes)),
+        ..crate::sign::Manifest::default()
+    };
+    assert_eq!(manifest.settings_schema_text(), Ok(Some(schema.to_owned())));
 }
 
 #[test]
@@ -163,6 +211,16 @@ fn the_rendering_writer_is_the_readers_exact_inverse() {
     let facts = every_fact();
     let bytes = write(&facts).expect("every fact writes");
     assert_eq!(read(&bytes), Ok(facts));
+}
+
+#[test]
+fn the_rendering_writer_refuses_other_mechanism_versions() {
+    let mut facts = every_fact();
+    let current = facts.mechanism_version;
+    for version in [current - 1, current + 1] {
+        facts.mechanism_version = version;
+        assert_eq!(write(&facts).map_err(|e| e.what), Err("mechanism_version"));
+    }
 }
 
 #[test]

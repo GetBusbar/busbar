@@ -12,18 +12,22 @@
 //! adapter's REFUSED BAD_CREDENTIAL mapping to `Verdict::Rejected` (`adapters::auth::rejected`, the exact
 //! function the adapter's `verify` runs on that answer). It prints the median and p99 per call and the clock's
 //! own cost per timed call, for the IF §14 gate: median ≤ the OK arm plus `text` alone plus 22 ns, p99 ≤ 2 µs
-//! with the rebuild thread running. The fixture-driven REFUSED call and the RMW counts join this file later.
+//! with the rebuild thread running. A rebuild counts if its completed `Scrub::register` call overlaps the
+//! interval from the start of any reader's first sample to the end of its last sample for a nonzero duration.
+//! This includes overlapping rebuilds that finish after the last timed call. The fixture-driven REFUSED call
+//! and the RMW counts join this file later.
 //!
 //! **The OK arm** (`ok_arm`, run first): a no-op transport `ingest` of 1 KiB through the port core calls (the
 //! loader's adapter, the thread's answer loan, the entry guard, the answer's validation and decode), against a
 //! mark derived in the same run: the same call straight through busbar-ffi, plus each kept protection timed alone,
 //! plus the measured noise (`ok_arm/mod.rs`). The figure is recorded; C-ALLOC is the hard gate.
 //!
-//! `B_SYNC_CALLS` sets the calls per thread (default 1,000,000).
+//! `B_SYNC_CALLS` sets the positive number of calls per thread (default 1,000,000).
 
 use std::hint::black_box;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Barrier};
+use std::ops::Range;
+use std::sync::Mutex;
+use std::sync::mpsc::{self, TryRecvError};
 use std::time::Instant;
 
 use busbar_plugin_abi::auth::BAD_CREDENTIAL;
@@ -65,24 +69,29 @@ fn ok_arm() {
 }
 
 fn main() {
+    let calls = match std::env::var("B_SYNC_CALLS") {
+        Ok(value) => value
+            .parse::<usize>()
+            .expect("B_SYNC_CALLS must be a positive integer"),
+        Err(std::env::VarError::NotPresent) => 1_000_000,
+        Err(err) => panic!("invalid B_SYNC_CALLS: {err}"),
+    };
+    let max_calls = isize::MAX.unsigned_abs() / size_of::<u64>();
+    assert!(
+        (1..=max_calls).contains(&calls),
+        "B_SYNC_CALLS must be between 1 and {max_calls}"
+    );
     ok_arm();
-    let calls = std::env::var("B_SYNC_CALLS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1_000_000_usize);
-    let scrub = Arc::new(Scrub::new());
+    let scrub = Scrub::new();
     for slot in 0..BINDINGS {
         let value = format!("binding-{slot:04}-Zq8wLm3vT9xR2kP7");
         scrub.register(slot, &[value.as_bytes()]);
     }
 
-    report("clock (an empty timed call)", timed(calls, || {}));
-    report(
-        "Scrub::text alone, 60 bytes, 1 thread",
-        timed(calls, || {
-            black_box(scrub.text(black_box(REFUSED)));
-        }),
-    );
+    report("clock (an empty timed call)", calls, || {});
+    report("Scrub::text alone, 60 bytes, 1 thread", calls, || {
+        black_box(scrub.text(black_box(REFUSED)));
+    });
 
     contended("fail_text", &scrub, calls, |scrub| {
         black_box(fail_text(scrub, black_box(REFUSED)));
@@ -98,66 +107,100 @@ fn main() {
 }
 
 /// `call` on 16 reader threads, `calls` times each, while a 17th thread rebuilds the automaton in a loop.
-fn contended(name: &str, scrub: &Arc<Scrub>, calls: usize, call: fn(&Scrub)) {
-    let stop = Arc::new(AtomicBool::new(false));
-    let rebuilds = Arc::new(AtomicU64::new(0));
-    let writer = {
-        let (scrub, stop, rebuilds) = (Arc::clone(scrub), Arc::clone(&stop), Arc::clone(&rebuilds));
-        std::thread::spawn(move || {
-            let mut round = 0_u64;
-            while !stop.load(Ordering::Relaxed) {
-                let value = format!("rotating-{round:012}");
-                scrub.register(BINDINGS, &[value.as_bytes()]);
-                scrub.reclaim();
-                round += 1;
-            }
-            rebuilds.store(round, Ordering::Relaxed);
-        })
-    };
-    let start = Arc::new(Barrier::new(READERS));
-    let readers: Vec<_> = (0..READERS)
-        .map(|_| {
-            let (scrub, start) = (Arc::clone(scrub), Arc::clone(&start));
-            std::thread::spawn(move || {
-                start.wait();
-                timed(calls, || call(&scrub))
+fn contended(name: &str, scrub: &Scrub, calls: usize, call: fn(&Scrub)) {
+    // Both arms begin with the same 1,024 bindings. In particular, the first registration
+    // in the second arm must rebuild even when the first arm completed exactly one.
+    scrub.forget(BINDINGS);
+    scrub.reclaim();
+    let start = Mutex::new(());
+    let (readers, rebuilds) = std::thread::scope(|scope| {
+        let start = &start;
+        // Dropping this guard unblocks the workers even if setup panics before every worker spawns.
+        let gate = start.lock().expect("start gate");
+        let (reader_running, readers_done) = mpsc::channel::<()>();
+        let readers: Vec<_> = (0..READERS)
+            .map(|_| {
+                let samples = Vec::with_capacity(calls);
+                let reader_running = reader_running.clone();
+                scope.spawn(move || {
+                    drop(start.lock().expect("start gate"));
+                    let timing = timed(samples, calls, || call(scrub));
+                    drop(reader_running);
+                    timing
+                })
             })
+            .collect();
+        let writer = scope.spawn(move || {
+            drop(start.lock().expect("start gate"));
+            let mut rebuilds = Vec::new();
+            // The last reader signals completion by dropping its sender, including on panic.
+            while matches!(readers_done.try_recv(), Err(TryRecvError::Empty)) {
+                let value = format!("rotating-{:012}", rebuilds.len());
+                let started = Instant::now();
+                scrub.register(BINDINGS, &[value.as_bytes()]);
+                rebuilds.push(started..Instant::now());
+                scrub.reclaim();
+            }
+            rebuilds
+        });
+        drop(reader_running);
+        drop(gate);
+        let readers: Vec<_> = readers
+            .into_iter()
+            .map(|reader| reader.join().expect("reader thread"))
+            .collect();
+        (readers, writer.join().expect("rebuild thread"))
+    });
+
+    let overlap = rebuilds
+        .iter()
+        .filter(|rebuild| {
+            readers
+                .iter()
+                .any(|(window, _)| rebuild.start.max(window.start) < rebuild.end.min(window.end))
         })
-        .collect();
-    let mut worst = (0, 0);
-    for reader in readers {
-        let (median, p99) = percentiles(reader.join().expect("reader thread"));
-        worst = (worst.0.max(median), worst.1.max(p99));
-    }
-    stop.store(true, Ordering::Relaxed);
-    writer.join().expect("rebuild thread");
+        .count();
+    let worst = readers
+        .into_iter()
+        .map(|(_, samples)| percentiles(samples))
+        .fold((0, 0), |(worst_median, worst_p99), (median, p99)| {
+            (worst_median.max(median), worst_p99.max(p99))
+        });
     println!(
-        "B-SYNC REFUSED arm, {name}, {READERS} threads, rebuild thread running: worst thread median {} ns, \
-         p99 {} ns ({calls} calls each, {} rebuilds)",
-        worst.0,
-        worst.1,
-        rebuilds.load(Ordering::Relaxed)
+        "B-SYNC REFUSED arm, {name}, {READERS} reader threads: worst thread median {} ns, \
+         p99 {} ns ({calls} calls each, {overlap} rebuilds overlapping reader-loop windows)",
+        worst.0, worst.1
     );
 }
 
-/// Nanoseconds per call of `call`, one sample per call.
-fn timed(calls: usize, mut call: impl FnMut()) -> Vec<u64> {
-    let mut samples = Vec::with_capacity(calls);
-    for _ in 0..calls {
-        let start = Instant::now();
+/// The interval of the timed loop and one sample in nanoseconds per call.
+fn timed(
+    mut samples: Vec<u64>,
+    calls: usize,
+    mut call: impl FnMut(),
+) -> (Range<Instant>, Vec<u64>) {
+    let started = Instant::now();
+    let mut start = started;
+    let finished = loop {
         call();
-        samples.push(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX));
-    }
-    samples
+        let end = Instant::now();
+        samples.push(u64::try_from(end.duration_since(start).as_nanos()).unwrap_or(u64::MAX));
+        if samples.len() == calls {
+            break end;
+        }
+        start = Instant::now();
+    };
+    (started..finished, samples)
 }
 
 fn percentiles(mut samples: Vec<u64>) -> (u64, u64) {
     samples.sort();
-    let at = |q: usize| samples.get(samples.len() * q / 100).copied().unwrap_or(0);
-    (at(50), at(99))
+    let len = samples.len();
+    (samples[len / 2], samples[len - len.div_ceil(100)])
 }
 
-fn report(name: &str, samples: Vec<u64>) {
+fn report(name: &str, calls: usize, call: impl FnMut()) {
+    let (_, samples) = timed(Vec::with_capacity(calls), calls, call);
     let (median, p99) = percentiles(samples);
     println!("{name}: median {median} ns, p99 {p99} ns");
 }

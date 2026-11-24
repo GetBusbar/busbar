@@ -475,7 +475,8 @@ pub fn pattern_matches(pattern: &[PathSeg], path: &str) -> bool {
     segs_match(pattern.iter().map(PathSeg::seg_ref), path)
 }
 
-/// [`pattern_matches`] over borrowed segments: the one body both read. Allocation-free: a
+/// [`pattern_matches`] over borrowed segments. Matching is allocation-free when creating,
+/// advancing and cloning the supplied iterator are allocation-free.
 #[must_use]
 pub fn segs_match<'a, I>(pattern: I, path: &str) -> bool
 where
@@ -486,7 +487,7 @@ where
 }
 
 /// The path's next non-empty segment and what follows it, or `None` when none is left.
-fn next_seg(path: &str) -> Option<(&str, &str)> {
+pub(crate) fn next_seg(path: &str) -> Option<(&str, &str)> {
     let path = path.trim_start_matches('/');
     if path.is_empty() {
         return None;

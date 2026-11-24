@@ -41,7 +41,7 @@ impl RealServer {
         &self,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-        let listener = Listening::bind_stream("127.0.0.1:0", ROOT_BIND_LIMITS).unwrap();
+        let listener = Listening::bind_stream("127.0.0.1:0", root_bind_limits()).unwrap();
         let addr = listener.local_addr();
         let serving = tokio::spawn(serve_listener(
             listener,
@@ -99,6 +99,7 @@ where
     crate::root::test_plugins::bind_operator();
     root::connector::install_io_reactor();
 
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins("BUSBAR_NATIVE_LISTENER_FIXTURE");
     let directory = std::path::PathBuf::from(
         std::env::var_os("BUSBAR_NATIVE_LISTENER_FIXTURE")
             .expect("BUSBAR_NATIVE_LISTENER_FIXTURE names the runner's signed native fixture"),
@@ -232,7 +233,7 @@ where
                 at: "listen".into(),
                 listen: "127.0.0.1:0".parse().unwrap(),
                 tls: None,
-                max_conns: ROOT_BIND_LIMITS.max_conns as u64,
+                max_conns: root_bind_limits().max_conns as u64,
             }],
         },
         &root::min3_framers::NativeFramers::new(suppliers),
@@ -275,10 +276,10 @@ where
             },
             Arc::new(root::serve::native_slot),
             root::listener_native::NativeLimits {
-                max_connections: ROOT_BIND_LIMITS.max_conns,
+                max_connections: root_bind_limits().max_conns,
                 body_bytes: cfg.limits.request_body_max_bytes,
                 stall_ms: None,
-                handshake_timeout: ROOT_BIND_LIMITS.handshake_timeout,
+                handshake_timeout: root_bind_limits().handshake_timeout,
                 request_timeout: Duration::from_secs(cfg.limits.request_body_read_timeout_secs),
                 write_timeout: Duration::from_secs(cfg.limits.upstream_request_timeout_secs),
                 drain_grace: busbar_kernel::detached::DETACHED_DRAIN_GRACE,

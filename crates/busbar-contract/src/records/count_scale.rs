@@ -19,6 +19,12 @@ fn nonnegative(value: i128, scale: u32) -> Result<i128, CountError> {
 impl ModelTokens {
     /// Convert a legacy row exactly once. Failure leaves the entire row unchanged.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
+        if self.scale == COUNT_SCALE {
+            return self
+                .usage_units
+                .values()
+                .try_for_each(|n| nonnegative(*n, COUNT_SCALE).map(|_| ()));
+        }
         let values = self
             .usage_units
             .iter()
@@ -48,6 +54,9 @@ impl ModelTokens {
 impl ModelTokensDelta {
     /// Convert signed changes to micro-units, checking the complete row before mutation.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
+        if self.scale == COUNT_SCALE {
+            return Ok(());
+        }
         let values = self
             .usage_units
             .iter()
@@ -66,8 +75,13 @@ impl UsageLedger {
     pub fn checked_apply_delta(&mut self, delta: &UsageDelta) -> Result<(), CountError> {
         let mut row = self.clone();
         let mut delta = delta.clone();
-        row.normalize_scale6()?;
-        delta.normalize_scale6()?;
+        // The private copies can be normalized in place. Only publish after the entire delta succeeds.
+        for model in &mut row.models {
+            model.normalize_scale6()?;
+        }
+        for model in &mut delta.models {
+            model.normalize_scale6()?;
+        }
         for change in delta.models {
             let position = row
                 .models
@@ -102,6 +116,12 @@ impl UsageLedger {
 
     /// Normalize all models atomically in memory; admission and fee counters are unscaled.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
+        if self.models.iter().all(|model| model.scale == COUNT_SCALE) {
+            return self
+                .models
+                .iter_mut()
+                .try_for_each(ModelTokens::normalize_scale6);
+        }
         let mut models = self.models.clone();
         for row in &mut models {
             row.normalize_scale6()?;
@@ -114,6 +134,9 @@ impl UsageLedger {
 impl UsageDelta {
     /// Normalize all signed models atomically; request deltas remain whole numbers.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
+        if self.models.iter().all(|model| model.scale == COUNT_SCALE) {
+            return Ok(());
+        }
         let mut models = self.models.clone();
         for row in &mut models {
             row.normalize_scale6()?;
@@ -207,8 +230,13 @@ mod tests {
         assert_eq!(ledger.models[0].scale, 6);
         assert_eq!(ledger.models[0].usage_units["input"], 27_000_000);
         let once = ledger.clone();
-        ledger.normalize_scale6().unwrap();
+        let (allocations, result) =
+            crate::alloc_counter::allocations_with(|| ledger.normalize_scale6());
+        assert_eq!(result, Ok(()));
+        assert_eq!(allocations, 0);
         assert_eq!(ledger, once);
+        ledger.models[0].scale = 0;
+        ledger.models[0].usage_units.insert("input".into(), 27);
         ledger.models.push(ModelTokens {
             scale: 0,
             model: "overflow".into(),

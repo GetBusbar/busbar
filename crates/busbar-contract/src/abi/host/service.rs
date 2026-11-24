@@ -262,15 +262,20 @@ pub mod op {
 /// How many host services [`op`] numbers.
 pub const SERVICES: u32 = 44;
 
-/// Whether a service may answer PENDING, and so is callable only inside a ticketed op. `false` for a service that always answers at once.
+/// Whether a service may answer PENDING, and so is callable only inside a ticketed op.
+/// Returns `false` for immediate, retired, and unknown services.
 #[must_use]
 pub const fn may_pend(service: u32) -> bool {
+    // Slots 15 and 16 held the retired content.scan and hook.call services.
     !matches!(
         service,
         op::CLOCK_NOW
             | op::SIGN
             | op::TRUST_DUE
+            | op::VERIFY_LOOKUP
             | op::VERIFY_STORE
+            | 15
+            | 16
             | op::RANDOM_FILL
             | op::NEED_ADMIT
             | op::TRUST_VERIFY

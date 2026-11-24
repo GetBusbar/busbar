@@ -71,18 +71,11 @@
 //! took and for the same reason: their arrival is what makes every exhaustive match a compile error
 //! until it has an answer.
 //!
-//! ## `name` IS A METRIC LABEL, SO ITS VALUES ARE CLOSED
+//! ## Operation names
 //!
-//! [`OpVerb::name`] is the tracing/metrics `op` field and the `paths:` config key. An unbounded
-//! caller-supplied string reaching it is a cardinality explosion. Nothing constructs an `OpVerb`
-//! from the wire: the entire set of values that exist is [`OpVerb::ALL`] (the six shape verbs the
-//! core owns) plus `proto::registry::declared_verbs()` (the verbs the registered protocols declare,
-//! folded at boot from plane operation declarations — the seven model-inference words arrive this way).
-//! Every one of them is an associated `const` — here for the shapes, in `operation.rs` still for
-//! the seven model-inference verbs that `ir::variant` constructs — and a protocol's
-//! `resolve_operation` RETURNS one of these constants after matching the wire word; it never builds
-//! one out of the wire word. `Verb`'s fields are `pub(crate)` to this module's readers by pattern
-//! only; the constants are the constructors.
+//! Protocols should map wire methods to a bounded set of stable labels. [`OpVerb::ALL`] lists
+//! the six generic shape verbs. Callers can construct the public [`OpVerb::Verb`] variant with
+//! any `&'static str` and are responsible for choosing a label from their declared vocabulary.
 
 /// THE SHAPE OF AN EXCHANGE — the closed tag the agnostic core is allowed to know about, and the
 /// half of [`OpVerb`] that survives a `dlopen` boundary as a discriminant rather than as a word.
@@ -178,8 +171,7 @@ pub enum OpVerb {
     Verb {
         /// The shape the pipeline decides on.
         op: OpShape,
-        /// The operator-visible word. BOUNDED: see the module header — every value is one of the
-        /// constants below, and none is built from a request.
+        /// The operator-visible word. Use a stable label from the protocol's declared vocabulary.
         name: &'static str,
     },
 }
@@ -200,7 +192,7 @@ impl OpVerb {
     pub const SUBSCRIBE: OpVerb = OpVerb::of(OpShape::Subscribe);
     pub const CONTROL: OpVerb = OpVerb::of(OpShape::Control);
 
-    /// EVERY OPERATION THE CORE ITSELF OWNS — the six protocol-surface verbs, one per shape. This
+    /// The six generic protocol-surface verbs, one per shape.
     pub const ALL: &'static [OpVerb] = &[
         OpVerb::INVOKE,
         OpVerb::CATALOGUE,
@@ -210,7 +202,7 @@ impl OpVerb {
         OpVerb::CONTROL,
     ];
 
-    /// A NAMED `Invoke` verb: one shape, an explicit wire word. Private, `const`, and the only way
+    /// Build an `Invoke` constant with a protocol-specific name.
     const fn named_invoke(name: &'static str) -> OpVerb {
         OpVerb::Verb {
             op: OpShape::Invoke,
@@ -218,7 +210,7 @@ impl OpVerb {
         }
     }
 
-    /// The verb a shape carries when the shape's own word is the name. Private for the same reason
+    /// Build the generic verb for a shape using the shape's own name.
     const fn of(op: OpShape) -> OpVerb {
         OpVerb::Verb {
             op,
@@ -233,7 +225,7 @@ impl OpVerb {
         }
     }
 
-    /// Stable identifier — the metrics label and the `paths:` config key.
+    /// Return the operation label supplied when this verb was constructed.
     pub const fn name(self) -> &'static str {
         match self {
             OpVerb::Verb { name, .. } => name,

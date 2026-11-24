@@ -181,8 +181,8 @@ impl SelfFenced {
         self.kind
     }
 
-    /// Whether every predicate is on a namespace whose records never return to an
-    /// earlier value; only then is a failed predicate final.
+    /// The legacy intent-journal namespace classification from STORE-TRANSACTIONS §2.2.
+    /// Membership alone does not prove that a failed predicate is permanently false.
     #[must_use]
     pub fn no_aba(&self) -> bool {
         self.no_aba
@@ -257,8 +257,8 @@ fn value_witness<O>(candidate: &Candidate<O>) -> Option<(usize, usize)> {
             && &v_g[..8] == b"BSMIGD1\0"
             && v_g[8..24] == migration
             && (1..=5).contains(&v_g[40]);
-        let payload_ok = v_p.len() >= 56 && &v_p[..8] == b"BSMINT1\0" && v_p[40..56] == v_g[24..40];
-        (guard_ok && payload_ok).then_some((guard, payload))
+        (guard_ok && v_p.len() >= 56 && &v_p[..8] == b"BSMINT1\0" && v_p[40..56] == v_g[24..40])
+            .then_some((guard, payload))
     })
 }
 

@@ -37,9 +37,13 @@ pub const MAX_SLOT: usize = 128;
 /// The longest word, in bytes.
 pub const MAX_WORD: usize = 1024;
 
-/// The family a help-text slot names (`help.<family>`), or `None` for any other slot.
+/// The metric family name in a `help.<family>` slot within the [`MAX_SLOT`] byte limit.
 pub fn help_family(slot: &str) -> Option<&str> {
+    if slot.len() > MAX_SLOT {
+        return None;
+    }
     slot.strip_prefix(HELP_PREFIX)
+        .filter(|family| metric_name(family))
 }
 
 /// Whether `name` is a metrics label name: `[a-zA-Z_][a-zA-Z0-9_]*`, not the reserved `__` prefix.
@@ -83,6 +87,6 @@ pub fn pair_ok(slot: &str, word: &str) -> bool {
     match slot {
         MEMBER_SET_LABEL | MEMBER_LABEL | PRODUCER_DRIVE => label_name(word),
         NOUN_MEMBER_SET | NOUN_MEMBER_SETS | NOUN_MEMBER | NOUN_MEMBERS => noun_word(word),
-        _ => help_family(slot).is_some_and(metric_name),
+        _ => help_family(slot).is_some(),
     }
 }
