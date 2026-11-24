@@ -85,12 +85,17 @@ pub trait UsageObservations: Send + Sync + 'static {
 /// holder's: a message sent through it is refused.
 pub struct MediaHeld {
     bridge: MediaBridge,
+    /// When the media session opened: its unit's ceiling runs from here, and its closed row states how long it lasted.
+    opened: std::time::Instant,
 }
 
 impl MediaHeld {
     #[must_use]
     pub fn new(bridge: MediaBridge) -> Self {
-        Self { bridge }
+        Self {
+            bridge,
+            opened: std::time::Instant::now(),
+        }
     }
 }
 
@@ -120,5 +125,13 @@ impl Held for MediaHeld {
             self.bridge.closed().await;
             Some(ChannelMsg::Ended)
         })
+    }
+
+    fn media_opened(&self) -> Option<std::time::Instant> {
+        Some(self.opened)
+    }
+
+    fn close_now(&mut self) {
+        self.bridge.close();
     }
 }

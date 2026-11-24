@@ -672,3 +672,7 @@ impl CarrierSession {
 #[cfg(test)]
 #[path = "tests/port_carrier_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/media_unit_tests.rs"]
+mod media_unit_tests;

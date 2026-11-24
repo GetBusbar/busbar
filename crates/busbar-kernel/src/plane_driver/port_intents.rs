@@ -874,6 +874,20 @@ impl<'h> Resolver<'h> {
         self
     }
 
+    /// The mounted route the request arrived on ([`Self::with_route`]): the route a media unit is audited on.
+    #[must_use]
+    pub fn route(&self) -> u32 {
+        self.route
+    }
+
+    /// D-ANON-MINT-NO-DIAL: whether this session's caller may cause a media session, an accept or a dial
+    /// (`crate::media::unit::caller_may_reach_carrier`): a verified principal that is not the anonymous one.
+    /// Asked before any carrier is reached; `false` = the carrier is never called.
+    #[must_use]
+    pub fn media_caller(&self) -> bool {
+        crate::media::unit::caller_may_reach_carrier(self.principal.is_some(), self.anonymous)
+    }
+
     pub fn with_admission(mut self, pending: Option<&'h super::port_admission::Pending>) -> Self {
         self.pending = pending;
         self
