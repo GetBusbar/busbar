@@ -834,12 +834,63 @@ pub async fn hand_out(effects: &dyn Effects, items: &mut Vec<ToClient>) -> bool 
     }
     match effects.client() {
         Some(sink) if !items.is_empty() => {
+            let diag_items = items.len();
+            let diag_started = busbar_plugin_abi::host_side::host_vt::vt::mono();
             let taken = std::future::poll_fn(|cx| sink.poll_items(cx, items)).await;
+            let diag_waited_ms = busbar_plugin_abi::host_side::host_vt::vt::mono()
+                .saturating_sub(diag_started)
+                / 1_000_000;
+            if diag_waited_ms >= 500 {
+                tracing::warn!(
+                    items = diag_items,
+                    waited_ms = diag_waited_ms,
+                    taken,
+                    "DIAG-LIVE-STALL the caller's side took a hand-out late"
+                );
+            }
             items.clear();
             taken
         }
         _ => true,
     }
+}
+
+/// DIAG-LIVE-STALL (temporary, print only): one line per message piece a plane session is handed
+/// (a caller's or a far end's message after an upgrade) and what its answer asked: the caller's
+/// items, the far end's messages and end, FINISH, WAKE_AT. The next loop's node log then names
+/// the hand-off a stalled session stops at.
+fn diag_live_piece(from: u32, flags: u32, bytes: &[u8], answer: &Answer) {
+    use busbar_plugin_abi::plane::{FROM_CLIENT, P_BINARY, P_TEXT};
+    if flags & (P_TEXT | P_BINARY) == 0 {
+        return;
+    }
+    let side = match from {
+        FROM_CLIENT => "caller",
+        FROM_UPSTREAM => "far end",
+        FROM_CORE => "core",
+        _ => "other",
+    };
+    // The message's first bytes name its kind (a JSON message's first key); nothing past them.
+    let head: String = String::from_utf8_lossy(&bytes[..bytes.len().min(24)])
+        .chars()
+        .map(|c| if c.is_ascii_graphic() { c } else { '.' })
+        .collect();
+    let up_msgs: usize = answer.exchanges.iter().map(|e| e.msgs.len()).sum();
+    let up_end = answer.exchanges.iter().any(|e| e.end);
+    let up_cut = answer.exchanges.iter().any(|e| e.cut);
+    tracing::warn!(
+        side,
+        flags,
+        len = bytes.len(),
+        head = %head,
+        client_items = answer.client.len(),
+        up_msgs,
+        up_end,
+        up_cut,
+        finish = answer.finish,
+        wake_at = answer.wake_at.is_some(),
+        "DIAG-LIVE-STALL a plane session was handed a message piece"
+    );
 }
 
 /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4): what a unit whose selection holds an output gate has
@@ -2687,6 +2738,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         }
         let answer = self.settle(called, answer)?;
         buffered.release();
+        diag_live_piece(from, flags, bytes, &answer);
         Ok(answer)
     }
 
