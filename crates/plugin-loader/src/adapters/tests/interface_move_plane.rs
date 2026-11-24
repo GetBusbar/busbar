@@ -17,13 +17,13 @@ use busbar_ports::codec::fallback_usage::Declaration;
 const SIGN: u16 = 0x011F;
 // Row 2: the usage-observation scope intent (ObsScopeRec { check, op }), retired by the move.
 const OBS_SCOPE: u16 = 0x013B;
-// Row 11: the usage-unread answer record (one reason byte).
-const USAGE_UNREAD: u16 = 0x01CF;
+// Row 11: the usage-unread answer record (one reason byte). Record range (D.2), not the describe range.
+const USAGE_UNREAD: u16 = 0x0202;
 // Row 2: the run-usage answer record and its nested evidence digest; the run id rides WK_REF.
-const RUN_USAGE: u16 = 0x01D0;
-const RU_EVIDENCE: u16 = 0x01D1;
+const RUN_USAGE: u16 = 0x0201;
+const RU_EVIDENCE: u16 = 0x0203;
 // Row 2: the run lifetime nested in WORK_OPEN (U32Rec seconds).
-const WK_LIFETIME: u16 = 0x01D2;
+const WK_LIFETIME: u16 = 0x0204;
 // Row 20: the usage sources the move retires.
 const ESTIMATED: u32 = 2;
 const FLOOR: u32 = 3;
@@ -110,15 +110,15 @@ fn usage_unread_is_one_reason_byte_at_most_once_per_answer() {
         }
         decoded(Call::End, &r)
     };
-    for reason in [1u8, 2, 3] {
-        assert_eq!(unread(&[&[reason]]), Ok(1), "reason {reason}");
+    // 1 = truncated: the one reason a plane states (the answer was cut before its usage arrived).
+    assert_eq!(unread(&[&[1]]), Ok(1), "truncated");
+    // 2..=5 (unpriced, refused_class, refused_scale, refused_source) are core's own judgements.
+    for reason in [2u8, 3, 4, 5] {
+        assert!(unread(&[&[reason]]).is_err(), "core's reason {reason}");
     }
-    assert!(unread(&[&[1], &[2]]).is_err(), "twice in one answer");
+    assert!(unread(&[&[1], &[1]]).is_err(), "twice in one answer");
     assert!(unread(&[&[0]]).is_err(), "no reason");
-    assert!(
-        unread(&[&[4]]).is_err(),
-        "expired is core's own reason, never a plane's"
-    );
+    assert!(unread(&[&[6]]).is_err(), "a closed set");
     assert!(unread(&[&[1, 0]]).is_err(), "one byte exactly");
     assert!(unread(&[&[]]).is_err(), "one byte exactly");
 }
