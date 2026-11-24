@@ -173,6 +173,26 @@ class OciTests(unittest.TestCase):
             result["platforms"][0]["binary"]["sha256"],
             closure["members"]["busbar"]["sha256"],
         )
+        def overlay(entries):
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode="w") as layer:
+                for name, kind, data in entries:
+                    entry = tarfile.TarInfo(name)
+                    entry.type, entry.size, entry.mode = kind, len(data), 0o755
+                    layer.addfile(entry, io.BytesIO(data))
+            return stream.getvalue()
+
+        # Implicit directories and an explicit directory overlay retain their siblings.
+        # Replacing the directory with the original executable restores the entrypoint.
+        siblings = overlay(
+            (f"busbar/lib/tool-{index}", tarfile.REGTYPE, b"") for index in range(64)
+        )
+        directory = overlay([("busbar", tarfile.DIRTYPE, b"")])
+        executable = overlay([("busbar", tarfile.REGTYPE, b"native executable")])
+        inspect([directory, siblings, directory, executable])
+        with self.assertRaises(ValueError):
+            inspect([directory, siblings, executable, siblings])
+
         for name, kind, data in (
             (".wh.busbar", tarfile.REGTYPE, b""),
             (".wh..wh..opq", tarfile.REGTYPE, b""),

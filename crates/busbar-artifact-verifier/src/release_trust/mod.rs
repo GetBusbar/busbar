@@ -650,3 +650,21 @@ pub(crate) fn verify_release_guarded(
 pub fn test_clock_secs(at: std::time::SystemTime) -> u64 {
     clock_secs(at)
 }
+
+#[cfg(test)]
+mod refusal_display_tests {
+    use super::SealRefusal;
+
+    #[test]
+    fn below_threshold_diagnosis_preserves_nonzero_current_signer_count() {
+        let refusal = SealRefusal::TargetsSignature {
+            role: "release".into(),
+            threshold: 2,
+            valid: 1,
+        };
+        let text = refusal.to_string();
+        assert!(text.contains("1 valid signature(s)"));
+        assert!(text.contains("threshold of 2"));
+        assert!(!text.contains("not signed by a current"));
+    }
+}
