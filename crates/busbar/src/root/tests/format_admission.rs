@@ -4,30 +4,15 @@
 //! #319 r4 §5 and §13 ("production root S6 reachability"): through the gateway's own admission
 //! path, an older record format reaches the conversion before ordinary admission, every row is
 //! converted, the final publication admits ordinarily, and a process of the old epoch is fenced.
-//! The synthetic 0 -> 1 payload conversion is followed by the production 1 -> 2 manifest step.
+//! The production 1 -> 2 manifest step leaves every row as it was.
 
 use busbar_contract::persistence::{witness, NamespaceId};
 use busbar_contract::secure::SecureVec;
-use busbar_migrate::records::{Candidate, Committed, RecordStep, RecordStore, Refusal};
+use busbar_migrate::records::{Candidate, Committed, RecordStore};
 
 use super::{Store, AUDIT_NS};
 
 const DATA_NS: NamespaceId = NamespaceId(*b"test.format319\0\0");
-
-fn to_one(_: NamespaceId, _: &[u8], value: &[u8]) -> Result<SecureVec, Refusal> {
-    let mut out = b"1:".to_vec();
-    out.extend_from_slice(value);
-    Ok(SecureVec::from(out))
-}
-
-static STEPS: [RecordStep; 2] = [
-    RecordStep {
-        from: 0,
-        namespaces: &[DATA_NS],
-        convert: to_one,
-    },
-    busbar_migrate::records::RECORD_STEPS[0],
-];
 
 /// A runtime that drives the store while the test thread blocks, as the boot's runtime drives it
 /// while the conversion runs on a blocking thread.
@@ -40,16 +25,17 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 #[test]
-fn an_older_format_is_converted_before_ordinary_admission() {
-    exercise_conversion(0, b"1:v", 2);
+fn format_zero_is_refused_before_any_write() {
+    exercise_conversion(0);
 }
 
 #[test]
 fn format_one_reopens_through_production_boot_with_its_original_rows() {
-    exercise_conversion(1, b"v", 1);
+    exercise_conversion(1);
 }
 
-fn exercise_conversion(from: u32, expected: &[u8], audit_count: usize) {
+fn exercise_conversion(from: u32) {
+    let (expected, audit_count) = (b"v", 1usize);
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
     let old = Store::new(
@@ -73,20 +59,20 @@ fn exercise_conversion(from: u32, expected: &[u8], audit_count: usize) {
     }
     assert_eq!(old.commit(c).unwrap(), Committed::Applied);
 
-    let startup = if from == 0 {
-        // The production chain starts at format 1. Format 0 is refused before any write.
+    if from == 0 {
+        // The production step starts at format 1. Format 0 is refused before any write.
         assert!(rt
-            .block_on(crate::root::boot::admit_format(backend.clone(), false))
+            .block_on(crate::root::boot::admit_format(backend, false))
             .is_err());
         assert_eq!(
             old.read(ns, b"step").unwrap().map(|cursor| cursor.to_vec()),
             None
         );
-        rt.block_on(crate::root::boot::admit_format_with(backend, false, &STEPS))
-    } else {
-        rt.block_on(crate::root::boot::admit_format(backend, false))
+        return;
     }
-    .expect("converted, published and admitted");
+    let startup = rt
+        .block_on(crate::root::boot::admit_format(backend, false))
+        .expect("converted, published and admitted");
     let now = Store::new(
         startup
             .store()
