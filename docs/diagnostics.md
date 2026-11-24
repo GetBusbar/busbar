@@ -2647,6 +2647,17 @@ A plugin failed a call or wrote a log line with an error number that is not in i
 
 **What to do:** Report the plugin to its author with the logged `number`: the plugin's docs/diagnostics.json and its declared numbers disagree (its C-ERRORS conformance case catches this in its own CI).
 
+<a id="plugin-settled-host-refused"></a>
+### BUSBAR-6020 — A plugin's settled configuration names a host the operator did not write
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `plugin-settled-host-refused`
+
+A plugin instance's open answered a settled configuration (the bag busbar writes back to config.yaml) that names a host, at the JSON pointer shown, which the instance's own settings do not write. The settled bag becomes the operator's bag on the next start, where a host it names grants the instance private reach, so a plugin could grant itself reach to an address the operator never chose. Nothing is written back and the instance does not open. A conversion may rewrite the operator's own host, for example join a host and a port setting into one URL; it may not introduce a host.
+
+**What to do:** Write the host the instance must reach in its own settings, or report the plugin to its author with the instance name and the pointer shown: its settled configuration introduced a host.
+
 ## 7xxx — Plane protocols
 
 <a id="stateful-plane-ephemeral-store"></a>
