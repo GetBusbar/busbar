@@ -15,8 +15,10 @@
 //! migrated from 1.5.5 keeps its totals there) PLUS the SUM of every node's own row
 //! (`node_cells::read_bucket`). A node's own row is SIGNED (a correction of usage another node
 //! accrued is a negative delta in the correcting node's own row): nodes are summed first, the sum
-//! is added to the base, and only the result is checked (never below zero, never past the count
-//! range). Eras are kept: a node row's era is its cohort tag, it adds to the plain row's lane (the
+//! is added to the base, and only the result is read through `node_cells::checked_total`: past
+//! the count range is an error; below zero reads as 0 with its deficit returned ([`Deficits`],
+//! ruling M10-REFUND-AFTER-CORRECTION), never refused, so boot opens and the cold tick can repair
+//! it with a signed row. Eras are kept: a node row's era is its cohort tag, it adds to the plain row's lane (the
 //! aggregate of every era) and, when dated, to the dated row's `cohort_lane` (units) or
 //! `cohort_tag` lane (the fee base, as `billable_requests` micro-units), exactly the shape today's
 //! flush writes. The dormant observation store shares the usage namespace and every reader today
@@ -83,7 +85,7 @@ use crate::governance::{
     LaneCell, ERA_FEE_UNIT, ERA_LANE_SEP,
 };
 use crate::off_path::governance::persistence::node_cells::{
-    self, checked_total, Counter, MeterCell, NodeRows, UsageCell,
+    self, checked_total, Counter, MeterCell, NodeRows, Total, UsageCell,
 };
 use crate::persistence::facade::CoreStore;
 use crate::persistence::observations::{BudgetTotal, ObservationStore};
@@ -111,6 +113,43 @@ pub struct BucketTotals {
     pub dated: UsageLedger,
     /// The observation store's total for the bucket-window (zero when it keeps no accounting).
     pub observed: BudgetTotal,
+    /// Every total of `plain` and `dated` that read below zero (read there as 0), with its deficit.
+    pub deficits: Deficits,
+}
+
+/// Where a total read below zero (ruling M10-REFUND-AFTER-CORRECTION: read as 0, never refused).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DeficitAt {
+    /// A counter of the bucket-window's aggregate row (`dated: false`) or of its dated row
+    /// (`dated: true`, `lane` being its stored dated lane name). Whole counters have no lane.
+    Usage {
+        dated: bool,
+        lane: String,
+        counter: Counter,
+    },
+    /// A counter of one metering identity, as its per-node row's cell (the UTC day included).
+    Meter(MeterCell),
+}
+
+/// Each total that read below zero, with its deficit (> 0): what a signed repair row must add and
+/// what the BUSBAR-8033 report names (`node_cells::negative_total_report`). Empty when none did.
+pub type Deficits = BTreeMap<DeficitAt, i128>;
+
+/// A total's value, its deficit (if any) recorded under `at`.
+fn note(deficits: &mut Deficits, at: DeficitAt, total: Total) -> RecordStoreResult<i128> {
+    if total.deficit != 0 {
+        let slot = deficits.entry(at).or_default();
+        *slot = slot.checked_add(total.deficit).ok_or_else(overflow)?;
+    }
+    Ok(total.value)
+}
+
+/// One bucket-window's deficits ([`ColdTick::deficits`], [`ColdReads::boot_deficits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BucketDeficits {
+    pub bucket: String,
+    pub window: u64,
+    pub deficits: Deficits,
 }
 
 /// THE reader facade of one bucket-window: frozen shared base + the sum of every node's rows,
@@ -122,7 +161,8 @@ pub async fn bucket_totals(
     window: u64,
 ) -> RecordStoreResult<BucketTotals> {
     let read = BucketRead::of(store, bucket, window).await?;
-    let (plain, dated) = read.with(&read.rows.node_sums()?)?;
+    let mut deficits = Deficits::new();
+    let (plain, dated) = read.with(&read.rows.node_sums()?, &mut deficits)?;
     let observed = match observation_store(store).await? {
         Some(observations) => observations
             .budget(&crate::plane_driver::observation_budget_id(bucket, window))
@@ -134,6 +174,7 @@ pub async fn bucket_totals(
         plain,
         dated,
         observed,
+        deficits,
     })
 }
 
@@ -141,10 +182,22 @@ pub async fn bucket_totals(
 /// node's rows, summed per identity, in `list_metering`'s order. On a store holding only shared
 /// rows it returns exactly what `list_metering` returns. A node row has no
 /// accounting role (selected-session money is deleted, rule a): it adds to the unselected row.
+/// A total below zero reads as 0; its deficit is in [`metering_totals_and_deficits`].
 pub async fn metering_totals(store: &CoreStore, day: u64) -> RecordStoreResult<Vec<MeteringRow>> {
+    Ok(metering_totals_and_deficits(store, day).await?.0)
+}
+
+/// [`metering_totals`] and every metering total of the day that read below zero, with its
+/// deficit (ruling M10-REFUND-AFTER-CORRECTION).
+pub async fn metering_totals_and_deficits(
+    store: &CoreStore,
+    day: u64,
+) -> RecordStoreResult<(Vec<MeteringRow>, Deficits)> {
     let shared = store.ledger().list_metering(day).await?;
     let nodes = node_cells::read_metering(store, day).await?.node_sums()?;
-    with_meters(shared, &nodes)
+    let mut deficits = Deficits::new();
+    let rows = with_meters(shared, &nodes, day, &mut deficits)?;
+    Ok((rows, deficits))
 }
 
 /// The observation store when it keeps accounting (as today's readers decide), else `None`.
@@ -185,8 +238,9 @@ impl BucketRead {
     fn with(
         &self,
         sums: &BTreeMap<UsageCell, i128>,
+        deficits: &mut Deficits,
     ) -> RecordStoreResult<(UsageLedger, UsageLedger)> {
-        with_node_sums(&self.plain, &self.dated, sums)
+        with_node_sums(&self.plain, &self.dated, sums, deficits)
     }
 }
 
@@ -245,17 +299,26 @@ impl Lanes {
         Ok(())
     }
 
-    /// Every count's total (base first, then its added node sums), each checked once.
-    fn checked(self) -> RecordStoreResult<Vec<LaneTokens>> {
+    /// Every count's total (base first, then its added node sums), each read once by
+    /// [`checked_total`]; a total below zero reads as 0 and its deficit goes to `deficits` under
+    /// this row's lane (`dated`: the dated row).
+    fn checked(self, dated: bool, deficits: &mut Deficits) -> RecordStoreResult<Vec<LaneTokens>> {
         let mut lanes = Vec::with_capacity(self.0.len());
         for (mut row, mut added) in self.0 {
+            let lane = row.lane.clone();
+            let at = |unit: &str| DeficitAt::Usage {
+                dated,
+                lane: lane.clone(),
+                counter: Counter::Unit(unit.to_owned()),
+            };
             for (unit, count) in &mut row.usage_units {
                 let mut addends = vec![*count];
                 addends.extend(added.remove(unit).unwrap_or_default());
-                *count = checked_total(&addends)?;
+                *count = note(deficits, at(unit), checked_total(&addends)?)?;
             }
             for (unit, addends) in added {
-                row.usage_units.insert(unit, checked_total(&addends)?);
+                let total = note(deficits, at(&unit), checked_total(&addends)?)?;
+                row.usage_units.insert(unit, total);
             }
             lanes.push(row);
         }
@@ -263,13 +326,27 @@ impl Lanes {
     }
 }
 
-/// A whole counter's reader total: the frozen base and its node addends, summed and checked once
-/// ([`checked_total`]).
-fn whole_total(base: u64, addends: &[i128]) -> RecordStoreResult<u64> {
+/// A whole counter's reader total: the frozen base and its node addends, summed and read once
+/// ([`checked_total`]); below zero reads as 0 with its deficit noted under `at`.
+fn whole_total(
+    base: u64,
+    addends: &[i128],
+    at: DeficitAt,
+    deficits: &mut Deficits,
+) -> RecordStoreResult<u64> {
     let mut all = Vec::with_capacity(addends.len() + 1);
     all.push(i128::from(base));
     all.extend_from_slice(addends);
-    u64::try_from(checked_total(&all)?).map_err(|_| overflow())
+    u64::try_from(note(deficits, at, checked_total(&all)?)?).map_err(|_| overflow())
+}
+
+/// Where a whole counter of the aggregate row is noted.
+fn whole_at(counter: Counter) -> DeficitAt {
+    DeficitAt::Usage {
+        dated: false,
+        lane: String::new(),
+        counter,
+    }
 }
 
 fn whole(base: u64, add: i128) -> RecordStoreResult<u64> {
@@ -287,6 +364,7 @@ fn with_node_sums(
     plain: &UsageLedger,
     dated: &UsageLedger,
     sums: &BTreeMap<UsageCell, i128>,
+    deficits: &mut Deficits,
 ) -> RecordStoreResult<(UsageLedger, UsageLedger)> {
     if sums.is_empty() {
         return Ok((plain.clone(), dated.clone()));
@@ -318,14 +396,24 @@ fn with_node_sums(
         }
     }
     let plain = UsageLedger {
-        requests: whole_total(plain.requests, &requests)?,
-        billable_requests: whole_total(plain.billable_requests, &billable)?,
-        lanes: lanes.checked()?,
+        requests: whole_total(
+            plain.requests,
+            &requests,
+            whole_at(Counter::Requests),
+            deficits,
+        )?,
+        billable_requests: whole_total(
+            plain.billable_requests,
+            &billable,
+            whole_at(Counter::BillableRequests),
+            deficits,
+        )?,
+        lanes: lanes.checked(false, deficits)?,
     };
     let dated = UsageLedger {
         requests: dated.requests,
         billable_requests: dated.billable_requests,
-        lanes: eras.checked()?,
+        lanes: eras.checked(true, deficits)?,
     };
     Ok((plain, dated))
 }
@@ -343,6 +431,8 @@ type MeterId = (String, String, String, u64, String, String);
 fn with_meters(
     mut rows: Vec<MeteringRow>,
     nodes: &BTreeMap<MeterCell, i128>,
+    day: u64,
+    deficits: &mut Deficits,
 ) -> RecordStoreResult<Vec<MeteringRow>> {
     if nodes.is_empty() {
         return Ok(rows);
@@ -402,14 +492,38 @@ fn with_meters(
                 "metering row is not at the exact scale",
             ));
         }
-        row.requests = whole_total(row.requests, &[sum.requests])?;
-        row.billable_requests = whole_total(row.billable_requests, &[sum.billable])?;
-        for (unit, count) in sum.units {
-            if count == 0 {
-                continue;
-            }
+        let cell = |counter: Counter| {
+            DeficitAt::Meter(MeterCell {
+                day,
+                key_id: row.key_id.clone(),
+                lane: row.lane.clone(),
+                provider: row.provider.clone(),
+                priced_from_ms: row.priced_from_ms,
+                key_group_at_use: row.key_group_at_use.clone(),
+                pricing_version: row.pricing_version.clone(),
+                counter,
+            })
+        };
+        let (at_requests, at_billable) = (cell(Counter::Requests), cell(Counter::BillableRequests));
+        let at_units: Vec<(String, i128, DeficitAt)> = sum
+            .units
+            .into_iter()
+            .filter(|(_, count)| *count != 0)
+            .map(|(unit, count)| {
+                let at = cell(Counter::Unit(unit.clone()));
+                (unit, count, at)
+            })
+            .collect();
+        row.requests = whole_total(row.requests, &[sum.requests], at_requests, deficits)?;
+        row.billable_requests = whole_total(
+            row.billable_requests,
+            &[sum.billable],
+            at_billable,
+            deficits,
+        )?;
+        for (unit, count, at) in at_units {
             let slot = row.usage_units.entry(unit).or_default();
-            *slot = checked_total(&[*slot, count])?;
+            *slot = note(deficits, at, checked_total(&[*slot, count])?)?;
         }
     }
     // `list_metering`'s order.
@@ -504,6 +618,8 @@ pub struct ColdTick {
     pub skipped: usize,
     /// Buckets whose read or merge failed; each keeps its previous view and is retried.
     pub failed: Vec<String>,
+    /// Bucket-windows read this tick with a total below zero (read as 0): for the repair row.
+    pub deficits: Vec<BucketDeficits>,
 }
 
 /// The others' spend a cell already holds, as of the read that put it there.
@@ -525,12 +641,19 @@ pub struct ColdReads {
     node: u64,
     tick: u64,
     buckets: BTreeMap<String, Tracked>,
+    deficits: Vec<BucketDeficits>,
 }
 
 impl ColdReads {
     /// The journal node whose own rows are excluded from "others".
     pub fn node(&self) -> u64 {
         self.node
+    }
+
+    /// The bucket-windows boot hydrate read with a total below zero (read as 0), for the first
+    /// repair (ruling M10-REFUND-AFTER-CORRECTION).
+    pub fn boot_deficits(&self) -> &[BucketDeficits] {
+        &self.deficits
     }
 
     /// The buckets tracked.
@@ -733,15 +856,16 @@ fn segment_of(cell: &UsageCell) -> RecordStoreResult<Segment> {
 
 /// One cold read of a bucket-window: the OTHERS' spend (the bucket-window's checked total less
 /// `node`'s own committed rows: signed, since a node's own row may be negative) and the TOTAL,
-/// each as a cell's segments.
+/// each as a cell's segments, and the totals that read below zero (read as 0) with their deficits.
 async fn others_of(
     store: &CoreStore,
     bucket: &str,
     window: u64,
     node: u64,
-) -> RecordStoreResult<(BTreeMap<Segment, i128>, BTreeMap<Segment, i128>)> {
+) -> RecordStoreResult<(BTreeMap<Segment, i128>, BTreeMap<Segment, i128>, Deficits)> {
     let read = BucketRead::of(store, bucket, window).await?;
-    let (plain, dated) = read.with(&read.rows.node_sums()?)?;
+    let mut deficits = Deficits::new();
+    let (plain, dated) = read.with(&read.rows.node_sums()?, &mut deficits)?;
     let total = segments(&durable_cell(bucket, plain, dated, window)?, false)?;
     let mut others = total.clone();
     for (cell, count) in read.rows.own(node) {
@@ -749,7 +873,7 @@ async fn others_of(
         *slot = slot.checked_sub(count).ok_or_else(overflow)?;
     }
     others.retain(|_, count| *count != 0);
-    Ok((others, total))
+    Ok((others, total, deficits))
 }
 
 /// Whether `cell` can still hold the others `from` describes. Hydrate and every merge put the
@@ -788,6 +912,7 @@ impl GovState {
             node,
             tick: 0,
             buckets: BTreeMap::new(),
+            deficits: Vec::new(),
         };
         for (bucket_id, period, group) in buckets {
             let window = budget_window(period, now);
@@ -795,7 +920,15 @@ impl GovState {
             if !read.rows.own(node).is_empty() {
                 return Err(HydrateRefusal::NodeNotFresh(node));
             }
-            let (plain, dated) = read.with(&read.rows.node_sums()?)?;
+            let mut deficits = Deficits::new();
+            let (plain, dated) = read.with(&read.rows.node_sums()?, &mut deficits)?;
+            if !deficits.is_empty() {
+                reads.deficits.push(BucketDeficits {
+                    bucket: bucket_id.clone(),
+                    window,
+                    deficits,
+                });
+            }
             self.observed_as_today(&bucket_id, window).await?;
             let mut cell = durable_cell(&bucket_id, plain, dated, window)?;
             reads.buckets.insert(
@@ -880,7 +1013,14 @@ impl GovState {
             tick.read += 1;
             let read = others_of(&self.core, bucket, window, node).await;
             let from = seen.map(|seen| &seen.others);
-            let merged = read.and_then(|(others, total)| {
+            let merged = read.and_then(|(others, total, deficits)| {
+                if !deficits.is_empty() {
+                    tick.deficits.push(BucketDeficits {
+                        bucket: bucket.clone(),
+                        window,
+                        deficits,
+                    });
+                }
                 let merged = self.merge_others(bucket, window, from, &others, &total, now)?;
                 Ok((merged, others))
             });
