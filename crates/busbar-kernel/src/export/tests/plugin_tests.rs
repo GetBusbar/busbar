@@ -1339,6 +1339,66 @@ async fn projection_panic_after_an_accepted_sink_keeps_integrity_and_incomplete_
     assert!(second_seen.observations.lock().unwrap().is_empty());
 }
 
+/// GR-OFFPATH #3: one event is rendered once per distinct projection (as 1.5.5's `PayloadCache`), not once
+/// per sink, and every sink still queues its own line. Two sinks share a projection, a third differs.
+#[tokio::test]
+async fn one_event_renders_once_per_distinct_projection() {
+    use busbar_contract::export_calls::codes::ExportField;
+    let mut sinks = Vec::new();
+    let mut confirmations = Vec::new();
+    for (module, fields) in [
+        ("render-once-a", &[][..]),
+        ("render-once-b", &[][..]),
+        ("render-once-c", &[ExportField::Outcome][..]),
+    ] {
+        let (mut s, confirmed) = opened(module, double().0).await;
+        s.projection = Projection::for_test(&[ExportStream::Logs], fields);
+        start_one(&s);
+        sinks.push(s);
+        confirmations.push(confirmed);
+    }
+    let exports = Exports {
+        sinks,
+        ..Exports::default()
+    };
+    let mut rendered = Vec::new();
+    deliver_on(&exports, ExportStream::Logs, "render-once", |p| {
+        rendered.push(p);
+        payload(p, false)
+    });
+    assert_eq!(
+        rendered,
+        vec![
+            Projection::for_test(&[ExportStream::Logs], &[]),
+            Projection::for_test(&[ExportStream::Logs], &[ExportField::Outcome]),
+        ],
+        "one render per distinct projection, in sink order"
+    );
+    for confirmed in &confirmations {
+        tokio::time::timeout(std::time::Duration::from_secs(1), confirmed.notified())
+            .await
+            .unwrap();
+    }
+    for s in &exports.sinks {
+        assert_eq!(
+            reads_under(s, "render-once"),
+            1,
+            "{} queued its own line",
+            s.name
+        );
+    }
+
+    // The span-aware path keys on the span grant too: a span-taking sink is rendered apart.
+    let mut exports = exports;
+    exports.sinks[1].span_record = true;
+    let mut takes = Vec::new();
+    deliver_to(&exports, ExportStream::Logs, "render-once-spans", |p, t| {
+        takes.push(t);
+        payload(p, t)
+    });
+    assert_eq!(takes, vec![false, true, false]);
+}
+
 /// The one module of [`FirstPartyOnly`] the axis says is first party; every other is a third party's.
 const FIRST_PARTY_METRICS: &str = "first-party-metrics";
 const THIRD_PARTY_METRICS: &str = "third-party-metrics";
