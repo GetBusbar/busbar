@@ -26,7 +26,7 @@ pub const RESULT: &str = "busbar.store.record-transaction.result";
 pub use crate::host_records::{Decision, Expected};
 
 /// One exact, opaque record comparison.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Predicate {
     /// The record schema: a declared schema's own fixed name, or a decoded one.
     pub schema: Cow<'static, str>,
@@ -37,7 +37,7 @@ pub struct Predicate {
 }
 
 /// One mutation in the atomic batch.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Mutation {
     /// Store a nonempty record. Empty legacy puts mean deletion, so use `Delete` explicitly.
     Put {
@@ -66,6 +66,23 @@ pub enum Mutation {
     },
 }
 
+impl std::fmt::Debug for Predicate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Predicate").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Mutation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self {
+            Self::Put { .. } => "Put",
+            Self::Delete { .. } => "Delete",
+            Self::DeleteRange { .. } => "DeleteRange",
+        };
+        f.debug_struct(kind).finish_non_exhaustive()
+    }
+}
+
 impl Mutation {
     /// This mutation's schema and selector bytes: a point key or a range prefix.
     #[must_use]
@@ -78,7 +95,7 @@ impl Mutation {
 }
 
 /// One immutable conditional write candidate, including its replay identity.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     /// Must equal `VERSION`.
     pub version: u32,
@@ -129,6 +146,16 @@ impl Zeroize for Request {
     fn zeroize(&mut self) {
         self.predicates.zeroize();
         self.mutations.zeroize();
+    }
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("version", &self.version)
+            .field("predicate_count", &self.predicates.len())
+            .field("mutation_count", &self.mutations.len())
+            .finish_non_exhaustive()
     }
 }
 
