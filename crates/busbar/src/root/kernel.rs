@@ -128,10 +128,10 @@ pub struct RootHistory {
     applying: Mutex<()>,
     /// **THE FLEET-SHARED HISTORY IN THE STORE** (MONEY-DESIGN section 3a): set by the production boot
     /// before its book opens ([`Self::keep_in_store`]). Once it is loaded nothing is journalled,
-    /// and every change of the configured card appends an entry to it.
+    /// and every change of the configured rate card appends an entry to it.
     store: std::sync::OnceLock<Arc<crate::root::rate_card_history::PriceTableStore>>,
-    /// The card the boot's configuration resolved: the history's opening entry, or the boot's own
-    /// change, once the history is loaded.
+    /// The rate card the boot's configuration resolved: the history's opening entry, or the boot's
+    /// own change, once the history is loaded.
     boot_rate_card: Mutex<Option<busbar_kernel::config::card::RateCardFields>>,
 }
 
