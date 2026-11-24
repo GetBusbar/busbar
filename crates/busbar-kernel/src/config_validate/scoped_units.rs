@@ -4,7 +4,7 @@
 //! A SCOPED CAP MUST BE ABLE TO COUNT (GENERIC-UNITS, fail closed). Core derives no sum of its
 //! own: a limit or budget naming unit U counts, on a lane, only what that lane's own plane
 //! declared as U (`governance::units::counts_toward`). A limit or budget naming U and a member-set
-//! scope (`pool: <name>`) counts only the lanes of the plane that holds that member set, so when
+//! scope counts only the lanes of the plane that holds that member set, so when
 //! that plane declares no U the cap could never count: it is refused here (validate, boot and
 //! every config apply), naming the plane, the scope and the unit, and listing what the plane
 //! does ledger. An unscoped cap is not judged per plane: a group may admit a plane that
