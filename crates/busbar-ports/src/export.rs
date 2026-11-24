@@ -97,7 +97,7 @@ pub struct AuditBounds {
 /// each, in order, each the `/audit/range` envelope line; `prev_hash` links it to `first - 1`, `last_hash` is the
 /// hash of the last line (the stamp), the batch's one commitment. The caller keeps it until [`AuditAnswer::Durable`]
 /// or [`AuditAnswer::Append`] is made durable, and a retry hands the same value (the same bytes).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct AuditBatch<'a> {
     pub node: [u8; 16],
     pub first: u64,
@@ -105,6 +105,18 @@ pub struct AuditBatch<'a> {
     pub prev_hash: [u8; 32],
     pub last_hash: [u8; 32],
     pub lines: &'a [&'a [u8]],
+}
+
+/// W6: counts and positions only; never a line body (subjects, key ids) nor the node or a hash.
+impl core::fmt::Debug for AuditBatch<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AuditBatch")
+            .field("first", &self.first)
+            .field("last", &self.last)
+            .field("lines", &self.lines.len())
+            .field("bytes", &self.bytes())
+            .finish()
+    }
 }
 
 impl AuditBatch<'_> {
