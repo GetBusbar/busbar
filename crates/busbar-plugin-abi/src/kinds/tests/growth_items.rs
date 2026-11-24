@@ -468,6 +468,20 @@ fn store_legacy_head() {
     }
 }
 
+/// Designer ruling 3 (board M17): the atomic-commit describe fact has its frozen bit, a bit of its own beside
+/// every store describe fact before it.
+#[test]
+fn store_atomic_commit_fact() {
+    assert_eq!(store::FB_ATOMIC_COMMIT, 0b100);
+    for bit in [store::F_BLOCKING_FILE, store::FB_EPHEMERAL] {
+        assert_eq!(
+            bit & store::FB_ATOMIC_COMMIT,
+            0,
+            "FB_ATOMIC_COMMIT is a bit of its own"
+        );
+    }
+}
+
 /// DESIGN-REFINE section 13: Target.flags TGT_CALLER_OWNED, distinct from TGT_SIGHT.
 #[test]
 fn target_caller_owned() {
