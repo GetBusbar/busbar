@@ -583,10 +583,14 @@ fn a_black_holed_stream_send_on_the_degraded_walk_times_out_at_the_ceiling() {
 
     let outcome = route_over(&node, &real_egress(&node, &real), "p");
 
+    // Headers that never come are bounded by the walk's budget, the stream ceiling only once the
+    // answer has started (far_end.rs, "Deadlines").
+    let walk_budget_ms = node.timeout_secs * 1000;
+    assert!(walk_budget_ms < STREAM_CEILING_SECS * 1000);
     assert_eq!(
         node.clock.now_millis() - started,
-        u128::from(STREAM_CEILING_SECS * 1000),
-        "the degraded stream send resolves at the ceiling"
+        u128::from(walk_budget_ms),
+        "the degraded stream send's headers resolve at the walk's budget, never past it"
     );
     assert_eq!(
         outcome.shed().map(|r| r.status),

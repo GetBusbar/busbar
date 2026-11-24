@@ -235,10 +235,15 @@ fn a_black_holed_stream_send_times_out_at_the_ceiling_and_records_the_failure() 
 
     let outcome = route_over(&node, &real_egress(&node, &real), "primary");
 
+    // Headers that never come are the first answer, bounded by the attempt cap and never beyond what
+    // the walk has left (far_end.rs, "Deadlines"; failover.md, a hang eats the whole budget): the
+    // stream ceiling bounds the answer once it has started, and this ceiling is past the walk's budget.
+    let walk_budget_ms = node.timeout_secs * 1000;
+    assert!(walk_budget_ms < CEILING_MS);
     assert_eq!(
         node.clock.now_millis() - started,
-        u128::from(CEILING_MS),
-        "the stream send resolves at the ceiling"
+        u128::from(walk_budget_ms),
+        "the stream send's headers resolve at the walk's budget, never past it"
     );
     assert_eq!(
         outcome.shed(),
@@ -262,7 +267,7 @@ fn a_black_holed_stream_send_times_out_at_the_ceiling_and_records_the_failure() 
         .iter()
         .map(|(_, cap)| *cap)
         .collect();
-    assert_eq!(caps, vec![CEILING_MS]);
+    assert_eq!(caps, vec![walk_budget_ms]);
 }
 
 fn cut_after(secs: u64) -> u128 {

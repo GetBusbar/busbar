@@ -1166,8 +1166,10 @@ fn selected_retry_preparation_resizes_the_real_admission_before_staging() {
         context: context.clone(),
         pending: pending.clone(),
     };
+    // A plane states PREPARED_ESTIMATES only under FB_PREPARED_ESTIMATES (validate_preparation),
+    // and the retry's preparation names its own attempt, 2.
     let script = Script {
-        facts: FB_ATTEMPT_USAGE,
+        facts: FB_ATTEMPT_USAGE | busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES,
         classes: classes(),
         attempt_classes: vec!["tokens".into()],
         request: vec![It::Forward, It::Expect("tokens")],
@@ -1185,14 +1187,17 @@ fn selected_retry_preparation_resizes_the_real_admission_before_staging() {
                 It::UpEnd,
             ],
             vec![
-                It::SelectedResource,
-                It::Prepared(&[(
-                    "tokens",
-                    busbar_plugin_abi::fallback_usage::EstimateValue::Known {
-                        amount: 11,
-                        scale: 0,
-                    },
-                )]),
+                It::SelectedResourceAt(2),
+                It::PreparedAt(
+                    2,
+                    &[(
+                        "tokens",
+                        busbar_plugin_abi::fallback_usage::EstimateValue::Known {
+                            amount: 11,
+                            scale: 0,
+                        },
+                    )],
+                ),
                 It::UpMethod,
                 It::UpEnd,
             ],
