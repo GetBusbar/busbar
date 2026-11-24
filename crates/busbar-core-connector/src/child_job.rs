@@ -441,3 +441,39 @@ mod platform {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt as _;
+
+    /// The group signal reaches a live group: its leader ends by SIGKILL.
+    #[tokio::test]
+    async fn stopping_a_live_group_kills_its_leader() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("300");
+        let mut job = platform::Job::prepare(&mut command).expect("prepare");
+        let mut child = command.spawn().expect("spawn");
+        job.attach(&child).expect("attach");
+        assert_eq!(job.stop(), Ok(()));
+        let status = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait())
+            .await
+            .expect("the leader ends in time")
+            .expect("reap the leader");
+        assert_eq!(status.signal(), Some(9), "ended by SIGKILL: {status:?}");
+    }
+
+    /// A job never attached signals nothing, and a group with no process left is already
+    /// stopped: "no such process" is not a cleanup failure.
+    #[tokio::test]
+    async fn stopping_an_unattached_job_or_an_ended_group_succeeds() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        let mut job = platform::Job::prepare(&mut command).expect("prepare");
+        assert_eq!(job.stop(), Ok(()), "an unattached job signals nothing");
+        let mut child = command.spawn().expect("spawn");
+        job.attach(&child).expect("attach");
+        child.wait().await.expect("reap the leader");
+        assert_eq!(job.stop(), Ok(()), "an ended group is already stopped");
+    }
+}

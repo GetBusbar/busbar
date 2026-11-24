@@ -1193,6 +1193,84 @@ mod tests {
         );
         assert_eq!(std::fs::read(f.path()).unwrap(), b"original");
     }
+    /// A recovery record whose owner or group is the "no change" id (-1) is refused before any
+    /// ownership call: the published document's owner is never left to the process's own id. The
+    /// refusal publishes nothing and leaves no temporary behind.
+    #[test]
+    fn a_record_naming_the_no_change_owner_is_refused_and_leaves_nothing() {
+        for at in [17..21, 21..25] {
+            let f = Fixture::new();
+            let mut tampered = f.capture().as_slice().to_vec();
+            tampered[at.clone()].copy_from_slice(&u32::MAX.to_le_bytes());
+            std::fs::remove_file(f.path()).unwrap();
+            let refused = recover_document(&f.path(), b"converted", &tampered)
+                .expect_err("a no-change owner or group is refused");
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{at:?}");
+            assert!(!f.path().exists(), "nothing is published ({at:?})");
+            assert_eq!(
+                std::fs::read_dir(&f.0).unwrap().count(),
+                0,
+                "no temporary is left ({at:?})"
+            );
+        }
+    }
+    /// A POSIX access ACL (the `system.posix_acl_access` xattr: header version 2, then the
+    /// owner, a named user, the owning group, the mask and other) is captured and published
+    /// unchanged with the owner, group and mode. A filesystem without ACL support says so and the
+    /// case is skipped there (no xattr, nothing to preserve).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_posix_acl_is_preserved_with_the_file_owner() {
+        let fixture = Fixture::new();
+        let file = std::fs::File::open(fixture.path()).unwrap();
+        let euid = std::fs::metadata(fixture.path()).unwrap().uid();
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, id) in [
+            (0x01u16, 6u16, u32::MAX),
+            (0x02, 4, euid),
+            (0x04, 4, u32::MAX),
+            (0x10, 4, u32::MAX),
+            (0x20, 0, u32::MAX),
+        ] {
+            acl.extend_from_slice(&tag.to_le_bytes());
+            acl.extend_from_slice(&perm.to_le_bytes());
+            acl.extend_from_slice(&id.to_le_bytes());
+        }
+        match rustix::fs::fsetxattr(
+            &file,
+            "system.posix_acl_access",
+            &acl,
+            rustix::fs::XattrFlags::empty(),
+        ) {
+            Ok(()) => {}
+            Err(rustix::io::Errno::OPNOTSUPP) => {
+                eprintln!("this filesystem has no POSIX ACLs; nothing to preserve");
+                return;
+            }
+            Err(e) => panic!("set the fixture's ACL: {e}"),
+        }
+        drop(file);
+        let saved = fixture.capture();
+        let name = b"system.posix_acl_access";
+        assert!(
+            saved.as_slice().windows(name.len()).any(|w| w == name),
+            "the ACL is captured"
+        );
+        assert_eq!(
+            replace_document(&fixture.path(), b"original", b"converted", &saved).unwrap(),
+            DocumentReplace::Published
+        );
+        let DocumentInspection::Original { metadata, .. } =
+            inspect_document(&fixture.path(), b"converted", b"unused").unwrap()
+        else {
+            panic!("published regular file");
+        };
+        assert_eq!(
+            metadata.as_slice(),
+            saved.as_slice(),
+            "the ACL, owner, group and mode survive replacement"
+        );
+    }
 }
 
 #[cfg(all(test, windows))]
