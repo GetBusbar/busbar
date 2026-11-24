@@ -477,3 +477,28 @@ fn section_upstream_credentials_default_is_judged_at_resolve() {
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
 /// `prompt_caching`; a pool member owns `reasoning`.
 const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
+
+/// `usage_observations` is parsed and then unused, so a setting that is accepted and does nothing
+/// is refused at load (RULE PM-DECIDES-1124 item 12). The key name stays reserved.
+#[test]
+fn usage_observations_in_a_plane_block_is_refused_at_load_with_its_remedy() {
+    bind_xyz();
+    let text = "xyz:\n  greeting: hi\n  usage_observations:\n    m1: { accounting_namespace: ns, \
+                classes: [calls], reserve_nanos: 1 }\n";
+    let error = deploy_from_yaml_str(text, &grammar(&["xyz"]))
+        .expect_err("a config that sets usage_observations is refused")
+        .to_string();
+    assert!(error.contains("BUSBAR-3171"), "{error}");
+    assert!(error.contains("xyz.usage_observations"), "{error}");
+    assert!(error.contains("not supported in 1.6.0"), "{error}");
+    assert!(
+        error.contains("remove the key; usage is recorded by the ordinary metering path"),
+        "{error}"
+    );
+    assert!(
+        PLANE_RESERVED_WORDS.contains(&"usage_observations"),
+        "the key name stays reserved so it is never mistaken for a member set"
+    );
+    deploy_from_yaml_str("xyz:\n  greeting: hi\n", &grammar(&["xyz"]))
+        .expect("the same block without the key loads");
+}
