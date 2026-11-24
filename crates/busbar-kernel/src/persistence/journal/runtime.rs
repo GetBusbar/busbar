@@ -395,8 +395,17 @@ impl RuntimeJournal {
         if budget.records == 0 || budget.bytes == 0 {
             return Err(RuntimeError::Invalid);
         }
-        // M16: the declared bound is fixed per store instance: decided here, once.
-        let commit_limits = within_commit_bound(store.limits(), store.request_bound());
+        // M16: the declared bound is fixed per store instance: decided here, once. A bound that
+        // cannot hold one record refuses the store now, at boot, by name (designer 1A CHANGE 2):
+        // boot answers "native journal admission refused: CommitBoundTooSmall { declared, minimum }".
+        let declared_bound = store.request_bound();
+        if let Some(declared) = declared_bound.filter(|&declared| declared < MIN_COMMIT_BOUND) {
+            return Err(RuntimeError::CommitBoundTooSmall {
+                declared,
+                minimum: MIN_COMMIT_BOUND,
+            });
+        }
+        let commit_limits = within_commit_bound(store.limits(), declared_bound);
         let journal = StoreJournal::new(&store, node).map_err(RuntimeError::from)?;
         let ephemeral =
             store.info().durability == busbar_contract::persistence::Durability::Ephemeral;
