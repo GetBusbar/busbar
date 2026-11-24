@@ -630,10 +630,11 @@ impl Answers {
                 }
                 _ => self.breach(),
             },
-            // Row 18: the bytes of the input the framer consumed. The adapter judged that the answer
-            // states exactly one, within the input; only `ingest` and `timer` answers carry it.
+            // Row 18: the bytes of the input the framer consumed, as the adapter proved them (exactly
+            // one, within the input: its rule, not judged a second time here); only `ingest` and
+            // `timer` answers carry it.
             TransportOut::Taken(n) => match self.called {
-                Called::Ingest | Called::Timer if self.taken.is_none() => self.taken = Some(n),
+                Called::Ingest | Called::Timer => self.taken = Some(n),
                 _ => self.breach(),
             },
             // SEND_TO, SECURE, RENDEZVOUS, the connectivity-check terms and candidate messages, PATH_BIND: datagram answers, which a
@@ -1082,17 +1083,21 @@ impl TransportConn {
     }
 
     /// ONE INPUT, ONE CALL (row 18): `ingest(bytes)`, then what its TAKEN leaves. The adapter judged
-    /// that the answer states exactly one TAKEN within the input (FAULT otherwise); a scripted framer
-    /// that states none took everything.
+    /// that the answer states exactly one TAKEN within the input (FAULT otherwise), and the session
+    /// takes that TAKEN as proved, with no default (T4): an answer without one, or one past the input,
+    /// is a breach of the grammar, never "the framer took everything".
     fn offer(&mut self, bytes: &[u8], now: Instant) -> Result<(), Ended> {
         self.call(Called::Ingest, Call::Ingest(bytes), now)?;
-        let taken = self
+        let Some(left) = self
             .answers
             .taken
-            .map_or(bytes.len(), |n| usize::try_from(n).unwrap_or(usize::MAX))
-            .min(bytes.len());
+            .and_then(|n| usize::try_from(n).ok())
+            .and_then(|n| bytes.get(n..))
+        else {
+            return Err(self.charge(GRAMMAR));
+        };
+        let taken = bytes.len() - left.len();
         self.track(0);
-        let left = &bytes[taken..];
         // No spin (designer 1, binding c): an input of which nothing is taken, twice in a row.
         if taken == 0 && !left.is_empty() {
             self.input.untaken += 1;
