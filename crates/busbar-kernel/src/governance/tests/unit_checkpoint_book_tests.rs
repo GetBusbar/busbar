@@ -438,6 +438,88 @@ async fn book_mutations_keep_derived_indexes_exact() {
     assert_index_matches(&gov);
 }
 
+/// The production counter for audit-hint misses (M9). A string here, not the `snapshot` constant
+/// the fix adds, so this test compiles before the fix and fails on its assertion.
+const UNIT_AUDIT_MISSES_TOTAL: &str = "busbar_unit_audit_misses_total";
+
+/// Counts `busbar_unit_audit_misses_total` increments; every other metric is a no-op.
+#[derive(Default)]
+struct AuditMissCount(Arc<std::sync::atomic::AtomicU64>);
+impl metrics::Recorder for AuditMissCount {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        if key.name() == UNIT_AUDIT_MISSES_TOTAL {
+            metrics::Counter::from_arc(Arc::clone(&self.0))
+        } else {
+            metrics::Counter::noop()
+        }
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// WHO: the operator watching unit-checkpoint audit hints (M9-audit-miss-discarded).
+/// DOES: a `note_unit_audit` that matches no single live entry is counted on the production
+/// metric `busbar_unit_audit_misses_total`, once per miss; a hit is not counted.
+/// WHY: both production callers drop the miss with `.ok()` and `unit_audit_misses()` has no
+/// production reader, so a miss (a full cold journal walk at removal, and an entry missing from
+/// the journal-cut floor) was invisible. A rising count is the sign of a bug.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_audit_hint_miss_is_counted_on_the_production_metric() {
+    let (gov, _sink) = gov(Vec::new()).await;
+    let counted = AuditMissCount::default();
+    metrics::with_local_recorder(&counted, || {
+        assert!(
+            gov.note_unit_audit(40, 1, [0; 32]).is_err(),
+            "no live entry for the unit: a miss"
+        );
+        gov.stage_unit_checkpoint(unit(40, 40, &[], &[]));
+        assert_eq!(
+            gov.note_unit_audit(40, 2, [0; 32]),
+            Ok(()),
+            "one live entry: a hit"
+        );
+    });
+    assert_eq!(
+        gov.unit_audit_misses(),
+        1,
+        "the in-memory counter saw the miss"
+    );
+    assert_eq!(
+        counted.0.load(Ordering::Relaxed),
+        1,
+        "the miss reaches the production metric, once; the hit does not"
+    );
+}
+
 /// `A` and `B` each sit under the same seven ancestors: eight budget buckets per admission.
 fn chain_cost() -> crate::cost::CostBasis {
     use crate::config::groups::{LimitCfg, LimitMetric, LimitWindow};
