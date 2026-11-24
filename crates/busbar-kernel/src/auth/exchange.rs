@@ -27,9 +27,15 @@ pub(crate) async fn exchange(
 ) -> Response {
     let app = handle.load();
 
-    let req = match crate::auth::login::seam::credential_form(handle.clone(), req).await {
-        Ok(answered) => return answered,
-        Err(req) => *req,
+    // The hosted credential form shares this path; it is entered only when the generation serves
+    // a credential login (never while CREDENTIAL_LOGIN_OFFERED is false).
+    let req = if crate::auth::login::credential_form_served(&app) {
+        match crate::auth::login::seam::credential_form(handle.clone(), req).await {
+            Ok(answered) => return answered,
+            Err(req) => *req,
+        }
+    } else {
+        req
     };
     // Whether the head carries a credential the data chain reads: it changes only the challenge of
     // the one unverified answer (RFC 6750 §3.1 `invalid_token`), never its status or bytes.
