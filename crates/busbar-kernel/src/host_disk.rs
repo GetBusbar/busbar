@@ -4,7 +4,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write as _;
 use std::path::Path;
-use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+#[cfg(test)]
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use busbar_contract::services::codes::{
@@ -33,12 +34,7 @@ struct Append {
     later: Later,
 }
 
-type SecretJob = Box<dyn FnOnce() + Send>;
-
-// Two bounded workers let unrelated resolves proceed while one filesystem read is stuck.
-const SECRET_WORKERS: usize = 2;
-
-/// Bounded, destination-ordered appends and an isolated config-time secret executor.
+/// Bounded, destination-ordered appends.
 /// Filesystem operations cannot be interrupted by cancellation. A destination retains
 /// its worker and FIFO ownership until append and completion return; other destinations
 /// can use the remaining workers. Accepted writes drain when this executor is dropped.
@@ -51,7 +47,6 @@ pub struct DiskLane {
     // Existing custody tests inject a held queue; production always uses the scheduler.
     #[cfg(test)]
     tx: OnceLock<Option<SyncSender<Append>>>,
-    secrets: OnceLock<Option<SyncSender<SecretJob>>>,
 }
 
 impl DiskLane {
@@ -76,17 +71,6 @@ impl DiskLane {
             return Err(refused(LANE_GONE));
         };
         executor.submit(job)
-    }
-
-    pub fn run(&self, job: Box<dyn FnOnce() + Send>) -> Result<(), &'static str> {
-        let Some(tx) = self.secrets.get_or_init(start_secrets) else {
-            return Err(LANE_GONE);
-        };
-        match tx.try_send(job) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => Err(LANE_FULL),
-            Err(TrySendError::Disconnected(_)) => Err(LANE_GONE),
-        }
     }
 }
 
@@ -238,27 +222,6 @@ fn append_worker(shared: &AppendShared) {
             shared.changed.notify_one();
         }
     }
-}
-
-fn start_secrets() -> Option<SyncSender<SecretJob>> {
-    let (tx, rx) = sync_channel::<SecretJob>(LANE_BOUND);
-    let rx = Arc::new(Mutex::new(rx));
-    for _ in 0..SECRET_WORKERS {
-        let rx = Arc::clone(&rx);
-        std::thread::Builder::new()
-            .name("busbar-disk-secrets".into())
-            .spawn(move || loop {
-                let job = rx
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .recv();
-                let Ok(job) = job else { break };
-                // Queue ownership is released before running any plugin or filesystem code.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-            })
-            .ok()?;
-    }
-    Some(tx)
 }
 
 #[must_use]

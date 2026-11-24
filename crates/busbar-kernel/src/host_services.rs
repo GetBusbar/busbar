@@ -13,7 +13,7 @@ use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::RecordBytes;
 use busbar_contract::records::Retention;
 use busbar_contract::services::{
-    merge_list, Caller, CredentialRead, DiskDest, Later, NestAsk, Ran, Reading, RecordsList, Stored,
+    merge_list, Caller, CredentialRead, Later, NestAsk, Ran, Reading, RecordsList, Stored,
 };
 
 #[path = "host_observations.rs"]
@@ -999,8 +999,6 @@ pub struct KernelServices {
     standing: Option<Standing>,
     nested: Arc<crate::pump::NestedWorkerSet>,
 
-    disk: Arc<crate::host_disk::DiskLane>,
-
     sessions: crate::channels::line_carriers::LineCarriers,
 
     credentials: Option<Arc<dyn CredentialRead>>,
@@ -1226,7 +1224,6 @@ impl KernelServices {
                 NEST_CONCURRENCY,
                 NEST_DEPTH_MAX as usize + 1,
             )),
-            disk: inputs.disk,
             sessions: crate::channels::line_carriers::LineCarriers::new(),
             outbound: crate::host_outbound::Custody::default(),
             credentials: Some(inputs.credentials),
@@ -1269,7 +1266,6 @@ impl KernelServices {
                 NEST_CONCURRENCY,
                 NEST_DEPTH_MAX as usize + 1,
             )),
-            disk: Arc::default(),
             sessions: crate::channels::line_carriers::LineCarriers::new(),
             outbound: crate::host_outbound::Custody::default(),
             credentials: None,
@@ -2191,15 +2187,6 @@ impl KernelServices {
         })
     }
 
-    #[must_use]
-    pub fn supports_record_transactions(&self) -> bool {
-        self.persistence.as_ref().is_some()
-            || self
-                .records
-                .as_ref()
-                .is_some_and(|r| r.reads.supports_record_transaction())
-    }
-
     pub fn observe_chain_life(
         &self,
         caller: &Caller,
@@ -2743,8 +2730,6 @@ fn valid_trust_evidence(evidence: &str) -> bool {
 pub const NO_CREDENTIAL_SOURCE: &str = "no credential source";
 
 pub const NOT_READABLE: &str = "the credential read is not installed yet";
-
-pub const FILL_OUT_OF_RANGE: &str = "a fill asks for 1 to MAX_RANDOM_FILL bytes";
 
 pub(crate) const NO_RANDOMNESS: &str = "the OS randomness source failed";
 
@@ -3378,14 +3363,6 @@ impl KernelServices {
         })
     }
 
-    /// `disk.append`: append `bytes` to the destination the host bound, on its bounded disk lane.
-    pub fn disk_append(&self, dest: &DiskDest, bytes: Vec<u8>, later: Later) -> Ran {
-        match self.disk.submit(dest.clone(), bytes, later) {
-            Ok(()) => Ran::Later,
-            Err(report) => Ran::Now(report.stored()),
-        }
-    }
-
     /// `session.emit`: write `bytes`, unsolicited, on the open carrier session `session`.
     pub fn session_emit(&self, caller: &Caller, session: u64, bytes: &[u8]) -> Stored {
         let Some(principal) = self.sessions.emit(caller.incarnation(), session, bytes) else {
@@ -3544,22 +3521,6 @@ impl KernelServices {
         }
     }
 
-    /// `random.fill`: `len` bytes from the kernel's CSPRNG.
-    pub fn random_fill(&self, len: u64) -> Stored {
-        if len == 0 || len > svc::MAX_RANDOM_FILL {
-            return Stored::refused(FILL_OUT_OF_RANGE);
-        }
-        let mut bytes = vec![0; len as usize];
-        if busbar_contract::crypto::fill(&mut bytes).is_err() {
-            return failed(NO_RANDOMNESS);
-        }
-        Stored {
-            bytes,
-            spans: Vec::new(),
-            ..Stored::ready(0)
-        }
-    }
-
     /// `trust.sight` with `TRUST_UNREACHABLE`: the plane could not reach `counterparty`.
     pub fn trust_unreached(&self, caller: &Caller, counterparty: &str) -> Stored {
         match self.trust.last_verdict(caller.namespace(), counterparty) {
@@ -3710,23 +3671,6 @@ impl KernelServices {
         })
     }
 
-    /// `trust.due`: the counterparties of `caller` the kernel's tick marked for re-verification.
-    pub fn trust_due(&self, caller: &Caller) -> Stored {
-        let Some(names) = self.trust.due(caller.namespace()) else {
-            return Stored::refused(NOT_ADMITTED);
-        };
-        let mut stored = Stored::ready(0);
-        for n in names {
-            let off = stored.bytes.len();
-            stored.bytes.extend_from_slice(n.as_bytes());
-            stored.spans.push(ItemSpan {
-                value: absent_span(),
-                ..span(off, n.len(), 0, 0)
-            });
-        }
-        stored
-    }
-
     /// `trust.verify`: verify `sigs` (a JSON array as the document wrote it; empty = none).
     pub fn trust_verify(&self, caller: &Caller, cp: &str, payload: &[u8], sigs: &[u8]) -> Stored {
         let key = match self.trust.root_key(caller.namespace(), cp) {
@@ -3751,19 +3695,6 @@ impl KernelServices {
             spans: Vec::new(),
             ..Stored::ready(value)
         }
-    }
-
-    /// `unit.nest`: run `ask` as a nested unit, a child of `unit`.
-    pub fn unit_nest(
-        &self,
-        _caller: &Caller,
-        _unit: Option<u64>,
-        _ask: NestAsk,
-        _later: Later,
-    ) -> Ran {
-        // The legacy crossing has no invocation authority. MIN-3 dispatch uses
-        // InvocationContext; numeric request IDs cannot recover that authority.
-        Ran::Now(Stored::refused(NEST_NO_UNIT))
     }
 
     /// `work.open`: open a durable work handle of `kind` (a record kind `caller` declared).
