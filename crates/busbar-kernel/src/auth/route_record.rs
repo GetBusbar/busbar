@@ -429,7 +429,7 @@ impl RouteRecord {
         if self.scope.is_none() && !self.scope_stated {
             return Err(RecordRefused::ScopeNotStated);
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = foldhash::HashSet::default();
         for kind in self.scope.kinds() {
             if !plain_kind(kind) || !seen.insert(kind) {
                 return Err(RecordRefused::Kind(kind.into()));
