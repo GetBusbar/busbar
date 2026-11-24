@@ -31,6 +31,7 @@ pub mod liveness;
 pub mod paths;
 pub mod proof;
 pub mod target;
+pub mod secure;
 
 pub use paths::{Path, Paths};
 
