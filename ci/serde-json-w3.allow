@@ -3,10 +3,13 @@
 #   W3-D-<task>  wave 3 of MIN-3 deletes or rewrites the path (ABI-MIN3-WBS W3-D-*; SERDE-JSON-EXIT §4);
 #   D            the #162 serde_json exit converts it to busbar_contract::json (SERDE-JSON-EXIT r2 MR 6/7/9a,
 #                slices S1-S7 and D; wserde-claude/SLICES.md).
+#   oracle       the one test that holds the facade against serde_json; it stays (see the end of the list).
 # Format: one path per line, relative to the repository root, then `# <slice>`. A line ending in `/`
 # covers the directory below it. A path not listed here that names serde_json fails the check, so no new
-# use can land. The list only shrinks: a line under which no file names serde_json any more fails the
-# check, so the converting MR deletes its line. Never add a line: move the code to busbar_contract::json.
+# use can land. The list only shrinks: a line whose file is gone, or under which no file names serde_json
+# any more, fails the check, so the converting MR deletes its line. Never add a line: move the code to
+# busbar_contract::json. (The two rows added by RULING NO-SERDE-JSON-LEFTOVERS, the oracle and
+# key_grant_generated_tests.rs, are the designer's exceptions.)
 
 # W3-D-CONTRACT: the old ABI, its settings, services and lifecycle codecs, and their old-ABI users.
 crates/busbar-contract/src/plane_calls.rs                                                  # W3-D-CONTRACT
@@ -15,6 +18,7 @@ crates/busbar-contract/src/plugin_settings/owned.rs                             
 crates/busbar-contract/src/transport/listener_bindings.rs                                  # W3-D-CONTRACT
 crates/busbar-contract/tests/architecture_surface.rs                                       # W3-D-CONTRACT
 crates/busbar-core-admin/src/keys.rs                                                       # W3-D-CONTRACT
+crates/busbar-core-admin/src/tests/key_grant_generated_tests.rs                            # W3-D-CONTRACT: lift_plane_grants in keys.rs hands these tests a serde_json Value; the row leaves with it
 crates/busbar-core-admin/src/v1/json/contract_metadata.rs                                  # W3-D-CONTRACT
 crates/busbar-core-admin/src/v1/tests/service_tests.rs                                     # W3-D-CONTRACT
 crates/busbar-core-oauth2/src/cimd.rs                                                      # W3-D-CONTRACT
@@ -36,8 +40,6 @@ crates/busbar-contract/src/auth_calls/domain.rs                                 
 crates/busbar-contract/src/conn.rs                                                         # D
 crates/busbar-contract/src/conn/inbound.rs                                                 # D
 crates/busbar-contract/src/export_calls/opening.rs                                         # D
-crates/busbar-contract/src/hook_wire/reply.rs                                              # D
-crates/busbar-contract/src/hooks.rs                                                        # D
 crates/busbar-contract/src/secret_fields.rs                                                # D
 crates/busbar-contract/src/secret_ref.rs                                                   # D
 crates/busbar-contract/src/secret_ref/context.rs                                           # D
@@ -47,7 +49,6 @@ crates/busbar-contract/src/tests/inbound_tests.rs                               
 crates/busbar-contract/src/tests/secret_fields_tests.rs                                    # D
 crates/busbar-contract/src/tests/secret_ref_tests.rs                                       # D
 crates/busbar-contract/src/tests/settings_public_tests.rs                                  # D
-crates/busbar-contract/tests/text_cut_parity.rs                                            # D
 crates/busbar-core-admin/Cargo.toml                                                        # D
 crates/busbar-core-admin/src/admin_state.rs                                                # D
 crates/busbar-core-admin/src/test_support.rs                                               # D
@@ -138,10 +139,8 @@ crates/busbar-kernel/src/plane_driver/port_hooks/tests.rs                       
 crates/busbar-kernel/src/plane_driver/tests/door_tests.rs                                  # D
 crates/busbar-kernel/src/plugin_config/binder.rs                                           # D
 crates/busbar-kernel/src/plugin_config/pointer.rs                                          # D
-crates/busbar-kernel/src/tests/observe_tests.rs                                            # D
 crates/busbar-kernel/tests/authoring.rs                                                    # D
 crates/busbar-kernel/tests/grammar_generation.rs                                           # D
-crates/busbar-kernel/tests/hook_message_cap_1_5_5.rs                                       # D
 crates/busbar-kernel/tests/operator_patch_reference.rs                                     # D
 crates/busbar-kernel/tests/removed_w2g_keys.rs                                             # D
 crates/busbar-kernel/tests/resource_ownership.rs                                           # D
@@ -195,7 +194,6 @@ crates/busbar/src/tests/kernel_application/auth_linked_contracts.rs             
 crates/busbar/src/tests/kernel_application/auth_preflight_tests.rs                         # D
 crates/busbar/src/tests/kernel_application/auth_scope_tests.rs                             # D
 crates/busbar/src/tests/kernel_application/auth_self_keys_tests.rs                         # D
-crates/busbar/src/tests/kernel_application/central_admin_verbs.rs                          # D
 crates/busbar/src/tests/kernel_application/central_config_recovery_boot.rs                 # D
 crates/busbar/src/tests/kernel_application/central_rebuild.rs                              # D
 crates/busbar/src/tests/kernel_application/central_root_rules.rs                           # D
@@ -220,7 +218,6 @@ crates/busbar/src/tests/kernel_application/state.rs                             
 crates/busbar/src/tests/oauth2_application/consent_tests.rs                                # D
 crates/busbar/src/tests/oauth2_application/hosted_provider_tests.rs                        # D
 crates/busbar/src/tests/oauth2_application/hosted_routes_tests.rs                          # D
-crates/busbar/src/tests/oauth2_application/issuer.rs                                       # D
 crates/busbar/src/tests/oauth2_application/mod.rs                                          # D
 crates/busbar/src/tests/test_source_gen.rs                                                 # D
 crates/busbar/src/tests/tests.rs                                                           # D
@@ -243,3 +240,9 @@ dist/default/tests/product/plugin_preflight_scan.rs                             
 dist/default/tests/product/rate_apply_commit.rs                                            # D
 dist/default/tests/product/registry_cross_plane.rs                                         # D
 dist/default/tests/provider_key_never_surfaces.rs                                          # D
+
+# oracle (RULING NO-SERDE-JSON-LEFTOVERS (a)): the ONE integration test that holds busbar_contract::json
+# against serde_json. The check proves it stays out of production: under a crate's tests/, built by no
+# [lib] or [[bin]], and serde_json is that crate's dev-dependency (which the oracle row licenses; a normal
+# or build dependency still needs its own row above). A second oracle row is a finding.
+crates/busbar-contract/tests/json_facade.rs                                                # oracle: the facade held against serde_json, a dev-dependency only (RULING NO-SERDE-JSON-LEFTOVERS a)
