@@ -1244,32 +1244,27 @@ async fn native_correction_restart() {
 #[tokio::test]
 async fn a_store_amendment_replays_the_sealed_card_and_projects_exact_sparse_rates() {
     use busbar_kernel::config::{card::RateCardFields, RateEntryCfg};
-    use busbar_kernel_ledger::cost::{Author, ClassPrice, LaneClass, UnitRate};
+    use busbar_kernel_ledger::cost::{Author, ClassPrice, LaneClass};
     use std::collections::BTreeMap;
 
     let (core, _) = native_price_backend().await;
+    // Every rate is a unit under its name (1.6.0): the flat lane states its write rate itself and
+    // leaves `output` unpriced.
     let boot = RateCardFields {
         rate_card: Some(BTreeMap::from([(
             FLAT_LANE.into(),
-            RateEntryCfg {
-                input_utok: 3.25,
-                output_utok: 0.0005,
-                cache_read_utok: 0.125,
-                units: BTreeMap::from([("search_units".into(), UnitRate::from_nanos(743))]),
-                ..Default::default()
-            },
+            RateEntryCfg::of([
+                ("input", 3_250),
+                ("cache_read", 125),
+                ("cache_write", 3_250),
+                ("search_units", 743),
+            ]),
         )])),
         plane_rate_cards: BTreeMap::from([(
             PLANE.into(),
             BTreeMap::from([(
                 "search".into(),
-                RateEntryCfg {
-                    units: BTreeMap::from([
-                        ("input".into(), UnitRate::from_nanos(123)),
-                        ("search_units".into(), UnitRate::from_nanos(2_000)),
-                    ]),
-                    ..Default::default()
-                },
+                RateEntryCfg::of([("input", 123), ("search_units", 2_000)]),
             )]),
         )]),
         ..Default::default()
@@ -1345,10 +1340,9 @@ async fn a_store_amendment_replays_the_sealed_card_and_projects_exact_sparse_rat
         (
             &flat.lanes[0],
             vec![
-                ("input", "9007199254740.993", Some("9007199254740993")),
-                ("output", "0.0005", None),
                 ("cache_read", "0.125", Some("125")),
                 ("cache_write", "3.25", Some("3250")),
+                ("input", "9007199254740.993", Some("9007199254740993")),
                 ("search_units", "0.743", Some("743")),
             ],
         ),

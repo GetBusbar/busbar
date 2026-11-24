@@ -3393,10 +3393,7 @@ async fn amend_rate_history_reports_a_durable_base_change_as_conflict() {
     let card = RateCardFields {
         rate_card: Some(std::collections::BTreeMap::from([(
             "gpt".into(),
-            RateEntryCfg {
-                input_utok: 2.0,
-                ..RateEntryCfg::default()
-            },
+            RateEntryCfg::of([(busbar_contract::test_units::UNIT_INPUT, 2_000)]),
         )])),
         ..RateCardFields::default()
     };
