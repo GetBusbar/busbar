@@ -8,7 +8,20 @@
 
 use std::sync::Arc;
 
-use crate::auth::login::LoginMethods;
+use busbar_contract::auth::LoginKind;
+use busbar_plugin_abi::auth::{FB_LOGIN_CREDENTIAL, FB_LOGIN_REDIRECT, M_LOGIN, M_VERIFY};
+use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_ports::auth::{
+    AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn, Verify,
+    VerifyAnswer,
+};
+use busbar_ports::{CallCx, PortError};
+
+use crate::auth::login::{
+    begin_redirect_judged, bind_native_logins, complete_redirect, login_method, login_methods,
+    LoginJudged, LoginMethods,
+};
+use crate::auth::native_chain::OpenedAuth;
 use crate::auth::{AdminAuthChain, AuthMiddleware};
 use crate::config::{AuthCfg, AuthChainEntry, AuthMethodCfg};
 
@@ -371,10 +384,9 @@ fn a_native_provider_without_browser_login_is_no_login_method() {
     assert!(methods.methods.is_empty());
 }
 
-/// NATIVE-AUTH-BOOT: a native image's provider that asks for hosted login (`browser_login`) is
-/// still refused: no hosted login is served for it, and the ask is never dropped silently.
-#[test]
-fn a_native_provider_asking_for_hosted_login_is_refused() {
+/// The config of one provider `corp-sso` whose module the native image `native-op` answers, asking
+/// for hosted login.
+fn native_hosted_login() -> AuthCfg {
     crate::preflight::publish_root_rows(crate::preflight::RootInstall {
         native_auth: Some(|module| module == "native-op"),
         ..Default::default()
@@ -391,12 +403,239 @@ fn a_native_provider_asking_for_hosted_login_is_refused() {
             settings: Default::default(),
         },
     );
-    let Err(refusal) = login(&cfg) else {
-        panic!("a native provider's hosted-login ask built with no hosted login served");
+    cfg
+}
+
+/// A test app serving `methods` under `public_url`.
+fn app_with(methods: LoginMethods, public_url: Option<&str>) -> crate::state::App {
+    let mut app = (*crate::inbound::native::tests::app()).clone();
+    app.login_methods = Arc::new(methods);
+    app.public_url = public_url.map(String::from);
+    app
+}
+
+/// A native auth image's port that states `facts` and answers no step (a bind never calls it).
+struct FactsOnly(u64);
+
+fn not_declared<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
+    Box::pin(async {
+        Err(PortError::Call(
+            busbar_plugin_abi::fail::CallError::NotDeclared,
+        ))
+    })
+}
+
+impl AuthPort for FactsOnly {
+    fn facts(&self) -> u64 {
+        self.0
+    }
+    fn cred_headers(&self) -> &[Box<str>] {
+        &[]
+    }
+    fn issued_kind(&self) -> Option<&str> {
+        None
+    }
+    fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
+        Verify::Done(Ok(VerifyAnswer::NotMine))
+    }
+    fn login<'a>(
+        &'a self,
+        _: CallCx,
+        _: LoginIn<'a>,
+    ) -> BoxFut<'a, Result<LoginAnswer, PortError>> {
+        panic!("a bind never calls the plugin")
+    }
+    fn outbound<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a UpstreamIn<'a>,
+    ) -> BoxFut<'a, Result<OutboundAnswer, PortError>> {
+        not_declared()
+    }
+    fn refresh<'a>(&'a self, _: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn serve<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a ServeIn<'a>,
+    ) -> BoxFut<'a, Result<ServeOut, PortError>> {
+        not_declared()
+    }
+}
+
+/// The opened instance of `corp-sso`: describe facts `facts`, D_METHODS `methods`.
+fn opened(facts: u64, methods: u64) -> OpenedAuth {
+    OpenedAuth {
+        who: crate::plane_driver::port_intents::Namespace {
+            plugin: "native-op".into(),
+            name: "corp-sso".into(),
+            instance: 7,
+            slot: 1,
+        },
+        port: Arc::new(FactsOnly(facts)),
+        methods,
+        out_of_process: false,
+        limits: Default::default(),
+    }
+}
+
+fn bind(app: &crate::state::App, opened: &OpenedAuth) -> Result<(), String> {
+    bind_native_logins(app, std::iter::once(("corp-sso", opened)))
+}
+
+/// FINISH-g4-plugin-login (A): a native image's provider that asks for hosted login
+/// (`browser_login`) builds a button whose door is EMPTY until the root binds the generation's
+/// opened instance to it. Unbound, it is hidden from the chooser and every step answers NotRun
+/// (fail closed: the plugin is never entered).
+#[tokio::test]
+async fn a_native_provider_asking_for_hosted_login_builds_an_unbound_button() {
+    let methods = match login(&native_hosted_login()) {
+        Ok(methods) => methods,
+        Err(refusal) => panic!("a native provider's hosted-login ask refused the build: {refusal}"),
     };
+    let method = methods
+        .methods
+        .get("corp-sso")
+        .expect("the hosted-login ask is a login method");
+    assert!(method.has_button, "a browser_login block renders a button");
+    assert!(method.door.get().is_none(), "the build binds no instance");
+    let app = app_with(methods, Some("https://busbar.example"));
     assert_eq!(
-        refusal,
-        "identity-providers.corp-sso.browser_login: hosted login is not served for the native \
-         `kind: auth` image 'native-op'; remove `browser_login` to use 'corp-sso' as a verifier only"
+        login_methods(&app).count(),
+        0,
+        "an unbound method is hidden"
     );
+    assert!(login_method(&app, "corp-sso").is_none());
+    assert_eq!(
+        begin_redirect_judged(
+            &app,
+            "corp-sso",
+            "https://busbar.example/auth/token",
+            "state-key",
+            "nonce",
+        )
+        .await
+        .err(),
+        Some(LoginJudged::NotRun),
+        "an unbound begin never enters a plugin"
+    );
+    assert_eq!(
+        complete_redirect(
+            &app,
+            "corp-sso",
+            "code=c&state=state-key",
+            "sealed",
+            "state-key",
+            "nonce",
+            "https://busbar.example/auth/token",
+        )
+        .await,
+        (LoginJudged::NotRun, None),
+        "an unbound callback never enters a plugin"
+    );
+}
+
+/// (B): a port that declares M_LOGIN with FB_LOGIN_REDIRECT binds as a redirect method, and the
+/// chooser then shows it.
+#[test]
+fn a_redirect_login_image_binds_as_redirect() {
+    let methods = login(&native_hosted_login()).expect("builds");
+    let app = app_with(methods, Some("https://busbar.example"));
+    bind(&app, &opened(FB_LOGIN_REDIRECT, M_VERIFY | M_LOGIN)).expect("a redirect image binds");
+    let view = login_method(&app, "corp-sso").expect("bound and shown");
+    assert!(view.has_button);
+    assert_eq!(view.login_kind, LoginKind::Redirect);
+    assert_eq!(login_methods(&app).count(), 1);
+}
+
+/// (B): a credential image binds as a credential method.
+#[test]
+fn a_credential_login_image_binds_as_credential() {
+    let methods = login(&native_hosted_login()).expect("builds");
+    let app = app_with(methods, Some("https://busbar.example"));
+    bind(&app, &opened(FB_LOGIN_CREDENTIAL, M_LOGIN)).expect("a credential image binds");
+    let view = login_method(&app, "corp-sso").expect("bound and shown");
+    assert_eq!(view.login_kind, LoginKind::Credential);
+}
+
+/// (B) P1: an image that declares no login, whose login facts are invalid, or that was not opened
+/// refuses the generation, and the refusal names the operator's key.
+#[test]
+fn an_image_that_cannot_serve_the_login_refuses_the_bind() {
+    for (facts, methods, why) in [
+        (FB_LOGIN_REDIRECT, M_VERIFY, "a login bit without M_LOGIN"),
+        (0, M_VERIFY, "no login at all"),
+        (
+            FB_LOGIN_REDIRECT | FB_LOGIN_CREDENTIAL,
+            M_LOGIN,
+            "both login kinds",
+        ),
+        (0, M_LOGIN, "M_LOGIN with no kind"),
+    ] {
+        let built = login(&native_hosted_login()).expect("builds");
+        let app = app_with(built, Some("https://busbar.example"));
+        let Err(refusal) = bind(&app, &opened(facts, methods)) else {
+            panic!("{why}: bound");
+        };
+        assert!(
+            refusal.starts_with("identity-providers.corp-sso.browser_login: "),
+            "{why}: {refusal}"
+        );
+        assert!(
+            login_method(&app, "corp-sso").is_none(),
+            "{why}: a refused bind leaves the method unbound"
+        );
+    }
+    let built = login(&native_hosted_login()).expect("builds");
+    let app = app_with(built, Some("https://busbar.example"));
+    let Err(refusal) = bind_native_logins(&app, std::iter::empty()) else {
+        panic!("a method with no opened instance bound");
+    };
+    assert!(
+        refusal.starts_with("identity-providers.corp-sso.browser_login: "),
+        "{refusal}"
+    );
+}
+
+/// (A) P2: hosted login needs an absolute https `public_url` (http only for a loopback host) with
+/// no user info; the refusal names the operator's key and never echoes the URL.
+#[test]
+fn hosted_login_refuses_a_public_url_it_cannot_redirect_to() {
+    for bad in [
+        None,
+        Some("/x"),
+        Some("http://example.com"),
+        Some("https://u:p@h"),
+    ] {
+        let built = login(&native_hosted_login()).expect("builds");
+        let app = app_with(built, bad);
+        let Err(refusal) = bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN)) else {
+            panic!("public_url {bad:?} bound a hosted login");
+        };
+        assert!(
+            refusal.starts_with("identity-providers.corp-sso.browser_login: "),
+            "{bad:?}: {refusal}"
+        );
+        assert!(
+            refusal.contains("public_url"),
+            "{bad:?}: the refusal says what to fix: {refusal}"
+        );
+        assert!(
+            !refusal.contains("u:p"),
+            "the refusal never echoes user info: {refusal}"
+        );
+        assert!(login_method(&app, "corp-sso").is_none());
+    }
+    for good in [
+        "http://127.0.0.1:8080",
+        "http://localhost:8080",
+        "http://[::1]:8080",
+        "https://busbar.example",
+    ] {
+        let built = login(&native_hosted_login()).expect("builds");
+        let app = app_with(built, Some(good));
+        bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN))
+            .unwrap_or_else(|refusal| panic!("public_url {good} refused: {refusal}"));
+    }
 }
