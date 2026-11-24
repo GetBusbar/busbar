@@ -178,8 +178,9 @@ credential, header or token.
 
 A plane's own rejected rows (for example, an A2A browser line that refuses an
 unlisted `Origin` or an unparsable body before any credential is judged) are limited
-per plane instance by two gates: one for rows with no verified principal and one for
-rows about a verified principal. Each gate has its own budget of 60 rows a minute and
+per plane instance by two gates: one for rows with no verified principal (including
+a caller an open chain admits as `anonymous`) and one for rows about a verified
+principal. Each gate has its own budget of 60 rows a minute and
 writes the first row of an identical (action, resource, principal) once per minute,
 so anonymous traffic can never use up the budget for rows about verified principals.
 Every row a gate holds back is counted. The count is written as one
