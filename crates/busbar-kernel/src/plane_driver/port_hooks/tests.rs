@@ -1378,5 +1378,62 @@ fn a_projection_takes_the_answer_document_by_move() {
     assert_eq!(
         projected.conversation.as_deref().map(|bytes| &**bytes),
         Some(&b"restated"[..])
+
+/// A hook whose instance is OPEN: its port answers `Quarantined` before the plugin runs.
+struct OpenHook;
+impl HookPort for OpenHook {
+    fn points(&self) -> u32 {
+        1 << abi::POINT_ROUTE
+    }
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
+        HookCall::Done(Err(busbar_ports::PortError::Call(
+            busbar_plugin_abi::fail::CallError::Quarantined,
+        )))
+    }
+}
+
+/// PLUGIN-FAULT-POLICY v3 N7, hook: an open hook instance is a failed call, so the hook's configured `on_error`
+/// decides, as for any failure: `reject` refuses the request; the shipped default `nothing` (abstain) passes it
+/// unchecked, and the failure is recorded (designer 2A point 5: the default is not changed).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_hook_instance_applies_its_on_error_policy() {
+    let fixture = Fixture::new();
+    let projection = projection();
+    let lent = Lent::of(&fixture, Vec::new(), Vec::new());
+    let input = lent.input(&projection, &fixture);
+
+    let mut rejecting = configured(Arc::new(OpenHook), PromptAccess::No, UserAccess::No);
+    Arc::get_mut(&mut rejecting).unwrap().on_error = PolicyOnError::Reject;
+    let mut ran = Vec::new();
+    assert!(
+        matches!(
+            call::chain(&rejecting, abi::POINT_ROUTE, &input, &mut ran).await,
+            Err(call::Failed::Port)
+        ),
+        "on_error: reject refuses the request while the hook is open"
+    );
+    assert_eq!(
+        ran.iter().map(|r| r.failed).collect::<Vec<_>>(),
+        vec![true],
+        "the open hook's call is recorded as failed"
+    );
+
+    let passing = configured(Arc::new(OpenHook), PromptAccess::No, UserAccess::No);
+    let mut ran = Vec::new();
+    let Ok((_, answer)) = call::chain(&passing, abi::POINT_ROUTE, &input, &mut ran).await else {
+        panic!("on_error: nothing passes the request while the hook is open")
+    };
+    assert_eq!(
+        answer.verb,
+        abi::VERB_ABSTAIN,
+        "the request passes unchecked"
+    );
+    assert_eq!(
+        ran.iter().map(|r| r.failed).collect::<Vec<_>>(),
+        vec![true],
+        "and the pass is counted as the hook's failure"
     );
 }
