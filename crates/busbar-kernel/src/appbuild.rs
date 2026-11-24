@@ -990,6 +990,18 @@ impl DiskRead {
 
 pub type GovCredentialRotation = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
+/// Installs the reloaded config's signing keys on `gs`, `None` (the config names no
+/// `auth.signing_key`) included: the old keys and the audit cursor key derived from them are dropped.
+/// Whether a key is held (its at-rest credentials are then re-wrapped).
+pub(crate) fn install_gov_signing_keys(
+    gs: &governance::GovState,
+    signer: Option<governance::SigningKeys>,
+) -> bool {
+    let sealed = signer.is_some();
+    gs.set_signing_keys(signer);
+    sealed
+}
+
 async fn rewrap_at_rest(gs: &governance::GovState) {
     let pass = gs
         .rewrap_credentials_async(busbar_kernel::store::now())
@@ -2381,21 +2393,14 @@ async fn build_app_native(
             // This is deny-only state from a completed receipt, never an authority grant.
             gs.install_transition_self_holds(transition_holds);
             let auth = cfg.auth.as_ref();
-            let signer = match auth.and_then(|a| a.signing_key.as_ref()) {
-                Some(_) => Some(resolve_signing_keys(auth, &secret_resolver)?),
-                None => None,
-            };
-            if signer.is_some() {
-                rotate_gov_credentials = Some(Box::pin(async move {
-                    if let Some(signer) = signer {
-                        let sealed = signer.is_some();
-                        gs.set_signing_keys(signer);
-                        if sealed {
-                            rewrap_at_rest(&gs).await;
-                        }
-                    }
-                }));
-            }
+            // The keys come from THIS config every reload: `None` (no `auth.signing_key`) drops the
+            // old signing key and the audit cursor key derived from it.
+            let signer = resolve_signing_keys(auth, &secret_resolver)?;
+            rotate_gov_credentials = Some(Box::pin(async move {
+                if install_gov_signing_keys(&gs, signer) {
+                    rewrap_at_rest(&gs).await;
+                }
+            }));
         }
         p.governance.clone()
     } else {

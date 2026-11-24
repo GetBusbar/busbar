@@ -492,6 +492,20 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Terminal audit originals refused before native confirmation",
     ),
     row(
+        AUDIT_LATE_ROWS_SERVED_TOTAL,
+        Counter,
+        &["view"],
+        None,
+        "Audit rows that arrived behind a reader's cursor (a fork of a read seq, a row stamped below the cursor, a chain new to the reader) and were served on the reader's next page, by view: fleet or chain",
+    ),
+    row(
+        AUDIT_CURSOR_REFUSED_TOTAL,
+        Counter,
+        &["reason"],
+        None,
+        "Audit feed cursors refused, by reason: bad_signature (the cursor's tag did not verify: edited, forged, or minted under a signing key this node does not hold)",
+    ),
+    row(
         AUDIT_QUEUE_REFUSALS_TOTAL,
         Counter,
         &["class"],
