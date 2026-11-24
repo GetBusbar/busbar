@@ -19,7 +19,7 @@
 //! Reading `cnf` off an unverified payload is sound here: by itself it only ever refuses. A
 //! proven presentation still has to pass the real checks of the token.
 
-use busbar_kernel::issuer::seam::{Constraint, ConstraintRefusal, ConstraintTexts};
+use busbar_kernel::issuer::seam::{Constraint, ConstraintRefusal, ConstraintTexts, LineVerdict};
 
 /// The proof header (RFC 9449 s4.1), lowercase as core compares head fields.
 pub(crate) const PROOF_FIELD: &str = "dpop";
@@ -49,10 +49,14 @@ pub(crate) fn seam_bound(token: &str) -> bool {
 
 /// Read a head's sender constraint. `reads`: whether the route reads a credential from the named
 /// header (its chain's declared carriers and its own credential header); `authorization` is
-/// always read. Every occurrence of every carrier is read, not a decoy first one.
+/// always read. Every occurrence of every carrier is read, not a decoy first one. Each line that
+/// presents a token as a bearer (a `Bearer` `authorization` line, a text carrier) gets its one
+/// [`LineVerdict`] here, from the same [`seam_bound`] reading that decides `BoundBearer`: core
+/// asks nothing more of the line.
 pub(crate) fn seam_constraint<'h>(
     headers: &mut dyn Iterator<Item = (&'h str, &'h [u8])>,
     reads: &dyn Fn(&str) -> bool,
+    verdict: &mut dyn FnMut(LineVerdict),
 ) -> Constraint<'h> {
     // The DPoP-scheme line and its token, and how many `authorization` lines carried that scheme.
     let mut dpop: Option<(&'h str, &'h str)> = None;
@@ -62,7 +66,7 @@ pub(crate) fn seam_constraint<'h>(
     let mut bound_bearer = false;
     let mut proof: Option<&'h str> = None;
     let mut proof_lines = 0usize;
-    for (name, value) in headers {
+    for (at, (name, value)) in headers.enumerate() {
         if name.eq_ignore_ascii_case(PROOF_FIELD) {
             proof_lines += 1;
             proof = std::str::from_utf8(value).ok();
@@ -79,7 +83,9 @@ pub(crate) fn seam_constraint<'h>(
         };
         if !authorization {
             other_lines += 1;
-            bound_bearer |= seam_bound(value.trim());
+            let bound = seam_bound(value.trim());
+            verdict(LineVerdict { at, bound });
+            bound_bearer |= bound;
             continue;
         }
         match value.split_once(' ') {
@@ -89,7 +95,9 @@ pub(crate) fn seam_constraint<'h>(
             }
             Some((scheme, token)) if scheme.eq_ignore_ascii_case(BEARER) => {
                 other_lines += 1;
-                bound_bearer |= seam_bound(token.trim());
+                let bound = seam_bound(token.trim());
+                verdict(LineVerdict { at, bound });
+                bound_bearer |= bound;
             }
             // Another scheme, or no scheme at all: a credential this path does not read as a
             // token, and still a credential beside a DPoP presentation.

@@ -192,10 +192,10 @@ async fn every_edge_line_keeps_its_judges_outcome() {
     );
 }
 
-/// An owner whose two answers DISAGREE (its constraint reading says `Unbound`, its `bound` says
-/// key-bound, for the same token): the request is refused, by the bound-carrier scan asking
-/// `bound` itself (designer ruling on CRED-ONCE, 2026-11-24). The token otherwise passes: it is
-/// a JWT for this plane's audience, which the chain admits.
+/// An owner whose two answers DISAGREE (in its one reading, the head's constraint says `Unbound`
+/// while the line's verdict says key-bound, for the same token): the request is refused, by the
+/// bound-carrier scan consuming the line's verdict (designer ruling on CRED-ONCE, 2026-11-24).
+/// The token otherwise passes: it is a JWT for this plane's audience, which the chain admits.
 #[tokio::test(flavor = "current_thread")]
 async fn an_owner_whose_two_answers_disagree_is_refused() {
     crate::issuer::issuer_seam_tests::owner();
@@ -219,7 +219,7 @@ async fn an_owner_whose_two_answers_disagree_is_refused() {
         assert_eq!(
             outcome(&f, stream, &fields).await,
             Err(DataRefused::Credential),
-            "a token the owner's bound calls key-bound is refused, whatever its constraint read"
+            "a line the owner's verdict calls key-bound is refused, whatever its constraint read"
         );
     }
     assert_eq!(port.calls.load(Ordering::SeqCst), 1, "only the control");
@@ -256,7 +256,11 @@ fn cells_before(
 ) -> Cells {
     let constraint = format!(
         "{:?}",
-        crate::issuer::seam::constraint(snapshot.headers(), |name| chain.reads_header(name))
+        crate::issuer::seam::constraint(
+            snapshot.headers(),
+            |name| chain.reads_header(name),
+            |_| {}
+        )
     );
     let bound = |refuse_core_signed: bool| -> Result<(), DataRefused> {
         snapshot
@@ -394,10 +398,8 @@ fn cells_after(
         .expect("the lines are paid for");
     let (bearers, others) = crate::auth::native_keys::issued_lines(&head);
     Cells {
-        constraint: format!(
-            "{:?}",
-            crate::issuer::seam::constraint(head.fields(), |name| chain.reads_header(name))
-        ),
+        // The owner is asked once; the scans below consume the line verdicts it stated.
+        constraint: format!("{:?}", head.ask_owner(|name| chain.reads_header(name))),
         bound_scan: scan_bound_carriers(&head, chain, true),
         sender_bound_scan: refuse_sender_bound(&head, chain, None),
         audience: refuse_foreign_audience(&head, chain, audience),
@@ -522,9 +524,9 @@ async fn every_cell_of_every_edge_row_reads_as_before() {
 }
 
 /// The up-front charge (designer condition 2): a request that cannot pay for its kept lines is
-/// refused 503 (`DataRefused::Capacity`, the reason each view gave; answered by the engine's
-/// own-fault path, no refusal-table row) before any judge decodes its token, so it is not a
-/// cheaper way to make the engine work.
+/// refused `DataRefused::Capacity` (the reason each view gave; no refusal-table row, so the data
+/// route ends the request unanswered, as before) before any judge decodes its token, so it is
+/// not a cheaper way to make the engine work.
 #[tokio::test(flavor = "current_thread")]
 async fn a_request_that_cannot_pay_for_its_lines_is_refused_before_any_decode() {
     crate::issuer::issuer_seam_tests::owner();
@@ -555,9 +557,48 @@ async fn a_request_that_cannot_pay_for_its_lines_is_refused_before_any_decode() 
     assert_eq!(
         DataRefused::Capacity.refusal(true),
         None,
-        "the engine's 503"
+        "no refusal-table row: the request is ended unanswered, as each view's refusal was"
     );
     assert_eq!(after.1 - before.1, 0, "no token was decoded");
     assert_eq!(port.calls.load(Ordering::SeqCst), 0);
     drop(snapshot);
+}
+
+/// The per-line verdict fails closed: a token line the owner's one reading stated no verdict for
+/// is refused by the bound-carrier scan, never read as unbound; once the owner is asked, the same
+/// unbound line passes. The owner is asked once, so the scan decodes nothing itself.
+#[tokio::test(flavor = "current_thread")]
+async fn a_token_line_with_no_owner_verdict_is_refused_and_the_scan_decodes_nothing() {
+    crate::issuer::issuer_seam_tests::owner();
+    let (f, _port) = bound_route();
+    let chain = Arc::clone(&f.route.owners.chain);
+    let own = bearer_line(&minted_for(PLANE_A));
+    let fields = vec![("authorization".to_owned(), own.into_bytes())];
+    let (request, _wire, _cx, _owner) = arrival_with(&f, 1, fields, b"admin-body");
+    let snapshot = request.binding().snapshot().expect("a snapshot");
+    let head = crate::auth::native_keys::HeadCredentials::read(Arc::clone(&snapshot), &chain)
+        .expect("the lines are paid for");
+    assert_eq!(
+        refuse_sender_bound(&head, &chain, None),
+        Err(DataRefused::Credential),
+        "no verdict stated: refused"
+    );
+    let asked = busbar_contract::work_count::auth_reads_here();
+    assert_eq!(
+        head.ask_owner(|name| chain.reads_header(name)),
+        crate::issuer::seam::Constraint::Unbound
+    );
+    let scanned = busbar_contract::work_count::auth_reads_here();
+    assert_eq!(refuse_sender_bound(&head, &chain, None), Ok(()));
+    let after = busbar_contract::work_count::auth_reads_here();
+    assert_eq!(
+        scanned.1 - asked.1,
+        1,
+        "the owner's one reading decodes the token"
+    );
+    assert_eq!(
+        after.1 - scanned.1,
+        0,
+        "the scan consumes the verdict, decoding nothing"
+    );
 }

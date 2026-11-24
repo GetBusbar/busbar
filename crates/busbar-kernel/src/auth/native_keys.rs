@@ -178,8 +178,9 @@ impl CoreKey {
 ///
 /// Charge (designer condition 2): one line record per head line, no larger than the ABI `Pair`
 /// each `with_auth_input` view charged per line, reserved before any judge reads a line or decodes
-/// a token. A request that cannot pay is refused 503 (`DataRefused::Capacity`, the reason every
-/// view gave, answered by the same refusal path), before any decode.
+/// a token. A request that cannot pay is refused `DataRefused::Capacity` (the reason every view
+/// gave, so the same outcome per caller: no refusal-table row, the data route ends the request
+/// unanswered, the unrouted judgement and the delegate surface answer 503), before any decode.
 pub(crate) struct HeadCredentials {
     // Declaration order: the lines retire before their credit.
     lines: Vec<HeadLine>,
@@ -194,6 +195,37 @@ struct HeadLine {
     value: (u32, u32),
     authorization: bool,
     carrier: bool,
+    /// The owner's verdict on this line ([`Verdict`]), stated once by its one reading of the head
+    /// ([`HeadCredentials::ask_owner`]).
+    verdict: std::sync::atomic::AtomicU8,
+}
+
+/// The owner's verdict on one kept line (`issuer::seam::LineVerdict`): whether the token it
+/// presents as a bearer is bound to a key. `Unasked` until the owner's one reading states it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// The owner stated nothing for the line: never read as unbound (the bound-carrier scan
+    /// refuses a token line in this state).
+    Unasked,
+    Unbound,
+    Bound,
+}
+
+impl Verdict {
+    fn of(stored: u8) -> Self {
+        match stored {
+            1 => Self::Unbound,
+            2 => Self::Bound,
+            _ => Self::Unasked,
+        }
+    }
+    fn stored(self) -> u8 {
+        match self {
+            Self::Unasked => 0,
+            Self::Unbound => 1,
+            Self::Bound => 2,
+        }
+    }
 }
 
 // A kept line costs no more than the `Pair` each `with_auth_input` view charged per line.
@@ -224,11 +256,14 @@ pub(crate) struct CredentialLine<'h> {
     pub(crate) authorization: bool,
     /// The line is another header the chain reads.
     pub(crate) carrier: bool,
+    /// The owner's verdict on the line's token ([`HeadCredentials::ask_owner`]).
+    pub(crate) verdict: Verdict,
 }
 
 impl HeadCredentials {
     /// Walk `snapshot`'s head once for `chain`. The kept lines are charged to the request, as
-    /// each view of the head they replace was; a request that cannot pay is refused (503).
+    /// each view of the head they replace was; a request that cannot pay is refused
+    /// (`DataRefused::Capacity`).
     pub(crate) fn read(
         snapshot: Arc<ChargedRequestSnapshot>,
         chain: &NativeChain,
@@ -267,6 +302,7 @@ impl HeadCredentials {
                     value: span(value).ok_or(DataRefused::Capacity)?,
                     authorization,
                     carrier,
+                    verdict: std::sync::atomic::AtomicU8::new(Verdict::Unasked.stored()),
                 });
             }
         }
@@ -300,6 +336,39 @@ impl HeadCredentials {
             .filter(|line| line.authorization || line.carrier)
     }
 
+    /// Ask the owner of core-issued credentials ONCE about these lines (`issuer::seam::constraint`,
+    /// over [`Self::fields`]): its answer is the head's sender constraint, and in the same reading
+    /// it states each bearer line's verdict, kept on the line for the bound-carrier scan
+    /// (`native_data`), which asks nothing more (CRED-ONCE designer ruling, 2026-11-24: one
+    /// function, one call, nothing to keep in step). A build that links no owner binds nothing:
+    /// every line is unbound and the head `Unbound`. Asked once per head read: by the sender
+    /// constraint (`native_sender::judge`) or, where none is judged, by the delegate surface.
+    pub(crate) fn ask_owner(
+        &self,
+        reads: impl Fn(&str) -> bool,
+    ) -> crate::issuer::seam::Constraint<'_> {
+        use std::sync::atomic::Ordering;
+        if crate::issuer::seam::seam().is_none() {
+            for line in &self.lines {
+                line.verdict
+                    .store(Verdict::Unbound.stored(), Ordering::Relaxed);
+            }
+            return crate::issuer::seam::Constraint::Unbound;
+        }
+        crate::issuer::seam::constraint(self.fields(), reads, |stated| {
+            // A position past the lines the owner was given names no line: nothing is stated.
+            if let Some(line) = self.lines.get(stated.at) {
+                let verdict = if stated.bound {
+                    Verdict::Bound
+                } else {
+                    Verdict::Unbound
+                };
+                // A line stated twice keeps the stricter verdict: bound is never undone.
+                line.verdict.fetch_max(verdict.stored(), Ordering::Relaxed);
+            }
+        })
+    }
+
     fn lines(&self) -> impl Iterator<Item = CredentialLine<'_>> {
         let block = self.snapshot.header_block();
         self.lines.iter().map(move |line| CredentialLine {
@@ -308,6 +377,7 @@ impl HeadCredentials {
             value: &block[at(line.value)],
             authorization: line.authorization,
             carrier: line.carrier,
+            verdict: Verdict::of(line.verdict.load(std::sync::atomic::Ordering::Relaxed)),
         })
     }
 }
