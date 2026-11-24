@@ -5101,3 +5101,39 @@ async fn release_resets_an_unended_open_body_and_keeps_an_ended_one() {
         );
     }
 }
+
+#[test]
+fn closing_a_checked_out_exchange_keeps_its_slot_retired() {
+    use super::native_conns::{Exchange, NativeHeld, State};
+    use std::task::Waker;
+
+    let held = NativeHeld::new(
+        Exchange {
+            state: State::Gone,
+            sending: None,
+            stream: None,
+            ended: false,
+            failed: None,
+            cause: None,
+            refused: None,
+            key: None,
+            reopen: None,
+            kept: false,
+            redialled: false,
+            resend: false,
+            sealed: None,
+            evidence: smallvec::SmallVec::new(),
+            upgraded: None,
+            last_text: None,
+            closed_with: None,
+            judged_under: crate::guard::generation(),
+            open_body: false,
+        },
+        0,
+    );
+    let exchange = held.begin(Waker::noop()).unwrap();
+    assert!(held.take().is_none());
+    assert!(held.ready(Waker::noop()));
+    held.end(exchange);
+    assert!(held.begin(Waker::noop()).is_none());
+}
