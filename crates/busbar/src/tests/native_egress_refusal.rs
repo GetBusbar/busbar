@@ -82,7 +82,8 @@ fn deployment() -> Deployment {
              allowed_pools: [{POOL}] }}\nproviders:\n  upstream:\n    api_key: none\n{term}:\n  \
              models:\n    {MODEL}:\n      provider: upstream\n  {POOL}:\n    \
              members:\n      - {{ model: {MODEL} }}\n",
-            term = busbar_contract::section::RESERVED_POOLS_KEY,
+            // The llm plane's own root term (its D_ROOT_TERM), spelled by the test.
+            term = "pools",
         ),
         catalog: format!(
             "upstream:\n  protocol: openai\n  base_url: \"https://{REFUSED_AUTHORITY}\"\n  \

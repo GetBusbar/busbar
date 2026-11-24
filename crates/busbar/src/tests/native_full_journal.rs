@@ -115,7 +115,8 @@ fn deployment(upstream: &str) -> Deployment {
              models:\n    {MODEL}:\n      provider: upstream\n  insecure_transport: {{ accept: \
              plaintext, reason: \"loopback scripted upstream\" }}\n  {POOL}:\n    members:\n      \
              - {{ model: {MODEL} }}\n",
-            term = busbar_contract::section::RESERVED_POOLS_KEY,
+            // The llm plane's own root term (its D_ROOT_TERM), spelled by the test.
+            term = "pools",
         ),
         catalog: format!(
             "upstream:\n  protocol: openai\n  base_url: {upstream:?}\n  error_map: {{}}\n"

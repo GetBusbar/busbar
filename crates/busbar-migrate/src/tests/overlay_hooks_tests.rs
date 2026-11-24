@@ -442,3 +442,30 @@ fn the_fold_never_emits_the_overlays_own_hook_keys() {
         }
     }
 }
+
+/// With no plane declaring the 1.5.5 names there is no block that held a global hook list: the hook
+/// definitions still fold, the attachment is dropped, and the report says so.
+#[test]
+fn without_a_legacy_plane_the_global_attachment_is_dropped_and_reported() {
+    let scratch = Scratch::new();
+    let path = scratch.deployment("hooks:\n  a: {module: x, kind: tap}\n");
+    scratch.file(
+        DEFAULT_OVERLAY_FILENAME,
+        r#"{"hooks": {"c": {"kind": "tap", "module": "x"}}, "global_hooks": ["c"]}"#,
+    );
+    let facts = crate::Facts {
+        moves: crate::Moves::default(),
+        ..crate::scratch::facts()
+    };
+    let plan = plan(&Inputs::new(&path, &facts, &accept)).unwrap();
+    let planned = tree(plan.planned());
+    assert!(at(&planned, &["hooks", "c"]).is_some());
+    assert!(at(&planned, &["pools"]).is_none());
+    assert!(
+        plan.report()
+            .iter()
+            .any(|line| line.contains("global hook attachment")),
+        "{:?}",
+        plan.report()
+    );
+}

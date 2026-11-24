@@ -37,8 +37,9 @@ use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission}
 /// The llm plane's instance name: its card and fees are keyed by it, and its lanes are qualified
 /// by it.
 const LLM_INSTANCE: &str = "llm";
-/// The llm plane's root term: the top-level key its block is written under.
-const LLM_TERM: &str = busbar_contract::section::RESERVED_POOLS_KEY;
+/// The llm plane's root term (its D_ROOT_TERM): the top-level key its block is written under. The
+/// plane's word, spelled by the test; core spells none.
+const LLM_TERM: &str = "pools";
 
 /// The prices a test states, written verbatim into the llm plane's block of the fixture's
 /// deployment.

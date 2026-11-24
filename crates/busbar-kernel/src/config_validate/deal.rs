@@ -7,11 +7,8 @@ use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqA
 use serde_json::{Map, Value};
 
 use busbar_contract::member_set::SET_MEMBERS_KEY;
-// Core's reserved member-set sub-key of a plane block, bound once here: the contract item keeps its
-// older name until the contract wave renames it (see the zero-wave note for this file).
-use busbar_contract::section::RESERVED_POOLS_KEY as MEMBER_SETS_KEY;
 
-pub(crate) const RESERVED_SUB_KEYS: [&str; 9] = [
+pub(crate) const RESERVED_SUB_KEYS: [&str; 8] = [
     "breaker",
     "on_exhausted",
     "gates",
@@ -19,10 +16,11 @@ pub(crate) const RESERVED_SUB_KEYS: [&str; 9] = [
     "tier",
     "repeatable",
     "work",
-    MEMBER_SETS_KEY,
     busbar_contract::section::ENTRY_TIMEOUT_KEY,
 ];
 
+/// Whether `key` is one of core's reserved words in every plane block, whatever the plane
+/// declares. A plane's member-set key is reserved only in that plane's block ([`is_reserved_in`]).
 #[must_use]
 pub fn is_reserved(key: &str) -> bool {
     RESERVED_SUB_KEYS.contains(&key)
@@ -30,32 +28,35 @@ pub fn is_reserved(key: &str) -> bool {
         || crate::config::prepass::PLANE_RATE_CARD_KEYS.contains(&key)
 }
 
-/// Whether a depth-1 entry of the block written under `section` may not take the name `key`. A
-/// block written under core's own member-set word holds its member sets at its top
-/// (`docs/configuration.md`, "Reserved names"; [`crate::config::prepass::section_core_words`]):
-/// there only the words core holds at the block's top are refused, and a member set may take the
-/// word of a member-set setting (`tier`, `work`, `breaker`, ...) as its name, as a 1.5.5 member
-/// set could.
+/// Whether a depth-1 entry of the block written under `section` may not take the name `key`: one of
+/// core's reserved words, or a member-set key the block's plane declared
+/// ([`crate::config::prepass::declared_set_keys`]). A plane that declares its member sets at its
+/// block's top (`docs/configuration.md`, "Reserved names";
+/// [`crate::config::prepass::sets_at_block_top`]) has only the words core holds at the block's top
+/// refused there, and a member set may take the word of a member-set setting (`tier`, `work`,
+/// `breaker`, ...) as its name, as a 1.5.5 member set could.
 #[must_use]
 pub fn is_reserved_in(section: &str, key: &str) -> bool {
-    if section == MEMBER_SETS_KEY {
+    if crate::config::prepass::sets_at_block_top(section) {
         crate::config::prepass::section_core_words(section).contains(&key)
             || crate::config::prepass::PLANE_RATE_CARD_KEYS.contains(&key)
     } else {
-        is_reserved(key)
+        is_reserved(key) || crate::config::prepass::declared_set_keys(section).contains(&key)
     }
 }
 
-/// What a depth-1 entry of the block written under `section` is called in a refusal: in a block
-/// written under core's member-set word (its member sets at its top) one member set, called by the
-/// singular of the word the block is written under; else an entry.
+/// What a depth-1 entry of the block written under `section` is called in a refusal: in the block
+/// of a plane that declares its member sets at its top, one member set, in that plane's own word
+/// for one (`noun.member_set`); else an entry.
 #[must_use]
 pub fn entry_noun(section: &'static str) -> &'static str {
-    if section == MEMBER_SETS_KEY {
-        section.strip_suffix('s').unwrap_or(section)
-    } else {
-        "entry"
+    use crate::plane_driver::registry::{plane_decl_for, plane_decl_for_config_section};
+    if !crate::config::prepass::sets_at_block_top(section) {
+        return "entry";
     }
+    plane_decl_for_config_section(section)
+        .or_else(|| plane_decl_for(section))
+        .map_or("entry", |decl| decl.words.set)
 }
 
 /// The shape a reserved knob's value has, as the kernel reads it.
@@ -102,18 +103,34 @@ fn shape(key: &str) -> Option<Shape> {
         "affinity" => Shape::Fields(&["mode", "header_name"]),
         RESERVED_WORK_KEY => Shape::Fields(&[WORK_MAX_LIVE_KEY, WORK_RETAIN_S_KEY]),
         k if k == fees => Shape::Fields(&["per_request", "per_session"]),
-        k if k == rate_card || k == MEMBER_SETS_KEY => Shape::MapOfMaps,
+        k if k == rate_card => Shape::MapOfMaps,
         _ => return None,
     })
 }
 
 #[must_use]
 pub fn names_an_entry(key: &str, value: &yaml::Value) -> bool {
+    judged_names_an_entry(shape(key), value)
+}
+
+/// [`names_an_entry`] for a key of the block written under `section`: a member-set key the block's
+/// plane declared there ([`crate::config::prepass::declared_set_keys`]) holds named member sets, a
+/// map whose every value is a map.
+#[must_use]
+pub fn names_an_entry_in(section: &str, key: &str, value: &yaml::Value) -> bool {
+    if crate::config::prepass::declared_set_keys(section).contains(&key) {
+        return judged_names_an_entry(Some(Shape::MapOfMaps), value);
+    }
+    names_an_entry(key, value)
+}
+
+/// Whether `value`, written where a knob of `shape` is read, is instead an entry's body.
+fn judged_names_an_entry(shape: Option<Shape>, value: &yaml::Value) -> bool {
     use yaml::Value as Y;
     let Some(map) = value.as_mapping() else {
         return false;
     };
-    match shape(key) {
+    match shape {
         None => false,
         Some(Shape::List | Shape::Scalar) => true,
         Some(Shape::Fields(keys)) => map
@@ -156,7 +173,7 @@ impl Read<'_> {
                 section,
                 noun,
                 name,
-            } if names_an_entry(name, &value) => Err(E::custom(
+            } if names_an_entry_in(section, name, &value) => Err(E::custom(
                 busbar_contract::section::reserved_name_refusal(section, noun, name),
             )),
             _ => Ok(value),
@@ -441,28 +458,35 @@ pub fn strip(verb: &str, mut section: Value, reserved: &mut Vec<(Vec<String>, Va
     let Some(map) = section.as_object_mut() else {
         return section;
     };
-    if verb == MEMBER_SETS_KEY {
+    if crate::config::prepass::sets_at_block_top(verb) {
         take(map, &at, |k| RESERVED_SECTION_KEYS.contains(&k), reserved);
         for (name, set) in map.iter_mut() {
             strip_set(
                 set,
                 &[&at[..], std::slice::from_ref(name)].concat(),
+                &is_reserved,
                 reserved,
             );
         }
         return section;
     }
-    take(map, &at, is_reserved, reserved);
+    // The member-set keys this verb's plane declared are core's in its block, as its settings are.
+    let set_keys = crate::config::prepass::declared_set_keys(verb);
+    let reserved_here = |key: &str| is_reserved(key) || set_keys.contains(&key);
+    take(map, &at, reserved_here, reserved);
 
-    let sets_at = [verb.to_owned(), MEMBER_SETS_KEY.to_owned()];
-    let lifted = reserved.iter().rev().find(|(p, _)| p[..] == sets_at[..]);
-    if let Some(Value::Object(mut sets)) = lifted.map(|(_, v)| v.clone()) {
-        for (name, set) in &mut sets {
-            strip_set(
-                set,
-                &[&sets_at[..], std::slice::from_ref(name)].concat(),
-                reserved,
-            );
+    for set_key in &set_keys {
+        let sets_at = [verb.to_owned(), (*set_key).to_owned()];
+        let lifted = reserved.iter().rev().find(|(p, _)| p[..] == sets_at[..]);
+        if let Some(Value::Object(mut sets)) = lifted.map(|(_, v)| v.clone()) {
+            for (name, set) in &mut sets {
+                strip_set(
+                    set,
+                    &[&sets_at[..], std::slice::from_ref(name)].concat(),
+                    &reserved_here,
+                    reserved,
+                );
+            }
         }
     }
     for (name, entry) in map.iter_mut() {
@@ -470,7 +494,7 @@ pub fn strip(verb: &str, mut section: Value, reserved: &mut Vec<(Vec<String>, Va
             take(
                 inner,
                 &[&at[..], std::slice::from_ref(name)].concat(),
-                is_reserved,
+                reserved_here,
                 reserved,
             );
         }
@@ -478,16 +502,21 @@ pub fn strip(verb: &str, mut section: Value, reserved: &mut Vec<(Vec<String>, Va
     section
 }
 
-fn strip_set(set: &mut Value, at: &[String], reserved: &mut Vec<(Vec<String>, Value)>) {
+fn strip_set(
+    set: &mut Value,
+    at: &[String],
+    reserved_here: &dyn Fn(&str) -> bool,
+    reserved: &mut Vec<(Vec<String>, Value)>,
+) {
     let Some(map) = set.as_object_mut() else {
         return;
     };
-    take(map, at, is_reserved, reserved);
+    take(map, at, reserved_here, reserved);
     if let Some(Value::Array(members)) = map.get_mut(SET_MEMBERS_KEY) {
         for (i, member) in members.iter_mut().enumerate() {
             if let Some(m) = member.as_object_mut() {
                 let path = [at, &[SET_MEMBERS_KEY.to_owned(), i.to_string()][..]].concat();
-                take(m, &path, is_reserved, reserved);
+                take(m, &path, reserved_here, reserved);
             }
         }
     }

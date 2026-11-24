@@ -9,14 +9,14 @@ use serde::Deserialize as _;
 /// `docs/configuration.md` ("Reserved at the top of every plane section", "Reserved settings Busbar
 /// owns") in their order. Every other key of the block is the plane's, handed to it unchanged and in
 /// order; core reads none of them. A registration may not take one of these names (`BUSBAR-3101`).
+/// A plane's member-set key is no word of this list: it is reserved in that plane's block because
+/// the plane declared it (`D_GROUP_PATH`, [`declared_path_key`]), never because core spells it.
 pub const PLANE_RESERVED_WORDS: &[&str] = &[
     REGISTRATION_HOOKS_KEY,
     UPSTREAM_CREDENTIALS_KEY,
     USAGE_OBSERVATIONS_KEY,
     PLANE_ROUTES_KEY,
     PLANE_INSECURE_TRANSPORT_KEY,
-    // held [logic] until every plane declares D_GROUP_PATH
-    RESERVED_POOLS_KEY,
     "breaker",
     "on_exhausted",
     "affinity",
@@ -78,10 +78,6 @@ pub fn usage_observation_policies(
 /// The reserved `upstream_credentials:` word: how a member is credentialed (`own` or
 pub const UPSTREAM_CREDENTIALS_KEY: &str = "upstream_credentials";
 
-/// THE RESERVED `pools` SUB-KEY of a plane's section (#47, POOLS-VERBS): its named pools, each a list
-// held [logic] until every plane declares D_GROUP_PATH
-pub const RESERVED_POOLS_KEY: &str = "pools";
-
 /// THE RESERVED `work` SUB-KEY of a plane's section (the member-set verbs design, lifted as a member set is): the bounds
 pub const RESERVED_WORK_KEY: &str = "work";
 
@@ -118,17 +114,6 @@ pub fn declared_path_key(pointer: &str) -> Option<&str> {
         .strip_prefix('/')
         .filter(|key| !key.is_empty() && !key.contains('/') && *key != "*")
 }
-
-/// THE RESERVED `models` MAP of a model-serving plane's section (the uniform model-serving map,
-// held [logic] until every plane declares D_UPSTREAM_PATH
-pub const RESERVED_MODELS_KEY: &str = "models";
-
-/// The member-name key of a plane section's member list: `kernel_sections` writes each pool member as
-/// `{model: <entry>, reasoning?, context_max?}`, so a mapped member with no
-/// [`crate::member_set::MEMBER_NAME_KEY`] names its entry here.
-// held [logic]: the boot hands it to the upgrade as the 1.5.5 member key of the plane declaring the
-// 1.5.5 names until that plane declares its `noun.member` (D_METRIC_LABEL)
-pub const POOL_MEMBER_MODEL_KEY: &str = "model";
 
 /// A member written as an object inside a member set's list: the entry it names (the value of
 /// [`crate::member_set::MEMBER_NAME_KEY`], which core reads).

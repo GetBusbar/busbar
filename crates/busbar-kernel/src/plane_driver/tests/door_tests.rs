@@ -14,6 +14,24 @@ use crate::plane_driver::registry::BuildCtx;
 // are retired with their sections (WP1-GAP-plane-sections r3), the fold keys on the word only.
 const NAMED: &str = busbar_kernel::config::plane_sections::NAMED_MAP_SECTIONS[1];
 
+/// `reg`'s declaration, stating where its members sit (`/models/*`) and its member sets (`/pools/*`):
+/// a door's row states neither, so a test of its member lanes states them here.
+fn declaring_members(reg: &PlaneRegistration) -> crate::plane_driver::registry::PlaneDeclaration {
+    crate::plane_driver::registry::PlaneDeclaration {
+        member_paths: &["/models/*"],
+        member_set_paths: &["/pools/*"],
+        ..declaration_of(Box::leak(Box::new(reg.clone())))
+    }
+}
+
+/// `reg`'s declaration, stating where its member sets sit (`/pools/*`) and no member path.
+fn declaring_sets(reg: &PlaneRegistration) -> crate::plane_driver::registry::PlaneDeclaration {
+    crate::plane_driver::registry::PlaneDeclaration {
+        member_set_paths: &["/pools/*"],
+        ..declaration_of(Box::leak(Box::new(reg.clone())))
+    }
+}
+
 fn registration(key: &'static str, section: &'static str) -> PlaneRegistration {
     PlaneRegistration {
         key,
@@ -121,7 +139,7 @@ fn a_model_serving_doors_ledger_lanes_are_its_actual_model_names() {
     );
     for kinds in [vec!["member"], Vec::new()] {
         reg.scope_kinds = kinds;
-        let mut lanes = section.ledger_lanes_for(&declaration_of(Box::leak(Box::new(reg.clone()))));
+        let mut lanes = section.ledger_lanes_for(&declaring_members(&reg));
         lanes.sort();
         assert_eq!(
             lanes,
@@ -137,7 +155,7 @@ fn a_model_serving_doors_ledger_lanes_are_its_actual_model_names() {
 #[test]
 fn a_model_map_owns_the_routed_entries_even_when_empty() {
     let reg = registration("third-party-models", "third_party_models");
-    let decl = declaration_of(Box::leak(Box::new(reg.clone())));
+    let decl = declaring_members(&reg);
     for (models, want) in [
         ("{}", Vec::<&str>::new()),
         (
@@ -174,7 +192,7 @@ fn named_doors_keep_their_explicit_scoped_registration_lanes() {
         )
         .unwrap(),
     );
-    let mut lanes = section.ledger_lanes_for(&declaration_of(Box::leak(Box::new(reg.clone()))));
+    let mut lanes = section.ledger_lanes_for(&declaring_sets(&reg));
     lanes.sort();
     assert_eq!(
         lanes,
