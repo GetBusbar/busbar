@@ -441,11 +441,10 @@ fn an_old_row_reads_as_whole_units_and_a_new_row_as_a_mantissa() {
         Ok(ok("27.5"))
     );
 
-    for _ in 0..3 {
-        assert_eq!(Count::from_stored(27, SCALE_WHOLE_UNITS), Ok(ok("27")));
+    for whole in [-27_i128, 0, 27] {
         assert_eq!(
-            Count::from_stored(27_000_000, SCALE_MICRO_UNITS),
-            Ok(ok("27"))
+            Count::from_stored(whole, SCALE_WHOLE_UNITS),
+            Count::from_stored(whole * 1_000_000, SCALE_MICRO_UNITS)
         );
     }
 

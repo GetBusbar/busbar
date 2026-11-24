@@ -417,6 +417,14 @@ fn schema_check_profile_matches_dev() {
     let standard = SchemaCheck::with_settings_profile(br#"{"type":"integer"}"#).expect("standard");
     assert!(standard.is_valid(b"1.0"));
 
+    // Profile selection uses the final decoded property, including escaped keys.
+    let duplicate = SchemaCheck::with_settings_profile(
+        br#"{"x-busbar-settings-profile":"future","x-busbar-settings-\u0070rofile":"integer-token-v1","type":"integer","x-busbar-integer-token":"unsigned"}"#,
+    )
+    .expect("last profile wins");
+    assert!(duplicate.is_valid(b"1"));
+    assert!(!duplicate.is_valid(b"1.0"));
+
     // Nullable integer unions.
     let profile = SchemaCheck::with_settings_profile(
         br##"{"x-busbar-settings-profile":"integer-token-v1","$defs":{"count":{"type":["integer","null"],"minimum":0,"maximum":18446744073709551615,"x-busbar-integer-token":"unsigned"}},"type":"object","properties":{"count":{"$ref":"#/$defs/count"}},"allOf":[{"if":{"required":["null_only"]},"then":{"properties":{"count":{"type":"null"}}}}]}"##,

@@ -389,7 +389,20 @@ async fn original_bootstrap_binding_rejects_foreign_owners_and_starts_after_reco
         .is_err());
     assert!(feed.original.page(1, feed.head()).is_none());
     let clock = busbar_kernel::governance::drain::DrainClock::new(Duration::from_secs(5));
-    assert!(services.start_notary(10, clock, None, Arc::clone(&book)));
+    assert!(services.start_notary(10, clock.clone(), None, Arc::clone(&book)));
+    // Give the active binding a distinguishable reservation. A second template with the
+    // same host normally encodes to the same byte count and would hide an overwrite.
+    let reserved = feed.original.bytes().unwrap() + 1;
+    feed.original
+        .state
+        .lock()
+        .unwrap()
+        .binding
+        .as_mut()
+        .unwrap()
+        .retention_bytes = Some(reserved);
+    assert!(!services.start_notary(10, clock, None, Arc::clone(&book)));
+    assert_eq!(feed.original.bytes(), Some(reserved));
     assert!(
         feed.original_ready().is_none(),
         "no Node receiver was registered"

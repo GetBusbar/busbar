@@ -33,11 +33,11 @@ struct FirstLoss<R> {
 }
 
 impl<R> FirstLoss<R> {
-    fn record(&mut self, facts: ExportLossFacts) -> bool {
+    fn record(&mut self, facts: impl FnOnce() -> ExportLossFacts) -> bool {
         if self.facts.is_some() {
             return false;
         }
-        self.facts = Some(facts);
+        self.facts = Some(facts());
         true
     }
 
@@ -401,7 +401,7 @@ impl BoundObserver {
                 .state
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            if held.first.record(ExportLossFacts {
+            if held.first.record(|| ExportLossFacts {
                 instance: instance.clone(),
                 observed_at,
                 count,

@@ -49,6 +49,22 @@ pub fn export_families(
     .unwrap_or_else(|never| match never {})
 }
 
+/// Fund each owned hook projection while the recorder lends that same sample.
+pub(crate) fn capture_hook_families(
+    recorder: &Recorder,
+    request: &crate::limits::process_admission::RequestLease,
+    live: impl Fn(&str) -> bool,
+) -> Result<
+    crate::limits::output::Captured<Vec<busbar_contract::export_calls::Family>>,
+    crate::limits::output::OutputError,
+> {
+    let mut scope = crate::limits::output::CaptureScope::new(request)?;
+    let families = try_export_families(recorder, Scope::Hooks, live, |name, labels, lines| {
+        crate::snapshot::series_labels(&mut scope, name, labels.iter().copied(), lines)
+    })?;
+    Ok(scope.finish(families))
+}
+
 /// Charge a sample projection before copying its name, labels or values.
 pub(crate) fn try_export_families<E>(
     recorder: &Recorder,
@@ -500,6 +516,81 @@ mod tests {
         assert!(out
             .iter()
             .all(|f| f.kind == busbar_contract::export_calls::codes::SCRAPE_KIND_UNTYPED));
+    }
+
+    #[test]
+    fn a_budgeted_hook_scrape_stops_visiting_on_capacity_refusal() {
+        use crate::limits::output::OutputError;
+        use crate::limits::process_admission::{AdmissionClass, ProcessAdmission};
+        use std::cell::Cell;
+
+        let recorder = Recorder::new(audit_refusal);
+        for instance in ["a", "b"] {
+            let handle = recorder.declare(KindCode::Hook, instance, &[HITS]).unwrap();
+            handle.record(1, MX_ADD, 1.0, &["ok"]);
+        }
+        let process = ProcessAdmission::with_limits(0, 1, 0);
+        let request = process.try_enter(AdmissionClass::Data).unwrap();
+        let visited = Cell::new(0);
+        let result = capture_hook_families(&recorder, &request, |_| {
+            visited.set(visited.get() + 1);
+            true
+        });
+        assert!(matches!(result, Err(OutputError::Capacity)));
+        assert_eq!(visited.get(), 1);
+        assert_eq!(process.used(), (0, 0));
+    }
+
+    #[test]
+    fn a_budgeted_hook_summary_uses_one_observation_for_all_four_lines() {
+        use crate::limits::process_admission::{AdmissionClass, ProcessAdmission};
+
+        let recorder = Recorder::new(audit_refusal);
+        let summary = MetricDecl {
+            id: 1,
+            kind: MX_SUMMARY,
+            name: "duration",
+            label_keys: &[],
+        };
+        let handle = recorder
+            .declare(KindCode::Hook, "hook", &[summary])
+            .unwrap();
+        handle.record(1, MX_OBSERVE, 1.0, &[]);
+        let process = ProcessAdmission::with_limits(0, 4 * 1024 * 1024, 0);
+        let request = process.try_enter(AdmissionClass::Data).unwrap();
+        let (start, ready) = std::sync::mpsc::sync_channel(0);
+        let captured = std::thread::scope(|threads| {
+            threads.spawn(move || {
+                ready.recv().unwrap();
+                handle.record(1, MX_OBSERVE, 3.0, &[]);
+            });
+            capture_hook_families(&recorder, &request, |_| {
+                start.send(()).unwrap();
+                true
+            })
+            .unwrap()
+        });
+        let values = captured
+            .value()
+            .iter()
+            .map(|family| {
+                assert_eq!(family.samples.len(), 1);
+                (family.name.as_str(), family.samples[0].value.as_str())
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(values.len(), 4);
+        assert_eq!(values["duration_min"], "1");
+        assert!(matches!(
+            (
+                values["duration_sum"],
+                values["duration_count"],
+                values["duration_max"]
+            ),
+            ("1", "1", "1") | ("4", "2", "3")
+        ));
+        assert!(process.used().0 > 0);
+        drop(captured);
+        assert_eq!(process.used(), (0, 0));
     }
 
     /// Observations that do not fit their declaration are dropped, not recorded.

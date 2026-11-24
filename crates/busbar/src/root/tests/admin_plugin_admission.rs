@@ -1506,18 +1506,17 @@ async fn test_admin_v1_plugin_schema_round_trips_from_manifest() {
             let registry2 = scanned_registry(&dir);
             let (addr2, handle2) =
                 serve_with_plugins_dir_and_registry(dir.clone(), registry2).await;
-            let got2: serde_json::Value = client
+            let response = client
                 .get(format!(
                     "http://{addr2}/api/v1/admin/plugins/acme-store-junk/schema"
                 ))
                 .header("authorization", "Bearer admintok")
                 .send()
                 .await
-                .unwrap()
-                .json()
-                .await
                 .unwrap();
-            assert_eq!(got2["schema"], serde_json::Value::Null);
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+            let got2: serde_json::Value = response.json().await.unwrap();
+            assert_eq!(got2.get("schema"), Some(&serde_json::Value::Null));
 
             let got1_again: serde_json::Value = client
                 .get(format!(

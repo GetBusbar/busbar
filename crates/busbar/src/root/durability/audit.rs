@@ -280,15 +280,11 @@ impl Durability {
             });
         }
         // This ring is a unit-facts projection, never a complete mixed-chain authority proof.
-        self.audit_ring = AuditRing::from_sealed(
-            sealed
-                .into_iter()
-                .filter_map(|row| match row {
-                    AuditChainRecord::Unit(record) => Some(*record),
-                    AuditChainRecord::NotaryKey(_) => None,
-                })
-                .collect(),
-        );
+        self.audit_ring
+            .restore(sealed.into_iter().filter_map(|row| match row {
+                AuditChainRecord::Unit(record) => Some(*record),
+                AuditChainRecord::NotaryKey(_) => None,
+            }));
         Ok(())
     }
 

@@ -157,10 +157,15 @@ impl busbar_kernel::persistence::recovery_api::Store for NodeRecovery {
                 .confirm(&run)
                 .await
                 .map_err(|error| refused("chain_break", &format!("{error:?}")))?;
-            self.pending
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .take();
+            {
+                let mut pending = self
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                if pending.as_ref().is_some_and(|held| Arc::ptr_eq(held, &run)) {
+                    pending.take();
+                }
+            }
             let node_seq = run
                 .records()
                 .last()

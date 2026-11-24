@@ -236,7 +236,8 @@ missing = []
     /// `pct_after` times before `SelfTest("pct")` (`BUSBAR_STUB_PCT_AFTER`); its stdout, after a clean exit.
     pub(crate) fn probe(mode: &str, fill: &str, pct_after: &str) -> String {
         let dir = workspace();
-        let run = Command::new(env!("CARGO"))
+        let mut command = Command::new(env!("CARGO"));
+        command
             .args([
                 "run",
                 "--offline",
@@ -251,9 +252,11 @@ missing = []
             .arg("--")
             .arg(mode)
             .env("BUSBAR_STUB_FILL", fill)
-            .env("BUSBAR_STUB_PCT_AFTER", pct_after)
-            .output()
-            .expect("run cargo");
+            .env("BUSBAR_STUB_PCT_AFTER", pct_after);
+        let run = crate::arena_rig::output_with_deadline(
+            &mut command,
+            std::time::Duration::from_secs(300),
+        );
         assert!(
             run.status.success(),
             "the host_vt probe ({mode}, BUSBAR_STUB_FILL={fill:?}, BUSBAR_STUB_PCT_AFTER={pct_after}) must \

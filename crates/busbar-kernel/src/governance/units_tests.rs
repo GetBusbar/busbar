@@ -243,3 +243,18 @@ fn an_earlier_name_resolves_to_the_class_its_plane_declared() {
     );
     assert_eq!(legacy_class("old_widget_count"), Some("widgets"));
 }
+
+#[test]
+fn a_total_uses_the_same_unit_declarations_for_every_class() {
+    let unit = "published_mid_total";
+    let plane = "units-fixture-mid-total";
+    let own = lane(plane, "line");
+    let counts = [(unit, whole(3)), ("widgets", whole(5))];
+    let during_publish = counts.into_iter().inspect(|(class, _)| {
+        if *class == "widgets" {
+            install_unit_sums(vec![sum(plane, unit, &["widgets"])]).unwrap();
+        }
+    });
+    assert_eq!(total_of(unit, &own, during_publish), Ok(whole(3)));
+    assert_eq!(total_of(unit, &own, counts), Ok(whole(5)));
+}

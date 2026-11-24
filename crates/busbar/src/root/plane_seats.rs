@@ -907,7 +907,7 @@ fn section_member_sets(
     declared: &DeclaredPaths,
 ) -> Result<BTreeMap<String, ConfiguredSectionGroup>, String> {
     use busbar_contract::member_set::SET_MEMBERS_KEY;
-    use busbar_kernel::config::member_sets::{read_sets, MemberSetDecl, SchemaKeys};
+    use busbar_kernel::config::member_sets::{read_sets_folded, MemberSetDecl, SchemaKeys};
     let groups: Vec<&str> = declared.groups.iter().map(String::as_str).collect();
     let upstreams: Vec<&str> = declared.upstreams.iter().map(String::as_str).collect();
     let want_keys: Vec<&str> = declared.want_keys.iter().map(String::as_str).collect();
@@ -960,7 +960,7 @@ fn section_member_sets(
         words,
         want_keys: &want_keys,
     };
-    let mut sets = read_sets(section, &decl, &owns).map_err(|refused| {
+    let sets = read_sets_folded(section, &decl, &owns).map_err(|refused| {
         refused
             .iter()
             .map(|why| plane_group_invalid(format!("{key}: {why}")))
@@ -968,8 +968,7 @@ fn section_member_sets(
             .join("\n")
     })?;
     let mut refused = Vec::new();
-    for (name, set) in &mut sets {
-        set.fold_members();
+    for (name, set) in &sets {
         // A set's `hooks:` list is read by a catalog plane's hook plan alone: on a section's walk
         // it would change nothing, so it is refused rather than silently ignored.
         if !set.gates.is_empty() || set.base_named {

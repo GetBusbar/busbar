@@ -19,7 +19,7 @@ pub const MAX: Count = Count(i128::MAX);
 /// The smallest quantity a [`Count`] can hold: `-170141183460469231731687303715884.105728`.
 pub const MIN: Count = Count(i128::MIN);
 
-/// The largest quantity whose mantissa still fits a SIGNED 64-BIT store column — about `9.2e12`
+/// The largest quantity whose mantissa still fits a signed 64-bit store column, about 9.2 trillion whole units.
 pub const MAX_ACROSS_A_64_BIT_COLUMN: Count = Count(i64::MAX as i128);
 
 /// The smallest quantity whose mantissa still fits a signed 64-bit store column.
@@ -393,15 +393,17 @@ impl Count {
     /// Read decimal text as an exact count, from bytes.
     pub fn parse_bytes(text: &[u8]) -> Result<Count, CountError> {
         let lexed = lex(text)?;
-        if lexed.all_zero {
+        let Some(first_nonzero) =
+            (0..lexed.digits.len()).find(|&index| lexed.digits.at(index) != b'0')
+        else {
             return Ok(Count::ZERO);
-        }
+        };
 
         let shift = (COUNT_SCALE as i64)
             .checked_add(lexed.exponent)
             .and_then(|v| v.checked_sub(lexed.fraction_len))
             .ok_or(CountError::OutOfRange)?;
-        mantissa(lexed.digits, shift, lexed.negative)
+        mantissa(lexed.digits, first_nonzero, shift, lexed.negative)
     }
 
     /// Read a JSON number located by pointer, straight out of a body's bytes.
@@ -536,7 +538,6 @@ struct Lexed<'a> {
     digits: DigitRun<'a>,
     fraction_len: i64,
     exponent: i64,
-    all_zero: bool,
 }
 
 /// The digits of a number as two runs of the original bytes — the integer part and the fraction —
@@ -662,27 +663,26 @@ fn lex(text: &[u8]) -> Result<Lexed<'_>, CountError> {
     }
 
     let digits = DigitRun { whole, fraction };
-    let all_zero = (0..digits.len()).all(|k| digits.at(k) == b'0');
     Ok(Lexed {
         negative,
         digits,
         fraction_len: fraction.len() as i64,
         exponent,
-        all_zero,
     })
 }
 
 /// Turn a digit run and a decimal shift into the mantissa at [`COUNT_SCALE`].
-fn mantissa(digits: DigitRun<'_>, shift: i64, negative: bool) -> Result<Count, CountError> {
-    let mut lo = 0usize;
-    while lo < digits.len() && digits.at(lo) == b'0' {
-        lo += 1;
-    }
+fn mantissa(
+    digits: DigitRun<'_>,
+    first_nonzero: usize,
+    shift: i64,
+    negative: bool,
+) -> Result<Count, CountError> {
     let mut hi = digits.len();
     let mut shift = shift;
 
     while shift < 0 {
-        if hi == lo || digits.at(hi - 1) != b'0' {
+        if hi == first_nonzero || digits.at(hi - 1) != b'0' {
             return Err(CountError::TooFine);
         }
         hi -= 1;
@@ -690,7 +690,7 @@ fn mantissa(digits: DigitRun<'_>, shift: i64, negative: bool) -> Result<Count, C
     }
 
     let mut value: i128 = 0;
-    for k in lo..hi {
+    for k in first_nonzero..hi {
         value = value
             .checked_mul(10)
             .and_then(|v| v.checked_sub(i128::from(digits.at(k) - b'0')))

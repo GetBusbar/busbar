@@ -234,19 +234,18 @@ impl ClassRates {
         I: IntoIterator<Item = (K, Option<u64>)>,
         K: Into<Box<str>>,
     {
-        let mut out: Vec<(Box<str>, Option<u64>)> = Vec::new();
+        let mut rates = indexmap::IndexMap::<Box<str>, Option<u64>>::new();
         for (class, rate) in pairs {
-            let class: Box<str> = class.into();
-            match out.iter_mut().find(|(seen, _)| *seen == class) {
-                Some((_, seen_rate)) => {
-                    if *seen_rate != rate {
-                        *seen_rate = None;
+            rates
+                .entry(class.into())
+                .and_modify(|current| {
+                    if *current != rate {
+                        *current = None;
                     }
-                }
-                None => out.push((class, rate)),
-            }
+                })
+                .or_insert(rate);
         }
-        ClassRates(out)
+        ClassRates(rates.into_iter().collect())
     }
 
     /// The rate for `class`: `None` when the class is absent (unpriced), `Some(None)` when a rate was

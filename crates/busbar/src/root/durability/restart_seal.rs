@@ -189,6 +189,7 @@ async fn seal_own_node(
             complete: true,
         },
     );
+    drop(items);
     let now_ms = busbar_kernel::store::now_ms();
     match outcome {
         WalkOutcome::Nothing { .. } | WalkOutcome::NeedMore => OwnSeal::Nothing,
