@@ -186,11 +186,15 @@ fn validate(header: &Header, limits: Limits) -> Result<(), Error> {
     Ok(())
 }
 fn append(out: &mut Vec<u8>, bytes: &[u8], budget: usize) -> Result<(), Error> {
-    if out.len().checked_add(bytes.len()).ok_or(Error::Budget)? > budget {
+    let needed = out.len().checked_add(bytes.len()).ok_or(Error::Budget)?;
+    if needed > budget {
         return Err(Error::Budget);
     }
-    out.try_reserve_exact(bytes.len())
-        .map_err(|_| Error::Allocation)?;
+    if needed > out.capacity() {
+        let target = out.capacity().saturating_mul(2).max(needed).min(budget);
+        out.try_reserve_exact(target - out.len())
+            .map_err(|_| Error::Allocation)?;
+    }
     out.extend_from_slice(bytes);
     Ok(())
 }

@@ -66,6 +66,7 @@ fn a_spread_cadence_saturates_at_the_duration_limit() {
     assert_eq!(spread(Duration::MAX, 1.5, 0.0), FLOOR);
     assert_eq!(spread(S, 1.5, 1.0), Duration::from_millis(2500));
     assert_eq!(spread(Duration::ZERO, f64::MAX, 1.0), FLOOR);
+    assert_eq!(spread(S, f64::MAX, 0.5), S);
     assert_eq!(spread(S, f64::NAN, 0.5), FLOOR);
     assert_eq!(spread(30 * S, 0.1, f64::NAN), 27 * S);
 

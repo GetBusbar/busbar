@@ -268,17 +268,26 @@ impl InstanceMetrics {
         let mut old = std::mem::take(&mut book.series);
         book.ids.clear();
         for d in decls {
-            let keys: Arc<[Box<str>]> = d.label_keys.iter().map(|k| Box::from(*k)).collect();
-            let series = match old.remove(d.name) {
-                Some(s) if s.kind == d.kind && s.keys == keys => s,
-                _ => Series {
-                    kind: d.kind,
-                    keys,
-                    samples: Arc::default(),
-                },
+            let prior = old.remove_entry(d.name);
+            let (name, prior) = match prior {
+                Some((name, series)) => (name, Some(series)),
+                None => (Box::from(d.name), None),
             };
+            let series = prior
+                .filter(|s| {
+                    s.kind == d.kind
+                        && s.keys
+                            .iter()
+                            .map(Box::as_ref)
+                            .eq(d.label_keys.iter().copied())
+                })
+                .unwrap_or_else(|| Series {
+                    kind: d.kind,
+                    keys: d.label_keys.iter().map(|k| Box::from(*k)).collect(),
+                    samples: Arc::default(),
+                });
             book.ids.insert(d.id, d.name.into());
-            book.series.insert(d.name.into(), series);
+            book.series.insert(name, series);
         }
         let Book { ids, misfits, .. } = &mut *book;
         misfits.retain(|id| ids.contains_key(id));
@@ -640,8 +649,9 @@ impl Recorder {
     /// drops every other instance's series at once, so the next scrape no longer carries them. A name dropped here
     /// and opened again later starts from zero. Equivalent to `forget` for each instance the reload no longer names.
     pub fn reconfigure(&self, live: &[(KindCode, &str)]) {
+        let live: HashSet<_> = live.iter().copied().collect();
         self.lock()
-            .retain(|(kind, name), _| live.iter().any(|(k, n)| k == kind && *n == &**name));
+            .retain(|(kind, name), _| live.contains(&(*kind, name.as_ref())));
     }
 
     /// Lends live samples to a projection, without copying label sets. The callback

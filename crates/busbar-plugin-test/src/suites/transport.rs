@@ -236,8 +236,8 @@ fn assert_terminal(what: &str, t: &Tally) {
     );
     assert!(t.closes <= 1, "{what} answered CLOSE {} times", t.closes);
     assert!(
-        t.heads.is_empty() && t.opened.is_empty() && t.upgrade == 0,
-        "{what} answered a stream head, an open or an upgrade"
+        t.stream_ids.is_empty() && t.upgrade == 0,
+        "{what} answered a stream record or an upgrade"
     );
     assert!(
         t.sessions == 0 && t.busy == 0,
@@ -412,4 +412,26 @@ pub(super) fn run(plugin: &'static Plugin, config: &[u8], cases: &[TransportConn
     // harness.
     drop(port);
     drop(second);
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+
+    #[test]
+    fn refusal_answer_rejects_stream_body_and_end_records() {
+        for output in [
+            TransportOut::StreamBody {
+                stream: 1,
+                flags: busbar_plugin_abi::transport::MSG_BINARY
+                    | busbar_plugin_abi::transport::MSG_FIN,
+                bytes: b"unexpected body",
+            },
+            TransportOut::StreamEnd(1),
+        ] {
+            let mut tally = Tally::default();
+            tally.note(&output);
+            assert!(std::panic::catch_unwind(|| assert_terminal("refusal", &tally)).is_err());
+        }
+    }
 }

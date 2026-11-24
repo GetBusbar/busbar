@@ -120,7 +120,10 @@ async fn a_streamed_reply_decides_its_head_first_and_streams_the_body_in_the_ord
     // The head is available before any body was written: the response can begin.
     let (status, fields) = head.await.unwrap();
     assert_eq!(status, 201);
-    assert_eq!(fields.len(), 1);
+    assert_eq!(
+        fields,
+        [(b"content-type".to_vec(), b"text/event-stream".to_vec())]
+    );
     let writer = async {
         assert!(
             write(
@@ -1033,6 +1036,13 @@ mod native_route_plan {
         )
         .expect("distinct admin routes are published");
         assert_eq!(distinct.port_seats.len(), 2);
+        for path in ["/stats", "/beta/stats"] {
+            assert!(busbar_kernel::plane_driver::port_admin::serves(
+                &distinct.port_seats,
+                "GET",
+                path,
+            ));
+        }
     }
 
     /// A seated plane's ROUTE_ADMIN routes are in the served `GET /openapi.json` (its fragment's
@@ -1756,13 +1766,15 @@ async fn record_unit_is_request_id() {
         "no id is stamped for a unit that was never minted"
     );
 
-    let other_node = busbar_kernel_audit::UnitId::of(NODE - 1, nonce, 42);
+    let other_node = busbar_kernel_audit::UnitId::of(NODE - 1, nonce, 42)
+        .expect("a second node can name the same unit key");
     let mut restarted_nonce = nonce;
     restarted_nonce[0] ^= 0xff;
-    let restarted = busbar_kernel_audit::UnitId::of(NODE, restarted_nonce, 42);
-    for other in [other_node, restarted] {
-        assert_ne!(other.map(|o| o.to_string()), Some(canonical.clone()));
-    }
+    let restarted = busbar_kernel_audit::UnitId::of(NODE, restarted_nonce, 42)
+        .expect("a restarted node can name the same unit key");
+    assert_ne!(other_node.to_string(), canonical);
+    assert_ne!(restarted.to_string(), canonical);
+    assert_ne!(other_node.to_string(), restarted.to_string());
 }
 
 /// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a

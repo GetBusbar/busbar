@@ -260,6 +260,9 @@ fn fold_metric(
     sink: &dyn ObservationSink,
     mut m: busbar_contract::hook_wire::reply::HookMetric,
 ) {
+    if m.kind == "counter" && m.value < 0.0 {
+        return;
+    }
     let granted = grants.first_party_series(&m.name, &m.kind);
     if !granted && !admits_metric_name(&m.name) {
         return;
@@ -282,9 +285,6 @@ fn fold_metric(
         if matches!(refusal, MetricRefusal::Cardinality) {
             warn_cardinality_once(grants.owner(), sink, &m.name);
         }
-        return;
-    }
-    if m.kind == "counter" && m.value < 0.0 {
         return;
     }
     sink.metric(&m, granted);

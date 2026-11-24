@@ -17,7 +17,9 @@
 //!
 //! THE FILE is an append-only log of frames (`len u32 LE ‖ body`). The first frame is the header: the magic and
 //! the dataset's three identities (dataset, atomic domain, clock authority), written once when the file is new, so
-//! a reopen states the same facts. Every later frame is one applied commit: the slot record it wrote and its
+//! a reopen states the same facts. An incomplete header is recovered automatically only when it is an exact
+//! prefix of this writer's new header; otherwise it is preserved and refused for explicit recovery.
+//! Every later frame is one applied commit: the slot record it wrote and its
 //! effects (puts, deletes, range deletes, the per-writer slot delete, and the generation records it advanced), in
 //! order. A frame is written in one `write` under the file's exclusive lock (`File::try_lock`, released by the OS
 //! when the process ends), so a commit is all or nothing: a frame cut short by a process that left mid-write is not
@@ -412,6 +414,25 @@ fn condition_holds(state: &State, c: &Cond<'_>) -> bool {
     slot::holds(c.tag, c.expected, state.get(c.namespace, c.key))
 }
 
+/// The exact bootstrap frame this writer can place. Recover an incomplete bootstrap only when
+/// every existing byte agrees with it. A previous writer's partially written random identities may
+/// differ; preserve that file for explicit recovery rather than guessing its intended header.
+fn bootstrap(bytes: &[u8], fresh: [[u8; 16]; 3]) -> Result<Vec<u8>, Fail> {
+    let mut header = Vec::with_capacity(MAGIC.len() + 48);
+    header.extend_from_slice(MAGIC);
+    for id in &fresh {
+        header.extend_from_slice(id);
+    }
+    let header = framed(&header)?;
+    if !header.starts_with(bytes) {
+        return Err(Fail::refused_because(
+            refused::R_CONFIG,
+            "the settings path holds an incomplete or unrelated fixture store header; preserve it and recover explicitly",
+        ));
+    }
+    Ok(header)
+}
+
 /// Open (creating it when new) the file at `path`, under its lock: its identities (the header's, or `fresh` written
 /// as the header of a new file) and the state its frames hold.
 fn open_file(
@@ -432,14 +453,11 @@ fn open_file(
         let _locked = lock(&file, wait)?;
         let mut bytes = tail(&file, 0)?;
         if frame(&bytes).is_none() {
-            // A new file, or one whose header a process left cut short: (re)write the header.
-            let mut header = Vec::with_capacity(MAGIC.len() + 48);
-            header.extend_from_slice(MAGIC);
-            for id in &fresh {
-                header.extend_from_slice(id);
-            }
+            // Establish ownership before truncating: only empty input or an exact prefix of
+            // this writer's bootstrap frame can be completed automatically.
+            let header = bootstrap(&bytes, fresh)?;
             file.set_len(0).map_err(io)?;
-            (&file).write_all(&framed(&header)?).map_err(io)?;
+            (&file).write_all(&header).map_err(io)?;
             bytes = tail(&file, 0)?;
         }
         let (header, used) = frame(&bytes).ok_or_else(corrupt)?;
@@ -865,5 +883,30 @@ impl Store for FixtureStore {
     fn info(&self, _h: &Host, out: &mut Out<'_>) -> Result<(), Fail> {
         out.put_pod(wire::tag::INFO, &self.info_rec())?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod bootstrap_tests {
+    use super::*;
+
+    #[test]
+    fn only_exact_bootstrap_prefixes_can_be_replaced() {
+        let identities = [[1; 16], [2; 16], [3; 16]];
+        let header = bootstrap(&[], identities).expect("new file");
+        for end in 0..header.len() {
+            assert_eq!(bootstrap(&header[..end], identities).unwrap(), header);
+        }
+        for unrelated in [
+            b"operator-owned config".as_slice(),
+            b"x",
+            &[255, 255, 255, 255],
+        ] {
+            assert!(bootstrap(unrelated, identities).is_err());
+        }
+        // Valid-looking framing and magic do not authorize guessing another writer's IDs.
+        let mut other = header[..21].to_vec();
+        other[20] = 9;
+        assert!(bootstrap(&other, identities).is_err());
     }
 }

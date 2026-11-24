@@ -250,3 +250,21 @@ fn a_bag_of_up_to_four_signals_never_spills_onto_the_heap() {
     }
     assert_eq!(bag.len(), 4);
 }
+
+#[test]
+fn interleaved_repeated_signals_keep_their_values_in_order() {
+    let mut bag = SignalBag::new();
+    for value in 0..64u64 {
+        bag.push(Signal::RequestTotalChars, SignalValue::U64(value));
+        bag.push(Signal::RequestMessageCount, SignalValue::U64(100 + value));
+    }
+    let tree = crate::json::to_value(&bag).unwrap();
+    assert_eq!(
+        tree[Signal::RequestTotalChars.name()],
+        crate::json::json!((0..64u64).collect::<Vec<_>>())
+    );
+    assert_eq!(
+        tree[Signal::RequestMessageCount.name()],
+        crate::json::json!((100..164u64).collect::<Vec<_>>())
+    );
+}
