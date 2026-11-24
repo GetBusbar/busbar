@@ -21,7 +21,7 @@ use busbar_contract::member_set::{
 };
 use busbar_contract::plane::PlaneDeclaration;
 use busbar_contract::yaml::{Mapping, Value, ValueExt as _};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     default_weight, is_strategy_name, parse_strategy, AffinityCfg, BreakerCfg, FailoverCfg,
@@ -94,6 +94,9 @@ pub struct MemberSetCfg {
     pub on_exhausted: Option<OnExhaustedCfg>,
     /// The set's session affinity.
     pub affinity: Option<AffinityCfg>,
+    /// Its `hooks:` list exactly as written (order and spelling); `None` when it writes none.
+    /// `policy`, `gates` and `base_named` are resolved from it and never stand in for it.
+    pub hooks: Option<Vec<SetHook>>,
     /// The ordering strategy named in its `hooks:` list (`weighted` when none is).
     pub policy: MemberSetPolicy,
     /// The gates named in its `hooks:` list, in written order.
@@ -365,12 +368,18 @@ fn unknown_key(key: &str, expected: &[&str]) -> String {
     }
 }
 
-/// One entry of a set's `hooks:` list: a bare name, or `{ strategy: word }`.
-#[derive(Deserialize)]
+/// One entry of a set's `hooks:` list: a bare name, or `{ strategy: word }`. It serializes back
+/// to the form and spelling it was written in.
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
-enum SetHook {
+pub enum SetHook {
+    /// A bare hook or strategy name.
     Name(String),
-    Strategy { strategy: String },
+    /// An explicit `{ strategy: word }`.
+    Strategy {
+        /// The strategy word as written.
+        strategy: String,
+    },
 }
 
 /// A set's keys other than its members, as written.
@@ -627,6 +636,7 @@ fn read_set(
 ) -> Result<MemberSetCfg, Refused> {
     let raw: RawSet =
         busbar_contract::yaml::from_value(entry.clone()).map_err(|why| why.to_string())?;
+    let hooks = raw.hooks.clone();
     let (policy, gates, base_named) = split_hooks(raw.hooks, decl.words.set)?;
     let members = match entry.get(SET_MEMBERS_KEY) {
         None => Vec::new(),
@@ -661,6 +671,7 @@ fn read_set(
         failover: raw.failover,
         on_exhausted: raw.on_exhausted,
         affinity: raw.affinity,
+        hooks,
         policy,
         gates,
         base_named,

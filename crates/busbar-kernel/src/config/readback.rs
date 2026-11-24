@@ -595,6 +595,9 @@ fn member_set_view(
         "failover": set.failover.as_ref().map(|f| json!({"timeout_secs": f.timeout_secs,"max_hops": f.max_hops,"exclusions": f.exclusions})),
         "on_exhausted": exhausted,
         "affinity": set.affinity.as_ref().map(|a| json!({"mode": match a.mode { AffinityMode::Session => "session" }, "header_name": a.header_name})),
+        // The authored list as written (order and spelling), for hook-order edits; the resolved
+        // fields after it describe what was read from it.
+        "hooks": set.hooks,
         "ordering_strategy": set.policy.native_name().unwrap_or("weighted"),
         "ordering_explicit": set.base_named, "gates": set.gates,
     })
