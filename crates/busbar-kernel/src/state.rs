@@ -1022,6 +1022,12 @@ thread_local! {
     /// cell and its other process-wide effects, before it stores the App (a half publication).
     pub(crate) static PANIC_BEFORE_STORE: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    /// Test only: the next admission on this thread is overlapped by a publication: right after
+    /// its first `authorize` pass, before that pass is validated, the serving App is published
+    /// again (a copy of it), so the pass is discarded and the admission, holding the replaced
+    /// generation, is refused stale (`AppHandle::admit_current`).
+    pub(crate) static OVERLAP_NEXT_ADMISSION: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 pub struct AppHandle {
@@ -1262,6 +1268,12 @@ impl AppHandle {
                 return Err(AdmissionRefusal::StaleGeneration);
             }
             let verdict = authorize(expected);
+            #[cfg(test)]
+            if OVERLAP_NEXT_ADMISSION.with(|armed| armed.replace(false)) {
+                let again = Arc::new((*self.load()).clone());
+                self.swap_with_commit(again, None, None, || Ok(None), &mut false)
+                    .unwrap_or_else(|why| panic!("the overlapping publication lands: {why}"));
+            }
             if !self.admission.unchanged(at) {
                 continue;
             }
