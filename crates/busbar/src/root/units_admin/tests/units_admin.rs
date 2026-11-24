@@ -5387,7 +5387,7 @@ fn amendsum_install(plane: &str) {
 
 /// A store-kept history whose opening entry prices `plane`'s sum `widget_points` at 7 on lane `m`.
 async fn amendsum_history(plane: &str) -> crate::root::kernel::RootHistory {
-    use busbar_kernel::config::{card::RateCardFields, RateEntryCfg};
+    use busbar_kernel::config::{rate_card::RateCardFields, RateEntryCfg};
     let core = crate::root::real_store::core().await;
     let history = crate::root::kernel::RootHistory::default();
     history.keep_in_store(Arc::clone(&core), 7).unwrap();
