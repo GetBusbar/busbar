@@ -2097,6 +2097,15 @@ fn disk_fault_lines_carry_no_record_header_or_request_bytes() {
         for (target, fields) in faults {
             assert_eq!(target, crate::diagnostics::EXPORT_LOSS_TARGET, "{fields:?}");
             for (name, value) in fields {
+                if name == "error" {
+                    assert!(value.len() <= 256, "error words are bounded: {value:?}");
+                    assert!(
+                        !value.chars().any(char::is_control),
+                        "error words are escaped: {value:?}"
+                    );
+                }
+            }
+            for (name, value) in fields {
                 assert!(
                     allowed.contains(&name.as_str()),
                     "unexpected field {name}={value}"
@@ -2156,6 +2165,9 @@ fn disk_fault_lines_carry_no_record_header_or_request_bytes() {
     let seen = captured_fields(|| {
         door.shared.deliver_set(x::STREAM_LOGS as u8, &marked(1));
     });
+    for number in ["7075", "7076"] {
+        check(seen.as_slice(), number);
+    }
     check(seen.as_slice(), "7077");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2201,4 +2213,50 @@ fn rotation_fault_lines_carry_the_os_words() {
         );
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Designer 2 (g8, point 3): a WRITE failure on every attempt (the disk is full) drops the lines with
+/// `AttemptsExhausted`, which the export observer turns into `busbar_export_dropped_total` and the first-loss audit
+/// row (`busbar` root tests `export_observer`: `export_first_loss_survives_churn_and_atomic_reservation_refusal`,
+/// `actual_recorder_distinguishes_lines_occurrences_and_absolute_held`). `/dev/full` opens for append and fails every write
+/// with ENOSPC.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_counts_every_append_failure_and_drops_the_lines() {
+    use crate::export::disk_faults::DiskFault;
+    use busbar_contract::export_calls::{ExportDropReason, ExportObservation};
+    let file = std::path::PathBuf::from("/dev/full");
+    let (port, calls) = Double::new(&[x::STREAM_LOGS]);
+    for _ in 0..super::DELIVER_ATTEMPTS {
+        port.answer(Ok(Delivered::Append {
+            dest: 0,
+            bytes: None,
+            accepted: 1,
+        }));
+    }
+    let disk = Disk::bound_to(0, &file, 64, 2);
+    let (door, observer) = observed(port, disk.bound());
+    let seen = captured(|| {
+        door.shared
+            .deliver_set(x::STREAM_LOGS as u8, &retained_lines(1));
+    });
+    let raised: Vec<_> = seen
+        .iter()
+        .filter(|e| e.contains("BUSBAR-busbar-export-file-7073"))
+        .collect();
+    assert_eq!(raised.len(), 1, "one line per condition: {seen:?}");
+    assert_eq!(calls.try_iter().count(), super::DELIVER_ATTEMPTS as usize);
+    assert_eq!(
+        door.shared.disk_faults.count(DiskFault::Append),
+        u64::from(super::DELIVER_ATTEMPTS)
+    );
+    assert_eq!(
+        observer.0.lock().unwrap().as_slice(),
+        &[ExportObservation::Dropped {
+            reason: ExportDropReason::AttemptsExhausted,
+            lines: 1
+        }]
+    );
+    assert_eq!(door.dropped(), 1);
+    assert_eq!(door.delivered(), 0);
 }
