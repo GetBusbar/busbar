@@ -2207,7 +2207,7 @@ fn test_validate_rejects_self_referential_fallback_pool() {
     assert!(
         !errs
             .iter()
-            .any(|e| e.contains("fallback_pool cycle detected")),
+            .any(|e| e.contains("fallback_set cycle detected")),
         "a self-loop must be reported once by Rule 7, not again by Rule 7b's cycle detector; got: {errs:?}"
     );
 }
@@ -2221,7 +2221,7 @@ fn test_validate_rejects_two_pool_fallback_cycle() {
         .expect_err("an A<->B fallback cycle must fail validation");
     let cycle_errs: Vec<&String> = errs
         .iter()
-        .filter(|e| e.contains("fallback_pool cycle detected"))
+        .filter(|e| e.contains("fallback_set cycle detected"))
         .collect();
     assert_eq!(
         cycle_errs.len(),
@@ -2246,7 +2246,7 @@ fn test_validate_rejects_three_pool_fallback_cycle() {
         .expect_err("a 3-pool fallback cycle must fail validation");
     let cycle_errs: Vec<&String> = errs
         .iter()
-        .filter(|e| e.contains("fallback_pool cycle detected"))
+        .filter(|e| e.contains("fallback_set cycle detected"))
         .collect();
     assert_eq!(
         cycle_errs.len(),
@@ -3665,7 +3665,7 @@ fn test_validate_groups_faults_are_named_with_fixes() {
 
     let mut cfg = cost_cfg(&["m"]);
     let mut bad = limit_requests_per_minute(5);
-    bad.scope = Some(busbar_contract::records::ScopeRef::pool("nope"));
+    bad.scope = Some(busbar_contract::records::ScopeRef::set("nope"));
     cfg.groups
         .insert("team".to_string(), group(None, vec![bad]));
     let errs = validate(&cfg).expect_err("a dangling pool qualifier must fail");
@@ -3676,7 +3676,7 @@ fn test_validate_groups_faults_are_named_with_fixes() {
     );
     let mut cfg = cost_cfg(&["m"]);
     let mut tmpl = limit_requests_per_minute(5);
-    tmpl.scope = Some(busbar_contract::records::ScopeRef::pool("nope"));
+    tmpl.scope = Some(busbar_contract::records::ScopeRef::set("nope"));
     let mut g = group(None, vec![limit_requests_per_minute(5)]);
     g.child_default = Some(config::groups::ChildDefault { limits: vec![tmpl] });
     cfg.groups.insert("team".to_string(), g);
@@ -3688,7 +3688,7 @@ fn test_validate_groups_faults_are_named_with_fixes() {
     );
     let mut cfg = cost_cfg(&["m"]);
     let mut ok = limit_requests_per_minute(5);
-    ok.scope = Some(busbar_contract::records::ScopeRef::pool("pool1"));
+    ok.scope = Some(busbar_contract::records::ScopeRef::set("pool1"));
     cfg.groups.insert("team".to_string(), group(None, vec![ok]));
     validate(&cfg).expect("a pool qualifier naming a real pool must pass");
 

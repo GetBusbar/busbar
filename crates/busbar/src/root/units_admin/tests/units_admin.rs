@@ -2063,13 +2063,13 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
         .await
         .expect("the row reads");
     assert_eq!(
-        stored.models.len(),
+        stored.lanes.len(),
         1,
         "the store holds the one model's counts"
     );
-    let stored_lane = &stored.models[0];
+    let stored_lane = &stored.lanes[0];
     assert_eq!(
-        stored_lane.model, lane,
+        stored_lane.lane, lane,
         "the row is keyed by the plane-qualified lane it was recorded on"
     );
     assert_eq!(

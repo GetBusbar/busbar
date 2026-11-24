@@ -829,9 +829,9 @@ async fn observe_native_ledger(
 ) -> Vec<NativeLedgerObservation> {
     let usage = (core.ledger().get_usage(principal, 0).await).expect("canonical usage reads");
     let classes = usage
-        .models
+        .lanes
         .iter()
-        .filter(|row| row.model == lane)
+        .filter(|row| row.lane == lane)
         .flat_map(|row| {
             row.usage_units
                 .iter()

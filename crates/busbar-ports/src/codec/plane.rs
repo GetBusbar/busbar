@@ -195,7 +195,7 @@ pub fn encode_chan_attach(
 }
 
 /// One CAT_MEMBER text per granted member of the route's walk kind, in the order core shows them
-/// (`render(RENDER_CATALOG)`'s arg). CAT_MEMBER (1.6 growth, E01) replaces CAT_MODEL: core names members, never models.
+/// (`render(RENDER_CATALOG)`'s arg). CAT_MEMBER (1.6 growth, E01) replaced the older per-member catalog text: core names members only.
 pub fn encode_catalog(w: &mut impl Writer, members: &[&str]) -> Result<(), Full> {
     for member in members {
         w.put_text(tag::CAT_MEMBER, member)?;
@@ -288,7 +288,7 @@ pub fn credential_answer(
     )
 }
 
-/// P_POOL: one POOL_HEALTH_ANS per POOL_HEALTH, in intent order. A refused answer (`status` ≠ 0) carries no count.
+/// Set-health answers: one health answer per health intent, in intent order. A refused answer (`status` ≠ 0) carries no count.
 pub fn encode_pool_answers(w: &mut impl Writer, answers: &[PoolAnswer]) -> Result<(), Full> {
     for a in answers {
         let answered = a.status == 0;
