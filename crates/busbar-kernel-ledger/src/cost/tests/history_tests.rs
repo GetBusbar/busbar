@@ -760,3 +760,25 @@ fn every_instant_of_random_histories_resolves_as_the_walk_does() {
         }
     }
 }
+
+#[test]
+fn empty_intervals_do_not_interrupt_the_sole_price_entry() {
+    let mut history = History::opening(rate_card_at(1.0), 0);
+    let opening = history.entries()[0].key();
+    for end in [50, 49] {
+        history.append(PriceEntryDraft {
+            effective_from: 50,
+            effective_until: Some(end),
+            rate_card: rate_card_at(2.0),
+            appended_at: 100,
+            author: Author::Config { policy_epoch: 1 },
+        });
+    }
+    let view = history.current();
+    for until in [Some(100), None] {
+        assert_eq!(
+            view.sole_entry_over(0, until).map(PriceEntry::key),
+            Some(opening)
+        );
+    }
+}

@@ -658,6 +658,7 @@ struct KeptAuditEntry {
 /// row follows a millisecond row within one second, and (instant, chain, seq) is a total order.
 #[derive(Clone, Copy)]
 struct Placed<'a> {
+    tied: bool,
     at_ms: u64,
     entry: &'a AuditEntry,
 }
@@ -672,11 +673,19 @@ impl Placed<'_> {
             at_ms: self.at_ms,
             chain: self.entry.chain.clone(),
             seq: self.entry.seq,
+            fork_hash: self.tied.then(|| self.entry.hash.clone()),
         }
     }
 
     fn cmp_position(&self, at: &AuditPosition) -> std::cmp::Ordering {
-        self.key().cmp(&(at.at_ms, at.chain.as_str(), at.seq))
+        self.key()
+            .cmp(&(at.at_ms, at.chain.as_str(), at.seq))
+            .then_with(|| self.cmp_fork(at))
+    }
+    fn cmp_fork(&self, at: &AuditPosition) -> std::cmp::Ordering {
+        at.fork_hash
+            .as_ref()
+            .map_or(std::cmp::Ordering::Equal, |hash| self.entry.hash.cmp(hash))
     }
 }
 
@@ -690,7 +699,11 @@ fn place(rows: &[AuditEntry]) -> Vec<Placed<'_>> {
             _ => entry.order_ms(),
         };
         running = Some((entry.chain.as_str(), at_ms));
-        placed.push(Placed { at_ms, entry });
+        placed.push(Placed {
+            at_ms,
+            entry,
+            tied: false,
+        });
     }
     placed
 }
@@ -774,14 +787,34 @@ fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ri
     use std::cmp::Ordering;
     if let Some(chain) = query.chain {
         view.retain(|placed| placed.entry.chain == chain);
-        view.sort_by_key(|placed| placed.entry.seq);
+        view.sort_by(|a, b| (a.entry.seq, &a.entry.hash).cmp(&(b.entry.seq, &b.entry.hash)));
     } else {
-        view.sort_by(|a, b| a.key().cmp(&b.key()));
+        view.sort_by(|a, b| {
+            a.key()
+                .cmp(&b.key())
+                .then_with(|| a.entry.hash.cmp(&b.entry.hash))
+        });
+    }
+    // Find ambiguous positions before filtering so each event can resume independently.
+    for i in 1..view.len() {
+        let tied = if query.chain.is_some() {
+            view[i - 1].entry.seq == view[i].entry.seq
+        } else {
+            view[i - 1].key() == view[i].key()
+        };
+        if tied {
+            view[i - 1].tied = true;
+            view[i].tied = true;
+        }
     }
     let past = |placed: &Placed<'_>| -> Ordering {
         match (&query.after, query.chain) {
             (None, _) => Ordering::Greater,
-            (Some(after), Some(_)) => placed.entry.seq.cmp(&after.seq),
+            (Some(after), Some(_)) => placed
+                .entry
+                .seq
+                .cmp(&after.seq)
+                .then_with(|| placed.cmp_fork(after)),
             (Some(after), None) => placed.cmp_position(after),
         }
     };
@@ -926,11 +959,18 @@ impl PlaneAuditLog {
             .filter(|kept| kept.entry.chain == entry.chain && kept.entry.seq < entry.seq)
             .map(|kept| kept.at_ms)
             .fold(entry.order_ms(), u64::max);
-        let key = (at_ms, entry.chain.as_str(), entry.seq);
+        let key = (at_ms, entry.chain.as_str(), entry.seq, entry.hash.as_str());
         let pos = ring
             .kept
             .iter()
-            .position(|kept| (kept.at_ms, kept.entry.chain.as_str(), kept.entry.seq) > key)
+            .position(|kept| {
+                (
+                    kept.at_ms,
+                    kept.entry.chain.as_str(),
+                    kept.entry.seq,
+                    kept.entry.hash.as_str(),
+                ) > key
+            })
             .unwrap_or(ring.kept.len());
         ring.kept.insert(
             pos,
@@ -944,6 +984,10 @@ impl PlaneAuditLog {
             if let Some(evicted) = ring.kept.pop_front() {
                 let at = Placed {
                     at_ms: evicted.at_ms,
+                    tied: ring.kept.front().is_some_and(|next| {
+                        (next.at_ms, &next.entry.chain, next.entry.seq)
+                            == (evicted.at_ms, &evicted.entry.chain, evicted.entry.seq)
+                    }),
                     entry: &evicted.entry,
                 }
                 .position();
@@ -1023,7 +1067,18 @@ impl PlaneAuditLog {
         if let (false, Some(after), Some(evicted)) =
             (query.descending, &query.after, &ring.evicted_to)
         {
-            if after < evicted {
+            let base = (after.at_ms, &after.chain, after.seq).cmp(&(
+                evicted.at_ms,
+                &evicted.chain,
+                evicted.seq,
+            ));
+            if base
+                .then_with(|| match (&after.fork_hash, &evicted.fork_hash) {
+                    (Some(after), Some(evicted)) => after.cmp(evicted),
+                    _ => std::cmp::Ordering::Equal,
+                })
+                .is_lt()
+            {
                 return Err(evicted.clone());
             }
         }
@@ -1032,6 +1087,7 @@ impl PlaneAuditLog {
                 .iter()
                 .map(|kept| Placed {
                     at_ms: kept.at_ms,
+                    tied: false,
                     entry: &kept.entry,
                 })
                 .collect(),

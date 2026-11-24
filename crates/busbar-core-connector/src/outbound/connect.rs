@@ -111,6 +111,15 @@ impl Race {
         }
     }
 
+    /// Whether a dial may still consider a connect result on this lane.
+    pub(crate) fn can_win(&self, lane: Lane, now: u64) -> bool {
+        let flight = match lane {
+            Lane::First => self.first,
+            Lane::Second => self.second,
+        };
+        !self.won && flight.is_some_and(|flight| now < flight.until)
+    }
+
     /// What to do at `now`. Called when the race begins, after every [`Self::failed`], and when a
     /// [`Step::Wait`] time passes. A `Connect` answer is acted on and `step` is asked again.
     pub(crate) fn step(&mut self, now: u64) -> Step {
@@ -164,8 +173,11 @@ impl Race {
         }
     }
 
-    /// The connect on `lane` succeeded: it wins. The dial closes the other lane's socket.
+    /// A live lane connected. The dial closes the other lane's socket, if one remains.
     pub(crate) fn connected(&mut self, lane: Lane) -> Option<Lane> {
+        if self.won || self.lane(lane).is_none() {
+            return None;
+        }
         self.won = true;
         let other = match lane {
             Lane::First => Lane::Second,
@@ -249,6 +261,27 @@ mod tests {
             "the silent socket is closed"
         );
         assert_eq!(race.in_flight(), 1);
+    }
+
+    #[test]
+    fn a_late_connection_on_a_retired_lane_does_not_win() {
+        let deadline = 10 * SEC;
+        let mut race = Race::new(&[v6(1), v6(2), v4(1)], 0, deadline);
+        assert_eq!(race.step(0), Step::Connect(Lane::First, v6(1)));
+        assert_eq!(
+            race.step(FAMILY_DELAY_NS),
+            Step::Connect(Lane::Second, v4(1))
+        );
+        assert_eq!(race.step(4 * SEC), Step::Connect(Lane::First, v6(2)));
+        assert_eq!(race.step(6 * SEC), Step::Wait(deadline));
+        assert_eq!(race.in_flight(), 1, "the second lane has been retired");
+
+        assert_eq!(race.connected(Lane::Second), None);
+        assert_eq!(
+            race.step(deadline),
+            Step::Failed,
+            "the retired lane must leave the active lane's deadline in force"
+        );
     }
 
     #[test]

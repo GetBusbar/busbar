@@ -498,6 +498,7 @@ struct Relay<'a, R> {
     up_writes: bool,
     /// The caller has not closed and is not gone.
     client_open: bool,
+    prefer_far: bool,
     gone: bool,
     /// The far end's failure was told to the plane (once).
     up_failed: bool,
@@ -656,13 +657,25 @@ impl<R: UpChunks> Relay<'_, R> {
                 None => std::future::pending::<Event>().await,
             }
         };
-        tokio::select! {
+        let streams = async {
+            if self.prefer_far {
+                tokio::select! { biased; event=far=>event, event=caller=>event }
+            } else {
+                tokio::select! { biased; event=caller=>event, event=far=>event }
+            }
+        };
+        let event = tokio::select! {
             biased;
             ending = super::port_session::core_ending(self.effects) => Event::Core(ending),
             event = timer => event,
-            event = caller => event,
-            event = far => event,
+            event = streams => event,
+        };
+        match &event {
+            Event::Client(_) => self.prefer_far = true,
+            Event::Up(_) => self.prefer_far = false,
+            _ => {}
         }
+        event
     }
 }
 
@@ -739,6 +752,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
         up_open: true,
         up_writes: true,
         client_open: true,
+        prefer_far: false,
         gone: false,
         up_failed: false,
         finished: false,

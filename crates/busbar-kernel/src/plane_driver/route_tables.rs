@@ -83,6 +83,20 @@ pub fn change_member_set_queued_depth(member_set: &str, delta: i64) -> u64 {
     after
 }
 
+/// Publish outside the queue lock. If a later change published before this one, restore
+/// its depth before returning. A metrics recorder can safely read the queue during publication.
+pub(super) fn publish_queued_depth(set: &str, delta: i64, mut publish: impl FnMut(u64)) {
+    let mut depth = change_member_set_queued_depth(set, delta);
+    loop {
+        publish(depth);
+        let current = queued_depth_of(set);
+        if current == depth {
+            break;
+        }
+        depth = current;
+    }
+}
+
 /// The live queue depth of `member_set` (`0` before its first queued request).
 pub(crate) fn queued_depth_of(member_set: &str) -> u64 {
     QUEUED

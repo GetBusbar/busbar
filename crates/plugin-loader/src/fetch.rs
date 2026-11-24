@@ -81,21 +81,20 @@ pub fn fetch_plugins(
     let mut errors = Vec::new();
 
     for spec in specs {
-        let record_problem = |errors: &mut Vec<String>,
-                              outcomes: &mut Vec<FetchOutcome>,
-                              msg: String| {
-            let shown = printable_url(&spec.url);
-            let error = msg.replace(spec.url.as_str(), &shown);
-            if fatal_on_miss {
-                errors.push(error);
-            } else {
-                tracing::warn!(url = %shown, %error, "plugin fetch problem (reload); keeping the current artifact");
-                outcomes.push(FetchOutcome::Warned {
-                    url: shown.into_owned(),
-                    error,
-                });
-            }
-        };
+        let record_problem =
+            |errors: &mut Vec<String>, outcomes: &mut Vec<FetchOutcome>, msg: String| {
+                let shown = printable_url(&spec.url);
+                let error = msg.replace(spec.url.as_str(), &shown);
+                if fatal_on_miss {
+                    errors.push(error);
+                } else {
+                    tracing::warn!(url = %shown, %error, "plugin fetch problem (reload)");
+                    outcomes.push(FetchOutcome::Warned {
+                        url: shown.into_owned(),
+                        error,
+                    });
+                }
+            };
 
         if !filename_is_single_component(&spec.filename) {
             record_problem(

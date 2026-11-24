@@ -40,6 +40,7 @@ fn the_holder_sweeps_only_new_files_a_dead_holder_left() {
     ];
     let remove = [
         "config.yaml.busbar-new.77",
+        "config.yaml.catalog.busbar-new.77",
         "config.yaml.1.5.5.busbar-new.4294967295",
     ];
     for name in keep.iter().chain(&remove) {

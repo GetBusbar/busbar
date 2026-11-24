@@ -20,8 +20,8 @@ use crate::cold::refusal;
 /// (`calls: "0.5"`). A bare YAML/JSON float (`0.5` unquoted) is refused: it has already
 /// transited a binary double by the time it reaches this type, and a double cannot hold `0.1`. A
 /// JSON number read by the exact-number reader arrives as its lexeme, which never transited a
-/// double, and is read exactly like the string form. It serializes back to the same two forms, so
-/// a config round-trips byte-for-byte exactly.
+/// double, and is read exactly like the string form. Serialization preserves the exact rate. Whole micro-unit rates
+/// serialize as integers and fractional rates as decimal strings with trailing zeroes removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct UnitRate(u64);
 

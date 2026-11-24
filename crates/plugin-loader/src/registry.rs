@@ -727,17 +727,19 @@ pub struct InventoryEntry {
 }
 
 pub fn inventory(dir: &Path, policy: &TrustPolicy) -> Vec<InventoryEntry> {
-    let files = match discover(dir) {
-        Ok(f) => f,
-        Err(e) => {
-            return vec![InventoryEntry {
-                file: dir.display().to_string(),
-                manifest: None,
-                signature: "-".into(),
-                status: format!("INVALID: {e}"),
-            }];
-        }
-    };
+    try_inventory(dir, policy).unwrap_or_else(|error| {
+        vec![InventoryEntry {
+            file: dir.display().to_string(),
+            manifest: None,
+            signature: "-".into(),
+            status: format!("INVALID: {error}"),
+        }]
+    })
+}
+
+/// List archive rows, reporting an error when the directory cannot be enumerated.
+pub fn try_inventory(dir: &Path, policy: &TrustPolicy) -> Result<Vec<InventoryEntry>, String> {
+    let files = discover(dir)?;
     let mut loadable = Vec::new();
     let mut rows = Vec::new();
     let examined: Vec<FileOutcome> = files.iter().map(|path| examine(path, policy)).collect();
@@ -820,7 +822,7 @@ pub fn inventory(dir: &Path, policy: &TrustPolicy) -> Vec<InventoryEntry> {
             }
         }
     }
-    rows
+    Ok(rows)
 }
 
 #[cfg(test)]

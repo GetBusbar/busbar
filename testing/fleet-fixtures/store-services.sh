@@ -203,12 +203,17 @@ do_up() {
 
 do_down() {
   command -v docker >/dev/null 2>&1 || { say "docker is not on PATH; nothing to bring down."; return 0; }
-  local svc name
+  local svc name failed=0
   for svc in $(expand "${1:-all}"); do
     name="$(container "$svc")"
-    fixture_remove_container "$name" || die "${svc}: teardown ownership could not be verified"
-    say "  ${svc}: removed or already absent: ${name}"
+    if fixture_remove_container "$name"; then
+      say "  ${svc}: removed or already absent: ${name}"
+    else
+      printf '%s\n' "${svc}: teardown failed or ownership could not be verified" >&2
+      failed=1
+    fi
   done
+  return "$failed"
   # Other tags and namespace tokens belong to other callers. Their owners tear them down by name.
 
 }
@@ -248,7 +253,7 @@ do_ns() {
     postgres)
       need_docker; verify_service "$svc"
       docker exec "$(container "$svc")" psql -U busbar -d busbar_store_qa -v ON_ERROR_STOP=1 \
-        -c "CREATE DATABASE ${db}" >/dev/null 2>&1 \
+        -c "CREATE DATABASE \"${db}\"" >/dev/null 2>&1 \
         || die "could not create namespace database ${db} on postgres"
       printf 'postgres://busbar:busbar@127.0.0.1:%s/%s\n' "$lport" "$db" ;;
     mysql)
@@ -256,7 +261,7 @@ do_ns() {
       # The image grants busbar access only to MYSQL_DATABASE. Namespace creation
       # belongs to the owned fixture administrator; clients retain database-scoped access.
       docker exec "$(container "$svc")" mysql -uroot -pbusbar \
-        -e "CREATE DATABASE ${db}; GRANT ALL ON ${db}.* TO 'busbar'@'%'" >/dev/null \
+        -e "CREATE DATABASE \`${db}\`; GRANT ALL ON \`${db}\`.* TO 'busbar'@'%'" >/dev/null \
         || die "could not create fresh namespace database ${db} on mysql"
       local url
       url="$(do_url mysql)" || return 1
@@ -284,9 +289,9 @@ do_ns_drop() {
   local db; db="$(ns_db "$token")"
   case "$svc" in
     postgres) docker exec "$(container "$svc")" psql -U busbar -d busbar_store_qa \
-                -c "DROP DATABASE IF EXISTS ${db}" >/dev/null 2>&1 || true ;;
+                -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${db}\"" >/dev/null 2>&1 || die "could not drop namespace ${db} on ${svc}" ;;
     mysql)    docker exec "$(container "$svc")" mysql -uroot -pbusbar \
-                -e "DROP DATABASE IF EXISTS ${db}" >/dev/null 2>&1 || true ;;
+                -e "DROP DATABASE IF EXISTS \`${db}\`" >/dev/null 2>&1 || die "could not drop namespace ${db} on ${svc}" ;;
     valkey)   fixture_remove_container "$(ns_container "$token")" \
                 || die "Valkey namespace teardown ownership could not be verified" ;;
   esac
@@ -304,7 +309,7 @@ do_ns_sweep() {
       | while read -r db; do
           [ -n "$db" ] || continue
           docker exec "$(container "$svc")" psql -U busbar -d busbar_store_qa \
-            -c "DROP DATABASE IF EXISTS ${db}" >/dev/null 2>&1 && say "  swept ${db}"
+            -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${db}\"" >/dev/null 2>&1 && say "  swept ${db}"
         done ;;
     mysql)
       docker exec "$(container "$svc")" mysql -ubusbar -pbusbar -N -B \
@@ -312,7 +317,7 @@ do_ns_sweep() {
       | while read -r db; do
           [ -n "$db" ] || continue
           docker exec "$(container "$svc")" mysql -ubusbar -pbusbar \
-            -e "DROP DATABASE IF EXISTS ${db}" >/dev/null 2>&1 && say "  swept ${db}"
+            -e "DROP DATABASE IF EXISTS \`${db}\`" >/dev/null 2>&1 && say "  swept ${db}"
         done ;;
     valkey) die "Valkey namespaces have owner-labelled containers; use ns-drop valkey <owner-token> for each owned namespace." ;;
   esac

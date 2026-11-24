@@ -164,6 +164,9 @@ impl PersistenceBackend for Unpersisted {
                 }
                 bytes = bytes.saturating_add(at.key.len() + value.expose(&seal).len());
                 if rows.len() == request.max_items || bytes > request.max_bytes {
+                    if rows.is_empty() {
+                        return Err(Failure::Refused);
+                    }
                     more = true;
                     break;
                 }

@@ -47,7 +47,11 @@ def load(path):
 
 def summarize(cases):
     by = {"passed": [], "failed": [], "skipped": []}
+    seen = set()
     for name, state in cases:
+        if name in seen:
+            raise ValueError("duplicate h2spec case identity: %s" % name)
+        seen.add(name)
         by[state].append(name)
     return {
         "total": len(cases),
@@ -105,7 +109,10 @@ def selftest():
         with tempfile.NamedTemporaryFile("w", suffix=".xml", delete=False) as f:
             f.write(_xml(cases))
         try:
-            return judge(role, summarize(load(f.name)), baseline or {})[0]
+            try:
+                return judge(role, summarize(load(f.name)), baseline or {})[0]
+            except ValueError:
+                return False
         finally:
             os.unlink(f.name)
 
@@ -118,6 +125,7 @@ def selftest():
         ("subject: one <failure> is red", run("subject", [("http2/1.0", "case 0", "f")] + base[1:]) is False),
         ("subject: one skip is red", run("subject", one_skip) is False),
         ("subject: a truncated report is red", run("subject", base[:50]) is False),
+        ("subject: repeated case cannot fill missing coverage", run("subject", [base[0]] * MIN_CASES) is False),
         ("subject: an empty report is red", run("subject", []) is False),
         ("control: failing set == baseline is green", run("control", one_fail, {"failing": ["http2/1.0: case 0"]}) is True),
         ("control: a new failure is red", run("control", one_fail, {"failing": []}) is False),
@@ -142,13 +150,15 @@ def main(argv):
             print("usage: parse-h2spec-junit.py --report R --role control|negative|subject [--baseline B] --out O", file=sys.stderr)
             return 2
     baseline = {}
-    if "--baseline" in args:
-        with open(args["--baseline"]) as f:
-            baseline = json.load(f)
     try:
+        if "--baseline" in args:
+            with open(args["--baseline"]) as f:
+                baseline = json.load(f)
+            if not isinstance(baseline, dict):
+                raise ValueError("baseline must be an object")
         s = summarize(load(args["--report"]))
         ok, reason = judge(args["--role"], s, baseline)
-    except (OSError, ET.ParseError) as e:
+    except (OSError, ET.ParseError, ValueError, TypeError) as e:
         s = {"total": 0, "passed": 0, "failed": 0, "skipped": 0, "failing": [], "skipping": []}
         ok, reason = False, "no readable h2spec report: %s" % e
     out = dict(s, role=args["--role"], ok=ok, reason=reason)

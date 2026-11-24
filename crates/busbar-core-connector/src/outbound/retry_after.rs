@@ -64,6 +64,9 @@ pub(crate) fn http_date(text: &str, now: u64) -> Option<u64> {
     if parts.next().is_some() {
         return None;
     }
+    if !matches!(year_text.len(), 2 | 4) || !year_text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
     let mut year: i64 = year_text.parse().ok()?;
     if year_text.len() == 2 {
         let this_year = 1970 + i64::try_from(now / 31_556_952).ok()?;
@@ -72,8 +75,18 @@ pub(crate) fn http_date(text: &str, now: u64) -> Option<u64> {
             year -= 100;
         }
     }
-    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || seconds > 60 || year < 1970 {
+    let last_day = match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=last_day).contains(&day) || hour > 23 || minute > 59 || seconds > 60 {
         return None;
+    }
+    // Both a pre-epoch instant and the epoch have elapsed for every caller wall reading.
+    if year < 1970 {
+        return Some(0);
     }
     let days = u64::try_from(days_from_civil(year, month, day)).ok()?;
     Some(days * 86_400 + hour * 3_600 + minute * 60 + seconds)

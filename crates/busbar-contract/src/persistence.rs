@@ -523,7 +523,8 @@ pub struct Scan {
     pub after: Option<Vec<u8>>,
     /// Expected namespace generation, absent on the first page.
     pub generation: Option<u64>,
-    /// Explicit display-only mode allowing changes between pages; no snapshot claim.
+    /// Explicit live mode allowing changes between pages; no snapshot claim.
+    /// Maintenance in this mode must revalidate mutations against current records.
     pub allow_change: bool,
     /// Maximum number of rows in this page.
     pub max_items: usize,

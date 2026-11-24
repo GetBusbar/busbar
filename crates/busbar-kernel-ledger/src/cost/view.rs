@@ -214,6 +214,13 @@ pub enum MoneyError {
         /// The instant that fell in the hole.
         at: u64,
     },
+    /// The recorded identity or legacy timestamp could not identify one original price entry.
+    UnresolvedRateEra {
+        /// The provenance recorded with these counts.
+        era: crate::cost::RawRateEra,
+        /// The instant used to price amendments.
+        at: u64,
+    },
     /// A present rate card names no entry for the lane. Fail-closed: a lane the operator forgot bills at
     /// a refusal, never for free.
     LaneUnpriced {
@@ -244,6 +251,12 @@ impl std::fmt::Display for MoneyError {
         match self {
             MoneyError::NoRateCardInForce { at } => {
                 write!(f, "no rate-card entry covers the instant {at}")
+            }
+            MoneyError::UnresolvedRateEra { era, at } => {
+                write!(
+                    f,
+                    "recorded rate era {era:?} did not identify one entry for pricing at {at}"
+                )
             }
             MoneyError::LaneUnpriced {
                 rate_card_seq,

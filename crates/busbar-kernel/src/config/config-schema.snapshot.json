@@ -731,11 +731,11 @@
           "optional": true,
           "type": "usize"
         },
-        "pool_idle_timeout_secs": {
+        "idle_conn_timeout_secs": {
           "optional": true,
           "type": "u64"
         },
-        "pool_max_idle_per_host": {
+        "idle_conns_per_host": {
           "optional": true,
           "type": "usize"
         },

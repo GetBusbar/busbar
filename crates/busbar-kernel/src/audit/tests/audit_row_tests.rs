@@ -209,6 +209,12 @@ fn entry_serializes_new_fields_and_reads_old_json() {
     assert!(text.contains(r#""sections_changed":["models"]"#), "{text}");
     assert!(text.contains(r#""severity":"warning""#), "{text}");
     assert!(text.contains(r#""data":{"a":1,"b":2}"#), "{text}");
+    let decoded: AuditEntry = sonic_rs::from_str(&text).unwrap();
+    assert_eq!(decoded.config_generation, entry.config_generation);
+    assert_eq!(decoded.sections_changed, entry.sections_changed);
+    assert_eq!(decoded.severity, entry.severity);
+    assert_eq!(decoded.data, entry.data);
+
     let old = r#"{"seq":1,"ts":2,"action":"a.b","resource":"r","outcome":"applied","principal":"p","prev_hash":"","hash":"h"}"#;
     let read: AuditEntry = sonic_rs::from_str(old).unwrap();
     assert_eq!(read.severity, "info");

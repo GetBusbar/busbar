@@ -171,7 +171,11 @@ pub fn counts_toward(unit: &str, lane: &str, class: &str) -> bool {
         .iter()
         .any(|sum| *sum.name == *unit && sum.owns(lane) && sum.adds(class))
         || bridged(unit, class)
-        || (unit == class && !is_sum(unit))
+        || (unit == class
+            && unit != BRIDGED
+            && !declared_sums()
+                .iter()
+                .any(|sum| *sum.name == *unit && sum.owns(lane)))
 }
 
 /// `unit` over one lane's class counts: the sum of the counts that count toward it. The same

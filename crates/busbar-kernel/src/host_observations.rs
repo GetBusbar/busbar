@@ -15,14 +15,20 @@ const MAX_TICKETS: usize = 256;
 type Done = Box<dyn FnOnce(Result<Vec<u8>, &'static str>) + Send>;
 #[derive(Default)]
 pub(super) struct ObservationRuntime {
-    units: Mutex<Units>,
+    registered: Arc<std::sync::atomic::AtomicUsize>,
 }
-/// Registered units, grouped by the instance incarnation that registered them, so retiring a
-/// ticket across an instance's units reads only that instance's group.
-#[derive(Default)]
-struct Units {
-    by_caller: HashMap<busbar_contract::services::Incarnation, HashMap<u64, Arc<Context>>>,
-    len: usize,
+
+/// Registrations live on the exact unit entry. Its completion or replacement releases
+/// all registration slots, while an in-flight completion still owns its own context.
+pub(crate) struct UnitObservations {
+    registered: Arc<std::sync::atomic::AtomicUsize>,
+    by_caller: HashMap<busbar_contract::services::Incarnation, Arc<Context>>,
+}
+impl Drop for UnitObservations {
+    fn drop(&mut self) {
+        self.registered
+            .fetch_sub(self.by_caller.len(), std::sync::atomic::Ordering::Relaxed);
+    }
 }
 struct Context {
     money: Arc<PlaneMoney>,
@@ -98,7 +104,7 @@ impl Completion {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             if let Some(exchange) = exchanges.get_mut(&self.ticket) {
-                if exchange.retired {
+                if exchange.retired && !unresolved(&result) {
                     exchanges.remove(&self.ticket);
                 } else {
                     exchange.result = Some(result.clone());
@@ -146,63 +152,72 @@ impl KernelServices {
             || policy.instance != caller.namespace().as_ref()
             || !money.observations_supported()
             || money.serving(unit, |_| ()).is_none()
-            || self
-                .units
-                .get(unit.get())
-                .is_none_or(|r| r.principal.is_none())
         {
             return Err(REFUSED);
         }
-        let mut units = self
-            .observations
-            .units
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(current) = units
-            .by_caller
-            .get(caller.incarnation())
-            .and_then(|of| of.get(&unit.get()))
-        {
-            return if current.policy == policy && Arc::ptr_eq(&current.money, &money) {
+        self.units
+            .with_observations(unit.get(), |slot| {
+                let contexts = slot.get_or_insert_with(|| {
+                    Box::new(UnitObservations {
+                        registered: self.observations.registered.clone(),
+                        by_caller: HashMap::default(),
+                    })
+                });
+                if let Some(current) = contexts.by_caller.get(caller.incarnation()) {
+                    return if current.policy == policy && Arc::ptr_eq(&current.money, &money) {
+                        Ok(())
+                    } else {
+                        Err(REFUSED)
+                    };
+                }
+                use std::sync::atomic::Ordering;
+                contexts
+                    .registered
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                        (n < MAX_UNITS).then_some(n + 1)
+                    })
+                    .map_err(|_| REFUSED)?;
+                contexts.by_caller.insert(
+                    caller.incarnation().clone(),
+                    Arc::new(Context {
+                        money,
+                        policy,
+                        unit,
+                        exchanges: Mutex::default(),
+                    }),
+                );
                 Ok(())
-            } else {
-                Err(REFUSED)
-            };
-        }
-        if units.len >= MAX_UNITS {
-            return Err(REFUSED);
-        }
-        units.len += 1;
-        units
-            .by_caller
-            .entry(caller.incarnation().clone())
-            .or_default()
-            .insert(
-                unit.get(),
-                Arc::new(Context {
-                    money,
-                    policy,
-                    unit,
-                    exchanges: Mutex::default(),
-                }),
-            );
-        Ok(())
+            })
+            .ok_or(REFUSED)?
     }
 
     fn observation_context(&self, caller: &Caller, unit: Option<u64>) -> Option<Arc<Context>> {
         if caller.kind() != KindCode::Plane {
             return None;
         }
-        let unit = unit?;
-        self.units.get(unit)?.principal.as_ref()?;
-        self.observations
-            .units
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .by_caller
-            .get(caller.incarnation())?
-            .get(&unit)
-            .cloned()
+        self.units.with_observations(unit?, |slot| {
+            slot.as_ref()?.by_caller.get(caller.incarnation()).cloned()
+        })?
+    }
+
+    /// Release a host ticket's cached observation answer once its invocation has ended.
+    /// An outstanding accounting reconciliation stays with its existing owner until resolved.
+    pub fn retire_observation_ticket(&self, caller: &Caller, unit: u64, ticket: Ticket) {
+        let Some(context) = self.observation_context(caller, Some(unit)) else {
+            return;
+        };
+        let mut exchanges = context.exchanges.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(exchange) = exchanges.get_mut(&ticket) {
+            if exchange
+                .result
+                .as_ref()
+                .is_some_and(|result| !unresolved(result))
+            {
+                exchanges.remove(&ticket);
+            } else {
+                exchange.retired = true;
+            }
+        }
     }
 
     pub(super) fn observation_input(
@@ -270,11 +285,14 @@ impl KernelServices {
         } else if exchanges.len() >= MAX_TICKETS {
             return Err(REFUSED);
         }
+        let retired = exchanges
+            .get(&ticket)
+            .is_some_and(|previous| previous.retired);
         exchanges.insert(
             ticket,
             Exchange {
                 intent,
-                retired: false,
+                retired,
                 result: None,
             },
         );

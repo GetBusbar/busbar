@@ -284,7 +284,7 @@ async fn pages_cross_a_boundary_without_skipping_or_repeating_and_refuse_foreign
         })
         .collect();
     let snapshot = snapshot_of(entries.clone());
-    let everything = whole(&snapshot).items;
+    let everything = super::entries(&snapshot);
 
     let mut seen = Vec::new();
     let mut query = q(&[("limit", "2")]);

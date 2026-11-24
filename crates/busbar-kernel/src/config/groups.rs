@@ -151,14 +151,21 @@ pub fn validate_groups_in(
         }
         if let Some(parent) = &group.parent {
             if !groups.contains_key(parent) {
-                errors.push(
-                    coded::config_group_invalid(format!(
-                        "groups.{name} names parent '{parent}', which does not exist.\n\
-                     Paste this under groups and set its limits:\n\n    \
-                     {parent}:\n      limits:\n        - {{ requests: 0, per: minute }}\n"
-                    ))
-                    .into(),
-                );
+                let mut detail =
+                    format!("groups.{name} names parent '{parent}', which does not exist.");
+                let example = BTreeMap::from([(
+                    parent,
+                    serde_json::json!({ "limits": [{ "requests": 0, "per": "minute" }] }),
+                )]);
+                if let Ok(yaml) = busbar_contract::yaml::to_string(&example) {
+                    detail.push_str("\nPaste this under groups and set its limits:\n\n");
+                    for line in yaml.lines() {
+                        detail.push_str("    ");
+                        detail.push_str(line);
+                        detail.push('\n');
+                    }
+                }
+                errors.push(coded::config_group_invalid(detail).into());
                 continue;
             }
         }

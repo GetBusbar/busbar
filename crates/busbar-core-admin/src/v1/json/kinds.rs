@@ -1338,6 +1338,14 @@ pub(crate) async fn list(
         Err(response) => return *response,
     };
     let app = super::response_snapshot(handle.load()).await;
+    let revision = quoted(&kinds_revision(&app));
+    if not_modified(&headers, &revision) {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        if let Ok(value) = HeaderValue::from_str(&revision) {
+            response.headers_mut().insert(header::ETAG, value);
+        }
+        return response;
+    }
     let instances = inventory(&app);
     let rows: Vec<Value> = kinds_of(&instances)
         .into_iter()
@@ -1357,14 +1365,6 @@ pub(crate) async fn list(
         },
         false,
     );
-    let revision = quoted(&kinds_revision(&app));
-    if not_modified(&headers, &revision) {
-        let mut response = StatusCode::NOT_MODIFIED.into_response();
-        if let Ok(value) = HeaderValue::from_str(&revision) {
-            response.headers_mut().insert(header::ETAG, value);
-        }
-        return response;
-    }
     send(&page(paged.items, paged.next_cursor), Some(&revision))
 }
 

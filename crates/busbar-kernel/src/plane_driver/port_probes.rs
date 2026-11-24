@@ -19,7 +19,7 @@ use super::port_upstream::{probe_member, Candidate, ProbeOutcome, UpSend};
 
 /// What a probe needs of the member walk and the far end.
 pub trait ProbeFar: Send + Sync + 'static {
-    /// The breaker holds this member off (§12.3): it is not probed.
+    /// Whether the breaker holds this member off (§12.3). Dead mode probes only such members.
     fn suppressing(&self, member: usize) -> bool;
     /// The member as the plane's `Target` states it; `None` = no such member.
     fn candidate(&self, member: usize) -> Option<Candidate>;
@@ -80,7 +80,7 @@ impl<K: Calls + ?Sized + Send + Sync + 'static, F: ProbeFar> PortProbes<K, F> {
         self.far.suppressing(member)
     }
 
-    /// Probe `member` once, within `timeout`, and report what the plane found.
+    /// Probe `member` once, applying `timeout` to the exchange, and report what the plane found.
     pub async fn probe(&self, member: usize, timeout: Duration) {
         let Some(candidate) = self.far.candidate(member) else {
             return;

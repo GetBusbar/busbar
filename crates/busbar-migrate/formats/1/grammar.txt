@@ -252,8 +252,8 @@ security.allow_all_metadata: bool
 limits: struct, closed
 limits.upstream_request_timeout_secs: integer
 limits.request_body_max_bytes: integer
-limits.pool_max_idle_per_host: integer
-limits.pool_idle_timeout_secs: integer
+limits.idle_conns_per_host: integer
+limits.idle_conn_timeout_secs: integer
 limits.max_inbound_concurrent: integer
 limits.max_keys_per_principal: integer
 limits.max_auto_provisioned_groups: integer

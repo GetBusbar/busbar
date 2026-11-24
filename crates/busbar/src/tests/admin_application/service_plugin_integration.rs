@@ -690,15 +690,9 @@ async fn catalog_unreadable_dir_does_not_serve_stale_cache() {
             .send()
             .await
             .unwrap();
-        let view = json::parse_value(&response.bytes().await.unwrap()).unwrap();
-        assert!(
-            view["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|p| p["type"] == "store" && p["loader"] != "dynamic-library"),
-            "an unclassified directory error does not acquire Store ownership"
-        );
+        assert_eq!(response.status().as_u16(), 500);
+        let error = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(error["error"]["code"], "internal");
     }
     assert_eq!(
         observed.scans.load(Ordering::SeqCst),

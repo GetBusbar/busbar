@@ -515,6 +515,10 @@ fn req() -> PlaneIn<'static> {
 
 /// Runs `plane` as one session on this thread, the carrier aimed at upstream `member`.
 fn run(rig: &Rig, plane: &Plane, point: Option<&str>) -> Result<Ran, SessionError> {
+    finish(run_async(rig, plane, point))
+}
+
+async fn run_async(rig: &Rig, plane: &Plane, point: Option<&str>) -> Result<Ran, SessionError> {
     let session = rig.carrier.session_with_budget(Some(rig.budget.unit()));
     if let Some(member) = point {
         session.map.point(member);
@@ -532,7 +536,7 @@ fn run(rig: &Rig, plane: &Plane, point: Option<&str>) -> Result<Ran, SessionErro
         books: &NoBooks,
         carrier: Some(&session),
     };
-    finish(run_session(plane, &req(), b"{}", drive))
+    run_session(plane, &req(), b"{}", drive).await
 }
 
 fn plane(request: Vec<It>, pieces: Vec<Vec<It>>) -> Plane {
@@ -754,19 +758,25 @@ fn an_ex_msg_on_an_exchange_that_holds_nothing_is_dropped_and_the_session_ends_w
     assert_eq!(statuses(&ran.client), ["head 200", "end"]);
 }
 
-#[test]
-fn a_wake_time_delivers_p_timer_when_it_passes() {
+#[tokio::test(start_paused = true)]
+async fn a_wake_time_delivers_p_timer_when_it_passes() {
     let rig = rig(FakeChannels::default(), &[]);
     let plane = plane(
         vec![It::WakeAt(30_000_000)],
         vec![vec![It::Respond(200), It::End, It::Finish]],
     );
-    let started = Instant::now();
-    let ran = run(&rig, &plane, None).unwrap();
-    assert!(
-        started.elapsed() >= Duration::from_millis(25),
-        "waited for the wake time"
-    );
+    let mut running = Box::pin(run_async(&rig, &plane, None));
+    assert!(futures::poll!(running.as_mut()).is_pending());
+    assert!(plane.log.lock().unwrap().is_empty());
+
+    tokio::time::advance(Duration::from_millis(29)).await;
+    assert!(futures::poll!(running.as_mut()).is_pending());
+    assert!(plane.log.lock().unwrap().is_empty());
+
+    let ran = tokio::time::timeout(Duration::from_millis(2), running)
+        .await
+        .expect("wake time passed")
+        .unwrap();
     let log = plane.log.lock().unwrap().clone();
     assert_eq!(log, [(FROM_CORE, 0, P_TIMER, Vec::new())]);
     assert!(ran.finished);

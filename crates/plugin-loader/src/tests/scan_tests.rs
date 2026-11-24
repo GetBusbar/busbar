@@ -47,7 +47,7 @@ fn malformed_at(stamp: &[u8; STAMP_SIZE]) -> u32 {
 }
 
 #[test]
-fn exactly_one_stamp_is_found_and_every_field_is_checked() {
+fn one_stamp_decodes_identity_format_size_and_layout() {
     let stamp = super::stamp(&image(&good())).expect("the one good stamp");
     assert_eq!(stamp.kind, KindCode::Secret as u32);
     assert_eq!(text(&stamp.name), "busbar-secret-scan");
