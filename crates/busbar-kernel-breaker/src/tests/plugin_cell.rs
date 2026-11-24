@@ -3,7 +3,9 @@
 
 //! PLUGIN-FAULT-POLICY N3: one [`BreakerCell`] per plugin instance, standing alone. Nothing here
 //! builds a `BreakerUnit`: the cell, its configuration and its four verbs (`record_failure`,
-//! `acquire`, `record_success`, `state`) are the whole breaker a plugin instance gets.
+//! `acquire`, `record_success`, `state`) are the whole breaker a plugin instance gets. A plugin
+//! instance's cell is built [`BreakerCell::escalating_on_reopen`]: its first cooldown is the base,
+//! and only a failed recovery probe escalates it.
 
 use busbar_contract::plugin::Kind;
 
@@ -61,8 +63,9 @@ fn trip(cell: &BreakerCell, cfg: &BreakerCfg, now: u64) -> u64 {
 
 #[test]
 fn a_cell_trips_and_recovers_standalone() {
-    let cfg = plugin_cell_cfg(Kind::Auth);
-    let cell = BreakerCell::new();
+    // A 15 s base: a doubled cooldown is longer than the first whatever the jitter draws.
+    let cfg = plugin_cell_cfg(Kind::Hook);
+    let cell = BreakerCell::escalating_on_reopen();
 
     // N transient faults open it; the cooldown refuses every caller until it passes.
     let until = trip(&cell, &cfg, T0);
@@ -129,5 +132,76 @@ fn every_kind_has_a_plugin_breaker_default() {
         assert_eq!(cfg.trip.consecutive_n, PLUGIN_CONSECUTIVE_N, "{kind}");
         assert!(cfg.honor_retry_after, "{kind}");
         assert!(!cfg.bench_below_trip_threshold, "{kind}");
+    }
+}
+
+/// `actual` is the `nominal` cooldown within the jitter the cell adds: a tenth of it (at least a
+/// second) either way, never above the ceiling.
+fn assert_cooldown(actual: u64, nominal: u64, cfg: &BreakerCfg, what: &str) {
+    let jitter = (nominal / 10).max(1);
+    let low = nominal.saturating_sub(jitter);
+    let high = nominal.saturating_add(jitter).min(cfg.max_cooldown_secs);
+    assert!(
+        (low..=high).contains(&actual),
+        "{what}: a {actual} s cooldown, expected {nominal} s (± {jitter} s)"
+    );
+}
+
+/// PFP-N3-CONFIG-KEY (2): escalation counts failed PROBES, not the faults that caused the trip. The
+/// trip arms the base; each failed probe in a row doubles the cooldown up to the ceiling; a probe
+/// that succeeds closes the cell, and its next trip arms the base again.
+#[test]
+fn the_first_cooldown_is_the_base_and_each_failed_probe_doubles_it() {
+    for kind in [Kind::Auth, Kind::Hook] {
+        let cfg = plugin_cell_cfg(kind);
+        let cell = BreakerCell::escalating_on_reopen();
+        let mut now = T0;
+        let mut until = trip(&cell, &cfg, now);
+        assert_cooldown(
+            until - now,
+            cfg.base_cooldown_secs,
+            &cfg,
+            &format!("{kind}: the trip"),
+        );
+
+        let mut nominal = cfg.base_cooldown_secs;
+        for probe in 1..=8 {
+            now = until;
+            assert!(
+                matches!(cell.acquire(now), ProbeAdmit::ProbeWon(_)),
+                "{kind}: probe {probe} is admitted once the cooldown passes"
+            );
+            assert_eq!(
+                cell.record_failure(now, &cfg, None, WAIT_CAP),
+                FailureEffect::Reopened,
+                "{kind}: probe {probe} fails"
+            );
+            until = open_until(&cell);
+            nominal = nominal.saturating_mul(2).min(cfg.max_cooldown_secs);
+            assert_cooldown(
+                until - now,
+                nominal,
+                &cfg,
+                &format!("{kind}: failed probe {probe}"),
+            );
+        }
+        assert_eq!(
+            nominal, cfg.max_cooldown_secs,
+            "{kind}: the ladder reached the ceiling"
+        );
+
+        now = until;
+        assert!(matches!(cell.acquire(now), ProbeAdmit::ProbeWon(_)));
+        assert!(
+            cell.record_success(now),
+            "{kind}: a probe's success closes the cell"
+        );
+        let again = trip(&cell, &cfg, now);
+        assert_cooldown(
+            again - now,
+            cfg.base_cooldown_secs,
+            &cfg,
+            &format!("{kind}: the trip after a recovery"),
+        );
     }
 }
