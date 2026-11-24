@@ -318,7 +318,9 @@ async fn ledger_tokens(
         .get_usage(bucket, window)
         .await
         .unwrap()
-        .total_whole_tokens_for_test()
+        .total_whole_tokens_for_test(|class| {
+            busbar_contract::records::RESERVED_UNITS.contains(&class)
+        })
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
