@@ -2247,7 +2247,7 @@
         "type": "object",
         "x-busbar-runtime-validation": [
           "parent existence and acyclic tree",
-          "pool and downgrade references",
+          "member set and downgrade references",
           "canonical configuration validation and current policy"
         ]
       },
@@ -2872,7 +2872,7 @@
           }
         ],
         "x-busbar-runtime-validation": [
-          "pool references must exist",
+          "member set references must exist",
           "downgrade_to must differ from pool",
           "enforcement bucket identities must be unambiguous"
         ]
@@ -50273,7 +50273,7 @@
           "type": "object",
           "x-busbar-runtime-validation": [
             "parent existence and acyclic tree",
-            "pool and downgrade references",
+            "member set and downgrade references",
             "canonical configuration validation and current policy"
           ]
         },
@@ -51004,7 +51004,7 @@
             }
           ],
           "x-busbar-runtime-validation": [
-            "pool references must exist",
+            "member set references must exist",
             "downgrade_to must differ from pool",
             "enforcement bucket identities must be unambiguous"
           ]
