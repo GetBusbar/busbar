@@ -902,6 +902,7 @@ const VERB_TABLE_ACTIONS: &[&str] = &[
     "plugin.reload",
     "plugin.rollback",
     "plugin.remove",
+    "plugin.reopen",
     "admin.restart",
     "plane_record_write",
     "chain_break",

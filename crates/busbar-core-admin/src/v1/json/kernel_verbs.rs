@@ -1710,6 +1710,37 @@ fn doc_for(
                 ],
             }
         }
+        KernelVerb::PostPluginsKindNameReopen => VerbDoc {
+            summary: "Reopen an open plugin instance now (skip the rest of its cooldown)",
+            description: "Addressed by the kind's manifest word (`auth`, `store`, `secret`, `hook`, \
+                `export`, `plane`, `transport`) and the configured instance name. An OPEN instance \
+                (its breaker cooling down after a hang or faults in a row) serves again at once: \
+                its breaker closes with its counts kept, and one `plugin.health` row (`reopened`, \
+                cause `operator`) is written beside this verb's own `plugin.reopen` row, which \
+                names the admin principal. A STOPPED instance (integrity evidence) is never \
+                reopened in place: 409, and only a restart or a reload that opens it again from a \
+                verified image clears it. The request body is not read."
+                .to_string(),
+            success: Success::NoContent("Reopened: the instance serves the next call. No body"),
+            request: None,
+            query: instance_parameters(&["kind", "name"], &[]),
+            errors: vec![
+                gated_403(),
+                (
+                    "404",
+                    "`not_found`: no kind answers to that word, or no running instance of the \
+                     kind has that name"
+                        .to_string(),
+                ),
+                (
+                    "409",
+                    "`state_conflict`: the instance is not open (it serves already), or it is \
+                     stopped on integrity evidence (only a restart or a reload clears it)"
+                        .to_string(),
+                ),
+                unavailable_503("the node has no plugin instances yet"),
+            ],
+        },
         KernelVerb::GetRecords => records_doc(schema_of(
             gen.subschema_for::<crate::v1::records::RecordsPage>(),
         )),
