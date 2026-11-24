@@ -2,12 +2,14 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_contract::json;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use busbar_contract::abi::host::service::{SECRET_LIVE, SECRET_NOT_LIVE};
 use busbar_contract::services::{CredentialRead, Ran, Stored};
 use busbar_kernel::governance::{GovState, NewKeySpec};
 use busbar_kernel::host_services::{KernelServices, NOT_READABLE, NO_CREDENTIAL_SOURCE};
+use busbar_kernel::issued::{CredentialIssued, IssuedCredentials};
 
 use super::AppCredentials;
 
@@ -343,4 +345,116 @@ async fn a_generation_credential_source_retains_exact_governance_custody() {
     let absent = AppCredentials::new(None);
     assert!(!absent.installed());
     assert!(!absent.read(&kind, &old_id).1);
+}
+
+/// One production-built generation whose governance is `gov`.
+async fn generation(gov: Arc<GovState>) -> Arc<busbar_kernel::state::App> {
+    crate::dist_root_install::install();
+    let module = crate::root::test_plugins::linked_store_module();
+    let settings: json::Value = json::parse_value(
+        std::env::var("BUSBAR_GOVERNANCE_TEST_STORE_SETTINGS")
+            .unwrap_or_else(|_| "{}".into())
+            .as_bytes(),
+    )
+    .unwrap();
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
+    let deploy = busbar_kernel::config::deploy_from_deserializer(
+        &json::json!({
+            "providers": {}, "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
+            "store": {"module": module, "settings": settings},
+            "advanced": {}
+        }),
+        &crate::root::boot::axis_test_grammar(),
+    )
+    .unwrap();
+    let config = busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap();
+    let rules = Arc::new(crate::root::door_steps::Rules::default())
+        as Arc<dyn busbar_kernel::appbuild::RootRules>;
+    let (mut app, rotate, limits) = crate::root::real_store::build_app(
+        crate::root::test_plugins::plaintext_listeners(config),
+        Default::default(),
+        None,
+        Default::default(),
+        Default::default(),
+        (None, None),
+        None,
+        &rules,
+    )
+    .await
+    .expect("the production root builds the credential generation");
+    limits.stage_boot();
+    let _ = crate::root::kernel::ROOT_RATE_CARD.keep_in_store(
+        app.governance
+            .as_ref()
+            .expect("the actual deployment configured governance")
+            .core_store_handle()
+            .expect("the actual configured Store exposes its rate-history slots"),
+        123,
+    );
+    crate::root::kernel::ROOT_RATE_CARD
+        .boot_in_store(None)
+        .await
+        .expect("the actual configured Store boots its rate history");
+    limits.keep().await.unwrap();
+    if let Some(rotate) = rotate {
+        rotate.await;
+    }
+    app.governance = Some(gov);
+    Arc::new(app)
+}
+
+/// The reserved runtime id of the one auth instance these lookups are granted to.
+const GRANTED_AUTH: u64 = 41;
+
+fn grant(kind: &str) -> BTreeMap<u64, BTreeSet<Box<str>>> {
+    BTreeMap::from([(GRANTED_AUTH, BTreeSet::from([Box::<str>::from(kind)]))])
+}
+
+/// Carried from the retired `records.secret` host call onto the LIVE credential custody lookup
+/// (the auth ISSUED_WANTED read, `CredentialIssued` over `AppCredentials`, as `min3_admin_auth`
+/// wires it): absent custody answers no secret and grants nothing even to a granted instance,
+/// and complete custody keeps answering after its generation is dropped without keeping that
+/// generation alive.
+#[tokio::test]
+async fn the_issued_lookup_refuses_absent_custody_and_retains_no_app_owner() {
+    let (gov, id, secret) = gov_with_key("late").await;
+    let kind = signed_kind();
+    let absent = Arc::new(AppCredentials::new(None));
+    let refused = CredentialIssued::new(absent.clone(), grant(&kind));
+    assert!(!absent.installed(), "no custody is installed");
+    assert!(
+        !refused.granted(GRANTED_AUTH, &kind),
+        "absent custody admits no issued owner"
+    );
+    assert!(
+        refused.lookup(GRANTED_AUTH, &kind, &id).await.is_empty(),
+        "absent custody answers no secret, even to a granted instance"
+    );
+
+    let handle = Arc::new(busbar_kernel::state::AppHandle::new(generation(gov).await));
+    let installed = Arc::new(AppCredentials::new(handle.load().governance.clone()));
+    assert!(installed.installed());
+    let current = CredentialIssued::new(installed, grant(&kind));
+    assert!(current.granted(GRANTED_AUTH, &kind));
+    assert_eq!(
+        &*current.lookup(GRANTED_AUTH, &kind, &id).await,
+        secret.as_bytes()
+    );
+    let owner = Arc::downgrade(&handle);
+    drop(handle);
+    assert!(
+        owner.upgrade().is_none(),
+        "the credential custody lookup cannot keep its owner alive"
+    );
+    assert_eq!(
+        &*current.lookup(GRANTED_AUTH, &kind, &id).await,
+        secret.as_bytes(),
+        "custody outlives the dropped generation it was read from"
+    );
+    assert!(!absent.installed(), "absence is permanent for its owner");
+    assert!(
+        refused.lookup(GRANTED_AUTH, &kind, &id).await.is_empty(),
+        "absent custody stays refused after another generation installs"
+    );
 }
