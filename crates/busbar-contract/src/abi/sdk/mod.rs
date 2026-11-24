@@ -7,7 +7,6 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-pub mod aead;
 pub mod digest;
 pub mod door;
 pub mod expiry;
