@@ -65,7 +65,7 @@ fn assert_serves_metadata(port: u16, public_url: &str, log: impl Fn() -> String)
 #[test]
 fn a_1_6_0_config_with_oauth_as_boots_unchanged_and_auth_issuance_is_refused() {
     let deployment = Deployment::new("issuer-1-6-0").section(
-        "tools:\n  canonical_uri: \"http://127.0.0.1:{data_port}/mcp\"\n  \
+        "tools:\n  format: 2\n  canonical_uri: \"http://127.0.0.1:{data_port}/mcp\"\n  \
          routes:\n    \"2\": { audience: \"http://127.0.0.1:{data_port}/mcp\" }\n\
          issuer: { default_grant: [read] }\n",
     );
