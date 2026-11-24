@@ -2112,11 +2112,11 @@ diagnostics! {
     /// The store still holds per-unit custody a pre-release 1.6.0 build left unsettled; the boot refuses.
     STORE_PRERELEASE_CUSTODY = 9029, Boot, Fatal, "store-prerelease-custody", "1.6.0", false,
         "Store holds unsettled spend from a pre-release 1.6.0 build (boot refuses to start)",
-        "At boot the store holds per-unit custody records that only a pre-release 1.6.0 build writes: unit checkpoints of governed requests whose spend was never settled (busbar.unitcp.v1), or recovery records of usage, metering or an admin correction whose ledger write was never decided (busbar.recover1). This release commits spend in the audit log's group commit and cannot read or settle those records, and dropping them would lose billed counts, so the boot REFUSES to start. A 1.5.5 store holds none of them, and pre-release stores are not supported. Settled history does not trip this check: a removed checkpoint, a recovery record whose ledger receipt is present, and the ledger's receipts themselves.",
+        "At boot the store holds per-unit custody records that only a pre-release 1.6.0 build writes: unit checkpoints of governed requests whose spend was never settled (busbar.unitcp.v1), recovery records of usage, metering or an admin correction whose ledger write was never decided (busbar.recover1), or fleet cap records (busbar.fleetcap1). A pre-release fleet cap record (stored before record version 3) refuses boot the same way. This release commits spend in the audit log's group commit and cannot read or settle those records, and dropping them would lose billed counts, so the boot REFUSES to start. A 1.5.5 store holds none of them, and pre-release stores are not supported. Settled history does not trip this check: a removed checkpoint, a recovery record whose ledger receipt is present, and the ledger's receipts themselves.",
         "Start this release on a fresh store. To keep the store's spend instead, start the pre-release build that wrote it, let it settle its units (resolving any operation it reports as awaiting a verdict) and stop it gracefully, then start this release. This is a deliberate boot refusal, not a crash."
-        => store_prerelease_custody(count, namespace) "this store was written by a pre-release 1.6.0 build and holds {count} unsettled units in {namespace}; pre-release stores are not supported: start from a fresh store, or start the build that wrote it, let it settle and stop it gracefully, then start this release",
+        => store_prerelease_custody(count, namespace) "this store was written by a pre-release 1.6.0 build and holds {count} unsettled records in {namespace}; pre-release stores are not supported: start from a fresh store, or start the build that wrote it, let it settle and stop it gracefully, then start this release",
         example "busbar --config /etc/busbar/config.yaml",
-        detail "this store was written by a pre-release 1.6.0 build and holds 3 unsettled units in busbar.unitcp.v1; pre-release stores are not supported: start from a fresh store, or start the build that wrote it, let it settle and stop it gracefully, then start this release";
+        detail "this store was written by a pre-release 1.6.0 build and holds 3 unsettled records in busbar.unitcp.v1; pre-release stores are not supported: start from a fresh store, or start the build that wrote it, let it settle and stop it gracefully, then start this release";
 
     /// Readiness reason: governance is configured but no durability journal serves it.
     READINESS_DURABILITY_ABSENT = 1015, Durability, Actionable, "readiness-durability-absent", "1.6.0", false,
@@ -2161,6 +2161,12 @@ diagnostics! {
         "A ledger total read below zero",
         "A ledger total, the frozen base plus every node's signed rows plus the corrections, was read below zero. The reading is treated as zero, and the total is repaired ONCE by a signed correction row (reason \"below-zero repair\") written on the cold tick. It is reported once per cell and window with the bucket and the deficit (b is the bucket, d the amount below zero).",
         "Nothing to do: the repair is already made. The audit row of the below-zero repair correction records the bucket, the window and the deficit; read it there. If it repeats for the same bucket after a restart, keep the store and the log lines as evidence.";
+
+    /// A money step at a unit's end answered an error; its money was not carried and the step is retried.
+    MONEY_RESULT_REFUSED = 8034, Governance, Actionable, "money-result-refused", "1.6.0", false,
+        "A money step at a unit's end was refused and its money was not carried",
+        "A money step at the end of a governed unit (a native ordinary terminal transfer, a startup-cancel refund or a boot flush) answered an error. Its money was NOT carried: nothing was charged or refunded by that step, the unit stays installed and the step is retried. Every refusal is counted in busbar_money_results_refused_total{site}, labelled by the site that made the step, and the log line names the site and the unit.",
+        "The log line names the site and the unit. A single refusal is retried and needs no action. A sustained rate of busbar_money_results_refused_total means the store or the ledger refuses the write: see the store's own diagnostics.";
 
     /// A writer that never retired was closed, but its shutdown.drain_incomplete record could not be queued.
     SHUTDOWN_DRAIN_INCOMPLETE_UNRECORDED = 9021, Boot, Actionable, "shutdown-drain-incomplete-unrecorded", "1.6.0", false,
