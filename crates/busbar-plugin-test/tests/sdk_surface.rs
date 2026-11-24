@@ -102,8 +102,8 @@ fn plane_upstream_surface_compiles() {
         let target = TargetIn {
             attempt: 0,
             flags: 0,
-            dialect: "test",
-            model: "test-model",
+            protocol: "test",
+            member: "test-model",
             base_path: "/",
             upstream: "test-upstream",
             provider: "test-provider",

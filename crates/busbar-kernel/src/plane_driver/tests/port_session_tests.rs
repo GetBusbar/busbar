@@ -1155,8 +1155,8 @@ fn target() -> TargetIn<'static> {
     TargetIn {
         attempt: 1,
         flags: 0,
-        dialect: "chat",
-        model: "m",
+        protocol: "chat",
+        member: "m",
         base_path: "",
         upstream: "u",
         provider: "{}",

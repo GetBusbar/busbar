@@ -241,8 +241,8 @@ fn the_same_member_in_two_pools_uses_each_pools_resolved_target() {
             Some(format!("{pool}-resource").as_str())
         );
         picked.with_target(1, "caller-dialect", "alias", |target| {
-            assert_eq!(target.dialect, format!("{pool}-dialect"));
-            assert_eq!(target.model, format!("{pool}-wire"));
+            assert_eq!(target.protocol, format!("{pool}-dialect"));
+            assert_eq!(target.member, format!("{pool}-wire"));
         });
     }
 }

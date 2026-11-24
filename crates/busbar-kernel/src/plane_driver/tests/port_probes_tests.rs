@@ -101,8 +101,8 @@ impl Calls for Plane {
         self.seen.lock().unwrap().push((
             t.attempt,
             t.upstream.into(),
-            t.model.into(),
-            t.dialect.into(),
+            t.member.into(),
+            t.protocol.into(),
         ));
         if self.decline {
             sink(PlaneOut::Attempt {

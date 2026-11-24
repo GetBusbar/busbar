@@ -194,10 +194,10 @@ pub enum Intent {
         flags: u32,
         argument: Span,
     },
-    /// POOL_HEALTH: the live health of `pool`, a member set of the instance's own block, for its admin views.
+    /// MEMBER_SET_HEALTH: the live health of `set`, a member set of the instance's own block, for its admin views.
     MemberSetHealth {
         check: u32,
-        pool: Span,
+        set: Span,
     },
     /// I_ISSUE_FOR_RESOURCE: issue a credential for the verified caller, good only for `resource`
     /// (`<kind>:<value>`); `flags` = ISSUE_ONCE?, `record` = IR_RECORD. Answered by I_ISSUED (P_ISSUED).
@@ -1335,10 +1335,10 @@ impl<'h> Resolver<'h> {
     fn set_health_answers(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
         let mut reply: Option<Reply> = None;
         for intent in intents {
-            let Intent::MemberSetHealth { check, pool } = intent else {
+            let Intent::MemberSetHealth { check, set } = intent else {
                 continue;
             };
-            let answer = match self.host.pool_health(self.route, lent.text(*pool)) {
+            let answer = match self.host.pool_health(self.route, lent.text(*set)) {
                 Ok(h) => MemberSetAnswer {
                     check: *check,
                     status: 0,
