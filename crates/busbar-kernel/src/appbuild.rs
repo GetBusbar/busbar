@@ -854,7 +854,10 @@ pub async fn read_disk_candidate(
         )
         .map(|raw| raw.config_text)
     };
-    let file = config::security_policy::Candidate::of_yaml(text(None)?.as_ref(), running, None)?;
+    // Off the runtime worker (M4): the documents' synchronous read and parse.
+    let file = off_worker(|| {
+        config::security_policy::Candidate::of_yaml(text(None)?.as_ref(), running, None)
+    })?;
     if file.locked {
         return Ok(DiskRead {
             candidate: file,
@@ -868,12 +871,13 @@ pub async fn read_disk_candidate(
     #[cfg(any(test, feature = "test-support"))]
     crate::test_hooks::diag_stall::mark("disk.reparse");
     let mut patch = doc.as_ref().and_then(|doc| doc.document_patch.clone());
-    let effective = match patch.as_mut() {
-        Some(patch) => text(Some(patch))?,
-        None => text(None)?,
-    };
-    let candidate =
-        config::security_policy::Candidate::of_yaml(effective.as_ref(), running, doc.as_ref())?;
+    let candidate = off_worker(|| {
+        let effective = match patch.as_mut() {
+            Some(patch) => text(Some(patch))?,
+            None => text(None)?,
+        };
+        config::security_policy::Candidate::of_yaml(effective.as_ref(), running, doc.as_ref())
+    })?;
     Ok(DiskRead {
         candidate,
         overlay: Some(reopened),
@@ -1985,6 +1989,23 @@ pub async fn build_boot_app(
     .await
 }
 
+/// Run a configuration build's synchronous stretch (the semantic validation with its plugin
+/// registry build and plugins fetch, or a document read and parse) without holding the runtime
+/// worker that polls the build: on a multi-thread runtime `block_in_place` hands that worker's
+/// queue to another thread while `work` runs here, so every other task keeps running (a one-worker
+/// runtime included). `work` runs on this same thread, inside this same poll: the build's
+/// [`config::limits::BuildScope`], its task-locals and the current tracing span stay in force,
+/// and what it borrows is the very value the build goes on to apply (nothing is copied or re-read).
+///
+/// RUNTIME-TYPE GUARD: `block_in_place` panics on a current-thread runtime, so on one (or with no
+/// runtime at all) `work` runs inline, as before: there is no other worker to keep free.
+fn off_worker<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current().map(|handle| handle.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(work),
+        _ => work(),
+    }
+}
+
 async fn in_build_scope<T>(
     limits: config::LimitsResolved,
     future: impl std::future::Future<Output = T>,
@@ -2092,18 +2113,23 @@ async fn build_app_native(
     let wants_fetch = plugins_cfg.enabled && !plugins_cfg.fetch.is_empty();
     #[cfg(any(test, feature = "test-support"))]
     crate::test_hooks::diag_stall::mark("build.validate");
-    let plugin_registry = config_validate::check_with(
-        &cfg,
-        judged,
-        config_validate::Check {
-            plugins: &plugins_cfg,
-            unset_env_vars: &[],
-            root: &root_rules,
-            fetch: wants_fetch.then_some(&fetch as &dyn Fn() -> Result<(), String>),
-            resolve_builtins: false,
-            secret_axis: config::secret::live_axis(),
-        },
-    )
+    // Off the runtime worker (M4): the full semantic pass, the plugin registry build (the
+    // `plugins.dir` scan and verification) and any plugins fetch are synchronous work. The
+    // validated `cfg` and `plugins_cfg` are this build's own, borrowed in place and applied below.
+    let plugin_registry = off_worker(|| {
+        config_validate::check_with(
+            &cfg,
+            judged,
+            config_validate::Check {
+                plugins: &plugins_cfg,
+                unset_env_vars: &[],
+                root: &root_rules,
+                fetch: wants_fetch.then_some(&fetch as &dyn Fn() -> Result<(), String>),
+                resolve_builtins: false,
+                secret_axis: config::secret::live_axis(),
+            },
+        )
+    })
     .map_err(|refused| match refused {
         config_validate::Refusal::Config(errors) => {
             format!("config validation failed:\n  - {}", errors.join("\n  - "))
