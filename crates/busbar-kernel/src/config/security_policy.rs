@@ -152,6 +152,9 @@ pub(super) fn root_digest(cfg: &super::RootCfg, plugins: &super::PluginsCfg) -> 
     security_digest(&SecurityView::of(cfg, plugins))
 }
 
+/// Top-level policy fields read before the candidate's grammar is available.
+const POLICY_KEYS: &[&str] = &["plugins", "security", "config"];
+
 /// The top-level keys a candidate's security fields are read from: the [`SecurityView`] fields,
 /// and what their resolution reads beside them (`admin_require_mtls`, `advanced`).
 const SECURITY_KEYS: &[&str] = &[
@@ -207,11 +210,8 @@ impl Candidate {
                     .unwrap_or_default(),
             )
         };
-        let policy = super::deploy_from_deserializer(
-            subset(&["plugins", "security", "config"]),
-            &no_words(),
-        )
-        .map_err(|e| format!("malformed config body: {e}"))?;
+        let policy = super::deploy_from_deserializer(subset(POLICY_KEYS), &no_words())
+            .map_err(|e| format!("malformed config body: {e}"))?;
         let fields = super::deploy_from_deserializer(subset(SECURITY_KEYS), running).ok();
         Ok(Self::judged(policy, fields, overlay))
     }
@@ -236,9 +236,8 @@ impl Candidate {
             ),
             _ => Value::Map(Vec::new()),
         };
-        let policy =
-            super::deploy_from_yaml_value(subset(&["plugins", "security", "config"]), &no_words())
-                .map_err(|e| format!("config.yaml: {e}"))?;
+        let policy = super::deploy_from_yaml_value(subset(POLICY_KEYS), &no_words())
+            .map_err(|e| format!("config.yaml: {e}"))?;
         let fields = super::deploy_from_yaml_value(subset(SECURITY_KEYS), running).ok();
         Ok(Self::judged(policy, fields, overlay))
     }
@@ -263,7 +262,7 @@ impl Candidate {
                 .auth
                 .as_ref()
                 .map(|auth| super::resolve_auth(auth, &deploy.identity_providers, &mut errors));
-            let security = deploy.security.clone().unwrap_or_default();
+            let security = deploy.security.unwrap_or_default();
             Some(security_digest(&SecurityView {
                 auth: auth.as_ref(),
                 identity_providers: &deploy.identity_providers,
@@ -277,11 +276,7 @@ impl Candidate {
                 plugins: &deploy.plugins,
             }))
         });
-        let blocked_metadata_hosts = policy
-            .security
-            .clone()
-            .unwrap_or_default()
-            .blocked_metadata_hosts;
+        let blocked_metadata_hosts = policy.security.unwrap_or_default().blocked_metadata_hosts;
         Self {
             locked: policy.config.locked,
             plugins: policy.plugins,

@@ -25,7 +25,7 @@
 use busbar_plugin_abi::fail::fact::FACT_UNSENT;
 use busbar_plugin_abi::fail::refused::{R_BAD_CREDENTIAL, R_NO_ROUTE};
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{FROM_CORE, P_EXHAUSTED};
+use busbar_plugin_abi::plane::{FROM_CORE, P_EXHAUSTED, W_UPSTREAM};
 use busbar_plugin_abi::records::{Reply, Writer as _};
 use busbar_ports::plane::PlaneIn;
 use busbar_ports::FactVal;
@@ -625,9 +625,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             buffered.release();
             let mut resolved = task.lend_answers();
             for answer in answers.drain(..) {
-                if let (Some(carrier), Some(forward)) = (drive.carrier, &answer.forward) {
-                    carrier.map.point_wanted(&Wants::from_facts(&forward.wants));
-                }
+                point_carrier(drive.carrier, answer.forward.as_ref());
                 task.resolve(answer, &mut resolved, drive.resolver, &observed)
                     .await?;
             }
@@ -647,9 +645,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             buffered.release();
             let mut resolved = task.lend_answers();
             for answer in answers.drain(..) {
-                if let (Some(carrier), Some(forward)) = (drive.carrier, &answer.forward) {
-                    carrier.map.point_wanted(&Wants::from_facts(&forward.wants));
-                }
+                point_carrier(drive.carrier, answer.forward.as_ref());
                 task.resolve(answer, &mut resolved, drive.resolver, drive.effects)
                     .await?;
             }
@@ -716,9 +712,7 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         buffered.release();
         let mut resolved = task.lend_answers();
         for answer in answers.drain(..) {
-            if let (Some(carrier), Some(forward)) = (drive.carrier, &answer.forward) {
-                carrier.map.point_wanted(&Wants::from_facts(&forward.wants));
-            }
+            point_carrier(drive.carrier, answer.forward.as_ref());
             task.resolve(answer, &mut resolved, drive.resolver, &observed)
                 .await?;
         }
@@ -757,6 +751,24 @@ fn end_user_of(first: &Answer) -> Option<&str> {
     })
 }
 
+/// A carrier needs only the last text W_UPSTREAM, the same pin the walk reads from the FORWARD.
+fn point_carrier(carrier: Option<&CarrierSession>, forward: Option<&Forward>) {
+    let (Some(carrier), Some(forward)) = (carrier, forward) else {
+        return;
+    };
+    if let Some(member) = forward
+        .wants
+        .iter()
+        .rev()
+        .find_map(|(key, value)| match value {
+            FactVal::Text(member) if *key == W_UPSTREAM => Some(member),
+            _ => None,
+        })
+    {
+        carrier.map.point(member);
+    }
+}
+
 async fn drive_task<K: Calls + ?Sized, M: Members, S: UpSend>(
     task: &mut Task<'_, K>,
     first: Answer,
@@ -764,11 +776,7 @@ async fn drive_task<K: Calls + ?Sized, M: Members, S: UpSend>(
     body: &[u8],
     drive: &mut Drive<'_, M, S>,
 ) -> Result<Ran, SessionError> {
-    if let (Some(carrier), Some(first_forward)) = (drive.carrier, &first.forward) {
-        carrier
-            .map
-            .point_wanted(&Wants::from_facts(&first_forward.wants));
-    }
+    point_carrier(drive.carrier, first.forward.as_ref());
     let mut answers = task.lend_answers();
     task.resolve(first, &mut answers, drive.resolver, drive.effects)
         .await?;
