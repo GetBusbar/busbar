@@ -1146,6 +1146,8 @@ struct Seen {
     accept_stated: bool,
     /// The W_* keys stated beside the accept, one bit each (`key & 0x1F`; W_NEEDS repeats): each once.
     accept_keys: u32,
+    /// The W_NEEDS stated beside the accept: at most [`ACCEPT_NEEDS_MAX`].
+    accept_needs: usize,
     expect: bool,
     intent: bool,
     client: bool,
@@ -1791,6 +1793,24 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
                         return bad;
                     }
                     s.accept_stated = true;
+                    // Only the wants core reads, each in its shape (M2), and at most ACCEPT_NEEDS_MAX needs
+                    // (each need's own shape is judged by `need`).
+                    let read = match key {
+                        p::W_MEMBER
+                        | p::W_CAPABILITY
+                        | p::W_UPSTREAM
+                        | p::W_STICKY
+                        | p::W_AFFINITY => tag == g::FACT_TEXT,
+                        p::W_STREAM | p::W_SIGHT => tag == g::FACT,
+                        p::W_NEEDS => {
+                            s.accept_needs += 1;
+                            s.accept_needs <= ACCEPT_NEEDS_MAX
+                        }
+                        _ => false,
+                    };
+                    if !read {
+                        return bad;
+                    }
                     if key != p::W_NEEDS {
                         let bit = 1_u32 << (key & 0x1F);
                         if s.accept_keys & bit != 0 {
@@ -1805,6 +1825,10 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
     }
     Ok(())
 }
+
+/// The most W_NEEDS the walk an RV_ACCEPT states may carry (INTERFACE-MOVE row 25; the kernel's
+/// `port_upstream::ACCEPT_NEEDS_MAX` holds the same bound).
+const ACCEPT_NEEDS_MAX: usize = 16;
 
 /// W_* keys (0x100..=0x1FF): the wants a FORWARD states.
 fn is_want(key: u32) -> bool {
