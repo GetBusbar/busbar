@@ -19,9 +19,7 @@ use crate::store::now_ms as wall_ms;
 #[path = "admitted_view.rs"]
 pub(super) mod admitted_view;
 
-use crate::diagnostics::{
-    diag_debug, diag_error, diag_warn, ACCRUAL_GROUP_MISSING, BUDGET_FLUSH_PARTIAL_FAILURE,
-};
+use crate::diagnostics::{diag_debug, ACCRUAL_GROUP_MISSING};
 
 #[path = "native_runtime.rs"]
 pub(super) mod native_runtime;
@@ -2597,140 +2595,6 @@ impl GovState {
         0
     }
 
-    async fn flush_budgets_inner(&self, shutdown: bool) -> usize {
-        let runner = match self.budget_flush_runner.enter(shutdown).await {
-            Ok(runner) => runner,
-            Err(message) => {
-                if shutdown {
-                    diag_error!(BUDGET_FLUSH_PARTIAL_FAILURE, error = message, "{message}");
-                }
-                return 0;
-            }
-        };
-        runner
-            .scope(async {
-                let _ = self.settle_ticket_operations().await;
-                let mut errors = self.retry_usage_corrections().await;
-                if self.recovery_enabled() {
-                    if let Err(error) = self.resume_raw_recovery().await {
-                        errors.push(rendered_error(std::convert::identity, error));
-                    }
-                }
-
-                let foreign_settled = self.capture_foreign_settled_snapshot().await;
-                // One flag swap per tick selects the shards written since the last tick (W6). Pass 2
-                // walks those again plus any written during the await between the passes, so a
-                // shard pass 1 selected is never dropped. Shutdown and the backstop walk them all.
-                let backstop = !shutdown && self.budget.backstop_due(crate::store::monotonic_ns());
-                let flagged = self.budget.take_flags();
-                let mask1 = if shutdown || backstop {
-                    ALL_SHARDS
-                } else {
-                    flagged
-                };
-                // The first walk keeps no flight: the flight table holds each one, and the resume
-                // below reads them from it.
-                for (index, mut map) in self.budget.write_masked(mask1) {
-                    let unflagged = backstop && flagged & (1u64 << index) == 0;
-                    for (id, cell) in map.iter_mut() {
-                        #[cfg(test)]
-                        self.budget
-                            .flush_cells_visited
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if cell.dirty {
-                            if unflagged {
-                                report_unflagged_dirty_cell(id);
-                            }
-                            self.capture_budget_flushes(
-                                id,
-                                cell,
-                                &foreign_settled,
-                                &mut errors,
-                                drop,
-                            );
-                        }
-                    }
-                }
-                let (mut flushed, retained_errors) = self.resume_budget_flushes(shutdown).await;
-                errors.extend(retained_errors);
-
-                // Include accrual that arrived while retained operations were awaiting their
-                // receipts. Capture is entirely in memory; each immutable flight owns its debt
-                // before any Store call can suspend this future.
-                let mask2 = mask1 | self.budget.take_flags();
-                // A cell still dirty (a capture refused while its flight is in flight, a
-                // retained correction, leftover deltas or rolled windows) is walked again on
-                // the next tick, not at the backstop: its shard is reflagged while its lock is
-                // held.
-                let new_flights = crate::off_path::governance::state::state_flush_walk(
-                    self.budget.write_masked(mask2),
-                    |id: &Text,
-                     cell: &mut BudgetCell,
-                     flights: &mut Vec<Arc<BudgetFlushFlight>>| {
-                        #[cfg(test)]
-                        self.budget
-                            .flush_cells_visited
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if !cell.dirty {
-                            return false;
-                        }
-                        if self.budget_bucket_deleting(id) {
-                            return true;
-                        }
-                        self.capture_budget_flushes(
-                            id,
-                            cell,
-                            &foreign_settled,
-                            &mut errors,
-                            |flight| {
-                                flights.push(flight);
-                            },
-                        );
-                        cell.mutate(|cell| {
-                            cell.dirty = cell.correction.is_some()
-                                || !ExactUsageDelta::of(cell, false).is_zero()
-                                || !ExactUsageDelta::of(cell, true).is_zero()
-                                || !cell.rolled.is_empty()
-                                || !cell.rolled_eras.is_empty();
-                        });
-                        cell.dirty
-                    },
-                    |index| self.budget.reflag(index),
-                );
-                #[cfg(test)]
-                self.assert_dirty_cells_flagged();
-                let (late_flushed, late_errors) = if shutdown {
-                    self.resume_budget_flushes(true).await
-                } else {
-                    self.resume_budget_flush_list(new_flights, false).await
-                };
-                flushed += late_flushed;
-                errors.extend(late_errors);
-                if !errors.is_empty() {
-                    let failed = errors.len();
-                    if shutdown {
-                        diag_error!(
-                            BUDGET_FLUSH_PARTIAL_FAILURE,
-                            failed,
-                            flushed,
-                            "shutdown budget flush retains unresolved raw custody: {}",
-                            Joined(&errors)
-                        );
-                    } else {
-                        diag_warn!(
-                            BUDGET_FLUSH_PARTIAL_FAILURE,
-                            failed,
-                            flushed,
-                            "budget flush retains exact operations for retry: {}",
-                            Joined(&errors)
-                        );
-                    }
-                }
-                flushed
-            })
-            .await
-    }
-
     pub fn lookup_credential(
         &self,
         kind: &str,
@@ -2806,38 +2670,6 @@ pub(super) fn metering_columns<'a>(
         _ if plane.is_empty() => (lane, provider.unwrap_or("")),
         Some(served) if !served.is_empty() => (lane, served),
         _ => (subject, plane),
-    }
-}
-
-/// The backstop found a dirty cell in a shard whose flag was clear: every mutable shard access
-/// sets the flag, so this is a bug. It is flushed by the same walk; tests fail, release audits once.
-fn report_unflagged_dirty_cell(bucket: &str) {
-    static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if cfg!(debug_assertions) {
-        panic!("budget cell {bucket} was dirty in a shard whose flag was clear");
-    }
-    if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        tracing::warn!(
-            audit = "budget_dirty_unflagged",
-            bucket,
-            "budget flush backstop found a dirty cell in an unflagged shard; flushed it"
-        );
-    }
-}
-
-impl GovState {
-    /// Test invariant at the end of every flush: a dirty cell always sits in a flagged shard.
-    #[cfg(test)]
-    pub(super) fn assert_dirty_cells_flagged(&self) {
-        for index in 0..GOV_SHARDS {
-            let map = self.budget.shard_at(index).read();
-            if map.values().any(|cell| cell.dirty) {
-                assert!(
-                    self.budget.flagged_at(index),
-                    "shard {index} holds a dirty budget cell but its flag is clear"
-                );
-            }
-        }
     }
 }
 
@@ -3197,22 +3029,6 @@ impl super::unit_checkpoint_counts::CountTarget for ChainTarget<'_> {
     }
     fn group(&self) -> Option<&str> {
         self.group
-    }
-}
-
-/// Flush failure messages rendered `a, b, c` straight into the log line.
-struct Joined<'a>(&'a [String]);
-
-impl std::fmt::Display for Joined<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Joined(errors) = *self;
-        for (i, error) in errors.iter().enumerate() {
-            if i > 0 {
-                f.write_str(", ")?;
-            }
-            f.write_str(error)?;
-        }
-        Ok(())
     }
 }
 
