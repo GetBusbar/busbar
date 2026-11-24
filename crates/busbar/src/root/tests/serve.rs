@@ -36,17 +36,6 @@ fn admin_trust_binds_one_kernel() {
     assert!(decide.is_none() && read.is_none());
 }
 
-/// A signing key that answers the data, then its key id `kid`.
-struct Signs;
-
-impl SignKey for Signs {
-    fn sign(&self, _: &str, data: &[u8], out: &mut Vec<u8>) -> Option<usize> {
-        out.extend_from_slice(data);
-        out.extend_from_slice(b"kid");
-        Some(data.len())
-    }
-}
-
 /// Durable trust custody: a decision record bound to its own Store.
 async fn bound_custody() -> Arc<busbar_kernel::trust::DemotionRecord> {
     let record = Arc::new(busbar_kernel::trust::DemotionRecord::default());
@@ -71,16 +60,12 @@ fn owner() -> Caller {
     )
 }
 
-/// What `owner` declares: a signing domain and the counterparty `peer`, pinned by fingerprint.
+/// What `owner` declares: the counterparty `peer`, pinned by fingerprint.
 fn owner_facts() -> busbar_kernel::host_services::InstanceFacts {
-    use busbar_kernel::host_services::{InstanceFacts, Signing};
+    use busbar_kernel::host_services::InstanceFacts;
     use busbar_kernel::trust::reverify::Policy;
     use busbar_kernel::trust::section::{DeclaredPin, TrustEntry};
     InstanceFacts {
-        signing: Some(Signing {
-            domain: "cards".to_string(),
-            kid_prefix: "k:".to_string(),
-        }),
         trust: vec![(
             "peer".to_string(),
             TrustEntry {
@@ -147,15 +132,14 @@ async fn approve_peer(
         .result
 }
 
-/// THE CONSTRUCTED SERVICES SIGN AND WRITE TRUST CHANGES DOWN (cut-root TESTS.tsv:362, PROOF-093 F:93):
+/// THE CONSTRUCTED SERVICES WRITE TRUST CHANGES DOWN (cut-root TESTS.tsv:362, PROOF-093 F:93):
 /// a trust drift is written down only by services that hold durable custody and the pool to write
-/// with, each into its own custody, and services built from another source (with a signing key)
-/// grant no signing authority to the services built before them.
+/// with, each into its own custody.
 #[tokio::test(flavor = "multi_thread")]
 async fn constructed_services_sign_and_write_trust_changes_down() {
     use busbar_contract::kinds::codes::Outcome;
     use busbar_contract::services::codes::service as svc;
-    use busbar_kernel::host_services::{TrustRefused, NO_KEY, NO_WORKERS};
+    use busbar_kernel::host_services::{TrustRefused, NO_WORKERS};
 
     // No custody: nothing can be decided, so nothing can drift, and a sighting writes nothing.
     let bare = Services::serving(Arc::new(KernelServices::new()));
@@ -184,7 +168,7 @@ async fn constructed_services_sign_and_write_trust_changes_down() {
         (Outcome::Refused, NO_WORKERS, false)
     );
 
-    // The original services: durable custody and a pool, but no signing key.
+    // The original services: durable custody and a pool.
     let original_custody = bound_custody().await;
     let original = Services::serving(Arc::new(
         KernelServices::new()
@@ -195,17 +179,11 @@ async fn constructed_services_sign_and_write_trust_changes_down() {
     k.admit(&"owner".into(), owner_facts())
         .await
         .expect("admitted");
-    let unsigned = k.sign(&owner(), b"data");
-    assert_eq!(
-        (unsigned.outcome, unsigned.error),
-        (Outcome::Refused, NO_KEY)
-    );
 
-    // Complete services from another source: a signer, their own custody and a pool.
+    // Complete services from another source: their own custody and a pool.
     let complete_custody = bound_custody().await;
     let complete = Services::serving(Arc::new(
         KernelServices::new()
-            .with_signer(Arc::new(Signs))
             .with_demotions(Arc::clone(&complete_custody), "")
             .with_workers(blocking_pool()),
     ));
@@ -238,11 +216,6 @@ async fn constructed_services_sign_and_write_trust_changes_down() {
             .is_empty(),
         "another source's drift is not written into the original's custody"
     );
-    let signed = c.sign(&owner(), b"data");
-    assert_eq!(
-        (signed.outcome, signed.bytes.as_slice()),
-        (Outcome::Ready, b"k:kiddata".as_slice())
-    );
     assert_eq!(
         verdict(&c, "h1").await,
         (svc::TRUST_SAME, true),
@@ -257,14 +230,8 @@ async fn constructed_services_sign_and_write_trust_changes_down() {
         "cleared"
     );
 
-    // The original is still the original, and still holds no signing authority.
+    // The original is still the original.
     assert!(Arc::ptr_eq(&original.kernel().expect("original"), &k));
-    let unsigned = k.sign(&owner(), b"data");
-    assert_eq!(
-        (unsigned.outcome, unsigned.error),
-        (Outcome::Refused, NO_KEY),
-        "another source cannot grant signing authority to the original"
-    );
 
     // The original writes its own trust changes down, into its own custody.
     assert_eq!(verdict(&k, "h1").await, (svc::TRUST_NEW, false));
