@@ -98,6 +98,10 @@ const API_REVISION_DIGESTS: &[(u32, &str)] = &[
         22,
         "092828f2fc4c8ef58e5c7e77bb83a3dce296b6173d8ed8c05fa02cc04f7b6127",
     ),
+    (
+        23,
+        "e18cfc8edfb9667ca3026dbbb25785fe5f5b12a5373a5b6a71ce5b6ead926182",
+    ),
 ];
 
 /// The committed document, published by the default distribution, which embeds and installs it

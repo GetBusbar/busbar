@@ -229,6 +229,14 @@ fn discovery_declares_the_plane_members_it_serves() {
             "runtime.plane.facts declares {member}: {plane}"
         );
     }
+    // GENERIC-UNITS: the sums a plane declared and the one list of names it may be priced,
+    // limited and budgeted by.
+    for member in ["unit_sums", "units"] {
+        assert!(
+            types_of(&facts[member]).contains(&"array"),
+            "runtime.plane.facts declares {member}: {plane}"
+        );
+    }
     for gone in ["collisions", "claims", "egress"] {
         assert!(
             plane["properties"][gone].is_null(),
