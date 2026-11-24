@@ -356,7 +356,7 @@ fn judged_of(fake: Fake, run: impl FnOnce(&mut WalkMembers<'_, '_, Fake>)) -> Ve
 fn the_plane_s_verdicts_are_the_breaker_s_inputs() {
     let hard = Failure {
         verdict: ATT_HARD,
-        class: FC_SERVER,
+        class: busbar_plugin_abi::plane::FC_AUTH,
         retry_after_s: 0,
     };
     let limited = Failure {
@@ -409,6 +409,43 @@ fn member_down_takes_the_member_down_and_retry_elsewhere_counts_nothing_against_
             FAULT_HARD
         ]
     );
+}
+
+/// The breaker's reading of an ATT_HARD answer by class (plane.rs: "BILLING and AUTH mark the member
+/// hard-down"; docs/circuit-breaker.md "Hard-down vs transient"). A hard-down benches the member for the
+/// sticky cooldown on one answer, so only FC_AUTH, FC_BILLING and FC_MEMBER_DOWN give it; any other class,
+/// one core does not know included, is a transient that counts toward the trip.
+fn fault_of_hard(class: u32) -> u8 {
+    super::fault_of(&Failure {
+        verdict: ATT_HARD,
+        class,
+        retry_after_s: 0,
+    })
+}
+
+#[test]
+fn a_hard_auth_answer_is_a_hard_down() {
+    assert_eq!(fault_of_hard(busbar_plugin_abi::plane::FC_AUTH), FAULT_HARD);
+}
+
+#[test]
+fn a_hard_billing_answer_is_a_hard_down() {
+    assert_eq!(fault_of_hard(FC_BILLING), FAULT_HARD);
+}
+
+#[test]
+fn a_hard_member_down_answer_is_a_hard_down() {
+    assert_eq!(fault_of_hard(FC_MEMBER_DOWN), FAULT_HARD);
+}
+
+#[test]
+fn a_hard_server_answer_is_a_transient_not_a_hard_down() {
+    assert_eq!(fault_of_hard(FC_SERVER), FAULT_TRANSIENT);
+}
+
+#[test]
+fn a_hard_answer_of_a_class_core_does_not_know_is_a_transient_not_a_hard_down() {
+    assert_eq!(fault_of_hard(u32::MAX), FAULT_TRANSIENT);
 }
 
 #[test]

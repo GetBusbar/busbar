@@ -40,8 +40,8 @@ use busbar_kernel_egress::ports::{
 use busbar_plugin_abi::host_side::caller::Accept;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
-    ATT_HARD, CARRIER_DEFAULT, FC_MEMBER_DOWN, FC_RATE_LIMIT, FC_RETRY_ELSEWHERE, MSG_BINARY,
-    MSG_FIN, MSG_TEXT, OUTBOUND_NONE, TGT_SIGHT,
+    ATT_HARD, CARRIER_DEFAULT, FC_AUTH, FC_BILLING, FC_MEMBER_DOWN, FC_RATE_LIMIT,
+    FC_RETRY_ELSEWHERE, MSG_BINARY, MSG_FIN, MSG_TEXT, OUTBOUND_NONE, TGT_SIGHT,
 };
 use busbar_ports::plane::core_carrier;
 
@@ -695,10 +695,17 @@ impl<F: FarEnd> WalkSend<'_, '_, F> {
 /// The breaker's reading of the plane's verdict (the old `OnPieceOut::fault`). FC_MEMBER_DOWN is the
 /// member down for every request until its breaker recovers, whatever the verdict (on a passthrough attempt
 /// the far end records nothing: the credential that failed is the caller's own). FC_RETRY_ELSEWHERE is a
-/// request this member cannot serve and another may: nothing counts against the member's health.
+/// request this member cannot serve and another may: nothing counts against the member's health. ATT_HARD is
+/// a hard-down only with FC_AUTH or FC_BILLING (plane.rs, docs/circuit-breaker.md "Hard-down vs transient"):
+/// a hard-down benches the member for the sticky cooldown on one answer, so ATT_HARD with any other class,
+/// one core does not know included, is a transient that counts toward the trip.
 fn fault_of(failure: &Failure) -> u8 {
-    if failure.verdict == ATT_HARD || failure.class == FC_MEMBER_DOWN {
+    if failure.class == FC_MEMBER_DOWN
+        || (failure.verdict == ATT_HARD && matches!(failure.class, FC_AUTH | FC_BILLING))
+    {
         FAULT_HARD
+    } else if failure.verdict == ATT_HARD {
+        FAULT_TRANSIENT
     } else if failure.class == FC_RATE_LIMIT {
         FAULT_RATE_LIMIT
     } else if failure.class == FC_RETRY_ELSEWHERE {
