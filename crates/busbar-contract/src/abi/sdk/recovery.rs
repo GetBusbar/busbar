@@ -8,17 +8,6 @@
 
 const PREFIX: &[u8] = b"BBPOLL01";
 
-/// Present with value `[1]` on `OnPiece` only when the host owns a live recovery scheduler
-/// and durable private work custody. Require this before opening work or paid dispatch.
-pub const CAPABILITY: &str = "work_recovery_v1";
-
-pub fn supported(extensions: &[u8]) -> bool {
-    matches!(
-        crate::abi::mechanism::extensions::unique(extensions, CAPABILITY),
-        Ok(Some([1]))
-    )
-}
-
 /// Encode the local GET target for `Services::work_open`. The caller supplies a credential-free
 /// path and query because the recovery record persists the target verbatim.
 pub fn poll_record(target: &str) -> Result<Vec<u8>, &'static str> {
@@ -72,13 +61,5 @@ mod tests {
         }
         assert!(poll_record(&format!("/{}", "x".repeat(256))).is_err());
         assert!(poll_target(b"BBPOLL01bad").is_err());
-        assert!(!supported(&[]));
-        let enabled = crate::abi::mechanism::extensions::encode(&[(CAPABILITY, &[1])]);
-        assert!(supported(&enabled));
-        assert!(!supported(&enabled[..enabled.len() - 1]));
-        assert!(!supported(&crate::abi::mechanism::extensions::encode(&[(
-            CAPABILITY,
-            &[0]
-        )])));
     }
 }

@@ -101,63 +101,6 @@ fn pointer_roots_unescape_and_cover_the_whole_document() {
     assert_eq!(pointer_root(""), "*");
 }
 
-#[test]
-fn outbound_styles_keep_describe_order_and_their_declared_flags() {
-    let mut d = described(None, &[]);
-    d.items = vec![
-        (
-            busbar_plugin_abi::auth::tag::D_OUTBOUND_STYLE,
-            b"jwt-bearer".to_vec(),
-        ),
-        (tag::D_SECRET_PATH, b"/key".to_vec()),
-        (
-            busbar_plugin_abi::auth::tag::D_OUTBOUND_STYLE,
-            b"client-credentials".to_vec(),
-        ),
-    ];
-    let styles = auth_styles_of_described(&d, |name| u64::from(name == "jwt-bearer") * 4);
-    assert_eq!(
-        styles,
-        [
-            AuthStyle {
-                name: "jwt-bearer".into(),
-                flags: 4,
-            },
-            AuthStyle {
-                name: "client-credentials".into(),
-                flags: 0,
-            },
-        ]
-    );
-    assert!(auth_styles_of_described(&described(None, &[]), |_| 1).is_empty());
-}
-
-/// A chain module is an auth image that declares inbound verify. The legacy "reads no host-held
-/// credentials" half needs no native fact: in MIN-3 core alone reads host-held credentials
-/// (KEY_CARRIERS, `Keys::build`; ABI-MIN3 r34 l.12131, §12.8, §16.119).
-#[test]
-fn an_auth_image_declaring_inbound_verify_is_a_chain_module() {
-    use busbar_plugin_abi::auth::{M_OUTBOUND, M_VERIFY, M_VERIFY_IO};
-    let mut verify = described(None, &[]);
-    verify.methods = M_VERIFY;
-    assert!(declares_chain_module(&verify));
-    let mut both = described(None, &[]);
-    both.methods = M_VERIFY | M_OUTBOUND;
-    assert!(declares_chain_module(&both));
-    // D-AUTH-VERIFY-IO: an image that verifies with I/O (an identity-provider image) is one too.
-    let mut verify_io = described(None, &[]);
-    verify_io.methods = M_VERIFY_IO | M_OUTBOUND;
-    assert!(declares_chain_module(&verify_io));
-
-    let mut outbound_only = described(None, &[]);
-    outbound_only.methods = M_OUTBOUND;
-    assert!(!declares_chain_module(&outbound_only));
-    let mut other_kind = described(None, &[]);
-    other_kind.kind = KindCode::Store;
-    other_kind.methods = M_VERIFY;
-    assert!(!declares_chain_module(&other_kind));
-}
-
 /// PV-1-WIRE: a plane stating provider-protocol words (D_PROVIDER_PROTOCOL) without a provider schema (a tool-server
 /// plane and an agent plane) walks its
 /// D_UPSTREAM_PATH as registrations, so each server reaches core's split and the providers library; only a plane

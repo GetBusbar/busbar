@@ -28,12 +28,3 @@ fn wipe_spare(spare: &mut [core::mem::MaybeUninit<u8>]) {
     }
     core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
-
-/// A conditional plane request is secret in every instance: it wipes its candidate on drop.
-impl Drop for super::plane::conditional::Request {
-    fn drop(&mut self) {
-        zeroize::Zeroize::zeroize(self);
-    }
-}
-
-impl zeroize::ZeroizeOnDrop for super::plane::conditional::Request {}

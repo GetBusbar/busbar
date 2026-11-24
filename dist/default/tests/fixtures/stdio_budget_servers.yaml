@@ -1,6 +1,7 @@
   ws:
     url: "https://127.0.0.1:9/rpc"
-    pin: { mechanism: cert_spki, key: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" }
+    tls: { pin_spki: ["sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="] }
+    pin: { mechanism: cert_spki }
     prompts_allow:
       greet:
         description: "a greeting"

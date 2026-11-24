@@ -1588,42 +1588,6 @@ impl Registry {
         })
     }
 
-    /// Reopen the saved config under exactly the Needs retained by its last successful open.
-    /// Rotation does not consume a pushed configuration version (HOST §3.3 a).
-    /// Stores require a restart because replacing them requires rebuilding core state.
-    pub fn reopen(&self, kind: KindCode, name: &str) -> BoxFut<'_, Result<OpenedPort, OpenError>> {
-        let stored = self
-            .applied
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&(kind, Box::from(name)))
-            .cloned();
-        let name = name.to_owned();
-        Box::pin(async move {
-            if kind == KindCode::Store {
-                return Err(OpenError::Unknown(
-                    "store credential rotation requires a restart".into(),
-                ));
-            }
-            let stored = stored.ok_or_else(|| {
-                OpenError::Unknown(format!("{name}: no open {kind:?} instance by that name"))
-            })?;
-            let spec = InstanceSpec {
-                purpose: OpenPurpose::Canonical,
-                store_migration: None,
-                identity: &stored.identity,
-                name: &name,
-                config_json: &stored.config,
-                limits: stored.limits,
-                public_url: stored.public_url.as_deref(),
-                caller_upstreams: &stored.caller_upstreams,
-                token_exchange_upstreams: &stored.token_exchange_upstreams,
-                route_auth: stored.route_auth.as_ref(),
-            };
-            crate::reopen::reopen(&stored.opener, self, OwnedSpec::new(&spec), kind).await
-        })
-    }
-
     /// The image entry the generic `module:` match resolves (identity first, then `former_names` words).
     pub(crate) fn entry_of(&self, module: &str) -> Option<&ImageEntry> {
         self.images
@@ -3157,7 +3121,7 @@ mod transport_endpoint_tests;
 mod facts;
 /// The recognizer's plane instance names and the `--stdio` judgement (WP1-GAP r3).
 pub mod plane_sections;
-pub use facts::{AuthStyle, PublicSettings};
+pub use facts::PublicSettings;
 
 #[cfg(test)]
 mod needs_tests;

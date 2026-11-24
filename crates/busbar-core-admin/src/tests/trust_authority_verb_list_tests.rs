@@ -3,9 +3,7 @@
 
 //! TRUST-ADMIN-PRODUCER-DESIGN r3 §4.2a, condition B-C1, test R8 (gate half, named verbs): the
 //! admin gate, with this crate's production verb table installed, admits a token whose verb list
-//! names only `trust_revoke` to revoke and refuses it approve. The trust decision authority a plane
-//! route decides under is built from exactly these two gate answers
-//! (`auth::trust_decision_authority`).
+//! names only `trust_revoke` to revoke and refuses it approve.
 
 use busbar_contract::auth::Principal;
 use busbar_contract::authz::Grants;

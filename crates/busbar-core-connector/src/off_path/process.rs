@@ -10,15 +10,14 @@ pub(crate) fn resolver_name(ascii: &str) -> String {
 }
 
 /// THE PROCESS'S CONNECTOR, judging every dial through `dest` (re-exported as
-/// `process::build_with_secrets`). Boot only: its one production caller is the root's
+/// `process::build`). Boot only: its one production caller is the root's
 /// `connector::boot`, run once as the process starts; the others are test rigs. No request path
 /// reaches it, so it lives off the request-path tree.
-pub fn build_with_secrets(
+pub fn build(
     dest: std::sync::Arc<dyn busbar_kernel::host_services::DestJudge>,
     own_ports: &[u16],
     wake: crate::WakeTicket,
     reuse_set: crate::reuse::ReusePosture,
-    spawn_secrets: crate::spawn_env::SpawnSecretFn,
 ) -> Result<std::sync::Arc<crate::Connector>, String> {
     let proxy = crate::proxy::from_env()
         .map_err(|e| crate::cold::lines::prefixed("its proxy environment: ", &e))?;
@@ -29,9 +28,6 @@ pub fn build_with_secrets(
     )
     .map_err(|e| crate::cold::lines::prefixed("its connection security: ", &e))?;
     Ok(std::sync::Arc::new(
-        connector
-            .pooling(reuse_set)
-            .proxying(proxy)
-            .resolving_spawn_secrets(spawn_secrets),
+        connector.pooling(reuse_set).proxying(proxy),
     ))
 }

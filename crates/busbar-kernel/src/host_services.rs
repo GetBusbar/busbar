@@ -13,7 +13,7 @@ use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::RecordBytes;
 use busbar_contract::records::Retention;
 use busbar_contract::services::{
-    merge_list, Caller, CredentialRead, DiskDest, Later, NestAsk, Ran, Reading, RecordsList, Stored,
+    merge_list, Caller, CredentialRead, Later, NestAsk, Ran, Reading, RecordsList, Stored,
 };
 
 #[path = "host_observations.rs"]
@@ -954,70 +954,6 @@ impl Drop for NativeClaimGuard {
     }
 }
 
-type TrustDecisionKey = (
-    busbar_contract::services::Incarnation,
-    busbar_contract::abi::mechanism::ticket::Ticket,
-);
-pub(crate) const NO_TRUST_DECISION_GRANT: &str =
-    "this call has no core-issued trust decision grant";
-
-/// The counterparty a trust decision grant is bound to: an entry of the granted instance's own
-/// trust facts, shared rather than copied.
-pub(crate) struct GrantedCounterparty {
-    facts: Arc<InstanceFacts>,
-    index: usize,
-    pub(crate) authority: TrustDecisionAuthority,
-    pub(crate) request_id: Option<String>,
-}
-
-/// THE ADMIN AUTHORITY a plane-relayed trust decision runs under (r3 §4.2a, condition B-C1).
-/// Built only by the admin gate from its own admission verdict and the caller's verb grant, never
-/// from request headers or from a principal alone. Absent: the plane may not decide.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrustDecisionAuthority {
-    /// The resolved principal.
-    pub principal: String,
-    /// The grant admits `trust_approve`.
-    pub approve: bool,
-    /// The grant admits `trust_revoke`.
-    pub revoke: bool,
-}
-
-impl TrustDecisionAuthority {
-    pub(crate) fn admits(&self, ruling: Ruling) -> bool {
-        match ruling {
-            Ruling::Approve => self.approve,
-            Ruling::Revoke => self.revoke,
-        }
-    }
-}
-impl GrantedCounterparty {
-    pub(crate) fn name(&self) -> &str {
-        self.facts
-            .trust
-            .get(self.index)
-            .map_or("", |(name, _)| name.as_str())
-    }
-}
-
-/// Held only while core serves an authorized private administrative write. Neither
-/// a plugin's kind nor its request bytes can create this authority.
-#[cfg(test)]
-pub(crate) struct TrustDecisionGrant<'a> {
-    services: &'a KernelServices,
-    key: TrustDecisionKey,
-}
-#[cfg(test)]
-impl Drop for TrustDecisionGrant<'_> {
-    fn drop(&mut self) {
-        self.services
-            .trust_rulings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.key);
-    }
-}
-
 pub struct KernelServices {
     observations: observations_runtime::ObservationRuntime,
     outbound: crate::host_outbound::Custody,
@@ -1031,7 +967,6 @@ pub struct KernelServices {
     native_invocations: Mutex<
         foldhash::HashMap<busbar_contract::services::Incarnation, busbar_contract::kept::Text>,
     >,
-    pub(crate) trust_rulings: Mutex<HashMap<TrustDecisionKey, GrantedCounterparty>>,
     record_bootstrap: Mutex<Option<crate::host_record_bootstrap::Bootstrap>>,
     pub(crate) native_record_bootstrap:
         Mutex<HashMap<Arc<str>, crate::host_record_bootstrap::Bootstrap>>,
@@ -1063,8 +998,6 @@ pub struct KernelServices {
 
     standing: Option<Standing>,
     nested: Arc<crate::pump::NestedWorkerSet>,
-
-    disk: Arc<crate::host_disk::DiskLane>,
 
     sessions: crate::channels::line_carriers::LineCarriers,
 
@@ -1208,20 +1141,6 @@ fn trust_refused(why: Undecided) -> TrustRefused {
         Undecided::Unverified => TrustRefused::Unverified,
     }
 }
-pub(crate) fn trust_decision_answer(result: Result<KeyRow, TrustRefused>) -> Stored {
-    Stored::ready(match result {
-        Ok(row) => decided_code(row.state),
-        Err(TrustRefused::NoSuchKey | TrustRefused::Ambiguous) => svc::UNDECIDED_UNKNOWN,
-        Err(TrustRefused::NothingSighted | TrustRefused::Unverified) => svc::UNDECIDED_UNPINNED,
-        Err(TrustRefused::Stale) => svc::UNDECIDED_STALE,
-        Err(TrustRefused::Rootless) => svc::UNDECIDED_ROOTLESS,
-        Err(TrustRefused::Store(_) | TrustRefused::Unknown { .. }) => {
-            return failed(DECISION_UNKEPT)
-        }
-        Err(TrustRefused::Unavailable) => return failed(DECISION_UNKEPT),
-        Err(TrustRefused::Earlier | TrustRefused::InProgress) => svc::UNDECIDED_STALE,
-    })
-}
 
 pub(crate) struct Demotions {
     pub(crate) record: Arc<DemotionRecord>,
@@ -1277,7 +1196,6 @@ impl KernelServices {
             mono_ns: None,
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
-            trust_rulings: Mutex::default(),
             record_bootstrap: Mutex::default(),
             native_record_bootstrap: Mutex::default(),
             records: None,
@@ -1306,7 +1224,6 @@ impl KernelServices {
                 NEST_CONCURRENCY,
                 NEST_DEPTH_MAX as usize + 1,
             )),
-            disk: inputs.disk,
             sessions: crate::channels::line_carriers::LineCarriers::new(),
             outbound: crate::host_outbound::Custody::default(),
             credentials: Some(inputs.credentials),
@@ -1324,7 +1241,6 @@ impl KernelServices {
             mono_ns: None,
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
-            trust_rulings: Mutex::default(),
             record_bootstrap: Mutex::default(),
             native_record_bootstrap: Mutex::default(),
             records: None,
@@ -1350,54 +1266,12 @@ impl KernelServices {
                 NEST_CONCURRENCY,
                 NEST_DEPTH_MAX as usize + 1,
             )),
-            disk: Arc::default(),
             sessions: crate::channels::line_carriers::LineCarriers::new(),
             outbound: crate::host_outbound::Custody::default(),
             credentials: None,
             tickets: None,
             member_sets: Arc::default(),
         }
-    }
-
-    /// Only the core's gated admin dispatcher lends this scoped authority. It is
-    /// bound to the opened caller, live ticket and configured counterparty.
-    #[cfg(test)]
-    pub(crate) fn grant_trust_decision(
-        &self,
-        caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
-        counterparty: &str,
-        authority: TrustDecisionAuthority,
-    ) -> Option<TrustDecisionGrant<'_>> {
-        if caller.kind() != busbar_contract::kinds::codes::KindCode::Plane || ticket.is_none() {
-            return None;
-        }
-        let facts = self.facts(caller)?;
-        let index = facts
-            .trust
-            .iter()
-            .position(|(name, _)| name == counterparty)?;
-        let key = (caller.incarnation().clone(), ticket);
-        let mut grants = self
-            .trust_rulings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if grants.contains_key(&key) {
-            return None;
-        }
-        grants.insert(
-            key.clone(),
-            GrantedCounterparty {
-                facts,
-                index,
-                authority,
-                request_id: crate::admin::gate::request_id_in_scope(),
-            },
-        );
-        Some(TrustDecisionGrant {
-            services: self,
-            key,
-        })
     }
 
     /// Install an operator-attested cold migration grant before ANY instance admission. The
@@ -2313,15 +2187,6 @@ impl KernelServices {
         })
     }
 
-    #[must_use]
-    pub fn supports_record_transactions(&self) -> bool {
-        self.persistence.as_ref().is_some()
-            || self
-                .records
-                .as_ref()
-                .is_some_and(|r| r.reads.supports_record_transaction())
-    }
-
     pub fn observe_chain_life(
         &self,
         caller: &Caller,
@@ -2866,8 +2731,6 @@ pub const NO_CREDENTIAL_SOURCE: &str = "no credential source";
 
 pub const NOT_READABLE: &str = "the credential read is not installed yet";
 
-pub const FILL_OUT_OF_RANGE: &str = "a fill asks for 1 to MAX_RANDOM_FILL bytes";
-
 pub(crate) const NO_RANDOMNESS: &str = "the OS randomness source failed";
 
 pub(crate) fn failed(why: &'static str) -> Stored {
@@ -2907,7 +2770,7 @@ fn span(key_off: usize, key_len: usize, value_off: usize, value_len: usize) -> I
     }
 }
 
-/// Why an operator's trust decision was not made ([`KernelServices::trust_decide`]).
+/// Why an operator's trust decision was not made ([`KernelServices::trust_rule_by`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrustRefused {
     /// No admitted instance has the key.
@@ -3500,14 +3363,6 @@ impl KernelServices {
         })
     }
 
-    /// `disk.append`: append `bytes` to the destination the host bound, on its bounded disk lane.
-    pub fn disk_append(&self, dest: &DiskDest, bytes: Vec<u8>, later: Later) -> Ran {
-        match self.disk.submit(dest.clone(), bytes, later) {
-            Ok(()) => Ran::Later,
-            Err(report) => Ran::Now(report.stored()),
-        }
-    }
-
     /// `session.emit`: write `bytes`, unsolicited, on the open carrier session `session`.
     pub fn session_emit(&self, caller: &Caller, session: u64, bytes: &[u8]) -> Stored {
         let Some(principal) = self.sessions.emit(caller.incarnation(), session, bytes) else {
@@ -3666,22 +3521,6 @@ impl KernelServices {
         }
     }
 
-    /// `random.fill`: `len` bytes from the kernel's CSPRNG.
-    pub fn random_fill(&self, len: u64) -> Stored {
-        if len == 0 || len > svc::MAX_RANDOM_FILL {
-            return Stored::refused(FILL_OUT_OF_RANGE);
-        }
-        let mut bytes = vec![0; len as usize];
-        if busbar_contract::crypto::fill(&mut bytes).is_err() {
-            return failed(NO_RANDOMNESS);
-        }
-        Stored {
-            bytes,
-            spans: Vec::new(),
-            ..Stored::ready(0)
-        }
-    }
-
     /// `trust.sight` with `TRUST_UNREACHABLE`: the plane could not reach `counterparty`.
     pub fn trust_unreached(&self, caller: &Caller, counterparty: &str) -> Stored {
         match self.trust.last_verdict(caller.namespace(), counterparty) {
@@ -3832,23 +3671,6 @@ impl KernelServices {
         })
     }
 
-    /// `trust.due`: the counterparties of `caller` the kernel's tick marked for re-verification.
-    pub fn trust_due(&self, caller: &Caller) -> Stored {
-        let Some(names) = self.trust.due(caller.namespace()) else {
-            return Stored::refused(NOT_ADMITTED);
-        };
-        let mut stored = Stored::ready(0);
-        for n in names {
-            let off = stored.bytes.len();
-            stored.bytes.extend_from_slice(n.as_bytes());
-            stored.spans.push(ItemSpan {
-                value: absent_span(),
-                ..span(off, n.len(), 0, 0)
-            });
-        }
-        stored
-    }
-
     /// `trust.verify`: verify `sigs` (a JSON array as the document wrote it; empty = none).
     pub fn trust_verify(&self, caller: &Caller, cp: &str, payload: &[u8], sigs: &[u8]) -> Stored {
         let key = match self.trust.root_key(caller.namespace(), cp) {
@@ -3873,19 +3695,6 @@ impl KernelServices {
             spans: Vec::new(),
             ..Stored::ready(value)
         }
-    }
-
-    /// `unit.nest`: run `ask` as a nested unit, a child of `unit`.
-    pub fn unit_nest(
-        &self,
-        _caller: &Caller,
-        _unit: Option<u64>,
-        _ask: NestAsk,
-        _later: Later,
-    ) -> Ran {
-        // The legacy crossing has no invocation authority. MIN-3 dispatch uses
-        // InvocationContext; numeric request IDs cannot recover that authority.
-        Ran::Now(Stored::refused(NEST_NO_UNIT))
     }
 
     /// `work.open`: open a durable work handle of `kind` (a record kind `caller` declared).
@@ -4299,15 +4108,6 @@ mod trust_resolution_tests;
 #[cfg(test)]
 #[path = "tests/host_nest_tests.rs"]
 mod host_nest_tests;
-
-#[must_use]
-pub(crate) fn decided_code(state: KeyState) -> u64 {
-    match state {
-        KeyState::Same | KeyState::Approved => svc::TRUST_DECIDED_SERVING,
-        KeyState::New => svc::TRUST_DECIDED_PENDING,
-        KeyState::Drifted | KeyState::Quarantined => svc::TRUST_DECIDED_QUARANTINED,
-    }
-}
 
 #[must_use]
 pub(crate) fn key_code(state: KeyState) -> u64 {

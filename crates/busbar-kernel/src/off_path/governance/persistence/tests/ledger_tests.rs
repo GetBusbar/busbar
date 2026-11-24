@@ -23,13 +23,6 @@ fn usage_import_preserves_exact_counts_zero_evidence_and_partition_discovery() {
         ],
     };
     let rows = migration_usage(correction::ADJUST_UP_BUCKET, 42, &row).unwrap();
-    assert!(rows.iter().all(|(at, _)| migration_authorizes(at)));
-    let mut wrong_partition = rows[0].0.clone();
-    wrong_partition.namespace[0] ^= 1;
-    assert!(!migration_authorizes(&wrong_partition));
-    assert!(!migration_authorizes(
-        &receipt_address(OpId([7; 16])).unwrap()
-    ));
     let decoded: UsageLedger = decode(&rows[0].1).unwrap();
     assert_eq!(decoded.requests, u64::MAX);
     assert_eq!(decoded.lanes[0].usage_units["maximum"], i128::MAX);

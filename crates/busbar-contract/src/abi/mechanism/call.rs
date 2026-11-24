@@ -493,9 +493,6 @@ impl Diag {
     };
 }
 
-/// The most bytes of error or diagnostic text an entry may carry; longer is a malformed entry.
-pub const MAX_TEXT: usize = 4096;
-
 /// The per-call envelope for indexed metrics and diagnostics and cumulative measurements.
 /// Referenced data follows the per-call lifetime described on [`OutHead`].
 #[repr(C)]

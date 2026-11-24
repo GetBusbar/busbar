@@ -10,7 +10,6 @@
 
 # W3-D-CONTRACT: the old ABI, its settings, services and lifecycle codecs, and their old-ABI users.
 crates/busbar-contract/src/abi/                                                            # W3-D-CONTRACT
-crates/busbar-contract/src/persistence/lifecycle/codec/source.rs                           # W3-D-CONTRACT
 crates/busbar-contract/src/plane_calls.rs                                                  # W3-D-CONTRACT
 crates/busbar-contract/src/plugin_settings.rs                                              # W3-D-CONTRACT
 crates/busbar-contract/src/plugin_settings/owned.rs                                        # W3-D-CONTRACT
@@ -132,7 +131,6 @@ crates/busbar-kernel/src/config/tests/tests.rs                                  
 crates/busbar-kernel/src/export/tests/plugin_tests.rs                                      # D
 crates/busbar-kernel/src/governance/tests/principal_transition_tests.rs                    # D
 crates/busbar-kernel/src/host_observations.rs                                              # D
-crates/busbar-kernel/src/observe.rs                                                        # D
 crates/busbar-kernel/src/off_path/export.rs                                                # D
 crates/busbar-kernel/src/off_path/governance/principal_transition.rs                       # D
 crates/busbar-kernel/src/off_path/plane_provider_catalog.rs                                # D

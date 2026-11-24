@@ -8,9 +8,7 @@ mod common {
 
 use busbar_contract::caps::{OriginKind, PostingFlags, ReasonCode, StepName};
 use busbar_kernel::canary::Canary;
-use busbar_kernel::inflight::{
-    arrival_hold, cap_refusal_step, Binding, Enter, InFlight, Progression, Sessions,
-};
+use busbar_kernel::inflight::{arrival_hold, cap_refusal_step, Enter, InFlight, Progression};
 use busbar_kernel::pump::NestedWorkerSet;
 use busbar_kernel::teller::{settle_written, Evidence, Kernel, Written};
 
@@ -151,29 +149,6 @@ fn the_cap_holds_when_everything_arrives_at_once() {
 }
 
 #[test]
-fn a_session_pairs_no_ninth_upstream_however_the_dials_interleave() {
-    let kernel = Kernel::new();
-    for _ in 0..200 {
-        let sessions = Sessions::new(4);
-        let slot = sessions
-            .open(kernel.session_id(1), Binding::Bound, 0)
-            .expect("the budget has room");
-        let mut racers = Vec::new();
-        for _ in 0..16 {
-            let slot = std::sync::Arc::clone(&slot);
-            racers.push(std::thread::spawn(move || slot.add_upstream().is_ok()));
-        }
-        let paired = racers
-            .into_iter()
-            .map(|racer| racer.join().expect("the thread finished"))
-            .filter(|ok| *ok)
-            .count();
-        assert_eq!(paired, 8, "{paired} upstreams were paired");
-        assert_eq!(slot.upstreams(), 8);
-    }
-}
-
-#[test]
 fn the_table_empties_as_units_leave() {
     let kernel = Kernel::new();
     let table = InFlight::new(4);
@@ -273,55 +248,6 @@ fn k_parents_blocked_on_children_wait_rather_than_deadlock() {
 
     assert_eq!(pool.enter(4), Err(ReasonCode::ScopeDenied));
     assert_eq!(pool.refusals(), 2);
-}
-
-#[test]
-fn a_session_counts_its_upstreams_and_refuses_the_ninth() {
-    let kernel = Kernel::new();
-    let sessions = Sessions::new(2);
-    let session = sessions
-        .open(kernel.session_id(4), Binding::Bound, 0)
-        .expect("under the budget");
-    for expected in 0..8 {
-        assert_eq!(session.add_upstream(), Ok(expected));
-    }
-    assert_eq!(session.add_upstream(), Err(ReasonCode::SessionBudget));
-}
-
-#[test]
-fn the_session_budget_bounds_the_table() {
-    let kernel = Kernel::new();
-    let sessions = Sessions::new(1);
-    assert!(sessions
-        .open(kernel.session_id(5), Binding::Bound, 0)
-        .is_ok());
-    assert_eq!(
-        sessions.open(kernel.session_id(6), Binding::Bound, 0).err(),
-        Some(ReasonCode::SessionBudget)
-    );
-}
-
-#[test]
-fn the_session_budget_holds_when_everything_connects_at_once() {
-    let kernel = Kernel::new();
-    for _ in 0..200 {
-        let sessions = std::sync::Arc::new(Sessions::new(4));
-        let mut racers = Vec::new();
-        for id in 0..16u64 {
-            let sessions = std::sync::Arc::clone(&sessions);
-            let session = kernel.session_id(id);
-            racers.push(std::thread::spawn(move || {
-                sessions.open(session, Binding::Bound, 0).is_ok()
-            }));
-        }
-        let opened = racers
-            .into_iter()
-            .map(|racer| racer.join().expect("the thread finished"))
-            .filter(|ok| *ok)
-            .count();
-        assert_eq!(opened, 4, "the node opened {opened} sessions over 4");
-        assert_eq!(sessions.len(), 4);
-    }
 }
 
 #[test]

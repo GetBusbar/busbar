@@ -8,24 +8,18 @@
 
 use std::path::{Path, PathBuf};
 
-use busbar_contract::abi::mechanism::call::AbiStr;
 use busbar_contract::abi::mechanism::extensions::{encode, EXT_REFERENCE_FIELDS};
-use busbar_contract::abi::sdk::door::abi_str;
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::plugin_rows::PluginRows;
 
 use crate::sign::{Manifest, PublisherKey, PublisherTrust, SigningKey, TrustPolicy};
 use crate::test_native::{test_key, TEST_PUBLISHER};
 
-const SECRET_REFS: &[AbiStr] = &[abi_str("client_secret"), abi_str("hosts.*.password")];
+const SECRET_REFS: &[&str] = &["client_secret", "hosts.*.password"];
 
 /// The Statement rendering of a secret plugin `name` naming `secret_refs` and, when given, the
 /// `reference_fields` extension (a JSON list of settings paths).
-fn rendering(
-    name: &'static str,
-    secret_refs: &'static [AbiStr],
-    reference_fields: Option<&[u8]>,
-) -> Vec<u8> {
+fn rendering(name: &str, secret_refs: &[&str], reference_fields: Option<&[u8]>) -> Vec<u8> {
     let extensions = reference_fields
         .map(|fields| encode(&[(EXT_REFERENCE_FIELDS, fields)]))
         .unwrap_or_default();

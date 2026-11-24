@@ -53,25 +53,6 @@ fn the_clock_reads_wall_time_and_a_monotonic_origin() {
     assert!(b.mono_ns >= a.mono_ns);
 }
 
-#[test]
-fn random_fill_draws_fresh_bytes_every_call_and_refuses_outside_its_cap() {
-    let s = KernelServices::new();
-    let a = s.random_fill(32);
-    let b = s.random_fill(32);
-    assert_eq!((a.outcome, a.bytes.len()), (Outcome::Ready, 32));
-    assert_eq!((b.outcome, b.bytes.len()), (Outcome::Ready, 32));
-    assert!(a.spans.is_empty() && b.spans.is_empty());
-    assert_ne!(a.bytes, b.bytes, "two fills are never equal");
-    assert_ne!(a.bytes, [0; 32], "a fill is drawn");
-    let top = s.random_fill(svc::MAX_RANDOM_FILL);
-    assert_eq!(top.bytes.len() as u64, svc::MAX_RANDOM_FILL);
-    for len in [0, svc::MAX_RANDOM_FILL + 1, u64::MAX] {
-        let r = s.random_fill(len);
-        assert_eq!((r.outcome, r.error), (Outcome::Refused, FILL_OUT_OF_RANGE));
-        assert!(r.bytes.is_empty(), "len {len}");
-    }
-}
-
 use std::sync::atomic::AtomicU64;
 
 use busbar_contract::kinds::codes::KindCode;
@@ -248,32 +229,6 @@ fn stored(store: &Arc<CoreStore>, instance: &str, key: &[u8]) -> Option<Vec<u8>>
     ready(native_rows(store, instance).get(KIND.as_str(), key))
         .unwrap()
         .map(|value| value.expose(&crate::seal::lend()).clone())
-}
-
-#[test]
-fn every_caller_scoped_service_refuses_an_instance_never_admitted() {
-    let r = rig();
-    let who = caller("stranger");
-    let refused = |s: Stored| {
-        assert_eq!((s.outcome, s.error), (Outcome::Refused, NOT_ADMITTED));
-    };
-    refused(run(|l| r.s.records_get(&who, "approval", b"k", l)));
-    refused(run(|l| {
-        r.s.records_list(
-            &who,
-            RecordsList {
-                kind: "approval".into(),
-                prefix: Vec::new(),
-                after: None,
-                limit: 0,
-            },
-            l,
-        )
-    }));
-    refused(run(|l| r.s.records_claim(&who, "approval", b"k", 1000, l)));
-    refused(r.s.sign(&who, b"x"));
-    refused(run(|l| r.s.trust_sight(&who, "cp", "fp", l)));
-    refused(r.s.trust_due(&who));
 }
 
 #[test]
@@ -596,123 +551,6 @@ fn an_approval_outlives_a_restart_and_a_moved_counterparty_is_drift_not_a_first_
 }
 
 #[test]
-fn trust_decide_is_the_one_decide_path_for_a_planes_own_verb() {
-    use busbar_contract::services::TrustKeyRef;
-    let r = rig();
-    let me = caller("inst");
-    let ticket = busbar_contract::abi::mechanism::ticket::Ticket {
-        slot: 9,
-        generation: 1,
-    };
-    let _grant =
-        r.s.grant_trust_decision(
-            &me,
-            ticket,
-            "cp",
-            crate::host_services::TrustDecisionAuthority::for_test(),
-        )
-        .expect("gated admin grant");
-    let tool = TrustKeyRef {
-        counterparty: "cp",
-        item: Some("t"),
-    };
-    let serves = |item| r.s.trust_serves(&me, "cp", Some(item), None).value;
-    assert_eq!(
-        run(|later| r.s.trust_decide(&me, ticket, tool, Some("d1"), true, later)).value,
-        svc::UNDECIDED_STALE,
-        "nothing sighted yet: a reviewed digest that is not the current sighting is stale (r3 §4.1)"
-    );
-    assert_eq!(
-        run(|later| r.s.trust_sight_item(&me, "cp", "t", "d1", later)).value,
-        svc::TRUST_NEW
-    );
-    assert_eq!(serves("t"), svc::DISTRUST_NOT_APPROVED);
-    assert_eq!(
-        run(|later| r.s.trust_decide(&me, ticket, tool, Some("d0"), true, later)).value,
-        svc::UNDECIDED_STALE,
-        "approve what you saw"
-    );
-
-    assert_eq!(
-        run(|later| r.s.trust_decide(&me, ticket, tool, Some("d1"), true, later)).value,
-        svc::TRUST_DECIDED_PENDING
-    );
-    assert_eq!(
-        serves("t"),
-        svc::DISTRUST_NOT_APPROVED,
-        "the counterparty is pending"
-    );
-    let whole = TrustKeyRef {
-        counterparty: "cp",
-        item: None,
-    };
-    run(|l| r.s.trust_sight(&me, "cp", "fp", l));
-    assert_eq!(
-        run(|later| r
-            .s
-            .trust_decide(&me, ticket, whole, Some("fp"), true, later))
-        .value,
-        svc::TRUST_DECIDED_SERVING
-    );
-    assert_eq!(serves("t"), svc::DISTRUST_NONE, "approved, it serves");
-    assert_eq!(
-        run(|later| r.s.trust_sight_item(&me, "cp", "t", "d2", later)).value,
-        svc::TRUST_DRIFTED
-    );
-    assert_eq!(
-        serves("t"),
-        svc::DISTRUST_CHANGED,
-        "a changed sighting refuses"
-    );
-    // Test-Change (TST-3, r3 §4.2c): no key-only approve through the plugin interface; the
-    // re-approval names the current sighting it reviewed.
-    assert_eq!(
-        run(|later| r.s.trust_decide(&me, ticket, tool, None, true, later)).value,
-        svc::UNDECIDED_STALE,
-        "an approve without a reviewed digest is refused"
-    );
-    assert_eq!(
-        run(|later| r.s.trust_decide(&me, ticket, tool, Some("d2"), true, later)).value,
-        svc::TRUST_DECIDED_SERVING,
-        "re-approved at its current sighting"
-    );
-    assert_eq!(
-        run(|later| r.s.trust_decide(&me, ticket, tool, None, false, later)).value,
-        svc::TRUST_DECIDED_PENDING
-    );
-    assert_eq!(
-        serves("t"),
-        svc::DISTRUST_NOT_APPROVED,
-        "revoked, it is refused"
-    );
-
-    run(|l| r.s.trust_sight(&me, "cp", "moved", l));
-    assert_eq!(
-        run(|later| r.s.trust_decide(&me, ticket, tool, None, false, later)).value,
-        svc::TRUST_DECIDED_QUARANTINED
-    );
-    assert_eq!(
-        run(|later| r
-            .s
-            .trust_decide(&me, ticket, whole, Some("moved"), true, later))
-        .value,
-        svc::TRUST_DECIDED_SERVING
-    );
-    let stranger = TrustKeyRef {
-        counterparty: "nobody",
-        item: None,
-    };
-    assert_eq!(
-        run(|later| r.s.trust_decide(&me, ticket, stranger, None, true, later)).outcome,
-        Outcome::Refused
-    );
-    let s = run(|later| {
-        r.s.trust_decide(&caller("nowhere"), ticket, whole, None, true, later)
-    });
-    assert_eq!((s.outcome, s.error), (Outcome::Refused, NOT_ADMITTED));
-}
-
-#[test]
 fn trust_state_answers_the_counterparty_and_its_items_as_the_admin_list_does() {
     use crate::trust::book::Ruling;
     let r = rig();
@@ -797,17 +635,6 @@ fn a_durable_demotion_is_replayed_at_admit() {
         run(|l| fresh.trust_sight(&me, "cp", "anything", l)).value,
         svc::TRUST_QUARANTINED
     );
-}
-
-#[test]
-fn trust_due_answers_no_counterparty_as_the_clock_moves() {
-    let r = rig();
-    let me = caller("inst");
-    assert!(r.s.trust_due(&me).spans.is_empty());
-    r.clock.fetch_add(1_000_000, Ordering::SeqCst);
-    let s = r.s.trust_due(&me);
-    assert_eq!(s.outcome, Outcome::Ready);
-    assert!(s.spans.is_empty() && s.bytes.is_empty());
 }
 
 #[test]
@@ -2911,98 +2738,6 @@ async fn a_refused_mint_carries_the_presss_code_retry_and_reason() {
             }
         );
     }
-}
-
-#[test]
-fn trust_decision_authority_is_scoped_to_incarnation_ticket_counterparty_and_lifetime() {
-    use busbar_contract::{abi::mechanism::ticket::Ticket, services::TrustKeyRef};
-    let r = rig();
-    let me = caller("inst");
-    let clone = me.clone();
-    let replacement = caller("inst");
-    let ticket = Ticket {
-        slot: 9,
-        generation: 1,
-    };
-    let other_ticket = Ticket {
-        slot: 9,
-        generation: 2,
-    };
-    let key = TrustKeyRef {
-        counterparty: "cp",
-        item: None,
-    };
-    let decide = |who: &Caller, ticket, key| {
-        run(|later| r.s.trust_decide(who, ticket, key, Some("fp"), true, later))
-    };
-    run(|later| r.s.trust_sight(&me, "cp", "fp", later));
-    assert_eq!(decide(&me, ticket, key).error, NO_TRUST_DECISION_GRANT);
-    assert!(r
-        .s
-        .grant_trust_decision(
-            &me,
-            Ticket::NONE,
-            "cp",
-            crate::host_services::TrustDecisionAuthority::for_test()
-        )
-        .is_none());
-    assert!(r
-        .s
-        .grant_trust_decision(
-            &me,
-            ticket,
-            "foreign",
-            crate::host_services::TrustDecisionAuthority::for_test()
-        )
-        .is_none());
-    let grant =
-        r.s.grant_trust_decision(
-            &me,
-            ticket,
-            "cp",
-            crate::host_services::TrustDecisionAuthority::for_test(),
-        )
-        .expect("admin call owns this grant");
-    assert!(
-        r.s.grant_trust_decision(
-            &me,
-            ticket,
-            "cp",
-            crate::host_services::TrustDecisionAuthority::for_test()
-        )
-        .is_none(),
-        "cannot replace an outstanding grant"
-    );
-    assert_eq!(
-        decide(&replacement, ticket, key).error,
-        NO_TRUST_DECISION_GRANT
-    );
-    assert_eq!(
-        decide(&me, other_ticket, key).error,
-        NO_TRUST_DECISION_GRANT
-    );
-    assert_eq!(
-        decide(
-            &me,
-            ticket,
-            TrustKeyRef {
-                counterparty: "foreign",
-                item: None
-            }
-        )
-        .error,
-        NO_TRUST_DECISION_GRANT
-    );
-    assert_eq!(
-        r.s.trust_serves(&me, "cp", None, None).value,
-        svc::DISTRUST_NOT_APPROVED
-    );
-    assert_eq!(
-        decide(&clone, ticket, key).value,
-        svc::TRUST_DECIDED_SERVING
-    );
-    drop(grant);
-    assert_eq!(decide(&me, ticket, key).error, NO_TRUST_DECISION_GRANT);
 }
 
 /// A2-VERIFY-USE (review 2, item 2; S1-S2): the host's live re-check re-resolves a unit's

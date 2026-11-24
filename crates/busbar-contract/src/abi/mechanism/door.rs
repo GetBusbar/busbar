@@ -200,13 +200,6 @@ impl Door {
     }
 }
 
-/// [`MetricFamily::kind`]: a counter.
-pub const FAMILY_COUNTER: u8 = 0;
-/// [`MetricFamily::kind`]: a gauge.
-pub const FAMILY_GAUGE: u8 = 1;
-/// [`MetricFamily::kind`]: a histogram.
-pub const FAMILY_HISTOGRAM: u8 = 2;
-
 /// One metric family, declared ONCE in the Statement and validated at `open`; a per-call
 /// [`super::call::MetricEntry`] names it by index.
 #[repr(C)]
@@ -222,7 +215,7 @@ pub struct MetricFamily {
     pub label_keys: *const AbiStr,
     /// How many.
     pub label_keys_len: usize,
-    /// [`FAMILY_COUNTER`] | [`FAMILY_GAUGE`] | [`FAMILY_HISTOGRAM`].
+    /// Counter `0` | gauge `1` | histogram `2`.
     pub kind: u8,
     /// Alignment padding.
     pub _reserved: [u8; 7],
@@ -419,21 +412,8 @@ impl Statement {
     }
 }
 
-/// [`Statement::marks`]: at most one instance of the plugin may be configured.
-pub const MARK_ONE_INSTANCE: u64 = 1;
-/// [`Statement::marks`]: what the plugin holds is lost on restart (the memory store).
-pub const MARK_EPHEMERAL: u64 = 1 << 1;
-/// [`Statement::marks`]: the plugin answers the kind's catalog (what the build offers).
-pub const MARK_CATALOG: u64 = 1 << 2;
-/// [`Statement::marks`]: a call may block on slow I/O and is never run inline on a worker.
-pub const MARK_BLOCKS: u64 = 1 << 3;
-/// Every [`Statement::marks`] bit; any other bit refuses the load.
-pub const MARKS_KNOWN: u64 = MARK_ONE_INSTANCE | MARK_EPHEMERAL | MARK_CATALOG | MARK_BLOCKS;
-
 /// [`MarkWord::class`]: a hook word (a strategy word such as an ordering rule). EXCLUSIVE: two
 pub const MARK_WORD_HOOK: u32 = 1;
-/// [`MarkWord::class`]: the issued secret's alphabet: distinct ASCII graphic characters, each drawn
-pub const MARK_WORD_ISSUED_SECRET_ALPHABET: u32 = 7;
 
 /// One word mark: its class and the word.
 #[repr(C)]
@@ -516,15 +496,6 @@ pub struct Section {
     pub flags: u32,
     /// Alignment padding.
     pub _reserved: u32,
-}
-
-impl Section {
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self {
-        name: AbiStr::ZERO,
-        flags: 0,
-        _reserved: 0,
-    };
 }
 
 /// The head every kind's Statement tail leads with.

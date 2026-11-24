@@ -31,13 +31,10 @@ pub mod identity {
     ) -> RecordStoreResult<(Address, Secret<Vec<u8>>)> {
         owner::migration_denied(subject, reason, created_at)
     }
-    pub fn migration_authorizes(address: &Address) -> bool {
-        owner::migration_authorizes(address)
-    }
 }
 pub mod ledger {
     pub use crate::governance::persistence::ledger::{
-        migration_authorizes, migration_metering, migration_usage, METERING, USAGE,
+        migration_metering, migration_usage, METERING, USAGE,
     };
 }
 pub mod history {
@@ -60,9 +57,6 @@ pub mod history {
     }
     pub fn migration_audit_rows(owner: &str, record: &AuditRecord) -> Result<Rows, HistoryError> {
         crate::persistence::history::migration_audit_rows(owner, record)
-    }
-    pub fn migration_audit_authorizes(owner: &str, address: &Address) -> bool {
-        crate::persistence::history::migration_audit_authorizes(owner, address)
     }
 }
 pub mod scoped {

@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! What the host still reads of the old SDK: digests, the sealed spool cipher, secret bytes and
+//! What the host still reads of the old SDK: digests, secret bytes and
 //! their wipe, expiry counting, the recovery and plane record shapes, the
-//! inspection wire, the boundary guard, and the Statement helpers.
+//! inspection wire, and the Statement helpers.
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-pub mod aead;
-pub mod boundary;
 pub mod digest;
 pub mod door;
 pub mod expiry;

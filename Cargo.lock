@@ -421,7 +421,6 @@ dependencies = [
  "tikv-jemallocator",
  "time",
  "tracing",
- "windows-sys 0.61.2",
  "zeroize",
 ]
 

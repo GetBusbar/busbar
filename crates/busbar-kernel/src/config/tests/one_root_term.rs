@@ -400,6 +400,79 @@ fn a_word_tier_is_a_label_and_never_a_refusal() {
     );
 }
 
+/// Aikido 1074606979 (#106), on the path boot and every apply take: a section's
+/// `upstream_credentials` default is core's word, lifted off the plane's bag and judged at resolve.
+/// A word that names no mode (a typo of `connection`) is refused, never read as `own`. On a plane
+/// whose catalog serves no member (the agents and tools planes state no member path) any mode but
+/// `own` would be honoured by nothing, so it is refused: a caller's busbar key is never forwarded
+/// to a third-party agent. On a plane whose catalog serves members, `passthrough` is a feature.
+#[test]
+fn section_upstream_credentials_default_is_judged_at_resolve() {
+    const KEY: &str = "upstream_credentials";
+    let planes = [
+        provider_plane("agents", &[], &[]),
+        provider_plane("tools", &[], &[]),
+        provider_plane("dec", &["/models/*"], &[]),
+    ];
+    let resolve = |section: &str, mode: &str| {
+        let deploy = deploy_from_yaml_str(
+            &format!("{section}:\n  {KEY}: {mode}\n"),
+            &grammar(&["agents", "tools", "dec"]),
+        )
+        .expect("a section default is lifted off the plane's bag, never refused by the read");
+        resolve_quietly_with_provider_planes(&deploy, &std::collections::HashMap::new(), &planes)
+            .map(drop)
+            .map_err(|errors| errors.join("\n"))
+    };
+    let refused = |section: &str, mode: &str| {
+        resolve(section, mode)
+            .err()
+            .unwrap_or_else(|| panic!("`{section}.{KEY}: {mode}` must be refused"))
+    };
+
+    for section in ["agents", "tools"] {
+        for typo in ["conection", "borrowed"] {
+            let errors = refused(section, typo);
+            assert!(
+                errors.contains(&format!(
+                    "`{section}.{KEY}` must be `own`, `passthrough` or `connection`"
+                )),
+                "a section default that names no mode is refused: {errors}"
+            );
+        }
+        for mode in ["passthrough", "connection"] {
+            let errors = refused(section, mode);
+            assert!(
+                errors.contains(&format!("`{section}.{KEY}`"))
+                    && errors.contains("honoured by nothing"),
+                "on a plane no catalog serves, any mode but `own` is refused: {errors}"
+            );
+        }
+        resolve(section, "own")
+            .unwrap_or_else(|errors| panic!("`{section}.{KEY}: own` is accepted: {errors}"));
+    }
+
+    let errors = refused("dec", "conection");
+    assert!(
+        errors.contains(&format!(
+            "the reserved `dec.{KEY}:` all-dec default must be `own` or `passthrough`: \
+             unknown variant `conection`, expected `own` or `passthrough`"
+        )),
+        "a catalog plane's unknown default is refused by its catalog: {errors}"
+    );
+    assert!(
+        !errors.contains("honoured by nothing"),
+        "a catalog plane's default is the catalog's to judge: {errors}"
+    );
+    for mode in ["own", "passthrough"] {
+        resolve("dec", mode).unwrap_or_else(|errors| {
+            panic!(
+                "`dec.{KEY}: {mode}` is accepted on a plane whose catalog serves members: {errors}"
+            )
+        });
+    }
+}
+
 /// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
 /// `prompt_caching`; a pool member owns `reasoning`.

@@ -30,7 +30,6 @@ pub mod format_migration;
 pub mod import_target;
 pub mod journal;
 pub(crate) mod keys;
-pub mod lifecycle;
 pub mod observations;
 pub(crate) mod partition;
 pub mod record_ops;

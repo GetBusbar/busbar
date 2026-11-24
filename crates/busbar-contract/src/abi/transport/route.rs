@@ -5,8 +5,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::abi::host::service::AuthRef;
-use crate::abi::mechanism::call::AbiStr;
 use crate::grammar::{next_seg, one_level_under, segs_match, PathSeg, SegRef};
 
 /// `GET`.
@@ -49,85 +47,7 @@ pub const FIELD_PRESENT: u32 = 1;
 /// The field line is present and its value starts with the predicate's value.
 pub const FIELD_VALUE_PREFIX: u32 = 2;
 
-/// One field predicate of a route.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct FieldPredicate {
-    /// [`FIELD_PRESENT`] | [`FIELD_VALUE_PREFIX`].
-    pub op: u32,
-    /// Alignment padding.
-    pub _reserved: u32,
-    /// The field name, lower-case.
-    pub name: AbiStr,
-    /// The value prefix ([`FIELD_VALUE_PREFIX`]); absent otherwise.
-    pub value: AbiStr,
-}
-
-/// One route: which requests a guest-list line is for.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct RouteMatch {
-    /// The methods it admits, a set of `METHOD_*` bits.
-    pub methods: u32,
-    /// `PATH_*`.
-    pub path_form: u32,
-    /// The path, in its form's spelling.
-    pub path: AbiStr,
-    /// Its field predicates, all of which hold for a match.
-    pub fields: *const FieldPredicate,
-    /// How many.
-    pub fields_len: usize,
-    /// The claimant's own order: among ONE claimant's lines of equal precedence, the lower rung is
-    /// tried first (a plane's 1.5.5 dispatch ladder, reproduced). It never orders two claimants.
-    pub rung: u32,
-    /// Alignment padding.
-    pub _reserved: u32,
-}
-
-/// One line of an accepting transport's guest list, as the kernel lends it in `BeginIn::lines`.
-///
-/// THE DESIGN, Auth points and guest lists, items 3 and 4: the listener's transport matches a
-/// decoded head against `route`, in table order (the kernel's precedence order), calls the line's
-/// auth at `points` through [`op::AUTH_CALL`](crate::abi::host::service::op::AUTH_CALL) with
-/// `auth`, and hands the request in with `line`. A line whose auth is `none` has no points. A line
-/// with the body point holds the body up to `body_limit` bytes; over it the transport asks
-/// [`op::UNIT_REFUSE`](crate::abi::host::service::op::UNIT_REFUSE) with
-/// [`REFUSE_OVER_GATE`](crate::abi::host::service::REFUSE_OVER_GATE) before any verdict.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct LineEntry {
-    /// The line's id, as the kernel numbers it; never `LINE_NONE`.
-    pub line: u32,
-    /// The auth points the line's auth needs: `POINT_PEER` | `POINT_HEAD` | `POINT_HEAD_BODY`;
-    /// `0` for a line whose auth is `none`.
-    pub points: u32,
-    /// The line's auth handle, owner-scoped to this listener's transport.
-    pub auth: AuthRef,
-    /// The body bound at the body point (the size gate's limit); `0` without that point.
-    pub body_limit: u64,
-    /// Which requests the line is for.
-    pub route: RouteMatch,
-}
-
-/// HOW THE ROUTE ROW IS MADE: from [`RouteMatch::EMPTY`], its plain fields set
-impl RouteMatch {
-    /// Nothing stated: every string absent, every list empty, every number zero.
-    pub const EMPTY: RouteMatch = RouteMatch {
-        methods: 0,
-        path_form: 0,
-        path: AbiStr::ABSENT,
-        fields: std::ptr::null(),
-        fields_len: 0,
-        rung: 0,
-        _reserved: 0,
-    };
-
-    abi_lists! {
-        fields, fields_len: FieldPredicate => fields_ptr, with_fields, with_raw_fields;
-    }
-}
-
-/// A [`RouteMatch`] read into Rust: what the kernel orders and matches, and what
+/// A route read into Rust: what the kernel orders and matches, and what
 /// [`crate::abi::transport::check::check_route_view`] judges.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteView<'a> {

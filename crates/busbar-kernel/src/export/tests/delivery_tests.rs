@@ -12,8 +12,8 @@ use busbar_plugin_abi::export::{CUSTODY_ACCEPTED, CUSTODY_DURABLE, CUSTODY_INDEX
 use busbar_plugin_abi::fail::failed::{F_BUSY, F_LIMIT, F_UNAVAILABLE};
 
 use super::{
-    count_custody, custody_level_token, process_ids, Admit, Delivery, DeliveryIds, ExportBreaker,
-    Outcome, BREAKER_OPENS_AFTER, EXPORT_CUSTODY_TOTAL, RETRY_AFTER_CLAMP_S,
+    count_custody, custody_level_token, Admit, Delivery, DeliveryIds, ExportBreaker, Outcome,
+    BREAKER_OPENS_AFTER, EXPORT_CUSTODY_TOTAL, RETRY_AFTER_CLAMP_S,
 };
 
 /// Every delivery id is non-zero and distinct over a run, and 0 is skipped when the counter wraps.
@@ -27,13 +27,6 @@ fn delivery_ids_are_non_zero_and_distinct() {
         minted.len(),
         "{minted:?}"
     );
-
-    let process = process_ids().expect("the crypto backend seeds the counter");
-    let again = process_ids().expect("seeded once");
-    assert!(std::ptr::eq(process, again), "one process-wide counter");
-    let run: HashSet<u64> = (0..10_000).map(|_| process.mint()).collect();
-    assert_eq!(run.len(), 10_000);
-    assert!(!run.contains(&0));
 }
 
 /// A FAILED delivery is resent with the same id and `attempt` + 1; the first send is attempt 1.
