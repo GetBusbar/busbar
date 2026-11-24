@@ -2519,6 +2519,10 @@ mod model_cell_constructor_rule;
 mod metering_recovery_live_append_tests;
 
 #[cfg(test)]
+#[path = "tests/batch_retry_safety.rs"]
+mod batch_retry_safety;
+
+#[cfg(test)]
 #[path = "../tests/key_expires_at_tests.rs"]
 mod key_expires_at_tests;
 
