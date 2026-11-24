@@ -303,7 +303,7 @@ impl Calls for Plane {
         self.targets
             .lock()
             .unwrap()
-            .push((t.attempt, t.upstream.into(), t.model.into()));
+            .push((t.attempt, t.upstream.into(), t.member.into()));
         let items = self
             .upstream
             .lock()
@@ -337,7 +337,7 @@ impl Calls for Plane {
         self.targets
             .lock()
             .unwrap()
-            .push((t.attempt, t.upstream.into(), t.model.into()));
+            .push((t.attempt, t.upstream.into(), t.member.into()));
         play(&self.probe, sink);
         Ok(Live(Arc::clone(&self.dropped)))
     }
@@ -545,8 +545,8 @@ fn target() -> TargetIn<'static> {
     TargetIn {
         attempt: 1,
         flags: 0,
-        dialect: "chat",
-        model: "m",
+        protocol: "chat",
+        member: "m",
         base_path: "",
         upstream: "u",
         provider: "{}",
@@ -907,8 +907,8 @@ fn a_candidate_is_the_plane_s_target_with_its_params() {
     let seen = candidate("openai").with_target(2, "chat", "m", |t| {
         (
             t.attempt,
-            t.dialect.to_string(),
-            t.model.to_string(),
+            t.protocol.to_string(),
+            t.member.to_string(),
             t.base_path.to_string(),
             t.upstream.to_string(),
             t.provider.to_string(),

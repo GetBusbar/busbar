@@ -317,8 +317,8 @@ impl Candidate {
         f(&TargetIn {
             attempt,
             flags: self.flags,
-            dialect,
-            model: wire_name,
+            protocol: dialect,
+            member: wire_name,
             base_path: &self.base_path,
             upstream: &self.upstream,
             provider: &self.provider,
