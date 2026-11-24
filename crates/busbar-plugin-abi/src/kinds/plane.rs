@@ -664,7 +664,7 @@ crate::kind! {
             PUSH_REF = 0x0167;
             /// DATA-PUSH-HELD-TARGET: set or delete a held push target (PushTargetRec + nested); also core's answer
             /// record for it in P_PUSH (PushAns + TEXT). A call record, numbered from the interface move's tag table.
-            PUSH_TARGET = 0x01CE;
+            PUSH_TARGET = 0x0200;
             /// per-session timer (keepalives, protocol timeouts).
             WAKE_AT = 0x0113;
             /// `render` inputs: REFUSAL (RefusalRec + text) and CAT_MEMBER* (the catalog members core shows).
