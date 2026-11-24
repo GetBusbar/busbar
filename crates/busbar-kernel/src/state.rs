@@ -878,6 +878,29 @@ impl App {
     pub fn issuer(&self) -> Option<&crate::issuer::seam::IssuerHandle> {
         self.issuer.as_ref()
     }
+
+    /// The governed key this generation's `role_bindings.<module>` binds for the principal `id`
+    /// asserting `roles` (in the order asserted), exactly as
+    /// [`crate::governance::synthesize_bound_key`] writes it (no display name: the key's name is
+    /// `id`); `None` when the bindings grant that principal nothing. `roles` is called once per
+    /// pass over the roles and must yield the same roles each time.
+    pub(crate) fn bound_key<'r, I>(
+        &self,
+        module: &str,
+        id: &str,
+        roles: impl Fn() -> I,
+    ) -> Option<Arc<busbar_contract::records::VirtualKey>>
+    where
+        I: Iterator<Item = &'r str>,
+    {
+        let principal = crate::auth::Principal {
+            id: id.into(),
+            name: None,
+            roles: roles().map(String::from).collect(),
+            ttl_secs: None,
+        };
+        crate::governance::synthesize_bound_key(module, &principal, &self.role_bindings)
+    }
 }
 
 impl App {
@@ -1540,3 +1563,11 @@ mod app_parts_tests;
 #[cfg(test)]
 #[path = "tests/wait_for_commit_flag.rs"]
 mod wait_for_commit_flag;
+
+#[cfg(test)]
+#[path = "tests/bound_key_tests.rs"]
+mod bound_key_tests;
+
+#[cfg(test)]
+#[path = "tests/admission_reload_race.rs"]
+mod admission_reload_race;
