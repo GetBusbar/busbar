@@ -501,8 +501,9 @@ async fn every_cell_of_every_edge_row_reads_as_before() {
 }
 
 /// The up-front charge (designer condition 2): a request that cannot pay for its kept lines is
-/// refused `DataRefused::Capacity` (the reason each view gave; no refusal-table row, so the data
-/// route ends the request unanswered, as before) before any judge decodes its token, so it is
+/// refused `DataRefused::UnpaidCredentials` (its own reason, told apart from every other
+/// capacity failure; no refusal-table row, so the data route ends the request unanswered, as the
+/// views' `Capacity` did) before any judge decodes its token, so it is
 /// not a cheaper way to make the engine work (the decode count is core-speed/enforce's).
 #[tokio::test(flavor = "current_thread")]
 async fn a_request_that_cannot_pay_for_its_lines_is_refused_before_any_decode() {
@@ -528,9 +529,9 @@ async fn a_request_that_cannot_pay_for_its_lines_is_refused_before_any_decode() 
         .await
         .map(drop)
         .map_err(|failed| failed.reason());
-    assert_eq!(judged, Err(DataRefused::Capacity));
+    assert_eq!(judged, Err(DataRefused::UnpaidCredentials));
     assert_eq!(
-        DataRefused::Capacity.refusal(true),
+        DataRefused::UnpaidCredentials.refusal(true),
         None,
         "no refusal-table row: the request is ended unanswered, as each view's refusal was"
     );
