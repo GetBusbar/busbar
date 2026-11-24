@@ -26,10 +26,18 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     let operator = crate::distribution::rig::native_admin::bind_operator(
         &crate::root::test_plugins::trusted_config(&directory),
     );
+    // The deployment is started from config files on disk: a group change builds its configuration
+    // generation from that disk base (an ephemeral root refuses it, BUSBAR-8105). So the files
+    // state what the boot would otherwise fill in: the plaintext `listen` posture, the anonymous
+    // data chain (an empty chain is refused when a write rebuilds it) and the plugin policy.
     let mut document = json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
+        "plugins": crate::root::test_plugins::config_document(
+            &crate::root::test_plugins::trusted_config(&directory),
+        ),
         "advanced": {  },
         "identity-providers": {},
     });
@@ -56,12 +64,28 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     document["pools"] = json::json!({"models": { "test-model": { "provider": "test-provider" } }, "pa": { "members": [{ "model": "test-model" }] }});
     // The deployment's own request-body limit (the typed body-limit contract below).
     document["limits"] = json::json!({ "request_body_max_bytes": busbar_kernel::config::REQUEST_BODY_MAX_BYTES_FLOOR });
+    let config_path = directory.join("config.json");
+    std::fs::write(
+        &config_path,
+        json::to_vec_pretty(&document).expect("serialize the base configuration"),
+    )
+    .expect("write the base configuration");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(
+        &providers_path,
+        json::to_vec_pretty(&json::json!({
+            "test-provider": { "protocol": protocol, "base_url": "http://127.0.0.1:1" },
+        }))
+        .expect("serialize the provider definitions"),
+    )
+    .expect("write the provider definitions");
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
         )
-        .providers(definitions),
+        .providers(definitions)
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     // The served App handle, published once the deployment serves: the observer swaps it.
