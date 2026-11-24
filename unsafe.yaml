@@ -68,7 +68,6 @@ interim:
   crates/busbar-contract/src/abi/sdk/tests/store_conditional_tests.rs: { tokens: 3, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/sdk/wipe.rs: { tokens: 3, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/shared.rs: { tokens: 5, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
-  crates/busbar-contract/src/abi/transport/check.rs: { tokens: 13, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/lib.rs: { tokens: 1, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
   crates/busbar-contract/src/persistence/archive.rs: { tokens: 1, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
   crates/busbar-contract/src/persistence/archive/spool.rs: { tokens: 5, by: "PLATFORMS OQ-5 (the Windows owner-DACL create; the unix half is rustix)" }
