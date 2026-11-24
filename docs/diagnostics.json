@@ -3504,6 +3504,18 @@
     "retired": false
   },
   {
+    "code": "BUSBAR-8034",
+    "number": 8034,
+    "class": "governance",
+    "slug": "money-result-refused",
+    "title": "A money step at a unit's end was refused and its money was not carried",
+    "severity": "actionable",
+    "summary": "A money step at the end of a governed unit (a native ordinary terminal transfer, a startup-cancel refund or a boot flush) answered an error. Its money was NOT carried: nothing was charged or refunded by that step, the unit stays installed and the step is retried. Every refusal is counted in busbar_money_results_refused_total{site}, labelled by the site that made the step, and the log line names the site and the unit.",
+    "action": "The log line names the site and the unit. A single refusal is retried and needs no action. A sustained rate of busbar_money_results_refused_total means the store or the ledger refuses the write: see the store's own diagnostics.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
     "code": "BUSBAR-8101",
     "number": 8101,
     "class": "governance",
