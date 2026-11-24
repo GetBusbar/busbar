@@ -458,6 +458,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Journal segments whose damaged remainder boot recovery moved into a quarantine file",
     ),
     row(
+        RECOVERY_ADOPTION_HELD_TOTAL,
+        Counter,
+        &[],
+        None,
+        "Operations of a permanently retired writer that boot adoption held for an operator instead of posting, because the ledger receipt is absent and every ledger cell they write already holds a row",
+    ),
+    row(
         AUDIT_STAGE_FAILURES_TOTAL,
         Counter,
         &[],
