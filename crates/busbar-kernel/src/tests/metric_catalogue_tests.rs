@@ -95,7 +95,6 @@ busbar_plugin_inspect_slot_held_seconds gauge [] seconds -\n\
 busbar_plugin_label_refused_total counter [] - -\n\
 busbar_plugin_request_headers_truncated_total counter [] - -\n\
 busbar_plugin_response_headers_rejected_total counter [] - -\n\
-busbar_plugin_text_cut_total counter [field,plugin] - -\n\
 busbar_rate_card_history_alarms_total counter [] - -\n\
 busbar_recovery_adoption_held_operations gauge [] count -\n\
 busbar_recovery_adoption_held_total counter [] - -\n\
