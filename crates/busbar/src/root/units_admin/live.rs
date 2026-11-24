@@ -610,7 +610,6 @@ pub(crate) async fn audit_stream(
     stall: Duration,
     drain: Option<watch::Receiver<ShutdownIntent>>,
 ) -> Response {
-    let _ = principal;
     let invalid = |what: &str| {
         refused(
             400,
@@ -694,12 +693,16 @@ pub(crate) async fn audit_stream(
             return audit_restart(&start, &scope);
         }
         Some(None) => {
+            // A forged or edited id is counted and audited as `GET /audit` does a cursor.
+            if let Some(key) = last.as_deref() {
+                AuditPosition::note_refused(key, &scope, principal);
+            }
             return refused(
                 400,
                 Some("malformed_cursor"),
                 "the `Last-Event-ID` is not an audit position",
                 &json::json!({}),
-            )
+            );
         }
         Some(Some(at)) if at.chain != chain => {
             return refused(

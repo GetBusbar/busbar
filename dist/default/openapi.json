@@ -11289,6 +11289,13 @@
         },
         "noun": "config"
       },
+      "config.signing_key_refused": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "config"
+      },
       "config.tls_trust_anchor": {
         "data_schema": {
           "additionalProperties": true,

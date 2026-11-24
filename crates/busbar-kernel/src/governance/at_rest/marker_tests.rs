@@ -44,7 +44,7 @@ async fn removing_or_replacing_the_signing_key_with_sealed_state_is_refused() {
             .admit(candidate.as_ref())
             .await
             .expect_err(&format!("the signing key {what} while state rests on it"));
-        assert!(refusal.contains("BUSBAR-8032"), "{refusal}");
+        assert!(refusal.contains("BUSBAR-8040"), "{refusal}");
         assert!(refusal.contains("signing_keys_verify_only"), "{refusal}");
         assert!(
             !refusal.contains(&config_kids(Some(&old))[0]),

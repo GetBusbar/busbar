@@ -1,0 +1,19 @@
+---
+title: "BUSBAR-8040: auth.signing_key cannot be removed or replaced while state is sealed under it (refused)"
+description: "What Busbar error BUSBAR-8040 means, why it happens, and how to fix it."
+slug: docs/1.6/errors/BUSBAR-8040
+---
+
+**Area:** Governance & cost (8xxx) · **Severity:** actionable · **Since:** 1.6.0
+
+## What it means
+
+A configuration (a reload, an admin apply, or a boot) removes auth.signing_key, or replaces it without naming the old key as previous, while the store records that state is sealed under the at-rest key derived from the key in use (recoverable credentials and the other rows core seals under that key). Applying it would leave that state unopenable, so it is refused: on a reload or an admin apply the running configuration and its keys are unchanged, and at boot the node refuses to start rather than serving requests that would each fail. The decision is made once, from one marker row the store keeps, never by reading the sealed rows. The refusal is audited as config.signing_key_refused. Audit cursors alone never cause it.
+
+## How to fix it
+
+Rotate instead of removing or replacing: set the new key as auth.signing_key and list the old key first in auth.signing_keys_verify_only, apply it so the sealed state is re-sealed under the new key, then remove the old key from auth.signing_keys_verify_only. A store whose state was sealed under a key keeps needing a signing key: it cannot go back to running with none.
+
+---
+
+[All error codes](/docs/1.6/errors/) · This page is generated from the Busbar source; do not edit it by hand.

@@ -13,7 +13,7 @@
 //! - A config is admitted only when every id the row names is opened by its keys: the signing
 //!   key's own, or the previous key (the first of `auth.signing_keys_verify_only`). Removing the
 //!   signing key, or replacing it without naming the old one as previous, is refused with
-//!   BUSBAR-8032 and the running keys stay as they are.
+//!   BUSBAR-8040 and the running keys stay as they are.
 //! - Audit cursors are not state: they never write or block on this row.
 
 use std::sync::Arc;
@@ -46,9 +46,19 @@ pub fn config_kids(keys: Option<&crate::governance::SigningKeys>) -> Vec<String>
 /// marker names `marked` exactly when it opens every one of them. The refusal text is fixed core
 /// text (no key, no id).
 pub fn judge(marked: &[String], held: &[String]) -> Result<(), String> {
-    let _ = (marked, held);
-    Ok(())
+    if marked.iter().all(|kid| held.contains(kid)) {
+        return Ok(());
+    }
+    Err(REFUSAL.to_owned())
 }
+
+/// The refusal (BUSBAR-8040 `signing-key-in-use`) and its remedy.
+pub const REFUSAL: &str = "BUSBAR-8040 signing-key-in-use: this configuration removes \
+     auth.signing_key, or replaces it without naming the old key as previous, while state in the \
+     store is sealed under the at-rest key derived from the key in use; it is refused and the \
+     running keys are unchanged. Rotate instead: set the new key as auth.signing_key with the old \
+     key first in auth.signing_keys_verify_only, apply it so the sealed state is re-sealed under \
+     the new key, then remove the old key";
 
 fn encode(kids: &[String]) -> Vec<u8> {
     kids.join(",").into_bytes()
@@ -97,7 +107,7 @@ impl AtRestMarker {
     }
 
     /// Admit `keys` (the candidate config's resolved signing keys) over this store: one read of the
-    /// marker and [`judge`]. A refusal is logged as BUSBAR-8032 and audited once, and is the error
+    /// marker and [`judge`]. A refusal is logged as BUSBAR-8040 and audited once, and is the error
     /// the apply (or the boot) answers with.
     pub async fn admit(&self, keys: Option<&crate::governance::SigningKeys>) -> Result<(), String> {
         let marked = self.marked().await?;
@@ -153,8 +163,23 @@ impl AtRestMarker {
 
 /// The refusal's log line and its one audit row.
 fn refused(removed: bool) {
-    let _ = removed;
+    let change = if removed { "removed" } else { "replaced" };
+    crate::diagnostics::diag_error!(
+        crate::diagnostics::SIGNING_KEY_IN_USE,
+        change,
+        "{}",
+        REFUSAL
+    );
+    crate::audit_ring::AUDIT.record_by(
+        REFUSED_ACTION,
+        change,
+        crate::audit_ring::OUTCOME_REJECTED,
+        "busbar",
+    );
 }
+
+/// The audit action of a refused signing-key change.
+pub const REFUSED_ACTION: &str = "config.signing_key_refused";
 
 #[cfg(test)]
 #[path = "marker_tests.rs"]

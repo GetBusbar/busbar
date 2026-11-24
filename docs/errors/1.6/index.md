@@ -349,6 +349,7 @@ The thousands digit is the area.
 | [BUSBAR-8032](/docs/1.6/errors/BUSBAR-8032/) | A fleet cap bucket is refused for this window (pre-release record or invalid unit list) | 1.6.0 |
 | [BUSBAR-8033](/docs/1.6/errors/BUSBAR-8033/) | A ledger total read below zero — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8034](/docs/1.6/errors/BUSBAR-8034/) | A money step at a unit's end was refused and its money was not carried | 1.6.0 |
+| [BUSBAR-8040](/docs/1.6/errors/BUSBAR-8040/) | auth.signing_key cannot be removed or replaced while state is sealed under it (refused) | 1.6.0 |
 | [BUSBAR-8101](/docs/1.6/errors/BUSBAR-8101/) | The admin resource named in the request does not exist | 1.6.0 |
 | [BUSBAR-8102](/docs/1.6/errors/BUSBAR-8102/) | The admin request carries no valid admin credential | 1.6.0 |
 | [BUSBAR-8103](/docs/1.6/errors/BUSBAR-8103/) | The admin path does not take this HTTP method | 1.6.0 |
