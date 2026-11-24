@@ -768,7 +768,7 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
         "MOCK_CA_PEM_JSON".into(),
         sonic_rs::to_string(&mock.cert_pem).unwrap_or_default(),
     );
-    vars.insert("WORK".into(), work_var(work));
+    vars.insert("WORK".into(), work_var(&work));
     // The far ends' own variables (`far-ends.yaml`), the signing key's included.
     vars.extend(mock.vars.iter().cloned());
     vars.insert("ADMIN_BEARER_SHA256".into(), sha256_hex(&bearer));
