@@ -14,7 +14,7 @@ fn local_framer_catalog_names_the_emitted_context_and_health_disposition() {
         "{} is still emitted",
         diagnostic.banner()
     );
-    assert!(diagnostic.summary.contains("pool") && diagnostic.summary.contains("member"));
+    assert!(diagnostic.summary.contains("member set") && diagnostic.summary.contains("member,"));
     assert!(diagnostic.summary.contains("before any answer"));
     assert!(diagnostic
         .summary

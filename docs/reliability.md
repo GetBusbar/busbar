@@ -139,7 +139,7 @@ To mint a key for the search team, bind it to the `search-team` group declared a
 
 ```bash
 curl -s -X POST http://localhost:8081/api/v1/admin/keys \
-  -H "Authorization: Bearer $BUSBAR_ADMIN_TOKEN" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
         "name": "team-search",
