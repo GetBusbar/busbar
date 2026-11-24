@@ -679,6 +679,14 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         None,
         "Build identity: always 1, labelled with the running version",
     ),
+    // SEC-01: passthrough refused at use.
+    row(
+        PASSTHROUGH_REFUSED_TOTAL,
+        Counter,
+        &["lock"],
+        None,
+        "Attempts refused before dialling because they would relay the caller's credential (upstream_credentials: passthrough), by lock: plane (the plane does not admit passthrough) or credential (the credential is Busbar's own, or was not judged foreign)",
+    ),
 ];
 
 /// The families a plane stating `stated` (its `PlaneDeclaration::metric_labels` pairs) may carry

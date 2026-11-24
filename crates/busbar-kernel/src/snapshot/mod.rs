@@ -459,6 +459,9 @@ pub fn usage_tap_fault(protocol: &str, reason: &'static str) {
 
 pub const ADMISSION_DENIED_TOTAL: &str = "busbar_admission_denied_total";
 
+/// SEC-01: passthrough attempts refused at use, by the lock that refused them (`plane`, `credential`).
+pub const PASSTHROUGH_REFUSED_TOTAL: &str = "busbar_passthrough_refused_total";
+
 pub const METERING_PENDING_COALESCED_TOTAL: &str = "busbar_metering_pending_coalesced_total";
 
 pub const PLUGIN_REQUEST_HEADERS_TRUNCATED_TOTAL: &str =
