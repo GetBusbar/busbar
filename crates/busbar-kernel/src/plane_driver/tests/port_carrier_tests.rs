@@ -2935,8 +2935,8 @@ fn walk_failure_after_the_response(
     let mut placed = Placed::new(plane);
     placed.walk = walk;
     placed.body = body;
-    let call = place(placed);
-    let ran = call.ran.expect("the session ends in-session");
+    let mut call = place(placed);
+    let ran = call.ran.take().expect("the session ends in-session");
     assert_eq!(call.log.last(), Some(&(FROM_CORE, 0, P_ENDING)));
     assert_eq!(call.endings_told, [ending_bytes(reason)], "told once, why");
     assert!(
@@ -3048,8 +3048,8 @@ fn answer_first_an_output_gate_refusal_after_the_response_ends_in_session_and_is
     let mut plane = answered_first(vec![vec![It::Forward]]);
     plane.ending = true;
     let gate = GateAfterAnswer::default();
-    let call = place_on(Placed::new(plane), &gate);
-    let ran = call.ran.expect("the session ends in-session");
+    let mut call = place_on(Placed::new(plane), &gate);
+    let ran = call.ran.take().expect("the session ends in-session");
     assert_eq!(
         call.sent,
         [(0, "/calls".to_owned())],

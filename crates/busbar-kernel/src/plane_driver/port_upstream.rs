@@ -1123,7 +1123,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     // The wants the later members are walked under, once a walk-continuing failure raised a need.
     let mut raised: Option<Wants> = None;
     routed(effects, None);
-    loop {
+    'attempts: loop {
         let Some(member) = members.next(raised.as_ref().unwrap_or(wants)).await else {
             return Ok(Attempted::Exhausted {
                 attempts,
@@ -1205,7 +1205,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                     .is_some_and(|a| a.verdict == ATT_DECLINE)
                 {
                     members.declined(&member);
-                    continue;
+                    continue 'attempts;
                 }
                 let exchange = exchange_zero(answer.exchanges)?;
                 // The attempt's exchange 0 a datagram leg (§12.13): it is dialled through the media rendezvous, never
@@ -1239,7 +1239,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                         }
                     }
                     members.failed(&member, &unsent);
-                    continue;
+                    continue 'attempts;
                 };
                 task.answered_attempt()?;
                 routed(effects, Some(&*member.upstream));
