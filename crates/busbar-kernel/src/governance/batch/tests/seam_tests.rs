@@ -290,13 +290,12 @@ async fn the_fold_of_the_tails_the_seam_built_equals_the_cells_and_meters_today_
         "the key's, the group's and the pool's buckets"
     );
     let before = BTreeMap::new();
-    let admission = only(capture.take(), TailEvent::Alone);
-    assert_eq!(
-        build::fee_count(&admission, one.cells[0].0.as_str(), one.cells[0].1),
-        1,
-        "the admission's fee"
+    // Designer ruling (M10-RT-FINDINGS B): the admission's charge is in memory only; it rides
+    // the unit's ONE end tail, netted with every refund and release of the unit.
+    assert!(
+        capture.take().is_empty(),
+        "an admission builds no tail before its unit ends"
     );
-    tails.push(admission);
     let _ = r
         .money
         .checkpoint(&ctx(1), &[micros(0, 1_500_000), micros(1, 1)]);
@@ -306,6 +305,11 @@ async fn the_fold_of_the_tails_the_seam_built_equals_the_cells_and_meters_today_
     );
     r.money.settle_end(UnitKey::new(1), 200);
     let tail = only(capture.take(), TailEvent::UnitEnd { unit: 1 });
+    assert_eq!(
+        build::fee_count(&tail, one.cells[0].0.as_str(), one.cells[0].1),
+        1,
+        "the admission's fee, carried by its end"
+    );
     ends.push((
         1,
         tail.clone(),
@@ -315,71 +319,76 @@ async fn the_fold_of_the_tails_the_seam_built_equals_the_cells_and_meters_today_
 
     // Unit 2: admitted, its far end dialled, answered 502: the fee is refunded, the request kept.
     admit(&r, 2, "", LANE, flat.clone());
-    tails.push(only(capture.take(), TailEvent::Alone));
+    assert!(capture.take().is_empty(), "in memory only");
     r.money.settle_end_as(UnitKey::new(2), end(502, false));
     let tail = only(capture.take(), TailEvent::UnitEnd { unit: 2 });
     for (bucket, window) in &one.cells {
         assert_eq!(
             build::fee_count(&tail, bucket.as_str(), *window),
-            -1,
-            "refunded"
+            0,
+            "charged and refunded in ONE tail: net zero"
         );
-    }
-    ends.push((2, tail.clone(), BTreeMap::new()));
-    tails.push(tail);
-
-    // Unit 3: refused after admission with nothing spent: its request released, its fee refunded.
-    admit(&r, 3, "", LANE, flat.clone());
-    tails.push(only(capture.take(), TailEvent::Alone));
-    r.money.settle_end_as(UnitKey::new(3), end(403, true));
-    let tail = only(capture.take(), TailEvent::UnitEnd { unit: 3 });
-    for (bucket, window) in &one.cells {
         let requests = CellKey {
             bucket: String::from(bucket.as_str()),
             window: *window,
             segment: Segment::Requests,
         };
         assert!(
-            tail.cells().any(|(key, n)| *key == requests && *n == -1),
-            "the request released"
+            tail.cells().any(|(key, n)| *key == requests && *n == 1),
+            "the request is kept"
         );
     }
-    ends.push((3, tail.clone(), BTreeMap::new()));
+    ends.push((2, tail.clone(), BTreeMap::new()));
     tails.push(tail);
+
+    // Unit 3: refused after admission with nothing spent: its request released, its fee refunded.
+    // Net at its end: the request and the fee it was charged come back in the same step, so the
+    // unit moves nothing and builds no tail at all (a crash at any point bills nothing).
+    admit(&r, 3, "", LANE, flat.clone());
+    assert!(capture.take().is_empty(), "in memory only");
+    r.money.settle_end_as(UnitKey::new(3), end(403, true));
+    assert!(
+        capture.take().is_empty(),
+        "released and refunded at its end: net nothing, no tail"
+    );
 
     // Unit 4: a plane-fee unit: its fee is a `per_request` unit on the plane's fee lane; the plane
     // reported the fee unit, so it is kept, and usage.
     let set = plane_set();
     let four = admit(&r, 4, &set, &set, plane());
     assert!(four.fee_lane().is_some(), "the plane's fee lane");
-    let admission = only(capture.take(), TailEvent::Alone);
-    assert_eq!(
-        build::fee_count(&admission, four.cells[0].0.as_str(), four.cells[0].1),
-        1
-    );
-    tails.push(admission);
+    assert!(capture.take().is_empty(), "in memory only");
     let _ = r
         .money
         .checkpoint(&ctx(4), &[whole(0, 2), whole(FEE_CLASS, 1)]);
     r.money.settle_end(UnitKey::new(4), 200);
     let tail = only(capture.take(), TailEvent::UnitEnd { unit: 4 });
+    assert_eq!(
+        build::fee_count(&tail, four.cells[0].0.as_str(), four.cells[0].1),
+        1,
+        "the plane fee unit, carried by its end"
+    );
     ends.push((4, tail.clone(), counts(&[("widgets", "2")])));
     tails.push(tail);
 
     // Unit 5: a plane-fee unit that reported no fee unit: its plane fee unit is given back.
     admit(&r, 5, &set, &set, plane());
-    tails.push(only(capture.take(), TailEvent::Alone));
+    assert!(capture.take().is_empty(), "in memory only");
     r.money.settle_end(UnitKey::new(5), 200);
     let tail = only(capture.take(), TailEvent::UnitEnd { unit: 5 });
     for (bucket, window) in &four.cells {
-        assert_eq!(build::fee_count(&tail, bucket.as_str(), *window), -1);
+        assert_eq!(
+            build::fee_count(&tail, bucket.as_str(), *window),
+            0,
+            "charged and given back in ONE tail"
+        );
     }
     ends.push((5, tail.clone(), BTreeMap::new()));
     tails.push(tail);
 
     // Unit 6: a held session with three cumulative reports; the end bills the last, once.
     admit(&r, 6, "", LANE, flat.clone());
-    tails.push(only(capture.take(), TailEvent::Alone));
+    assert!(capture.take().is_empty(), "in memory only");
     r.money.session_opened(&ctx(6)).expect("a session");
     let quiet = held(&r.g, &buckets);
     let reports = [1_000_000u64, 2_500_000, 4_000_000];
@@ -422,11 +431,19 @@ async fn the_fold_of_the_tails_the_seam_built_equals_the_cells_and_meters_today_
     }
     ends.push((6, tail.clone(), counts(&[("widgets", "4")])));
     tails.push(tail);
+    // The unit finishes at its settlement: the admission's net charge rides that tail.
     r.money.settle_end(UnitKey::new(6), 200);
-    assert!(
-        capture.take().is_empty(),
-        "the settled session moves nothing more"
+    let settled = only(capture.take(), TailEvent::UnitEnd { unit: 6 });
+    assert_eq!(
+        build::fee_count(&settled, one.cells[0].0.as_str(), one.cells[0].1),
+        1,
+        "the session's fee, carried when its unit finishes"
     );
+    assert!(
+        build::unit_counts(&settled).is_empty(),
+        "no usage: the session end billed it"
+    );
+    tails.push(settled);
 
     // Unit 7: counts served in another dated rate era, outside any unit end: a tail of its own.
     let other = RawRateEra::entry(7, EntryId([3; 12]));
@@ -501,7 +518,11 @@ async fn a_clamped_refund_or_release_emits_what_was_applied_nothing() {
     r.money.settle_end_as(UnitKey::new(1), end(503, false));
     let refunded = only(capture.take(), TailEvent::UnitEnd { unit: 1 });
     for (bucket, window) in &charge.cells {
-        assert_eq!(build::fee_count(&refunded, bucket.as_str(), *window), -1);
+        assert_eq!(
+            build::fee_count(&refunded, bucket.as_str(), *window),
+            0,
+            "charged and refunded in its ONE end tail"
+        );
     }
 
     // The fee is already back: a second refund changes no cell, and its tail is nothing.
@@ -524,6 +545,81 @@ async fn a_clamped_refund_or_release_emits_what_was_applied_nothing() {
     r.g.release_request(&charge);
     assert_eq!(held(&r.g, &buckets), before, "the release clamped");
     assert!(capture.take().is_empty(), "a clamped release emits nothing");
+}
+
+/// DESIGNER RULING (M10-RT-FINDINGS point B): a unit's tail is appended when it FINISHES and
+/// carries its NET result; the admission-time fee is in memory only. A request admitted with a fee
+/// that ends refused (502: fee refunded, request kept) builds exactly ONE tail, at its end, whose
+/// fee nets to zero: no positive fee tail ever reaches the outbox. Nothing at all is built between
+/// its admission and its end, so a crash there loses the fee accrual (memory only) and never bills
+/// it. A request refused unspent (403: request released and fee refunded) nets to nothing and
+/// builds no tail.
+#[tokio::test]
+async fn a_request_admitted_with_a_fee_that_ends_refused_emits_one_net_tail_and_nothing_before() {
+    let r = rig().await;
+    let capture = seam::capture();
+    let charge = admit(&r, 1, "", LANE, FeeRefund::CallerStatus);
+    let buckets = buckets_of(&charge);
+    let before = BTreeMap::new();
+    assert!(
+        capture.take().is_empty(),
+        "admitted, not ended: nothing to seal, so a crash here bills no fee"
+    );
+    assert!(
+        build::fee_count(
+            &tails_of(&r.g, &buckets),
+            charge.cells[0].0.as_str(),
+            charge.cells[0].1
+        ) > 0,
+        "the fee is charged in memory (admission limits see it)"
+    );
+    r.money.settle_end_as(UnitKey::new(1), end(502, false));
+    let built = capture.take();
+    assert_eq!(built.len(), 1, "ONE tail for the whole unit: {built:?}");
+    let tail = only(built, TailEvent::UnitEnd { unit: 1 });
+    for (bucket, window) in &charge.cells {
+        assert_eq!(
+            build::fee_count(&tail, bucket.as_str(), *window),
+            0,
+            "the fee nets to zero in that one tail"
+        );
+        let requests = CellKey {
+            bucket: String::from(bucket.as_str()),
+            window: *window,
+            segment: Segment::Requests,
+        };
+        assert!(
+            tail.cells().any(|(key, n)| *key == requests && *n == 1),
+            "the request is kept"
+        );
+    }
+    let folded: BTreeMap<CellKey, i128> = fold(std::iter::once(&tail))
+        .expect("folds")
+        .cells()
+        .map(|(k, n)| (k.clone(), n))
+        .collect();
+    assert_eq!(
+        folded,
+        moved(&before, &held(&r.g, &buckets)),
+        "the one tail is the unit's net effect on the cells"
+    );
+
+    admit(&r, 2, "", LANE, FeeRefund::CallerStatus);
+    assert!(capture.take().is_empty(), "in memory only");
+    r.money.settle_end_as(UnitKey::new(2), end(403, true));
+    assert!(
+        capture.take().is_empty(),
+        "refused unspent: released and refunded at its end, net nothing, no tail"
+    );
+}
+
+/// The cells `buckets` hold now, as one tail (for reading the in-memory fee with `fee_count`).
+fn tails_of(g: &GovState, buckets: &BTreeSet<String>) -> MoneyTail {
+    let mut tail = MoneyTail::new();
+    for (key, n) in held(g, buckets) {
+        tail.add_cell(key, n).expect("a cell");
+    }
+    tail
 }
 
 #[tokio::test]
