@@ -18,6 +18,9 @@ pub enum NativeAdmissionError {
     Declaration,
     StorageCapacity,
     SelectedTerminalRequired,
+    /// A selected unit declares a session class its own request's rate card cannot price on the
+    /// lane session usage is filed on: refused before any money is held, never served unpriced.
+    SelectedSessionUnpriced,
     Custody(busbar_contract::records::RecordStoreError),
 }
 
