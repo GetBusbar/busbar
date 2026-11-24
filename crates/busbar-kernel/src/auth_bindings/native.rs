@@ -7,17 +7,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_contract::config::UpstreamCreds;
 use busbar_contract::conn::OwnedHead;
 use busbar_contract::dest::DestinationId;
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::auth::{
-    FB_NEEDS_BODY_HASH, STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE,
+    FB_NEEDS_BODY_HASH, FB_PASSTHROUGH, STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE,
 };
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_ports::auth::{AuthPort, FrameIn, FrameOut, OutboundAnswer, UpstreamIn};
 use busbar_ports::{CallCx, PortError};
 
+use super::caller_source::{presented, UpstreamCredentialSource};
 use super::OwnedUpstreamIn;
 use crate::audit_ring::{OUTCOME_APPLIED, OUTCOME_DEGRADED, OUTCOME_REJECTED};
 use crate::custody::{CredCache, CredGet, CredKey, CredOutcome, CredentialCache, CONFIRM_AFTER};
@@ -40,7 +40,9 @@ pub struct NativeBindingSpec {
     pub auth_instance: u64,
     pub credential_namespace: u64,
     pub style_flags: u64,
-    pub mode: UpstreamCreds,
+    /// The member's ONE upstream credential source, fixed at assembly (BYOK-MODEL): what [`NativeBinding::credential`]
+    /// matches on.
+    pub source: super::caller_source::UpstreamCredentialSource,
     pub cache_max_s: Option<u32>,
 }
 
@@ -257,8 +259,20 @@ impl NativeBinding {
         cache: Arc<CredCache>,
         report: &'static dyn Report,
     ) -> Result<Self, PortError> {
-        // Caller/grant provenance and durable delivery admission are a separately held activation.
-        if spec.mode != UpstreamCreds::Own
+        // Grant provenance (a connection source) and durable delivery admission are a separately held
+        // activation. A Caller source (BYOK-MODEL) presents the caller's own key, read per call at the one
+        // resolution point: only through a per-request style (never cached nor shared) that reads no scope and
+        // no frame, whose image declares it presents a lent caller credential (FB_PASSTHROUGH).
+        let admitted = match &spec.source {
+            UpstreamCredentialSource::Operator => true,
+            UpstreamCredentialSource::Caller(_) => {
+                spec.style_flags & STYLE_PER_REQUEST != 0
+                    && spec.style_flags & (STYLE_SCOPE | STYLE_FRAME) == 0
+                    && port.facts() & FB_PASSTHROUGH != 0
+            }
+            UpstreamCredentialSource::Connection => false,
+        };
+        if !admitted
             || spec.style_flags & STYLE_CALLER != 0
             || (spec.style_flags & STYLE_FRAME != 0 && spec.style_flags & STYLE_PER_REQUEST == 0)
             || spec.auth_instance == 0
@@ -321,17 +335,51 @@ impl NativeBinding {
         }
     }
 
-    /// One native port call per mint. Direct styles allocate only the port's own future.
+    /// THE ONE RESOLUTION POINT (BYOK-MODEL rule 5): one native port call per mint, matched on the member's
+    /// source. Operator: the binding's own credential, cached as its style allows. Caller: the value of the
+    /// carrier assembly fixed, read from the admitted head `admitted` once, here (`caller_source::presented`),
+    /// held as wiped secret bytes for this one call, never cached, never given to the plane; an absent or
+    /// empty value (or no admitted head: a probe, an operator egress) refuses the attempt, so an empty
+    /// credential is never sent (rule 7). Direct styles allocate only the port's own future.
     pub async fn credential(
         &self,
         cx: CallCx,
         req: &UpstreamIn<'_>,
+        admitted: Option<&http::HeaderMap>,
     ) -> Result<NativeCredential, PortError> {
         if !req.caller_cred.is_empty()
             || req.caller_grant.is_some()
             || (self.framed() && !req.framed)
         {
             return Err(refused());
+        }
+        let carrier = match &self.spec.source {
+            UpstreamCredentialSource::Operator => None,
+            UpstreamCredentialSource::Caller(carrier) => Some(carrier),
+            UpstreamCredentialSource::Connection => return Err(refused()),
+        };
+        if let Some(carrier) = carrier {
+            let value = admitted
+                .and_then(|head| presented(carrier, head))
+                .ok_or_else(refused)?;
+            let value = SecureVec::from(value.as_bytes());
+            let lent = [busbar_plugin_abi::types::Pair {
+                name: busbar_plugin_abi::types::Str::new(carrier.field()),
+                value: busbar_plugin_abi::types::Bytes::new(value.as_slice()),
+            }];
+            let input = UpstreamIn {
+                method: req.method,
+                url: req.url,
+                headers: req.headers,
+                body_sha256: req.body_sha256.filter(|_| self.needs_body_hash()),
+                caller_cred: &lent,
+                scope: None,
+                caller_grant: None,
+                min_valid_s: self.cache.policy().refresh_ahead_s,
+                framed: false,
+            };
+            return complete(self.port.outbound(cx, &input).await?, None)
+                .map(NativeCredential::Direct);
         }
         let input = UpstreamIn {
             method: req.method,

@@ -448,6 +448,17 @@ impl FileImages {
             .collect()
     }
 
+    /// BYOK-MODEL rule 2: the D_CARRIER items of the admitted auth image a `module:` word names, as its adapter
+    /// decodes them (`Described::auth_stated`), off this same admission.
+    fn auth_carriers(&self) -> busbar_kernel::config::grammar::AuthCarriers {
+        let files = self.clone();
+        Arc::new(move |module: &str| {
+            let identity = files.images.identity_of(module)?;
+            let stated = files.images.described(&identity)?.auth_stated()?;
+            Some(stated.carriers)
+        })
+    }
+
     /// Preserve the admitted executable owners alongside the metadata from this same read.
     pub(crate) fn prepared_read(
         &self,
@@ -474,6 +485,7 @@ impl FileImages {
             busbar_kernel::config::grammar::PreparedConfigRead::new(self.grammar.clone())
                 .with_provider_planes(planes)
                 .with_declared_protocols(declared)
+                .with_auth_carriers(self.auth_carriers())
                 .with_context(Arc::new(self.clone()))
                 .for_input(input),
         )

@@ -332,3 +332,7 @@ BUSBAR-4058	delegate-signer-unavailable	1.6.0
 BUSBAR-4059	delegate-revoke-store-unavailable	1.6.0
 BUSBAR-3174	config-media-route-hooked	1.6.0
 BUSBAR-9029	store-prerelease-custody	1.6.0
+BUSBAR-3413	config-caller-carrier-undeclared	1.6.0
+BUSBAR-3414	config-caller-carrier-consumed	1.6.0
+BUSBAR-3415	config-caller-member-set-mixed	1.6.0
+BUSBAR-3416	config-caller-grant-unknown	1.6.0

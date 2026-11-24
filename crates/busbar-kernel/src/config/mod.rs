@@ -2482,7 +2482,7 @@ fn resolve_advised(
             errors.push(coded::config_provider_protocol_unknown(refusal).into());
         }
     }
-    let catalogs = match crate::off_path::plane_provider_catalog::resolve_advised(
+    let mut catalogs = match crate::off_path::plane_provider_catalog::resolve_advised(
         deploy,
         &resolved_providers,
         planes,
@@ -2495,18 +2495,37 @@ fn resolve_advised(
         }
     };
 
-    if errors.is_empty() {
-        // SEC-01: a passthrough member of a plane that relays it, under a chain that verifies the
-        // caller's identity, sends that identity token upstream. Said once, never refused.
-        let relays = catalogs.values().any(|plan| {
-            admits_passthrough(&plan.instance)
-                && plan.targets().values().any(|target| {
-                    target.credential_mode == busbar_contract::config::UpstreamCreds::Passthrough
-                })
-        });
-        if let Some(line) = identity_token_relay_line(resolved_auth.as_ref(), relays) {
-            advisories.warn_line(line);
+    // BYOK-MODEL rules 1-4, at assembly (boot, `--validate` and every admin apply resolve here): each
+    // Caller-source member (`upstream_credentials: passthrough`) is given the ONE carrier its protocol
+    // declares that the data chain does not consume, or the configuration is refused with a published
+    // code; a Caller-source member set is one provider, all Caller members; every caller-credential
+    // grant names such a set. A configuration with no Caller-source member is untouched (rule 9).
+    {
+        let chain = caller_chain_carriers(
+            resolved_auth.as_ref(),
+            &min3.route_auth_instances,
+            &deploy.identity_providers,
+            deploy.grammar.prepared(),
+        );
+        let grants: Vec<&str> = resolved_auth
+            .iter()
+            .flat_map(|auth| auth.role_bindings.values())
+            .flat_map(|table| table.values())
+            .flat_map(|binding| binding.allow_caller_credential.iter())
+            .map(String::as_str)
+            .collect();
+        errors.extend(crate::auth_bindings::caller_source::assemble(
+            &mut catalogs,
+            planes,
+            &chain,
+            &grants,
+        ));
+        for line in crate::auth_bindings::caller_source::chosen_lines(&catalogs) {
+            advisories.info_line(line);
         }
+    }
+
+    if errors.is_empty() {
         let security = deploy.security.clone().unwrap_or_default();
         let retained_catalogs = std::sync::Arc::new(catalogs.clone());
         Ok(ResolvedConfig {
@@ -2578,32 +2597,56 @@ fn resolve_advised(
     }
 }
 
-/// SEC-01: the one warning line for a configuration that `relays` the caller's credential
-/// (`upstream_credentials: passthrough` on a member of a plane admitted for it) under a data chain
-/// with an identity-verifying position: any position but the built-in `keys` and `anonymous`. A
-/// token such a provider accepts is not Busbar's own, so passthrough relays it to the member's
-/// upstream. An advisory, never a refusal: it is 1.5.5's meaning of passthrough. None when either
-/// half is absent.
-fn identity_token_relay_line(auth: Option<&AuthCfg>, relays: bool) -> Option<String> {
-    if !relays {
-        return None;
-    }
-    let verifiers: Vec<String> = auth?
+/// BYOK-MODEL rule 2: the head fields the data chain of this configuration consumes, every position
+/// of `auth.chain` and of a route's explicit chain alike: an auth image's header D_CARRIER items (read
+/// off the admission, `read`), the `keys` member's configured carriers, and nothing for `anonymous`. A
+/// position core holds no carriers for is unjudged (fail closed: a Caller source is then refused).
+fn caller_chain_carriers(
+    auth: Option<&AuthCfg>,
+    explicit: &min3::RouteAuthInstances,
+    providers: &IdentityProviders,
+    read: Option<&grammar::PreparedConfigRead>,
+) -> crate::auth_bindings::caller_source::ChainCarriers {
+    use crate::auth::native_chain::BuiltIn;
+    let mut out = crate::auth_bindings::caller_source::ChainCarriers::default();
+    let Some(auth) = auth else {
+        return out;
+    };
+    let mut positions: Vec<(&str, &str)> = auth
         .chain
         .iter()
-        .filter(|entry| !crate::auth::native_chain::BuiltIn::is(&entry.module))
-        .map(|entry| format!("`{}`", entry.name))
+        .map(|entry| (entry.name.as_str(), entry.module.as_str()))
         .collect();
-    if verifiers.is_empty() {
-        return None;
+    for name in explicit.values().flatten() {
+        let module = providers
+            .get(&**name)
+            .map_or(&**name, |provider| provider.module.as_str());
+        if !positions.iter().any(|(known, _)| *known == &**name) {
+            positions.push((&**name, module));
+        }
     }
-    Some(format!(
-        "`upstream_credentials: passthrough` is set on a member while auth.chain names {}, which \
-         verifies the caller's identity: a token it accepts is not Busbar's own, so the caller's \
-         identity token will be sent to that upstream as its credential. Set `own` on those members \
-         if the upstream must not receive it.",
-        verifiers.join(", ")
-    ))
+    let consume = |field: &str, out: &mut crate::auth_bindings::caller_source::ChainCarriers| {
+        if !out.consumed.iter().any(|f| f.eq_ignore_ascii_case(field)) {
+            out.consumed.push(field.into());
+        }
+    };
+    for (name, module) in positions {
+        if module == KEYS_MODULE {
+            match auth.key_carriers() {
+                Ok(carriers) => carriers.names().for_each(|f| consume(f, &mut out)),
+                Err(_) => out.unjudged.push(name.into()),
+            }
+        } else if !BuiltIn::is(module) {
+            match read.and_then(|read| read.auth_carriers_of(module)) {
+                Some(carriers) => carriers
+                    .iter()
+                    .filter(|c| c.place == busbar_ports::auth::CarrierPlace::Header)
+                    .for_each(|c| consume(&c.field, &mut out)),
+                None => out.unjudged.push(name.into()),
+            }
+        }
+    }
+    out
 }
 
 /// The linked crypto backend judges its own root section, or its absence, wherever a configuration

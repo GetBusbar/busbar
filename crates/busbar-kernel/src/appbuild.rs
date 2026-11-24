@@ -33,6 +33,27 @@ pub fn open_relay_banner(chain_empty: bool) -> Option<&'static str> {
     )
 }
 
+/// BYOK-MODEL rule 3: the open relay's callers (`role_bindings.anonymous`) hold the caller-credential grant
+/// (`allow_caller_credential`): anyone who can reach the listener may send its own upstream key through a
+/// passthrough member set. Said at every boot (BUSBAR-8014), never a refusal (the 1.5.5 recipe).
+#[must_use]
+pub fn open_caller_credential_banner(
+    bindings: &crate::config::RoleBindings,
+) -> Option<&'static str> {
+    bindings
+        .get(crate::auth::native_chain::ANONYMOUS)
+        .is_some_and(|table| {
+            table
+                .values()
+                .any(|binding| !binding.allow_caller_credential.is_empty())
+        })
+        .then_some(
+            "the open relay (`role_bindings.anonymous`) holds `allow_caller_credential`: any caller that \
+             can reach the listener may send its own upstream key through a passthrough member set, \
+             unidentified; name the callers in a chain (`keys` or an identity provider) to attribute it",
+        )
+}
+
 pub fn inert_durable_keys_banner(
     store_is_durable: bool,
     key_count: usize,
@@ -2333,6 +2354,10 @@ async fn build_app_native(
     if let Some(banner) = open_relay_banner(auth_cfg.chain.is_empty()) {
         eprintln!("[error] {banner}");
         diag_error!(OPEN_RELAY_NO_AUTH, "{banner}");
+    }
+    if let Some(banner) = open_caller_credential_banner(&auth_cfg.role_bindings) {
+        eprintln!("[warn] {banner}");
+        diag_warn!(OPEN_RELAY_NO_AUTH, "{banner}");
     }
 
     let store: Arc<dyn busbar_kernel::store::LaneRuntime> = Arc::new(HealthState::new_with_limits(

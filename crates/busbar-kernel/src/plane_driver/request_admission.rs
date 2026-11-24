@@ -136,6 +136,28 @@ fn granted(lanes: &Arc<[Text]>, keep: impl Fn(usize, &Text) -> bool) -> Arc<[Tex
         .collect()
 }
 
+/// BYOK-MODEL rule 3: the grant kind of each of `catalog`'s walks, in `member_sets()` order: the caller-credential
+/// kind for a walk holding a Caller-source member (one whose carrier assembly fixed), else `seat`. Made once, when
+/// the seat's routes are built.
+fn caller_grant_kinds(catalog: &CatalogPlan, seat: Option<&Arc<str>>) -> Vec<Option<Arc<str>>> {
+    let caller: Arc<str> = Arc::from(crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND);
+    catalog
+        .member_sets()
+        .keys()
+        .map(|walk| {
+            let callers = catalog
+                .targets()
+                .iter()
+                .any(|((at, _), target)| at == walk && target.caller_carrier.is_some());
+            if callers {
+                Some(Arc::clone(&caller))
+            } else {
+                seat.cloned()
+            }
+        })
+        .collect()
+}
+
 /// The operator name a provider-catalog walk is granted and priced under.
 pub(crate) fn catalog_name(kind: &RouteKind) -> &str {
     match kind {
@@ -167,6 +189,10 @@ pub struct RequestRoutes {
     pub(crate) section_member_sets: BTreeMap<String, SectionMemberSet>,
     /// The catalog's walks, in `catalog.member_sets()` order, each with its members' qualified names.
     pub(crate) catalog_lanes: Vec<WalkLanes>,
+    /// The grant kind each catalog walk is reached under, index for index with `catalog_lanes`, fixed at
+    /// construction: the seat's kind, or for a Caller-source walk (BYOK-MODEL rule 3) the caller-credential kind,
+    /// so only `allow_caller_credential` reaches it. Data, never a request-time branch.
+    catalog_grant_kinds: Vec<Option<Arc<str>>>,
     /// The registration member set with its members' qualified names.
     pub(crate) registration_lanes: Option<WalkLanes>,
     /// Each registered member's own one-lane walk, index for index with the registration member set's
@@ -211,10 +237,15 @@ impl RequestRoutes {
             catalog.as_deref(),
             registration.as_deref(),
         )?;
+        let catalog_grant_kinds = catalog
+            .as_deref()
+            .map(|catalog| caller_grant_kinds(catalog, scope_kind.as_ref()))
+            .unwrap_or_default();
         let mut routes = Self {
             identity: Arc::new(()),
             instance: instance.into(),
             scope_kind,
+            catalog_grant_kinds,
             catalog,
             registration,
             registrations: None,
@@ -378,15 +409,23 @@ impl RequestRoutes {
         selection: Option<&SelectedResources>,
         name: &str,
     ) -> bool {
+        self.scope_admits_as(key, selection, self.scope_kind.as_deref(), name)
+    }
+
+    /// [`Self::scope_admits`] under grant kind `kind` (a catalog walk's own, `catalog_grant_kinds`).
+    fn scope_admits_as(
+        &self,
+        key: &VirtualKey,
+        selection: Option<&SelectedResources>,
+        kind: Option<&str>,
+        name: &str,
+    ) -> bool {
         match selection {
             Some(selected) => {
                 selected.scope_allowed(key)
-                    && self
-                        .scope_kind
-                        .as_deref()
-                        .is_none_or(|kind| approves(key, Some(kind), name))
+                    && kind.is_none_or(|kind| approves(key, Some(kind), name))
             }
-            None => self.key_admits(key, name),
+            None => approves(key, kind, name),
         }
     }
 
@@ -426,8 +465,13 @@ impl RequestRoutes {
         let mut grants = MemberGrants::new();
         if let Some(catalog) = &self.catalog {
             // `catalog_lanes` was read off this same immutable catalog, walk for walk.
-            for (set, (walk, lanes)) in catalog.member_sets().values().zip(&self.catalog_lanes) {
-                if !allowed(catalog_name(&set.kind)) {
+            for ((set, (walk, lanes)), kind) in catalog
+                .member_sets()
+                .values()
+                .zip(&self.catalog_lanes)
+                .zip(&self.catalog_grant_kinds)
+            {
+                if !self.scope_admits_as(key, selection, kind.as_deref(), catalog_name(&set.kind)) {
                     continue;
                 }
                 let members = granted(lanes, |_, lane| selected(walk.as_str(), lane.as_str()));

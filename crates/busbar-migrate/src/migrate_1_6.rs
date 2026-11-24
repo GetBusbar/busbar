@@ -44,12 +44,14 @@ pub(crate) fn run(
     drop_hostless_metadata_entries(root, resolved, report);
     price_open_units(root, facts, report)?;
     write_absent_auth(root, resolved, report);
+    let opened = open_empty_chain(root, resolved, report);
     let grant = group_grant(facts);
     bind_ungoverned_principals(
         root,
         grant
             .as_ref()
             .map(|(field, kind)| (field.as_str(), kind.as_str())),
+        opened,
         report,
     );
     keep_group_reach(
@@ -595,6 +597,50 @@ fn write_absent_auth(root: &mut Pairs, resolved: &Value, report: &mut Vec<String
     ));
 }
 
+/// 1.5.5's open front door was written `auth.chain: []` (docs/configuration.md, "`[]` =
+/// open/anonymous"; its BYOK recipe, docs/protocols.md Track A, is `chain: []` with
+/// `pools.upstream_credentials: passthrough`). 1.6.0 refuses an empty chain (nobody could be
+/// admitted), and names the open relay `anonymous`. The upgrade writes that spelling of what 1.5.5
+/// served, `auth.chain: [anonymous]`, and [`bind_ungoverned_principals`] then writes the binding that
+/// keeps the 1.5.5 reach and, BYOK-MODEL rule 3, the caller-credential grant
+/// (`allow_caller_credential: ["*"]`). Only an empty data chain is converted: a chain naming any member
+/// is the operator's and is kept as written, and `auth.admin_auth` is never touched. One loud
+/// BUSBAR-8014 line says the node still serves every caller and how to close it. Answers whether it
+/// converted.
+fn open_empty_chain(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) -> bool {
+    const CODE: busbar_contract::diagnostic::Banner =
+        busbar_kernel::diagnostics::OPEN_RELAY_NO_AUTH.banner();
+    let empty = resolved
+        .at("auth")
+        .at("chain")
+        .as_sequence()
+        .is_some_and(|members| members.is_empty());
+    if !empty {
+        return false;
+    }
+    let Some(auth) = mapping_mut(root, "auth") else {
+        return false;
+    };
+    let anonymous = Value::Array(vec![Value::from(
+        busbar_kernel::auth::native_chain::ANONYMOUS,
+    )]);
+    match auth.get_key_mut("chain") {
+        Some(slot) => *slot = anonymous,
+        None => auth.insert_key("chain", anonymous),
+    }
+    report.push(format!(
+        "{CODE}: `auth.chain: []`: 1.5.5 ran this config as an open relay (an empty chain admitted \
+         every caller, and with `upstream_credentials: passthrough` forwarded the caller's own \
+         credential), and 1.6.0 refuses an empty chain, so the upgrade wrote \
+         `auth: {{ chain: [anonymous] }}` and a `role_bindings.anonymous` binding granting every \
+         item and every passthrough member set (`allow_caller_credential: [\"*\"]`), which keeps \
+         serving callers as 1.5.5 did. Anyone who can reach the listener can spend the configured \
+         provider credentials: {}",
+        busbar_kernel::config_validate::OPEN_RELAY_REMEDY
+    ));
+    true
+}
+
 /// Operator text for a log line: control characters shown as escapes.
 pub(crate) fn escape_control(text: &str) -> String {
     text.chars()
@@ -817,6 +863,7 @@ fn keep_group_reach(root: &mut Pairs, grant: Option<&str>, report: &mut Vec<Stri
 fn bind_ungoverned_principals(
     root: &mut Pairs,
     grant: Option<(&str, &str)>,
+    opened: bool,
     report: &mut Vec<String>,
 ) {
     let Some((grant, kind)) = grant else {
@@ -852,6 +899,15 @@ fn bind_ungoverned_principals(
         let had_roles = !table.is_empty();
         let mut every_item = Pairs::new();
         every_item.insert_key(grant, Value::Array(vec![Value::from(EVERY)]));
+        // BYOK-MODEL rule 3: the open relay a 1.5.5 `chain: []` ran ([`open_empty_chain`]) relayed the caller's
+        // own upstream key on its passthrough pools; its anonymous binding keeps that with the caller-credential
+        // grant (BUSBAR-8014 says so at every boot).
+        if opened && provider == busbar_kernel::auth::native_chain::ANONYMOUS {
+            every_item.insert_key(
+                busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL,
+                Value::Array(vec![Value::from(EVERY)]),
+            );
+        }
         table.insert_key(role, Value::Map(every_item));
         let who = if had_roles {
             "a principal it identifies that asserts no roles"

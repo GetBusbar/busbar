@@ -6,7 +6,7 @@ use crate::auth_bindings::native::{
     NativeBinding, NativeBindingSpec, NativeRouteBindings, SelectedCredential, SelectedRouteKey,
 };
 use crate::custody::{CredCache, CredPolicy};
-use busbar_contract::{config::UpstreamCreds, secure::SecureVec};
+use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::{
     auth::{STYLE_FRAME, STYLE_PER_REQUEST},
     host_side::caller::BoxFut,
@@ -147,7 +147,7 @@ fn bind(rig: &mut Rig, port: &Arc<FramePort>) {
                 auth_instance: 21,
                 credential_namespace: destination.get(),
                 style_flags: STYLE_FRAME | STYLE_PER_REQUEST,
-                mode: UpstreamCreds::Own,
+                source: crate::auth_bindings::caller_source::UpstreamCredentialSource::Operator,
                 cache_max_s: None,
             },
             port.clone(),

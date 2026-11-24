@@ -30,7 +30,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use busbar_contract::config::UpstreamCreds;
 use busbar_contract::dest::DestinationId;
 use busbar_kernel::auth_bindings::native::{NativeBinding, NativeBindingSpec, SelectedRouteKey};
 use busbar_kernel::custody::{CredCache, CredPolicy};
@@ -417,7 +416,7 @@ fn binding(port: Arc<dyn AuthPort>, auth_instance: u64, member: &str) -> NativeB
         auth_instance,
         credential_namespace: auth_instance,
         style_flags: busbar_plugin_abi::auth::STYLE_PER_REQUEST,
-        mode: UpstreamCreds::Own,
+        source: busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Operator,
         cache_max_s: None,
     };
     NativeBinding::new(spec, port, cache)
@@ -575,8 +574,11 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
 
     // The caller's credential offered to an own-credential binding is refused before it crosses.
     let caller_cred = [inbound[0]];
-    let refused =
-        auths.block_on(second_binding.credential(cx(), &upstream(&upstream_headers, &caller_cred)));
+    let refused = auths.block_on(second_binding.credential(
+        cx(),
+        &upstream(&upstream_headers, &caller_cred),
+        None,
+    ));
     assert!(
         matches!(refused, Err(PortError::Refused { .. })),
         "the engine never hands a caller credential to an own-credential binding"
@@ -589,7 +591,8 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
         ("auth-second", &second_binding),
     ] {
         let credential =
-            match auths.block_on(binding.credential(cx(), &upstream(&upstream_headers, &[]))) {
+            match auths.block_on(binding.credential(cx(), &upstream(&upstream_headers, &[]), None))
+            {
                 Ok(credential) => credential,
                 Err(e) => panic!("{name} mints its upstream credential: {e:?}"),
             };

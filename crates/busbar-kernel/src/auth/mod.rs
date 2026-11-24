@@ -43,7 +43,7 @@ use crate::off_path::auth::chain::{
     admin_door_from_bindings, admin_head_with, admin_keys_arm, module_scope_cap,
 };
 
-const AUTH_SCHEME_BEARER: &str = "bearer";
+pub(crate) const AUTH_SCHEME_BEARER: &str = "bearer";
 
 pub const HEALTHZ_PATH: &str = "/healthz";
 pub const LIVEZ_PATH: &str = "/livez";

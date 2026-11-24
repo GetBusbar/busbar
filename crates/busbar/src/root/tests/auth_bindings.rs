@@ -341,6 +341,7 @@ fn a_member_that_cannot_be_reached_refuses_the_load_naming_it() {
                     },
                     want_keys: vec!["context_max".into()],
                     settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+                    caller_carriers: Vec::new(),
                 },
             ],
         ) {
