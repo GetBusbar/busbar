@@ -1050,11 +1050,12 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
         }
     }
     let runtime = book.as_ref().map(|book| book.runtime_journal.clone());
-    if let Some(runtime) = &runtime {
-        // THE SWITCH (B6): ONE awaited final batch. The cores' last lines and every money tail
-        // still held are staged while staging is open and committed in one pass (retried within
-        // the deadline); only an applied batch closes staging and drains the journal's own last
-        // originals. The periodic flusher above has returned and never flushes after the seal.
+    {
+        // THE SWITCH (B6; designer 1 point 3): ONE awaited final batch, WHETHER OR NOT a journal
+        // runtime exists: every money tail still held is committed by the money writer (and the
+        // cores' last lines by the audit flush when audit is on) in one pass, retried within the
+        // deadline; only an applied batch closes staging and drains the journal's own last
+        // originals. The periodic flushers above have returned and never flush after the seal.
         let node = Arc::clone(drain.node());
         let journal = runtime.clone();
         let until = drain.until(Cut::Deadline).unwrap_or_else(Instant::now);
@@ -1073,6 +1074,9 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
                                 async move { node.final_pass().await }
                             },
                             move || async move {
+                                let Some(journal) = journal else {
+                                    return Ok(());
+                                };
                                 journal.stop_staging().map_err(|error| {
                                     format!("journal staging did not close: {error:?}")
                                 })?;
@@ -1109,8 +1113,16 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
                 return incomplete(drain, gov, &late, "final_flush", &failures);
             }
         }
-        if runtime.pending_records() != 0 {
+        if runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.pending_records() != 0)
+        {
             failures.push("native journal still owns unpublished originals".into());
+        }
+        // Read ALWAYS (designer 1 point 3): money still held after the final batch is unsaved.
+        if drain.node().tails.holds() {
+            failures.push("money tails remain uncommitted after the final batch".into());
+            return incomplete(drain, gov, &late, "final_flush", &failures);
         }
     }
     // A late audit producer must leave a visible failure after journal closure. The record
@@ -1235,10 +1247,11 @@ fn incomplete(
     // batch ran, while the node still holds a money tail no commit has taken. In-memory cells are
     // never evidence: their counts left in tails when they were applied.
     let node = drain.node();
-    let money_unsaved = match node.final_flush.ended() {
-        Some(ended) => !ended.applied(),
-        None => node.tails.holds(),
-    };
+    let money_unsaved = node.tails.holds()
+        || node
+            .final_flush
+            .ended()
+            .is_some_and(|ended| !ended.applied());
     let code = if money_unsaved {
         busbar_kernel::governance::drain::EXIT_SPEND_UNSAVED
     } else {

@@ -247,6 +247,9 @@ impl Node {
     pub(crate) async fn run_core_flusher(self: Arc<Self>) {
         let shutdown = busbar_kernel::detached::worker_shutdown();
         self.cores.started(tokio::time::Instant::now());
+        // THE SWITCH (designer 1 point 2): money ticks on its OWN loop, never behind an audit
+        // await; this loop is the audit flush only. Both stop at the same signal and seal.
+        let money = tokio::spawn(Arc::clone(&self).run_money_flusher(shutdown.clone()));
         let mut failing = false;
         let mut reported = false;
         loop {
@@ -264,9 +267,11 @@ impl Node {
             // flushes again: a second flusher racing the final pass could commit after the exit
             // decided what was saved.
             if stopping || !self.final_flush.admits_flush() {
+                // The money loop stops at its own next boundary (never cancelled mid-commit).
+                let _ = money.await;
                 return;
             }
-            match self.flush_tick().await {
+            match self.flush_cores().await {
                 Ok(()) => {
                     if let Some(journal) = self.lane.get() {
                         journal.set_flusher_stalled(false);
@@ -302,20 +307,32 @@ impl Node {
         }
     }
 
-    /// ONE TICK: the audit flush (when audit is on: a bound book) and, DECOUPLED from it (owner
-    /// rule AUDIT-FINAL), money's own per-node commit of every tail handed since the last tick.
-    /// The money commit runs whether or not the audit flush succeeded and never waits on the
-    /// audit destination. The tick is good only when both are.
-    async fn flush_tick(&self) -> Result<(), String> {
-        let audit = self.flush_cores().await;
-        let money = self.tails.commit(self.clock.now()).await;
-        match (audit, money) {
-            (Ok(()), crate::root::durability::money_tails::MoneyCommitted::Applied) => Ok(()),
-            (Err(why), _) => Err(why),
-            (Ok(()), crate::root::durability::money_tails::MoneyCommitted::Fenced(why))
-            | (Ok(()), crate::root::durability::money_tails::MoneyCommitted::Unavailable(why)) => {
-                Err(format!("money commit: {why}"))
+    /// THE MONEY FLUSHER (owner rule AUDIT-FINAL, designer 1 point 2): every
+    /// `advanced.usage_flush_interval_ms` (read at each tick), money's own per-node writer commits
+    /// every tail handed since the last tick. It never awaits the audit flush, works with no
+    /// journal bound, and keeps its own stall latch (`TailBook::refuses_money`). It returns
+    /// BEFORE a tick once stopping or once the final batch sealed (B13): the final batch is the
+    /// one last money commit.
+    async fn run_money_flusher(
+        self: Arc<Self>,
+        shutdown: Option<tokio::sync::watch::Receiver<bool>>,
+    ) {
+        if !self.tails.attached() {
+            return;
+        }
+        loop {
+            let every = std::time::Duration::from_millis(
+                busbar_kernel::limits::usage_flush_interval_ms().clamp(1, 1_000),
+            );
+            let stopping = tokio::select! {
+                biased;
+                () = busbar_kernel::detached::shutdown_fired(shutdown.clone()) => true,
+                () = tokio::time::sleep(every) => false,
+            };
+            if stopping || !self.final_flush.admits_flush() {
+                return;
             }
+            let _committed = self.tails.commit().await;
         }
     }
 
@@ -328,8 +345,7 @@ impl Node {
         use crate::root::durability::money_tails::MoneyCommitted;
         use busbar_kernel::governance::batch::final_flush::Pass;
         use busbar_kernel::persistence::journal::runtime::RuntimeError;
-        let audit = self.flush_cores().await;
-        let money = self.tails.commit(self.clock.now()).await;
+        let (audit, money) = tokio::join!(self.flush_cores(), self.tails.commit());
         let audit_fenced = self
             .lane
             .get()

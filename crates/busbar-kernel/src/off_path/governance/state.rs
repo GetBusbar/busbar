@@ -14,8 +14,7 @@ use busbar_contract::records::{LaneTokensDelta, ScopeRef};
 use busbar_kernel_ledger::cost::RawRateEra;
 
 use crate::governance::{
-    BudgetCell, BudgetEra, LaneCell, MeterCounts, RecordStoreError, RecordStoreResult, UsageDelta,
-    VirtualKey,
+    BudgetCell, BudgetEra, LaneCell, RecordStoreError, RecordStoreResult, UsageDelta, VirtualKey,
 };
 
 /// `mod`: a ledger row's stored name, rendered once per durable row write, read or correction.
@@ -241,6 +240,7 @@ where
             if cell.dirty
                 || cell.flushing != 0
                 || cell.correction.is_some()
+                || !cell.live.idle()
                 || !cell.group_owners.contains(group)
             {
                 return true;
@@ -287,6 +287,7 @@ pub(crate) fn state_sweep_budget_shard(
         if c.window_start != 0 {
             return c.correction.is_some()
                 || c.fee_obligations != 0
+                || !c.live.idle()
                 || c.dirty
                 || c.flushing != 0
                 || c.window_start.saturating_add(max_window) > now;
@@ -295,6 +296,7 @@ pub(crate) fn state_sweep_budget_shard(
         c.correction.is_some()
             || c.fee_obligations != 0
             || cost.bucket_enforces_a_cap(id)
+            || !c.live.idle()
             || c.dirty
             || c.flushing != 0
             || c.last_touch.saturating_add(max_window) > now
@@ -303,19 +305,6 @@ pub(crate) fn state_sweep_budget_shard(
     for c in map.values_mut() {
         mod_prune_dead_lanes(c);
     }
-}
-
-/// `state`: shutdown custody inspection: whether any pending metering cell still holds a count.
-pub(crate) fn state_metering_nonzero<K>(
-    shards: &[Mutex<foldhash::HashMap<K, MeterCounts>>],
-) -> bool {
-    shards.iter().any(|shard| {
-        shard
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .any(|counts| !counts.is_zero())
-    })
 }
 
 impl crate::governance::GovState {
@@ -339,21 +328,16 @@ impl crate::governance::GovState {
         {
             return true;
         }
-        // THE SWITCH (E4): once the cold path is on, a dirty cell, a rolled window or a pending
+        // THE SWITCH (E4, one-way): a dirty cell, a rolled window or a pending
         // metering count is not governance's unsettled persistence: its counts left in a money
         // tail when they were applied, and the node's final batch answers whether they committed
         // (root `shutdown::incomplete`). Judged here they would fail every graceful stop, since
         // nothing writes the shared cells any more.
-        let tailed = crate::governance::batch::seam::building();
         for index in 0..crate::governance::GOV_SHARDS {
             let map = self.budget.shard_at(index).read();
             if map
                 .values()
                 .any(|cell| cell.flushing != 0 || cell.correction.is_some())
-                || (!tailed
-                    && map.values().any(|cell| {
-                        cell.dirty || !cell.rolled.is_empty() || !cell.rolled_eras.is_empty()
-                    }))
             {
                 return true;
             }
@@ -365,7 +349,6 @@ impl crate::governance::GovState {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .is_empty()
-            || (!tailed && state_metering_nonzero(&metering.shards[..]))
         {
             return true;
         }

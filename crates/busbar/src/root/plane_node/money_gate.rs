@@ -27,10 +27,34 @@ impl Node {
     /// admits, as the old path did.
     #[inline]
     pub(crate) fn money_gate(&self) -> Result<(), ClientRefusal> {
+        // THE SWITCH (designer 1 point 2): money has its OWN latch (its writer's stall on the
+        // watermark, and its bounded outbox), judged with or without a journal.
+        if let Some(why) = self.tails.refuses_money() {
+            return Err(self.refuse_money_for(why.into()));
+        }
         match self.lane.get() {
             Some(journal) if !journal.admits_money() => Err(self.refuse_money(journal)),
             _ => Ok(()),
         }
+    }
+
+    /// The money writer's own refusal (stall past the one limit, or its outbox full).
+    #[cold]
+    fn refuse_money_for(&self, why: String) -> ClientRefusal {
+        let refused = self.money_refusals.fetch_add(1, Ordering::Relaxed) + 1;
+        if !self.money_refusing.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                reason = %why,
+                refused,
+                "billable requests are refused with 503 durability_unavailable: money cannot be committed"
+            );
+        }
+        let status = busbar_kernel::plane_driver::refusal_status(ReasonCode::DurabilityUnavailable);
+        crate::root::native_refusals::client(
+            ReasonCode::DurabilityUnavailable,
+            u16::try_from(status).unwrap_or(503),
+            why,
+        )
     }
 
     /// Count the refusal and log the first of an episode; [`Self::close_money_episode`] logs its end.
