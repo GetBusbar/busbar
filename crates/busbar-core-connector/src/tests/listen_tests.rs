@@ -71,6 +71,89 @@ fn a_stream_listener_hands_up_the_socket_as_it_arrived_under_the_cap() {
     });
 }
 
+/// PERF-3: a listener whose settings name no cap is bounded by the process's open-files limit, not
+/// a fixed number (1.6.0 had 1,024; 1.5.5 had no cap and held 10,000 idle keep-alive connections).
+/// Each admitted connection may hold one upstream socket while it is proxied, so the cap is half of
+/// what the soft `RLIMIT_NOFILE` leaves once the descriptors open at boot are counted.
+#[cfg(unix)]
+#[test]
+#[allow(unsafe_code)]
+fn an_unset_cap_is_derived_from_the_open_files_limit() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes the one `rlimit` it is given.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    let cap = default_max_conns();
+    assert_eq!(AcceptLimits::default().max_conns, cap);
+    if limit.rlim_cur == libc::RLIM_INFINITY {
+        assert_eq!(cap, usize::MAX, "no open-files limit: no derived cap");
+        return;
+    }
+    let soft = usize::try_from(limit.rlim_cur).unwrap_or(usize::MAX);
+    assert!(
+        cap >= 1 && cap <= soft / 2,
+        "cap {cap} is at most half of the soft open-files limit {soft}"
+    );
+    assert!(
+        cap >= soft / 4,
+        "cap {cap} leaves out only the descriptors open at boot (soft limit {soft})"
+    );
+}
+
+/// Counted refusals, through the meter a [`ConnCount`] is made with.
+static METERED: AtomicUsize = AtomicUsize::new(0);
+
+fn meter() {
+    METERED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The per-core listeners of one bind hold ONE cap between them (one [`ConnCount`]), and each
+/// connection refused past it is counted and metered, not closed in silence.
+#[test]
+fn listeners_sharing_a_count_hold_one_cap_and_count_each_refusal() {
+    worker().block_on(async {
+        let count = Arc::new(ConnCount::new(meter));
+        let limits = AcceptLimits {
+            max_conns: 1,
+            ..AcceptLimits::default()
+        };
+        let mut first =
+            Listening::bind_stream_counted("127.0.0.1:0", limits, Arc::clone(&count)).unwrap();
+        let mut second =
+            Listening::bind_stream_counted("127.0.0.1:0", limits, Arc::clone(&count)).unwrap();
+        let _held = Client::connect(first.local_addr()).await.unwrap();
+        let a = first.admit().await;
+        assert_eq!(count.live(), 1);
+        assert_eq!(
+            second.live(),
+            1,
+            "the second listener sees the first's slot"
+        );
+
+        let mut past = Client::connect(second.local_addr()).await.unwrap();
+        let polled = tokio::time::timeout(Duration::from_millis(300), second.admit()).await;
+        assert!(
+            polled.is_err(),
+            "the bind's cap is held across its listeners"
+        );
+        let mut buf = [0_u8; 4];
+        let n = tokio::time::timeout(Duration::from_secs(2), past.read(&mut buf))
+            .await
+            .expect("closed at once")
+            .unwrap_or(0);
+        assert_eq!(n, 0);
+        assert_eq!(count.refused(), 1, "the refusal is counted");
+        assert_eq!(METERED.load(Ordering::Relaxed), 1, "and metered");
+        drop(a.hold);
+        assert_eq!(count.live(), 0, "the slot frees with the served connection");
+    });
+}
+
 /// An admitted socket is handed up with TCP_NODELAY set, as 1.5.5 set it on every accepted connection,
 /// plain and TLS (`tls.rs`, "TCP_NODELAY parity with axum::serve"): an answer that leaves in more than
 /// one segment is never held behind the peer's delayed ACK (40 ms on Linux).
