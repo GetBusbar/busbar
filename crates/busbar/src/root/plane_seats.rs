@@ -1317,7 +1317,7 @@ fn extend_catalog(
 /// budget and exclusions, what it does when every member is out) applied over its walked `members`,
 /// each built by its own path's member half (a catalog member from its sealed provider association,
 /// a section member from its registration, [`section_member`]). `fallback` resolves the member set
-/// an `on_exhausted: { fallback_pool }` names to the walk it falls back to: `None` when that set
+/// an `on_exhausted` fallback names to the walk it falls back to: `None` when that set
 /// walks nothing on this seat (the walk sheds instead), an error when the plane holds no such set.
 ///
 /// # Errors
