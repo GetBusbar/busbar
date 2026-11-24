@@ -20,11 +20,11 @@ pub struct WalkTelemetry {
     /// The plane instance this walk serves: its words name every series label key. Empty: the
     /// fallback plane.
     pub(crate) plane: Box<str>,
-    /// The members whose last dial was refused as not trusted, each with the words `/stats` names it
-    /// by (`untrusted_reason`); a member leaves it once a far end of it answers again.
+    /// The words `/stats` names a member by (`untrusted_reason`) for its last dial refused as not
+    /// trusted. Written only on such a refusal and read only by the admin read, which shows them only
+    /// while the member's not-trusted hold stands (the breaker decides that, once): nothing on an
+    /// answer or an admission touches it.
     untrusted: std::sync::Mutex<HashMap<DestinationId, String>>,
-    /// Some member is in `untrusted`: an answer reads this flag alone while none is.
-    noted: std::sync::atomic::AtomicBool,
 }
 
 /// THE WORDS A PLANE MAY STATE AS ITS ATTEMPTS' COUNTER LABELS (the plane ABI's stated set
@@ -87,7 +87,6 @@ impl WalkTelemetry {
             bound: LabelBound::default(),
             plane: Box::default(),
             untrusted: std::sync::Mutex::default(),
-            noted: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -163,8 +162,7 @@ impl WalkTelemetry {
     /// pin, its certificate does not name the host, or it chains to no root the destination trusts (`why`; `text` the handshake's own words).
     /// Counted on `busbar_upstream_untrusted_total` under the member set (the plane's kind-level
     /// member-set label, as `busbar_failovers_total` carries it), the lane and the trigger, and held
-    /// for `/stats` until a far end of the member answers again
-    /// ([`Self::answered`]).
+    /// for `/stats` (read while the member's not-trusted hold stands). A refusal is rare: cold.
     pub fn untrusted(
         &self,
         set: &str,
@@ -183,32 +181,12 @@ impl WalkTelemetry {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(destination, reason);
-        self.noted.store(true, std::sync::atomic::Ordering::Release);
     }
 
-    /// A far end of the member answered: it passed its handshake, so the member is no longer named
-    /// not trusted. One atomic read while no member is.
-    pub fn answered(&self, destination: DestinationId) {
-        if !self.noted.load(std::sync::atomic::Ordering::Acquire) {
-            return;
-        }
-        let mut held = self
-            .untrusted
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        held.remove(&destination);
-        if held.is_empty() {
-            self.noted
-                .store(false, std::sync::atomic::Ordering::Release);
-        }
-    }
-
-    /// Why the member's last dial was refused as not trusted, while it is ([`Self::untrusted`]).
+    /// The words of the member's last dial refused as not trusted ([`Self::untrusted`]), for the admin
+    /// read, which asks only while the member's not-trusted hold stands.
     #[must_use]
     pub fn untrusted_reason(&self, destination: DestinationId) -> Option<String> {
-        if !self.noted.load(std::sync::atomic::Ordering::Acquire) {
-            return None;
-        }
         crate::cold::far_end::untrusted_held(
             &self
                 .untrusted
