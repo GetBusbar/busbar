@@ -331,44 +331,26 @@ async fn attempt_owned_scope_class_refuses_before_paid_observation_create_or_att
     assert_eq!(totals(&gov, &unit).await, (1, 5));
 }
 
-/// M10 B2c: a pending admission rolled back before its unit opened gives back its request and its
-/// fee as ONE tail-only item, exactly the admission's own tail negated; dark, it builds nothing
-/// and returns the same counts.
+/// M10 B2c, under the designer's ruling (M10-RT-FINDINGS point B: a tail is appended when its unit
+/// FINISHES and carries its NET result; an admission-time fee is in memory only): a pending
+/// admission builds no tail, and its rollback before its unit opened gives back its request and
+/// its fee in the same step that ends the admission, so it nets to nothing and builds no tail. A
+/// crash at any point bills nothing. Dark, the counts are today's.
 #[tokio::test]
-async fn a_rolled_back_pending_admission_emits_one_tail_of_its_refund_and_release() {
-    use crate::governance::batch::seam::{self, TailEvent};
+async fn a_rolled_back_pending_admission_nets_to_nothing_and_builds_no_tail() {
+    use crate::governance::batch::seam;
     let (gov, _money, unit) = fixture().await;
     let capture = seam::capture();
     let admitted = pending(&gov, &unit);
-    let admission = capture.take();
-    assert_eq!(
-        admission.len(),
-        1,
-        "the admission's own tail: {admission:?}"
+    assert!(
+        capture.take().is_empty(),
+        "an admission is in memory only: nothing before its end"
     );
-    assert_eq!(admission[0].event, TailEvent::Alone);
-    let charged: BTreeMap<_, i128> = admission[0]
-        .tail
-        .as_ref()
-        .expect("built")
-        .cells()
-        .map(|(cell, n)| (cell.clone(), *n))
-        .collect();
-    assert!(!charged.is_empty(), "the admission charged its cells");
+    assert_eq!(totals(&gov, &unit).await, (1, 5), "charged in memory");
     drop(admitted);
-    let rolled_back = capture.take();
-    assert_eq!(rolled_back.len(), 1, "one tail: {rolled_back:?}");
-    assert_eq!(rolled_back[0].event, TailEvent::Alone);
-    let given_back: BTreeMap<_, i128> = rolled_back[0]
-        .tail
-        .as_ref()
-        .expect("built")
-        .cells()
-        .map(|(cell, n)| (cell.clone(), -*n))
-        .collect();
-    assert_eq!(
-        given_back, charged,
-        "the request and the fee given back on exactly the cells the admission charged"
+    assert!(
+        capture.take().is_empty(),
+        "the rollback nets the charge to nothing: no tail"
     );
     assert_eq!(totals(&gov, &unit).await, (0, 0));
     drop(capture);

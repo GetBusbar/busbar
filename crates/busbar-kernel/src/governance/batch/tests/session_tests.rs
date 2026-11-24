@@ -351,9 +351,10 @@ async fn five_cumulative_reports_and_an_end_tail_exactly_the_final_totals_as_tod
         publish_sessions(&capture);
         let buckets = open_held(&r, 1, held);
         assert_eq!(buckets.len(), 3, "the key's, the group's and the pool's");
-        let admission = tails(capture.take());
-        assert_eq!(admission.len(), 1);
-        assert_eq!(admission[0].0, TailEvent::Alone, "the admission's own tail");
+        assert!(
+            capture.take().is_empty(),
+            "the admission is in memory only: its charge rides the unit's end tail"
+        );
         let mut session: Vec<MoneyTail> = Vec::new();
         let mut previous = (0u64, 0u64);
         for (widgets, gadgets) in FIVE {
@@ -407,11 +408,7 @@ async fn five_cumulative_reports_and_an_end_tail_exactly_the_final_totals_as_tod
         );
         assert_eq!(metered_of(session.iter()), named(last.0, last.1));
 
-        let all: Vec<MoneyTail> = admission
-            .into_iter()
-            .map(|(_, tail)| tail)
-            .chain(session)
-            .collect();
+        let all: Vec<MoneyTail> = session;
         let folded: BTreeMap<CellKey, i128> = fold(all.iter())
             .expect("folds")
             .cells()
