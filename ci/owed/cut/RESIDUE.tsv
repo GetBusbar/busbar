@@ -262,7 +262,6 @@
 1	crates/busbar-contract/src/plugin_settings.rs
 1	crates/busbar-contract/src/plugin_rows.rs
 1	crates/busbar-contract/src/persistence/commit_key.rs
-1	crates/busbar-contract/src/observe.rs
 1	crates/busbar-contract/src/observation.rs
 1	crates/busbar-contract/src/measurement.rs
 1	crates/busbar-contract/src/host_records/tests/correction_tests.rs
