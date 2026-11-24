@@ -133,7 +133,7 @@ pub struct PlaneRegistration {
     /// The tail's signing domain and key-id prefix; `None` = it signs nothing.
     pub signing: Option<(&'static str, &'static str)>,
     /// The tail's dialects, in order (the plane's wire formats).
-    pub dialects: Vec<&'static str>,
+    pub protocols: Vec<&'static str>,
     /// The tail's scope kinds.
     pub scope_kinds: Vec<&'static str>,
     /// The tail's billable classes, each with its unit family.

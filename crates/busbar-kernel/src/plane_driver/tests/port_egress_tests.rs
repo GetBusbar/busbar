@@ -1385,7 +1385,7 @@ mod staged_attempt_caps {
         let planes = [ProviderPlane {
             instance: "chat".into(),
             image: "image-chat".into(),
-            dialects: ["wire-a".to_owned()].into(),
+            protocols: ["wire-a".to_owned()].into(),
             schema: SCHEMA.into(),
             member_paths: vec!["/models/*".into()],
             group_paths: vec!["/*".into()],

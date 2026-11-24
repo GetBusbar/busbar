@@ -40,7 +40,7 @@ fn library_plane(deployed: &Value, shipped: &Value) -> Result<Declared, Vec<Stri
     };
     let plane = LibraryPlane {
         block: "p",
-        dialects: &["mock-wire"],
+        protocols: &["mock-wire"],
         schema: None,
     };
     let admitted = [plane];

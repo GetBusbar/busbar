@@ -262,7 +262,7 @@ fn provider_plane(
     crate::plane_driver::provider_catalog::ProviderPlane {
         instance: instance.to_owned(),
         image: format!("stub-{instance}"),
-        dialects: ["wire-a".to_owned()].into(),
+        protocols: ["wire-a".to_owned()].into(),
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
         member_paths: member_paths.iter().map(|p| (*p).to_owned()).collect(),
         group_paths: group_paths.iter().map(|p| (*p).to_owned()).collect(),

@@ -149,11 +149,11 @@ const CATALOG: &str = "p:\n  protocol: wire-a\n  base_url: https://upstream.exam
 const DEPLOY: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\npools:\n  models:\n    m0:\n      provider: p\n      upstream_model: wire-model-a\n      max_concurrent: 2\n      max_requests: 19\n      default_max_tokens: 23\n      reasoning: true\n      prompt_caching: false\n    m1:\n      provider: p\n      upstream_model: wire-model-b\n  fast:\n    members: [{model: m0, reasoning: false, context_max: 1000}, m1]\n    weights: {m0: 7}\n    tier: standard\n    attempt_timeout_ms: 41\n  slow:\n    members: [m0]\n    upstream_credentials: passthrough\n    attempt_timeout_ms: 99\n";
 const SCHEMA: &str = r#"{"type":"object","properties":{"required_option":{"type":"string"},"capabilities":{"type":"array","items":{"type":"object","properties":{"models":{"type":"array","items":{"type":"string"}},"enabled":{"type":"boolean"}},"required":["models"],"additionalProperties":false}}},"required":["required_option"],"additionalProperties":false}"#;
 
-fn plane(instance: &str, dialects: &[&str], schema: &str) -> ProviderPlane {
+fn plane(instance: &str, protocols: &[&str], schema: &str) -> ProviderPlane {
     ProviderPlane {
         instance: instance.into(),
         image: format!("image-{instance}"),
-        dialects: dialects.iter().map(|d| (*d).to_owned()).collect(),
+        protocols: protocols.iter().map(|d| (*d).to_owned()).collect(),
         schema: schema.into(),
         member_paths: vec!["/models/*".into()],
         group_paths: vec!["/*".into()],
@@ -340,7 +340,7 @@ fn same_provider_gets_each_reached_images_projection_and_unrelated_images_cannot
         r#"{"beta":"b"}"#
     );
     let unrelated = ProviderPlane {
-        dialects: ["other".to_owned()].into(),
+        protocols: ["other".to_owned()].into(),
         ..b
     };
     assert!(

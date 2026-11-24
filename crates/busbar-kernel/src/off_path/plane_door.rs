@@ -43,7 +43,7 @@ pub fn fold(reg: PlaneRegistration) -> Result<&'static PlaneDecl, String> {
     let named = busbar_kernel::config::plane_sections::NAMED_MAP_SECTIONS.contains(&reg.section);
     let hooks = door_hooks(named, !reg.owns.is_empty(), !reg.admin_routes.is_empty());
     let provider_formats: &'static [&'static str] =
-        reg.dialects.iter().copied().collect::<Vec<_>>().leak();
+        reg.protocols.iter().copied().collect::<Vec<_>>().leak();
     let door: &'static DoorRow = Box::leak(Box::new(DoorRow {
         reg,
         provider_formats,
@@ -332,7 +332,7 @@ impl PlaneCfg for DoorSection {
         self.door
             .filter(|d| d.reg.section == self.section)
             .filter(|d| d.reg.consumes.contains(&connections))
-            .map(|d| d.reg.dialects.as_slice())
+            .map(|d| d.reg.protocols.as_slice())
     }
 
     fn is_present(&self) -> bool {

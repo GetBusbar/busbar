@@ -720,7 +720,7 @@ mod native_route_plan {
         fn routes(&self) -> &[RouteInfo] {
             &self.routes
         }
-        fn dialects(&self) -> &[Box<str>] {
+        fn protocols(&self) -> &[Box<str>] {
             &[]
         }
         fn usage_classes(&self) -> &[UsageClass] {
@@ -1605,7 +1605,7 @@ mod native_route_plan {
         let planes = [ProviderPlane {
             instance: "chat".into(),
             image: "actual-image".into(),
-            dialects: ["wire".to_owned()].into(),
+            protocols: ["wire".to_owned()].into(),
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".to_owned()],
             group_paths: Vec::new(),

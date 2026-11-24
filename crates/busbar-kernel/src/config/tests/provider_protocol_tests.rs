@@ -11,11 +11,11 @@ use crate::config::{self, providers};
 use crate::plane_driver::provider_catalog::ProviderPlane;
 
 /// The one admitted provider plane (`models`), stating `dialects` in its description.
-fn plane_declaring(dialects: &[&str]) -> ProviderPlane {
+fn plane_declaring(protocols: &[&str]) -> ProviderPlane {
     ProviderPlane {
         instance: "models".into(),
         image: "busbar-plane-models".into(),
-        dialects: dialects.iter().map(|d| (*d).to_owned()).collect(),
+        protocols: protocols.iter().map(|d| (*d).to_owned()).collect(),
         schema: r#"{"type":"object","additionalProperties":false}"#.into(),
         member_paths: vec!["/models/*".into()],
         group_paths: vec!["/*".into()],
