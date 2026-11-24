@@ -426,4 +426,30 @@ mod tests {
         }
         assert_eq!(paths.make(at(999), true, now), Err(PathRefusal::Full));
     }
+
+    #[test]
+    fn a_heard_path_named_by_a_target_counts_once_toward_the_lifetime_cap() {
+        let now = Instant::now();
+        let mut paths = Paths::new();
+        for n in 0..MAX_TARGETED_PATHS {
+            let id = paths.make(at(n), false, now).unwrap();
+            // Named twice: it becomes targeted once and counts once; it was heard first, so its grant stays 0.
+            assert_eq!(paths.make(at(n), true, now), Ok(id));
+            assert_eq!(paths.make(at(n), true, now), Ok(id));
+            let p = paths.get(id).unwrap();
+            assert!(p.targeted);
+            assert_eq!(p.grant, 0, "a heard path gains no grant by being named");
+            assert_eq!(paths.targeted_made(), n + 1);
+            paths.remove(id);
+        }
+        // The 257th naming is refused like any 257th target, and the heard path stays heard-only (evictable).
+        let id = paths.make(at(MAX_TARGETED_PATHS), false, now).unwrap();
+        assert_eq!(
+            paths.make(at(MAX_TARGETED_PATHS), true, now),
+            Err(PathRefusal::Full)
+        );
+        let p = paths.get(id).unwrap();
+        assert!(!p.targeted && p.grant == 0);
+        assert_eq!(paths.targeted_made(), MAX_TARGETED_PATHS);
+    }
 }
