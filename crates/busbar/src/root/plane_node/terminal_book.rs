@@ -272,6 +272,12 @@ pub(super) struct TerminalBook {
     /// The native units held across both classes, kept on insert and remove so the drain and the
     /// records pulse read it without walking the table.
     native: usize,
+    /// THE RECEIPT FLOOR (PERF-1): every unit held at or below this key holds its original page
+    /// receipt, or holds no original at all. The notary's funding and delivery slices start
+    /// after it instead of at the lowest key, so a page costs the units it has not receipted, not
+    /// the whole table. Raised only past a contiguous run of such units; lowered by an insert at or
+    /// below it (an arrival installed after a newer key passed it).
+    receipt_floor: u64,
 }
 
 impl TerminalBook {
@@ -280,6 +286,7 @@ impl TerminalBook {
             data: Partition::new(data),
             operator: Partition::new(operator),
             native: 0,
+            receipt_floor: 0,
         }
     }
 
@@ -320,6 +327,9 @@ impl TerminalBook {
         match self.partition_mut(class).take_in(key, unit) {
             None => {
                 self.native += usize::from(native);
+                if key.get() <= self.receipt_floor {
+                    self.receipt_floor = key.get().saturating_sub(1);
+                }
                 Ok(())
             }
             Some(refused) => Err(refused),
@@ -356,6 +366,18 @@ impl TerminalBook {
 
     pub(super) fn max_key(&self) -> u64 {
         self.data.max_key().max(self.operator.max_key())
+    }
+
+    /// The receipt floor: every unit held at or below it holds its original receipt or no original.
+    pub(super) fn receipt_floor(&self) -> u64 {
+        self.receipt_floor
+    }
+
+    /// Raise the receipt floor to `key`. The caller examined, in key order and under this book's
+    /// lock, every unit held after the floor up to `key`, and each holds its original receipt or no
+    /// original. Never lowers it.
+    pub(super) fn raise_receipt_floor(&mut self, key: u64) {
+        self.receipt_floor = self.receipt_floor.max(key);
     }
 
     pub(super) fn next(&self, last: Option<u64>, upper: u64) -> Option<(AdmissionClass, UnitKey)> {
