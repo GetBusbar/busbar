@@ -3658,8 +3658,8 @@ mod tests {
         (out, parts)
     }
 
-    /// MET-05: a `request` answer's projection is held to the host's caps. A CONVERSATION or CONTENT over
-    /// 4 MiB or stated twice, a PROJECT_FIELD key stated twice, or a projection fact id (PJ_MEMBER..=
+    /// MET-05: a `request` answer's projection is held to the host's caps. A CONVERSATION stated twice, a
+    /// CONTENT over 4 MiB or stated twice, a PROJECT_FIELD key stated twice, or a projection fact id (PJ_MEMBER..=
     /// PJ_TEXT_COMPLETE) stated twice is a plane fault, delivered to nobody and counted once on
     /// `busbar_hook_project_over_cap_total{part}`; an answer at every cap is accepted and counts nothing.
     #[test]
@@ -3716,15 +3716,17 @@ mod tests {
         fact(&mut ok, PJ_TEXT_COMPLETE);
         assert_eq!(decode(&ok), (true, 8, Vec::<String>::new()));
 
+        // Control: a CONVERSATION past 4 MiB is held only by the whole-answer limit (the request body limit).
         let over = vec![b'c'; MAX_CONTENT + 1];
+        let mut history = Reply::new();
+        history.put(g::CONVERSATION, &over).unwrap();
+        assert_eq!(decode(&history), (true, 1, Vec::<String>::new()));
+
         let mut cases: Vec<(&str, &str, Reply)> = Vec::new();
         let mut twice = Reply::new();
         twice.put(g::CONVERSATION, b"[]").unwrap();
         twice.put(g::CONVERSATION, b"[]").unwrap();
         cases.push(("a second CONVERSATION", "conversation", twice));
-        let mut long = Reply::new();
-        long.put(g::CONVERSATION, &over).unwrap();
-        cases.push(("a CONVERSATION over 4 MiB", "conversation", long));
         let mut twice = Reply::new();
         twice.put(t::CONTENT, b"{}").unwrap();
         twice.put(t::CONTENT, b"{}").unwrap();
