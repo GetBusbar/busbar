@@ -356,7 +356,7 @@ fn judged_of(fake: Fake, run: impl FnOnce(&mut WalkMembers<'_, '_, Fake>)) -> Ve
 fn the_plane_s_verdicts_are_the_breaker_s_inputs() {
     let hard = Failure {
         verdict: ATT_HARD,
-        class: FC_SERVER,
+        class: busbar_plugin_abi::plane::FC_AUTH,
         retry_after_s: 0,
     };
     let limited = Failure {
