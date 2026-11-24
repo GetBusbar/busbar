@@ -239,7 +239,9 @@ pub(crate) fn keep_backup(config: &Path, backup: &Path, bytes: &[u8]) -> Result<
     let _ = fs::remove_file(&copy);
     match backup_link {
         Ok(()) => {}
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            backup_absent_or_equal(backup, bytes)?;
+        }
         Err(error) => return Err(io_refusal(backup, "cannot keep the backup", &error)),
     }
     let dir = directory(backup);

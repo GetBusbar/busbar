@@ -6,7 +6,11 @@ instance, provide its creation record, and attest exclusive/quiesced ownership.
 import argparse, hashlib, json, os, pathlib, subprocess, sys
 
 def sha(path):
-    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 def prepare(binary, config, providers, evidence, creation_record):
     evidence = pathlib.Path(evidence)

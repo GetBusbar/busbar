@@ -31,6 +31,16 @@ fn stored_common_rates_refuse_an_unknown_kind_or_a_bad_name() {
 }
 
 #[test]
+fn configured_price_classes_follow_the_measurement_declaration_grammar() {
+    for name in ["two words", "_leading", &"a".repeat(257)] {
+        assert!(validate(&cards(&format!("hook: {{ gate: {{ '{name}': 0 }} }}"))).is_err());
+    }
+    for name in ["a/valid.name-1", &"a".repeat(256)] {
+        assert!(validate(&cards(&format!("hook: {{ gate: {{ '{name}': 0 }} }}"))).is_ok());
+    }
+}
+
+#[test]
 fn common_rates_roundtrip_in_stored_cards_without_changing_legacy_bytes() {
     let old = br#"{"rate_card":null,"per_request_fee":0,"planes":{}}"#;
     assert_eq!(RateCardFields::from_bytes(old).unwrap().to_bytes(), old);

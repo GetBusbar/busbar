@@ -90,11 +90,12 @@ async fn flush_visits_only_written_shards() {
     let before = counts(&gov);
     gov.flush_budgets().await;
     let after = counts(&gov);
+    let locks = after.0 - before.0;
     assert!(
-        after.0 - before.0 <= 6,
-        "only the 3 written shards are locked, once per pass: {} locks",
-        after.0 - before.0
+        (3..=6).contains(&locks),
+        "visit all three written shards and only those shards in at most two passes: {locks} locks"
     );
+    assert!(after.1 - before.1 >= 3, "visit the three dirty cells");
 }
 
 #[tokio::test]

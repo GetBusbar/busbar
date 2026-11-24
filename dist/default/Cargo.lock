@@ -434,6 +434,7 @@ dependencies = [
  "busbar-plugin-abi",
  "flate2",
  "hex",
+ "http-body-util",
  "schemars",
  "serde",
  "serde_json",

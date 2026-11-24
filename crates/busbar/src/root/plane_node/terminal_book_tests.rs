@@ -521,3 +521,15 @@ fn a_live_partition_releases_its_peak_backing_after_a_burst() {
         assert!(book.data.holds(UnitKey::new(key)));
     }
 }
+
+#[tokio::test]
+async fn a_pulse_resumes_only_through_its_original_horizon() {
+    let node = super::super::Node::new();
+    install_reserved(&node, AdmissionClass::Data, 1..=100);
+    let mut cursor = None;
+    node.drive_native_through(&mut cursor, 64).await;
+    assert_eq!(cursor, Some(64));
+    node.drive_native_through(&mut cursor, 64).await;
+    assert!(cursor.is_none());
+    assert_eq!(node.terminal_pending(), 100);
+}

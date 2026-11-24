@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -30,43 +30,80 @@ pub(super) const QUANTILE_LABEL: &str = "quantile";
 const SUMMARY_SUM_SUFFIX: &str = "_sum";
 const SUMMARY_COUNT_SUFFIX: &str = "_count";
 
+type Distributions = Mutex<HashMap<Key, Rolling>>;
+
 /// One histogram's samples since the last drain.
 ///
 /// A plain mutex, not `metrics_util`'s `AtomicBucket`: that bucket's `clear_with` can detach a
 /// block that a concurrent `push` already loaded and then writes into, and the sample is never
 /// read. Here a sample is pushed and taken under one lock, so each one lands in exactly one drain.
-pub struct Samples(Mutex<Vec<(f64, Instant)>>);
+pub struct Samples {
+    pending: Mutex<Vec<(f64, Instant)>>,
+    key: Key,
+    storage: Stamped,
+}
 
 impl Samples {
-    /// Everything recorded so far, leaving room for about as many again.
+    /// Transfer buffered observations. Once background maintenance fails, release the raw buffer.
     fn take(&self) -> Vec<(f64, Instant)> {
-        let mut samples = lock(&self.0);
+        let mut samples = lock(&self.pending);
+        if self.storage.inline.load(Ordering::Acquire) {
+            return std::mem::take(&mut *samples);
+        }
         let capacity = samples.len();
         std::mem::replace(&mut *samples, Vec::with_capacity(capacity))
+    }
+
+    fn record_at(&self, value: f64, at: Instant) {
+        let mut pending = lock(&self.pending);
+        if !self.storage.inline.load(Ordering::Acquire) {
+            pending.push((value, at));
+            return;
+        }
+        drop(pending);
+
+        // Maintenance and this path acquire distributions before pending samples.
+        // Fold earlier queued observations before adding this one, preserving the
+        // rolling window's existing timestamp and ordering rules.
+        let mut distributions = lock(&self.storage.distributions);
+        let rolling = distributions.entry(self.key.clone()).or_default();
+        for (value, at) in self.take() {
+            rolling.add(value, at, self.storage.width, self.storage.buckets);
+        }
+        rolling.add(value, at, self.storage.width, self.storage.buckets);
     }
 }
 
 impl HistogramFn for Samples {
     fn record(&self, value: f64) {
-        let at = Instant::now();
-        lock(&self.0).push((value, at));
+        self.record_at(value, Instant::now());
     }
 }
 
-pub struct Stamped;
+#[derive(Clone)]
+pub struct Stamped {
+    inline: Arc<AtomicBool>,
+    distributions: Arc<Distributions>,
+    width: Duration,
+    buckets: u32,
+}
 
-impl<K> Storage<K> for Stamped {
+impl Storage<Key> for Stamped {
     type Counter = Arc<AtomicU64>;
     type Gauge = Arc<AtomicU64>;
     type Histogram = Arc<Samples>;
-    fn counter(&self, _: &K) -> Self::Counter {
+    fn counter(&self, _: &Key) -> Self::Counter {
         Arc::new(AtomicU64::new(0))
     }
-    fn gauge(&self, _: &K) -> Self::Gauge {
+    fn gauge(&self, _: &Key) -> Self::Gauge {
         Arc::new(AtomicU64::new(0))
     }
-    fn histogram(&self, _: &K) -> Self::Histogram {
-        Arc::new(Samples(Mutex::default()))
+    fn histogram(&self, key: &Key) -> Self::Histogram {
+        Arc::new(Samples {
+            pending: Mutex::default(),
+            key: key.clone(),
+            storage: self.clone(),
+        })
     }
 }
 
@@ -303,7 +340,8 @@ fn unix_millis(time: SystemTime) -> Option<u64> {
 pub struct Source {
     registry: Registry<Key, GenerationalStorage<Stamped>>,
     help: Mutex<HashMap<String, String>>,
-    distributions: Mutex<HashMap<Key, Rolling>>,
+    distributions: Arc<Distributions>,
+    inline_histograms: Arc<AtomicBool>,
     requests: Arc<request_store::RequestStore>,
     process_boot_nonce: Option<&'static str>,
     gauges_seen: Mutex<HashMap<Key, (Generation, Instant)>>,
@@ -481,17 +519,32 @@ impl Source {
         gauge_idle: Duration,
         requests: Arc<request_store::RequestStore>,
     ) -> Self {
+        let width = width.max(Duration::from_nanos(1));
+        let distributions = Arc::new(Mutex::default());
+        let inline_histograms = Arc::new(AtomicBool::new(false));
+        let storage = Stamped {
+            inline: Arc::clone(&inline_histograms),
+            distributions: Arc::clone(&distributions),
+            width,
+            buckets: buckets.get(),
+        };
         Source {
-            registry: Registry::new(GenerationalStorage::new(Stamped)),
+            registry: Registry::new(GenerationalStorage::new(storage)),
             help: Mutex::default(),
-            distributions: Mutex::default(),
+            distributions,
+            inline_histograms,
             requests,
             process_boot_nonce: process_boot_nonce(),
             gauges_seen: Mutex::default(),
-            width: width.max(Duration::from_nanos(1)),
+            width,
             buckets: buckets.get(),
             gauge_idle,
         }
+    }
+
+    pub(super) fn enable_histogram_fallback(&self) {
+        self.inline_histograms.store(true, Ordering::Release);
+        self.drain();
     }
 
     pub fn drain(&self) {
@@ -693,6 +746,43 @@ impl Recorder for &'static Source {
         let key = key.to_retained();
         self.registry
             .get_or_create_histogram(&key, |h| h.clone().into())
+    }
+}
+
+#[cfg(test)]
+mod histogram_fallback_tests {
+    use super::*;
+
+    #[test]
+    fn inline_fallback_preserves_totals_and_rolls_quantiles_without_draining() {
+        let width = Duration::from_secs(1);
+        let buckets = std::num::NonZeroU32::new(3).unwrap();
+        let source = Source::isolated(width, buckets, Duration::from_secs(60));
+        let key = Key::from_name("histogram_fallback");
+        let histogram = source
+            .registry
+            .get_or_create_histogram(&key, |h| Arc::clone(h.get_inner()));
+        let start = Instant::now();
+
+        histogram.record_at(9.0, start);
+        assert_eq!(lock(&histogram.pending).len(), 1);
+        source.enable_histogram_fallback();
+        assert!(lock(&histogram.pending).is_empty());
+
+        let later = start + 4 * width;
+        for _ in 0..4096 {
+            histogram.record_at(2.0, later);
+        }
+
+        assert_eq!(lock(&histogram.pending).capacity(), 0);
+        let distributions = lock(&source.distributions);
+        let rolling = &distributions[&key];
+        assert_eq!(rolling.count, 4097);
+        assert_eq!(rolling.sum, 8201.0);
+        let window = rolling.window(later, width, buckets.get());
+        assert_eq!(window.count(), 4096);
+        assert_eq!(window.quantile(0.0), Some(2.0));
+        assert_eq!(window.quantile(1.0), Some(2.0));
     }
 }
 

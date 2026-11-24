@@ -2197,10 +2197,10 @@ The shutdown drain budget (20 s, starting when listener draining begins) and the
 awaiting settlement (20,000) are fixed engine constants, not configuration. A quarter of the drain
 is a reserve: requests are cut at three quarters, then spend is settled, the audit tail sealed, the
 journal flushed and the writer retired inside the reserve. A second signal ends the drain at once.
-The exit is `0` when the writer retired, `75` when every completed request's spend is durable but
-running requests were cut (each listed on stderr as `open_at_exit`), and `70` when some completed
-spend is not durable (listed on stderr as evidence). At the pending cap, a new governed request is
-refused with `503 durability_unavailable` and `Retry-After: 1` until the backlog falls
+The exit is `0` when the writer retired, `75` when the writer did not retire but every completed
+request's spend is durable, and `70` when some completed spend is not durable (listed on stderr as
+evidence). Any requests still running at exit are listed on stderr as `open_at_exit`. At the
+pending cap, a new governed request is refused with `503 durability_unavailable` and `Retry-After: 1` until the backlog falls
 (`busbar_unit_checkpoints_terminal`); running requests never count.
 
 `shutdown.deregister_delay` is the readiness propagation allowance before that drain: when the

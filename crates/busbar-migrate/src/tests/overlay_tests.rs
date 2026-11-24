@@ -863,3 +863,21 @@ fn on_windows_the_file_id_changes_when_the_overlay_is_rewritten() {
     std::fs::write(&o, &rewritten).unwrap();
     assert_ne!(id(&o), read, "a rewrite of the same length");
 }
+
+#[test]
+fn a_failed_recovery_read_names_the_file_that_needs_repair() {
+    for point in [2, 5] {
+        let scratch = Scratch::new();
+        let path = scratch.deployment(BASE);
+        let o = scratch.file(DEFAULT_OVERLAY_FILENAME, OVERLAY_G);
+        killed_at(&path, point);
+        let source = if point == 2 {
+            super::sibling(&o, FOLDING_SUFFIX)
+        } else {
+            overlay_backup(&o)
+        };
+        std::fs::write(&source, b"{").unwrap();
+        let error = planned(&path).unwrap_err().to_string();
+        assert!(error.contains(&source.display().to_string()), "{error}");
+    }
+}

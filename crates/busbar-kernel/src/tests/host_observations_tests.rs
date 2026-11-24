@@ -369,4 +369,19 @@ async fn neutral_runtime_custody_reserves_settles_and_reattaches_original_tariff
         )
         .await
         .is_err());
+    kernel.retire_observation_ticket(&caller, 2, ticket);
+    let input = kernel
+        .usage_observation_input(&caller, ticket, Some(2))
+        .unwrap();
+    assert!(wire::result(&input).unwrap().is_none());
+    let registered = || {
+        kernel
+            .observations
+            .registered
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = registered();
+    kernel.units().ended(2);
+    assert_eq!(registered(), before - 1);
+    assert!(kernel.observation_context(&caller, Some(2)).is_none());
 }

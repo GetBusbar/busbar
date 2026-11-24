@@ -515,7 +515,8 @@ impl Bridge {
     }
 }
 
-/// A body a unit builds field by field, with every field length-prefixed.
+/// A body a unit builds field by field. Text and bytes carry a little-endian u64 length.
+/// Unsigned numbers and signed figures occupy 8 and 16 little-endian bytes respectively.
 ///
 /// Length prefixes rather than a separator, for the same reason the audit record's own digest uses
 /// them: these bodies carry text a plane or an operator named — a bucket reference, a currency, a

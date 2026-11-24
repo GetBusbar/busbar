@@ -901,6 +901,50 @@ mod records_step {
         assert!(all(&store, AUDIT_NS).is_empty());
     }
 
+    #[test]
+    fn attempt_observation_distinguishes_unreadable_from_absent() {
+        let scratch = Scratch::new("attempt-observation");
+        let config = scratch.config(super::CONFIG_1_5_5);
+        let marker = busbar_migrate::attempt_file(&config);
+        assert_eq!(migrate_records::local(&config).unwrap().nonce, None);
+        std::fs::create_dir(&marker).unwrap();
+        assert!(migrate_records::local(&config).is_err());
+        std::fs::remove_dir(&marker).unwrap();
+        std::fs::write(&marker, "truncated").unwrap();
+        assert!(migrate_records::local(&config).is_err());
+        std::fs::remove_file(&config).unwrap();
+        assert!(migrate_records::local(&config).is_err());
+    }
+
+    #[test]
+    fn inaccessible_marker_preserves_expired_attempt_for_recovery() {
+        use busbar_migrate::records::attempts;
+        let rt = runtime();
+        let store = store(&rt);
+        let scratch = Scratch::new("attempt-read-recovery");
+        let stamp = "config_version: 1\n";
+        let config = scratch.config(stamp);
+        let marker = busbar_migrate::attempt_file(&config);
+        let attempt = attempts::Attempt {
+            digest: [1; 32],
+            nonce: [3; 16],
+            expires_at: 1,
+            written_sha256: busbar_contract::crypto::sha256_parts(&[stamp.as_bytes()]),
+        };
+        attempts::begin(&store, &attempt).unwrap();
+        std::fs::create_dir(&marker).unwrap();
+        assert!(migrate_records::run_blocking(&store, &keyless(), &config, true).is_err());
+        assert_eq!(all(&store, IMPORT_NS).len(), 1);
+        assert!(all(&store, AUDIT_NS).is_empty());
+        std::fs::remove_dir(&marker).unwrap();
+        std::fs::write(&marker, hex::encode(attempt.nonce)).unwrap();
+        migrate_records::run_blocking(&store, &keyless(), &config, true).unwrap();
+        assert!(all(&store, IMPORT_NS).is_empty());
+        assert!(all(&store, AUDIT_NS)[0]
+            .0
+            .starts_with(b"MIGRATION_COMPLETED/"));
+    }
+
     /// 4b (§A6 "Attempts"): an attempt past its expiry that this directory never stamped is
     /// MIGRATION_ABANDONED; the one whose 5d ran here (the marker names it, config.yaml is stamped
     /// with the bytes it recorded) is MIGRATION_COMPLETED; both leave IMPORT.
@@ -1149,6 +1193,42 @@ store: {module: memory}
             "{written}"
         );
         assert!(binding_grant(&doc, "qa").is_empty(), "{written}");
+    }
+
+    #[test]
+    fn operator_edit_during_record_conversion_survives_publication() {
+        let rt = runtime();
+        let store = store(&rt);
+        let scratch = Scratch::new("records-publication-edit");
+        let config = scratch.config(super::CONFIG_1_5_5);
+        let plan = super::step1(&config, false, false, &super::accept)
+            .unwrap()
+            .unwrap();
+        let edited = format!("{}\n# operator edit\n", super::CONFIG_1_5_5);
+        let result = busbar_migrate::write_with_records(
+            &store,
+            &plan,
+            &[],
+            &|_: &str, _: Option<&str>| Ok(()),
+            &config,
+            |_| {
+                let lock = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(format!("{}.busbar-lock", config.display()))
+                    .unwrap();
+                assert!(matches!(
+                    lock.try_lock(),
+                    Err(std::fs::TryLockError::WouldBlock)
+                ));
+                std::fs::write(&config, &edited).unwrap();
+                Ok(())
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(busbar_migrate::Refusal::LiveWriter(_))
+        ));
+        assert_eq!(std::fs::read_to_string(config).unwrap(), edited);
     }
 
     /// 5S, 5d and 5C (§A6 "Attempts", red (n)(9)'s store half): step 5 over the opened store records

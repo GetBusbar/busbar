@@ -306,7 +306,9 @@ impl DurableWork for StoreWork {
                 // Each delete has its own foreground reservation. When it returns or
                 // its waiter drops, maintenance can collect that exact attempt.
                 let cleanup = rows.clone().in_domain(&owner).map_err(|_| R_UNSUPPORTED)?;
-                let _ = cleanup.delete(WORK_SCHEMA.as_str(), &gone).await;
+                if cleanup.delete(WORK_SCHEMA.as_str(), &gone).await.is_ok() {
+                    self.book.deleted_expired(&instance, &gone);
+                }
             }
             let mut key: Reference = [0; 16];
             busbar_contract::crypto::fill(&mut key).map_err(|_| R_UNSUPPORTED)?;

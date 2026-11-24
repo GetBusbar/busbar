@@ -67,7 +67,7 @@ mod templates;
 mod version;
 pub use version::Grammar;
 
-pub use attempt::{attempt_file, write_with_attempt, ATTEMPT_SUFFIX};
+pub use attempt::{attempt_file, write_with_attempt, write_with_records, ATTEMPT_SUFFIX};
 pub use overlay::{Selected, SelectedBy};
 pub use settle::{
     apply_settled, section as core_cfg_section, write_secrets, Applied, BagPlacement, CoreCfg,
@@ -753,7 +753,8 @@ pub fn write(plan: &Plan, check: Check<'_>) -> Result<Written, Refusal> {
 #[cold]
 #[inline(never)]
 fn write_settled(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Written, Refusal> {
-    write_attempted(plan, settled, check, None)
+    let _held = lock::Held::take(&plan.path)?;
+    write_attempted(plan, settled, check, None, |_| Ok(()))
 }
 
 /// What step 5 re-runs from disk, under the directory lock, before it writes anything.
@@ -775,7 +776,11 @@ struct Ready {
 /// can run it before the store is touched (#328).
 fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Refusal> {
     let now = files::read_bounded(&plan.path)?;
-    if read_version(&now)? >= CONFIG_FORMAT {
+    let found = read_version(&now)?;
+    if found > CONFIG_FORMAT {
+        return Err(Refusal::Newer { found });
+    }
+    if found == CONFIG_FORMAT {
         return Ok(Rerun::StampedByPeer);
     }
     // 5R re-runs 1b from disk too: an interrupted 5c reads back to the same bytes.
@@ -866,9 +871,9 @@ pub(crate) fn write_attempted(
     settled: &[Settled],
     check: Check<'_>,
     mut attempted: Option<&mut attempt::Attempt<'_>>,
+    convert: impl FnOnce(&[(String, String)]) -> Result<(), Refusal>,
 ) -> Result<Written, Refusal> {
     entered!(write);
-    let _held = lock::Held::take(&plan.path)?;
     if let Some(selected) = &plan.overlay {
         overlay::sweep(selected);
     }
@@ -886,6 +891,16 @@ pub(crate) fn write_attempted(
     if let Some(read) = &read {
         overlay::backup_absent_or_equal(read)?;
     }
+    if let Some(planned) = &again.catalog {
+        catalog::check_destination(planned)?;
+    }
+    settle::check_secrets(&again.secrets, applied.secrets())?;
+    convert(applied.renamed())?;
+    if files::read_bounded(&plan.path)? != now {
+        return Err(Refusal::LiveWriter(
+            "the config changed during record conversion".into(),
+        ));
+    }
     if let Some(attempted) = attempted.as_deref_mut() {
         attempted.begin(
             plan.digest,
@@ -895,10 +910,13 @@ pub(crate) fn write_attempted(
     write_secrets(&again.secrets)?;
     write_secrets(applied.secrets())?;
     if let Some(planned) = &again.catalog {
-        catalog::write(planned)?;
+        catalog::write(planned, &plan.path)?;
     }
     let fresh = files::create_like(&plan.path, again.text.as_bytes())?;
-    files::keep_backup(&plan.path, &backup, now.as_bytes())?;
+    if let Err(error) = files::keep_backup(&plan.path, &backup, now.as_bytes()) {
+        let _ = std::fs::remove_file(&fresh);
+        return Err(error);
+    }
     if let Some(read) = &read {
         // 5c: before the stamp, so a 1.5.5 still writing the overlay is caught, never lost.
         if let Err(refusal) = overlay::guard(read) {
@@ -1211,3 +1229,12 @@ mod former_builtins_tests;
 #[cfg(test)]
 #[path = "tests/chain_tests.rs"]
 mod chain_tests;
+
+/// Serialize recovery of pending legacy records with publication of an upgrade attempt.
+///
+/// # Errors
+/// Returns the upgrade directory's lock refusal.
+pub fn with_recovery_lock<T>(config: &Path, recover: impl FnOnce() -> T) -> Result<T, Refusal> {
+    let _held = lock::Held::take(config)?;
+    Ok(recover())
+}

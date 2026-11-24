@@ -135,7 +135,7 @@ pub(crate) fn plan(
             name_catalog(root, absolute)?;
             report.push(format!(
                 "providers_file: set to {absolute}, the catalog {providers_env} selected (1.6.0 \
-                 does not read {providers_env}; remove it from the launcher)",
+                 still reads {providers_env} unless --providers is set; remove it from the launcher to use providers_file)",
                 providers_env = facts.providers_env
             ));
         }
@@ -149,6 +149,12 @@ pub(crate) fn plan(
         "providers_file: set to {FILE}, the catalog above with those keys removed, written beside \
          config.yaml; {shown} is kept as it is for a rollback to 1.5.5"
     ));
+    if selected == Selected::Env {
+        report.push(format!(
+            "remove {} from the launcher so the next boot reads providers_file: {FILE}",
+            facts.providers_env
+        ));
+    }
     Ok(Some(Planned {
         path: dir.join(FILE),
         source,
@@ -252,12 +258,41 @@ fn read(source: &Path, providers_env: &str) -> Result<String, Refusal> {
 /// 5a2: write the planned catalog beside config.yaml with the source catalog's mode and owner,
 /// then rename it into place. A file already there with the same bytes (an interrupted upgrade's)
 /// is kept; one with other bytes is refused, nothing written.
-pub(crate) fn write(planned: &Planned) -> Result<(), Refusal> {
+pub(crate) fn write(planned: &Planned, config: &Path) -> Result<(), Refusal> {
+    let dir = planned
+        .path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let sync = || {
+        files::sync_directory(dir)
+            .map_err(|e| Refusal::Config(format!("cannot fsync {}: {e}", dir.display())))
+    };
     if check_destination(planned)? {
-        return Ok(());
+        return sync();
     }
-    let fresh = files::create_like_at(&planned.source, &planned.path, planned.text.as_bytes())?;
-    files::replace(&fresh, &planned.path)
+    let stem = files::sibling(config, ".catalog");
+    let fresh = files::create_like_at(&planned.source, &stem, planned.text.as_bytes())?;
+    // Publish without replacing a destination created after preflight.
+    let result = match fs::hard_link(&fresh, &planned.path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => match check_destination(planned) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Refusal::LiveWriter(format!(
+                "the catalog destination {} changed during publication",
+                planned.path.display()
+            ))),
+            Err(e) => Err(e),
+        },
+        Err(e) => Err(Refusal::Config(format!(
+            "cannot install {}: {e}",
+            planned.path.display()
+        ))),
+    };
+    let removed = fs::remove_file(&fresh);
+    result?;
+    removed.map_err(|e| Refusal::Config(format!("cannot remove {}: {e}", fresh.display())))?;
+    sync()
 }
 
 /// Read-only preflight, repeated at write: true means an identical destination exists.

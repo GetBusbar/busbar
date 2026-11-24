@@ -88,13 +88,20 @@ impl Capped {
     }
 }
 
-/// Step 1: cap the body by the instance's `limits`. `Err` is `StatusCode::PAYLOAD_TOO_LARGE`; no
-/// plugin has been called.
+/// Collect the body within the instance's limit before calling the plugin.
+/// Exceeding the limit returns 413. An unreadable body returns 400.
 pub async fn capped(req: Request<Body>, cap: usize) -> Result<Capped, StatusCode> {
     let (head, body) = req.into_parts();
     match axum::body::to_bytes(body, cap).await {
         Ok(body) => Ok(Capped(Request::from_parts(head, body))),
-        Err(_) => Err(StatusCode::PAYLOAD_TOO_LARGE),
+        Err(error) => {
+            let cause = std::error::Error::source(&error);
+            if cause.is_some_and(|cause| cause.is::<http_body_util::LengthLimitError>()) {
+                Err(StatusCode::PAYLOAD_TOO_LARGE)
+            } else {
+                Err(StatusCode::BAD_REQUEST)
+            }
+        }
     }
 }
 
@@ -247,4 +254,30 @@ pub async fn release_guard(
         .await
         .map(Into::into)
         .map_err(GuardAdminError::of)
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn unreadable_provision_body_is_distinct_from_over_limit() {
+        let broken = Body::new(Body::empty().with_trailers(async {
+            Some(Err(axum::Error::new(std::io::Error::other(
+                "body read failed",
+            ))))
+        }));
+        let unreadable = capped(Request::new(broken), 1).await;
+        assert!(matches!(unreadable, Err(StatusCode::BAD_REQUEST)));
+
+        let too_large = capped(Request::new(Body::from("ab")), 1).await;
+        assert!(matches!(too_large, Err(StatusCode::PAYLOAD_TOO_LARGE)));
+
+        let at_limit = capped(Request::new(Body::from("a")), 1).await;
+        let Ok(at_limit) = at_limit else {
+            panic!("a body at the cap must be accepted");
+        };
+        assert_eq!(at_limit.request().body().as_ref(), b"a");
+    }
 }

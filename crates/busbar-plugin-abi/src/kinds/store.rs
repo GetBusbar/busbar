@@ -13,7 +13,8 @@ crate::kind! {
         views {
         }
         pods {
-        /// UTC interval; flags TIME_NOT_BEFORE | TIME_BEFORE; zero = unguarded.
+        /// Bounds are UTC seconds since the Unix epoch. TIME_NOT_BEFORE enables the inclusive lower
+        /// bound. TIME_BEFORE enables the exclusive upper bound. Zero flags leave both bounds open.
         pub struct TimeGuard {
             pub flags: u32,
             pub _r: u32,
@@ -65,6 +66,7 @@ crate::kind! {
             pub key_len: u32,
             pub exact_length: u64,
         }
+        /// Read result. observed_at is the authority’s UTC observation in Unix seconds.
         pub struct ReadDone {
             pub code: u32,
             pub _r: u32,
@@ -86,12 +88,14 @@ crate::kind! {
             pub key_len: u32,
             pub _r: u32,
         }
+        /// Commit result. observed_at is the authority’s UTC observation in Unix seconds.
         pub struct Committed {
             pub code: u32,
             pub _r: u32,
             pub observed_at: u64,
             pub authority: [u8; 16],
         }
+        /// Clock observation. observed_at is UTC seconds since the Unix epoch.
         pub struct ClockRec {
             pub observed_at: u64,
             pub authority: [u8; 16],

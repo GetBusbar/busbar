@@ -21,7 +21,7 @@ pub struct ProbeCfg {
     pub mode: HealthMode,
     /// Between probes; at least one second.
     pub interval: Duration,
-    /// One probe's whole lifecycle; at least one second.
+    /// Timeout for the probe exchange; at least one second.
     pub timeout: Duration,
 }
 

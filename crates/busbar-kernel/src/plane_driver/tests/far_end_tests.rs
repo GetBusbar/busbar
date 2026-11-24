@@ -2143,6 +2143,12 @@ async fn the_attempt_cap_and_a_refused_dial_fail_over() {
         .iter()
         .all(|(_, o)| *o == Outcome::Transient { retry_after: None }));
     let opened = r.table.opened.lock().unwrap().clone();
+    let mut targets: Vec<_> = opened.iter().map(|open| open.0.as_str()).collect();
+    targets.sort_unstable();
+    assert_eq!(
+        targets,
+        ["https://a.test/v1/chat", "https://b.test/v1/chat"]
+    );
     assert!(
         opened.iter().all(|o| o.3 <= 50),
         "the open is bounded by the attempt cap: {:?}",

@@ -62,8 +62,8 @@ json.dump({"suite": "slsa-verifier", "status": status, "armed": armed == "true",
            "reason": reason}, open(out, "w"), indent=1)
 PY
 }
-fail() { say "FAIL: $*"; verdict fail true "$*"; exit 0; }
-notrun() { say "not-run: $*"; verdict not-run false "$*"; exit 0; }
+fail() { say "FAIL: $*"; verdict fail true "$*" || exit 1; exit 0; }
+notrun() { say "not-run: $*"; verdict not-run false "$*" || exit 1; exit 0; }
 
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 fetch() { # <url> <sha256> <dest>

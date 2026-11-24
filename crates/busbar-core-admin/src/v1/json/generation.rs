@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! ADMIN-API-1.6 section 6: ETags on every GET, `If-Match` against the durable config generation,
-//! `Idempotency-Key` on every mutation, and `GET /operations/{key}`.
+//! ADMIN-API-1.6 section 6: GET validators, `If-Match` against the durable config generation,
+//! `Idempotency-Key` on mutations, and `GET /operations/{key}`.
 //!
-//! One router layer, [`preconditions`], does all three so no handler changes: config resources
-//! carry `"<deployment_id>.<config_generation>"`; every other GET carries a weak digest ETag and
-//! answers `If-None-Match` with 304; a mutation with an `Idempotency-Key` retains its exact intent
-//! in the Store before it runs. A complete answer replays afterwards; an unknown effect stays held.
+//! The [`preconditions`] layer uses `"<deployment_id>.<config_generation>"` for config resources.
+//! For a successful non-config GET, it preserves an existing ETag and passes event streams
+//! through. Otherwise it adds a weak digest ETag and returns 304 when `If-None-Match` matches.
+//! For mutations it handles itself, the layer retains the exact intent in the Store before
+//! running the handler. A completed answer can replay, and an unknown effect remains held.
 
 use std::collections::HashMap;
 use std::sync::Arc;

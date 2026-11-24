@@ -39,6 +39,40 @@ const FLEET_PLANE: Described = Described {
 };
 
 #[test]
+fn missing_parent_suggestion_preserves_yaml_group_names() {
+    for parent in ["#archive", "team: blue", "first\nsecond", "true"] {
+        let child = GroupCfg {
+            parent: Some(parent.to_owned()),
+            ..GroupCfg::default()
+        };
+        let groups = BTreeMap::from([("child".to_owned(), child)]);
+        let mut errors = Vec::new();
+        validate_groups(&groups, &|_| false, &mut errors);
+        assert_eq!(errors.len(), 1);
+        let (_, suggestion) = errors[0]
+            .split_once("Paste this under groups and set its limits:\n\n")
+            .expect("missing-parent diagnostic contains a suggestion");
+        let mut document = String::from("groups:\n");
+        for line in suggestion
+            .lines()
+            .take_while(|line| line.starts_with("    "))
+        {
+            document.push_str(line);
+            document.push('\n');
+        }
+        let parsed: BTreeMap<String, BTreeMap<String, GroupCfg>> =
+            busbar_contract::yaml::from_str(&document).expect("suggestion parses under groups");
+        let suggested = &parsed["groups"];
+        assert_eq!(suggested.len(), 1);
+        let limits = &suggested[parent].limits;
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0].metric, LimitMetric::Requests);
+        assert_eq!(limits[0].amount, 0);
+        assert_eq!(limits[0].per, Some(LimitWindow::Minute));
+    }
+}
+
+#[test]
 fn group_yaml_round_trips_exactly() {
     let src = "\
 parent: team-payments

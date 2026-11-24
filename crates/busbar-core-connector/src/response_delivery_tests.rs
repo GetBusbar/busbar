@@ -480,25 +480,49 @@ fn a_faulted_session_records_every_open_answer_transport_fault() {
     );
 }
 
-#[tokio::test]
-async fn a_waiter_is_woken_by_the_verdict_and_cancelling_it_changes_nothing() {
+#[test]
+fn a_waiter_is_woken_by_the_verdict_and_cancelling_it_changes_nothing() {
+    use std::future::Future as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::Wake;
+
+    #[derive(Default)]
+    struct Signal(AtomicBool);
+
+    impl Wake for Signal {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
     let mut ledger = ledger();
     let handles = ledger.admit(key(1)).unwrap();
     let watch = handles.watch.clone();
     {
         let waiting = watch.terminal();
         tokio::pin!(waiting);
-        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
     }
     assert!(handles.watch.snapshot().terminal.is_none());
-    let waiter = tokio::spawn(async move { watch.terminal().await });
-    tokio::task::yield_now().await;
+
+    let signal = Arc::new(Signal::default());
+    let waker = Waker::from(Arc::clone(&signal));
+    let mut cx = Context::from_waker(&waker);
+    let waiter = watch.terminal();
+    tokio::pin!(waiter);
+    assert!(waiter.as_mut().poll(&mut cx).is_pending());
+
     serve(&mut ledger, 1);
     flush(&mut ledger);
-    assert_eq!(
-        waiter.await.unwrap().terminal,
-        Some(DeliveryTerminal::Complete)
+    assert!(
+        signal.0.load(Ordering::Relaxed),
+        "delivery woke the registered waiter"
     );
+    let Poll::Ready(snapshot) = waiter.as_mut().poll(&mut cx) else {
+        panic!("the woken waiter must observe the verdict");
+    };
+    assert_eq!(snapshot.terminal, Some(DeliveryTerminal::Complete));
 }
 
 #[test]

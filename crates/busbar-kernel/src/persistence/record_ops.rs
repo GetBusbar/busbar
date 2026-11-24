@@ -19,7 +19,7 @@
 //! Principal-transition receipts are class D ([`DerivedOp`]): re-derived from a persisted plan,
 //! kept under their own partition label so no generation's range delete can reach them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use busbar_contract::{
@@ -57,10 +57,10 @@ const DERIVED_LABEL: &[u8] = b"d";
 
 /// Generations whose last hold dropped, waiting for their sweep.
 #[derive(Debug, Default)]
-struct Drained(Mutex<Vec<[u8; 8]>>);
+struct Drained(Mutex<VecDeque<[u8; 8]>>);
 
 impl Drained {
-    fn lock(&self) -> MutexGuard<'_, Vec<[u8; 8]>> {
+    fn lock(&self) -> MutexGuard<'_, VecDeque<[u8; 8]>> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
@@ -75,7 +75,7 @@ pub struct Generation {
 
 impl Drop for Generation {
     fn drop(&mut self) {
-        self.drained.lock().push(self.gen8);
+        self.drained.lock().push_back(self.gen8);
     }
 }
 
@@ -240,7 +240,7 @@ type Retained = ([u8; 8], PreparedCandidate);
 #[derive(Default)]
 struct Sweeps {
     /// Sweeps whose outcome is not decided yet, retried with their exact candidate.
-    retained: Vec<([u8; 8], PreparedCandidate, bool)>,
+    retained: VecDeque<([u8; 8], PreparedCandidate, bool)>,
     /// Owner-row paging cursor (in memory; restarts from the beginning after a restart).
     cursor: Option<Vec<u8>>,
 }
@@ -289,12 +289,8 @@ impl RecordOps {
         })
     }
 
-    fn take_drained(&self) -> Vec<[u8; 8]> {
-        std::mem::take(&mut *self.drained.lock())
-    }
-
     fn requeue(&self, gen8: [u8; 8]) {
-        self.drained.lock().push(gen8);
+        self.drained.lock().push_back(gen8);
     }
 }
 
@@ -458,27 +454,28 @@ impl CoreStore {
     /// Sweep every drained generation of this writer: `Exact(owner row = own writer)`, then
     /// the range delete and the owner-row delete. A generation not decided stays queued.
     async fn sweep_drained(&self) -> Result<usize, AccessError> {
-        let mut drained = self.record_ops.take_drained().into_iter();
-        let mut swept = 0;
         let mut sweeps = self.record_ops.sweeps.lock().await;
-        let result = async {
-            let writer = self.authority()?.writer;
-            for gen8 in drained.by_ref() {
-                let predicates = vec![Predicate {
-                    address: owner_address(gen8)?,
-                    expected: ExpectedValue::Exact(Secret::new(writer.to_vec())),
-                }];
-                swept += self
-                    .submit_sweep(&mut sweeps, gen8, predicates, true)
-                    .await?;
-            }
-            Ok::<(), AccessError>(())
+        let writer = self.authority()?.writer;
+        let count = self.record_ops.drained.lock().len();
+        let mut swept = 0;
+        for _ in 0..count {
+            // Only this gate consumes the queue. Leave the ID there until its exact
+            // candidate takes custody, including if preparing the candidate fails.
+            let gen8 = *self
+                .record_ops
+                .drained
+                .lock()
+                .front()
+                .expect("queued generation");
+            let predicates = vec![Predicate {
+                address: owner_address(gen8)?,
+                expected: ExpectedValue::Exact(Secret::new(writer.to_vec())),
+            }];
+            swept += self
+                .submit_sweep(&mut sweeps, gen8, predicates, true)
+                .await?;
         }
-        .await;
-        for gen8 in drained {
-            self.record_ops.requeue(gen8);
-        }
-        result.map(|()| swept)
+        Ok(swept)
     }
 
     /// Submit one sweep. Returns 1 if it was decided. An undecided sweep is retained with its
@@ -505,43 +502,51 @@ impl CoreStore {
             result: Secret::new(vec![]),
         })
         .map_err(|_| AccessError::Corrupt)?;
-        let submission = match self.submit(candidate.clone()).await {
-            Ok(submission) => submission,
-            Err(error) => {
-                requeue(gen8);
-                return Err(error);
-            }
-        };
-        Ok(match settled(&submission.result) {
-            Settled::Done => 1,
-            Settled::Retain => {
-                sweeps.retained.push((gen8, candidate, own));
-                0
+        sweeps.retained.push_back((gen8, candidate.clone(), own));
+        if own {
+            let removed = self.record_ops.drained.lock().pop_front();
+            debug_assert_eq!(removed, Some(gen8));
+        }
+        // Custody is already in shared state when the submitting future first crosses.
+        let submission = self.submit(candidate).await?;
+        match settled(&submission.result) {
+            Settled::Retain => Ok(0),
+            Settled::Done => {
+                sweeps.retained.pop_back();
+                Ok(1)
             }
             Settled::Again => {
+                sweeps.retained.pop_back();
                 requeue(gen8);
-                0
+                Ok(0)
             }
-        })
+        }
     }
 
     async fn retry_sweeps(&self, sweeps: &mut Sweeps) -> usize {
         let mut swept = 0;
-        for (gen8, candidate, own) in std::mem::take(&mut sweeps.retained) {
-            match self
-                .retry(PendingId(candidate.candidate().id.operation))
-                .await
-            {
-                Ok(submission) => match settled(&submission.result) {
-                    Settled::Done => swept += 1,
-                    Settled::Retain => sweeps.retained.push((gen8, candidate, own)),
-                    Settled::Again if own => self.record_ops.requeue(gen8),
-                    Settled::Again => {}
-                },
-                // Collected by another driver: a fresh sweep is idempotent (owner row Exact).
-                Err(AccessError::UnknownOperation) if own => self.record_ops.requeue(gen8),
-                Err(AccessError::UnknownOperation) => {}
-                Err(_) => sweeps.retained.push((gen8, candidate, own)),
+        for _ in 0..sweeps.retained.len() {
+            let (gen8, candidate, own) = sweeps.retained.front().expect("retained sweep");
+            let (gen8, own) = (*gen8, *own);
+            let id = PendingId(candidate.candidate().id.operation);
+            let next = match self.retry(id).await {
+                Ok(submission) => settled(&submission.result),
+                // A fresh sweep is idempotent under Exact on the owner row.
+                Err(AccessError::UnknownOperation) => Settled::Again,
+                Err(_) => Settled::Retain,
+            };
+            match next {
+                Settled::Retain => sweeps.retained.rotate_left(1),
+                Settled::Done => {
+                    sweeps.retained.pop_front();
+                    swept += 1;
+                }
+                Settled::Again => {
+                    sweeps.retained.pop_front();
+                    if own {
+                        self.record_ops.requeue(gen8);
+                    }
+                }
             }
         }
         swept

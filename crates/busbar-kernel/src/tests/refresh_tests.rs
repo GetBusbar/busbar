@@ -172,3 +172,22 @@ fn a_throttle_passes_one_per_window_and_counts_the_rest() {
         "the next pass carries what was held back"
     );
 }
+
+#[test]
+fn a_partial_start_joins_the_workers_that_started() {
+    let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut calls = 0;
+    let answer = Refresher::start_with("partial", 2, |_, inner| {
+        calls += 1;
+        if calls == 2 {
+            return Err(std::io::Error::other("fixture"));
+        }
+        let exited = exited.clone();
+        std::thread::Builder::new().spawn(move || {
+            super::work(&inner);
+            exited.store(true, std::sync::atomic::Ordering::Release);
+        })
+    });
+    assert!(answer.is_err());
+    assert!(exited.load(std::sync::atomic::Ordering::Acquire));
+}

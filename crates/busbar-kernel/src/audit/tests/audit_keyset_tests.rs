@@ -31,6 +31,7 @@ fn at(seq: u64) -> AuditPosition {
     AuditPosition {
         at_ms: seq * 1000,
         chain: "admin".into(),
+        fork_hash: None,
         seq,
     }
 }
