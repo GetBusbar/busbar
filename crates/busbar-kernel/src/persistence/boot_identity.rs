@@ -17,6 +17,33 @@ pub const INSTANCE: &str = "busbar.boot";
 pub const NODE_SCHEMA: &str = "busbar.node.v1";
 pub const KEYSET_SCHEMA: &str = "busbar.keyset.v1";
 const KEYSET_KEY: &[u8] = b"deployment";
+/// A sealed deployment keyset on a node with no at-rest key (SECRETS-AUDIT SA-1).
+const KEYSET_NO_AT_REST_KEY: &str = "the deployment keyset is sealed under the at-rest key \
+     derived from auth.signing_key, and this node has no auth.signing_key: set the same \
+     auth.signing_key on every node that shares the store";
+/// A sealed deployment keyset that does not open under this node's at-rest key.
+const KEYSET_UNOPENABLE: &str = "the deployment keyset does not open under the at-rest key derived \
+     from this node's auth.signing_key: it was sealed under a different auth.signing_key. Every node \
+     that shares the store must use the same auth.signing_key";
+
+/// The deployment keyset row's associated data under the at-rest envelope (`governance::at_rest`, the
+/// one sealing mechanism): bound to this row, so no sealed credential can stand in for it.
+fn keyset_meta() -> busbar_contract::records::CredentialMeta {
+    busbar_contract::records::CredentialMeta {
+        id: "deployment".into(),
+        key_id: String::new(),
+        kind: KEYSET_SCHEMA.into(),
+        slot: 0,
+        public_id: String::new(),
+        secret_form: busbar_contract::records::SecretForm::Recoverable,
+        created_at: 0,
+        updated_at: 0,
+        expires_at: None,
+        revoked_at: None,
+        revoke_reason: None,
+        revision: 0,
+    }
+}
 /// The keep-once deployment identity row (ADMIN-API-1.6 4.1): not the secret keyset row.
 pub const DEPLOYMENT_SCHEMA: &str = "busbar.deployment.v1";
 const DEPLOYMENT_KEY: &[u8] = b"id";
@@ -1038,14 +1065,58 @@ impl BootIdentity {
         self.stored_keyset_locked().await
     }
 
+    /// The deployment keyset seed (hex), opened from its sealed row. A plain row an earlier build
+    /// kept is read this once, re-written sealed, and recorded (`credential.at_rest.rewrap`).
     async fn stored_keyset_locked(&self) -> Result<Option<String>, String> {
-        self.records
-            .records
-            .get(KEYSET_SCHEMA, KEYSET_KEY)
-            .await
-            .map_err(error)?
-            .map(|v| String::from_utf8(v.into_exposed(&crate::seal::lend())).map_err(error))
-            .transpose()
+        use crate::governance::at_rest;
+        for _ in 0..ID_ATTEMPTS {
+            let Some(row) = self
+                .records
+                .records
+                .get(KEYSET_SCHEMA, KEYSET_KEY)
+                .await
+                .map_err(error)?
+            else {
+                return Ok(None);
+            };
+            let text = busbar_contract::secure::SecureString::from(
+                String::from_utf8(row.into_exposed(&crate::seal::lend()))
+                    .map_err(|_| "the deployment keyset row is malformed".to_string())?,
+            );
+            if at_rest::sealed_kid(&text).is_some() {
+                let keys = self.keyset_seal.as_deref().ok_or(KEYSET_NO_AT_REST_KEY)?;
+                let seed =
+                    at_rest::open(Some(keys), &keyset_meta(), &text).ok_or(KEYSET_UNOPENABLE)?;
+                return Ok(Some(seed.as_str().to_owned()));
+            }
+            // A plain row (kept before SA-1). A node with no at-rest key has nothing to seal with.
+            let Some(keys) = self.keyset_seal.as_deref() else {
+                return Ok(Some(text.as_str().to_owned()));
+            };
+            let sealed = keys.seal(&keyset_meta(), text.as_bytes())?;
+            if self
+                .records
+                .decide(
+                    vec![predicate(
+                        KEYSET_SCHEMA,
+                        KEYSET_KEY.into(),
+                        Some(Secret::new(text.as_bytes().to_vec())),
+                    )],
+                    vec![put(KEYSET_SCHEMA, KEYSET_KEY.into(), sealed.into_bytes())],
+                )
+                .await?
+            {
+                crate::audit_ring::AUDIT.record_by(
+                    "credential.at_rest.rewrap",
+                    &format!("kid:{} keyset:deployment", keys.kid()),
+                    crate::audit_ring::OUTCOME_APPLIED,
+                    "busbar",
+                );
+                return Ok(Some(text.as_str().to_owned()));
+            }
+            // Another node changed the row first: read what it kept.
+        }
+        Err("the deployment keyset row kept changing under its migration".into())
     }
     pub async fn keep_keyset(&self, seed_hex: &str) -> Result<String, String> {
         let _gate = self.records.gate.lock().await;
@@ -1053,14 +1124,14 @@ impl BootIdentity {
         if let Some(held) = self.stored_keyset_locked().await? {
             return Ok(held);
         }
+        let value = match self.keyset_seal.as_deref() {
+            Some(keys) => keys.seal(&keyset_meta(), seed_hex.as_bytes())?.into_bytes(),
+            None => seed_hex.as_bytes().to_vec(),
+        };
         self.records
             .decide(
                 vec![predicate(KEYSET_SCHEMA, KEYSET_KEY.into(), None)],
-                vec![put(
-                    KEYSET_SCHEMA,
-                    KEYSET_KEY.into(),
-                    seed_hex.as_bytes().to_vec(),
-                )],
+                vec![put(KEYSET_SCHEMA, KEYSET_KEY.into(), value)],
             )
             .await?;
         self.stored_keyset_locked()
