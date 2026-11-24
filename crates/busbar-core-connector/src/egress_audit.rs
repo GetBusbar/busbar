@@ -145,6 +145,13 @@ pub fn tls_failed(target: &str, why: &str, now: &mut Option<std::time::Instant>)
     tls_refused(target, "other", why, &Judge::Process, now);
 }
 
+/// THE LIMITER'S PASS off any refusal: the root's timer tick (`shutdown` false) and the orderly
+/// shutdown before its last audit drain (`shutdown` true). The held counts it surfaces are written as
+/// one `dest:*` summary record per action.
+pub fn flush_held(shutdown: bool) {
+    crate::cold::egress::flush_held(&mut None, shutdown);
+}
+
 /// THE BUSBAR-5047 LINES THIS TEST PROCESS WROTE, captured by a process-wide subscriber that
 /// listens to the egress cold module only (a dial runs on the connector's own threads, so a
 /// thread-local subscriber would miss it). Tests read the lines of their own host.
