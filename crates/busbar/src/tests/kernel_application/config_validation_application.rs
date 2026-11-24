@@ -1650,6 +1650,77 @@ fn test_validate_passthrough_no_warn_when_all_keys_empty() {
     );
 }
 
+/// SEC-01 follow-up (1): a passthrough member on a plane that relays it, under an auth chain with
+/// an identity-verifying position (an auth plugin, not the built-in `keys` or `anonymous`), sends
+/// the caller's identity token to the upstream. The resolve that `--validate`, boot and every apply
+/// run says so in ONE warning line (advisory: the configuration still resolves). Neither half alone
+/// warns.
+#[test]
+fn test_validate_passthrough_under_an_identity_verifying_chain_warns_once() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    const SENT: &str = "the caller's identity token will be sent to that upstream";
+
+    let doc = |passthrough: bool, chain: &[&str]| {
+        let operator = crate::root::test_plugins::bind_operator();
+        let mut doc = Doc::new()
+            .provider("p", proto_a(), "https://api.example.com")
+            .model("p-model", make_model("p", 10))
+            .section(
+                "identity-providers",
+                serde_json::json!({
+                    (operator): {
+                        "module": operator,
+                        "settings": {"sha256": crate::root::test_plugins::operator_sha256()},
+                    },
+                    "corp-oidc": {"module": "corp-oidc"},
+                }),
+            )
+            .section(
+                "auth",
+                serde_json::json!({"chain": chain, "admin_auth": [operator]}),
+            );
+        if passthrough {
+            doc = doc.block("upstream_credentials", serde_json::json!("passthrough"));
+        }
+        doc
+    };
+    let warned = |doc: Doc| {
+        let cap = WarnCapture::default();
+        let subscriber = tracing_subscriber::registry().with(cap.clone());
+        let read = tracing::subscriber::with_default(subscriber, || doc.read());
+        assert!(
+            read.is_ok(),
+            "an advisory, never a refusal: {:?}",
+            read.err()
+        );
+        cap.messages()
+    };
+
+    let msgs = warned(doc(true, &["corp-oidc"]));
+    let lines: Vec<&String> = msgs.iter().filter(|m| m.contains(SENT)).collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "passthrough under an identity-verifying chain warns exactly once; got: {msgs:?}"
+    );
+    assert!(
+        lines[0].contains("upstream_credentials: passthrough") && lines[0].contains("corp-oidc"),
+        "the warning names the mode and the chain position: {}",
+        lines[0]
+    );
+
+    let msgs = warned(doc(true, &[]));
+    assert!(
+        !msgs.iter().any(|m| m.contains(SENT)),
+        "passthrough with no identity-verifying chain position does not warn; got: {msgs:?}"
+    );
+    let msgs = warned(doc(false, &["corp-oidc"]));
+    assert!(
+        !msgs.iter().any(|m| m.contains(SENT)),
+        "an identity-verifying chain with no passthrough member does not warn; got: {msgs:?}"
+    );
+}
+
 #[test]
 fn test_validate_empty_chain_carries_no_requirement() {
     let mut cfg = make_root_cfg(valid_providers());
