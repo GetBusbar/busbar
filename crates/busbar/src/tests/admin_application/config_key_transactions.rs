@@ -727,3 +727,352 @@ fn disk_base(
     std::fs::write(&providers_path, b"{}").unwrap();
     (config_path, providers_path)
 }
+
+// M4 (a configuration build's validation runs off the runtime worker): the runtime-type guard,
+// an unchanged refusal, and builds that still run one at a time.
+
+/// M4 runtime-type guard: the build's validation leaves the runtime worker only on a multi-thread
+/// runtime (`block_in_place` panics on a current-thread one). On a current-thread runtime the same
+/// group delete validates inline and applies.
+#[tokio::test(flavor = "current_thread")]
+async fn config_apply_on_a_current_thread_runtime_does_not_panic() {
+    const CHILD: &str = "BUSBAR_ADMIN_KEY_TRANSACTION_CHILD";
+    const WITNESS: &str = "actual root overlay refusal assertions completed";
+    isolated!(CHILD, WITNESS, witness = "usage");
+    crate::dist_root_install::install();
+    let probe = Arc::new(CheckProbe::default());
+    let served = crate::distribution::rig::native_admin::serve(
+        team_serving("m4-current-thread").wrap_rules(probe.wrap()),
+    )
+    .await;
+    let handle = Arc::clone(served.handle());
+    let (addr, server, _kept) = served.into_parts();
+    probe.reset();
+
+    let (status, body) = tokio::spawn(delete_team_with_body(addr))
+        .await
+        .expect("the delete joins: no panic on the current-thread runtime");
+
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "the group delete applies on a current-thread runtime: {body}"
+    );
+    assert!(
+        probe.checks.load(Ordering::SeqCst) >= 1,
+        "the delete's build ran its validation (the inline path of the runtime-type guard)"
+    );
+    assert!(
+        !handle.load().groups_registry.contains_key("team"),
+        "the validated generation is the one applied"
+    );
+    server.abort();
+    println!("{WITNESS}");
+}
+
+/// M4: a validation refusal raised off the runtime worker refuses the change with the same error
+/// and applies nothing; the same change applies once validation accepts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn refused_validation_off_the_worker_refuses_and_applies_nothing() {
+    const CHILD: &str = "BUSBAR_ADMIN_KEY_TRANSACTION_CHILD";
+    const WITNESS: &str = "actual root overlay refusal assertions completed";
+    isolated!(CHILD, WITNESS, witness = "usage");
+    crate::dist_root_install::install();
+    let probe = Arc::new(CheckProbe::default());
+    let served = crate::distribution::rig::native_admin::serve(
+        team_serving("m4-refused-validation").wrap_rules(probe.wrap()),
+    )
+    .await;
+    let handle = Arc::clone(served.handle());
+    let (addr, server, _kept) = served.into_parts();
+    probe.reset();
+    probe.refuse.store(true, Ordering::SeqCst);
+    let before = handle.load();
+
+    let (status, body) = tokio::spawn(delete_team_with_body(addr))
+        .await
+        .expect("the refused delete joins");
+
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a validation refusal is the same invalid-configuration answer: {body}"
+    );
+    assert!(
+        body.contains(WIDGET_RULE_REFUSAL),
+        "the refusal carries the validation's own error: {body}"
+    );
+    assert!(
+        probe.checks.load(Ordering::SeqCst) >= 1,
+        "the refusal came from the build's validation"
+    );
+    let after = handle.load();
+    assert!(
+        Arc::ptr_eq(&after, &before),
+        "a refused validation publishes nothing"
+    );
+    assert!(
+        after.groups_registry.contains_key("team"),
+        "a refused validation applies nothing"
+    );
+
+    probe.refuse.store(false, Ordering::SeqCst);
+    let (status, body) = tokio::spawn(delete_team_with_body(addr))
+        .await
+        .expect("the accepted delete joins");
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "the same change applies once validation accepts it: {body}"
+    );
+    assert!(!handle.load().groups_registry.contains_key("team"));
+    server.abort();
+    println!("{WITNESS}");
+}
+
+/// M4: with validation off the runtime worker (whose queue another thread then serves), two
+/// concurrent configuration changes still build one at a time under the configuration-mutation
+/// lock: their validations never overlap, and the second builds on the first's result (both
+/// groups are served at the end; neither change is lost).
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn concurrent_config_applies_validate_one_at_a_time() {
+    const CHILD: &str = "BUSBAR_ADMIN_KEY_TRANSACTION_CHILD";
+    const WITNESS: &str = "actual root overlay refusal assertions completed";
+    isolated!(CHILD, WITNESS, witness = "usage");
+    crate::dist_root_install::install();
+    let probe = Arc::new(CheckProbe::default());
+    let served = crate::distribution::rig::native_admin::serve(
+        team_serving("m4-concurrent-applies").wrap_rules(probe.wrap()),
+    )
+    .await;
+    let handle = Arc::clone(served.handle());
+    let (addr, server, _kept) = served.into_parts();
+    probe.reset();
+    // Each validation holds its thread long enough for the other request to arrive meanwhile.
+    probe.cost_ms.store(150, Ordering::SeqCst);
+
+    let first = tokio::spawn(create_group(addr, "widgets_a"));
+    let second = tokio::spawn(create_group(addr, "widgets_b"));
+    let (first, second) = (
+        first.await.expect("the first create joins"),
+        second.await.expect("the second create joins"),
+    );
+
+    assert_eq!(first.0, StatusCode::CREATED, "widgets_a: {}", first.1);
+    assert_eq!(second.0, StatusCode::CREATED, "widgets_b: {}", second.1);
+    assert!(
+        probe.checks.load(Ordering::SeqCst) >= 2,
+        "both changes went through the build's validation"
+    );
+    assert_eq!(
+        probe.most.load(Ordering::SeqCst),
+        1,
+        "TWO CONFIG BUILDS AT ONCE: validations overlapped; builds must run one at a time"
+    );
+    let served_now = handle.load();
+    assert!(
+        served_now.groups_registry.contains_key("widgets_a")
+            && served_now.groups_registry.contains_key("widgets_b"),
+        "LOST UPDATE: the second change must build on the first's result"
+    );
+    server.abort();
+    println!("{WITNESS}");
+}
+
+/// The served deployment of the M4 tests (the set-up of the tests above, without the delayed
+/// Store): the actual store, the operator, a `team` group and the disk documents a group change
+/// builds its generation on.
+fn team_serving(tag: &str) -> crate::distribution::rig::native_admin::AdminServing {
+    let library_path = crate::root::test_plugins::application_store_library();
+    let module = crate::root::test_plugins::native_image(&library_path).name;
+    let manifest = crate::root::test_plugins::native_manifest(
+        "store",
+        &library_path,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let library = std::fs::read(library_path).expect("the actual store library reads");
+    let directory = plugins::scratch(tag);
+    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+    std::fs::write(directory.join("store.tar.gz"), archive)
+        .expect("stage the actual store archive");
+    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    assert!(
+        settings.is_object(),
+        "the actual store settings are an object"
+    );
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = serde_json::json!({
+        "providers": {},
+        "groups": {"team": {}},
+        "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator] },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+    });
+    let signing_path = directory.join("transaction-signing.key");
+    std::fs::write(&signing_path, [7_u8; 32]).unwrap();
+    document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
+    let (config_path, providers_path) = disk_base(&directory, &mut document);
+    crate::distribution::rig::native_admin::AdminServing::new(
+        document,
+        crate::root::test_plugins::trusted_config(&directory),
+    )
+    .config_paths(Some(config_path), Some(providers_path))
+}
+
+async fn delete_team_with_body(addr: std::net::SocketAddr) -> (StatusCode, String) {
+    let response = crate::root::test_plugins::operator_client()
+        .delete(format!("http://{addr}/api/v1/admin/groups/team"))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    (status, response.text().await.unwrap_or_default())
+}
+
+async fn create_group(addr: std::net::SocketAddr, name: &'static str) -> (StatusCode, String) {
+    let response = crate::root::test_plugins::operator_client()
+        .post(format!("http://{addr}/api/v1/admin/groups"))
+        .json(&json::json!({"name": name, "config": {}}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    (status, response.text().await.unwrap_or_default())
+}
+
+/// The error the probe's root check refuses with when armed to refuse.
+const WIDGET_RULE_REFUSAL: &str = "widget rule refused this configuration (m4 probe)";
+
+/// What the M4 tests observe of the build's root check (called inside the build's validation):
+/// how many ran, how many ran at once, and whether to refuse or dwell.
+#[derive(Default)]
+struct CheckProbe {
+    checks: AtomicU64,
+    inflight: AtomicU64,
+    most: AtomicU64,
+    cost_ms: AtomicU64,
+    refuse: AtomicBool,
+}
+
+impl CheckProbe {
+    fn reset(&self) {
+        self.checks.store(0, Ordering::SeqCst);
+        self.most.store(0, Ordering::SeqCst);
+    }
+
+    fn wrap(
+        self: &Arc<Self>,
+    ) -> impl FnOnce(
+        Arc<dyn busbar_kernel::appbuild::RootRules>,
+    ) -> Arc<dyn busbar_kernel::appbuild::RootRules>
+           + 'static {
+        let probe = Arc::clone(self);
+        move |inner| {
+            Arc::new(ProbedCheck { inner, probe }) as Arc<dyn busbar_kernel::appbuild::RootRules>
+        }
+    }
+}
+
+/// The served deployment's own rules with `check` observed by a [`CheckProbe`]; every other rule
+/// is forwarded unchanged.
+struct ProbedCheck {
+    inner: Arc<dyn busbar_kernel::appbuild::RootRules>,
+    probe: Arc<CheckProbe>,
+}
+
+impl busbar_kernel::appbuild::RootRules for ProbedCheck {
+    fn restart_reader(&self) -> Option<&dyn busbar_kernel::appbuild::RootRules> {
+        self.inner.restart_reader()
+    }
+    fn prepare_read(
+        &self,
+        input: &busbar_kernel::config::grammar::PhaseOneIn<'_>,
+    ) -> Result<
+        busbar_kernel::config::grammar::PreparedConfigRead,
+        busbar_kernel::config::GrammarRefusal,
+    > {
+        self.inner.prepare_read(input)
+    }
+    fn prepare_candidate<'a>(
+        &'a self,
+        cfg: &'a busbar_kernel::config::RootCfg,
+        plugins: &'a busbar_kernel::config::PluginsCfg,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<Option<busbar_kernel::appbuild::CandidatePreparation>, String>,
+    > {
+        self.inner.prepare_candidate(cfg, plugins)
+    }
+    fn grammar(
+        &self,
+        input: &busbar_kernel::config::grammar::PhaseOneIn<'_>,
+    ) -> Result<busbar_kernel::config::Grammar, busbar_kernel::config::GrammarRefusal> {
+        self.inner.grammar(input)
+    }
+    fn secret_resolver<'a>(
+        &'a self,
+        cfg: &'a busbar_kernel::config::RootCfg,
+        plugins: &'a busbar_kernel::config::PluginsCfg,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<Arc<busbar_kernel::config::secret::SecretResolver>, String>,
+    > {
+        self.inner.secret_resolver(cfg, plugins)
+    }
+    fn check(&self, cfg: &busbar_kernel::config::RootCfg) -> Result<(), String> {
+        let probe = &self.probe;
+        probe.checks.fetch_add(1, Ordering::SeqCst);
+        let now = probe.inflight.fetch_add(1, Ordering::SeqCst) + 1;
+        probe.most.fetch_max(now, Ordering::SeqCst);
+        let cost = probe.cost_ms.load(Ordering::SeqCst);
+        if cost > 0 {
+            std::thread::sleep(Duration::from_millis(cost));
+        }
+        probe.inflight.fetch_sub(1, Ordering::SeqCst);
+        if probe.refuse.load(Ordering::SeqCst) {
+            return Err(WIDGET_RULE_REFUSAL.to_owned());
+        }
+        self.inner.check(cfg)
+    }
+    fn held_document(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<busbar_contract::secure::SecureString> {
+        self.inner.held_document(path)
+    }
+    fn check_built(&self, app: &mut busbar_kernel::state::App) -> Result<(), String> {
+        self.inner.check_built(app)
+    }
+    fn check_publication(&self, app: &busbar_kernel::state::App) -> Result<(), String> {
+        self.inner.check_publication(app)
+    }
+    fn mounted_plugin_paths(
+        &self,
+        app: &busbar_kernel::state::App,
+    ) -> Option<std::collections::HashSet<String>> {
+        self.inner.mounted_plugin_paths(app)
+    }
+    fn planes_awaiting_restart(&self, cfg: &busbar_kernel::config::RootCfg) -> Vec<&'static str> {
+        self.inner.planes_awaiting_restart(cfg)
+    }
+    fn destinations_applied(&self, destinations: &busbar_kernel::config::Destinations) {
+        self.inner.destinations_applied(destinations)
+    }
+    fn claim_ticket_admission(
+        &self,
+        identity: &busbar_kernel::host_services::VerifiedTicketIdentity,
+    ) -> busbar_kernel::host_services::TicketClaimDisposition {
+        self.inner.claim_ticket_admission(identity)
+    }
+    fn unloaded_plane_refusal(&self, keys: &[&str]) -> Option<String> {
+        self.inner.unloaded_plane_refusal(keys)
+    }
+    fn fee_debt_owner(
+        &self,
+    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
+        self.inner.fee_debt_owner()
+    }
+}
