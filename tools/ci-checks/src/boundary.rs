@@ -1181,7 +1181,7 @@ pub(crate) fn core_file_findings(
     findings
 }
 
-/// S1-S6 over every Rust file under `root` but `dist/`, build output and test code (S1, MGR-C1).
+/// S1-S6 over every Rust file under `root` but `dist/`, build output, vendored `third_party/` and test code (S1, MGR-C1).
 pub(crate) fn scan_core(root: &Path, vocab: &Vocab) -> Outcome {
     let mut findings = Vec::new();
     let mut files = Vec::new();
@@ -1192,7 +1192,9 @@ pub(crate) fn scan_core(root: &Path, vocab: &Vocab) -> Outcome {
         if dir.is_dir() && !name.is_empty() {
             roots.insert(name.to_string());
         }
-        if matches!(name, "dist" | "target") || name.starts_with('.') {
+        // `third_party/` holds vendored upstream crates (the DTLS crate), kept out of the cargo workspace: not
+        // Busbar core, audited as vendored code instead (D9008). It still counts as a repository root for S3.
+        if matches!(name, "dist" | "target" | "third_party") || name.starts_with('.') {
             continue;
         }
         if dir.is_dir() {

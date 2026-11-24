@@ -9,6 +9,8 @@
 //! the stub as the facade's `busbar-crypto-backend` by path: the swap a private build makes with
 //! `[patch]`, without the git source a `[patch]` must resolve (the build runs offline). Asserted:
 //! - the stub as written (`API = 4`, `EXTERNAL_PLUGINS = false`) builds;
+//! - the facade without its `dtls` feature builds over that stub (no DTLS item) and its
+//!   `dtls_provider` and `dtls_self_signed` answer `ProviderUnavailable` (DTLS grows beside the contract);
 //! - the same stub keeping `API = 1`, 2 or 3 (3 still carried the DTLS provider), or not defining
 //!   `EXTERNAL_PLUGINS`, fails to compile at the facade's contract block, so a backend that never
 //!   heard of the gate cannot admit by omission;
@@ -21,7 +23,7 @@
 //!   backend's `SelfTest`/`Rng` while `fill` keeps answering `RngError`;
 //! - with the facade's `conformance` feature alone, the suite builds over the stub, a refused optional
 //!   site stays in the process-global `conformance::refusals()` after its check panics, and
-//!   `conformance::CONTRACT_PIN` is ci/crypto-api.pin's last line, verbatim (DES-3 sign-off).
+//!   `conformance::CONTRACT_PIN` is ci/crypto-api.pin's last `backend` line, verbatim (DES-3 sign-off).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -54,6 +56,10 @@ path = '{lib}'
 name = "probe"
 path = '{probe}'
 
+[[bin]]
+name = "dtls_probe"
+path = '{dtls_probe}'
+
 [dependencies]
 busbar-crypto-backend = {{ path = "backend" }}
 zeroize = {{ version = "1", default-features = false }}
@@ -72,6 +78,7 @@ conformance = []
 "#,
         lib = here().join("src/lib.rs").display(),
         probe = fixtures.join("probe.rs").display(),
+        dtls_probe = fixtures.join("dtls_probe.rs").display(),
     );
     let stub = format!(
         r#"[package]
@@ -163,6 +170,18 @@ fn c_fips_gate_and_fill_checked_on_a_stub_backend() {
         shown(&control)
     );
 
+    // DTLS grows beside the contract (DATAGRAM-CARRIER design section 9): without its `dtls` feature
+    // the facade names no backend DTLS item, so this API 4 stub (no DTLS_API, no dtls_provider)
+    // builds it, and both DTLS calls answer ProviderUnavailable.
+    let dtls = cargo(&dir, &["run", "--bin", "dtls_probe"], "");
+    let want =
+        "dtls_provider=Err(ProviderUnavailable)\ndtls_self_signed=Err(ProviderUnavailable)\n";
+    assert!(
+        dtls.status.success() && String::from_utf8_lossy(&dtls.stdout) == want,
+        "the facade without `dtls` over the API 4 stub: want\n{want}got\n{}",
+        shown(&dtls)
+    );
+
     let stale = cargo(&dir, &["check", "--features", "api1"], "");
     assert!(
         fails_with(&stale, API_REFUSAL),
@@ -228,8 +247,8 @@ fn c_fips_gate_and_fill_checked_on_a_stub_backend() {
         .expect("ci/crypto-api.pin is readable");
     let pin_line = pin
         .lines()
-        .rfind(|l| !l.trim().is_empty())
-        .expect("ci/crypto-api.pin records a contract");
+        .rfind(|l| l.starts_with("backend "))
+        .expect("ci/crypto-api.pin records a backend contract");
     let run = cargo(
         &dir,
         &["run", "--bin", "probe", "--features", "conformance"],

@@ -5,6 +5,9 @@
 //! to a browser, which places one call with it (`POST /v1/realtime/calls`). The ticket admits that
 //! call once. Presented again it is refused, as a ticket nobody minted is: the one unverified
 //! answer, with nothing about which of the two it was.
+//!
+//! Every call here is a real one ([`realtime_calls`]): the caller's own offer, the node's answer
+//! applied, the media connected, and only then the node's dial of the provider.
 
 #![cfg(unix)]
 #![cfg(all(
@@ -17,48 +20,28 @@
 
 mod common;
 mod e2e_support;
+mod realtime_calls;
+
+use std::io::{Read as _, Write as _};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
-use e2e_support::{
-    bearer, post_json, realtime, realtime_mint_answer, realtime_section, send, Deployment, Node,
-    Reply, Scripted, PROVIDER_SECRET,
+use e2e_support::{Caller, Deployment, Key, Node, PROVIDER_SECRET, WAIT};
+use realtime_calls::{
+    call, calls_deployment, connect, mint_ticket_as, mint_ticket_for, Provider, CALLS, CHANNEL,
+    MINT,
 };
 
-/// A browser's offer: one audio line and one data channel, as an OpenAI Realtime client sends.
-const OFFER: &str = "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n\
-a=group:BUNDLE 0 1\r\na=msid-semantic: WMS\r\n\
-m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\n\
-a=ice-ufrag:e2eU\r\na=ice-pwd:e2ePasswordOfTwentyTwoCh\r\n\
-a=fingerprint:sha-256 4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF:3E:5D:49:6B:19:E5:7C:AB:4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF\r\n\
-a=setup:actpass\r\na=mid:0\r\na=sendrecv\r\na=rtcp-mux\r\na=rtpmap:111 opus/48000/2\r\n\
-m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\n\
-a=ice-ufrag:e2eU\r\na=ice-pwd:e2ePasswordOfTwentyTwoCh\r\n\
-a=fingerprint:sha-256 4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF:3E:5D:49:6B:19:E5:7C:AB:4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF\r\n\
-a=setup:actpass\r\na=mid:1\r\na=sctp-port:5000\r\n";
-
-/// The provider is plaintext on loopback: only the plane's own audited acceptance admits that dial
-/// (configuration.md, "The plaintext rule"; no loopback exemption). The mint dials it (D9105), so
-/// every node here states it.
-const LOOPBACK: &str =
-    "  insecure_transport: { accept: plaintext, reason: \"loopback test provider\" }\n";
-
-/// A realtime provider that answers the mint as a GA provider does ([`realtime_mint_answer`]) until
-/// [`placing`] sets it to answer a placed call: what the plane makes of the provider's answer to a
-/// placed call is the plane's own suite's subject, not admission's.
-fn provider() -> Scripted {
-    Scripted::start(200, &realtime_mint_answer())
-}
-
-/// The provider, its mint done, answers every placed call the same way.
-fn placing(provider: &Scripted) {
-    provider.set(201, &json!({}));
+/// A realtime provider that answers the mint as a GA provider does and a placed call with a real
+/// answer to the offer busbar dialled ([`realtime_calls::Provider`]).
+fn provider() -> Provider {
+    Provider::start()
 }
 
 /// A node whose realtime provider is `provider`.
-fn boot(tag: &str, provider: &Scripted) -> Node {
-    realtime(Deployment::new(tag), &provider.url(""))
-        .section(&realtime_section(LOOPBACK))
-        .boot()
+fn boot(tag: &str, provider: &Provider) -> Node {
+    calls_deployment(Deployment::new(tag), provider, "").boot()
 }
 
 /// Mint a ticket as a new key's holder.
@@ -66,57 +49,14 @@ fn mint_ticket(node: &Node) -> String {
     mint_ticket_as(node, "e2e-ticket").1
 }
 
-/// Mint a ticket as a new key's holder: the key's token and the ticket.
-fn mint_ticket_as(node: &Node, name: &str) -> (String, String) {
-    // Key access is deny by default: the mint's ENTITLE asks `streams:test-model`, the grant the
-    // key holds under `allowed_streams` (configuration.md).
-    let key = node.mint(&json!({ "name": name, "allowed_streams": ["test-model"] }));
-    let minted = post_json(
-        node.data,
-        "/v1/realtime/client_secrets",
-        &key.token,
-        br#"{"session":{"type":"realtime","model":"test-model"}}"#,
-    );
-    assert_eq!(minted.status, 200, "the mint: {}", minted.text());
-    fn find(value: &Value) -> Option<String> {
-        if let Some(text) = value.as_str() {
-            text.starts_with("ek_").then(|| text.to_owned())
-        } else if let Some(items) = value.as_array() {
-            items.iter().find_map(find)
-        } else {
-            value
-                .as_object()
-                .and_then(|members| members.iter().find_map(|(_, member)| find(member)))
-        }
-    }
-    let ticket = find(&minted.json())
-        .unwrap_or_else(|| panic!("a mint states its ticket: {}", minted.text()));
-    (key.token, ticket)
-}
-
-/// Place a call presenting `ticket` as the browser does.
-fn call(node: &Node, ticket: &str) -> Reply {
-    let authorization = bearer(ticket);
-    send(
-        node.data,
-        "POST",
-        "/v1/realtime/calls",
-        &[
-            ("Authorization", authorization.as_str()),
-            ("Content-Type", "application/sdp"),
-        ],
-        OFFER.as_bytes(),
-    )
-}
-
 #[test]
 fn a_minted_ticket_admits_one_call() {
     let provider = provider();
     let node = boot("ticket-once", &provider);
     let ticket = mint_ticket(&node);
-    placing(&provider);
+    let mut caller = Caller::new(CHANNEL);
 
-    let placed = call(&node, &ticket);
+    let placed = call(&node, Some(&ticket), &caller);
 
     assert!(
         placed.admitted(),
@@ -129,6 +69,7 @@ fn a_minted_ticket_admits_one_call() {
         None,
         "an admitted caller is not challenged"
     );
+    connect(&placed, &mut caller, &provider, 1);
 }
 
 #[test]
@@ -136,16 +77,17 @@ fn a_ticket_presented_a_second_time_is_refused() {
     let provider = provider();
     let node = boot("ticket-twice", &provider);
     let ticket = mint_ticket(&node);
-    placing(&provider);
-    let first = call(&node, &ticket);
+    let mut caller = Caller::new(CHANNEL);
+    let first = call(&node, Some(&ticket), &caller);
     assert!(
         first.admitted(),
         "the ticket's one call: answered {} {}",
         first.status,
         first.text()
     );
+    connect(&first, &mut caller, &provider, 1);
 
-    let second = call(&node, &ticket);
+    let second = call(&node, Some(&ticket), &Caller::new(CHANNEL));
 
     assert!(
         second.is_the_unverified_answer(),
@@ -154,7 +96,11 @@ fn a_ticket_presented_a_second_time_is_refused() {
         second.text()
     );
     // A spent ticket and one nobody minted are told the same thing.
-    let forged = call(&node, "ek_not_a_ticket_anyone_minted");
+    let forged = call(
+        &node,
+        Some("ek_not_a_ticket_anyone_minted"),
+        &Caller::new(CHANNEL),
+    );
     assert_eq!(
         (second.status, &second.body, second.header_names()),
         (forged.status, &forged.body, forged.header_names()),
@@ -163,6 +109,13 @@ fn a_ticket_presented_a_second_time_is_refused() {
     assert_eq!(
         second.header("www-authenticate"),
         forged.header("www-authenticate")
+    );
+    // Neither refused call reached the provider: the ticket's one call is its only dial.
+    assert_eq!(
+        provider.posts(CALLS),
+        1,
+        "a refused call dialled the provider: {:?}",
+        provider.post_heads(CALLS)
     );
 }
 
@@ -174,9 +127,9 @@ fn a_placed_call_reaches_the_provider_with_its_minted_secret_and_never_the_ticke
     let provider = provider();
     let node = boot("ticket-far-end", &provider);
     let (key, ticket) = mint_ticket_as(&node, "e2e-far-end");
-    placing(&provider);
+    let mut caller = Caller::new(CHANNEL);
 
-    let placed = call(&node, &ticket);
+    let placed = call(&node, Some(&ticket), &caller);
 
     assert!(
         placed.admitted(),
@@ -184,11 +137,12 @@ fn a_placed_call_reaches_the_provider_with_its_minted_secret_and_never_the_ticke
         placed.status,
         placed.text()
     );
+    connect(&placed, &mut caller, &provider, 1);
     assert_ne!(
         ticket, PROVIDER_SECRET,
         "the caller is handed core's ticket"
     );
-    let minted = provider.post_heads("/v1/realtime/client_secrets");
+    let minted = provider.post_heads(MINT);
     assert_eq!(
         minted.len(),
         1,
@@ -199,7 +153,7 @@ fn a_placed_call_reaches_the_provider_with_its_minted_secret_and_never_the_ticke
         vec!["Bearer k"],
         "the provider's mint is asked with the deployment's key"
     );
-    let heads = provider.post_heads("/v1/realtime/calls");
+    let heads = provider.post_heads(CALLS);
     assert_eq!(heads.len(), 1, "the provider is dialled once: {heads:?}");
     let head = &heads[0];
     assert_eq!(
@@ -224,4 +178,178 @@ fn authorizations(head: &str) -> Vec<String> {
         .filter(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
         .map(|(_, value)| value.trim().to_owned())
         .collect()
+}
+
+// ---- SESSION-BUDGET-CUT on a placed SDP call ---------------------------------------------------
+
+/// How soon a placed call on a dried hard budget is cut and sealed. The held call otherwise lives
+/// until its media gives out (the carrier's silence bound, 30 s, or its own bound, an hour).
+const CUT_WITHIN: Duration = Duration::from_secs(10);
+
+/// Place a call presenting `ticket` with `caller`'s offer and read its whole answer (status and
+/// body, by its `content-length`), keeping the connection open: the browser stays on the call.
+fn place_held(node: &Node, ticket: &str, caller: &Caller) -> (u16, String, TcpStream) {
+    let offer = caller.offer();
+    let mut stream = TcpStream::connect(("127.0.0.1", node.data)).expect("connect to the node");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .expect("a read timeout");
+    let head = format!(
+        "POST {CALLS} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {ticket}\r\n\
+         Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n",
+        node.data,
+        offer.len()
+    );
+    stream.write_all(head.as_bytes()).expect("send the head");
+    stream.write_all(offer.as_bytes()).expect("send the offer");
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        let n = stream.read(&mut chunk).expect("the call's answer head");
+        assert!(n > 0, "the node closed before answering the call");
+        raw.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    let length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while raw.len() < head_end + length {
+        let n = stream.read(&mut chunk).expect("the call's answer body");
+        assert!(n > 0, "the node closed inside the call's answer");
+        raw.extend_from_slice(&chunk[..n]);
+    }
+    let body = String::from_utf8_lossy(&raw[head_end..head_end + length]).into_owned();
+    (status, body, stream)
+}
+
+/// The key's sealed record of a placed call: the one billed the session fee.
+fn call_record(node: &Node, key: &Key) -> Option<Value> {
+    node.records_of(key).into_iter().find(|record| {
+        record["usage"]["classes"]
+            .as_object()
+            .is_some_and(|classes| classes.iter().any(|(class, _)| class == "session"))
+    })
+}
+
+/// SESSION-BUDGET-CUT on the SDP door: a placed call is a session busbar holds (its media bridges,
+/// the carrier's hold), so the checkpoint that dries a hard budget cuts it, as it cuts an upgraded
+/// socket's. The call's own fee (`session`, 10,000 micros) dries its key's one-cent budget: the
+/// held call is cut at once and its unit sealed at the cut, billed the fee and nothing beyond, where
+/// an unbudgeted call on the same node is held on.
+#[test]
+fn a_placed_call_on_a_dried_hard_budget_is_cut_and_sealed_at_the_cut() {
+    let provider = provider();
+    let rates = "  rate_card:\n    test-model:\n      units: { text_tokens_in: 0, text_tokens_out: 0, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session: 10000 }\n";
+    let node = calls_deployment(Deployment::new("ticket-budget-cut"), &provider, rates)
+        .section("groups:\n  capped:\n    limits:\n      - { budget: 1, per: total }\n")
+        .boot();
+
+    // The control: a call no budget bounds is held, unsealed, while its caller stays on it. This
+    // is what proves the rig places a call busbar holds: its media connected and the provider
+    // was dialled.
+    let open = node.mint(&json!({ "name": "e2e-open", "allowed_streams": ["test-model"] }));
+    let ticket = mint_ticket_for(&node, &open.token);
+    let mut open_caller = Caller::new(CHANNEL);
+    let (status, answer, _open_call) = place_held(&node, &ticket, &open_caller);
+    assert_eq!(
+        status,
+        201,
+        "the unbudgeted call is placed; log:\n{}",
+        node.log()
+    );
+    open_caller.answer(&answer);
+    assert!(
+        open_caller.connect(WAIT),
+        "the unbudgeted call's media never connected; log:\n{}",
+        node.log()
+    );
+    assert!(
+        e2e_support::wait_until(WAIT, || provider.posts(CALLS) >= 1),
+        "the unbudgeted call never reached the provider; log:\n{}",
+        node.log()
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        call_record(&node, &open),
+        None,
+        "an unbudgeted placed call is held, not sealed; log:\n{}",
+        node.log()
+    );
+
+    // The budgeted call: its fee dries the one-cent budget the moment it is placed. Its caller
+    // takes the answer and tries to connect; the cut may come first, so the cut is what is read.
+    let capped = node.mint(&json!({
+        "name": "e2e-capped", "group": "capped", "allowed_streams": ["test-model"]
+    }));
+    let ticket = mint_ticket_for(&node, &capped.token);
+    let mut capped_caller = Caller::new(CHANNEL);
+    let (status, answer, _capped_call) = place_held(&node, &ticket, &capped_caller);
+    assert_eq!(
+        status,
+        201,
+        "the budgeted call is placed; log:\n{}",
+        node.log()
+    );
+    let until = Instant::now() + CUT_WITHIN;
+    capped_caller.answer(&answer);
+    let _ = capped_caller.connect(CUT_WITHIN);
+    let record = loop {
+        if let Some(record) = call_record(&node, &capped) {
+            break record;
+        }
+        assert!(
+            Instant::now() < until,
+            "the held call on a dried hard budget was never cut (it runs to its bound); log:\n{}",
+            node.log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        record["usage"]["classes"]["session"]
+            .as_u64()
+            .or_else(|| record["usage"]["classes"]["session"].as_str()?.parse().ok()),
+        Some(1),
+        "the cut call is billed its fee once: {record}"
+    );
+    // Nothing is charged beyond the report that dried the budget.
+    let until = Instant::now() + WAIT;
+    loop {
+        let page = node.operator("GET", "/api/v1/admin/usage", None);
+        assert_eq!(page.status, 200, "{}", page.text());
+        let usage = page.json();
+        let spend = usage["total"]["spend_micros"]
+            .as_u64()
+            .or_else(|| usage["total"]["spend_micros"].as_str()?.parse().ok());
+        if spend.is_some_and(|micros| micros > 0) {
+            assert_eq!(spend, Some(10_000), "{usage}");
+            break;
+        }
+        assert!(Instant::now() < until, "usage never filed: {usage}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        node.records_of(&capped)
+            .iter()
+            .filter(|record| record["usage"]["classes"]
+                .as_object()
+                .is_some_and(|classes| classes.iter().any(|(class, _)| class == "session")))
+            .count(),
+        1,
+        "the cut call sealed once"
+    );
 }
