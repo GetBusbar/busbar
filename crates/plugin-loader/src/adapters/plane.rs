@@ -582,7 +582,7 @@ pub fn decode_describe(
                     (
                         DescribeInvalid("describe.project_key"),
                         &mut d.project_keys,
-                        64,
+                        MAX_PROJECT_KEYS,
                     )
                 };
                 let name = rec.text().map_err(|_| bad)?;
@@ -1169,6 +1169,109 @@ struct Seen {
     /// An ATTEMPT whose verdict continues the walk (ATT_RETRY or ATT_HARD, any class): the failure a raised
     /// need may ride.
     continues_walk: bool,
+    /// A document stated: a CONVERSATION or a CONTENT, ONE per answer in total.
+    document: bool,
+    /// The PROJECT_FIELD keys stated, one bit per declared key (its index in D_PROJECT_KEY*), each once.
+    fields: u64,
+    /// The projection fact ids stated (PJ_MEMBER..=PJ_TEXT_COMPLETE), one bit each, each once.
+    projected: u32,
+}
+
+/// The most D_PROJECT_KEY items a plane declares (judged at describe, so at check): the PROJECT_FIELD
+/// keys of one answer are one bit each in [`Seen::fields`], and their values total at most this many
+/// times [`MAX_PROJECT_VALUE`].
+const MAX_PROJECT_KEYS: usize = 64;
+const _: () = assert!(MAX_PROJECT_KEYS <= u64::BITS as usize);
+
+/// The projection fact ids a `request` answer states at most once each.
+const PROJECTION_FACTS: core::ops::RangeInclusive<u32> =
+    busbar_plugin_abi::fail::fact::PJ_MEMBER..=busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE;
+const _: () = assert!(
+    busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE - busbar_plugin_abi::fail::fact::PJ_MEMBER < 32
+);
+
+/// The host's caps on what one answer projects: ONE document in total (a CONVERSATION or a CONTENT, never
+/// both, each at most once; a CONVERSATION's size is held only by the whole-answer limit, the request body
+/// limit: a whole chat history may pass 4 MiB), a CONTENT of at most 4 MiB, each projection fact id at most
+/// once (the PROJECT_FIELD keys are held once each by [`project_field`]). Past one it is a plane fault
+/// ([`over_cap`]). The projection facts are `request` answer vocabulary (RQ_PROJECT); the documents only
+/// stand there (placement).
+fn projection_caps(
+    call: Call,
+    declaration: Declaration<'_>,
+    s: &mut Seen,
+    rec: &Rec<'_>,
+) -> Result<(), FaultReason> {
+    let (part, over, again) = match rec.tag {
+        g::CONVERSATION => (
+            "conversation",
+            false,
+            core::mem::replace(&mut s.document, true),
+        ),
+        t::CONTENT => (
+            "content",
+            rec.body.len() > MAX_CONTENT,
+            core::mem::replace(&mut s.document, true),
+        ),
+        g::FACT | g::FACT_TEXT => {
+            let key = fact_key(rec).map_err(fault)?;
+            if call != Call::Request || !PROJECTION_FACTS.contains(&key) {
+                return Ok(());
+            }
+            let bit = 1u32 << (key - PROJECTION_FACTS.start());
+            let again = s.projected & bit != 0;
+            s.projected |= bit;
+            ("facts", false, again)
+        }
+        _ => return Ok(()),
+    };
+    if !over && !again {
+        return Ok(());
+    }
+    Err(over_cap(declaration, part, rec, over))
+}
+
+/// A record past a projection cap: counted once on `busbar_hook_project_over_cap_total{part}` (the first walk
+/// of an answer meets it and ends there), and a WARN naming the plane instance, the record tag and its size,
+/// never a byte of it, rate-limited per instance with a counted repeat ([`over_cap_warns`]). The answer is a
+/// plane fault, handed to nobody; its bytes stay in the plugin's answer buffer, wiped at its release.
+#[cold]
+#[inline(never)]
+fn over_cap(
+    declaration: Declaration<'_>,
+    part: &'static str,
+    rec: &Rec<'_>,
+    over: bool,
+) -> FaultReason {
+    metrics::counter!(
+        busbar_contract::plane::HOOK_PROJECT_OVER_CAP_TOTAL,
+        "part" => part
+    )
+    .increment(1);
+    if let Some((instance, refusals)) = declaration.who() {
+        let count = refusals.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+        if over_cap_warns(count) {
+            tracing::warn!(
+                instance = ?instance,
+                part,
+                tag = rec.tag,
+                size = rec.body.len(),
+                refusals = count,
+                "a plane's request answer passed a host projection cap; refusing it"
+            );
+        }
+    }
+    if over {
+        FaultReason::BadRecords(RecErr::Size)
+    } else {
+        misplaced(rec.tag)
+    }
+}
+
+/// Whether the `count`th projection-cap refusal of an instance writes its WARN: the 1st, 2nd, 4th, 8th...,
+/// each stating the count, so a plane that faults on every request writes a line per doubling, not per request.
+const fn over_cap_warns(count: u64) -> bool {
+    count.is_power_of_two()
 }
 
 /// A misplaced record: FAULT BadRecords naming the tag.
@@ -1447,8 +1550,9 @@ fn walk<'o>(
             return Err(misplaced(rec.tag));
         }
         place(call, &mut s, &rec)?;
+        projection_caps(call, declaration, &mut s, &rec)?;
         let out = match rec.tag {
-            t::PROJECT_FIELD => project_field(&rec, declaration).map_err(fault)?,
+            t::PROJECT_FIELD => project_field(&rec, declaration, &mut s)?,
             t::CONTENT => content(&rec, declaration).map_err(fault)?,
             t::OUTPUT => output(&rec, declaration).map_err(fault)?,
             t::OUTPUT_UNREAD => output_unread(&rec, declaration).map_err(fault)?,
@@ -2056,12 +2160,34 @@ const MAX_PROJECT_VALUE: usize = 1024;
 /// The most bytes one CONTENT document holds (busbar-plugin-abi plane `CONTENT`: ≤ 4 MiB).
 const MAX_CONTENT: usize = 4 * 1024 * 1024;
 
-/// PROJECT_FIELD (1.6 growth): a name the plane declared (D_PROJECT_KEY) and its text value. A name it did not
-/// declare is a fault, never handed on.
-fn project_field<'o>(rec: &Rec<'o>, declaration: Declaration<'_>) -> Result<PlaneOut<'o>, RecErr> {
-    let (key, value) = rec.pair()?;
-    check(declaration.is_project_key(key) && value.len() <= MAX_PROJECT_VALUE)?;
-    Ok(PlaneOut::ProjectField(key, utf8(value)?))
+/// Whether a hook's REWRITE of `len` bytes fits the request document it replaces (MET-05): a CONTENT holds at
+/// most [`MAX_CONTENT`]; a CONVERSATION at most what one answer of the plane holds (`answer_limit`, its
+/// max_out, the whole-answer limit that holds a CONVERSATION in an answer). Which one is the plane's describe
+/// (D_CONTENT_TYPE), fixed at open.
+const fn rewrite_fits(content: bool, answer_limit: usize, len: usize) -> bool {
+    len <= if content { MAX_CONTENT } else { answer_limit }
+}
+
+/// PROJECT_FIELD (1.6 growth): a name the plane declared (D_PROJECT_KEY) and its text value, each declared name
+/// at most once per answer. A name it did not declare is a fault, never handed on; a name stated twice is over
+/// the projection caps ([`over_cap`]). The names are held as bits against the declaration's key index: no copy.
+fn project_field<'o>(
+    rec: &Rec<'o>,
+    declaration: Declaration<'_>,
+    s: &mut Seen,
+) -> Result<PlaneOut<'o>, FaultReason> {
+    let (key, value) = rec.pair().map_err(fault)?;
+    let bit = declaration
+        .project_key_index(key)
+        .filter(|_| value.len() <= MAX_PROJECT_VALUE)
+        .and_then(|index| u32::try_from(index).ok())
+        .and_then(|index| 1u64.checked_shl(index))
+        .ok_or_else(|| fault(RecErr::Size))?;
+    if s.fields & bit != 0 {
+        return Err(over_cap(declaration, "fields", rec, false));
+    }
+    s.fields |= bit;
+    Ok(PlaneOut::ProjectField(key, utf8(value).map_err(fault)?))
 }
 
 /// The key of a FACT or FACT_TEXT record (both start with it).
@@ -2516,6 +2642,8 @@ pub struct PlaneAdapter<N: Needs> {
     errors: &'static ErrorBook,
     /// The undeclared-number WARN latch (once per instance, Relaxed, no RMW).
     latch: AtomicBool,
+    /// This instance's projection-cap refusals (MET-05): the count their WARN is rate-limited by.
+    over_cap_refusals: core::sync::atomic::AtomicU64,
 }
 
 impl<N: Needs> PlaneAdapter<N> {
@@ -2533,6 +2661,7 @@ impl<N: Needs> PlaneAdapter<N> {
             describe,
             errors,
             latch: AtomicBool::new(false),
+            over_cap_refusals: core::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -2631,6 +2760,7 @@ impl<N: Needs> PlaneAdapter<N> {
                 )
                 .with_output(self.describe.output_content_type.as_deref())
                 .with_wants(&self.describe.want_keys)
+                .with_who(&self.proxy.instance().name, &self.over_cap_refusals)
         })
         .map_err(|r| PortError::Call(CallError::Fault(fault(r))))
     }
@@ -3143,6 +3273,17 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
+        if !rewrite_fits(
+            self.describe.content_type.is_some(),
+            max_out,
+            conversation.len(),
+        ) {
+            return Err(PortError::Refused {
+                code: R_INVALID,
+                text: "the rewrite is over the request document's cap".into(),
+                error: None,
+            });
+        }
         sync_out(max_out, |out| {
             let envelope = self.envelope_for(s);
             let answer = session_calls::rewrite_as(s, out, NOW, conversation, envelope)
@@ -3515,6 +3656,336 @@ mod tests {
             &untyped
         )
         .is_err());
+    }
+
+    /// The parts `busbar_hook_project_over_cap_total` counted while `f` ran, one entry per increment.
+    fn over_cap_parts<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+        use std::sync::Mutex;
+        type Parts = Arc<Mutex<Vec<String>>>;
+        struct Part(Parts, Option<String>);
+        impl metrics::CounterFn for Part {
+            fn increment(&self, value: u64) {
+                if let Some(part) = &self.1 {
+                    let mut parts = self.0.lock().unwrap();
+                    for _ in 0..value {
+                        parts.push(part.clone());
+                    }
+                }
+            }
+            fn absolute(&self, _: u64) {}
+        }
+        struct Tally(Parts);
+        impl metrics::Recorder for Tally {
+            fn describe_counter(
+                &self,
+                _: metrics::KeyName,
+                _: Option<metrics::Unit>,
+                _: metrics::SharedString,
+            ) {
+            }
+            fn describe_gauge(
+                &self,
+                _: metrics::KeyName,
+                _: Option<metrics::Unit>,
+                _: metrics::SharedString,
+            ) {
+            }
+            fn describe_histogram(
+                &self,
+                _: metrics::KeyName,
+                _: Option<metrics::Unit>,
+                _: metrics::SharedString,
+            ) {
+            }
+            fn register_counter(
+                &self,
+                key: &metrics::Key,
+                _: &metrics::Metadata<'_>,
+            ) -> metrics::Counter {
+                let part = (key.name() == busbar_contract::plane::HOOK_PROJECT_OVER_CAP_TOTAL)
+                    .then(|| {
+                        key.labels()
+                            .find(|label| label.key() == "part")
+                            .map_or_else(String::new, |label| label.value().to_owned())
+                    });
+                metrics::Counter::from_arc(Arc::new(Part(Arc::clone(&self.0), part)))
+            }
+            fn register_gauge(
+                &self,
+                _: &metrics::Key,
+                _: &metrics::Metadata<'_>,
+            ) -> metrics::Gauge {
+                metrics::Gauge::noop()
+            }
+            fn register_histogram(
+                &self,
+                _: &metrics::Key,
+                _: &metrics::Metadata<'_>,
+            ) -> metrics::Histogram {
+                metrics::Histogram::noop()
+            }
+        }
+        let parts = Parts::default();
+        let recorder = Tally(Arc::clone(&parts));
+        let out = metrics::with_local_recorder(&recorder, f);
+        let parts = parts.lock().unwrap().clone();
+        (out, parts)
+    }
+
+    /// MET-05: a `request` answer's projection is held to the host's caps. A CONVERSATION stated twice, a
+    /// CONTENT over 4 MiB or stated twice, a PROJECT_FIELD key stated twice, or a projection fact id (PJ_MEMBER..=
+    /// PJ_TEXT_COMPLETE) stated twice is a plane fault, delivered to nobody and counted once on
+    /// `busbar_hook_project_over_cap_total{part}`; an answer at every cap is accepted and counts nothing.
+    #[test]
+    fn a_request_answer_over_the_projection_caps_is_refused_and_counted_once() {
+        use busbar_plugin_abi::fail::fact::{
+            PJ_MEMBER, PJ_MESSAGE_COUNT, PJ_TEXT_COMPLETE, PJ_TOTAL_CHARS,
+        };
+        let keys: Vec<Box<str>> = vec!["model".into(), "message_count".into()];
+        let declaration = Declaration::new(0, &[], &[])
+            .unwrap()
+            .with_projection(&keys, Some("chat1"));
+        let decode = |out: &Reply| {
+            let mut delivered = 0usize;
+            let (decoded, parts) = over_cap_parts(|| {
+                decode_answer(
+                    Call::Request,
+                    false,
+                    declaration,
+                    None,
+                    None,
+                    Records::new(out.as_bytes()),
+                    &mut |_| delivered += 1,
+                )
+            });
+            (decoded.is_ok(), delivered, parts)
+        };
+        let fact = |out: &mut Reply, key: u32| {
+            out.put_pod(
+                g::FACT,
+                &FactRec {
+                    key,
+                    _r: 0,
+                    value: 1,
+                },
+            )
+            .unwrap();
+        };
+        let text_fact = |out: &mut Reply, key: u32| {
+            out.put_pod_tail(g::FACT_TEXT, &FactTextRec { key, _r: 0 }, b"m-1")
+                .unwrap();
+        };
+
+        // Control: every part at its cap.
+        let at_cap = vec![b'c'; MAX_CONTENT];
+        let mut ok = Reply::new();
+        ok.put(t::CONTENT, &at_cap).unwrap();
+        ok.put_pair(t::PROJECT_FIELD, "model", b"m-1").unwrap();
+        ok.put_pair(t::PROJECT_FIELD, "message_count", b"7")
+            .unwrap();
+        text_fact(&mut ok, PJ_MEMBER);
+        fact(&mut ok, PJ_TOTAL_CHARS);
+        fact(&mut ok, PJ_MESSAGE_COUNT);
+        fact(&mut ok, PJ_TEXT_COMPLETE);
+        assert_eq!(decode(&ok), (true, 7, Vec::<String>::new()));
+
+        // Control: a CONVERSATION past 4 MiB is held only by the whole-answer limit (the request body limit).
+        let over = vec![b'c'; MAX_CONTENT + 1];
+        let mut history = Reply::new();
+        history.put(g::CONVERSATION, &over).unwrap();
+        assert_eq!(decode(&history), (true, 1, Vec::<String>::new()));
+
+        let mut cases: Vec<(&str, &str, Reply)> = Vec::new();
+        let mut twice = Reply::new();
+        twice.put(g::CONVERSATION, b"[]").unwrap();
+        twice.put(g::CONVERSATION, b"[]").unwrap();
+        cases.push(("a second CONVERSATION", "conversation", twice));
+        let mut twice = Reply::new();
+        twice.put(t::CONTENT, b"{}").unwrap();
+        twice.put(t::CONTENT, b"{}").unwrap();
+        cases.push(("a second CONTENT", "content", twice));
+        let mut long = Reply::new();
+        long.put(t::CONTENT, &over).unwrap();
+        cases.push(("a CONTENT over 4 MiB", "content", long));
+        let mut twice = Reply::new();
+        twice.put_pair(t::PROJECT_FIELD, "model", b"m-1").unwrap();
+        twice
+            .put_pair(t::PROJECT_FIELD, "message_count", b"7")
+            .unwrap();
+        twice.put_pair(t::PROJECT_FIELD, "model", b"m-2").unwrap();
+        cases.push(("a PROJECT_FIELD key stated twice", "fields", twice));
+        let mut twice = Reply::new();
+        fact(&mut twice, PJ_TOTAL_CHARS);
+        fact(&mut twice, PJ_TOTAL_CHARS);
+        cases.push(("a projection fact stated twice", "facts", twice));
+        let mut twice = Reply::new();
+        text_fact(&mut twice, PJ_MEMBER);
+        fact(&mut twice, PJ_MEMBER);
+        cases.push((
+            "a projection fact id stated as text, then as a number",
+            "facts",
+            twice,
+        ));
+
+        for (case, part, out) in &cases {
+            assert_eq!(decode(out), (false, 0, vec![part.to_string()]), "{case}");
+        }
+    }
+
+    /// The declaration the MET-05 tests decode under: its projection keys and a CONTENT type.
+    fn projecting(keys: &[Box<str>]) -> Declaration<'_> {
+        Declaration::new(0, &[], &[])
+            .unwrap()
+            .with_projection(keys, Some("chat1"))
+    }
+
+    /// Decode one request answer under `declaration`: (accepted, items delivered, parts counted).
+    fn decode_counted(declaration: Declaration<'_>, out: &Reply) -> (bool, usize, Vec<String>) {
+        let mut delivered = 0usize;
+        let (decoded, parts) = over_cap_parts(|| {
+            decode_answer(
+                Call::Request,
+                false,
+                declaration,
+                None,
+                None,
+                Records::new(out.as_bytes()),
+                &mut |_| delivered += 1,
+            )
+        });
+        (decoded.is_ok(), delivered, parts)
+    }
+
+    /// MET-05 (designer 2 point 2): ONE document per answer in total. A CONVERSATION and a CONTENT in one answer
+    /// is a second document, refused in either order and counted under the part of the one refused; so is either
+    /// stated twice. No in-tree plane states both (busbar-plane-a2a, -decisions, -llm and -mcp state one
+    /// CONVERSATION; none states CONTENT).
+    #[test]
+    fn a_second_document_in_one_answer_is_a_plane_fault() {
+        let keys: Vec<Box<str>> = vec!["model".into()];
+        let declaration = projecting(&keys);
+        let mut cases: Vec<(&str, &str, Reply)> = Vec::new();
+        let mut both = Reply::new();
+        both.put(g::CONVERSATION, b"[]").unwrap();
+        both.put(t::CONTENT, b"{}").unwrap();
+        cases.push(("a CONVERSATION, then a CONTENT", "content", both));
+        let mut both = Reply::new();
+        both.put(t::CONTENT, b"{}").unwrap();
+        both.put(g::CONVERSATION, b"[]").unwrap();
+        cases.push(("a CONTENT, then a CONVERSATION", "conversation", both));
+        let mut twice = Reply::new();
+        twice.put(g::CONVERSATION, b"[]").unwrap();
+        twice.put(g::CONVERSATION, b"[]").unwrap();
+        cases.push(("CONVERSATION twice", "conversation", twice));
+        let mut twice = Reply::new();
+        twice.put(t::CONTENT, b"{}").unwrap();
+        twice.put(t::CONTENT, b"{}").unwrap();
+        cases.push(("CONTENT twice", "content", twice));
+        for (case, part, out) in &cases {
+            assert_eq!(
+                decode_counted(declaration, out),
+                (false, 0, vec![part.to_string()]),
+                "{case}"
+            );
+        }
+        for tag in [g::CONVERSATION, t::CONTENT] {
+            let mut one = Reply::new();
+            one.put(tag, b"{}").unwrap();
+            assert_eq!(decode_counted(declaration, &one), (true, 1, Vec::new()));
+        }
+    }
+
+    /// MET-05 (designer 2 point 3): a hook's REWRITE replaces the request's document and is held to that
+    /// document's cap: 4 MiB where the plane's document is CONTENT, the plane's whole-answer limit (its max_out,
+    /// what holds a CONVERSATION) where it is a CONVERSATION. Over it the rewrite does not fit (IF 8.6).
+    #[test]
+    fn a_hook_rewrite_over_the_cap_is_refused() {
+        let answer_limit = 3 * MAX_CONTENT;
+        assert!(rewrite_fits(true, answer_limit, MAX_CONTENT));
+        assert!(!rewrite_fits(true, answer_limit, MAX_CONTENT + 1));
+        assert!(rewrite_fits(false, answer_limit, MAX_CONTENT + 1));
+        assert!(rewrite_fits(false, answer_limit, answer_limit));
+        assert!(!rewrite_fits(false, answer_limit, answer_limit + 1));
+    }
+
+    /// The WARN lines (their fields, rendered) emitted while `f` ran.
+    fn warned(f: impl FnOnce()) -> Vec<String> {
+        use std::sync::Mutex;
+        struct Capture(Arc<Mutex<Vec<String>>>);
+        struct Fields<'a>(&'a mut Vec<String>);
+        impl tracing::field::Visit for Fields<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.push(format!("{}={value:?}", field.name()));
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                self.0.push(format!("{}={value}", field.name()));
+            }
+        }
+        impl tracing::Subscriber for Capture {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                if *event.metadata().level() == tracing::Level::WARN {
+                    let mut fields = Vec::new();
+                    event.record(&mut Fields(&mut fields));
+                    self.0.lock().unwrap().push(fields.join(" "));
+                }
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        tracing::subscriber::with_default(Capture(Arc::clone(&seen)), f);
+        let lines = seen.lock().unwrap().clone();
+        lines
+    }
+
+    /// MET-05 (designer 2 point 4): the refusal's WARN names the plane instance, the record tag and its size,
+    /// never a byte of the document; it is rate-limited per instance with a counted repeat (the 1st, 2nd, 4th,
+    /// 8th... refusal writes one line stating the count), so a plane that faults on every request does not
+    /// write one WARN per request. The counter still moves once per refusal.
+    #[test]
+    fn no_document_byte_appears_in_the_diagnostic_and_it_is_rate_limited() {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        let keys: Vec<Box<str>> = vec!["model".into()];
+        let refusals = AtomicU64::new(0);
+        let declaration = projecting(&keys).with_who("plane-a", &refusals);
+        let mut twice = Reply::new();
+        twice.put(t::CONTENT, b"SECRET-DOCUMENT-BYTES").unwrap();
+        twice.put(t::CONTENT, b"SECRET-DOCUMENT-BYTES").unwrap();
+        let mut counted = Vec::new();
+        let lines = warned(|| {
+            for _ in 0..5 {
+                let (ok, delivered, parts) = decode_counted(declaration, &twice);
+                assert!(!ok && delivered == 0);
+                counted.extend(parts);
+            }
+        });
+        assert_eq!(
+            counted,
+            vec!["content"; 5],
+            "the metric moves once per refusal"
+        );
+        assert_eq!(refusals.load(Ordering::Relaxed), 5);
+        assert_eq!(
+            lines.len(),
+            3,
+            "refusals 1, 2 and 4 write a line: {lines:?}"
+        );
+        for (line, count) in lines.iter().zip([1, 2, 4]) {
+            assert!(!line.contains("SECRET-DOCUMENT-BYTES"), "{line}");
+            assert!(line.contains("instance=\"plane-a\""), "{line}");
+            assert!(line.contains("part=content"), "{line}");
+            assert!(line.contains(&format!("tag={}", t::CONTENT)), "{line}");
+            assert!(line.contains("size=21"), "{line}");
+            assert!(line.contains(&format!("refusals={count}")), "{line}");
+        }
     }
 
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 2.4): the output document reaches core typed by the plane's

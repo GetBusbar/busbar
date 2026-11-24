@@ -555,7 +555,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         .ok_or(SessionError::HookPrerequisite)?
         .clone();
     let mut projection = Projection::default();
-    for answer in answers.iter() {
+    for answer in answers.iter_mut() {
         projection.absorb(answer);
     }
     let wants = answers
@@ -676,7 +676,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 // `chain` recorded the answering call last; the plane's answer decides what that
                 // record says, never the hook's request alone.
                 match task.rewrite(&bytes, effects) {
-                    Ok(answer) => {
+                    Ok(mut answer) => {
                         if let Some(row) = records.last_mut() {
                             row.head = busbar_kernel_audit::record::HookHead::Modify;
                         }
@@ -695,7 +695,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                                 }
                             }
                         }
-                        stage.projection.rewritten(bytes, &answer);
+                        stage.projection.rewritten(bytes, &mut answer);
                         answers.push(answer);
                     }
                     // IF 8.6: the rewrite does not fit this request and the plane kept the

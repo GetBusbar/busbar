@@ -563,7 +563,7 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         Counter,
         &["part"],
         None,
-        "Hooked-request projections the host refused because a plane asked for more room than the request can need, by part (arena, messages, signals)",
+        "Request answers refused because the plane's projection passed a host cap, by part: conversation (a second document: a CONVERSATION beside another CONVERSATION or a CONTENT; its size is held by the request body limit), content (over 4 MiB, or a second document), fields (a declared key stated twice; at most 64 keys of at most 1,024 bytes), facts (a projection fact id stated twice)",
     ),
     row(
         PLANE_CHANNEL_UNATTRIBUTED_TOTAL,
