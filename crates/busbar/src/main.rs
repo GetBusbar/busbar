@@ -1719,8 +1719,8 @@ async fn run(
         });
     }));
 
-    // Governed admission keeps its fixed terminal-backlog cap
-    // (`governance::drain::MAX_PENDING_CHECKPOINTS`), set when the gate is built.
+    // THE SWITCH: governed admission has no terminal-backlog (checkpoint) gate; money's
+    // backpressure is the money latch at `money_gate` (stall and outbox bound).
     let governance = app_handle.load().governance.clone();
     // The core watch rides the housekeeping tick (the budget flusher's loop); with no governance there is no
     // such tick and the watch wakes on the same configured interval itself.
