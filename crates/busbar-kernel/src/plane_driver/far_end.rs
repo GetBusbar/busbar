@@ -70,6 +70,7 @@ use busbar_kernel_egress::{
         disposition, net, AttemptOutcome, Breaker, Classified, DestinationId, Dispatched,
         Disposition, Journal, MemberPermits, Outcome, Permit, StatedLabels, UpstreamStatus,
     },
+    upstream::ACCEPT_ENCODING,
     walk::budget_secs,
     Member, Pool, Shape, Shaped, Shed, Step, Taken, Walk, WalkPorts,
 };
@@ -82,6 +83,8 @@ use super::walk_telemetry::WalkTelemetry;
 use busbar_contract::conn::CONTENT_LENGTH;
 
 const READ_BYTES: usize = 16 * 1024;
+
+const IDENTITY_CODING: &[u8] = b"identity";
 
 const WRITE_PAUSE_MAX_MS: u64 = 64;
 
@@ -2295,6 +2298,18 @@ impl EgressFarEnd<'_> {
             },
             AsRef::as_ref,
         );
+        use busbar_plugin_abi::plane::CARRIER_DEFAULT;
+        // The connector opens on the resolved ride's default carrier. HTTP needs an explicit
+        // identity offer because an absent field allows any coding.
+        let http = crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| {
+            scheme.carrier(CARRIER_DEFAULT) == Ok(busbar_ports::plane::core_carrier::HTTP)
+        });
+        if http {
+            request.fields.push((
+                ACCEPT_ENCODING.as_bytes().to_vec(),
+                IDENTITY_CODING.to_vec(),
+            ));
+        }
         let defaults = busbar_contract::conn::HeadDefaults::completing_lines(
             &located.lines,
             located.states_length && !request.open_body,
@@ -2426,6 +2441,33 @@ impl EgressFarEnd<'_> {
         }
         if !self.owns_attempt(record.attempt, destination) {
             return false;
+        }
+
+        if http {
+            let native_coding = native
+                .iter()
+                .flat_map(|credential| &credential.answer().headers)
+                .filter(|(name, _)| name.eq_ignore_ascii_case(ACCEPT_ENCODING))
+                .map(|(_, value)| value.as_slice());
+            let legacy_coding = auth
+                .iter()
+                .filter(|field| {
+                    !field.query && field.name.eq_ignore_ascii_case(ACCEPT_ENCODING.as_bytes())
+                })
+                .map(|field| field.value.expose(&crate::seal::lend()).as_slice());
+            let mut coding = native_coding.chain(legacy_coding);
+            // Usual auth precedence preserves one identical field under credential custody.
+            // Refuse a conflicting answer before open so the request agrees with what was signed.
+            if coding.next().is_some_and(|value| value != IDENTITY_CODING)
+                || coding.next().is_some()
+            {
+                let mut walk = self.lock();
+                walk.unsent = Some(RefusalCode::UnsentAuthFailed);
+                walk.credential_refused = true;
+                drop(walk);
+                self.settle_attempt(&record);
+                return false;
+            }
         }
 
         if let Some(binding) = frame_auth {

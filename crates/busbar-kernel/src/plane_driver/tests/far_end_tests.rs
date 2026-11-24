@@ -592,6 +592,7 @@ struct Bearer {
     extensions: Mutex<Vec<Vec<u8>>>,
     /// The head each call was handed to sign (`FieldsRequest::headers`).
     heads: Mutex<Vec<Lines>>,
+    extra_fields: Mutex<Vec<AuthField>>,
 }
 struct Done(Fields);
 
@@ -643,13 +644,15 @@ impl OutboundAuth for Bearer {
             .push((r.point, r.body.map(<[u8]>::to_vec)));
         self.extensions.lock().unwrap().push(r.extensions.to_vec());
         self.heads.lock().unwrap().push(r.head().cloned().collect());
-        Some(Fields::Ready(vec![AuthField {
+        let mut fields = vec![AuthField {
             name: b"authorization".to_vec(),
             value: b"Bearer sk-test".to_vec().into(),
             sensitive: true,
             query: self.query.load(Ordering::SeqCst),
             require_secure: self.require_secure.load(Ordering::SeqCst),
-        }]))
+        }];
+        fields.extend(self.extra_fields.lock().unwrap().iter().cloned());
+        Some(Fields::Ready(fields))
     }
     fn fields(&self, h: u64, r: &FieldsRequest<'_>, _: u64) -> Box<dyn Fielding> {
         if self.stall.load(Ordering::SeqCst) {
@@ -1542,7 +1545,7 @@ async fn one_attempt_end_to_end() {
     let names: Vec<&str> = head.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
-        ["authorization", "content-type"],
+        ["authorization", "content-type", "accept-encoding"],
         "1.5.5's egress order: the auth fields before the plane's"
     );
     assert_eq!(head[0].1, b"Bearer sk-test");
@@ -2171,23 +2174,25 @@ async fn the_planes_fields_go_out_but_the_per_connection_mechanics() {
             ("authorization", b"Bearer sk-test".as_slice()),
             ("content-type", b"application/json".as_slice()),
             ("x-client-trace", b"abc".as_slice()),
+            ("accept-encoding", b"identity".as_slice()),
         ]
     );
 }
 
 #[tokio::test]
-async fn hop_by_hop_host_and_length_are_re_derived() {
+async fn hop_by_hop_host_length_and_accept_encoding_are_re_derived() {
     let r = rig(
         &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
         OnExhausted::Status503,
         None,
     );
+    *r.table.defaults.lock().unwrap() = vec![(b"ACCEPT-ENCODING".to_vec(), b"deflate".to_vec())];
     let t = token();
     let far = r.egress.unit(route());
     assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
     let mut req = request();
     for (n, v) in [
-        ("connection", "keep-alive, x-nominated"),
+        ("connection", "keep-alive, x-nominated, accept-encoding"),
         ("x-nominated", "1"),
         ("keep-alive", "timeout=5"),
         ("te", "trailers"),
@@ -2195,6 +2200,9 @@ async fn hop_by_hop_host_and_length_are_re_derived() {
         ("proxy-authorization", "Basic Zm9v"),
         ("host", "client.example"),
         ("content-length", "9999"),
+        ("Accept-Encoding", "gzip"),
+        ("accept-encoding", "br"),
+        ("grpc-accept-encoding", "gzip"),
         ("x-client-trace", "abc"),
     ] {
         req.fields
@@ -2243,8 +2251,72 @@ async fn hop_by_hop_host_and_length_are_re_derived() {
         [
             ("authorization", b"Bearer sk-test".as_slice()),
             ("content-type", b"application/json".as_slice()),
+            ("grpc-accept-encoding", b"gzip".as_slice()),
             ("x-client-trace", b"abc".as_slice()),
+            ("accept-encoding", b"identity".as_slice()),
         ]
+    );
+    let signed = r.auth.heads.lock().unwrap();
+    assert_eq!(
+        signed[0]
+            .iter()
+            .map(|(name, value)| (name.as_slice(), value.as_slice()))
+            .collect::<Vec<_>>(),
+        [
+            (b"content-type".as_slice(), b"application/json".as_slice()),
+            (b"grpc-accept-encoding".as_slice(), b"gzip".as_slice()),
+            (b"x-client-trace".as_slice(), b"abc".as_slice()),
+            (b"accept-encoding".as_slice(), b"identity".as_slice()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn auth_can_echo_the_http_encoding_offer_but_cannot_change_or_duplicate_it() {
+    let r = rig(
+        &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    for (values, accepted) in [
+        (vec![b"identity".as_slice()], true),
+        (vec![b"gzip".as_slice()], false),
+        (vec![b"identity".as_slice(); 2], false),
+    ] {
+        *r.auth.extra_fields.lock().unwrap() = values
+            .into_iter()
+            .map(|value| AuthField {
+                name: b"Accept-Encoding".to_vec(),
+                value: value.to_vec().into(),
+                sensitive: false,
+                query: false,
+                require_secure: false,
+            })
+            .collect();
+        let far = r.egress.unit(route());
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        assert_eq!(far.send(&t, request()).await, accepted);
+        if accepted {
+            drain(&far, &t).await;
+        } else {
+            assert_eq!(far.unsent(&t), Some(RefusalCode::UnsentAuthFailed));
+        }
+    }
+    let opened = r.table.opened.lock().unwrap();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(
+        opened[0]
+            .1
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("accept-encoding"))
+            .map(|(_, value)| value.as_slice())
+            .collect::<Vec<_>>(),
+        [b"identity".as_slice()]
+    );
+    assert_eq!(
+        *r.table.sealed.lock().unwrap(),
+        [Some(b"authorization,accept-encoding".to_vec())]
     );
 }
 
@@ -3353,6 +3425,17 @@ async fn a_member_bound_over_an_upgrade_need_dials_its_spelled_base() {
         let opened = r.table.opened.lock().unwrap().clone();
         assert_eq!(opened.len(), before + 1, "one open");
         assert_eq!(opened[before].0, dialled);
+        let coding = opened[before]
+            .1
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("accept-encoding"))
+            .map(|(_, value)| value.as_slice());
+        assert_eq!(
+            coding,
+            dialled
+                .starts_with("https://")
+                .then_some(b"identity".as_slice())
+        );
         assert!(
             opened[before]
                 .1
@@ -4328,6 +4411,7 @@ async fn the_framers_own_head_lines_follow_the_planes_fields_in_the_head_that_go
         [
             ("authorization", b"Bearer sk-test".as_slice()),
             ("content-type", b"application/json".as_slice()),
+            ("accept-encoding", b"identity".as_slice()),
             ("accept", b"*/*".as_slice()),
             ("host", b"a.test".as_slice()),
         ]
@@ -4342,7 +4426,16 @@ async fn the_framers_own_head_lines_follow_the_planes_fields_in_the_head_that_go
     let _ = drain(&far, &t).await;
     let opened = r.table.opened.lock().unwrap().clone();
     let head: Vec<&str> = opened[1].1.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(head, ["authorization", "content-type", "Accept", "host"]);
+    assert_eq!(
+        head,
+        [
+            "authorization",
+            "content-type",
+            "Accept",
+            "accept-encoding",
+            "host"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -4387,6 +4480,7 @@ async fn a_framer_that_states_its_length_has_the_bodys_length_last_in_the_head()
         signed(0),
         pairs(&[
             ("content-type", "application/json"),
+            ("accept-encoding", "identity"),
             ("accept", "*/*"),
             ("host", "a.test"),
             ("content-length", "2"),
@@ -4403,6 +4497,7 @@ async fn a_framer_that_states_its_length_has_the_bodys_length_last_in_the_head()
         [
             ("authorization", b"Bearer sk-test".as_slice()),
             ("content-type", b"application/json".as_slice()),
+            ("accept-encoding", b"identity".as_slice()),
             ("accept", b"*/*".as_slice()),
             ("host", b"a.test".as_slice()),
         ]
@@ -4418,12 +4513,22 @@ async fn a_framer_that_states_its_length_has_the_bodys_length_last_in_the_head()
         signed(1),
         pairs(&[
             ("content-type", "application/json"),
+            ("accept-encoding", "identity"),
             ("accept", "*/*"),
             ("host", "a.test"),
         ])
     );
     let head: Vec<String> = names(1).into_iter().map(|(n, _)| n).collect();
-    assert_eq!(head, ["authorization", "content-type", "accept", "host"]);
+    assert_eq!(
+        head,
+        [
+            "authorization",
+            "content-type",
+            "accept-encoding",
+            "accept",
+            "host"
+        ]
+    );
 
     r.table
         .states_length
@@ -4436,12 +4541,22 @@ async fn a_framer_that_states_its_length_has_the_bodys_length_last_in_the_head()
         signed(2),
         pairs(&[
             ("content-type", "application/json"),
+            ("accept-encoding", "identity"),
             ("accept", "*/*"),
             ("host", "a.test"),
         ])
     );
     let head: Vec<String> = names(2).into_iter().map(|(n, _)| n).collect();
-    assert_eq!(head, ["authorization", "content-type", "accept", "host"]);
+    assert_eq!(
+        head,
+        [
+            "authorization",
+            "content-type",
+            "accept-encoding",
+            "accept",
+            "host"
+        ]
+    );
 }
 
 #[tokio::test]
