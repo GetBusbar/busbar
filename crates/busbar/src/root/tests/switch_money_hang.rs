@@ -71,11 +71,12 @@ async fn a_money_commit_that_never_answers_trips_the_latch_exits_unsaved_at_the_
 ) {
     let faults = NativeFaults::open().await;
     let core = crate::root::real_store::core_over(faults.clone()).await;
-    let writer = MoneyWriter::open(core, 9200)
+    let latch = crate::root::durability::money_tails::new_latch();
+    let writer = MoneyWriter::open(core, 9200, Arc::clone(&latch))
         .await
         .expect("a fresh money node");
     let node = Node::new();
-    node.tails.bind(writer).expect("bound once");
+    node.tails.bind(writer, latch).expect("bound once");
     let node = Arc::new(node);
     faults.clear_observations();
     faults.pause(true);
