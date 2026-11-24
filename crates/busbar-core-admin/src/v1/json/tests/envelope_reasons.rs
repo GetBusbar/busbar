@@ -608,3 +608,121 @@ async fn a_plane_admin_success_passes_unchanged() {
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&bytes[..], b"PLUGIN-SECRET-WORDS ok");
 }
+
+/// S-PLANE-ADMIN-TEXT point 4: one case per status of the closed map. The status is core's, the code
+/// is core's code for it, the message is core's text, the plane's words are only in `details.text`.
+#[tokio::test]
+async fn every_status_of_the_plane_refusal_map_answers_core_words() {
+    use crate::v1::json::plane_admin_answer;
+    const REJECTED: &str =
+        "a plugin refused the request in its own words (its text is in `details`)";
+    let cases: &[(u16, u16, &str, Option<&str>)] = &[
+        (400, 400, "invalid_request", Some("plugin_rejected")),
+        (403, 403, "forbidden", Some("plugin_rejected")),
+        (404, 404, "not_found", Some("plugin_rejected")),
+        (409, 409, "conflict", Some("plugin_rejected")),
+        (412, 412, "invalid_request", Some("plugin_rejected")),
+        (413, 413, "request_too_large", Some("plugin_rejected")),
+        (415, 415, "invalid_request", Some("plugin_rejected")),
+        (422, 422, "invalid_request", Some("plugin_rejected")),
+        (429, 429, "rate_limited", Some("plugin_rejected")),
+        (401, 400, "invalid_request", Some("plugin_rejected")),
+        (407, 400, "invalid_request", Some("plugin_rejected")),
+        (418, 400, "invalid_request", Some("plugin_rejected")),
+        (503, 503, "unavailable", Some("service_unavailable")),
+        (500, 500, "internal", None),
+        (502, 500, "internal", None),
+    ];
+    for &(plane, want, code, reason) in cases {
+        let (got, headers, body) = parts(plane_admin_answer(
+            plane,
+            vec![(b"www-authenticate".to_vec(), b"Bearer realm=plane".to_vec())],
+            b"PLUGIN-WORDS".to_vec(),
+        ))
+        .await;
+        assert_envelope(got, &headers, &body, "plane refusal");
+        assert_eq!(got.as_u16(), want, "plane {plane}: status");
+        assert_eq!(body["error"]["code"], code, "plane {plane}: code");
+        assert_eq!(body["error"]["reason"].as_str(), reason, "plane {plane}");
+        let message = body["error"]["message"].as_str().expect("message");
+        assert!(
+            !message.contains("PLUGIN-WORDS"),
+            "plane {plane}: {message}"
+        );
+        if reason == Some("plugin_rejected") {
+            assert_eq!(message, REJECTED, "plane {plane}: core's message");
+        }
+        assert_eq!(body["error"]["details"]["text"], "PLUGIN-WORDS");
+        assert!(headers.get("www-authenticate").is_none(), "plane {plane}");
+    }
+}
+
+/// S-PLANE-ADMIN-TEXT point 2: on 429 and 503 core writes its own `Retry-After` from the plane's
+/// value only when that is a whole number of seconds from 1 to 300; otherwise no header. No other
+/// status carries one.
+#[tokio::test]
+async fn a_plane_refusal_retry_after_is_core_written_and_bounded() {
+    use crate::v1::json::plane_admin_answer;
+    let retry = |status: u16, value: &str| {
+        plane_admin_answer(
+            status,
+            vec![(b"Retry-After".to_vec(), value.as_bytes().to_vec())],
+            b"busy".to_vec(),
+        )
+    };
+    for (status, value) in [(429u16, "1"), (429, "30"), (503, "300"), (503, "120")] {
+        let resp = retry(status, value);
+        assert_eq!(resp.status().as_u16(), status);
+        assert_eq!(
+            resp.headers().get("retry-after").map(|v| v.as_bytes()),
+            Some(value.as_bytes()),
+            "{status} {value}: accepted"
+        );
+    }
+    for value in [
+        "0",
+        "301",
+        "86400",
+        "soon",
+        "1.5",
+        "-5",
+        "+5",
+        " 30",
+        "030",
+        "Wed, 21 Oct 2026 07:28:00 GMT",
+        "",
+    ] {
+        for status in [429u16, 503] {
+            assert!(
+                retry(status, value).headers().get("retry-after").is_none(),
+                "{status} {value:?}: dropped"
+            );
+        }
+    }
+    for status in [400u16, 404, 500, 502] {
+        assert!(
+            retry(status, "30").headers().get("retry-after").is_none(),
+            "{status}: no Retry-After"
+        );
+    }
+}
+
+/// S-PLANE-ADMIN-TEXT point 3: `details.text` drops the bidirectional format characters an operator
+/// console would render (U+061C, U+200E/F, U+202A-202E, U+2066-2069), not only control characters.
+#[tokio::test]
+async fn a_plane_refusal_text_drops_bidi_format_characters() {
+    use crate::v1::json::plane_admin_answer;
+    const BIDI: &[char] = &[
+        '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
+        '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+    ];
+    let mut plane = String::from("ok");
+    for c in BIDI {
+        plane.push(*c);
+        plane.push('x');
+    }
+    let (_, _, body) = parts(plane_admin_answer(400, Vec::new(), plane.into_bytes())).await;
+    let text = body["error"]["details"]["text"].as_str().expect("text");
+    assert!(!text.chars().any(|c| BIDI.contains(&c)), "{text:?}");
+    assert_eq!(text, format!("ok{}", "x".repeat(BIDI.len())));
+}
