@@ -9,7 +9,6 @@
       "kind": "auth",
       "alias": "admin-tokens",
       "image": "libbusbar_auth_admin_tokens_plugin.so",
-      "declares": "auth-admin-tokens/declares.json",
       "lock_sha256": "1052a1d5687420ada5e31517b37bbc01bf4ead219d287eeda3fdec3cb8cc6a57"
     },
     {
@@ -20,7 +19,6 @@
       "kind": "auth",
       "alias": "header",
       "image": "libbusbar_auth_header_plugin.so",
-      "declares": "auth-header/declares.json",
       "lock_sha256": "f3325d4da5baf910363ead4b3de93ffe5647d0e1441786b5f6a0f4880e8ebec3"
     },
     {
@@ -31,7 +29,6 @@
       "kind": "auth",
       "alias": "ldap",
       "image": "libbusbar_auth_ldap_plugin.so",
-      "declares": "auth-ldap/declares.json",
       "lock_sha256": "f07844745ce09798bccdc5242276d46d9b8c186ca1c32eafc8ef973a92718a4e",
       "former_names": [
         "busbar-auth-ldap-plugin"
@@ -45,7 +42,6 @@
       "kind": "auth",
       "alias": "sigv4",
       "image": "libbusbar_auth_sigv4_plugin.so",
-      "declares": "auth-sigv4/declares.json",
       "lock_sha256": "4e28af8fde50a2cf0f258964aa2f10f9503927eb50c062d10d1da854043c08e7"
     },
     {
@@ -56,7 +52,6 @@
       "kind": "auth",
       "alias": "webhook-signature",
       "image": "libbusbar_auth_webhook_signature_plugin.so",
-      "declares": "auth-webhook-signature/declares.json",
       "lock_sha256": "bc24305150a6183095bf9a0be25c196f17db3066a74efc0a597b3f21c5f39151"
     },
     {
@@ -67,7 +62,6 @@
       "kind": "export",
       "alias": "request-log-file",
       "image": "libbusbar_export_file_plugin.so",
-      "declares": "export-file/declares.json",
       "lock_sha256": "212282c3c43383a252a93482332b567cf412adcf86d642b2aa5c15472e21f33f"
     },
     {
@@ -78,7 +72,6 @@
       "kind": "export",
       "alias": "prometheus",
       "image": "libbusbar_export_prometheus_plugin.so",
-      "declares": "export-prometheus/declares.json",
       "lock_sha256": "915033d02627c0fc3658a5df29d88e8c10aa2135c6b14f01b32516260b621fd2"
     },
     {
@@ -89,7 +82,6 @@
       "kind": "hook",
       "alias": "ranking",
       "image": "libbusbar_hook_ranking_plugin.so",
-      "declares": "hook-ranking/declares.json",
       "lock_sha256": "c0f5a56d2cbed1224b49a20692b141d35510239dd593b113c904aa8a003f7b41"
     },
     {
@@ -100,7 +92,6 @@
       "kind": "plane",
       "alias": "llm",
       "image": "libbusbar_plane_models_plugin.so",
-      "declares": "plane-models/declares.json",
       "lock_sha256": "7f7c7c7ccf535984820c8ac6e9e82ceaf7f4eb6e23c302cac0a8667659296c1e"
     },
     {
@@ -111,7 +102,6 @@
       "kind": "secret",
       "alias": "env",
       "image": "libbusbar_secret_env_plugin.so",
-      "declares": "secret-env/declares.json",
       "lock_sha256": "ce1ff338f97ef8bc29f5e84f924d4347050d05989265d271d204ad5e7391f2df"
     },
     {
@@ -122,7 +112,6 @@
       "kind": "secret",
       "alias": "file",
       "image": "libbusbar_secret_file_plugin.so",
-      "declares": "secret-file/declares.json",
       "lock_sha256": "bda041cc7f0326260944c6419d86fec3c508c831e03b86de0ec63f9a8b256f2e"
     },
     {
@@ -133,7 +122,6 @@
       "kind": "store",
       "alias": "memory",
       "image": "libbusbar_store_memory_plugin.so",
-      "declares": "store-memory/declares.json",
       "lock_sha256": "13ae6be39f763239a882ade9265ae502c1207de9a8d8230ed2ba5d96320199d1"
     },
     {
@@ -144,7 +132,6 @@
       "kind": "store",
       "alias": "sqlite",
       "image": "libbusbar_store_sqlite_plugin.so",
-      "declares": "store-sqlite/declares.json",
       "lock_sha256": "4a46d7d7443d4801d21eb6576de9ced5f3bfa2ba4e2f28cf8c412ef99377c247",
       "former_names": [
         "busbar-store-sqlite-plugin"
@@ -158,7 +145,6 @@
       "kind": "transport",
       "alias": "grpc",
       "image": "libbusbar_transport_grpc_plugin.so",
-      "declares": "transport-grpc/declares.json",
       "lock_sha256": "32f36b073bf57f8dd1fc277ad4932cc7496ac9d276d42628873cb61073af323c"
     },
     {
@@ -169,7 +155,6 @@
       "kind": "transport",
       "alias": "http",
       "image": "libbusbar_transport_http_plugin.so",
-      "declares": "transport-http/declares.json",
       "lock_sha256": "f327dc46827c3f4fe614619722c945bec83c98762ea9247db50afced2cc2783e"
     },
     {
@@ -180,7 +165,6 @@
       "kind": "transport",
       "alias": "webrtc",
       "image": "libbusbar_transport_webrtc_plugin.so",
-      "declares": "transport-webrtc/declares.json",
       "lock_sha256": "e42f5249de7f1c73f5f61c2858419b19675bbf3c0733017760d46d9ab1751ba1"
     },
     {
@@ -191,7 +175,6 @@
       "kind": "transport",
       "alias": "ws",
       "image": "libbusbar_transport_ws_plugin.so",
-      "declares": "transport-ws/declares.json",
       "lock_sha256": "621b28ed42d68ac5d7441411eb6aed90415e31597389a92629a6de0cbbe78452"
     },
     {
@@ -202,7 +185,6 @@
       "kind": "auth",
       "alias": "github",
       "image": "libbusbar_auth_github_plugin.so",
-      "declares": "auth-github/declares.json",
       "lock_sha256": "f41c2eec9c8a0fecd998db5abe56a67d8356383670be290a6af1949f165c5ff1",
       "former_names": [
         "busbar-auth-github-plugin"
@@ -216,7 +198,6 @@
       "kind": "auth",
       "alias": "oauth",
       "image": "libbusbar_auth_oauth_plugin.so",
-      "declares": "auth-oauth/declares.json",
       "lock_sha256": "3dd7f6e4b1a8b19d5d1a7c6b4a486991026707d150ffbce007e2bf852884c39f"
     },
     {
@@ -227,7 +208,6 @@
       "kind": "auth",
       "alias": "oidc",
       "image": "libbusbar_auth_oidc_plugin.so",
-      "declares": "auth-oidc/declares.json",
       "lock_sha256": "bea275fe95c2864d8b794d470256726f6b49651b7c5576143550057250ec559b",
       "former_names": [
         "busbar-auth-oidc-plugin"
@@ -241,7 +221,6 @@
       "kind": "export",
       "alias": "otlp",
       "image": "libbusbar_export_otlp_plugin.so",
-      "declares": "export-otlp/declares.json",
       "lock_sha256": "c3b96ff1abd61c37437db825b18dc0ceeae8e62d398f8bd666d76f8b348e7ecd"
     },
     {
@@ -252,7 +231,6 @@
       "kind": "export",
       "alias": "request-log-webhook",
       "image": "libbusbar_export_webhook_plugin.so",
-      "declares": "export-webhook/declares.json",
       "lock_sha256": "b84057beb3a893a4077c34698b3ec4706a8523b5e87ef6bb56bbb50366c3b692"
     },
     {
@@ -263,7 +241,6 @@
       "kind": "hook",
       "alias": "webrequest",
       "image": "libbusbar_hook_webrequest_plugin.so",
-      "declares": "hook-webrequest/declares.json",
       "lock_sha256": "f251c048b5ce1dff0c83205ca957366ec4393769d0a1fc95711cf510c949e52f",
       "former_names": [
         "busbar-webrequest"
@@ -277,7 +254,6 @@
       "kind": "plane",
       "alias": "a2a",
       "image": "libbusbar_plane_agents_plugin.so",
-      "declares": "plane-agents/declares.json",
       "lock_sha256": "eabbee242198e643e7b9161ac99b73aadb8ee28538cdaa46256aef5908879df9"
     },
     {
@@ -288,7 +264,6 @@
       "kind": "plane",
       "alias": "decisions",
       "image": "libbusbar_plane_decisions_plugin.so",
-      "declares": "plane-decisions/declares.json",
       "lock_sha256": "529896a5143da0551d25116bd2e21499845ba4eb316de6f294311f284c358f6d"
     },
     {
@@ -299,7 +274,6 @@
       "kind": "plane",
       "alias": "mcp",
       "image": "libbusbar_plane_tools_plugin.so",
-      "declares": "plane-tools/declares.json",
       "lock_sha256": "6ca0687e1f05b38b2ac208f3bc6179b2842df07be233ed7f4650b1733881d747"
     },
     {
@@ -310,7 +284,6 @@
       "kind": "plane",
       "alias": "streaming",
       "image": "libbusbar_plane_streams_plugin.so",
-      "declares": "plane-streams/declares.json",
       "lock_sha256": "00b4e4a4c84ccb030c098f932673e6ae50cc678ec7c5269502532cac5789bfd5"
     },
     {
@@ -321,7 +294,6 @@
       "kind": "secret",
       "alias": "vault",
       "image": "libbusbar_secret_vault_plugin.so",
-      "declares": "secret-vault/declares.json",
       "lock_sha256": "f42bee30291d6478d671d6fc3dccb691cac73d87d205bb6426ebbc54a818b980",
       "former_names": [
         "busbar-hashicorp-vault"
@@ -335,7 +307,6 @@
       "kind": "store",
       "alias": "mysql",
       "image": "libbusbar_store_mysql_plugin.so",
-      "declares": "store-mysql/declares.json",
       "lock_sha256": "dc89657bdda6381c9519838a034172e4d877e9eacdf3d58929388d6e2d1ec781",
       "former_names": [
         "busbar-store-mysql-plugin"
@@ -349,7 +320,6 @@
       "kind": "store",
       "alias": "postgres",
       "image": "libbusbar_store_postgres_plugin.so",
-      "declares": "store-postgres/declares.json",
       "lock_sha256": "7675fd6202f6f699c49698ee8f9fa3d19fe64e9ce015b113a58a04d0d76734a7",
       "former_names": [
         "busbar-store-postgres-plugin"
@@ -363,7 +333,6 @@
       "kind": "store",
       "alias": "valkey",
       "image": "libbusbar_store_valkey_plugin.so",
-      "declares": "store-valkey/declares.json",
       "lock_sha256": "33a9a92d1d05cfa3fb0b3d01a3b7b6ec189d543e1666d20171ce989f92e0b4df",
       "former_names": [
         "busbar-store-valkey-plugin"
@@ -377,7 +346,6 @@
       "kind": "hook",
       "alias": "complexity",
       "image": "libbusbar_hook_complexity_plugin.so",
-      "declares": "hook-complexity/declares.json",
       "lock_sha256": "a2489f02baabf0f2b46a3bba0308527c02983b25d9d4af61a2527ad83fefad7b"
     }
   ],
