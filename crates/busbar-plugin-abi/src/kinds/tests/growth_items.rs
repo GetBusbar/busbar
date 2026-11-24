@@ -721,3 +721,30 @@ fn the_check_protocol_items_are_retired() {
     assert_ne!(transport::tag::PATH_TARGET, transport::tag::PATH_BIND);
     assert_ne!(transport::tag::PATH_PROVEN, transport::tag::PATH_REBIND);
 }
+
+/// SECURITY (Z2-16): the plane's client head field allow-list takes the next free describe number.
+#[test]
+fn head_read_takes_a_free_describe_number() {
+    use plane::tag as p;
+    assert_eq!(p::D_HEAD_READ, 0x01CA);
+    assert!(is_describe(p::D_HEAD_READ) && p::LIST.contains(&p::D_HEAD_READ));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_HEAD_READ));
+    assert_ne!(p::D_HEAD_READ, p::D_ROUTE_MEDIA);
+    for ok in ["x-a", "a", "x-*", "a1-b2", "a*"] {
+        assert!(plane::head_read_ok(ok), "{ok}");
+    }
+    for bad in [
+        "",
+        "*",
+        "A",
+        "x_a",
+        "a*b",
+        "a**",
+        "*a",
+        "x y",
+        &"a".repeat(129),
+    ] {
+        assert!(!plane::head_read_ok(bad), "{bad}");
+    }
+    assert!(plane::head_read_ok(&"a".repeat(128)));
+}
