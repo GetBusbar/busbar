@@ -301,6 +301,12 @@ The thousands digit is the area.
 | [BUSBAR-7111](/docs/1.6/errors/BUSBAR-7111/) | A plane reported usage with a scale past micro-units (the quantity is rounded) | 1.6.0 |
 | [BUSBAR-7112](/docs/1.6/errors/BUSBAR-7112/) | Not ready: a configured plane is not open | 1.6.0 |
 | [BUSBAR-7113](/docs/1.6/errors/BUSBAR-7113/) | A plane nested into a route another plane instance claims (the nest is refused) | 1.6.0 |
+| [BUSBAR-7120](/docs/1.6/errors/BUSBAR-7120/) | A data unit's plane stated a push with its own address (the session is refused) | 1.6.0 |
+| [BUSBAR-7121](/docs/1.6/errors/BUSBAR-7121/) | A held push named a target reference this node does not hold (refused) | 1.6.0 |
+| [BUSBAR-7122](/docs/1.6/errors/BUSBAR-7122/) | A held push named a task its target was not set for (refused) | 1.6.0 |
+| [BUSBAR-7123](/docs/1.6/errors/BUSBAR-7123/) | A push target or held push is over its bound (refused) | 1.6.0 |
+| [BUSBAR-7124](/docs/1.6/errors/BUSBAR-7124/) | A push target's subject has no standing (refused, or its targets removed) | 1.6.0 |
+| [BUSBAR-7125](/docs/1.6/errors/BUSBAR-7125/) | A push target could not be set (its address, records or custody refused it) | 1.6.0 |
 
 ## 8xxx: Governance & cost
 

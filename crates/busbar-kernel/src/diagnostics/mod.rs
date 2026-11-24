@@ -1033,6 +1033,42 @@ diagnostics! {
         "Plane isolation is enforced: a unit may nest only into routes its own plane instance claims. A nest whose selected route is claimed by another plane instance, with no operator `child_dispatch` grant naming that route, is refused before anything runs, opens money or reserves input, whatever that route's auth class. Each refusal is audited as `nest_refused` (verdict `refused`) under the parent's principal, naming the parent unit, the asking and the selected instance.",
         "If the plane is meant to call another plane's route, the operator grants it explicitly with a hook `child_dispatch` grant naming that plane, operation and target. Otherwise fix the plane to nest only into its own routes.";
 
+    /// DATA-PUSH-HELD-TARGET: A data unit's plane stated a push with its own address (the session is refused).
+    PUSH_URL_ON_DATA_UNIT = 7120, Plane, Actionable, "push-url-on-data-unit", "1.6.0", false,
+        "A data unit's plane stated a push with its own address (the session is refused)",
+        "A push that names its own address, method or headers is driven only on a verified caller's unit. A data unit (a public callback among them) may push only to a held target a verified caller set, naming its reference and task (DATA-PUSH-HELD-TARGET). Core refused the plane's answer and dropped the session; nothing was delivered.",
+        "Update the plane: a callback it serves pushes to the held target (PUSH_TARGET at the caller's set, then the held PUSH). The caller's address and credential stay in core's custody.";
+
+    /// DATA-PUSH-HELD-TARGET: A held push named a target reference this node does not hold (refused).
+    PUSH_HELD_REF_REFUSED = 7121, Plane, Actionable, "push-held-ref-refused", "1.6.0", false,
+        "A held push named a target reference this node does not hold (refused)",
+        "A data unit's held push named a reference that is unknown here, expired, malformed or another instance's; all are answered alike, so a reference cannot be probed. A reference another node set only minutes ago may not be learned yet (the cold path reloads held targets every 30 seconds): the plane answers it as retryable. Reported at most once a minute per instance, with the count of repeats.",
+        "None if it is rare. Repeated refusals mean a caller or agent presents references that were never set or have expired: check the plane's push configuration lifecycle.";
+
+    /// DATA-PUSH-HELD-TARGET: A held push named a task its target was not set for (refused).
+    PUSH_HELD_TASK_MISMATCH = 7122, Plane, Actionable, "push-held-task-mismatch", "1.6.0", false,
+        "A held push named a task its target was not set for (refused)",
+        "A data unit's held push named a held target's reference with another task than the one the verified caller set it for. Nothing is delivered. Reported at most once a minute per instance, with the count of repeats.",
+        "Investigate the plane: a reference and its task travel together. A mismatch from an outside caller is a probe and is refused.";
+
+    /// DATA-PUSH-HELD-TARGET: A push target or held push is over its bound (refused).
+    PUSH_HELD_OVER_BOUND = 7123, Plane, Actionable, "push-held-over-bound", "1.6.0", false,
+        "A push target or held push is over its bound (refused)",
+        "A SET would hold more live push targets than a subject (64) or an instance (4096) may, or a held push exceeded its reference's rate (60 a minute), its body cap (64 KiB) or its target's waiting bodies. Nothing more is taken until the bound frees. Reported at most once a minute per instance, with the count of repeats.",
+        "None if it is rare. A flood on one reference is a replayed callback token: rotate the caller's push configuration.";
+
+    /// DATA-PUSH-HELD-TARGET: A push target's subject has no standing (refused, or its targets removed).
+    PUSH_TARGET_NOT_STANDING = 7124, Plane, Actionable, "push-target-not-standing", "1.6.0", false,
+        "A push target's subject has no standing (refused, or its targets removed)",
+        "A SET came from a caller without a verified, standing subject, or a held target's subject was revoked, disabled or erased: it delivers nothing and every target it set is removed (one audit row each). Reported at most once a minute per instance, with the count of repeats.",
+        "None: a subject that no longer stands has no deliveries. If it should stand, restore its key and have the caller set its push configuration again.";
+
+    /// DATA-PUSH-HELD-TARGET: A push target could not be set (its address, records or custody refused it).
+    PUSH_TARGET_REFUSED = 7125, Plane, Actionable, "push-target-refused", "1.6.0", false,
+        "A push target could not be set (its address, records or custody refused it)",
+        "A verified caller's SET named an address core does not deliver to (not https, with userinfo, or refused by the destination guard), malformed records or a zero expiry, or the node could not keep it (no signing key to seal the credential under, or the store did not take it). Nothing is held. Reported at most once a minute per instance, with the count of repeats.",
+        "Use an https address without userinfo that the destination rules allow. Without auth.signing_key no push target can be held: set it on every node that shares the store.";
+
     TRUST_VERIFY_REFUSED_ON_DRIFT = 7097, Plane, BenignRecurring, "trust-verify-refused-on-drift", "1.6.0", true,
         "Verify-on-call refused a call because the upstream's advertised surface drifted — RETIRED",
         "RETIRED. Nothing emits this code: the verify-on-call gate that refused a drifted call is deleted (Q128 p8#3); a registration whose upstream drifted is demoted by the trust book.",
