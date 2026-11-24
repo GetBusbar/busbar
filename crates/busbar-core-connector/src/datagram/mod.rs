@@ -185,4 +185,10 @@ pub trait DatagramAudit: Send + Sync + 'static {
     fn denied_then_heard(&self, route: u32, addr: SocketAddr) {
         let _ = (route, addr);
     }
+    /// The session ended after refusing `count` PATH_TARGETs without judging them (it had already written its
+    /// most `datagram_target_denied` rows): route, the count. One closing row per session, only when `count > 0`.
+    /// Provided: a writer with no row for it records nothing.
+    fn targets_refused_unjudged(&self, route: u32, count: u64) {
+        let _ = (route, count);
+    }
 }

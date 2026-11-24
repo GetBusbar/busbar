@@ -311,6 +311,12 @@ impl DatagramAudit for Audit {
             .unwrap()
             .push(format!("denied_then_heard {route} {addr}"));
     }
+    fn targets_refused_unjudged(&self, route: u32, count: u64) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("targets_refused_unjudged {route} {count}"));
+    }
 }
 
 /// A host certificate whose security objects key on the record `\x16ok` (answering `\x16back`), fail as a
@@ -1387,5 +1393,78 @@ fn denied_then_heard_writes_its_audit() {
         r.audited(),
         vec![String::from("denied_then_heard 7 192.0.2.9:40000")],
         "once, when the path is made"
+    );
+}
+
+/// The `n`th of many distinct far addresses (10.0.0.0/16, port 40000).
+fn many(n: usize) -> SocketAddr {
+    let hi = u8::try_from(n / 256).unwrap();
+    let lo = u8::try_from(n % 256).unwrap();
+    SocketAddr::from(([10, 0, hi, lo], 40_000))
+}
+
+#[test]
+fn a_thousand_denied_targets_write_64_rows_and_one_closing_count() {
+    let refused: Vec<SocketAddr> = (0..1_000).map(many).collect();
+    let mut targets: Vec<Out> = refused
+        .iter()
+        .map(|a| Out::Target(Box::leak(a.to_string().into_boxed_str())))
+        .collect();
+    // Past the cap even an address egress would admit is refused without being judged.
+    targets.push(Out::Target("192.0.2.5:40000"));
+    let mut r = rig(Setup {
+        refuse: refused,
+        replies: vec![(When::Rendezvous, targets)],
+        ..Setup::default()
+    });
+    r.offer();
+
+    // The judge writes one `datagram_target_denied` row per refusal: it is asked 64 times, never again.
+    let asked = r.judge.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 64, "64 judged refusals = 64 rows");
+    assert_eq!(asked, (0..64).map(|n| (ROUTE, many(n))).collect::<Vec<_>>());
+    assert!(!asked.contains(&(ROUTE, far(5))));
+    // Every one of them is still answered PATH_DENIED, and none is a path or gets a byte.
+    assert_eq!(r.told(wire::PATH_DENIED).len(), 1_001);
+    assert!(r.told(wire::PATH_NEW).is_empty());
+    assert!(r.sends().is_empty());
+    assert!(
+        r.audited().is_empty(),
+        "no closing row before the session ends"
+    );
+
+    let t0 = r.t0;
+    r.s.close(t0, 1, &mut r.fx);
+    assert_eq!(
+        r.audited(),
+        vec![String::from("targets_refused_unjudged 7 937")],
+        "one closing row states the count refused unjudged"
+    );
+}
+
+#[test]
+fn a_denied_then_heard_address_is_audited_once_per_session() {
+    let mut r = rig(Setup {
+        refuse: vec![far(9)],
+        replies: vec![
+            (When::Rendezvous, vec![Out::Target("192.0.2.9:40000")]),
+            // Once heard, the transport names the same address again: judged, and denied again.
+            (When::Datagram, vec![Out::Target("192.0.2.9:40000")]),
+        ],
+        ..Setup::default()
+    });
+    r.offer();
+    r.hear(far(9), b"a", 1);
+    assert_eq!(r.judge.asked.lock().unwrap().len(), 2, "denied twice");
+    // The path is forgotten (PATH_GONE, or evicted for a newer heard address), then heard again.
+    let at = r.at(1);
+    let id = r.s.paths.heard(far(9), at).unwrap();
+    r.s.paths.remove(id);
+    r.hear(far(9), b"b", 2);
+    assert_eq!(r.told(wire::PATH_NEW).len(), 2, "heard again: a new path");
+    assert_eq!(
+        r.audited(),
+        vec![String::from("denied_then_heard 7 192.0.2.9:40000")],
+        "one denied-then-heard row per address per session"
     );
 }
