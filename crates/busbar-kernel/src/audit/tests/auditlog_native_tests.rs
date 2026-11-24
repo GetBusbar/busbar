@@ -673,7 +673,7 @@ async fn a_refused_admin_write_keeps_its_answer_when_its_slow_audit_send_lands_t
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refused_admin_write_whose_audit_send_stays_busy_past_the_cap_answers_503_and_never_hangs(
 ) {
     let (backend, store, native, log) = gated_fixture().await;
@@ -683,16 +683,13 @@ async fn a_refused_admin_write_whose_audit_send_stays_busy_past_the_cap_answers_
     let (_, settler) =
         first_send_cancelled_and_taken_by_the_settler(&backend, &store, &native, &log, &queue)
             .await;
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let refused = tokio::time::timeout(AUDIT_TIMEOUT * 3, drain_native(&queue, &log, native))
         .await
         .expect("a send that stays busy is answered, never awaited forever")
         .expect_err("a send still busy at the cap is not confirmed");
     assert!(refused.to_string().contains("Busy"), "{refused}");
-    assert!(
-        started.elapsed() >= AUDIT_TIMEOUT,
-        "the retry waited one audit timeout for the send in progress before refusing"
-    );
+    assert_joined_one_audit_timeout(started.elapsed());
     assert!(!confirmed.load(Ordering::Acquire));
     assert_eq!(admin_status(400, &confirmed), 503);
     assert_eq!(
@@ -721,4 +718,160 @@ async fn a_refused_admin_write_whose_audit_write_truly_fails_answers_503() {
         "the original stays queued for the next drain"
     );
     assert!(log.list_filtered(0, 10, None, None).is_empty());
+}
+
+/// The foreground join (an admin answer's `flush_pending`) waits one full audit timeout for a
+/// send that stays busy, then refuses: never sooner, and never more than one last re-check later
+/// (paused clock).
+fn assert_joined_one_audit_timeout(elapsed: std::time::Duration) {
+    assert!(
+        elapsed >= AUDIT_TIMEOUT,
+        "the retry waited one audit timeout for the send in progress before refusing: {elapsed:?}"
+    );
+    assert!(
+        elapsed <= AUDIT_TIMEOUT + std::time::Duration::from_millis(100),
+        "the same refusal comes within the cap: {elapsed:?}"
+    );
+}
+
+/// Two refused admin writes of one chain at the front: a fresh journal group of two.
+fn two_refusals(queue: &PendingAuditQueue, first: u8) -> [Arc<AtomicBool>; 2] {
+    let (a, confirmed_a) = refusal_event(first);
+    let (b, confirmed_b) = refusal_event(first + 1);
+    queue.push_test(a);
+    queue.push_test(b);
+    [confirmed_a, confirmed_b]
+}
+
+/// The records the store holds for this fixture, read from the store itself (not the ring).
+async fn stored_records(native: &NativeAudit) -> usize {
+    native
+        .storage
+        .history
+        .list(KIND_AUDIT, &PlaneSelector::All)
+        .await
+        .unwrap()
+        .len()
+}
+
+#[tokio::test]
+async fn a_refused_admin_write_group_keeps_its_answer_when_its_slow_audit_send_lands_through_another_sender(
+) {
+    let (backend, store, native, log) = gated_fixture().await;
+    let queue = PendingAuditQueue::new(2);
+    let confirmed = two_refusals(&queue, 21);
+    let (_, settler) =
+        first_send_cancelled_and_taken_by_the_settler(&backend, &store, &native, &log, &queue)
+            .await;
+    assert!(
+        queue.lock_rows().group.is_some(),
+        "the cancelled send was the pinned journal group"
+    );
+    // The group send in progress lands a moment after the request's retry finds it busy.
+    let release = {
+        let backend = backend.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            backend.release();
+        })
+    };
+    drain_native(&queue, &log, native.clone())
+        .await
+        .expect("the retry joins the same group send in progress and confirms it");
+    release.await.unwrap();
+    settler.await.unwrap().unwrap();
+    for confirmed in &confirmed {
+        assert!(confirmed.load(Ordering::Acquire));
+        assert_eq!(admin_status(400, confirmed), 400, "the real answer stands");
+    }
+    assert_eq!(queue.len(), 0);
+    assert!(queue.lock_rows().group.is_none());
+    let rows = log.list_filtered(0, 10, None, None);
+    assert_eq!(rows.len(), 2, "exactly one record per member in the ring");
+    assert!(rows.iter().all(|row| row.action == "config.reload"));
+    assert_ne!(rows[0].seq, rows[1].seq);
+    assert_eq!(
+        stored_records(&native).await,
+        2,
+        "exactly one record per member in the store"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_admin_write_group_whose_audit_send_stays_busy_past_the_cap_answers_503_and_stays_queued(
+) {
+    let (backend, store, native, log) = gated_fixture().await;
+    let queue = PendingAuditQueue::new(2);
+    let confirmed = two_refusals(&queue, 23);
+    let (_, settler) =
+        first_send_cancelled_and_taken_by_the_settler(&backend, &store, &native, &log, &queue)
+            .await;
+    let pinned = queue.lock_rows().group;
+    assert!(
+        pinned.is_some(),
+        "the cancelled send was the pinned journal group"
+    );
+    let started = tokio::time::Instant::now();
+    let refused = tokio::time::timeout(AUDIT_TIMEOUT * 3, drain_native(&queue, &log, native))
+        .await
+        .expect("a group send that stays busy is answered, never awaited forever")
+        .expect_err("a group send still busy at the cap is not confirmed");
+    assert!(refused.to_string().contains("Busy"), "{refused}");
+    assert_joined_one_audit_timeout(started.elapsed());
+    for confirmed in &confirmed {
+        assert!(!confirmed.load(Ordering::Acquire));
+        assert_eq!(admin_status(400, confirmed), 503);
+    }
+    assert_eq!(
+        queue.len(),
+        2,
+        "both originals stay queued for the next drain"
+    );
+    assert_eq!(
+        queue.lock_rows().group,
+        pinned,
+        "the group stays pinned under its operation, replayed next pass"
+    );
+    assert!(log.list_filtered(0, 10, None, None).is_empty());
+    backend.release();
+    settler.await.unwrap().unwrap();
+}
+
+/// The background pass is bounded by the audit timeout. A send it finds busy joins for less than
+/// that, so the pass itself returns the same definite refusal: the pass timer never drops it
+/// mid-join (nor in the middle of the next original's send).
+#[tokio::test(start_paused = true)]
+async fn a_background_pass_whose_audit_send_stays_busy_refuses_by_itself_before_its_timeout() {
+    let (backend, store, native, log) = gated_fixture().await;
+    let queue = PendingAuditQueue::new(1);
+    let (pending, confirmed) = refusal_event(25);
+    queue.push_test(pending);
+    let (before, settler) =
+        first_send_cancelled_and_taken_by_the_settler(&backend, &store, &native, &log, &queue)
+            .await;
+    let started = tokio::time::Instant::now();
+    let refused = drain_pass(&queue, &log, native)
+        .await
+        .expect("the pass ends by its own decision, not by its timeout")
+        .expect_err("a send still busy is not confirmed");
+    assert!(refused.to_string().contains("Busy"), "{refused}");
+    assert!(
+        started.elapsed() < AUDIT_TIMEOUT,
+        "the join ends before the pass timeout: {:?}",
+        started.elapsed()
+    );
+    assert!(!confirmed.load(Ordering::Acquire));
+    assert_eq!(
+        queue.len(),
+        1,
+        "the original stays queued for the next drain"
+    );
+    assert!(log.list_filtered(0, 10, None, None).is_empty());
+    assert_eq!(
+        backend.entered.load(Ordering::SeqCst),
+        before + 2,
+        "the join sent no second write"
+    );
+    backend.release();
+    settler.await.unwrap().unwrap();
 }
