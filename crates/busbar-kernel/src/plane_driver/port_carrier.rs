@@ -582,6 +582,13 @@ impl CarrierSession {
         if task.held.is_empty() && ran.wake_at.is_none() && ran.detach.is_none() {
             return Ok(());
         }
+        // The hold is committed: the session outlives its request (a channel, a media bridge, a wake time or a
+        // DETACH), so its unit is a live session's from here and every later running checkpoint is judged as
+        // one's: the checkpoint that dries a hard budget limit cuts it (SESSION-BUDGET-CUT), where a request
+        // unit would finish. The usage already stated was judged as a request unit's: it is judged again now,
+        // so a budget the request already dried cuts the hold before its first wait.
+        effects.session_live();
+        effects.observed_usage(task.usage());
         let started = super::timing::traced_now();
         let mut signals: Option<(Registered, mpsc::Receiver<Signalled>)> = None;
         let mut registered = false;
