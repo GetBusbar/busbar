@@ -7,40 +7,20 @@ use busbar_plugin_abi::fallback_usage::{
 };
 use busbar_ports::codec::fallback_usage::Declaration;
 
+/// The class lists of a plane that states attempt accounting, built directly: since CN1 the loader
+/// refuses such a describe at load (`a_plane_declaring_attempt_usage_is_refused_at_load_with_its_code`),
+/// and these tests judge the answer decoder under a declaration that carries the facts.
 fn declared() -> PlaneDescribe {
-    let mut reply = Reply::new();
-    reply
-        .put_pod_tail(
-            t::D_USAGE_CLASS,
-            &p::UsageClassRec {
-                unit: p::UNIT_COUNT,
-                _r: 0,
-                expected_units: f64::NAN,
-            },
-            b"tokens.in",
-        )
-        .unwrap();
-    wire::write_attempt_class(&mut reply, "tokens.in").unwrap();
-    // The token-unit class is added by a declared sum (the pin guard refuses an image without one).
-    reply
-        .put(
-            t::D_UNIT_SUM,
-            &busbar_plugin_abi::unit_sum::body("tokens", &["tokens.in"]).unwrap(),
-        )
-        .unwrap();
-    decode_describe(
-        Records::new(reply.as_bytes()),
-        p::M_UPSTREAM,
-        p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES,
-    )
-    .unwrap()
-}
-
-#[test]
-fn actual_describe_preserves_the_attempt_subset() {
-    let declaration = declared();
-    assert_eq!(&*declaration.attempt_classes[0], "tokens.in");
-    assert_eq!(declaration.usage_classes[0].unit, p::UNIT_COUNT);
+    PlaneDescribe {
+        usage_classes: vec![UsageClass {
+            class: "tokens.in".into(),
+            unit: p::UNIT_COUNT,
+            expected_units: None,
+        }]
+        .into(),
+        attempt_classes: vec![Box::<str>::from("tokens.in")].into(),
+        ..PlaneDescribe::default()
+    }
 }
 
 #[test]
