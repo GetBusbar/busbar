@@ -200,7 +200,7 @@ fn typed_store_check_keeps_endpoints_and_check_open_keep_refusals() {
         .expect("endpoint store admission");
     let case = StoreCase::new(
         "store_observation",
-        br#"{"id":"store-observation"}"#.to_vec(),
+        br#"{"id":"store-observation","host":"store.example:5432"}"#.to_vec(),
     );
     host.check(&case).expect("declares the connection endpoint");
     let store = host.open(&case).expect("opens the scripted connection");

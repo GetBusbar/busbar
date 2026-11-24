@@ -41,6 +41,16 @@ pub(crate) enum Secrets {
     Resolved,
 }
 
+/// What OPERATOR-INFRASTRUCTURE R1 does with an operator-written secret reference the `RefSource` cannot resolve.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Unresolved {
+    /// The binder's unresolvable-reference refusal: every open, and a check given a real `RefSource`.
+    Refuse,
+    /// `--validate` (`Registry::check`), which never opens a secret source: an endpoint the plain settings leave
+    /// unnamed is not refused while such a reference may name it; the open judges it before any dial.
+    Defer,
+}
+
 /// DRY_RUN never receives a serving capability or performs I/O.
 pub(crate) struct DeniedNeeds;
 pub(crate) struct DeniedRefs;
@@ -776,7 +786,7 @@ impl<N: Needs> Drop for RetireNeeds<N> {
     }
 }
 
-fn bind_error(name: &str, e: BindError) -> OpenError {
+pub(crate) fn bind_error(name: &str, e: BindError) -> OpenError {
     let text = match e {
         BindError::BadNetwork => {
             format!("{name}: CHECK network authority is missing, repeated or contradictory")
@@ -1018,13 +1028,26 @@ pub(crate) struct Opened {
 }
 
 impl Registry {
-    fn freeze_check_answer(
+    /// The judged CHECK answer's endpoints, after OPERATOR-INFRASTRUCTURE R1 (`judge_operator_reach`, over the
+    /// bag `p` bound and the `refs` it resolved through), frozen for instance `p.id`.
+    async fn freeze_check_answer(
         &self,
         s: &InstanceSpec<'_>,
-        id: u64,
-        answer: &[u8],
+        p: &Prepared,
+        slot: u32,
+        refs: &dyn RefSource,
+        unresolved: Unresolved,
+        declared: Vec<crate::instance::DeclaredEndpoint>,
     ) -> Result<Vec<crate::instance::DeclaredEndpoint>, OpenError> {
-        let declared = self.judge_check_answer(s, answer)?;
+        let bind = crate::instance::operator_hosts::Bind {
+            id: p.id,
+            slot,
+            bound: p.bound.as_slice(),
+            refs,
+            unresolved,
+        };
+        self.judge_operator_reach(s, bind, &declared).await?;
+        let id = p.id;
         let endpoints: Vec<_> = declared
             .iter()
             .map(|e| {
@@ -1368,8 +1391,10 @@ impl Registry {
                 },
             );
         }
-        self.freeze_check_answer(s, id, check_answer.records().rest())?;
+        let declared = self.judge_check_answer(s, check_answer.records().rest())?;
         drop(checked);
+        self.freeze_check_answer(s, &p, lease.slot(), refs, Unresolved::Refuse, declared)
+            .await?;
         let finished = self
             .run_open::<K, N>(s, &p, &lease, 0, p.bound.as_slice(), &**needs)
             .await;
@@ -1567,8 +1592,10 @@ impl Registry {
         &self,
         s: &InstanceSpec<'_>,
         refs: &dyn RefSource,
+        unresolved: Unresolved,
     ) -> Result<Vec<crate::instance::DeclaredEndpoint>, OpenError> {
-        self.dry_run_with::<K>(s, refs, Secrets::Handles).await
+        self.dry_run_with::<K>(s, refs, Secrets::Handles, unresolved)
+            .await
     }
 
     /// [`Self::dry_run`] with the D_SECRET_PATH positions bound as `secrets` says.
@@ -1577,6 +1604,7 @@ impl Registry {
         s: &InstanceSpec<'_>,
         refs: &dyn RefSource,
         secrets: Secrets,
+        unresolved: Unresolved,
     ) -> Result<Vec<crate::instance::DeclaredEndpoint>, OpenError> {
         let kind = K::CODE;
         let reserved = self.reserve(s)?;
@@ -1607,7 +1635,11 @@ impl Registry {
         }
         let answer = finished.answer.answer();
         if answer.status == Status::OK {
-            return self.freeze_check_answer(s, p.id, answer.records().rest());
+            let declared = self.judge_check_answer(s, answer.records().rest())?;
+            drop(finished);
+            return self
+                .freeze_check_answer(s, &p, lease.slot(), refs, unresolved, declared)
+                .await;
         }
         let latch = AtomicBool::new(false);
         Err(
