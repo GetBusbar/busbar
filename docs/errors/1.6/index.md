@@ -28,6 +28,7 @@ The thousands digit is the area.
 | [BUSBAR-1014](/docs/1.6/errors/BUSBAR-1014/) | The store answered an inconsistent time-guard failure | 1.6.0 |
 | [BUSBAR-1015](/docs/1.6/errors/BUSBAR-1015/) | Not ready: governed admission has no durability journal | 1.6.0 |
 | [BUSBAR-1016](/docs/1.6/errors/BUSBAR-1016/) | Not ready: the durability journal refuses money-bearing work | 1.6.0 |
+| [BUSBAR-1019](/docs/1.6/errors/BUSBAR-1019/) | The store refused a journal commit with no effect; the journal waits on it | 1.6.0 |
 
 ## 2xxx: Audit chain
 

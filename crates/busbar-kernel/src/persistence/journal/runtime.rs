@@ -26,6 +26,48 @@ pub struct BufferBudget {
     pub bytes: usize,
 }
 
+/// M16: what one journal record adds to a `commit` request above its value bytes, bounded: its PREDICATE
+/// (record head, `PredicateRec`, key) and its MUTATION (record head, `MutationRec`, key, padding), with room for
+/// an audit head sample beside it.
+pub const COMMIT_RECORD_HEADROOM: usize = 512;
+/// M16: the fixed parts of an append candidate: CAND_HEAD, the fences, the head and owner rows, the audit tip and
+/// RESULT.
+pub const COMMIT_FIXED_HEADROOM: usize = 64 * 1024;
+
+/// M16 (designer 1A CHANGE 2): the smallest request bound a store may declare. Below it the journal is refused when
+/// it opens, at boot, by name ([`RuntimeError::CommitBoundTooSmall`]), instead of refusing every record for ever:
+/// [`COMMIT_FIXED_HEADROOM`] plus room, at any core sizing, for one record of the largest money tail core writes
+/// (`governance::batch::tail::MAX_TAIL_BYTES`, 64 KiB) with its header and encoding headroom. The clamp spends at
+/// most half the room above the fixed headroom on record headroom, so 256 KiB leaves at least 96 KiB of value
+/// bytes for one group. Every store plugin this release ships declares 16 MiB.
+pub const MIN_COMMIT_BOUND: usize = 256 * 1024;
+
+/// M16: `limits` sized under the store's declared request bound (`PersistenceBackend::max_commit_bytes`), so a
+/// group of `scan_items` records of `scan_bytes` value bytes, with their encoding headroom and the fixed parts of
+/// a candidate, fits what the store accepts and is never refused `Overloaded` for its size. `scan_items` is
+/// lowered only when the bound cannot hold that many records' headroom. No bound: `limits` unchanged.
+#[must_use]
+pub fn within_commit_bound(
+    limits: crate::persistence::facade::Limits,
+    bound: Option<usize>,
+) -> crate::persistence::facade::Limits {
+    let Some(bound) = bound else {
+        return limits;
+    };
+    let room = bound.saturating_sub(COMMIT_FIXED_HEADROOM);
+    let scan_items = limits
+        .scan_items
+        .min((room / (2 * COMMIT_RECORD_HEADROOM)).max(1));
+    let scan_bytes = limits
+        .scan_bytes
+        .min(room.saturating_sub(scan_items.saturating_mul(COMMIT_RECORD_HEADROOM)));
+    crate::persistence::facade::Limits {
+        scan_items,
+        scan_bytes,
+        ..limits
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeError {
     Invalid,
@@ -41,6 +83,12 @@ pub enum RuntimeError {
     /// The rows asked for were cut below this Ephemeral journal's replay base (SEALING-FIX §3.9):
     /// unavailable, never corrupt. A same-holder re-take of a cut journal is refused with it.
     Truncated,
+    /// M16: the store declares a request bound below [`MIN_COMMIT_BOUND`]: no record could be
+    /// committed under it, so the journal is not opened (a boot refusal, never a permanent stall).
+    CommitBoundTooSmall {
+        declared: usize,
+        minimum: usize,
+    },
 }
 impl From<Error> for RuntimeError {
     fn from(error: Error) -> Self {
@@ -275,6 +323,10 @@ pub struct RuntimeJournal {
     store: Arc<CoreStore>,
     node: u64,
     budget: BufferBudget,
+    /// M16: core's limits sized under the store's declared request bound ([`within_commit_bound`]),
+    /// decided ONCE when this journal opened (the bound is fixed per store instance): every staged run
+    /// and group is sized by this one value, never re-derived on the request path.
+    commit_limits: crate::persistence::facade::Limits,
     state: Mutex<State>,
     /// Unix ms `state.refusal(..)` became `Some`, 0 while it is `None`; stored under the `state`
     /// lock by every change that can move it ([`Self::mark`]), so the request path reads it with
@@ -284,6 +336,12 @@ pub struct RuntimeJournal {
     progress: tokio::sync::watch::Sender<Progress>,
     /// Confirmations that fell back to the publication driver (SHUTDOWN-HANG F1, counted).
     lane_fallbacks: std::sync::atomic::AtomicU64,
+    /// Groups the store refused with no effect (`Refused` or `Overloaded` on a first send: a
+    /// capacity refusal, or a candidate above the store's accepted size). A store accepting less
+    /// than it declares stalls the journal on such a group; it is counted and alarmed (AF2 F1).
+    refused_groups: std::sync::atomic::AtomicU64,
+    /// Whether the current run of such refusals was logged (cleared by the next Applied group).
+    refusal_logged: AtomicBool,
     /// `Some` only on an Ephemeral journal, the only kind a cut ever touches (§3.9 floor (d)).
     pins: Option<Arc<Pins>>,
     /// Whether the one [`JournalCut`] has been handed out.
@@ -337,6 +395,17 @@ impl RuntimeJournal {
         if budget.records == 0 || budget.bytes == 0 {
             return Err(RuntimeError::Invalid);
         }
+        // M16: the declared bound is fixed per store instance: decided here, once. A bound that
+        // cannot hold one record refuses the store now, at boot, by name (designer 1A CHANGE 2):
+        // boot answers "native journal admission refused: CommitBoundTooSmall { declared, minimum }".
+        let declared_bound = store.request_bound();
+        if let Some(declared) = declared_bound.filter(|&declared| declared < MIN_COMMIT_BOUND) {
+            return Err(RuntimeError::CommitBoundTooSmall {
+                declared,
+                minimum: MIN_COMMIT_BOUND,
+            });
+        }
+        let commit_limits = within_commit_bound(store.limits(), declared_bound);
         let journal = StoreJournal::new(&store, node).map_err(RuntimeError::from)?;
         let ephemeral =
             store.info().durability == busbar_contract::persistence::Durability::Ephemeral;
@@ -390,6 +459,7 @@ impl RuntimeJournal {
             store,
             node,
             budget,
+            commit_limits,
             state: Mutex::new(State {
                 indices: Vec::new(),
                 accepting: true,
@@ -413,6 +483,8 @@ impl RuntimeJournal {
             driving: tokio::sync::Mutex::new(()),
             progress: tokio::sync::watch::Sender::new(Progress::default()),
             lane_fallbacks: std::sync::atomic::AtomicU64::new(0),
+            refused_groups: std::sync::atomic::AtomicU64::new(0),
+            refusal_logged: AtomicBool::new(false),
             pins: ephemeral.then(|| Arc::new(Pins::default())),
             cut_taken: AtomicBool::new(false),
             locate_truncated: std::sync::atomic::AtomicU64::new(0),
@@ -785,12 +857,21 @@ impl RuntimeJournal {
         self.stage(entries, Some((chain_seq, fp)))
     }
 
+    /// M16: the store's limits under its declared request bound ([`within_commit_bound`]): a staged run and a
+    /// group are sized by these, so neither can exceed what the store accepts. Decided once, when this journal
+    /// opened (the bound is fixed per store instance): a read of one field, never a re-derivation.
+    #[must_use]
+    pub fn commit_limits(&self) -> crate::persistence::facade::Limits {
+        self.commit_limits
+    }
+
     fn stage(
         &self,
         entries: &[Entry],
         line: Option<(u64, [u8; 32])>,
     ) -> std::result::Result<Arc<StagedRun>, RuntimeError> {
-        if entries.is_empty() || entries.len() > self.store.limits().scan_items {
+        let limits = self.commit_limits();
+        if entries.is_empty() || entries.len() > limits.scan_items {
             return Err(RuntimeError::Budget);
         }
         let mut bytes = 0usize;
@@ -800,7 +881,7 @@ impl RuntimeJournal {
                 .and_then(|n| n.checked_add(busbar_kernel_wal::journal::JOURNAL_HEADER_BYTES))
                 .ok_or(RuntimeError::Budget)?;
         }
-        if bytes > self.store.limits().scan_bytes {
+        if bytes > limits.scan_bytes {
             return Err(RuntimeError::Budget);
         }
         let mut state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
@@ -1390,6 +1471,81 @@ impl RuntimeJournal {
             .map_err(RuntimeError::from)
     }
 
+    /// Groups the store refused with no effect since this journal opened (AF2 F1): a store
+    /// instance accepting less than it declares refuses the same group on every flush, so the
+    /// journal stalls (money is refused after the stall limit, nothing is lost or doubled).
+    pub fn refused_groups(&self) -> u64 {
+        self.refused_groups
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Count a group the store refused with no effect and report the first of a run of them
+    /// (the next Applied group re-arms it) under BUSBAR-1019, with the bound the store declares,
+    /// the encoded size of the request that was refused and the kind of the refusal. Size is
+    /// blamed only for the size failure: `Overloaded` for a request larger than the declared
+    /// bound. A fence, a stale slot, a capacity refusal or a missing store is named as what it
+    /// is. The bound is read again and the request encoded again here, once per run of
+    /// refusals, never on a send.
+    fn refused_group(
+        &self,
+        failure: busbar_contract::persistence::Failure,
+        sent: Option<&crate::persistence::facade::NoEffectSend>,
+        group: &[Arc<StagedRun>],
+    ) {
+        use super::super::commit::NoEffectCause;
+        use busbar_contract::persistence::Failure;
+        let refused = self
+            .refused_groups
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(1);
+        if self
+            .refusal_logged
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        let declared = self.store.request_bound();
+        let encoded =
+            sent.and_then(crate::persistence::facade::NoEffectSend::encoded_request_bytes);
+        let cause = sent
+            .and_then(crate::persistence::facade::NoEffectSend::cause)
+            .unwrap_or(NoEffectCause::Backend(failure));
+        let over =
+            matches!((declared, encoded), (Some(declared), Some(encoded)) if encoded > declared);
+        let kind = match cause {
+            NoEffectCause::Backend(Failure::Overloaded) if over => "size",
+            NoEffectCause::Backend(Failure::Overloaded) => "overloaded",
+            NoEffectCause::Backend(Failure::Refused) => "refused",
+            NoEffectCause::Backend(_) => "backend",
+            NoEffectCause::Fenced => "fenced",
+            NoEffectCause::Stale => "stale",
+        };
+        let runs = group.len();
+        if kind == "size" {
+            crate::diag_error!(
+                crate::diagnostics::JOURNAL_GROUP_REFUSED,
+                node = self.node,
+                kind,
+                ?declared,
+                ?encoded,
+                runs,
+                refused,
+                "a journal group's encoded commit request is larger than the request bound the store declares; it was not sent and nothing applied; the journal retries it every flush and stalls until it is accepted"
+            );
+        } else {
+            crate::diag_error!(
+                crate::diagnostics::JOURNAL_GROUP_REFUSED,
+                node = self.node,
+                kind,
+                ?declared,
+                ?encoded,
+                runs,
+                refused,
+                "the store refused a journal group with no effect; nothing applied; the journal retries it every flush and stalls until it is accepted"
+            );
+        }
+    }
+
     /// Test probe: confirmations that fell back to the publication driver.
     #[cfg(test)]
     pub(crate) fn lane_fallbacks(&self) -> u64 {
@@ -1450,7 +1606,7 @@ impl RuntimeJournal {
         target: u64,
     ) -> std::result::Result<(), RuntimeError> {
         let journal = StoreJournal::new(&self.store, self.node).map_err(RuntimeError::from)?;
-        let limits = self.store.limits();
+        let limits = self.commit_limits();
         loop {
             let (proof, group, head, records_seal, heads) = {
                 let mut state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
@@ -1485,6 +1641,8 @@ impl RuntimeJournal {
                     // built from unchanged verified frame headers/digests before
                     // the first submit (`take_group`). The old full proof and
                     // native H/O CAS establish its ancestry.
+                    self.refusal_logged
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
                     let verified = Arc::new(VerifiedHead {
                         dataset: proof.dataset,
                         node: proof.node,
@@ -1544,6 +1702,13 @@ impl RuntimeJournal {
                     return Err(self.fail(&mut state, RuntimeError::Conflict));
                 }
                 super::super::commit::SubmitResult::NoEffect(error) => {
+                    if matches!(
+                        error,
+                        busbar_contract::persistence::Failure::Refused
+                            | busbar_contract::persistence::Failure::Overloaded
+                    ) {
+                        self.refused_group(error, submission.no_effect.as_ref(), &group);
+                    }
                     return Err(RuntimeError::Backend(error));
                 }
                 super::super::commit::SubmitResult::Reconcile => {
