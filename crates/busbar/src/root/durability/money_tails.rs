@@ -71,6 +71,8 @@ pub(crate) struct TailBook {
     failing_since: Mutex<Option<tokio::time::Instant>>,
     /// The money latch: set past the stall limit, cleared by the next applied tick.
     stalled: AtomicBool,
+    /// The outbox bound ([`MAX_PENDING_TAILS`]; smaller only in tests).
+    bound: usize,
 }
 
 impl Default for TailBook {
@@ -85,6 +87,18 @@ impl Default for TailBook {
             applied_generation: AtomicU64::new(0),
             failing_since: Mutex::new(None),
             stalled: AtomicBool::new(false),
+            bound: MAX_PENDING_TAILS,
+        }
+    }
+}
+
+#[cfg(test)]
+impl TailBook {
+    /// A book whose outbox refuses at `bound` tails (the latch test's small bound).
+    pub(crate) fn with_bound(bound: usize) -> Self {
+        Self {
+            bound,
+            ..Self::default()
         }
     }
 }
@@ -161,7 +175,7 @@ impl TailBook {
         if self.stalled.load(Ordering::Relaxed) {
             return Some("money has not been committed within the stall limit");
         }
-        if self.pending_count.load(Ordering::Relaxed) >= MAX_PENDING_TAILS {
+        if self.pending_count.load(Ordering::Relaxed) >= self.bound {
             return Some("the money outbox is full");
         }
         None
