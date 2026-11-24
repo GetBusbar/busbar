@@ -403,12 +403,17 @@ async fn port_admin_response(
     plane_admin_answer(status, fields, body)
 }
 
-/// A plane admin answer as the admin response.
+/// A plane admin answer as the admin response. A refusal status goes through core's closed map
+/// ([`plane_refusal_status`]); a plane never chooses an error status core did not list.
 pub(crate) fn plane_admin_answer(
     status: u16,
     fields: Vec<(Vec<u8>, Vec<u8>)>,
     body: Vec<u8>,
 ) -> Response {
+    let status = match status {
+        400..=599 => plane_refusal_status(status).0,
+        _ => status,
+    };
     let mut response = Response::new(axum::body::Body::from(body));
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
     for (name, value) in fields {
@@ -420,6 +425,27 @@ pub(crate) fn plane_admin_answer(
         }
     }
     response
+}
+
+/// THE CLOSED MAP of a plane's admin refusal (S-PLANE-ADMIN-TEXT point 1): the status core answers
+/// and core's code for it. An admin client acts on the status (404 gone, 409 re-read and retry, 403
+/// this credential may not), so the listed 4xx keep theirs. A plane 401 or 407 is never passed: only
+/// core's gate tells an admin caller it is unauthenticated. Every other 4xx is 400, 503 stays, every
+/// other 5xx is 500.
+pub(crate) const fn plane_refusal_status(status: u16) -> (u16, &'static str) {
+    match status {
+        403 => (403, "forbidden"),
+        404 => (404, "not_found"),
+        409 => (409, "conflict"),
+        412 => (412, "invalid_request"),
+        413 => (413, "request_too_large"),
+        415 => (415, "invalid_request"),
+        422 => (422, "invalid_request"),
+        429 => (429, "rate_limited"),
+        503 => (503, "unavailable"),
+        500..=599 => (500, "internal"),
+        _ => (400, "invalid_request"),
+    }
 }
 
 pub(crate) fn unconfigured_plane(
