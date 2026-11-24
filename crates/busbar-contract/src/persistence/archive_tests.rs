@@ -295,7 +295,7 @@ fn archive_final_eof_probe_retries_an_interruption() {
 #[test]
 fn archive_reads_native_ordinals_in_write_order_and_charges_each_row() {
     let mut keys = [vec![1; 512], vec![2; 512]];
-    keys.sort_unstable_by_key(|key| std::cmp::Reverse(digest(key)));
+    keys.sort_by_key(|key| std::cmp::Reverse(digest(key)));
     let raw = row();
     let mut writer = Writer::new(Vec::new(), header(), limits()).unwrap();
     for key in &keys {

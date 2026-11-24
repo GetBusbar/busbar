@@ -416,9 +416,7 @@ limits:
 ";
     let scratch = Scratch::new();
     let path = scratch.deployment(source);
-    let refusal = crate::plan(&crate::Inputs::new(&path, &facts(), &accept))
-        .err()
-        .expect("refused");
+    let refusal = crate::plan(&crate::Inputs::new(&path, &facts(), &accept)).expect_err("refused");
     assert_eq!(refusal.word(), "CONFIG", "{refusal:?}");
     assert_eq!(
         std::fs::read_to_string(&path).expect("config kept"),

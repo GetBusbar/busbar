@@ -7,12 +7,15 @@
 use super::*;
 use busbar_contract::records::{CredentialMeta, ScopeRef, SecretForm};
 
+/// The 1.5.5 key, its grant named as the plane holding its member sets names it (the llm plane's
+/// root term `pools`, kind `pool`): the ETag basis states each grant under its plane's field.
 fn key_1_5_5() -> VirtualKey {
+    busbar_kernel::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     VirtualKey {
         id: "vk_a".into(),
         generation_hash: "binding:vk_a:g".into(),
         name: "ci".into(),
-        allowed_scopes: Some(vec![ScopeRef::set("fast")]),
+        allowed_scopes: Some(vec![ScopeRef::of("pool", "fast")]),
         enabled: true,
         created_at: 1_700_000_000,
         group: Some("growth".into()),
@@ -270,4 +273,22 @@ fn credentials_never_carry_secret() {
     names.sort();
     assert_eq!(names, ["created_at", "kind", "public_id", "slot"]);
     assert_eq!(entry["public_id"], json!("AKIATEST"));
+}
+
+/// A key scoped to nothing and a key with no grant list are different rows: different ETags, and the
+/// view states the loaded plane's grant as `[]` on the one and `null` on the other.
+#[test]
+fn a_key_scoped_to_nothing_is_not_an_unscoped_key() {
+    let mut scoped = key_1_5_5();
+    scoped.allowed_scopes = Some(Vec::new());
+    let mut unscoped = key_1_5_5();
+    unscoped.allowed_scopes = None;
+    assert_ne!(key_etag(&scoped), key_etag(&unscoped));
+    assert_eq!(key_meta(&scoped).get("allowed_pools"), Some(&json!([])));
+    assert_eq!(key_meta(&unscoped).get("allowed_pools"), Some(&Value::Null));
+    assert!(
+        key_meta(&unscoped).get(UNSCOPED).is_none(),
+        "the marker is never served"
+    );
+    assert_eq!(key_meta(&key_1_5_5())["allowed_pools"], json!(["fast"]));
 }

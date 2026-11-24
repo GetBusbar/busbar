@@ -408,7 +408,7 @@ impl RawDocuments<'_> {
 
     /// [`Self::typed_prepared`] where the read was admitted under the Store's version pins: the
     /// document's own `plugins:` block is held to the same pins before it is compared.
-    pub fn typed_prepared_pinned(
+    fn typed_prepared_pinned(
         self,
         read: Arc<config::grammar::PreparedConfigRead>,
         pins: &std::collections::BTreeMap<String, String>,

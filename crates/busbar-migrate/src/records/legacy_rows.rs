@@ -352,7 +352,7 @@ pub(super) enum Read {
     /// A record of its own: a key or a metering row.
     Record {
         /// The record.
-        native: Native,
+        native: Box<Native>,
         /// A self-serve-looking key that could not be verified.
         self_unverified: bool,
     },
@@ -427,7 +427,7 @@ pub(super) fn read(
             }
             let (key, unverified) = named_key(&named, self_id)?;
             Ok(Read::Record {
-                native: Native::Key(key),
+                native: Box::new(Native::Key(key)),
                 self_unverified: unverified,
             })
         }
@@ -443,7 +443,7 @@ pub(super) fn read(
                 })?;
             let own: Vec<&str> = METERING_COLUMNS.iter().copied().chain([lane]).collect();
             Ok(Read::Record {
-                native: Native::Metering(Metering {
+                native: Box::new(Native::Metering(Metering {
                     bucket: day_bucket(&named)?,
                     key_id: named.text("key_id")?.to_owned(),
                     provider: named.text("provider")?.to_owned(),
@@ -456,7 +456,7 @@ pub(super) fn read(
                         ..Units::default()
                     },
                     classes: named.classes(&own, legacy)?,
-                }),
+                })),
                 self_unverified: false,
             })
         }
@@ -594,7 +594,7 @@ impl Fold {
     /// The usage record of the key: the summed requests its head, each lane's counts by class.
     pub(super) fn cell(self) -> UsageCell {
         let headless = self.headless();
-        let (lanes, classes): (Vec<(String, Units)>, Vec<Vec<(String, u64)>>) = self
+        let (lanes, classes): (LaneUnits, LaneClasses) = self
             .lanes
             .into_iter()
             .map(|(lane, counts)| ((lane, Units::default()), counts))
@@ -613,6 +613,11 @@ impl Fold {
         }
     }
 }
+
+/// A usage key's lanes, each with its (zeroed) units.
+type LaneUnits = Vec<(String, Units)>;
+/// A usage key's per-lane counts by class.
+type LaneClasses = Vec<Vec<(String, u64)>>;
 
 /// The money a set of legacy rows or records holds: the request counts and each class's count,
 /// summed exactly (integers, never a float). The rows' totals equal the totals of the records they

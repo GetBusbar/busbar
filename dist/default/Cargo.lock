@@ -462,6 +462,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "smallvec",

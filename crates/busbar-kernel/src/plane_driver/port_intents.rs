@@ -710,12 +710,12 @@ pub struct IssueRecord<'a> {
 }
 
 /// The audit action of an I_ISSUE_FOR_RESOURCE outcome ([`record_issue`]).
-pub const ISSUE_AUDIT_ACTION: &str = "credential.issue";
+const ISSUE_AUDIT_ACTION: &str = "credential.issue";
 /// [`IssueRecord::outcome`]: core issued the credential.
-pub const ISSUE_ISSUED: &str = "issued";
+const ISSUE_ISSUED: &str = "issued";
 /// [`IssueRecord::outcome`]: core refused it on its own judgement (no verified caller holding its own
 /// seat, the resource not granted, the ticket store refused).
-pub const ISSUE_DENIED: &str = "denied";
+const ISSUE_DENIED: &str = "denied";
 /// [`IssueRecord::outcome`]: a DATA unit's issue outside its narrow rule
 /// (`port_session::Once::data_issue`), answered with core's not-trusted refusal.
 pub const ISSUE_NOT_TRUSTED: &str = "not_trusted";

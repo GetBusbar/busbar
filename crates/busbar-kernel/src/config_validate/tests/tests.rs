@@ -775,6 +775,8 @@ const ANONYMOUS_CONFIG: &str = "auth:\n  chain: [anonymous]\n  role_bindings:\n 
 /// `role_bindings.anonymous`; that configuration loads, and the member resolves with no definition.
 #[test]
 fn anonymous_in_auth_chain_with_its_binding_loads() {
+    // `allowed_pools` is the grant of the plane whose root term is `pools` (kind `pool`).
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let auth = parse_auth(ANONYMOUS_CONFIG);
     assert_eq!(auth.chain.len(), 1);
     assert_eq!(auth.chain[0].name, crate::auth::native_chain::ANONYMOUS);
@@ -804,13 +806,16 @@ fn anonymous_in_auth_chain_with_its_binding_loads() {
 /// `conformance` and nothing else: no other pool, no plane scope of any other kind, no admin.
 #[test]
 fn an_anonymous_binding_reaches_only_what_it_names() {
+    // `allowed_pools` is the grant of the plane whose root term is `pools` (kind `pool`).
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let auth = parse_auth(ANONYMOUS_CONFIG);
     let binding = &auth.role_bindings[crate::auth::native_chain::ANONYMOUS]
         [crate::config::auth::UNGOVERNED_ROLE];
     let scopes = binding.scope_grant().expect("an explicit grant, never all");
     assert_eq!(
         scopes,
-        vec![busbar_contract::records::ScopeRef::set(
+        vec![busbar_contract::records::ScopeRef::of(
+            "pool",
             "conformance".to_string()
         )]
     );
@@ -821,6 +826,8 @@ fn an_anonymous_binding_reaches_only_what_it_names() {
 /// (which would grant every pool and every plane) is refused, and so is any admin grant.
 #[test]
 fn an_anonymous_binding_with_no_scope_or_an_admin_grant_is_refused() {
+    // `allowed_pools` is the grant of the plane whose root term is `pools` (kind `pool`).
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     for (binding, needle) in [
         ("{}", "names no scope"),
         ("{ group: g }", "names no scope"),
@@ -880,6 +887,8 @@ fn anonymous_is_no_admin_member_and_no_identity_provider() {
 /// `issuer`: its principals would earn the issued scopes' bindings.
 #[test]
 fn issued_is_a_reserved_provider_name() {
+    // `allowed_pools` is the grant of the plane whose root term is `pools` (kind `pool`).
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     const RESERVED: &str = "issuer";
     for yaml in [
         "identity-providers:\n  issuer:\n    module: example-plugin\n",
@@ -970,7 +979,7 @@ fn an_anonymous_binding_grants_only_the_kinds_a_loaded_plane_image_states() {
         walk_kind: "anon_e2e_server",
     };
     // The plane's one grant is `allowed_<root term>`: it grants both kinds its describe states.
-    let granted = "{ allowed_pools: [], allowed_anon_e2e: [example, search] }";
+    let granted = "{ allowed_anon_e2e: [example, search] }";
 
     // Before the image is described, its root term names no grant: refused.
     refuses(granted, "allowed_anon_e2e");
@@ -997,18 +1006,15 @@ fn an_anonymous_binding_grants_only_the_kinds_a_loaded_plane_image_states() {
         judged(granted)
     );
 
-    // A name that is not the root term stays refused (a kind with `s` appended, another term), as
-    // does core's `pool` as a plane kind.
+    // A name that is not the root term stays refused (a kind with `s` appended, another term), and a
+    // kind no loaded plane declares (`pool` here) is no kind: core holds none of its own.
     for misspelt in [
         "allowed_anon_e2e_servers",
         "allowed_anon_e2e_tools",
         "allowed_anon_e2es",
         "allowed_anon_e2e_agents",
     ] {
-        refuses(
-            &format!("{{ allowed_pools: [], {misspelt}: [a] }}"),
-            misspelt,
-        );
+        refuses(&format!("{{ {misspelt}: [a] }}"), misspelt);
     }
     assert!(!crate::governance::plane_declares_kind("pool"));
 }
@@ -1017,7 +1023,7 @@ fn an_anonymous_binding_grants_only_the_kinds_a_loaded_plane_image_states() {
 /// `toolkind_tool`; its routes walk `toolkind_server`). The describe's `D_CHECKED_KIND` declares it with the
 /// route-stated kinds before role bindings are judged, so a per-name grant of it validates. A
 /// describe refused for a route without admission declares none of its checked kinds, a kind no
-/// describe names stays refused, and `pool` is never a plane kind.
+/// describe names stays refused, and a checked `pool` is a plane kind like any other.
 #[test]
 fn role_binding_plane_scope_a_checked_kind_is_grantable_before_mount() {
     use crate::auth::route_record::wire::{
@@ -1063,7 +1069,7 @@ fn role_binding_plane_scope_a_checked_kind_is_grantable_before_mount() {
     };
     let checked: [Box<str>; 2] = ["toolkind_tool".into(), "pool".into()];
     // One list under the root term grants the walk kind and the checked kind, per name.
-    let granted = "{ allowed_pools: [], allowed_toolkind: [example, example-b] }";
+    let granted = "{ allowed_toolkind: [example, example-b] }";
 
     refuses(granted, "allowed_toolkind");
 
@@ -1077,9 +1083,10 @@ fn role_binding_plane_scope_a_checked_kind_is_grantable_before_mount() {
         crate::governance::plane_grant_kinds("allowed_toolkind"),
         Some(vec![
             "toolkind_server".to_owned(),
-            "toolkind_tool".to_owned()
+            "toolkind_tool".to_owned(),
+            "pool".to_owned()
         ]),
-        "the root term grants every kind its plane declares, and never `pool`"
+        "the root term grants every kind its plane declares, `pool` like any other"
     );
     assert!(
         judged(granted).is_ok(),
@@ -1087,13 +1094,13 @@ fn role_binding_plane_scope_a_checked_kind_is_grantable_before_mount() {
         judged(granted)
     );
 
-    // A kind with `s` appended is not a grant name and stays refused; `pool` stated as checked is
-    // not a plane kind.
-    refuses(
-        "{ allowed_pools: [], allowed_toolkind_tools: [p] }",
-        "allowed_toolkind_tools",
+    // A kind with `s` appended is not a grant name and stays refused; `pool` stated as checked is a
+    // plane kind like any other: no word is core's to exclude.
+    refuses("{ allowed_toolkind_tools: [p] }", "allowed_toolkind_tools");
+    assert!(
+        crate::governance::plane_declares_kind("pool"),
+        "a kind a loaded plane checks is declared, whatever its word"
     );
-    assert!(!crate::governance::plane_declares_kind("pool"));
 }
 
 #[test]
@@ -1400,16 +1407,78 @@ fn test_auth_policy_ceiling_plane_grant_rules() {
     );
 }
 
+/// GENERIC-MEMBERS (SECURITY): `allowed_pools` is the generated grant of the plane whose root term is
+/// `pools`, and of no other. With no loaded plane declaring that root term, a role binding or a mint
+/// ceiling carrying it names no grant and is refused, as every unknown grant field is: it never sits inert
+/// (granting nothing silently) and never reads as a grant of every member set.
+#[test]
+fn allowed_pools_with_no_plane_declaring_it_is_refused() {
+    let judged = |binding: &str| {
+        let yaml = format!(
+            "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {binding}\n"
+        );
+        let mut cfg = make_root_cfg(HashMap::new());
+        cfg.auth = Some(parse_auth(&yaml));
+        validate(&cfg)
+    };
+    for binding in [
+        "{ allowed_pools: [a] }",
+        "{ allowed_pools: [] }",
+        "{ allowed_pools: ['*'] }",
+    ] {
+        let errs = judged(binding).expect_err(&format!("{binding} must be refused"));
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("role_bindings.anonymous.*.allowed_pools")
+                    && e.contains("BUSBAR-3114")),
+            "{binding}: {errs:?}"
+        );
+    }
+
+    let ceiling: config::MintCeilingCfg =
+        busbar_contract::yaml::from_str("allowed_pools: [growth]\n").expect("a ceiling parses");
+    let mut ceilings = std::collections::BTreeMap::new();
+    ceilings.insert("app-admin".to_string(), ceiling);
+    let errs = policy_errors(&root_with_auth_policy(config::AuthPolicyCfg {
+        mint_ceilings: ceilings,
+        ..Default::default()
+    }));
+    assert!(
+        errs.iter().any(
+            |e| e.contains("auth.policy.mint_ceilings.app-admin.allowed_pools")
+                && e.contains("names no loaded plane's grant")
+        ),
+        "a ceiling grant naming no loaded plane must fail validation: {errs:?}"
+    );
+
+    // Once a loaded plane declares the root term `pools` with the kind `pool`, the same field is its grant.
+    let checked: [Box<str>; 1] = ["pool".into()];
+    crate::plane_driver::port_routes::declare_described_kinds(Some("pools"), &[], &[], &checked);
+    assert!(
+        judged("{ allowed_pools: [a] }").is_ok(),
+        "{:?}",
+        judged("{ allowed_pools: [a] }")
+    );
+    assert_eq!(
+        crate::governance::plane_grant_kinds("allowed_pools"),
+        Some(vec!["pool".to_owned()])
+    );
+}
+
 #[test]
 fn test_auth_policy_valid_block_passes() {
+    // The grant of the plane whose root term is `pools` (kind `pool`), as its describe declares it.
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let mut ceilings = std::collections::BTreeMap::new();
     ceilings.insert(
         "app-admin".to_string(),
         config::MintCeilingCfg {
             max_ttl: Some("7d".to_string()),
-            allowed_pools: Some(vec!["growth".to_string()]),
             binding_modes: Some(vec![config::BindingMode::TimeBound]),
-            plane_grants: std::collections::BTreeMap::new(),
+            plane_grants: std::collections::BTreeMap::from([(
+                "allowed_pools".to_string(),
+                vec!["growth".to_string()],
+            )]),
         },
     );
     let policy = config::AuthPolicyCfg {
@@ -2258,6 +2327,8 @@ fn fixture_plaintext() -> crate::config::min3::InsecureTransport {
 /// "all".
 #[test]
 fn grant_scope_a_wildcard_is_the_sole_entry_or_refused() {
+    // `allowed_pools` is the grant of the plane whose root term is `pools` (kind `pool`).
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let judged = |binding: &str| {
         let yaml = format!(
             "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {binding}\n"

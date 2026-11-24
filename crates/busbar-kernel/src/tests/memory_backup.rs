@@ -4,7 +4,7 @@
 //! Backup and restore of the in-tree memory store, for core's own restore tests (#331). Kept out of
 //! `memory_backend.rs`, which the plugin test crate also compiles and which never restores.
 
-use super::memory_backend::{MemoryBackend, State};
+use crate::real_store::memory_backend::{MemoryBackend, State};
 
 /// A consistent point-in-time copy of the whole dataset, as a backend's own backup tooling takes
 /// it: every row, every generation record and every writer's slot rows. The dataset identity and

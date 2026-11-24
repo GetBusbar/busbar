@@ -17,6 +17,9 @@ use busbar_kernel_egress::ports::{DestinationId, StatedLabels};
 pub struct WalkTelemetry {
     pub(crate) names: HashMap<DestinationId, String>,
     pub(crate) bound: LabelBound,
+    /// The plane instance this walk serves: its words name every series label key. Empty: the
+    /// fallback plane.
+    pub(crate) plane: Box<str>,
 }
 
 /// THE WORDS A PLANE MAY STATE AS ITS ATTEMPTS' COUNTER LABELS (the plane ABI's stated set
@@ -72,9 +75,29 @@ impl WalkTelemetry {
     /// The members' lane names, gathered once per configured walk.
     #[must_use]
     pub fn new(names: impl IntoIterator<Item = (DestinationId, String)>) -> Self {
+        let mut held = HashMap::default();
+        held.extend(names);
         WalkTelemetry {
-            names: names.into_iter().collect(),
+            names: held,
             bound: LabelBound::default(),
+            plane: Box::default(),
+        }
+    }
+
+    /// This walk serves plane `instance`: its series carry that plane's label words.
+    #[must_use]
+    pub fn on_plane(mut self, instance: &str) -> Self {
+        self.plane = Box::from(instance);
+        self
+    }
+
+    /// The plane instance whose words label this walk's series (the fallback plane unless
+    /// [`Self::on_plane`] named one).
+    fn plane_key(&self) -> &str {
+        if self.plane.is_empty() {
+            crate::plane_driver::dispatch::fallback_key()
+        } else {
+            &self.plane
         }
     }
 
@@ -108,7 +131,7 @@ impl WalkTelemetry {
         stated: Option<&StatedLabels>,
     ) {
         let (set, lane) = self.labels(set, destination, stated);
-        crate::telemetry::upstream_attempt_on(set, lane);
+        crate::telemetry::upstream_attempt_on(self.plane_key(), set, lane);
     }
 
     /// One attempt failed, with the disposition label the previous release used, under the labels
@@ -121,19 +144,19 @@ impl WalkTelemetry {
         stated: Option<&StatedLabels>,
     ) {
         let (set, lane) = self.labels(set, destination, stated);
-        crate::telemetry::upstream_failure_on(set, lane, disposition);
+        crate::telemetry::upstream_failure_on(self.plane_key(), set, lane, disposition);
     }
 
     /// One attempt failed over to the next candidate, with the reason label.
     pub fn failover(&self, set: &str, reason: &'static str) {
-        crate::telemetry::failover_on(set, reason);
+        crate::telemetry::failover_on(self.plane_key(), set, reason);
     }
 
     /// A fresh Closed→Open trip: counted, and named once (BUSBAR-5038) so the operator learns
     /// which target of which member set is down.
     pub fn breaker_trip(&self, member_set: &str, destination: DestinationId) {
         let target = self.lane(destination);
-        crate::telemetry::breaker_trip_on(member_set, target);
+        crate::telemetry::breaker_trip_on(self.plane_key(), member_set, target);
         crate::diagnostics::diag_warn!(
             crate::diagnostics::PLANE_BREAKER_TRIPPED,
             member_set,
@@ -146,7 +169,7 @@ impl WalkTelemetry {
     /// (BUSBAR-5039).
     pub fn breaker_hard_down(&self, member_set: &str, destination: DestinationId) {
         let target = self.lane(destination);
-        crate::telemetry::breaker_trip_on(member_set, target);
+        crate::telemetry::breaker_trip_on(self.plane_key(), member_set, target);
         crate::diagnostics::diag_warn!(
             crate::diagnostics::PLANE_BREAKER_HARD_DOWN,
             member_set,
@@ -160,13 +183,16 @@ impl WalkTelemetry {
     /// change is fed into it, and the gauge is set to the node's depth after it.
     pub fn queued(&self, set: &str, delta: i64) {
         let node = crate::plane_driver::route_tables::change_member_set_queued_depth(set, delta);
-        crate::telemetry::member_set_queued_on(set, i64::try_from(node).unwrap_or(i64::MAX));
+        crate::telemetry::member_set_queued_on(
+            self.plane_key(),
+            set,
+            i64::try_from(node).unwrap_or(i64::MAX),
+        );
     }
 
     /// One waiter's place in the depth, for as long as the wait it is held across: counted in
     /// here, counted back out on drop, so every exit of the wait (a won slot, the deadline, a
     /// dropped wait) leaves the depth as it found it.
-    #[must_use]
     pub fn parked<'a>(&'a self, set: &'a str) -> Parked<'a> {
         self.queued(set, 1);
         Parked {

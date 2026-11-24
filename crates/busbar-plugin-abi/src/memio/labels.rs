@@ -66,11 +66,11 @@ impl Queue {
             class: c,
             len: n,
         }) = self.labels.back_mut()
+            && *s == stream
+            && *c == class
         {
-            if *s == stream && *c == class {
-                *n = n.saturating_add(len);
-                return;
-            }
+            *n = n.saturating_add(len);
+            return;
         }
         self.labels.push_back(Label::Span { stream, class, len });
     }

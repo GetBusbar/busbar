@@ -50,7 +50,7 @@ use crate::issuer::seam::Issued;
 use crate::state::App;
 
 /// A core-signed token that verified on a route, and the audience it was verified against. Made
-/// only by [`admit`]; holds the signature's evidence, never the token.
+/// only by [`admit_for`]; holds the signature's evidence, never the token.
 pub struct CoreKey {
     authority: VerifiedKeyAuthority,
     audience: Option<Arc<str>>,
@@ -216,6 +216,7 @@ impl<'h> Presented<'h> {
 /// chain's other members judge the head. `Ok(Some)`: the one core token, verified for
 /// `audience`. Every refusal is the one 401; the reason is logged by the verifier at debug and
 /// never told to the caller.
+#[cfg(test)]
 pub(crate) fn admit(
     gov: Option<&GovState>,
     presented: &Presented<'_>,
@@ -232,7 +233,7 @@ pub(crate) fn admit(
     )
 }
 
-/// [`admit`] under an audience rule. The key re-judged at each later use carries the audience the
+/// The built-in member `keys` under an audience rule. The key re-judged at each later use carries the audience the
 /// token was admitted for: the route's under `Exact`, the token's own under `Protected` (the
 /// delegate surface, where the token's audience is one of the issuer's protected resources).
 pub(crate) fn admit_for(
@@ -264,7 +265,7 @@ pub(crate) fn admit_for(
     }))
 }
 
-/// [`admit`] over a request's frozen head. `cred_header`: the route's own credential header.
+/// [`admit_for`] over a request's frozen head. `cred_header`: the route's own credential header.
 pub(crate) fn judge(
     snapshot: &ChargedRequestSnapshot,
     chain: &NativeChain,

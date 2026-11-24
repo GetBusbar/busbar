@@ -215,7 +215,7 @@ impl FileImages {
                     scope: admission.scope,
                     money: admission.money,
                     callers: admission.callers,
-                    walk_kind: &*admission.walk_kind,
+                    walk_kind: &admission.walk_kind,
                 })
                 .collect();
             busbar_kernel::plane_driver::port_routes::declare_described_kinds(

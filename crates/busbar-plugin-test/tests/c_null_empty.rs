@@ -64,8 +64,10 @@ fn a_c_fixture_sends_null_zero_in_every_crypto_req_field() {
     let seen: Vec<u32> = answer
         .value
         .as_slice()
-        .chunks_exact(4)
-        .map(|word| u32::from_ne_bytes(word.try_into().expect("a chunk of four")))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u32::from_ne_bytes(*word))
         .collect();
     assert_eq!(
         seen,

@@ -44,15 +44,16 @@ pub struct PlaneFetchReply {
 /// redirects. A sighting decides each permitted same-origin hop itself; push never follows redirects.
 /// No implementation may manufacture a caller, bypass the guard, or expose a raw connector to a plugin.
 pub struct PlaneFetch {
-    run: Box<
-        dyn for<'a> Fn(
-                &'a Caller<'_>,
-                PlaneFetchRequest<'a>,
-            ) -> BoxFut<'a, Result<PlaneFetchReply, PortError>>
-            + Send
-            + Sync,
-    >,
+    run: Box<PlaneFetchFn>,
 }
+
+/// The guarded fetch [`PlaneFetch`] holds.
+type PlaneFetchFn = dyn for<'a> Fn(
+        &'a Caller<'_>,
+        PlaneFetchRequest<'a>,
+    ) -> BoxFut<'a, Result<PlaneFetchReply, PortError>>
+    + Send
+    + Sync;
 
 impl PlaneFetch {
     /// The fetch the root builds over its connector (or a test over its scripted network): `run` is the one

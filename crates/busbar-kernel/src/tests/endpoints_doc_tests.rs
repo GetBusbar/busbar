@@ -6,6 +6,8 @@ use busbar_contract::records::VirtualKey;
 
 #[test]
 fn an_explicit_empty_scope_list_sees_no_pool() {
+    // Core's member set table is the plane's whose root term is `pools` (kind `pool`).
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let mut key = VirtualKey {
         id: "vk_empty_scopes".to_string(),
         enabled: true,
@@ -21,7 +23,7 @@ fn an_explicit_empty_scope_list_sees_no_pool() {
         !crate::governance::set_allowed(&key, "any-pool"),
         "an omitted list is no scopes either (deny by default)"
     );
-    key.allowed_scopes = Some(vec![busbar_contract::records::ScopeRef::set("*")]);
+    key.allowed_scopes = Some(vec![busbar_contract::records::ScopeRef::of("pool", "*")]);
     assert!(
         crate::governance::set_allowed(&key, "any-pool"),
         "only `[\"*\"]` is every pool"

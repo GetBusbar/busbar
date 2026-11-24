@@ -644,10 +644,13 @@ fn an_unleased_handle_publishes_its_digest_and_no_lease_end() {
     );
 }
 
+/// One BUSBAR coded line: its code, level and fields.
+type DiagLine = (u16, tracing::Level, Vec<(&'static str, String)>);
+
 /// What a rotation poll reported: BUSBAR coded lines (code, level, fields), uncoded recoveries and audit rows.
 #[derive(Default)]
 struct Rotations {
-    diags: Mutex<Vec<(u16, tracing::Level, Vec<(&'static str, String)>)>>,
+    diags: Mutex<Vec<DiagLine>>,
     infos: AtomicUsize,
     audits: Mutex<Vec<(String, String, &'static str)>>,
 }

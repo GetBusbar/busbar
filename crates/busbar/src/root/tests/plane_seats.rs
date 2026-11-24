@@ -399,7 +399,7 @@ async fn catalog_with_cap(
             protocols: ["wire".to_owned()].into(),
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".to_owned()],
-            group_paths: Vec::new(),
+            group_paths: vec!["/pools/*".to_owned()],
             words: busbar_contract::member_set::MemberSetWords {
                 set: "pool",
                 sets: "pools",
@@ -1301,7 +1301,8 @@ impl CommandAdmission {
                 principal: Some(Arc::new(busbar_contract::records::VirtualKey {
                     id: "command-fixture".into(),
                     enabled: true,
-                    allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::set(
+                    allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::of(
+                        "pool",
                         definition.name.as_ref(),
                     )]),
                     ..Default::default()
@@ -1648,10 +1649,28 @@ async fn a_stdio_child_s_whole_process_tree_stops_with_its_generation() {
 
 /// The boot's read of one plane section's `pools:` (`section_groups`, which `min3_boot` runs before any
 /// plane opens), the section written as YAML.
+/// What each of `instances` declares when it keeps its member sets under a `pools:` key of its block
+/// (`D_GROUP_PATH` `/pools/*`): that key is core's in its block because the plane declared it there.
+fn pools_declared(instances: &[&str]) -> BTreeMap<String, DeclaredPaths> {
+    instances
+        .iter()
+        .map(|instance| {
+            let declared = DeclaredPaths {
+                groups: vec!["/pools/*".into()],
+                ..DeclaredPaths::default()
+            };
+            ((*instance).to_owned(), declared)
+        })
+        .collect()
+}
+
 fn read_pools(instance: &'static str, section: &str) -> Result<SectionGroupsByInstance, String> {
     let value: busbar_contract::yaml::Value =
         busbar_contract::yaml::from_str(section).expect("the section parses");
-    section_groups(&BTreeMap::from([(instance, value)]), &BTreeMap::new())
+    section_groups(
+        &BTreeMap::from([(instance, value)]),
+        &pools_declared(&[instance]),
+    )
 }
 
 /// A second plane's registration table (`a2a`), so a pool can try to straddle two planes.
@@ -1728,10 +1747,6 @@ fn a_malformed_pools_block_under_any_plane_section_is_refused() {
                 format!("{instance}: /pools/p: `members:` is no list"),
             ),
             (
-                "{ p: { members: [{ tier: 1 }, b] } }",
-                format!("{instance}: /pools/p: member 0 names no entry"),
-            ),
-            (
                 "{ p: { members: [a, b], unknown_knob: 1 } }",
                 format!("{instance}: /pools/p: unknown field `unknown_knob`"),
             ),
@@ -1751,6 +1766,19 @@ fn a_malformed_pools_block_under_any_plane_section_is_refused() {
                 "`{instance}.pools: {sets}` is refused naming where it was written ({said}): {refused}"
             );
         }
+        // A member that names no entry is refused under the member-set members code, naming the
+        // keys a member names its entry by: `name` and the plane's own member word.
+        let member = busbar_kernel::plane_driver::registry::words_of(instance).member;
+        let refused = read_pools(instance, "pools: { p: { members: [{ tier: 1 }, b] } }\n")
+            .expect_err("a member naming no entry refuses the boot");
+        assert!(
+            refused.starts_with("BUSBAR-3105: ")
+                && refused.contains(&format!(
+                    "{instance}: /pools/p: `members` 0: a {member} names no entry: write `name` or \
+                     `{member}`"
+                )),
+            "{refused}"
+        );
     }
 }
 
@@ -2026,7 +2054,7 @@ fn canonical_cross_plane_config_preserves_each_resolved_pool() {
                 section("pools:\n  planner:\n    members: [planner-eu, planner-us]\n"),
             ),
         ]),
-        &BTreeMap::new(),
+        &pools_declared(&["tools", "agents"]),
     )
     .expect("both sections' pools read");
     assert_eq!(read.len(), 2, "each plane's pools under its own section");
@@ -2303,7 +2331,7 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
 
 /// THE ONE GROUP READER (D_GROUP_PATH, ROOT-TERM-CUT): a plane that declares where its member groups
 /// sit has them read there, past its registrations and core's reserved words, never under a `pools:`
-/// key of its own; a plane that declares no group path keeps its groups under the reserved `pools:`.
+/// key of its own; a plane that declares no group path has no member groups.
 #[test]
 fn a_plane_declaring_its_group_path_has_its_groups_read_there() {
     let block: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(
@@ -2344,9 +2372,9 @@ fn a_plane_declaring_its_group_path_has_its_groups_read_there() {
         "no tier written: declared order"
     );
 
-    // The same block under a plane that declares no group path: its groups sit under `pools:` only.
+    // The same block under a plane that declares no group path: it has no member groups.
     let undeclared = section_groups(&BTreeMap::from([("llm", block)]), &BTreeMap::new())
-        .expect("the reserved word reads");
+        .expect("a plane declaring no group path reads none");
     assert!(undeclared["llm"].is_empty(), "{undeclared:?}");
 }
 

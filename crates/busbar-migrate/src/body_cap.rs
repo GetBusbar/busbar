@@ -10,7 +10,7 @@
 //! caps stay what the operator set. Nothing is copied when the 1.5.5 config set no value, and a value
 //! already written in the plane's block is the operator's: it is kept, never overwritten.
 
-use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
+use busbar_contract::yaml::{MappingExt, Pairs, Value};
 
 use crate::migrate_1_6::escape_control;
 use crate::moves::lookup;

@@ -266,9 +266,19 @@ impl ChainBucket<'_> {
         unit_cap_in(self.unit_caps, total)
     }
 
-    pub fn applies_to_set(&self, member_set: &str) -> bool {
-        self.scope
-            .is_none_or(|s| s.kind == crate::endpoints::core_table_kind() && s.value == member_set)
+    /// Whether a request the plane instance `plane` served, walked on its member set `member_set`
+    /// (the two halves of the unit's qualified member set `<instance>\x1f<set>`,
+    /// `split_plane_lane`; an unqualified one has the empty instance, the fallback plane's), checks
+    /// and charges this bucket: always for a group-wide bucket; for a scoped one, when its scope
+    /// names that set AND its kind is one the serving plane declares
+    /// ([`registry::instance_declares_kind`](crate::plane_driver::registry::instance_declares_kind)).
+    /// So a set name two planes both use is charged only by the limit scoped under the serving
+    /// plane's kind, and no kind is spelled here.
+    pub fn applies_to(&self, plane: &str, member_set: &str) -> bool {
+        self.scope.is_none_or(|s| {
+            s.value == member_set
+                && crate::plane_driver::registry::instance_declares_kind(plane, &s.kind)
+        })
     }
 }
 

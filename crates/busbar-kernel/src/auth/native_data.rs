@@ -2275,16 +2275,8 @@ struct DataCommitCustody {
 pub(crate) struct DataRefusalCustody {
     authorization: DataAuthorization,
     _registration: Arc<Registration>,
-    /// The records of the hooks that ran for the refused request, the refusing hook's among
-    /// them ([`NativeDataPending::take_refusal`]). Held by the refusal itself: no unit opened.
-    hooks: Vec<busbar_kernel_audit::record::HookApplied>,
 }
 impl DataRefusalCustody {
-    /// The hooks that ran for the refused request, in the order they ran.
-    pub(crate) fn hooks(&self) -> &[busbar_kernel_audit::record::HookApplied] {
-        &self.hooks
-    }
-
     pub(crate) fn matches(&self, binding: &Arc<RequestBinding>) -> bool {
         Arc::ptr_eq(&self.authorization.binding, binding)
     }
@@ -2331,7 +2323,7 @@ impl NativeDataPending {
         // The stage held them for a unit that never opened; the refusal takes them, once, and
         // the request's own audit record is written from them: handed to the node's journal
         // under the number the request is registered and recorded under (no unit is opened for
-        // it and none is needed), and kept on the refusal.
+        // it and none is needed).
         let hooks = self.audit.take_hook_records();
         if !hooks.is_empty() {
             if let Some(journal) = self.pending.journal() {
@@ -2346,7 +2338,6 @@ impl NativeDataPending {
             DataRefusalCustody {
                 authorization: bundle.authorization,
                 _registration: bundle.registration,
-                hooks,
             },
         ))
     }

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+#![expect(
+    clippy::result_large_err,
+    reason = "LimitBlocked is a public enum matched repo-wide; boxing it is a pt2 row"
+)]
 use super::*;
 use busbar_contract::kept::Text;
 use busbar_contract::redacted::Secret;
@@ -565,17 +569,17 @@ impl GovState {
             return Err(CountError::Negative);
         }
 
-        let (_, set) = split_plane_lane(member_set);
+        let (set_plane, set) = split_plane_lane(member_set);
         // Chains are a handful of buckets deep: the borrowed targets live on the stack.
         let mut targets: ChainScratch<ChainTarget<'_>> = ChainScratch::new();
         match cost.chain_carried(key, chain) {
-            Ok(chain) => targets.extend(chain.iter().filter(|b| b.applies_to_set(set)).map(|b| {
-                ChainTarget {
+            Ok(chain) => targets.extend(chain.iter().filter(|b| b.applies_to(set_plane, set)).map(
+                |b| ChainTarget {
                     bucket: b.bucket_id,
                     window: budget_window(b.window, now),
                     group: b.group_name,
-                }
-            })),
+                },
+            )),
             Err(missing) => {
                 diag_debug!(ACCRUAL_GROUP_MISSING, key = %key.id, group = missing,
                     "group missing at accrual; tokens ledgered to the key bucket only");
@@ -837,7 +841,11 @@ impl GovState {
         let chain = cost.chain_for(key).ok()?;
         self.rate_headroom_on(
             chain.iter().copied().filter(|bucket| match member_set {
-                Some(set) => bucket.applies_to_set(set),
+                Some(member_set) => {
+                    // The qualified set `<instance>\u{1f}<set>`: its scope is judged under that plane.
+                    let (plane, set) = split_plane_lane(member_set);
+                    bucket.applies_to(plane, set)
+                }
                 None => bucket.scope.is_none(),
             }),
             now,
@@ -1084,14 +1092,14 @@ impl GovState {
             Ok(false) => return Ok(()),
             Ok(true) => {}
             Err(_) => {
-                return Err(chain.iter().find(|b| b.applies_to_set(set)).map_or_else(
+                return Err(chain.iter().find(|b| b.applies_to(plane, set)).map_or_else(
                     || LimitBlocked::MissingGroup(Text::fixed("accounting unavailable")),
                     |b| blocked(b, "budget"),
                 ))
             }
         }
         let ordinary = self.ordinary_budget_state_on(cost, &chain, now);
-        for bucket in chain.iter().filter(|b| b.applies_to_set(set)) {
+        for bucket in chain.iter().filter(|b| b.applies_to(plane, set)) {
             let window = budget_window(bucket.window, now);
             let total = store
                 .budget(&crate::plane_driver::observation_budget_id(
@@ -1212,14 +1220,15 @@ impl GovState {
     }
 
     /// The least budget remaining over the key's budget limits that apply to `member_set` (a
-    /// unit's member set), split by what each limit running dry does to a live session or stream
-    /// unit. Read like [`Self::budget_state`]: the last authoritative read plus the observation
-    /// liability.
+    /// unit's member set of plane instance `plane`), split by what each limit running dry does to
+    /// a live session or stream unit. Read like [`Self::budget_state`]: the last authoritative
+    /// read plus the observation liability.
     pub(crate) fn session_budget_remaining(
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         now: u64,
+        plane: &str,
         member_set: &str,
     ) -> admitted_view::SessionRemaining {
         let Ok(chain) = cost.chain_for(key) else {
@@ -1229,7 +1238,7 @@ impl GovState {
             chain
                 .iter()
                 .copied()
-                .filter(|bucket| bucket.applies_to_set(member_set))
+                .filter(|bucket| bucket.applies_to(plane, member_set))
         };
         let mut states = self.ordinary_budget_state_buckets(cost, buckets(), now);
         self.apply_observation_liability(&mut states);
@@ -1539,6 +1548,7 @@ impl GovState {
     /// FEE-DEBT r1: the native ordinary admission. The funded observer reserves one target per
     /// original bucket leg before any mutation, then receives each charge marker under the same
     /// shard lock as that charge. Target refusal leaves the admission gate closed.
+    #[cfg(test)]
     pub(crate) fn try_admit_observed(
         &self,
         cost: &crate::cost::CostBasis,
@@ -1566,7 +1576,7 @@ impl GovState {
         money: bool,
         estimates: &[(&str, Count)],
     ) -> Result<AdmitGrant, super::fee_debt::ObservedAdmission> {
-        let (_, set) = split_plane_lane(member_set);
+        let (plane, set) = split_plane_lane(member_set);
         let resolved = cost
             .chain_carried(key, chain)
             .map_err(crate::cold::governance::state::state_missing_group)
@@ -1577,7 +1587,7 @@ impl GovState {
         // by the key's id, made shared text once, here.
         let mut applicable: smallvec::SmallVec<[Text; 16]> = smallvec::SmallVec::new();
         for bucket in resolved.iter() {
-            if bucket.applies_to_set(set) {
+            if bucket.applies_to(plane, set) {
                 applicable.push(match bucket.bucket_text {
                     Some(name) => name.clone(),
                     None => crate::cold::governance::state::state_key_bucket_name(bucket.bucket_id),
@@ -1625,7 +1635,7 @@ impl GovState {
 
         // Chains are a handful of buckets deep: the admission scratch lives on the stack.
         let mut buckets: ChainScratch<&crate::cost::ChainBucket<'_>> = ChainScratch::new();
-        buckets.extend(chain.iter().filter(|b| b.applies_to_set(set)));
+        buckets.extend(chain.iter().filter(|b| b.applies_to(plane, set)));
         let groups = cost.groups();
 
         // A recovered unit may have sent only part of its raw custody. Admit against exact
@@ -1916,7 +1926,7 @@ impl GovState {
         estimates: &[(&str, Count)],
     ) -> Result<(), LimitBlocked> {
         let estimate_lane = member_set;
-        let (_, set) = split_plane_lane(member_set);
+        let (plane, set) = split_plane_lane(member_set);
         let chain = cost
             .chain_carried(key, grant.charge().chain())
             .map_err(crate::cold::governance::state::state_missing_group)?;
@@ -1924,7 +1934,7 @@ impl GovState {
         buckets.extend(
             chain
                 .iter()
-                .filter(|b| b.applies_to_set(set) && !b.unit_budgets.is_empty()),
+                .filter(|b| b.applies_to(plane, set) && !b.unit_budgets.is_empty()),
         );
         // The distinct shards in ascending index order (admission's canonical lock order).
         let pending_shards = buckets.iter().fold(0u64, |mask, bucket| {
@@ -2026,7 +2036,7 @@ impl GovState {
         {
             return;
         }
-        let (_, set) = split_plane_lane(member_set);
+        let (plane, set) = split_plane_lane(member_set);
         let Ok(chain) = cost.chain_carried(key, grant.charge().chain()) else {
             let hold = grant.unit_hold().take();
             drop(hold);
@@ -2034,7 +2044,7 @@ impl GovState {
         };
         let shards = chain
             .iter()
-            .filter(|b| b.applies_to_set(set) && !b.unit_budgets.is_empty())
+            .filter(|b| b.applies_to(plane, set) && !b.unit_budgets.is_empty())
             .fold(0u64, |mask, bucket| {
                 mask | (1u64 << self.budget.shard_index(bucket.bucket_id))
             });
@@ -2074,7 +2084,7 @@ impl GovState {
     ) -> Option<Text> {
         let chain = cost.chain_carried(key, None).ok()?;
         let fee = cost.request_fee_on(plane);
-        for bucket in chain.iter().filter(|b| b.applies_to_set(set)) {
+        for bucket in chain.iter().filter(|b| b.applies_to(plane, set)) {
             if bucket.requests_cap.is_none()
                 && bucket.unit_caps.is_empty()
                 && bucket.unit_budgets.is_empty()
@@ -2120,14 +2130,14 @@ impl GovState {
         member_set: &str,
         now: u64,
     ) -> Option<LimitBlocked> {
-        let (_, set) = split_plane_lane(member_set);
+        let (plane, set) = split_plane_lane(member_set);
         let chain = match cost.chain_carried(key, None) {
             Ok(chain) => chain,
             Err(missing) => {
                 return Some(crate::cold::governance::state::state_missing_group(missing))
             }
         };
-        for bucket in chain.iter().filter(|b| b.applies_to_set(set)) {
+        for bucket in chain.iter().filter(|b| b.applies_to(plane, set)) {
             // A budget of a unit refuses a child once the unit's settled count reaches its cap,
             // by admission's rule ([`dry_unit_budget`]).
             if !bucket.unit_budgets.is_empty() {
@@ -2414,14 +2424,14 @@ impl GovState {
         let Some(fee_lane) = fee_lane_of(member_set) else {
             return;
         };
-        let (_, set) = split_plane_lane(member_set);
+        let (plane, set) = split_plane_lane(member_set);
         let lane = (fee_lane, fee_unit);
         let Ok(chain) = cost.chain_for(key) else {
             self.refund_bucket(&key.id, super::WINDOW_TOTAL, now, lane, era);
             return;
         };
 
-        for bucket in chain.iter().filter(|b| b.applies_to_set(set)) {
+        for bucket in chain.iter().filter(|b| b.applies_to(plane, set)) {
             self.refund_bucket(bucket.bucket_id, bucket.window, now, lane, era);
         }
     }
@@ -3038,28 +3048,6 @@ pub(crate) fn durable_cell(
 #[path = "money_view.rs"]
 pub(crate) mod money_view;
 
-/// Test seam: one step run on this thread between admission's read of the unresolved-target marks
-/// and its first shard guard, so a test lands a concurrent step exactly there.
-#[cfg(test)]
-pub(crate) mod admit_pause {
-    use std::cell::RefCell;
-
-    thread_local! {
-        static STEP: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
-    }
-
-    /// Runs `step` once, the next time an admission on this thread reaches the pause point.
-    pub(crate) fn once(step: impl FnOnce() + 'static) {
-        STEP.with(|slot| *slot.borrow_mut() = Some(Box::new(step)));
-    }
-
-    pub(super) fn reached() {
-        if let Some(step) = STEP.with(|slot| slot.borrow_mut().take()) {
-            step();
-        }
-    }
-}
-
 /// Whether `key`'s stored `expires_at` has passed as of `now` (owner-signed 2026-10-30, SEC-VKEY):
 /// `expires_at == now` is already expired, as a token's `exp == now` is.
 pub(crate) fn key_row_expired(key: &VirtualKey, now: u64) -> bool {
@@ -3101,5 +3089,27 @@ impl std::fmt::Display for Joined<'_> {
             f.write_str(error)?;
         }
         Ok(())
+    }
+}
+
+/// Test seam: one step run on this thread between admission's read of the unresolved-target marks
+/// and its first shard guard, so a test lands a concurrent step exactly there.
+#[cfg(test)]
+pub(crate) mod admit_pause {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static STEP: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `step` once, the next time an admission on this thread reaches the pause point.
+    pub(crate) fn once(step: impl FnOnce() + 'static) {
+        STEP.with(|slot| *slot.borrow_mut() = Some(Box::new(step)));
+    }
+
+    pub(super) fn reached() {
+        if let Some(step) = STEP.with(|slot| slot.borrow_mut().take()) {
+            step();
+        }
     }
 }
