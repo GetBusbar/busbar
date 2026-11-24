@@ -8,11 +8,11 @@ slug: docs/1.6/errors/BUSBAR-8033
 
 ## What it means
 
-A ledger total, the frozen base plus every node's signed rows plus the corrections, was read below zero. A total is never negative when every row was written once, so a row was lost, written twice or written against the wrong bucket. The reading is reported once per bucket and window with the deficit (b is the bucket, d the amount below zero).
+A ledger total, the frozen base plus every node's signed rows plus the corrections, was read below zero. The reading is treated as zero, and the total is repaired ONCE by a signed correction row (reason "below-zero repair") written on the cold tick. It is reported once per cell and window with the bucket and the deficit (b is the bucket, d the amount below zero).
 
 ## How to fix it
 
-Find the named bucket's rows in the store and reconcile them through the audited admin correction path. If it repeats after a restart, keep the store and the log lines as evidence.
+Nothing to do: the repair is already made. The audit row of the below-zero repair correction records the bucket, the window and the deficit; read it there. If it repeats for the same bucket after a restart, keep the store and the log lines as evidence.
 
 ---
 
