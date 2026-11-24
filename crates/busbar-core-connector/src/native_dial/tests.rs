@@ -708,9 +708,38 @@ mod driven {
     ) -> (SocketAddr, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
         let addr = listener.local_addr().expect("its address");
+        listener
+            .set_nonblocking(true)
+            .expect("poll the far-end listener");
         let far = std::thread::spawn(move || {
-            let (mut tcp, _) = listener.accept().expect("the dial");
-            assert_eq!(read_head(&mut tcp), REQUEST);
+            let deadline = Instant::now() + HANG;
+            let mut tcp = loop {
+                match listener.accept() {
+                    Ok((tcp, _)) => break tcp,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "the dial did not arrive");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(error) => panic!("the dial: {error}"),
+                }
+            };
+            tcp.set_nonblocking(false)
+                .expect("read the accepted socket");
+            // Check exactly the expected head, leaving any body bytes for the callback.
+            for (index, &expected) in REQUEST.iter().enumerate() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                assert!(
+                    !remaining.is_zero(),
+                    "the request head stalled at byte {index}"
+                );
+                tcp.set_read_timeout(Some(remaining))
+                    .expect("bound the request head read");
+                let mut byte = [0];
+                tcp.read_exact(&mut byte).expect("the request head");
+                assert_eq!(byte[0], expected, "request head byte {index}");
+            }
+            tcp.set_read_timeout(None)
+                .expect("restore the callback's blocking read");
             then(tcp);
         });
         (addr, far)

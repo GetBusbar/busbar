@@ -723,12 +723,34 @@ impl Run {
         let tx = self.generation.slots().get(&slot).cloned();
         match tx {
             Some(tx) => {
-                if tx.try_send(ChannelMsg::Message(message)).is_err() {
+                if slot_queue_full(&tx, message) {
                     metrics::counter!(crate::snapshot::PLANE_CHANNEL_SLOT_FULL_TOTAL).increment(1);
                 }
             }
             None => tracing::debug!(slot, "a channel message named a slot that is gone"),
         }
+    }
+}
+
+/// Deliver once; only a live receiver with no room contributes to SLOT_FULL.
+fn slot_queue_full(tx: &mpsc::Sender<ChannelMsg>, message: bytes::Bytes) -> bool {
+    matches!(
+        tx.try_send(ChannelMsg::Message(message)),
+        Err(mpsc::error::TrySendError::Full(_))
+    )
+}
+
+#[cfg(test)]
+mod slot_queue_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_full_slot_counts_as_backpressure() {
+        let (tx, rx) = mpsc::channel(1);
+        assert!(!slot_queue_full(&tx, bytes::Bytes::new()));
+        assert!(slot_queue_full(&tx, bytes::Bytes::new()));
+        drop(rx);
+        assert!(!slot_queue_full(&tx, bytes::Bytes::new()));
     }
 }
 

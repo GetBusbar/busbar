@@ -53,9 +53,9 @@ fn build_set(members: u64, blocked: Option<&str>) -> MemberSet {
 }
 
 fn main() {
-    let runs: usize = env_or("B_WALK_RUNS", 5);
-    let samples: usize = env_or("B_WALK_SAMPLES", 2_000);
-    let batch: usize = env_or("B_WALK_BATCH", 256);
+    let runs: usize = env_or("B_WALK_RUNS", 5_usize).max(1);
+    let samples: usize = env_or("B_WALK_SAMPLES", 2_000_usize).max(1);
+    let batch: usize = env_or("B_WALK_BATCH", 256_usize).max(1);
     for members in [2u64, 8, 64] {
         for (label, blocked) in [
             ("no blocklist", None),

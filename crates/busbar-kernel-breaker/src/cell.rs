@@ -610,9 +610,9 @@ impl BreakerCell {
 
     /// Evaluate the trip condition for a Closed → Open transition.
     fn should_trip(&self, now: u64, cfg: &BreakerCfg) -> bool {
-        let window = lock_recover(&self.outcome_window);
         match cfg.trip.mode {
             TripMode::ErrorRate => {
+                let window = lock_recover(&self.outcome_window);
                 let (count, errors) = window.outcomes_in_window(now, cfg.trip.window_s);
                 if count < cfg.trip.min_requests {
                     return false;

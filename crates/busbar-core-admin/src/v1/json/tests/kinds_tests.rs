@@ -399,6 +399,32 @@ fn provider_deployment_schema_publishes_operator_consent_grammar() {
 /// no plane admitted, core's kind words name a still-valid view.
 #[test]
 fn the_routing_view_reads_the_fallback_plane_s_words() {
+    // The fixture replaces the process-wide plane registry. Confine both publications to a
+    // child so parallel schema and configuration tests cannot observe either fixture.
+    const CHILD: &str = "BUSBAR_ROUTING_VIEW_PLANE_WORDS";
+    if std::env::var_os(CHILD).is_none() {
+        let full = concat!(
+            module_path!(),
+            "::the_routing_view_reads_the_fallback_plane_s_words"
+        );
+        let (_, name) = full.split_once("::").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success()
+                && stdout
+                    .lines()
+                    .any(|line| line.starts_with("test result: ok. 1 passed;")),
+            "{name} did not pass in the child:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
     use busbar_kernel::test_hooks::member_sets::{bind, Described};
     bind(&[]);
     let core = views::validate(&routing_descriptor()).expect("core's words make a valid view");

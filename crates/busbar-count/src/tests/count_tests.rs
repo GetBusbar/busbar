@@ -657,3 +657,34 @@ fn complete_root_count_can_end_at_eof() {
     assert_eq!(Count::read_at(b"-3", ""), Err(CountError::Negative));
     assert_eq!(Count::read_at(b"1e", ""), Err(CountError::Truncated));
 }
+
+#[test]
+fn the_root_count_consumes_the_complete_document() {
+    assert_eq!(Count::read_at(b"12.5 \t\r\n", ""), Ok(Some(ok("12.5"))));
+    for input in [b"12.5 10".as_slice(), b"12x", b"12\x0c"] {
+        assert_eq!(Count::read_at(input, ""), Err(CountError::Malformed));
+    }
+}
+
+#[test]
+fn serde_whole_numbers_use_the_same_scale_and_range_as_decimal_text() {
+    use serde::de::{value::Error, Visitor};
+    let visitor = super::CountVisitor;
+    assert_eq!(
+        visitor.visit_i64::<Error>(i64::MIN).unwrap(),
+        ok(&i64::MIN.to_string())
+    );
+    assert_eq!(
+        super::CountVisitor.visit_u64::<Error>(u64::MAX).unwrap(),
+        ok(&u64::MAX.to_string())
+    );
+    let largest = MAX.micros() / 1_000_000;
+    assert_eq!(
+        super::CountVisitor.visit_i128::<Error>(largest).unwrap(),
+        ok(&largest.to_string())
+    );
+    assert!(super::CountVisitor
+        .visit_i128::<Error>(largest + 1)
+        .is_err());
+    assert!(super::CountVisitor.visit_u128::<Error>(u128::MAX).is_err());
+}
