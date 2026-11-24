@@ -301,7 +301,7 @@ pub(super) async fn pending_request<'t>(
     target: &'t str,
 ) -> Result<Pending<'t>, oauth_as::store::StorageError> {
     let (client_id, scope, redirect_uri) =
-        client_and_scope_of(target).unwrap_or_else(|| (Cow::Borrowed("(unnamed)"), None, None));
+        client_and_scope_of(target).unwrap_or((Cow::Borrowed("(unnamed)"), None, None));
     let registered = issuer.registered(&client_id).await?;
     let registered = registered.as_deref();
     let mut pushed = None;
@@ -460,7 +460,7 @@ fn replaced_in_place(mut bytes: Vec<u8>) -> String {
             Err(e) => (
                 e.valid_up_to(),
                 e.error_len()
-                    .unwrap_or(bytes.len() - read - e.valid_up_to()),
+                    .unwrap_or_else(|| bytes.len() - read - e.valid_up_to()),
             ),
         };
         bytes.copy_within(read..read + valid, write);
