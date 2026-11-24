@@ -60,10 +60,8 @@ S2:concept-words	crates/busbar-ports/src/codec/plane.rs	4
 S2:concept-words	crates/busbar-ports/src/hook.rs	1
 S2:concept-words	crates/busbar-ports/src/plane.rs	8
 S2:concept-words	crates/busbar-ports/src/transport.rs	2
-S2:concept-words	crates/busbar/src/linked_gen.rs	2
 S2:concept-words	crates/busbar/src/root/kernel.rs	2
 S2:concept-words	crates/busbar/src/root/migrate.rs	1
-S2:concept-words	crates/busbar/src/root/min3_framers.rs	10
 S2:concept-words	crates/busbar/src/root/plane_seats.rs	5
 S2:concept-words	crates/busbar/src/root/units_admin/admin_mount.rs	1
 S2:concept-words	crates/plugin-loader/src/adapters/export.rs	4
@@ -74,7 +72,5 @@ S3:no-plane-string-branch	crates/busbar-contract/src/conn/codes.rs	1
 S3:no-plane-string-branch	crates/busbar-contract/src/records.rs	1
 S3:no-plane-string-branch	crates/busbar-kernel/src/plane_driver/port.rs	1
 S3:no-plane-string-branch	crates/busbar-kernel/src/plane_grants/grant.rs	2
-S3:no-plane-string-branch	crates/busbar/src/linked_gen.rs	2
-S3:no-plane-string-branch	crates/busbar/src/root/min3_framers.rs	5
 S5:abi-kind-neutral	crates/busbar-contract/src/plane/codes.rs	1
 S5:abi-kind-neutral	crates/busbar-plugin-abi/src/kinds/plane.rs	5
