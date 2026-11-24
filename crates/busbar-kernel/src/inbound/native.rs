@@ -169,9 +169,7 @@ impl PhysicalPlan {
         // The head's fields as borrowed pairs, on the stack for any ordinary head (as the framed
         // path lends them): the route match reads them and keeps nothing.
         let mut fields: smallvec::SmallVec<[(&str, &[u8]); 32]> = smallvec::SmallVec::new();
-        for (name, value) in &head.fields {
-            fields.push((name.as_str(), value.as_slice()));
-        }
+        fields.extend(head.fields.iter());
         let line = match self.guests.matched(&head.method, &head.target, &fields) {
             Matched::Line(line) => line,
             Matched::MethodMiss(_) | Matched::NoRoute if self.unrouted.is_some() => {
@@ -572,22 +570,14 @@ impl Drop for PhysicalConnection {
 fn head_size(head: &Head) -> Option<usize> {
     // Retain allocation debt, including unused capacity and the header descriptor array.
     // Logical lengths alone would refund backing that this immutable Head still owns.
-    let mut bytes = head
+    let bytes = head
         .method
         .capacity()
         .checked_add(head.target.capacity())?
         .checked_add(head.authority.capacity())?
         .checked_add(head.query.as_ref().map_or(0, String::capacity))?
-        .checked_add(
-            head.fields
-                .capacity()
-                .checked_mul(std::mem::size_of::<(String, Vec<u8>)>())?,
-        )?;
-    for (name, value) in &head.fields {
-        bytes = bytes
-            .checked_add(name.capacity())?
-            .checked_add(value.capacity())?;
-    }
+        // The field lines: their one allocation, charged as when each line was its own (HEADER-COPY).
+        .checked_add(head.fields.charge()?)?;
     Some(bytes)
 }
 
@@ -893,11 +883,7 @@ impl RequestBinding {
                 query: self.head.query.as_deref().unwrap_or_default(),
                 query_present: self.head.query.is_some(),
                 authority: &self.head.authority,
-                headers: self
-                    .head
-                    .fields
-                    .iter()
-                    .map(|(name, value)| (name.as_str(), value.as_slice())),
+                headers: self.head.fields.iter(),
                 peer: &self.facts.peer,
                 tls_peer_cert: self.facts.peer_certificate(),
                 body,

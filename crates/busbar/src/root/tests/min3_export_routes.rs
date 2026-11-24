@@ -255,7 +255,7 @@ impl Rig {
         let mut head = Head::default();
         head.method = "GET".into();
         head.target = path.into();
-        head.fields = fields;
+        head.fields = fields.into();
         let Ok((request, owner)) = self.connection.head(
             stream,
             head,
