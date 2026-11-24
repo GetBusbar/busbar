@@ -269,6 +269,9 @@ impl RecoveredTargets {
 impl PendingBook {
     /// The only way to reach the map and its unit index.
     pub(crate) fn lock(&self) -> PendingGuard<'_> {
+        // One book per process, not sharded: every take is shared work (`work_count`, test
+        // builds only).
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         PendingGuard {
             inner: self.inner.lock().unwrap_or_else(|p| p.into_inner()),
             blocked: &self.blocked,

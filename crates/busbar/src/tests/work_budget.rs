@@ -14,7 +14,8 @@
 //! Counted (`busbar_contract::work_count`): heap allocations (this test build's counting global
 //! allocator, `crate::GLOBAL`), plugin crossings (at the loader boundary, `Work::Crossing`), store
 //! round trips (`Work::StoreRoundTrip`, requests submitted to the store plugin and answered) and
-//! clock reads (`Work::ClockRead`). A request is counted from the moment it is sent until its unit
+//! clock reads (`Work::ClockRead`) and shared-lock takes (`Work::SharedLock`: process-wide locks
+//! and the buffer queues' pops and pushes, which every core contends for). A request is counted from the moment it is sent until its unit
 //! is retired from the node and its one audit record is sealed: its answer, its money and its
 //! record are all part of its work. A request's count is the lowest of [`RUNS`] identical requests
 //! after [`WARM`] warm-up requests, so lazy first-use work, and background work that lands in only
@@ -44,11 +45,12 @@ const RUNS: usize = 3;
 const SETTLE: Duration = Duration::from_secs(10);
 
 /// The counted items, in the order they are reported, with their names in the budget file.
-const ITEMS: [&str; 4] = [
+const ITEMS: [&str; 5] = [
     "allocations",
     "plugin_crossings",
     "store_round_trips",
     "connector_clock_reads",
+    "shared_locks",
 ];
 
 /// The per-kind crossing counts, reported as `crossings_<kind>`: the ABI's seven kinds in code
@@ -205,6 +207,7 @@ fn item(work: Tally, name: &str) -> u64 {
         "plugin_crossings" => work.crossings,
         "store_round_trips" => work.store_round_trips,
         "connector_clock_reads" => work.clock_reads,
+        "shared_locks" => work.shared_locks,
         other => unreachable!("not a counted item: {other}"),
     }
 }
@@ -323,6 +326,12 @@ async fn measure(fixture: &NativeFixture, shape: Fixture) -> Tally {
         let stats = crate::GLOBAL.stats();
         stats.allocations as u64 + stats.reallocations as u64
     });
+    // The process-wide buffer queues are lock-free, but every pop and push is a CAS on a line all
+    // cores share: each block taken from them or given back is one shared take. Their observer is
+    // the queues' own instrument (production installs none); this process installs only this one.
+    busbar_plugin_abi::host_side::out_bufs::observe_bufs(|_| {
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
+    });
     let key = fixture.mint("work-budget", &[SERVING_POOL]).await;
     let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
     let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
@@ -336,6 +345,7 @@ async fn measure(fixture: &NativeFixture, shape: Fixture) -> Tally {
         crossings_of: [u64::MAX; KIND_SLOTS],
         store_round_trips: u64::MAX,
         clock_reads: u64::MAX,
+        shared_locks: u64::MAX,
     };
     for _ in 0..RUNS {
         let work = counted(fixture, &client, addr, &key, shape).await;
@@ -346,6 +356,7 @@ async fn measure(fixture: &NativeFixture, shape: Fixture) -> Tally {
         }
         low.store_round_trips = low.store_round_trips.min(work.store_round_trips);
         low.clock_reads = low.clock_reads.min(work.clock_reads);
+        low.shared_locks = low.shared_locks.min(work.shared_locks);
     }
     shutdown_tx.send(()).expect("signal the listener to stop");
     tokio::time::timeout(Duration::from_secs(2), serving)

@@ -1344,20 +1344,12 @@ impl<T> std::fmt::Debug for ConnSlab<T> {
 impl<T> ConnSlab<T> {
     /// Record that `owner` declared `need`.
     pub fn declare(&self, owner: InstanceId, need: NeedId) {
-        self.declared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert((owner, need));
+        self.declared().insert((owner, need));
     }
 
     /// Whether `caller` declared `need`.
     pub fn check_need(&self, caller: InstanceId, need: NeedId) -> Result<(), ConnError> {
-        if self
-            .declared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&(caller, need))
-        {
+        if self.declared().contains(&(caller, need)) {
             Ok(())
         } else {
             Err(ConnError::UndeclaredNeed)
@@ -1366,10 +1358,7 @@ impl<T> ConnSlab<T> {
 
     /// Hold `state` as a connection `owner` opened for `need`, answering its id.
     pub fn insert(&self, owner: InstanceId, need: NeedId, state: T) -> Result<ConnId, ConnError> {
-        let declared = self
-            .declared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let declared = self.declared();
         if !declared.contains(&(owner, need)) {
             drop(declared);
             return Err(ConnError::UndeclaredNeed);
@@ -1379,11 +1368,7 @@ impl<T> ConnSlab<T> {
         tests::insert_admitted();
         let mut entries = self.lock();
         let state = Arc::new(state);
-        let free = self
-            .free
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pop();
+        let free = self.free().pop();
         let (index, generation) = match free {
             Some(i) => {
                 let Entry::Free { generation } = entries[i] else {
@@ -1447,10 +1432,7 @@ impl<T> ConnSlab<T> {
         ) {
             Entry::Live { state, .. } => {
                 if generation < u32::MAX {
-                    self.free
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(index);
+                    self.free().push(index);
                 }
                 Ok(state)
             }
@@ -1460,10 +1442,7 @@ impl<T> ConnSlab<T> {
 
     /// Forget `owner`: every need it declared is dropped (an insert or a need check for it is
     pub fn forget(&self, owner: InstanceId) -> Vec<ConnId> {
-        self.declared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|(o, _)| *o != owner);
+        self.declared().retain(|(o, _)| *o != owner);
         self.lock()
             .iter()
             .enumerate()
@@ -1478,8 +1457,27 @@ impl<T> ConnSlab<T> {
             .collect()
     }
 
+    // The slab is one per process (every core's connections): each take of its three locks is
+    // counted as shared work (`work_count`, test builds only).
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Entry<T>>> {
+        crate::work_count::tally(crate::work_count::Work::SharedLock);
         self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn declared(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::BTreeSet<(InstanceId, NeedId)>> {
+        crate::work_count::tally(crate::work_count::Work::SharedLock);
+        self.declared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn free(&self) -> std::sync::MutexGuard<'_, Vec<usize>> {
+        crate::work_count::tally(crate::work_count::Work::SharedLock);
+        self.free
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }

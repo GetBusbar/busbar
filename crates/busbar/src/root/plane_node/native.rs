@@ -140,8 +140,7 @@ impl NativeNodeHandle {
 impl Node {
     pub(crate) fn native_pending(&self) -> usize {
         self.lost
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .probe()
             .as_ref()
             .map_or(0, super::terminal_book::TerminalBook::native_len)
     }
@@ -163,6 +162,7 @@ impl Node {
         }
         // The book that will own this entry's fee observer receives original captures: it is the
         // fee-debt owner every root-built GovState is given (`fee_debt_owner`).
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         let ready = self
             .book
             .get()
