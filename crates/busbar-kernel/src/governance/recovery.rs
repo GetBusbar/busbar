@@ -40,6 +40,33 @@ pub struct RecoveryEvent {
 
 pub use crate::off_path::governance::recovery::RecoverySink;
 
+/// R0 (SETTLE-THROUGHPUT, designer ruling 2026-11-24): one flush batch's receipt-restore
+/// snapshot. The full selection replay is taken at most once per batch, lazily, on the first live
+/// terminal operation that needs it, and every later operation of the batch is looked up in it.
+///
+/// Binding conditions, and where each is held:
+/// 1. Built by `flush_unit_batch` alone (which runs only under the `flushing` lock), before the
+///    batch's first keep, and dropped before that keep: it never outlives the batch and is never
+///    shared across passes or flushers. A crash between the read and the apply loses only RAM.
+/// 2. Only a root Intent (revision 0, no predecessor) is looked up, once per batch; no keep runs
+///    while it lives, so no lookup depends on a keep made earlier in the same batch.
+/// 3. It is only a hint. The keep that follows still carries its own head predicate (Absent for a
+///    new Intent, Exact otherwise); an operation whose keep then fails takes the full
+///    per-operation read. A failed batch replay falls back to the full read per operation.
+/// 4. `replay_selections` adopts retained and foreign operations and confirms this node's proof:
+///    a retained adoption is removed once it lands and a foreign head already ours is skipped, so
+///    running it once instead of once per operation reaches the same state in any order. An
+///    operation it publishes is restored as selected, never staged as a new Intent, so it is
+///    never marked sent here.
+/// 5. A recovered (or not sealed here) unit never uses it: its operations take the full restore.
+#[derive(Default)]
+pub(crate) struct UnitReceiptSnapshot {
+    /// `None`: not taken yet. `Some(None)`: the batch replay failed.
+    taken: Option<Option<std::collections::HashMap<[u8; 16], RecoverySelection>>>,
+    /// Operations already looked up in this snapshot.
+    seen: std::collections::HashSet<[u8; 16]>,
+}
+
 /// A summary issued only after the sink has verified the full CURRENT selected
 /// predecessor chain. Keeping its endpoints does not replace that Store proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -882,34 +909,101 @@ impl super::GovState {
         &self,
         initial: &RecoveryEvent,
     ) -> super::RecordStoreResult<()> {
-        if self.recovery_event(initial.operation_id).is_some() {
+        if self.unit_terminal_receipt_in_custody(initial) {
             return Ok(());
         }
-        if self
-            .recovery_book
-            .entries
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&initial.operation_id)
-            .is_some_and(|entry| entry.pending.as_ref() == Some(initial))
-        {
-            // A freshly staged local operation (or an ambiguous initial ACK) can select its exact
-            // retained candidate directly. Historical receipt scans are only a restart fallback.
+        let selected = self
+            .replay_unit_terminal_selections()
+            .await?
+            .into_iter()
+            .find(|selection| selection.initial.operation_id == initial.operation_id);
+        self.restore_unit_terminal_selection(initial, selected)
+    }
+
+    /// R0 (SETTLE-THROUGHPUT): `restore_unit_terminal_receipt` for a live terminal operation this
+    /// process sealed, read from the flush batch's one selection replay instead of a replay of
+    /// its own. Falls back to the full per-operation read ([`Self::restore_unit_terminal_receipt`])
+    /// when the operation is not a fresh root Intent, when it was already looked up in this
+    /// snapshot (a repeat inside the batch), or when the batch replay failed.
+    pub(crate) async fn restore_unit_terminal_receipt_from(
+        &self,
+        initial: &RecoveryEvent,
+        receipts: &mut UnitReceiptSnapshot,
+    ) -> super::RecordStoreResult<()> {
+        if self.unit_terminal_receipt_in_custody(initial) {
             return Ok(());
         }
+        // (2) No dependency inside the batch: a terminal initial is a root (revision 0, no
+        // predecessor) and no keep runs before the snapshot is dropped; an operation seen twice
+        // in one batch is re-read alone.
+        let root = initial.revision == 0 && initial.previous_event.is_none();
+        if !root || !receipts.seen.insert(initial.operation_id) {
+            return self.restore_unit_terminal_receipt(initial).await;
+        }
+        if receipts.taken.is_none() {
+            let taken = match self.replay_unit_terminal_selections().await {
+                Ok(selections) => {
+                    let mut by_operation = std::collections::HashMap::new();
+                    for selection in selections {
+                        // The first selection of an operation, as the per-operation `find` takes.
+                        by_operation
+                            .entry(selection.initial.operation_id)
+                            .or_insert(selection);
+                    }
+                    Some(by_operation)
+                }
+                Err(why) => {
+                    tracing::debug!(error = %why,
+                        "the flush batch's selection replay failed; each operation reads alone");
+                    None
+                }
+            };
+            receipts.taken = Some(taken);
+        }
+        let selected = match &receipts.taken {
+            Some(Some(by_operation)) => by_operation.get(&initial.operation_id).cloned(),
+            // (3) A failed batch replay fails closed to the full per-operation read.
+            _ => return self.restore_unit_terminal_receipt(initial).await,
+        };
+        self.restore_unit_terminal_selection(initial, selected)
+    }
+
+    /// The operation is already in this process's custody: selected, or freshly staged as this
+    /// exact initial (an ambiguous initial ACK selects its retained candidate directly).
+    fn unit_terminal_receipt_in_custody(&self, initial: &RecoveryEvent) -> bool {
+        self.recovery_event(initial.operation_id).is_some()
+            || self
+                .recovery_book
+                .entries
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&initial.operation_id)
+                .is_some_and(|entry| entry.pending.as_ref() == Some(initial))
+    }
+
+    /// One full selection replay of the recovery Store: every head of this node walked and
+    /// verified (`RecoverySink::replay_selections`, with its adoption side effects).
+    async fn replay_unit_terminal_selections(
+        &self,
+    ) -> super::RecordStoreResult<Vec<RecoverySelection>> {
         let sink = self.recovery_book.sink.get().ok_or_else(|| {
             super::RecordStoreError("unit terminal receipt has no recovery Store".into())
         })?;
         #[cfg(any(test, feature = "test-support"))]
         let diag_replay = crate::test_hooks::diag_settle::Span::start("T.replay");
-        let selected = sink
-            .replay_selections()
-            .await
-            .map_err(crate::governance::store_error)?
-            .into_iter()
-            .find(|selection| selection.initial.operation_id == initial.operation_id);
+        let replayed = sink.replay_selections().await;
         #[cfg(any(test, feature = "test-support"))]
-        diag_replay.phase(1, usize::from(selected.is_none()));
+        diag_replay.phase(1, usize::from(replayed.is_err()));
+        replayed.map_err(crate::governance::store_error)
+    }
+
+    /// Publish a terminal operation's durable selection (if the Store holds one) into custody,
+    /// after checking it is exactly this initial.
+    fn restore_unit_terminal_selection(
+        &self,
+        initial: &RecoveryEvent,
+        selected: Option<RecoverySelection>,
+    ) -> super::RecordStoreResult<()> {
         let Some(selection) = selected else {
             return Ok(());
         };

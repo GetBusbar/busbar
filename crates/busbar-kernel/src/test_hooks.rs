@@ -363,9 +363,10 @@ pub(crate) fn fixture_plane_units_once() {
 /// phase.<P|T|VK2|Rrefresh|R|lock>=ms:<>,rt:<>,n:<items in>,failed:<> ops=[<state>:<count>,..]
 /// err.<phase>="<first error of the window>"`
 ///
-/// `phase.T.replay` (inside T) counts `restore_unit_terminal_receipt`'s full selection replays
-/// (every recovery head of this node walked and verified): `n` replays, `failed` = replays that
-/// found no selection for the operation (a fresh operation: the scan bought nothing).
+/// `phase.T.replay` (inside T) counts the receipt restore's full selection replays (every
+/// recovery head of this node walked and verified): `n` replays, `failed` = replays that errored.
+/// With R0 a live batch takes one; a recovered unit, a refused keep's re-read or a failed batch
+/// replay take one per operation.
 /// `ops` is each terminal operation's recovery state after the drive (V-K2): `Settled`, `Applied`,
 /// `LandedUnknown`, `Intent/sent_here`, `Intent/not_sent_here`, or `none` (no custody entry).
 /// Store round trips are `busbar_contract::work_count` (the store adapter's counter), so a
