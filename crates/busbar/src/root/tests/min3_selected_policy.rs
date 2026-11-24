@@ -115,6 +115,7 @@ fn attempt_usage_support_requires_declared_attempt_classes_and_refuses_the_retir
                 .collect(),
             schema: None,
             metrics: Vec::new(),
+            endpoint_paths: Box::default(),
         }
     };
     assert!(supports_attempt_usage(&described(p::UNIT_COUNT, p::FB_ATTEMPT_USAGE, true)).unwrap());

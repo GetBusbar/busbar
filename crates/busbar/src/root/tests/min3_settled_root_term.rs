@@ -25,6 +25,7 @@ fn plane(items: Vec<(u16, Vec<u8>)>) -> (Configured, Described) {
         items,
         schema: None,
         metrics: Vec::new(),
+        endpoint_paths: Box::default(),
     };
     (instance, described)
 }
