@@ -34,9 +34,10 @@
 //! property independently of B3's code. The joiner re-points [`Flusher::prepare`] and
 //! [`Flusher::money_part`] at B3's functions.
 //!
-//! Expected colour on the base (money/join1): every test GREEN except
-//! `a_redriven_batch_never_erases_a_correction_written_to_the_same_node_row` (RED: the hole a
-//! correction and the batch writing one row opens; see the ledger). Fixtures count widgets.
+//! Corrections go through C1's candidate over C2's correction rows (`correction_rows`): a
+//! correction writes a row kind the batch never writes, so
+//! `a_redriven_batch_never_erases_a_correction_written_to_the_same_node_row` (CN4 hole 1) is
+//! GREEN with C2. Fixtures count widgets.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -51,7 +52,18 @@ use busbar_contract::Secret;
 use busbar_kernel_wal::{Entry, JournalRecord, RecordClass};
 
 use crate::off_path::governance::persistence::custody_leftover::leftover_custody;
-use crate::off_path::governance::persistence::ledger::LOGICAL_RECEIPTS;
+use busbar_contract::count::Count;
+use busbar_contract::records::{MeteringDelta, OpId, VirtualKey};
+use busbar_contract::COUNT_SCALE;
+
+use crate::governance::metering_bucket;
+use crate::governance::state::ledger_adjust::Adjustment;
+use crate::off_path::governance::correction_candidate::{
+    apply_correction_candidate, plan_correction, CorrectionOutcome, OTHER_INTENT,
+};
+use crate::off_path::governance::correction_rows::{read_ledger_cell, NodeCorrectionCells};
+use crate::off_path::governance::persistence::identity::key_address;
+use crate::off_path::governance::persistence::ledger::receipt_row_address;
 use crate::off_path::governance::persistence::node_cells::{
     node_cell_puts, read_bucket, read_metering, Counter, MeterCell, UsageCell, NODE_METERING,
     NODE_USAGE,
@@ -60,7 +72,7 @@ use crate::persistence::boot_identity::BootIdentity;
 use crate::persistence::commit::SubmitResult;
 use crate::persistence::facade::{CoreStore, PendingId};
 use crate::persistence::journal::StoreJournal;
-use crate::persistence::{keys, partition};
+use crate::persistence::partition;
 use crate::real_store::memory_backend::MemoryBackend;
 
 // --- The journal's row layout (persistence/journal.rs), restated so the batch can be built by
@@ -618,77 +630,127 @@ async fn verified_lines(store: &CoreStore, node: u64) -> u64 {
         .sequence()
 }
 
-/// What any reader sums: every node's rows of the bucket-window.
+/// What any reader sums, through THE ONE reader (C2 `read_ledger_cell`): the frozen base, every
+/// node's usage rows and every node's correction rows of the bucket-window, the plain view over
+/// all eras (a credit lands on its dated cohort; the fleet total does not care which).
 async fn fleet(store: &CoreStore) -> BTreeMap<UsageCell, i128> {
-    read_bucket(store, BUCKET, WINDOW)
+    let reading = read_ledger_cell(store, BUCKET, WINDOW)
         .await
         .expect("the bucket reads")
-        .sum()
-        .expect("the bucket sums")
+        .reading()
+        .expect("the bucket sums");
+    assert!(reading.deficits.is_empty(), "no cell sums below zero");
+    let mut plain: BTreeMap<UsageCell, i128> = BTreeMap::new();
+    for (mut cell, total) in reading.totals {
+        cell.era = String::new();
+        *plain.entry(cell).or_default() += total;
+    }
+    plain.retain(|_, total| *total != 0);
+    plain
 }
 async fn fleet_widgets(store: &CoreStore) -> i128 {
     fleet(store).await.get(&widget_cell()).copied().unwrap_or(0)
 }
 
-// --- Corrections: the receipt in the same candidate as the effect (C1 §6, store level) ---------
+// --- Corrections: C1's candidate over C2's correction rows (receipt in the same candidate) ------
 
-fn receipt_address(op: [u8; 16]) -> Address {
-    Address {
-        namespace: partition::namespace(LOGICAL_RECEIPTS, &[&op[..8]]).0,
-        key: keys::framed(b'R', &[&LOGICAL_RECEIPTS.0, &op]).expect("a receipt key"),
+const ADMIN_KEY: &str = "key-widgets";
+/// The corrected epoch: fixed, so a retried admin action names the same intent.
+const EPOCH_MS: u64 = WINDOW * 1_000;
+
+/// The receipt's partition of `op` (the namespace a fault is armed on).
+fn receipt_namespace(op: [u8; 16]) -> NamespaceId {
+    NamespaceId(
+        receipt_row_address(OpId(op))
+            .expect("a receipt address")
+            .namespace,
+    )
+}
+
+/// The key and the day's metering every correction needs, once per store.
+async fn ensure_admin(store: &CoreStore) {
+    let at = key_address(ADMIN_KEY).expect("a key address");
+    if read_row(store, at).await.is_some() {
+        return;
+    }
+    let key = VirtualKey {
+        id: ADMIN_KEY.into(),
+        generation_hash: format!("h:{ADMIN_KEY}"),
+        name: ADMIN_KEY.into(),
+        enabled: true,
+        revision: 1,
+        ..Default::default()
+    };
+    store
+        .identity()
+        .put_key(&key)
+        .await
+        .expect("the key persists");
+    store
+        .ledger()
+        .add_metering(&MeteringDelta {
+            pricing: None,
+            scale: COUNT_SCALE,
+            key_id: ADMIN_KEY.into(),
+            bucket: metering_bucket(EPOCH_MS / 1_000),
+            lane: widget_cell().lane,
+            provider: String::new(),
+            requests: 1,
+            billable_requests: 1,
+            key_group_at_use: String::new(),
+            pricing_version: String::new(),
+            priced_from_ms: 0,
+            usage_units: BTreeMap::from([("widgets".to_owned(), 100 * WIDGET)]),
+        })
+        .await
+        .expect("the day's metering");
+}
+
+fn widget_change(micros: i128) -> BTreeMap<String, Count> {
+    BTreeMap::from([("widgets".to_owned(), Count::from_micros(micros))])
+}
+fn admin_adjustment(changes: &BTreeMap<String, Count>) -> Adjustment<'_, Count> {
+    Adjustment {
+        key_id: ADMIN_KEY,
+        set: "",
+        lane: "widget-lane",
+        entry_era: 0,
+        entry_id: None,
+        rate_card_epoch_ms: EPOCH_MS,
+        delta: changes,
+        now: crate::store::now(),
     }
 }
-fn receipt_namespace(op: [u8; 16]) -> NamespaceId {
-    partition::namespace(LOGICAL_RECEIPTS, &[&op[..8]])
-}
-/// A receipt's stored value: the digest of the operator intent and a result byte (opaque to the
-/// store; only its presence and its digest matter here).
-fn receipt_bytes(digest: [u8; 32]) -> Vec<u8> {
-    let mut bytes = digest.to_vec();
-    bytes.push(0);
-    bytes
+fn targets() -> Vec<(String, u64)> {
+    vec![(BUCKET.to_owned(), WINDOW)]
 }
 
-/// The correction candidate C1 specifies for SW over per-node rows: receipt(op) `Absent`, a guard
-/// `Exact` on every node row of the bucket-window read, the correcting node's own widget row moved
-/// by `micros` (C1 §4: the delta lands in the CORRECTING node's own row), and the receipt.
+/// The store candidate C1 plans over C2's correction rows, unsent: receipt(op) `Absent`, every
+/// row it read as a predicate, the correcting node's own CORRECTION row moved by `micros` (never
+/// its usage row: the batch writes that one), the audit rows and the receipt.
 async fn correction(
-    store: &CoreStore,
+    store: &Arc<CoreStore>,
     node: u64,
     op: [u8; 16],
-    digest: [u8; 32],
     micros: i128,
 ) -> PreparedCandidate {
-    let prefix = keys::framed(
-        b'N',
-        &[&NODE_USAGE.0, BUCKET.as_bytes(), &WINDOW.to_be_bytes()],
+    ensure_admin(store).await;
+    let cells = NodeCorrectionCells::new(store.clone(), node);
+    let changes = widget_change(micros);
+    let candidate = plan_correction(
+        &cells,
+        OpId(op),
+        &admin_adjustment(&changes),
+        &targets(),
+        None,
     )
-    .expect("the bucket-window prefix");
-    let rows = store
-        .scan(usage_partition(), prefix, None)
-        .await
-        .expect("the bucket-window rows")
-        .rows;
-    let own = read_bucket(store, BUCKET, WINDOW)
-        .await
-        .expect("the bucket reads")
-        .own(node);
-    let cell = widget_cell();
-    let write = node_cell_puts(node, [(&cell, micros)], &own).expect("the correcting node's row");
-    let mut predicates = vec![Predicate {
-        address: receipt_address(op),
-        expected: ExpectedValue::Absent,
-    }];
-    predicates.extend(rows.into_iter().map(|(address, value)| Predicate {
-        address,
-        expected: ExpectedValue::Exact(value),
-    }));
-    let mut mutations = write.mutations;
-    mutations.push(Mutation::Put {
-        address: receipt_address(op),
-        value: Secret::new(receipt_bytes(digest)),
-    });
-    prepared(store, predicates, mutations)
+    .await
+    .expect("the correction reads")
+    .expect("the correction plans");
+    cells
+        .prepared(&candidate)
+        .expect("the candidate encodes")
+        .expect("one observation")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -699,37 +761,26 @@ enum Corrected {
     /// The receipt holds another intent under this id: refused, nothing written.
     Refused,
 }
-/// C1's retry rule at store level: read the receipt; absent -> commit; a conflict -> read again.
-async fn correct(
-    store: &CoreStore,
-    node: u64,
-    op: [u8; 16],
-    digest: [u8; 32],
-    micros: i128,
-) -> Corrected {
-    for _ in 0..8 {
-        if let Some(found) = read_row(store, receipt_address(op)).await {
-            return if found == receipt_bytes(digest) {
-                Corrected::AlreadyApplied
-            } else {
-                Corrected::Refused
-            };
-        }
-        let candidate = correction(store, node, op, digest, micros).await;
-        let result = store
-            .submit(candidate)
-            .await
-            .expect("the facade admits the correction")
-            .result;
-        if applied(&result) {
-            return Corrected::Applied;
-        }
-        assert!(
-            conflicted(&result),
-            "a correction's send is unresolved: {result:?}"
-        );
+/// The admin verb as SW wires it: C1's `apply_correction_candidate` over C2's correction rows.
+async fn correct(store: &Arc<CoreStore>, node: u64, op: [u8; 16], micros: i128) -> Corrected {
+    ensure_admin(store).await;
+    let cells = NodeCorrectionCells::new(store.clone(), node);
+    let changes = widget_change(micros);
+    let outcome = apply_correction_candidate(
+        &cells,
+        OpId(op),
+        &admin_adjustment(&changes),
+        &targets(),
+        None,
+        crate::store::now_ms(),
+    )
+    .await;
+    match outcome {
+        Ok(Ok(CorrectionOutcome::Applied(_))) => Corrected::Applied,
+        Ok(Ok(CorrectionOutcome::AlreadyApplied)) => Corrected::AlreadyApplied,
+        Err(error) if error.0 == OTHER_INTENT => Corrected::Refused,
+        other => panic!("a correction did not settle: {other:?}"),
     }
-    panic!("a correction never settled")
 }
 
 // --- (a) the batch re-driven after an uncertain commit: the store-level Created vs Existing -----
@@ -1284,8 +1335,8 @@ async fn a_lost_ack_then_death_then_restart_resends_nothing_and_doubles_nothing(
 
 /// A correction (C1: op id from the admin action id, receipt `Absent` in the same candidate as
 /// its effect) retried after a lost ack, after a crash, and sent concurrently by two admin
-/// requests with the same action id: applied ONCE each time. Store level, independent of C1's
-/// code (not on this base); re-point at `apply_correction_candidate` at the join. GREEN on the base.
+/// requests with the same action id: applied ONCE each time, through C1's candidate over C2's
+/// correction rows (the raw sends are its unsent candidate, `plan_correction` + `prepared`).
 #[tokio::test]
 async fn a_correction_retried_after_a_lost_ack_a_crash_or_concurrently_applies_once() {
     let faulty = Faulty::new();
@@ -1300,7 +1351,7 @@ async fn a_correction_retried_after_a_lost_ack_a_crash_or_concurrently_applies_o
     // After a lost ack: the retained attempt re-driven replays; the admin retry finds the receipt.
     let lost = [0x11; 16];
     faulty.arm(receipt_namespace(lost), Fault::ApplyLoseReply);
-    let candidate = correction(&store, 7, lost, [1; 32], 3 * WIDGET).await;
+    let candidate = correction(&store, 7, lost, 3 * WIDGET).await;
     let id = PendingId(candidate.candidate().id.operation);
     let first = store.submit(candidate).await.expect("admitted").result;
     assert!(matches!(first, SubmitResult::Uncertain), "{first:?}");
@@ -1311,7 +1362,7 @@ async fn a_correction_retried_after_a_lost_ack_a_crash_or_concurrently_applies_o
         [Seen::Applied, Seen::Applied]
     );
     assert_eq!(
-        correct(&store, 7, lost, [1; 32], 3 * WIDGET).await,
+        correct(&store, 7, lost, 3 * WIDGET).await,
         Corrected::AlreadyApplied
     );
     assert_eq!(fleet_widgets(&store).await, 13 * WIDGET);
@@ -1321,20 +1372,20 @@ async fn a_correction_retried_after_a_lost_ack_a_crash_or_concurrently_applies_o
     let crashed = [0x22; 16];
     let admin = process(&faulty).await;
     faulty.arm(receipt_namespace(crashed), Fault::ApplyLoseReply);
-    let candidate = correction(&admin, 8, crashed, [2; 32], 2 * WIDGET).await;
+    let candidate = correction(&admin, 8, crashed, 2 * WIDGET).await;
     let first = admin.submit(candidate).await.expect("admitted").result;
     assert!(matches!(first, SubmitResult::Uncertain));
     drop(admin);
     let restarted = process(&faulty).await;
     assert_eq!(
-        correct(&restarted, 9, crashed, [2; 32], 2 * WIDGET).await,
+        correct(&restarted, 9, crashed, 2 * WIDGET).await,
         Corrected::AlreadyApplied
     );
     assert!(
-        read_bucket(&restarted, BUCKET, WINDOW)
+        read_ledger_cell(&restarted, BUCKET, WINDOW)
             .await
             .expect("reads")
-            .own(9)
+            .own_corrections(9)
             .is_empty(),
         "the retry wrote nothing"
     );
@@ -1343,13 +1394,13 @@ async fn a_correction_retried_after_a_lost_ack_a_crash_or_concurrently_applies_o
     // Concurrently: two admin requests with one action id, both read the receipt absent and both
     // build a candidate; one applies, the other conflicts and then finds the receipt.
     let twice = [0x33; 16];
-    let one = correction(&store, 7, twice, [3; 32], 4 * WIDGET).await;
-    let two = correction(&restarted, 9, twice, [3; 32], 4 * WIDGET).await;
+    let one = correction(&store, 7, twice, 4 * WIDGET).await;
+    let two = correction(&restarted, 9, twice, 4 * WIDGET).await;
     assert!(applied(&store.submit(one).await.expect("admitted").result));
     let second = restarted.submit(two).await.expect("admitted").result;
     assert!(conflicted(&second), "{second:?}");
     assert_eq!(
-        correct(&restarted, 9, twice, [3; 32], 4 * WIDGET).await,
+        correct(&restarted, 9, twice, 4 * WIDGET).await,
         Corrected::AlreadyApplied
     );
     assert_eq!(
@@ -1366,30 +1417,24 @@ async fn two_corrections_with_different_ids_both_apply_and_a_reused_id_is_refuse
     let faulty = Faulty::new();
     let store = process(&faulty).await;
     let (first, second) = ([0x44; 16], [0x55; 16]);
-    assert_eq!(
-        correct(&store, 7, first, [4; 32], WIDGET).await,
-        Corrected::Applied
-    );
-    assert_eq!(
-        correct(&store, 7, second, [5; 32], WIDGET).await,
-        Corrected::Applied
-    );
+    assert_eq!(correct(&store, 7, first, WIDGET).await, Corrected::Applied);
+    assert_eq!(correct(&store, 7, second, WIDGET).await, Corrected::Applied);
     let rows = faulty.rows();
     assert_eq!(
-        correct(&store, 7, first, [6; 32], 9 * WIDGET).await,
+        correct(&store, 7, first, 9 * WIDGET).await,
         Corrected::Refused
     );
     assert_eq!(faulty.rows(), rows, "the refused reuse wrote nothing");
     assert_eq!(fleet_widgets(&store).await, 2 * WIDGET);
 }
 
-/// HOLE (RED on the base): a correction served by node N lands its delta in N's OWN usage row
+/// CN4 HOLE 1 (red before C2): a correction served by node N lands its delta in N's OWN usage row
 /// (C1 §4, decision 1 of the brief), and N's batch writes that same row as a BLIND Put of an
 /// ABSOLUTE total computed from N's committed totals before the correction. Ruling 4 then
 /// re-drives the identical in-doubt batch, which the store applies (its only predicates are the
 /// journal head and owner, untouched by the correction): the operator's credit is erased, while
-/// its receipt still answers "already applied". Turns green once corrections write a row the batch
-/// never writes (or the batch's own-row Puts carry `Exact(own committed bytes)`): see the ledger.
+/// its receipt still answers "already applied". Green with C2: corrections write their own row kind
+/// (`correction_rows::NODE_CORRECTION`), which the batch never writes.
 #[tokio::test]
 async fn a_redriven_batch_never_erases_a_correction_written_to_the_same_node_row() {
     let faulty = Faulty::new();
@@ -1407,10 +1452,7 @@ async fn a_redriven_batch_never_erases_a_correction_written_to_the_same_node_row
     ));
 
     let op = [0xC1; 16];
-    assert_eq!(
-        correct(&store, 1, op, [7; 32], 3 * WIDGET).await,
-        Corrected::Applied
-    );
+    assert_eq!(correct(&store, 1, op, 3 * WIDGET).await, Corrected::Applied);
     assert_eq!(fleet_widgets(&store).await, 8 * WIDGET);
 
     let redriven = store
@@ -1423,7 +1465,7 @@ async fn a_redriven_batch_never_erases_a_correction_written_to_the_same_node_row
         "the identical re-drive applies: {redriven:?}"
     );
     assert_eq!(
-        correct(&store, 1, op, [7; 32], 3 * WIDGET).await,
+        correct(&store, 1, op, 3 * WIDGET).await,
         Corrected::AlreadyApplied,
         "the receipt says the correction is done"
     );
