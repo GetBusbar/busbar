@@ -12,28 +12,18 @@ pub struct ConfigurationDeclaration {
 
 impl ConfigurationDeclaration {
     pub fn from_statement(statement: &busbar_contract::rendering::Read) -> Self {
-        use busbar_contract::abi::mechanism::{
-            call::AbiStr,
-            check,
-            door::{Section, SECTION_SELECTS},
-            KindCode,
+        use busbar_contract::kinds::codes::KindCode;
+        use busbar_contract::plugin_settings::sugar_words::{
+            check_statement_sections, SECTION_SELECTS,
         };
-        let sections: Vec<_> = statement
-            .sections
-            .iter()
-            .map(|(name, flags)| Section {
-                name: AbiStr::over(name.as_bytes()),
-                flags: *flags,
-                _reserved: 0,
-            })
-            .collect();
-        let valid = check::check_statement_sections(&sections).is_ok()
-            && (!sections.iter().any(|s| s.flags & SECTION_SELECTS != 0)
+        let sections = &statement.sections;
+        let valid = check_statement_sections(sections).is_ok()
+            && (!sections
+                .iter()
+                .any(|(_, flags)| flags & SECTION_SELECTS != 0)
                 || statement.kind == KindCode::Plane as u32)
             && (statement.claims.is_empty() || statement.kind == KindCode::Transport as u32)
-            && statement.claims.iter().all(|claim| {
-                check::named(AbiStr::over(claim.as_bytes()), "statement.claim").is_ok()
-            });
+            && statement.claims.iter().all(|claim| !claim.is_empty());
         Self {
             valid,
             sections: statement.sections.clone(),
