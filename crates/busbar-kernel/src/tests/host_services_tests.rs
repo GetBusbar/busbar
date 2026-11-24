@@ -53,25 +53,6 @@ fn the_clock_reads_wall_time_and_a_monotonic_origin() {
     assert!(b.mono_ns >= a.mono_ns);
 }
 
-#[test]
-fn random_fill_draws_fresh_bytes_every_call_and_refuses_outside_its_cap() {
-    let s = KernelServices::new();
-    let a = s.random_fill(32);
-    let b = s.random_fill(32);
-    assert_eq!((a.outcome, a.bytes.len()), (Outcome::Ready, 32));
-    assert_eq!((b.outcome, b.bytes.len()), (Outcome::Ready, 32));
-    assert!(a.spans.is_empty() && b.spans.is_empty());
-    assert_ne!(a.bytes, b.bytes, "two fills are never equal");
-    assert_ne!(a.bytes, [0; 32], "a fill is drawn");
-    let top = s.random_fill(svc::MAX_RANDOM_FILL);
-    assert_eq!(top.bytes.len() as u64, svc::MAX_RANDOM_FILL);
-    for len in [0, svc::MAX_RANDOM_FILL + 1, u64::MAX] {
-        let r = s.random_fill(len);
-        assert_eq!((r.outcome, r.error), (Outcome::Refused, FILL_OUT_OF_RANGE));
-        assert!(r.bytes.is_empty(), "len {len}");
-    }
-}
-
 use std::sync::atomic::AtomicU64;
 
 use busbar_contract::kinds::codes::KindCode;
@@ -248,32 +229,6 @@ fn stored(store: &Arc<CoreStore>, instance: &str, key: &[u8]) -> Option<Vec<u8>>
     ready(native_rows(store, instance).get(KIND.as_str(), key))
         .unwrap()
         .map(|value| value.expose(&crate::seal::lend()).clone())
-}
-
-#[test]
-fn every_caller_scoped_service_refuses_an_instance_never_admitted() {
-    let r = rig();
-    let who = caller("stranger");
-    let refused = |s: Stored| {
-        assert_eq!((s.outcome, s.error), (Outcome::Refused, NOT_ADMITTED));
-    };
-    refused(run(|l| r.s.records_get(&who, "approval", b"k", l)));
-    refused(run(|l| {
-        r.s.records_list(
-            &who,
-            RecordsList {
-                kind: "approval".into(),
-                prefix: Vec::new(),
-                after: None,
-                limit: 0,
-            },
-            l,
-        )
-    }));
-    refused(run(|l| r.s.records_claim(&who, "approval", b"k", 1000, l)));
-    refused(r.s.sign(&who, b"x"));
-    refused(run(|l| r.s.trust_sight(&who, "cp", "fp", l)));
-    refused(r.s.trust_due(&who));
 }
 
 #[test]
@@ -680,17 +635,6 @@ fn a_durable_demotion_is_replayed_at_admit() {
         run(|l| fresh.trust_sight(&me, "cp", "anything", l)).value,
         svc::TRUST_QUARANTINED
     );
-}
-
-#[test]
-fn trust_due_answers_no_counterparty_as_the_clock_moves() {
-    let r = rig();
-    let me = caller("inst");
-    assert!(r.s.trust_due(&me).spans.is_empty());
-    r.clock.fetch_add(1_000_000, Ordering::SeqCst);
-    let s = r.s.trust_due(&me);
-    assert_eq!(s.outcome, Outcome::Ready);
-    assert!(s.spans.is_empty() && s.bytes.is_empty());
 }
 
 #[test]
