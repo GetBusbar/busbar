@@ -1163,6 +1163,199 @@ async fn a_cell_row_written_before_the_adoption_commits_stops_the_automatic_post
     assert_eq!(item.owner_node, Some(7));
 }
 
+/// RESOLVE-EVIDENCE (iii): a held operation stays under its retired owner. It must not make boot
+/// wait or fail, and nothing of it is this node's journal custody, so it must not pin this node's
+/// journal cut: with it held, the node serves and settles new work, and its cut advances past that
+/// work.
+#[tokio::test]
+async fn a_held_operation_neither_blocks_boot_nor_pins_the_journal_cut() {
+    use crate::governance::{exact_debt::ExactUsageDelta, GovState};
+    use crate::persistence::journal::{CutProgress, CUT_BATCH, RETAIN_TAIL};
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    let backend = Arc::new(Backend::default());
+    backend.ephemeral.store(true, Ordering::SeqCst);
+    let held = retired_owner_operation(&backend, true).await;
+    let store = Arc::new(attach(backend.clone(), 2).await);
+    let recovery = Arc::new(sink(store.clone(), 8).await);
+    let journal = recovery.journal.clone();
+    let gov = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    gov.attach_recovery_sink(recovery.clone())
+        .await
+        .expect("boot completes with an operation held");
+    gov.flush_budgets().await;
+    assert!(gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .iter()
+        .any(|item| item.operation_id == held.operation_id && item.owner_node == Some(7)));
+
+    // New work on this node: one usage operation selected, applied and settled.
+    let child = GovState::usage_recovery_child(
+        "fresh-work",
+        0,
+        ExactUsageDelta {
+            requests: 2,
+            billable_requests: 2,
+            ..Default::default()
+        },
+        Default::default(),
+        crate::store::now_ms(),
+    )
+    .unwrap()
+    .unwrap();
+    let fresh = RecoveryEvent {
+        operation_id: child.operation_id,
+        revision: 0,
+        previous_event: None,
+        kind: child.kind,
+        body_fingerprint: child.body_fingerprint,
+        state: RecoveryState::Intent,
+        first_sent_at_ms: Some(1000),
+        payload: child.payload,
+    };
+    recovery.persist(&fresh).await.unwrap();
+    let cells = GovState::legacy_usage_values(&fresh).unwrap();
+    let cells = cells
+        .iter()
+        .map(|(bucket, window, delta)| (bucket.as_str(), *window, delta.clone()))
+        .collect::<Vec<_>>();
+    store
+        .ledger()
+        .add_usage_batch_deduped(busbar_contract::records::OpId(fresh.operation_id), &cells)
+        .await
+        .unwrap();
+    let applied = transition(&fresh, RecoveryState::Applied);
+    let settled = transition(&applied, RecoveryState::Settled);
+    recovery.persist(&applied).await.unwrap();
+    recovery.persist(&settled).await.unwrap();
+    recovery.release(fresh.operation_id);
+    assert_eq!(
+        store
+            .ledger()
+            .get_usage("fresh-work", 0)
+            .await
+            .unwrap()
+            .requests,
+        2,
+        "new work is served while the operation is held"
+    );
+
+    for _ in 0..(2 * RETAIN_TAIL + CUT_BATCH) {
+        let run = journal
+            .stage_run(&[Entry::new(RecordClass::Transaction, vec![2])])
+            .unwrap();
+        journal.confirm(&run).await.unwrap();
+    }
+    assert!(
+        matches!(
+            journal.cutter().unwrap().truncate_through(u64::MAX).await,
+            CutProgress::Cut { .. }
+        ),
+        "the held operation pins nothing of this node's journal"
+    );
+    assert!(gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .iter()
+        .any(|item| item.operation_id == held.operation_id));
+}
+
+/// The value of the held-operations gauge this thread's recorder last saw.
+#[derive(Default, Clone)]
+struct HeldGauge(Arc<Mutex<Option<f64>>>);
+impl metrics::GaugeFn for HeldGauge {
+    fn increment(&self, value: f64) {
+        let mut at = self.0.lock().unwrap();
+        *at = Some(at.unwrap_or(0.0) + value);
+    }
+    fn decrement(&self, value: f64) {
+        let mut at = self.0.lock().unwrap();
+        *at = Some(at.unwrap_or(0.0) - value);
+    }
+    fn set(&self, value: f64) {
+        *self.0.lock().unwrap() = Some(value);
+    }
+}
+impl metrics::Recorder for HeldGauge {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        metrics::Counter::noop()
+    }
+    fn register_gauge(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        if key.name() == "busbar_recovery_adoption_held_operations" {
+            metrics::Gauge::from_arc(Arc::new(self.clone()))
+        } else {
+            metrics::Gauge::noop()
+        }
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// RESOLVE-EVIDENCE (iii): the held operations are a gauge beside the hold counter: the number this
+/// node currently holds, one after the boot that held it, zero once the operator resolved it.
+///
+/// At the base no such gauge is set: the recorder sees none and the first assertion fails.
+#[tokio::test]
+async fn a_held_operation_is_on_the_held_gauge_until_an_operator_resolves_it() {
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    let gauge = HeldGauge::default();
+    let _recording = metrics::set_default_local_recorder(&gauge);
+    let backend = Arc::new(Backend::default());
+    let initial = retired_owner_operation(&backend, true).await;
+    let (_store, gov) = retired_owner_adopter(&backend).await;
+    assert_eq!(*gauge.0.lock().unwrap(), Some(1.0), "one operation held");
+    let held = gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.operation_id == initial.operation_id)
+        .unwrap();
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &Default::default());
+    gov.recovery()
+        .resolve(&cost, operator_verdict(&held, RecoveryVerdict::Landed))
+        .await
+        .unwrap();
+    assert_eq!(
+        *gauge.0.lock().unwrap(),
+        Some(0.0),
+        "the operator's verdict releases the hold"
+    );
+}
+
 #[tokio::test]
 async fn dev_import_disposition_row_is_refused_before_native_adoption() {
     let backend = Arc::new(Backend::default());
