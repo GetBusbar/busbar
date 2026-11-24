@@ -97,8 +97,8 @@ const LOGIN_OFFLOAD_MAX_INFLIGHT: usize = 16;
 
 const LOGIN_OFFLOAD_WAIT: Duration = Duration::from_secs(5);
 
-/// How long one login step may run in the plugin (the browser request carries no deadline of
-/// core's; the caller-connection callback's).
+/// How long one login step may run in the plugin, ENFORCED by `run_door` (the browser request
+/// carries no deadline of core's; the caller-connection callback's).
 const LOGIN_STEP_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The names of core's credential form, the only fields a credential login forwards.
@@ -186,7 +186,8 @@ fn bound_door<'a>(app: &'a App, method: &str) -> Option<&'a NativeDoor> {
 
 /// One login step through `port`, under an offload permit and core's deadline: the plugin's
 /// answer, or `Err(NotRun)` (no permit inside the wait: the plugin was never entered) or
-/// `Err(Faulted)` (it panicked, or its call faulted: its answer is discarded).
+/// `Err(Faulted)` (it panicked, or its call faulted: its answer is discarded), or
+/// `Err(Plugin(Outage))` (it did not answer by the deadline: it is dropped and the permit freed).
 async fn run_door(
     method: &str,
     op: &'static str,
@@ -204,11 +205,24 @@ async fn run_door(
         stack: Default::default(),
         mono_ns,
     };
-    let answer = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async move {
-        port.login(cx, step).await
-    }))
+    // Core ENFORCES the deadline it hands the plugin: a plugin that never answers (a wedged bind,
+    // an IdP round-trip that hangs) is dropped at it, so it cannot hold one of the node's few
+    // permits for ever. Its caller gets the fixed outage refusal (503, retryable); the attempt is
+    // kept, since the plugin was entered.
+    let answer = tokio::time::timeout(
+        LOGIN_STEP_DEADLINE,
+        futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async move {
+            port.login(cx, step).await
+        })),
+    )
     .await;
     drop(permit);
+    let Ok(answer) = answer else {
+        crate::cold::auth::login::step_deadline_passed(method, op, LOGIN_STEP_DEADLINE);
+        return Err(LoginJudged::Plugin(LoginOutcome::Outage {
+            retry_after_secs: None,
+        }));
+    };
     match answer {
         Ok(Err(PortError::Call(CallError::Fault(_)))) | Err(_) => {
             let _ = finish_door_login(method, op, true, LoginOutcome::Reject);
