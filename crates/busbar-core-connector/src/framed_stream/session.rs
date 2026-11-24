@@ -1091,9 +1091,7 @@ impl TransportConn {
             .taken
             .map_or(bytes.len(), |n| usize::try_from(n).unwrap_or(usize::MAX))
             .min(bytes.len());
-        if self.input.accepted {
-            self.input.note(self.answers.acts.as_slice());
-        }
+        self.track(0);
         let left = &bytes[taken..];
         // No spin (designer 1, binding c): an input of which nothing is taken, twice in a row.
         if taken == 0 && !left.is_empty() {
@@ -1156,9 +1154,33 @@ impl TransportConn {
         Ended::Fault(reason)
     }
 
-    /// The WAKE_AT the framer asked for has passed.
+    /// The WAKE_AT the framer asked for has passed. Its answer states requests as an `ingest` answer
+    /// does, and they are followed alike (row 18 T2).
     pub fn timer(&mut self, now: Instant) -> Result<&mut Actions, Ended> {
-        self.call(Called::Timer, Call::Timer, now)
+        // A gathered turn keeps what came before this answer in the array: only this answer is new.
+        let from = if self.answers.gathering {
+            self.answers.acts.len()
+        } else {
+            0
+        };
+        self.call(Called::Timer, Call::Timer, now)?;
+        self.track(from);
+        Ok(&mut self.answers.acts)
+    }
+
+    /// Row 18: the requests an `ingest` or a `timer` answer states (heads, ends, resets,
+    /// NO_NEW_STREAMS), from `from` on in the session's array, followed on an accepted connection.
+    /// The framer taking no new stream while core holds its leftover closes the session after the
+    /// answers it owes.
+    fn track(&mut self, from: usize) {
+        if !self.input.accepted {
+            return;
+        }
+        self.input
+            .note(self.answers.acts.as_slice().get(from..).unwrap_or_default());
+        if self.input.no_new && self.input.held.is_some() {
+            self.input.closes_after = true;
+        }
     }
 
     /// Core sends `piece` on `stream`: exactly one of E_HEAD, E_BODY, E_TRAILERS, E_END, E_RESET or
