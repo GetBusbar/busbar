@@ -1808,10 +1808,6 @@ pub(crate) fn operations(
         let Some(row) = table.iter().find(|row| row.verb == name) else {
             continue;
         };
-
-        if !crate::verb::effect_bound(verb) {
-            continue;
-        }
         let Some(doc) = doc_for(verb, gen, req_gen) else {
             continue;
         };

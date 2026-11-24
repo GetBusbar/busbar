@@ -63,10 +63,6 @@ pub struct VerbRow {
     /// The scope `required_scope(method, path)` resolves to: every `GET`/`HEAD` and the two
     /// stateless dry-run POSTs are `ReadOnly`, everything else `Full`.
     pub scope: VerbScope,
-    /// Whether this build binds an effect to the verb. A new verb whose effect is not bound is NOT
-    /// SERVED: the mount hands it to the surface's own fallback (the unmounted `404`, no audit
-    /// row) and the generated document does not describe it.
-    pub bound: bool,
     /// The verb keeps its own `Idempotency-Key` semantics (ADMIN-API-1.6 6.3), so the router layer
     /// leaves the header to it: key mint and rotate, `adjust`, `plane-record-write`, `commit-upgrade`,
     /// `ledger/amend-rate-history`.
@@ -199,7 +195,6 @@ const fn row(
         name,
         class,
         scope,
-        bound: true,
         self_idempotent: matches!(
             verb,
             KernelVerb::PostKeys
@@ -510,11 +505,6 @@ pub fn verb_for(method: &str, path: &str) -> Option<KernelVerb> {
     admin_rows()
         .find(|r| r.method == method && r.path == path)
         .map(|r| r.verb)
-}
-
-#[must_use]
-pub fn effect_bound(verb: KernelVerb) -> bool {
-    row_of(verb).is_some_and(|r| r.bound)
 }
 
 #[must_use]
