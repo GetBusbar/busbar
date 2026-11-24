@@ -441,7 +441,6 @@ dependencies = [
  "busbar-contract",
  "busbar-kernel",
  "busbar-kernel-egress",
- "busbar-openapi-gen",
  "busbar-plugin-abi",
  "flate2",
  "hex",
@@ -729,10 +728,12 @@ dependencies = [
  "busbar-contract",
  "busbar-core-admin",
  "busbar-kernel",
+ "http-body-util",
  "jsonschema",
  "schemars",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

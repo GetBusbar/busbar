@@ -904,24 +904,11 @@ mod tests {
         assert!(restart_paths(&["/providers/example/timeout".to_owned()]).is_empty());
     }
 
-    #[cfg(feature = "openapi-schema")]
+    /// The body-parsing half: the request bodies the published schema accepts parse, and the ones it
+    /// refuses do not. The schema half is tools/openapi-gen's test of the same name (the generator
+    /// is a build-time tool, so this crate names it nowhere).
     #[test]
     fn document_mode_schema_and_generic_route_are_published() {
-        let schema = busbar_openapi_gen::openapi_doc();
-        let path = &schema["paths"]["/api/v1/admin/config/settings"];
-        let body = &path["put"]["requestBody"]["content"]
-            [busbar_contract::protocol::APPLICATION_JSON]["schema"];
-        assert!(body.to_string().contains("document_patch"));
-        assert!(body.to_string().contains("reset_document_paths"));
-        assert!(
-            busbar_openapi_gen::config_document_request_schema()["properties"]
-                .get("persist")
-                .is_none()
-        );
-        assert_eq!(body["oneOf"][0]["type"], "object");
-        assert_eq!(body["oneOf"][0]["additionalProperties"], false);
-        assert!(body["oneOf"][0].get("allOf").is_none());
-        let validator = jsonschema::validator_for(body).unwrap();
         let parses = |value: &serde_json::Value| {
             if value.get("document_patch").is_some() {
                 serde_json::from_value::<DocumentRequest>(value.clone()).is_ok()
@@ -938,7 +925,6 @@ mod tests {
             json!({"listen": null}),
             json!({"document_patch": {"set": {"/limits/request_body_max_bytes": 4096}}}),
         ] {
-            assert!(validator.is_valid(&good), "{good}");
             assert!(parses(&good), "{good}");
         }
         for bad in [
@@ -949,20 +935,8 @@ mod tests {
             json!({"document_patch": {}, "persist": false}),
             json!({"admin_require_mtls": "true"}),
         ] {
-            assert!(!validator.is_valid(&bad), "{bad}");
             assert!(!parses(&bad), "{bad}");
         }
-        // The rate card and fee are the plane block's (ROOT-TERM-CUT): the wire schema names
-        // neither (a stored overlay's are still read, and `put_config_settings` refuses a request
-        // naming one).
-        for retired in [json!({"per_request_fee": 42}), json!({"rate_card": {}})] {
-            assert!(!validator.is_valid(&retired), "{retired}");
-        }
-        assert!(
-            schema["components"]["schemas"]["ConfigSettingsView"]["properties"]
-                .get("configuration")
-                .is_some()
-        );
     }
 }
 
