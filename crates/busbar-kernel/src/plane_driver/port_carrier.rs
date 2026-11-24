@@ -448,6 +448,14 @@ impl CarrierSession {
             if exchange.cut && exchange.method.is_none() {
                 continue;
             }
+            // A datagram leg (UP_NEW on CARRIER_DATAGRAM, §12.13) is dialled through the media rendezvous and its
+            // bridge held under the exchange; it is never sent to a member.
+            if super::port_upstream::datagram_leg(&exchange) {
+                let answer =
+                    super::port_upstream::dial_leg(task, &exchange, resolver, effects).await?;
+                queue.extend(Self::apply(task, answer, ran, resolver, effects, books).await?);
+                continue;
+            }
             let lent = follow
                 .as_mut()
                 .filter(|_| id != 0 && !exchange.cut && !task.selected_attempts());
