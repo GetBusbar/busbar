@@ -1246,14 +1246,17 @@ async fn a_planted_open_class_divergence_goes_red() {
 async fn binding_the_node_keeps_every_confirmed_card_in_the_native_store() {
     use crate::root::kernel::RootHistory;
     use busbar_kernel::config::card::RateCardFields;
-    let card = |input| RateCardFields {
-        rate_card: Some(std::collections::BTreeMap::from([(
-            "gpt".into(),
-            busbar_kernel::config::RateEntryCfg {
-                input_utok: input,
-                ..Default::default()
-            },
-        )])),
+    let card = |input: f64| RateCardFields {
+        rate_card: Some(std::collections::BTreeMap::from([("gpt".into(), {
+            let input = busbar_kernel_ledger::cost::representable_nano_rate(input)
+                .expect("a whole number of nano-units");
+            busbar_kernel::config::RateEntryCfg::of([
+                (busbar_contract::records::UNIT_INPUT, input),
+                (busbar_contract::records::UNIT_OUTPUT, 0),
+                (busbar_contract::records::UNIT_CACHE_READ, 0),
+                (busbar_contract::records::UNIT_CACHE_WRITE, input),
+            ])
+        })])),
         ..Default::default()
     };
     let core = (crate::root::real_store::core()).await;

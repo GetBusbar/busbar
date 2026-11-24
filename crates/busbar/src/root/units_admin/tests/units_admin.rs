@@ -1865,10 +1865,12 @@ async fn answer_over_seeded_ledger(request: AdminRequest) -> AdminAnswer {
 
 fn one_lane_rates() -> std::collections::BTreeMap<String, busbar_kernel::config::RateEntryCfg> {
     crate::dist_root_install::install();
-    let mut entry = busbar_kernel::config::RateEntryCfg {
-        input_utok: 2.5,
-        ..Default::default()
-    };
+    let mut entry = busbar_kernel::config::RateEntryCfg::of([
+        (busbar_contract::records::UNIT_INPUT, 2500),
+        (busbar_contract::records::UNIT_OUTPUT, 0),
+        (busbar_contract::records::UNIT_CACHE_READ, 0),
+        (busbar_contract::records::UNIT_CACHE_WRITE, 2500),
+    ]);
     let plane = busbar_kernel::plane_driver::registry::plane_decl_for(
         busbar_kernel::plane_driver::dispatch::fallback_key(),
     )
@@ -1884,24 +1886,11 @@ fn one_lane_rates() -> std::collections::BTreeMap<String, busbar_kernel::config:
     std::collections::BTreeMap::from([("m".to_string(), entry)])
 }
 
-/// [`one_lane_rates`] as the llm plane's block writes it (ROOT-TERM-CUT): each tier rate an entry
-/// of `units:` at the identical figure (the cache write at the rate it prices at, the input's), the
-/// open classes kept.
+/// [`one_lane_rates`] as the llm plane's block writes it (ROOT-TERM-CUT): every class under `units:`
+/// at the identical figure.
 fn one_lane_plane_card() -> json::Value {
     let rates = one_lane_rates();
-    let entry = &rates["m"];
-    let mut units = entry.units.clone();
-    for (class, rate) in [
-        ("input", entry.input_utok),
-        ("output", entry.output_utok),
-        ("cache_read", entry.cache_read_utok),
-        ("cache_write", entry.cache_write_rate()),
-    ] {
-        units.insert(
-            class.to_owned(),
-            json::from_value(&json::json!(rate)).expect("an exact unit rate"),
-        );
-    }
+    let units = rates["m"].units.clone();
     json::json!({"m": {"units": units}})
 }
 
@@ -3589,33 +3578,66 @@ fn a_full_card_history() -> crate::root::kernel::RootHistory {
         Some([
             (
                 "gpt",
-                busbar_contract::billing::RawTierRates {
-                    input: busbar_kernel_ledger::cost::representable_nano_rate(2.0),
-                    output: busbar_kernel_ledger::cost::representable_nano_rate(8.0),
-                    cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.5),
-                    cache_write: busbar_kernel_ledger::cost::representable_nano_rate(2.5),
-                }
-                .units(),
+                [
+                    (
+                        busbar_contract::records::UNIT_INPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(2.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_OUTPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(8.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_READ,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.5),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_WRITE,
+                        busbar_kernel_ledger::cost::representable_nano_rate(2.5),
+                    ),
+                ],
             ),
             (
                 "claude",
-                busbar_contract::billing::RawTierRates {
-                    input: busbar_kernel_ledger::cost::representable_nano_rate(3.0),
-                    output: busbar_kernel_ledger::cost::representable_nano_rate(15.0),
-                    cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.3),
-                    cache_write: busbar_kernel_ledger::cost::representable_nano_rate(3.75),
-                }
-                .units(),
+                [
+                    (
+                        busbar_contract::records::UNIT_INPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(3.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_OUTPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(15.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_READ,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.3),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_WRITE,
+                        busbar_kernel_ledger::cost::representable_nano_rate(3.75),
+                    ),
+                ],
             ),
             (
                 "plane-b\u{1f}search",
-                busbar_contract::billing::RawTierRates {
-                    input: busbar_kernel_ledger::cost::representable_nano_rate(5.0),
-                    output: busbar_kernel_ledger::cost::representable_nano_rate(6.0),
-                    cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                    cache_write: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                }
-                .units(),
+                [
+                    (
+                        busbar_contract::records::UNIT_INPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(5.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_OUTPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(6.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_READ,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_WRITE,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                ],
             ),
         ]),
         3,
@@ -5077,13 +5099,12 @@ fn a_plane_card_history(fee: i64) -> crate::root::kernel::RootHistory {
     let card = busbar_kernel_ledger::cost::RateCard::from_config(
         Some([(
             "llm\u{1f}m",
-            busbar_contract::billing::RawTierRates {
-                input: nanos(2.0),
-                output: nanos(8.0),
-                cache_read: nanos(0.5),
-                cache_write: nanos(2.5),
-            }
-            .units(),
+            [
+                (busbar_contract::records::UNIT_INPUT, nanos(2.0)),
+                (busbar_contract::records::UNIT_OUTPUT, nanos(8.0)),
+                (busbar_contract::records::UNIT_CACHE_READ, nanos(0.5)),
+                (busbar_contract::records::UNIT_CACHE_WRITE, nanos(2.5)),
+            ],
         )]),
         0,
     )

@@ -176,9 +176,7 @@ async fn get_group_usage_reads_the_store_off_the_async_worker() {
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
-            input_utok: 10.0, output_utok: 10.0, ..Default::default()
-        })])},
+        "pools": {"rate_card": BTreeMap::from([("m", super::admin_usage_history::token_entry(10_000, 10_000, 0, 10_000))])},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -258,9 +256,7 @@ async fn usage_read_store_failure_logs_the_real_error() {
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
-            input_utok: 10.0, output_utok: 10.0, ..Default::default()
-        })])},
+        "pools": {"rate_card": BTreeMap::from([("m", super::admin_usage_history::token_entry(10_000, 10_000, 0, 10_000))])},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
