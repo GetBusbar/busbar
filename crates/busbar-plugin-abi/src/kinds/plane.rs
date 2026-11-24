@@ -54,8 +54,8 @@ crate::kind! {
         pub struct Target<'a> {
             pub attempt: u32,
             pub flags: u32,
-            pub dialect: crate::types::Str<'a>,
-            pub model: crate::types::Str<'a>,
+            pub protocol: crate::types::Str<'a>,
+            pub member: crate::types::Str<'a>,
             pub base_path: crate::types::Str<'a>,
             pub upstream: crate::types::Str<'a>,
             pub provider: crate::types::Str<'a>,
@@ -132,10 +132,25 @@ crate::kind! {
         }
         /// A message on any exchange (client side 0, an upstream exchange, or a rendezvous exchange), on
         /// `stream` (0 for single-stream carriers; media/data-channel id for rendezvous). Tail = payload.
+        /// 1.6 growth (media sessions): on a media stream of a rendezvous exchange of a D_ROUTE_MEDIA route (one
+        /// whose STREAM_KIND said SK_MEDIA) flags may hold MSG_FLUSH (alone, tail empty) or MSG_PACED (with
+        /// MSG_TEXT or MSG_BINARY, never MSG_ASK); either anywhere else is FAULT BadRecords. An empty tail
+        /// without MSG_FLUSH is no message and stays refused.
         pub struct ExMsg {
             pub exchange: u32,
             pub flags: u32,
             pub stream: u64,
+        }
+        /// 1.6 growth (media sessions), core-written: what one stream of a rendezvous exchange is, stated once
+        /// per stream, only on a route that states D_ROUTE_MEDIA. Before the stream's first message core
+        /// delivers exactly one P_HEAD piece for it whose bytes are the stream's U64Rec, then one STREAM_KIND
+        /// record, then the transport's own head pairs (PAIR*) unchanged. kind = SK_MEDIA or SK_CHANNEL; line =
+        /// the stream's index in the opening's order (media and channels counted together, from 0); tail = the
+        /// opening's own word for it (the media kind for SK_MEDIA, the channel label for SK_CHANNEL). A message
+        /// on a stream with no such head is never delivered. A plane routes by this record alone.
+        pub struct StreamKindRec {
+            pub kind: u32,
+            pub line: u32,
         }
         /// Tail = key. LK_PREFIX: list up to `limit` keys with that prefix. LK_CALLER: key is scoped to the
         /// request's verified subject (core adds the scope; the plane never sees it). Round 12, LK_CHAIN (not
@@ -521,6 +536,14 @@ crate::kind! {
             pub route: u32,
             pub class: u32,
         }
+        /// 1.6 growth (media sessions), D_ROUTE_MEDIA: the D_ROUTE id that opens media sessions, the most
+        /// RV_ACCEPT one session on it may state (`accepts`, 1..=1), and MS_* flags. `_r` = 0.
+        pub struct RouteMediaRec {
+            pub route: u32,
+            pub accepts: u32,
+            pub flags: u32,
+            pub _r: u32,
+        }
         /// 1.6 growth, HS_ROUTE (nested in D_HEAD_SPAN): a declared route the head rule is read on, and
         /// `own` = 1 when the rule's decision there is the route's own D_ROUTE_SPAN (0: the rule's HS_SPAN).
         pub struct HeadRouteRec {
@@ -548,8 +571,8 @@ crate::kind! {
         /// "How is this member set doing now?" for the plane's admin views (beside TRUST_STATE). Tail = the set
         /// name (UTF-8, 1..=128 bytes), a member set of this instance's own block. Allowed in `request` and `piece`
         /// answers only (BadRecords elsewhere); a DATA unit's answer may not state it. Answered by
-        /// the core-built answer below, in intent order.
-        pub struct PoolRec {
+        /// the core-built answer below (MemberSetAns, P_SET), in intent order.
+        pub struct MemberSetRec {
             pub check: u32,
             pub _r: u32,
         }
@@ -558,7 +581,7 @@ crate::kind! {
         /// core cannot read the set's health here), every count 0 when refused. usable = 1 when any member can take
         /// a call now, else 0; inflight = the calls now running on its members (sum); trip_count = its members'
         /// breaker trips (sum). No tail: the plane never learns a member's own state.
-        pub struct PoolAns {
+        pub struct MemberSetAns {
             pub check: u32,
             pub status: u32,
             pub usable: u32,
@@ -713,7 +736,7 @@ crate::kind! {
             D_ROUTE = 0x0180;
             D_TICK_S = 0x0182;
             D_USAGE_CLASS = 0x0183;
-            /// Unique attempt-owned subset of D_USAGE_CLASS; every UNIT_TOKENS class must be included.
+            /// Unique attempt-owned subset of D_USAGE_CLASS: the classes the attempt reports cumulatively.
             /// Physical token quantities must be producer-normalized and disjoint; no semantic dedup in core.
             D_ATTEMPT_CLASS = 0x0198;
             D_PROVIDER_SCHEMA = 0x0185;
@@ -776,9 +799,14 @@ crate::kind! {
             RESOURCE_GROUP = 0x017B;
             RESOURCE_PROTOCOL = 0x017C;
             RESOURCE_UPSTREAM_NAME = 0x017D;
-            /// The member-set health intent (its record + the set name) and its core-built answer (flag below).
-            POOL_HEALTH = 0x0174;
-            POOL_HEALTH_ANS = 0x0175;
+            /// 1.6 growth (media sessions), core-built: StreamKindRec + the opening's word, the first record after
+            /// the stream's U64Rec in a rendezvous stream's one P_HEAD piece on a D_ROUTE_MEDIA route. Never in
+            /// an answer.
+            STREAM_KIND = 0x017E;
+            /// The member-set health intent (MemberSetRec + the set name) and its core-built answer (MemberSetAns,
+            /// flag P_SET).
+            MEMBER_SET_HEALTH = 0x0174;
+            MEMBER_SET_HEALTH_ANS = 0x0175;
             /// A1 open request body (plane 1.0, additive): an empty record, allowed only in exchange 0's `upstream`
             /// answer of a message session whose far-end carrier has no messages (not a message carrier); anywhere
             /// else FAULT BadRecords. Core opens that exchange's body and does not end it: the head states no
@@ -977,6 +1005,40 @@ crate::kind! {
             /// carries no permission: every ledgered unit can be priced, limited and budgeted. Core reads no word
             /// of a name. Absent: the plane declares no sum. A describe written without it still loads.
             D_UNIT_SUM = 0x01C8;
+            /// 1.6 growth (media sessions, a declared plane capability), describe: RouteMediaRec, no tail, at
+            /// most one per D_ROUTE id (a declared route). The route opens media sessions: a session on it may
+            /// state RENDEZVOUS RV_ACCEPT at most `accepts` times (1..=1), and RV_REMOTE only with MS_REMOTE,
+            /// after an accept, for an exchange opened CARRIER_DATAGRAM whose opening is `mirror` = that accepted
+            /// client exchange. MS_MIRROR_ONLY: the route's datagram legs open by `mirror` only, never by
+            /// `media`/`channel` lines. MS_REMOTE needs MS_MIRROR_ONLY; any other flag bit, `accepts` outside
+            /// 1..=1 or `_r` != 0 is DescribeInvalid (`describe.route_media`). A route without the item states no
+            /// RENDEZVOUS (default closed), and core states STREAM_KIND only on a route with it.
+            D_ROUTE_MEDIA = 0x01C9;
+            /// 1.6 wave 2 (SECURITY, Z2-16), describe, additive, at most 64: one client head field name this plane
+            /// reads. Body: TEXT, a lowercase exact name `[a-z0-9-]{1,128}`, or such a name with exactly one `*` as its
+            /// last byte (a prefix; at least one byte before it). No duplicate (`head_read_ok`). Core lends the plane
+            /// a client head field only if it matches an item here. A plane that states none is lent no client head
+            /// field (fail closed); a field that is also a declared credential carrier is never lent, whatever is
+            /// stated. A bad body, a 65th item or a duplicate is DescribeInvalid (`describe.head_read`).
+            D_HEAD_READ = 0x01CA;
+            /// 1.6 wave 2 (SECURITY + money, RETRO-ISSUE-GATE G2), describe, additive: U32Rec (value = a declared
+            /// route's id, _r = 0), no tail, at most once per route. The route's units ISSUE: each may ask core to
+            /// issue a credential (I_ISSUE_FOR_RESOURCE). For a unit of such a route core judges, BEFORE money and
+            /// before any dial, that the caller issues as itself (the route has a ticket desk; the identity is not
+            /// ticket-admitted, not anonymous, not delegated) and reserves one ticket-quota place (released if no
+            /// issue): a refusal is pre-money, audited, nothing dialled, nothing billed. An issue on a route that does
+            /// not state the item is refused (reason undeclared_route). The route must be a data route (no ROUTE_*
+            /// class bit) whose caller class is CALLER_HOLDER; an undeclared route, another class, a second item for
+            /// one route or `_r` != 0 is DescribeInvalid (`describe.route_issues`). Absent: no route of the plane
+            /// issues.
+            D_ROUTE_ISSUES = 0x01CB;
+            /// 1.6 wave 2 (SECURITY, Z2-16 step 2), describe, additive, at most 16: one head field the plane's upstream
+            /// protocol carries a credential in. Body: TEXT, a lowercase exact name `[a-z0-9-]{1,128}` (no prefix), no
+            /// duplicate (`upstream_carrier_ok`). Core unions the names into its declared carrier set: such a field is
+            /// never lent to a plane, never labelled, never seen by a hook, whatever a D_HEAD_READ prefix states. A bad
+            /// body, a 17th item or a duplicate is DescribeInvalid (`describe.upstream_carrier`). Absent: the plane
+            /// declares no upstream carrier.
+            D_UPSTREAM_CARRIER = 0x01CC;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1142,6 +1204,18 @@ crate::kind! {
             MSG_BINARY: u32 = 2;
             MSG_FIN: u32 = 4;
             MSG_ASK: u32 = 8;
+        /// 1.6 growth (media sessions): MSG_FLUSH (EX_MSG on a media stream of a rendezvous exchange only,
+        /// alone, tail empty; anywhere else FAULT): discard what is queued and not yet sent on this stream.
+        /// Core hands it to the transport as `emit(stream, E_FLUSH)` only toward an image that stated D_FLUSH.
+            MSG_FLUSH: u32 = 16;
+        /// 1.6 growth (media sessions): MSG_PACED (EX_MSG on a media stream of a rendezvous exchange only, with
+        /// MSG_TEXT or MSG_BINARY, never MSG_ASK or MSG_FLUSH; anywhere else FAULT): this frame was produced
+        /// ahead of its media clock, send it at its media time. Core hands it on as E_PACED beside E_BODY only
+        /// toward an image that stated D_PACED. Without it a frame leaves at once.
+            MSG_PACED: u32 = 32;
+        /// 1.6 growth (media sessions): StreamKindRec.kind.
+            SK_MEDIA: u32 = 1;
+            SK_CHANNEL: u32 = 2;
             LK_PREFIX: u32 = 1;
             LK_CALLER: u32 = 2;
             LK_CHAIN: u32 = 4;
@@ -1157,7 +1231,8 @@ crate::kind! {
             SRC_ESTIMATED: u32 = 2;
             SRC_FLOOR: u32 = 3;
             UNIT_COUNT: u32 = 1;
-            UNIT_TOKENS: u32 = 2;
+        /// 2 was UNIT_TOKENS: retired. A plane states every counted class as UNIT_COUNT and names a total of some of
+        /// them with D_UNIT_SUM; a describe stating unit 2 is refused. Never reused.
             UNIT_BYTES: u32 = 3;
             UNIT_MILLISECONDS: u32 = 4;
             UNIT_CHARACTERS: u32 = 5;
@@ -1192,15 +1267,17 @@ crate::kind! {
         /// Round 13: W_AFFINITY (FACT_TEXT, ≤ 256 bytes) = the sticky-routing key the plane derived from the
         /// request body in its protocol, stated only when the request has RQ_AFFINITY.
         /// Core's walk prefers one stable member per key (the kept far_end.rs:260 rule, §8.6 affinity below).
-            W_MODEL: u32 = 0x100;
             W_STREAM: u32 = 0x101;
             W_CAPABILITY: u32 = 0x102;
-            W_MAX_TOKENS: u32 = 0x103;
+        /// 0x100 was W_MODEL: retired (the requested member is W_MEMBER 0x106), never reused.
+        /// 0x103 was W_MAX_TOKENS: retired (nothing read it). A request cap is a projection field the plane states under
+        /// its own name (`PROJECT_FIELD`); the number is never reused and core reads no want of it.
+            RETIRED_VALUES: &[(&str, u32)] = &[("W_MODEL", 0x100), ("W_MAX_TOKENS", 0x103), ("UNIT_TOKENS", 2)];
             W_UPSTREAM: u32 = 0x104;
             W_AFFINITY: u32 = 0x105;
         /// protocol facts. 0x201..=0x205 and 0x20A (round 2's token counts and F_REQUESTS) are retired: usage is
         /// USAGE records now. F_PROBE_OK: `end` of a probe session, 1 = the member answered correctly.
-            F_MODEL: u32 = 0x200;
+            F_MEMBER: u32 = 0x200;
             F_TASK_ID: u32 = 0x206;
             F_TOOL: u32 = 0x207;
             F_UPSTREAM_REQUEST_ID: u32 = 0x208;
@@ -1312,12 +1389,17 @@ crate::kind! {
         /// 1.6.0: PUBLIC = the route reads no credential; a presented one is ignored, never verified
         /// (only on a route that judges no scope and moves no money).
             CALLER_PUBLIC: u32 = 4;
+        /// 1.6 growth (media sessions), RouteMediaRec.flags: MS_REMOTE = the route's session may state RV_REMOTE
+        /// for the datagram leg that mirrors its accepted offer; MS_MIRROR_ONLY = its datagram legs open by
+        /// `mirror` only.
+            MS_REMOTE: u32 = 1;
+            MS_MIRROR_ONLY: u32 = 2;
         /// 1.6 growth, IssueRec.flags, the record bound and the FROM_CORE flag carrying I_ISSUED*.
             ISSUE_ONCE: u32 = 1;
             MAX_ISSUED_RECORD: u64 = 65_536;
             P_ISSUED: u32 = 0x400_0000;
-        /// The FROM_CORE flag carrying the member-set health answers, in intent order.
-            P_POOL: u32 = 0x800_0000;
+        /// The FROM_CORE flag carrying the member-set health answers (MEMBER_SET_HEALTH_ANS), in intent order.
+            P_SET: u32 = 0x800_0000;
         /// 1.6 growth, the one generic "core ends a held unit with a reason" signal (SESSION-BUDGET-CUT,
         /// SESSION-DRAIN), FROM_CORE, exchange 0, sent only to an image that stated D_ENDING and only on a live
         /// session (a SESSION or STREAM unit) core is about to end by its own decision. bytes = one EndingRec
@@ -1485,6 +1567,43 @@ crate::kind! {
         sync fn channel(&self, h: &Host, s: &mut Session, target: &Target<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, s, target, out); Err(crate::fail::Fail::unsupported()) }
 
         extras {
+            /// Whether `name` is one D_HEAD_READ body: `[a-z0-9-]{1,128}`, or the same ending in one `*` (a prefix,
+            /// at least one byte before it).
+            pub fn head_read_ok(name: &str) -> bool {
+                let b = name.as_bytes();
+                let stem = b.strip_suffix(b"*").unwrap_or(b);
+                (1..=128).contains(&stem.len())
+                    && stem
+                        .iter()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+            }
+
+            /// States one D_HEAD_READ item: a client head field this plane reads (see the tag).
+            pub fn head_read(d: &mut crate::plugin::Describe<'_>, name: &str) {
+                d.item(tag::D_HEAD_READ, name.as_bytes());
+            }
+
+            /// Whether `name` is one D_UPSTREAM_CARRIER body: a lowercase exact head field name `[a-z0-9-]{1,128}`.
+            pub fn upstream_carrier_ok(name: &str) -> bool {
+                (1..=128).contains(&name.len())
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            }
+
+            /// States one D_UPSTREAM_CARRIER item: a head field the plane's upstream protocol carries a credential
+            /// in (see the tag).
+            pub fn upstream_carrier(d: &mut crate::plugin::Describe<'_>, name: &str) {
+                d.item(tag::D_UPSTREAM_CARRIER, name.as_bytes());
+            }
+
+            /// States one D_ROUTE_ISSUES item: the units of declared route `route` issue a credential (see the tag).
+            pub fn route_issues(d: &mut crate::plugin::Describe<'_>, route: u32) {
+                let mut body = [0u8; 8];
+                body[..4].copy_from_slice(&route.to_le_bytes());
+                d.item(tag::D_ROUTE_ISSUES, &body);
+            }
+
             /// Optional, self-described config shape at D_CALLER_UPSTREAMS_PATH. An agreeing host
             /// that knows this bit writes caller_upstreams and token_exchange_upstreams arrays in
             /// one object. An agreeing host that ignores it writes the original caller-name array.

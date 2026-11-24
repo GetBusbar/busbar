@@ -443,6 +443,31 @@ fn the_fold_never_emits_the_overlays_own_hook_keys() {
     }
 }
 
+/// A 1.5.5 overlay names signals by their 1.5.5 words: `response_tokens_out` (retired in 2.0) is
+/// still dropped with its warning once the word is 1.6.0's `response_units_out`, `requested_model`
+/// is kept as `requested_member`, and the removed `request_tool_count` is dropped with a note.
+#[test]
+fn a_1_5_5_signal_word_is_read_as_its_1_6_0_word_before_the_retired_check() {
+    let scratch = Scratch::new();
+    let overlay = r#"{"hooks": {"h": {"kind": "tap", "module": "x",
+        "signals": ["requested_model", "response_tokens_out", "request_tool_count", "latency_ms"]}}}"#;
+    let plan = fold(&scratch, "listen: 0.0.0.0:8080\n", overlay).unwrap();
+    let planned = tree(plan.planned());
+    assert_eq!(
+        names(at(&planned, &["hooks", "h", "signals"])),
+        ["requested_member", "latency_ms"]
+    );
+    let report = plan.report().join("\n");
+    assert!(
+        report.contains("hook `h`") && report.contains("request_tool_count"),
+        "{report}"
+    );
+    assert!(
+        report.contains("response_units_out") || report.contains("retired"),
+        "{report}"
+    );
+}
+
 /// With no plane declaring the 1.5.5 names there is no block that held a global hook list: the hook
 /// definitions still fold, the attachment is dropped, and the report says so.
 #[test]

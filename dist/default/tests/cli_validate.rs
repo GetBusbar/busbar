@@ -632,7 +632,7 @@ fn validate_accepts_root_pools_named_after_a_reserved_sub_key_as_1_5_5_did() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// One `context_max` per model across pools (BUSBAR-3102) is the llm plane's check over its own block
+/// One `context_max` per model across pools (BUSBAR-busbar-plane-models-3102) is the llm plane's check over its own block
 /// (plane-llm `pools_block::the_plane_refuses_what_core_refused`); core's group grammar no longer
 /// states it (E08). `--validate` runs the plane's check, so the operator still gets the refusal, and an
 /// identical or an absent window is no conflict (NEEDS 925: no plane-llm case holds those two).
@@ -2085,10 +2085,10 @@ fn door_dialect() -> String {
         .nth(1)
         .and_then(|rest| rest.split(". ").next())
         .unwrap_or_else(|| panic!("the refusal names the dialects the plane speaks: {stderr}"));
-    let mut dialects: Vec<&str> = spoken.split(',').map(str::trim).collect();
-    dialects.sort();
+    let mut protocols: Vec<&str> = spoken.split(',').map(str::trim).collect();
+    protocols.sort();
     assert_eq!(
-        dialects,
+        protocols,
         ["gemini-decisions", "jev", "nanojev", "openai-decisions"],
         "the plane's four dialects: {stderr}"
     );

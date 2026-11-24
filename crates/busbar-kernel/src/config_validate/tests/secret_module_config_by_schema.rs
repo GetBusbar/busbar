@@ -34,6 +34,10 @@ impl SecretAxis for Stub {
         self.linked && module == MODULE
     }
 
+    fn resolves_offline(&self, module: &str) -> bool {
+        self.linked && module == MODULE
+    }
+
     fn shared(&self, module: &str) -> Result<std::sync::Arc<dyn SecretCalls>, String> {
         Err(format!("the stub opens no instance of '{module}'"))
     }

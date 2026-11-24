@@ -1,0 +1,40 @@
+# CORE'S VALUE MOVES, 1.5.5 -> 1.6.0 (the BREAKING-RELEASE rule): every VALUE core itself named under a
+# 1.5.5 spelling (a hook signal, an export stream or field, an outbound auth style word) and names
+# correctly in 1.6.0, rewritten ONCE by the migrator at upgrade. This file is the only place the 1.5.5
+# spellings of these values live: no Rust source, no serde alias, no runtime fallback. Embedded by
+# crates/busbar-migrate/src/value_moves.rs (include_str!) and parsed strictly: a malformed row fails the
+# crate's tests and refuses the upgrade at runtime; a row is never skipped. The key-moves file renames
+# KEYS; this one rewrites what a key HOLDS.
+#
+# ROW: five fields separated by one TAB each, no empty field, no other whitespace:
+#   surface  path  old  new  note
+# - surface: `config` (a value in config.yaml).
+# - path: the dotted path from the document root to the LIST or SCALAR that holds the value (`*` is
+#   every key of a mapping at that level). A list has each element equal to `old` replaced by `new`
+#   in place (position and the rest of the list kept; if `new` is already in the list the `old`
+#   element is removed, so no duplicate is written); a scalar equal to `old` is replaced by `new`.
+#   A value already new, or any other value, is left untouched: the move is idempotent.
+# - old: the 1.5.5 word. new: the 1.6.0 word, or `-` when 1.6.0 has no such value: the element (or
+#   the key holding a scalar `old`) is removed and the upgrade notes say so.
+# - one (surface, path, old) per file; within one path no `new` is listed twice and no `new` is
+#   another row's `old` (no chain).
+# - note: free text for the upgrade notes.
+#
+# SOURCE: the wire-rename table (hook-signal, export-stream, export-field) and the outbound style
+# table of ABI wave 2, published in docs/migration-1.6.md.
+config	hooks.*.signals	requested_model	requested_member	hook signal renamed (kind-generic member wording)
+config	hooks.*.signals	response_tokens_out	response_units_out	hook signal renamed (kind-generic units wording)
+config	hooks.*.signals	request_tool_count	-	hook signal removed, so this hook's policy input is GONE and the operator must act: a plane states a count of its own definitions as its own projection field, and this hook must read that instead
+config	export.*.streams	decisions	routing	export stream renamed
+config	export.*.streams	prompts	request_content	export stream renamed
+config	export.*.streams	completions	response_content	export stream renamed
+config	export.*.fields	pool	member_set	export field renamed
+config	export.*.fields	model_requested	member_requested	export field renamed
+config	export.*.fields	model_served	member_served	export field renamed
+config	export.*.fields	model	member	export field renamed
+config	export.*.fields	tokens_in	units_in	export field renamed
+config	export.*.fields	tokens_out	units_out	export field renamed
+config	export.*.fields	messages	request_items	export field renamed
+config	export.*.fields	finish_reason	end_reason	export field renamed
+config	auth.*.style	oauth-token-exchange	token-exchange	outbound auth style word renamed
+config	auth.*.style	oauth-connection	caller-connection	outbound auth style word renamed

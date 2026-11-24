@@ -34,6 +34,9 @@ impl SecretAxis for StaleAxis {
     fn linked(&self, _module: &str) -> bool {
         false
     }
+    fn resolves_offline(&self, _module: &str) -> bool {
+        false
+    }
     fn shared(&self, module: &str) -> Result<Arc<dyn SecretCalls>, String> {
         Err(format!("no linked module {module}"))
     }

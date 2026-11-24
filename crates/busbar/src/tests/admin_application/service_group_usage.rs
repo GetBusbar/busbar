@@ -19,7 +19,7 @@ struct GroupUsageRead {
 #[derive(Debug, serde::Deserialize)]
 struct GroupBucketRead {
     window: String,
-    #[serde(rename = "pool")]
+    #[serde(rename = "member_set")]
     scope: Option<String>,
     requests: u64,
     tokens: u64,

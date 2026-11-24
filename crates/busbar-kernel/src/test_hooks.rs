@@ -172,9 +172,25 @@ pub fn bind_metric_words_plane() {
 }
 
 /// Bind the `METRIC_WORDS_PLANE` row under the key `plane` as the process's only registered plane.
+/// A series' member set label is the word of the plane its `plane` label names, so a test whose
+/// series name a plane binds the row under that name. Each key's row is made once and reused, so a
+/// test that binds once per registered series does not leak one row per call.
 pub fn bind_metric_words_plane_as(plane: &'static str) {
-    let row: &'static crate::plane_driver::registry::PlaneDecl =
-        Box::leak(Box::new(metric_words_decl(plane)));
+    use crate::plane_driver::registry::PlaneDecl;
+    static ROWS: std::sync::Mutex<Vec<&'static PlaneDecl>> = std::sync::Mutex::new(Vec::new());
+    let row = {
+        let mut rows = ROWS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match rows.iter().find(|row| row.key == plane) {
+            Some(row) => *row,
+            None => {
+                let row: &'static PlaneDecl = Box::leak(Box::new(metric_words_decl(plane)));
+                rows.push(row);
+                row
+            }
+        }
+    };
     crate::plane_driver::registry::publish_planes(&[row]);
 }
 

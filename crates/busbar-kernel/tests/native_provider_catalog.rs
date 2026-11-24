@@ -35,7 +35,18 @@ fn read_model(source: &str) -> Result<MemberCfg, Vec<String>> {
 
 #[test]
 fn configured_model_accepts_its_adopted_dialect_override() {
-    for key in ["protocol", "dialect"] {
+    // ZW-131: `protocol` is the one member key; 1.5.5 had no member-level dialect key, so the
+    // pre-release alias `dialect` is refused as an unknown key.
+    let refused = read_model("provider: deployment\ndialect: second-dialect\n")
+        .expect_err("`dialect` is no member key");
+    assert!(
+        refused
+            .iter()
+            .any(|why| why.contains("unknown field `dialect`")),
+        "{refused:?}"
+    );
+    {
+        let key = "protocol";
         let source =
             format!("provider: deployment\nupstream_model: wire-model\n{key}: second-dialect\n");
         let model =
@@ -105,7 +116,8 @@ fn selected_resource_is_shared_by_actual_direct_and_pool_targets() {
 fn a_member_naming_provider_speaks_its_entrys_protocol_alone() {
     let planes = [plane("chat", &["wire-a", "wire-b"], SCHEMA)];
     let member = "    m1:\n      provider: p\n";
-    for key in ["protocol", "dialect"] {
+    {
+        let key = "protocol";
         let equal = DEPLOY.replace(member, &format!("{member}      {key}: wire-a\n"));
         let result = resolved(CATALOG, &equal, &planes);
         let plan = &result.catalogs["chat"];
@@ -149,11 +161,11 @@ const CATALOG: &str = "p:\n  protocol: wire-a\n  base_url: https://upstream.exam
 const DEPLOY: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\npools:\n  models:\n    m0:\n      provider: p\n      upstream_model: wire-model-a\n      max_concurrent: 2\n      max_requests: 19\n      default_max_tokens: 23\n      reasoning: true\n      prompt_caching: false\n    m1:\n      provider: p\n      upstream_model: wire-model-b\n  fast:\n    members: [{model: m0, reasoning: false, context_max: 1000}, m1]\n    weights: {m0: 7}\n    tier: standard\n    attempt_timeout_ms: 41\n  slow:\n    members: [m0]\n    upstream_credentials: passthrough\n    attempt_timeout_ms: 99\n";
 const SCHEMA: &str = r#"{"type":"object","properties":{"required_option":{"type":"string"},"capabilities":{"type":"array","items":{"type":"object","properties":{"models":{"type":"array","items":{"type":"string"}},"enabled":{"type":"boolean"}},"required":["models"],"additionalProperties":false}}},"required":["required_option"],"additionalProperties":false}"#;
 
-fn plane(instance: &str, dialects: &[&str], schema: &str) -> ProviderPlane {
+fn plane(instance: &str, protocols: &[&str], schema: &str) -> ProviderPlane {
     ProviderPlane {
         instance: instance.into(),
         image: format!("image-{instance}"),
-        protocols: dialects.iter().map(|d| (*d).to_owned()).collect(),
+        protocols: protocols.iter().map(|d| (*d).to_owned()).collect(),
         schema: schema.into(),
         member_paths: vec!["/models/*".into()],
         group_paths: vec!["/*".into()],

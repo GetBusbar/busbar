@@ -30,6 +30,11 @@ crate::kind! {
             /// "pattern":"^[^=\\u0000]*[^=\\u0000\\s][^=\\u0000]*$"}}}`; secret-file: `path` with
             /// `"pattern":"^/[^\\u0000]*$"` (absolute, no NUL), exactly today's `check` rules.
             D_REF_SCHEMA = 0x0181;
+            /// 1.6 wave 2, describe: empty body, at most one. This image resolves a reference with no operator
+            /// instance settings and no network (one process-shared instance); core may resolve its references at
+            /// --validate and config time. Only an image compiled into the signed shipped binary may state it; a
+            /// dropped-in image stating it is refused at admission (`DescribeInvalid`, `describe.resolves_offline`).
+            D_RESOLVES_OFFLINE = 0x0182;
         }
         consts {
             REQUIRED: u64 = 0b1;
@@ -51,6 +56,13 @@ crate::kind! {
         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
 
         extras {
+            /// States D_RESOLVES_OFFLINE (empty body): this image resolves with no operator instance settings and
+            /// no network, so core may resolve its references at `--validate` and config time. Only a compiled-in
+            /// image may state it; a dropped-in one is refused at admission.
+            pub fn resolves_offline(d: &mut crate::plugin::Describe<'_>) {
+                d.item(tag::D_RESOLVES_OFFLINE, &[]);
+            }
+
             /// Declares one secret-reference shorthand (D_SUGAR: SugarRec + word, key, shown, names), over
             /// `Describe::item` (IF §8.2).
             pub fn sugar(

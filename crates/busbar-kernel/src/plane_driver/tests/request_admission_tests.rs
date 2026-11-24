@@ -417,6 +417,7 @@ fn a_member_scope_is_no_pool_grant_on_the_catalog_seat() {
 
 #[test]
 fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
+    crate::tests::bind_llm_plane();
     use crate::config::groups::GroupCfg;
     use crate::governance::{AdmissionViewUnavailable, GovState};
     use crate::plane_driver::{EndPost, PlaneMoney, UnitEnd};

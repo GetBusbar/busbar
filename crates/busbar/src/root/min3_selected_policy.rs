@@ -75,7 +75,7 @@ pub(crate) fn capture(
             .described(&instance.identity)
             .filter(|one| one.kind == KindCode::Plane)
             .ok_or("selected policy plane has no admitted image description")?;
-        let supported = supports_tokens(&described)?;
+        let supported = supports_attempt_usage(&described)?;
         if admitted
             .insert(
                 instance.name.as_str(),
@@ -153,8 +153,10 @@ fn registration_targets(
 }
 
 /// Reuse the loader's exact declaration decoder over retained admitted describe records.
-/// A fact bit without physical token classes is not a selected token-accounting capability.
-fn supports_tokens(described: &busbar_plugin_loader::instance::Described) -> Result<bool, String> {
+/// A fact bit without declared attempt classes is not a selected attempt-accounting capability.
+fn supports_attempt_usage(
+    described: &busbar_plugin_loader::instance::Described,
+) -> Result<bool, String> {
     let mut frame = Reply::new();
     for (tag, body) in &described.items {
         frame
@@ -167,11 +169,7 @@ fn supports_tokens(described: &busbar_plugin_loader::instance::Described) -> Res
         described.facts,
     )
     .map_err(|error| format!("selected policy image description: {}", error.0))?;
-    Ok(described.facts & p::FB_ATTEMPT_USAGE != 0
-        && plane
-            .usage_classes
-            .iter()
-            .any(|class| class.unit == p::UNIT_TOKENS))
+    Ok(described.facts & p::FB_ATTEMPT_USAGE != 0 && !plane.attempt_classes.is_empty())
 }
 
 #[cfg(test)]
