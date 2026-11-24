@@ -849,6 +849,22 @@ async fn removed_then_reselected(
         .unwrap();
     let report = unit();
     assert!(gov.finish_unit_checkpoint(report.clone()));
+    // A live terminal keeps custody until its fixed audit line is durable: the first flush lands
+    // the widgets once and holds the checkpoint; sealing the line lets the next flush remove it.
+    assert!(
+        gov.flush_unit_checkpoints().await.is_err(),
+        "raw ACK cannot retire custody before the fixed audit line"
+    );
+    let pending = unit_checkpoint_sink(&book)
+        .replay()
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    unit_checkpoint_sink(&book)
+        .recover_audit(&pending)
+        .await
+        .unwrap();
     gov.flush_unit_checkpoints().await.unwrap();
     let originals = recorder.intents.lock().unwrap().clone();
     assert!(!originals.is_empty(), "the terminal made ledger operations");
