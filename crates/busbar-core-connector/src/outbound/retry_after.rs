@@ -142,6 +142,23 @@ mod tests {
     }
 
     #[test]
+    fn elapsed_dates_before_1970_have_no_remaining_delay() {
+        assert_eq!(seconds("Wed, 31 Dec 1969 23:59:59 GMT", THEN), Some(0));
+    }
+
+    #[test]
+    fn dates_outside_the_named_month_are_rejected() {
+        for date in [
+            "Mon, 31 Apr 2023 00:00:00 GMT",
+            "Thu, 29 Feb 1900 00:00:00 GMT",
+            "Wed, 29 Feb 2023 00:00:00 GMT",
+        ] {
+            assert_eq!(seconds(date, THEN), None, "{date}");
+        }
+        assert!(seconds("Tue, 29 Feb 2000 00:00:00 GMT", THEN).is_some());
+    }
+
+    #[test]
     fn what_is_neither_a_number_nor_a_date_is_nothing() {
         for text in [
             "",
