@@ -3,7 +3,7 @@
 
 //! THE `directory` HOST SERVICES (1.6.0, auth v4): a provisioning auth instance's neutral
 //! subject/group/member records, kept by the kernel. Seven services, appended to
-//! the host services after `hook.child` ([`super::service::op`]
+//! the host services after `hook.child` (service numbers
 //! `DIRECTORY_GET` … `DIRECTORY_DELETE`), on the shared service call shape.
 //!
 //! WHO MAY CALL. Auth instances only ([`super::access`]), and at call time only an instance whose
@@ -14,13 +14,13 @@
 //!
 //! WHAT THE KERNEL KNOWS. Subjects, groups, members, a state, opaque documents, plugin-named unique
 //! indexes and maintained counts. It parses no document and offers no query language: exact
-//! [`op::DIRECTORY_LOOKUP`](super::service::op::DIRECTORY_LOOKUP) over a unique index and ordered
-//! [`op::DIRECTORY_SCAN`](super::service::op::DIRECTORY_SCAN) are the whole read surface.
+//! `directory.lookup` over a unique index and ordered
+//! `directory.scan` are the whole read surface.
 //!
 //! ANSWERS. A domain outcome (not found, conflict, stale version, the mass guard) is READY with a
 //! [`DirectoryResult::code`] written into the caller's `result`; FAILED and REFUSED mean the call
 //! did not reach the directory (store fault, no grant, a malformed `in`). Bytes go into the
-//! caller's [`ServiceBufs`] under the short-buffer rule.
+//! caller's buffers under the short-buffer rule.
 
 /// [`DirectoryResult::state`], [`DirectoryCreateIn::state`]: active.
 pub const STATE_ACTIVE: u32 = 1;
