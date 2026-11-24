@@ -13,11 +13,11 @@ use busbar_contract::secret_ref::SecretRef;
 ///
 /// ```yaml
 /// identity-providers:
-///   admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+///   ops-admin:    { module: example-operator, token: { env: OPS_ADMIN_SECRET } }
 ///   corp-sso:     { module: example-sso, settings: { server: "ldaps://sso.example.com" }, max_admin_scope: read-only }
 /// auth:
 ///   chain:      [keys, corp-sso]     # ← bare NAMES
-///   admin_auth: [admin-tokens, corp-sso]
+///   admin_auth: [ops-admin, corp-sso]
 ///   role_bindings: { corp-sso: { platform: { admin_scope: full } } }
 /// ```
 ///
@@ -250,9 +250,9 @@ pub struct RoleBindingCfg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verbs: Option<busbar_contract::json::Value>,
     /// DATA-PLANE grants of the plane-declared scope kinds (W9), each under its plane's grant name
-    /// `allowed_<root term>` (`allowed_tools`, `allowed_agents`, ...: the root term as the plane
-    /// declares it, never pluralised by core; it grants every kind that plane declares) and
-    /// three-state exactly as `allowed_pools` is, read as ONE grant with it
+    /// `allowed_<root term>` (the root term as the plane declares it, never pluralised by core; it
+    /// grants every kind that plane declares) and three-state exactly as the member set grant is,
+    /// read as ONE grant with it
     /// ([`RoleBindingCfg::scope_grant`]). Empty (no such field) on every 1.5.5 binding, and then
     /// serialized as nothing.
     #[serde(flatten, deserialize_with = "plane_grant_fields")]
@@ -265,7 +265,7 @@ fn plane_grant_fields<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    plane_grants_beside(de, "`allowed_pools`, `group`, `admin_scope`, `verbs`")
+    plane_grants_beside(de, "`group`, `admin_scope`, `verbs`")
 }
 
 /// A mint ceiling's plane grants: the keys beyond its named fields (see [`plane_grants_beside`]).
@@ -275,7 +275,7 @@ fn ceiling_grant_fields<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    plane_grants_beside(de, "`max_ttl`, `allowed_pools`, `binding_modes`")
+    plane_grants_beside(de, "`max_ttl`, `binding_modes`")
 }
 
 /// The plane grants (`allowed_<root term>`, each a list of names) among the keys a struct leaves
@@ -330,13 +330,14 @@ pub enum VerbGrant {
 /// plane-declared resource kind; core reads every kind the same way.
 fn kind_grant<'a>(
     kind: &str,
-    allowed_pools: &'a Option<Vec<String>>,
+    member_set_grant: &'a Option<Vec<String>>,
     plane_grants: &'a std::collections::BTreeMap<String, Vec<String>>,
 ) -> Option<&'a [String]> {
     let field = crate::plane_grants::grant::grant_field(kind)?;
-    match field.as_str() {
-        "allowed_pools" => allowed_pools.as_deref(),
-        _ => plane_grants.get(&field).map(Vec::as_slice),
+    if field == crate::plane_grants::grant::carried_grant_field() {
+        member_set_grant.as_deref()
+    } else {
+        plane_grants.get(&field).map(Vec::as_slice)
     }
 }
 
@@ -436,7 +437,7 @@ impl BindingMode {
 /// plane grant (`allowed_<root term>`), held in [`MintCeilingCfg::plane_grants`].
 ///
 /// The grant cap is one grammar for every kind (`governance::mint_policy::RoleCeiling`): a ceiling
-/// stating no grant field caps no grant; a ceiling stating any grant field (`allowed_pools` or a
+/// stating no grant field caps no grant; a ceiling stating any grant field (the member set grant or a
 /// plane grant) allows only the kinds those fields grant and, under each, only the listed names
 /// (`[]` = none, `["*"]` = every name of the kind).
 #[derive(Debug, Deserialize, Clone, Default, PartialEq, Serialize)]
@@ -445,7 +446,7 @@ pub struct MintCeilingCfg {
     /// The longest TTL this role may mint, a duration string (`"7d"`, `"24h"`, …) parsed by
     /// `parse_duration_secs`. Absent ⇒ no ceiling-specific cap (the block-level `max_ttl` still applies).
     pub max_ttl: Option<String>,
-    /// The member set grant this role may mint against, the `pools` root term's `allowed_<root term>`,
+    /// The member set grant this role may mint against (the carried member set grant field),
     /// capped as every other grant field is (see the type's doc).
     pub allowed_pools: Option<Vec<String>>,
     /// The binding modes this role may mint. Absent ⇒ the block-level `binding_modes` applies. Present,
