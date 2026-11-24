@@ -80,6 +80,7 @@ impl FrozenNativeAudit {
     }
 
     pub(crate) fn new(mut inputs: AuditInputs, book: &Arc<std::sync::Mutex<Durability>>) -> Self {
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         let held = book.lock().unwrap_or_else(|poison| poison.into_inner());
         let identity = held.line_identity();
         inputs.what.incarnation = identity.incarnation;
@@ -120,6 +121,7 @@ impl NativeStagedAudit {
         book: &Arc<std::sync::Mutex<Durability>>,
         unit: busbar_contract::UnitKey,
     ) {
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         let hints = book
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -231,6 +233,7 @@ impl Durability {
             return Err(DurabilityLost::observed(token, StepName::Audit));
         }
         let prepared = AuditChain::prepare(frozen.inputs.clone(), frozen.identity.node);
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         let mut held = book.lock().unwrap_or_else(|poison| poison.into_inner());
         if held.line_identity() != frozen.identity || !Arc::ptr_eq(&held.journal, &frozen.journal) {
             return Err(DurabilityLost::observed(token, StepName::Audit));
