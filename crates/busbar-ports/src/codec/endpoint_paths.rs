@@ -40,9 +40,15 @@ pub struct EndpointPath {
     pub tokens: Box<[Box<str>]>,
 }
 
-/// The decoded tokens of RFC 6901 pointer `text`; `None` when it is not one or is `""` (the whole bag names no
-/// one host).
-fn tokens(text: &str) -> Option<Box<[Box<str>]>> {
+/// The most tokens one declared endpoint pointer may have.
+pub const ENDPOINT_PATH_TOKENS_MAX: usize = 8;
+/// The most bytes one declared endpoint pointer may have, as written.
+pub const ENDPOINT_PATH_BYTES_MAX: usize = 256;
+
+/// The decoded tokens of RFC 6901 pointer `text` (`~0`, `~1`); `None` when it is not one or is `""` (the whole
+/// bag names no one host). THE ONE pointer parser of the endpoint-path rule: the private-reach judgement and the
+/// settle check read every describe pointer they compare (D_ENDPOINT_PATH, D_SECRET_PATH, D_REF_PATH) through it.
+pub fn pointer_tokens(text: &str) -> Option<Box<[Box<str>]>> {
     let rest = text.strip_prefix('/')?;
     rest.split('/')
         .map(|token| {
@@ -72,9 +78,29 @@ fn overlaps(a: &[Box<str>], b: &[Box<str>]) -> bool {
             .all(|(a, b)| a == b || &**a == "*" || &**b == "*")
 }
 
+/// Whether two declared endpoint paths overlap: one may name a position the other names, or a position under
+/// it (`*` meets any token; the shorter is compared as a prefix). Two paths that overlap would let one value
+/// count under two declarations, so no two may.
+fn nested_or_same(a: &[Box<str>], b: &[Box<str>]) -> bool {
+    a.iter()
+        .zip(b)
+        .all(|(a, b)| a == b || &**a == "*" || &**b == "*")
+}
+
+/// The endpoint-path grammar (designer 2A-move E1): at most `ENDPOINT_PATH_BYTES_MAX` bytes as written and
+/// `ENDPOINT_PATH_TOKENS_MAX` tokens, the first token literal, `*` in at most one token. The walk over a bag is
+/// then bounded by the bag itself, never multiplied by the declaration.
+fn well_formed(pointer: &str, tokens: &[Box<str>]) -> bool {
+    pointer.len() <= ENDPOINT_PATH_BYTES_MAX
+        && tokens.len() <= ENDPOINT_PATH_TOKENS_MAX
+        && tokens.first().is_some_and(|head| &**head != "*")
+        && tokens.iter().filter(|t| &***t == "*").count() <= 1
+}
+
 /// The image's D_ENDPOINT_PATH items in describe order. `RecErr::Size` (DescribeInvalid at the caller): a body
 /// shorter than EndpointPathRec, a nonzero `_r`, an unknown purpose, a pointer that is not UTF-8 or not an RFC
-/// 6901 pointer, `""`, a pointer stated twice (whatever its purpose), more than `ENDPOINT_PATH_MAX` items, or a
+/// 6901 pointer, `""`, a pointer outside the grammar ([`well_formed`]), a pointer that overlaps another declared
+/// one (whatever their purposes; the same pointer twice included), more than `ENDPOINT_PATH_MAX` items, or a
 /// position a D_TRUST_PATH item of the same describe may also name (a PEM is never an endpoint).
 pub fn decode_endpoint_paths<'a>(
     items: impl IntoIterator<Item = (u16, &'a [u8])> + Clone,
@@ -83,7 +109,7 @@ pub fn decode_endpoint_paths<'a>(
         .clone()
         .into_iter()
         .filter(|(t, _)| *t == generic::D_TRUST_PATH)
-        .filter_map(|(_, b)| core::str::from_utf8(b).ok().and_then(tokens))
+        .filter_map(|(_, b)| core::str::from_utf8(b).ok().and_then(pointer_tokens))
         .collect();
     let mut out: Vec<EndpointPath> = Vec::new();
     for (item, body) in items {
@@ -97,10 +123,13 @@ pub fn decode_endpoint_paths<'a>(
             _ => return Err(RecErr::Size),
         };
         let pointer = core::str::from_utf8(tail).map_err(|_| RecErr::Utf8)?;
-        let decoded = tokens(pointer).ok_or(RecErr::Size)?;
+        let decoded = pointer_tokens(pointer).ok_or(RecErr::Size)?;
         if rec._r != 0
             || out.len() == ENDPOINT_PATH_MAX
-            || out.iter().any(|prior| &*prior.pointer == pointer)
+            || !well_formed(pointer, &decoded)
+            || out
+                .iter()
+                .any(|prior| nested_or_same(&prior.tokens, &decoded))
             || trust.iter().any(|t| overlaps(t, &decoded))
         {
             return Err(RecErr::Size);
