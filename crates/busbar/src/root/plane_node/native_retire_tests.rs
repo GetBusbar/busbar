@@ -52,3 +52,45 @@ fn an_entry_that_was_never_admitted_has_no_money_join() {
     }
     .complete());
 }
+
+/// PERF-1 A (T-A2): a retirement pass costs what changed, not what the book holds. 10,000 units
+/// are held, none of them able to retire (each live, its line not yet staged, as a stream or a
+/// held session is): one pass of the control runtime's upkeep awaits nothing and takes at most 64
+/// rounds of the book's lock, and retires nothing. A pass that swept the whole book took a lock
+/// round per 64 held units every tick and every journal pulse, so its cost grew with the book.
+#[tokio::test]
+async fn a_retirement_pass_does_no_work_for_held_units_that_cannot_retire() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use busbar_contract::UnitKey;
+    use busbar_kernel::limits::process_admission::AdmissionClass;
+
+    const HELD: u64 = 10_000;
+    let node = super::super::Node::new();
+    let held: Vec<_> = (1..=HELD)
+        .map(|key| {
+            node.reserve_terminal(
+                AdmissionClass::Data,
+                UnitKey::new(key),
+                node.kernel.next_call(),
+            )
+            .expect("the fixture book holds the unit")
+        })
+        .collect();
+    let (locks, awaits) = (
+        node.retire_locks.load(Relaxed),
+        node.retire_awaits.load(Relaxed),
+    );
+    assert_eq!(node.drive_retire().await, 0, "a held unit retired");
+    let locks = node.retire_locks.load(Relaxed) - locks;
+    let awaits = node.retire_awaits.load(Relaxed) - awaits;
+    assert_eq!(
+        awaits, 0,
+        "one pass awaited {awaits} times over {HELD} units that cannot retire"
+    );
+    assert!(
+        locks <= 64,
+        "one pass took {locks} rounds of the book's lock over {HELD} units that cannot retire"
+    );
+    assert_eq!(node.terminal_pending(), held.len());
+}

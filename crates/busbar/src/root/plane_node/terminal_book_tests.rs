@@ -39,6 +39,7 @@ fn unit(node: &super::super::Node) -> RetainedUnit {
             receipt: None,
             credit: None,
         },
+        queued: super::super::retire_queue::Queued::Out,
     }
 }
 
