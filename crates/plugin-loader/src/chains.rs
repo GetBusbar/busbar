@@ -612,12 +612,12 @@ fn introduced_host_refused(name: &str, pointer: &str) -> OpenError {
         diag,
         instance = name,
         pointer,
-        "settled configuration names a host or port the operator did not write; nothing is written back"
+        "settled configuration names a host the operator did not write; nothing is written back"
     );
     plan_error(
         diag.coded(format!(
-            "{name}: the settled configuration names a host or port at {pointer} that the instance's own settings \
-             do not write; a settled answer may not grant its plugin private reach, so nothing is written back"
+            "{name}: the settled configuration names a host at {pointer} that the instance's own settings do \
+             not write; a settled answer may not grant its plugin private reach, so nothing is written back"
         ))
         .to_string(),
     )
