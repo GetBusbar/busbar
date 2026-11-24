@@ -413,13 +413,13 @@ async fn test_admin_v1_overlay_reset_empty_section_is_idempotent_noop() {
     )
     .unwrap();
     assert_eq!(
-        v_before["config_version"]
+        v_before["config_generation"]
             .as_u64()
-            .expect("version before reset"),
-        v_after["config_version"]
+            .expect("generation before reset"),
+        v_after["config_generation"]
             .as_u64()
-            .expect("version after reset"),
-        "an idempotent no-op reset does not bump the version"
+            .expect("generation after reset"),
+        "an idempotent no-op reset does not advance the durable config_generation"
     );
 
     handle.abort();
