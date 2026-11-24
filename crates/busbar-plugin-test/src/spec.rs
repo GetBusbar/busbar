@@ -101,7 +101,7 @@ use busbar_contract::json::{
     SchemaCheck, Value,
 };
 
-#[path = "spec_models.rs"]
+#[path = "spec_idl.rs"]
 mod idl;
 
 /// Why a document, a table or a case was refused. It names the file and what is wrong with it.

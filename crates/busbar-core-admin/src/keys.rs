@@ -93,7 +93,7 @@ pub(crate) struct AdminReq {
     verbs: Option<Vec<String>>,
 }
 
-/// Deny by default (ARCH-DECISIONS §7): a mint that states no grant field at all (no plane's
+/// Deny by default (architecture decision §7): a mint that states no grant field at all (no plane's
 /// `allowed_<root term>`, the lifted `plane` is `None`) holds none, so the key reaches nothing until
 /// it is granted. It is stored scoped and empty, never unscoped.
 fn deny_by_default(plane: &mut Option<Vec<busbar_contract::records::ScopeRef>>) {

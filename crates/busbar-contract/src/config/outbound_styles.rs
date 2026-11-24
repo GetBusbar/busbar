@@ -87,7 +87,7 @@ pub enum Settings {
         issuer: Box<str>,
         /// The protected resource.
         resource: Box<str>,
-        /// The OAuth client id.
+        /// The client id.
         client_id: Box<str>,
         /// The redirect URI.
         redirect_uri: Box<str>,
