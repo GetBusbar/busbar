@@ -451,7 +451,7 @@ impl Inputs {
 
     /// Whether this seat's plan attaches any hook to its routes, judged from configuration alone, before any
     /// port opens: a global or section attachment, or a walked member set's own gates or ordering strategy (one
-    /// it names, a built-in ranking word, or the `default: true` gate a set naming none inherits). These are the
+    /// it names, a built-in one, or the `default: true` gate a set naming none inherits). These are the
     /// attachments that make the bound tables active ([`Bindings::active`]).
     pub fn attaches_hooks(&self) -> bool {
         if !self.plan.global.is_empty() || !self.plan.section.is_empty() {
