@@ -2310,7 +2310,7 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
             &[ProviderPlane {
                 instance: "seat".into(),
                 image: "image".into(),
-                dialects: ["wire".into()].into(),
+                protocols: ["wire".into()].into(),
                 schema: r#"{"type":"object","additionalProperties":false}"#.into(),
                 member_paths: vec!["/models/*".into()],
                 group_paths: vec!["/*".into()],

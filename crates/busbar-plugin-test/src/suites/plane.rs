@@ -504,7 +504,7 @@ pub(super) fn run(
         "plane suite: a usage class is declared twice"
     );
     let dialect: String = port
-        .dialects()
+        .protocols()
         .first()
         .map(|d| d.to_string())
         .unwrap_or_default();

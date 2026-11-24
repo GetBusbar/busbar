@@ -1932,10 +1932,10 @@ async fn application_over_counts(
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let dialects: json::Value =
+    let protocols: json::Value =
         json::parse_value(include_str!("../../tests/fixtures/plane_node_dialects.json").as_bytes())
             .expect("the actual model dialects are recorded");
-    let dialect = dialects["body_model"]
+    let dialect = protocols["body_model"]
         .as_object()
         .and_then(|rows| rows.iter().next().map(|(key, _)| key))
         .expect("the distribution links a model dialect");

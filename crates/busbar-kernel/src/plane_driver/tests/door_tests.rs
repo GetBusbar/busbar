@@ -30,7 +30,7 @@ fn registration(key: &'static str, section: &'static str) -> PlaneRegistration {
         admin_noun: "member",
         audit_kind: "fleet_member",
         signing: Some(("fleet/signing/v1", "fleet-")),
-        dialects: vec!["first", "second"],
+        protocols: vec!["first", "second"],
         scope_kinds: vec!["member"],
         billable_classes: vec![("bytes", "byte")],
         class_parents: vec![],
@@ -252,7 +252,7 @@ fn a_door_registration_folds_into_a_row_every_word_of_which_is_the_doors() {
 fn two_folds_under_one_key_are_two_rows_each_reading_its_own_door() {
     let first = fold(registration("door-fold-twice", NAMED)).expect("folds");
     let second = fold(PlaneRegistration {
-        dialects: vec!["third"],
+        protocols: vec!["third"],
         ..registration("door-fold-twice", NAMED)
     })
     .expect("folds");
@@ -683,9 +683,9 @@ fn a_doors_probe_is_handed_its_referenced_providers_dialect_facts() {
         |_: &[u8],
          _: &[u8],
          _: Option<&str>,
-         dialects: &[busbar_contract::plane_calls::DialectFacts]| {
+         protocols: &[busbar_contract::plane_calls::DialectFacts]| {
             Ok(busbar_contract::plane_calls::DoorFacing {
-                claims: dialects
+                claims: protocols
                     .iter()
                     .map(|d| {
                         let map = String::from_utf8_lossy(d.error_map.as_deref().unwrap_or(b"-"));
@@ -770,11 +770,11 @@ fn a_refused_facing_keeps_only_the_same_successful_serving_slot() {
     let facing = Arc::clone(&reg.facing);
     reg.facing = Arc::new({
         let refuse = Arc::clone(&refuse);
-        move |settings, owned, public_url, dialects| {
+        move |settings, owned, public_url, protocols| {
             if refuse.load(Ordering::SeqCst) {
                 Err("the candidate facing is refused".into())
             } else {
-                facing(settings, owned, public_url, dialects)
+                facing(settings, owned, public_url, protocols)
             }
         }
     });

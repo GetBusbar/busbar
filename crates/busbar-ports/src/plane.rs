@@ -548,7 +548,7 @@ pub trait PlanePort: Send + Sync + 'static {
         })
     }
 
-    fn dialects(&self) -> &[Box<str>];
+    fn protocols(&self) -> &[Box<str>];
     /// The opened image's JSON schema for its keys in a provider entry (D_PROVIDER_SCHEMA).
     fn provider_schema(&self) -> Option<&str> {
         None

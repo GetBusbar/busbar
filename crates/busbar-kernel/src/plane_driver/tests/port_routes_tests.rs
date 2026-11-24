@@ -592,7 +592,7 @@ impl PlanePort for Admin {
     fn checked_kinds(&self) -> &[Box<str>] {
         &self.checked
     }
-    fn dialects(&self) -> &[Box<str>] {
+    fn protocols(&self) -> &[Box<str>] {
         &[]
     }
     fn usage_classes(&self) -> &[UsageClass] {
