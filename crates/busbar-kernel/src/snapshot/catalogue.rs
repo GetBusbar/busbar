@@ -672,13 +672,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         None,
         "Build identity: always 1, labelled with the running version",
     ),
-    // SEC-01: passthrough refused at use.
+    // BYOK-MODEL rule 8: a Caller-source attempt refused for want of the caller's key.
     row(
-        PASSTHROUGH_REFUSED_TOTAL,
+        CALLER_CREDENTIAL_REFUSED_TOTAL,
         Counter,
-        &["lock"],
+        &[],
         None,
-        "Attempts refused before dialling because they would relay the caller's credential (upstream_credentials: passthrough), by lock: plane (the plane does not admit passthrough) or credential (the credential is Busbar's own, or was not judged foreign)",
+        "Attempts refused before dialling because the caller presented no upstream key on the carrier its passthrough member reads (upstream_credentials: passthrough)",
     ),
 ];
 

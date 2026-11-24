@@ -8,11 +8,11 @@ slug: docs/1.6/errors/BUSBAR-4011
 
 ## What it means
 
-The auth chain names the `keys` verifier while `upstream_credentials` is set to `passthrough`. keys-in-chain requires a valid virtual key on every request and supersedes passthrough's accept-and-forward-the-caller-credential intent, so passthrough never takes effect. Warned once at first request.
+RETIRED. Nothing emits this code. Since BYOK-MODEL, the `keys` verifier and a passthrough member set are allowed together: a keys-verified caller holding the `allow_caller_credential` grant brings its own provider key on the carrier the passthrough member reads (`busbar --validate` prints it), which is never the carrier the `keys` verifier reads.
 
 ## How to fix it
 
-Resolve the config conflict: use `upstream_credentials: own` (or omit it) alongside `keys`, or drop `keys` from the chain if you genuinely want to forward caller credentials. The two settings are mutually exclusive.
+Nothing to do. To let keys-verified callers bring their own provider key, grant `allow_caller_credential` on their role binding.
 
 ---
 

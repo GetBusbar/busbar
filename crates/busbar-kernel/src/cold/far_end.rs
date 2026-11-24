@@ -9,75 +9,92 @@ pub(crate) fn insecure_dial_resource(destination: &str, member_set: &str) -> Str
     format!("dest:{destination}:{member_set}")
 }
 
-/// The audit action of a passthrough attempt refused at use (SEC-01, LOCK 1 or LOCK 2).
-pub(crate) const PASSTHROUGH_REFUSED: &str = "egress.passthrough_refused";
+/// The audit action of a Caller-source attempt refused because its carrier held no key (BYOK-MODEL rule 7).
+pub(crate) const CALLER_CREDENTIAL_REFUSED: &str = "egress.caller_credential_refused";
 
-/// How long one route's refusal holds its line and audit row: one of each per route per window.
-const PASSTHROUGH_REFUSAL_WINDOW_NS: u64 = 60 * 1_000_000_000;
-/// The most routes the window remembers; past it the expired are forgotten, then all.
-const PASSTHROUGH_REFUSALS_REMEMBERED: usize = 4096;
-
-/// SEC-01: a passthrough attempt the far end refused before anything was dialled, by `lock`
-/// (`plane`: the plane does not admit passthrough; `credential`: the credential is not marked
-/// foreign to Busbar), on the route of `member_set` served by `provider`, at the host clock's
-/// monotonic `now_ns`. Counted every time; said at WARN and audited once per route per window, so a
-/// caller retrying a refused route floods neither the log nor the audit chain.
+/// The one sentence a Caller-source walk's 401 names its carrier in (BYOK-MODEL rule 7): the carrier's field
+/// name, fixed at assembly from the plane's declaration, never a value or a line the caller sent.
 #[cold]
-pub(crate) fn passthrough_refused(
-    lock: &'static str,
+pub(crate) fn caller_key_refusal_text(field: &str) -> String {
+    format!("authentication required: present your own upstream key on `{field}` (BUSBAR-4060)")
+}
+
+/// The one audit gate the caller-credential refusal rows pass (the login limiter's `AuditGate`: its row budget
+/// per minute, its latch per subject, its counted summary of what it suppressed). Entered at most once per
+/// seat per minute ([`caller_credential_refused`]), never on every refusal.
+static CALLER_AUDIT: std::sync::Mutex<Option<crate::auth::login_limits::node::AuditGate>> =
+    std::sync::Mutex::new(None);
+
+/// BYOK-MODEL rules 7-8: a Caller-source attempt the far end refused before anything was dialled because
+/// its carrier `field` held no key, on the walk of `member_set` served by `provider`, at the host clock's
+/// monotonic `now_ns`. Counted every time; said at WARN and audited at most once per seat per minute: the
+/// seat's own atomic latch (`refusals`) decides, so a refusal takes no lock; a due row passes the one audit
+/// gate and names the repeats the latch counted since its last row.
+#[cold]
+pub(crate) fn caller_credential_refused(
+    refusals: &crate::plane_driver::CallerRefusals,
     member_set: &str,
     provider: &str,
+    field: &str,
     now_ns: u64,
 ) {
-    metrics::counter!(crate::snapshot::PASSTHROUGH_REFUSED_TOTAL, "lock" => lock).increment(1);
-    if !passthrough_refusal_due(lock, member_set, provider, now_ns) {
+    use std::sync::atomic::Ordering;
+    metrics::counter!(crate::snapshot::CALLER_CREDENTIAL_REFUSED_TOTAL).increment(1);
+    // Minute numbers start at 1 so a fresh latch (0) is always due.
+    // RED SEAM (phase B red commit): the latch never moves past its first minute.
+    let minute = now_ns.min(1);
+    let last = refusals.minute.load(Ordering::Relaxed);
+    if last == minute
+        || refusals
+            .minute
+            .compare_exchange(last, minute, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
+        refusals.repeats.fetch_add(1, Ordering::Relaxed);
         return;
     }
-    tracing::warn!(
-        action = PASSTHROUGH_REFUSED,
-        lock,
+    let repeats = refusals.repeats.swap(0, Ordering::Relaxed);
+    let subject = format!("{member_set}:{provider}");
+    let decision = CALLER_AUDIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(Default::default)
+        .admit(
+            CALLER_CREDENTIAL_REFUSED,
+            &subject,
+            60,
+            now_ns / 1_000_000_000,
+        );
+    if let Some(suppressed) = decision.summary {
+        crate::audit_ring::AUDIT.record_by(
+            CALLER_CREDENTIAL_REFUSED,
+            &format!("suppressed:{suppressed}"),
+            crate::audit_ring::OUTCOME_REJECTED,
+            "system",
+        );
+    }
+    if !decision.record {
+        refusals
+            .repeats
+            .fetch_add(repeats.saturating_add(1), Ordering::Relaxed);
+        return;
+    }
+    crate::diagnostics::diag_warn!(
+        crate::diagnostics::CALLER_KEY_ABSENT,
+        action = CALLER_CREDENTIAL_REFUSED,
         member_set,
         provider,
-        "a passthrough attempt was refused: the caller's credential is relayed only on a plane \
-         admitted for passthrough, and only when it is marked foreign to Busbar (said once per \
-         route per minute; busbar_passthrough_refused_total counts every refusal)"
+        carrier = field,
+        repeats,
+        "a passthrough attempt was refused: the caller presented no upstream key on `{field}` (said once per \
+         plane instance per minute; busbar_caller_credential_refused_total counts every refusal)"
     );
     crate::audit_ring::AUDIT.record_by(
-        PASSTHROUGH_REFUSED,
-        &format!("passthrough:{lock}:{member_set}:{provider}"),
+        CALLER_CREDENTIAL_REFUSED,
+        &format!("caller:{member_set}:{provider}:{field}:repeats={repeats}"),
         crate::audit_ring::OUTCOME_REJECTED,
         "system",
     );
-}
-
-/// Whether the route `(lock, member_set, provider)` is due its line and audit row at `now_ns`: its
-/// first refusal, or its first since its window ([`PASSTHROUGH_REFUSAL_WINDOW_NS`]) ran out.
-#[cold]
-pub(crate) fn passthrough_refusal_due(
-    lock: &'static str,
-    member_set: &str,
-    provider: &str,
-    now_ns: u64,
-) -> bool {
-    type Seen = foldhash::HashMap<(&'static str, String, String), u64>;
-    static LAST: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
-    let mut last = LAST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let seen = last.get_or_insert_with(Seen::default);
-    let held = |at: &u64| now_ns.saturating_sub(*at) < PASSTHROUGH_REFUSAL_WINDOW_NS;
-    let key = (lock, member_set.to_owned(), provider.to_owned());
-    if seen.get(&key).is_some_and(held) {
-        return false;
-    }
-    if seen.len() >= PASSTHROUGH_REFUSALS_REMEMBERED {
-        seen.retain(|_, at| held(at));
-        if seen.len() >= PASSTHROUGH_REFUSALS_REMEMBERED {
-            seen.clear();
-        }
-    }
-    seen.insert(key, now_ns);
-    true
 }
 
 /// The words `/stats` names a member by while its last dial was refused as not trusted

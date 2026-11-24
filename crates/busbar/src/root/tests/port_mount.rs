@@ -1389,7 +1389,6 @@ mod native_route_plan {
             }),
             signed_authority: None,
             principal: None,
-            caller_credential: None,
             ticket: None,
             host_ticket_admission: None,
             engine: Arc::clone(&app) as Arc<dyn std::any::Any + Send + Sync>,

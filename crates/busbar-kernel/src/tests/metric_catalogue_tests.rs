@@ -57,6 +57,7 @@ busbar_bucket_spend_cents gauge [bucket,group,window] count -\n\
 busbar_bucket_units gauge [bucket,model,unit] - -\n\
 busbar_budget_overshoot_micros_total counter [limit] - -\n\
 busbar_build_info gauge [version] - -\n\
+busbar_caller_credential_refused_total counter [] - -\n\
 busbar_credential_issues_total counter [outcome,reason] - -\n\
 busbar_export_audit_integrity_failures_total counter [instance] - -\n\
 busbar_export_capture_refusals_total counter [instance,reason] - -\n\
@@ -85,7 +86,6 @@ busbar_login_attempts_total counter [method,outcome] - -\n\
 busbar_login_throttled_total counter [limiter,method] - -\n\
 busbar_member_set_queued gauge [pool] count -\n\
 busbar_metering_pending_coalesced_total counter [] - -\n\
-busbar_passthrough_refused_total counter [lock] - -\n\
 busbar_plane_channel_slot_full_total counter [] - -\n\
 busbar_plane_channel_unattributed_total counter [] - -\n\
 busbar_plane_request_duration_seconds histogram [ingress_protocol,plane,pool] seconds -\n\

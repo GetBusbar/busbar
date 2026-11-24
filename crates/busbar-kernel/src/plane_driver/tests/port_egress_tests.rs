@@ -39,7 +39,7 @@ fn member(name: &str) -> Pick {
     Pick::Member {
         name: name.into(),
         member_set: "pool".into(),
-        passthrough: false,
+        caller_owned: false,
         provider: "p".into(),
     }
 }
@@ -209,7 +209,7 @@ fn the_same_member_in_two_pools_uses_each_pools_resolved_target() {
         fake.picks.lock().unwrap().push_back(Pick::Member {
             name: "seat\u{1f}model".into(),
             member_set: pool.into(),
-            passthrough: false,
+            caller_owned: false,
             provider: "configured".into(),
         });
     }
@@ -1780,8 +1780,8 @@ async fn an_operator_egress_reaches_only_the_one_named_member_an_operator_may_re
     assert_eq!(opened.len(), 1, "one dial: {opened:?}");
     assert!(opened[0].starts_with("https://a.test/"), "{opened:?}");
 
-    // No name, an unknown name, a member whose binding relays the caller's credential: no member.
-    for named in ["", "nobody", "m1"] {
+    // No name, an unknown name: no member.
+    for named in ["", "nobody"] {
         let rig = ProbeEgress::pair();
         let walk = walk_over(&rig);
         let far = walk.operator_far_end(named, &wants);
@@ -1795,19 +1795,20 @@ async fn an_operator_egress_reaches_only_the_one_named_member_an_operator_may_re
         );
     }
 
-    // A pool member marked passthrough is never reached by an operator, whatever its binding.
+    // A Caller-source member (the caller brings the key; BYOK-MODEL) is never reached by an operator: the
+    // operator egress has no caller, and its source is read off its selected row.
     let mut rig = ProbeEgress::pair();
     Arc::get_mut(&mut rig.egress)
         .expect("the rig's walk is not shared yet")
-        .member_sets
-        .get_mut("p")
+        .routes
+        .get_mut(&busbar_kernel_egress::ports::DestinationId::new(1))
         .unwrap()
-        .edit_members(|members| members[0].passthrough = true);
+        .auth = Some(crate::plane_driver::far_end::tests::byok_far_end_tests::caller_binding(0).0);
     let walk = walk_over(&rig);
     let far = walk.operator_far_end("m0", &wants);
     assert!(
         !matches!(far.member(&t, 1).await, Pick::Member { .. }),
-        "a passthrough pool member is never an operator's far end"
+        "a Caller-source pool member is never an operator's far end"
     );
     assert!(rig.opened_urls().is_empty(), "nothing is dialled");
 }
@@ -2142,7 +2143,8 @@ mod walked_breaker {
             stated_ceiling_secs: e.stated_ceiling_secs,
             error_body_max: e.error_body_max,
             request_body_max: e.request_body_max,
-            passthrough_admitted: e.passthrough_admitted,
+            caller_fields: e.caller_fields.clone(),
+            caller_refusals: Default::default(),
         })
     }
 

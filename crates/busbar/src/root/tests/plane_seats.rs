@@ -495,6 +495,58 @@ async fn catalog_with_cap(
     )
 }
 
+/// BYOK-MODEL rule 6 and rule 9 at the root: a member with no credential of its own (a Caller source: the caller
+/// brings the key) is not ASSEMBLED into the probe set, and the seat captures exactly the carriers its
+/// Caller-source members read; a seat with none captures nothing. The control: every other member is probed.
+#[tokio::test]
+async fn a_caller_source_member_is_not_assembled_into_the_probe_set() {
+    let (mut catalog, _, _) = catalog().await;
+    let mut set = SeatMemberSet::of("mcp", &upstreams()).unwrap();
+    extend_catalog("mcp", &mut set, &catalog).unwrap();
+    assert!(
+        caller_fields_of(Some(&catalog)).is_none(),
+        "control: no Caller-source member, nothing captured"
+    );
+    let all = probe_targets(&set, Some(&catalog));
+    let (pair, caller) = catalog
+        .sealed
+        .associations
+        .iter_mut()
+        .next()
+        .expect("the catalog has a member");
+    let pair = pair.clone();
+    caller.source = busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Caller(
+        busbar_kernel::auth_bindings::caller_source::choose_carrier(
+            &[busbar_ports::auth::DeclaredCarrier {
+                place: busbar_ports::auth::CarrierPlace::Header,
+                field: "x-api-key".into(),
+                scheme: None,
+                proof: false,
+            }],
+            &[],
+        )
+        .unwrap(),
+    );
+    let destination = caller.destination;
+    let probes = probe_targets(&set, Some(&catalog));
+    assert!(
+        !probes.iter().any(|probe| probe.destination == destination),
+        "{pair:?}: the Caller-source member is never assembled into the probe set"
+    );
+    assert_eq!(
+        probes.len(),
+        all.iter()
+            .filter(|probe| probe.destination != destination)
+            .count(),
+        "every other member is still probed"
+    );
+    assert_eq!(
+        caller_fields_of(Some(&catalog)).as_deref(),
+        Some(&[Box::<str>::from("x-api-key")][..]),
+        "the seat captures the one carrier its Caller-source member reads"
+    );
+}
+
 #[tokio::test]
 async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() {
     let (catalog, fast, slow) = catalog().await;
@@ -548,7 +600,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
         .capacity
         .try_acquire(set.member_sets[slow.as_str()].members()[0].destination)
         .is_some());
-    let probes = probe_targets(&set);
+    let probes = probe_targets(&set, Some(&catalog));
     for (pair, association) in &catalog.sealed.associations {
         assert!(probes.iter().any(|probe| probe.member_set == pair.0
             && probe.qualified_member == pair.1
@@ -2002,10 +2054,10 @@ fn a_plane_pools_policy_reaches_its_walk() {
     );
 }
 
-/// SEC-01 LOCK 1 at the root: a section member set is read only on a plane outside the passthrough
-/// predicate (a plane that walks provider-backed members has its sets read by the provider
-/// catalog), so whatever its config says (`upstream_credentials: passthrough`), the root never
-/// marks one of its members passthrough, and the seat's egress is not admitted for it.
+/// BYOK-MODEL at the root: a section member set is read only on a plane that walks no provider-backed member (a
+/// plane that does has its sets read by the provider catalog), so whatever its config says
+/// (`upstream_credentials: passthrough`), none of its members is a Caller source and its seat captures nothing of
+/// any request's head for one.
 #[test]
 fn a_section_set_stating_passthrough_marks_no_member_passthrough() {
     // Control first: the set's other words reach its walk.
@@ -2024,16 +2076,9 @@ fn a_section_set_stating_passthrough_marks_no_member_passthrough() {
         busbar_kernel_egress::OnExhausted::LeastBad,
         "control: the set's policy reaches its walk"
     );
-    for member in search.members() {
-        assert!(
-            !member.passthrough,
-            "{}: a member of a plane outside the predicate is never marked passthrough",
-            member.name.as_str()
-        );
-    }
     assert!(
-        !admits_passthrough(None),
-        "a seat with no provider catalog is not admitted for passthrough"
+        caller_fields_of(None).is_none(),
+        "a seat with no provider catalog has no Caller-source member: it captures no carrier"
     );
 }
 

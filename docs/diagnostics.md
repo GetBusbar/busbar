@@ -1588,15 +1588,15 @@ An admin request was forbidden (insufficient scope for the path), and a durable 
 **What to do:** None — self-heals; the client is being correctly refused. Persistent volume from one principal indicates a misconfigured client or a probe; the durable audit chain already carries the first occurrence per window.
 
 <a id="keys-in-chain-passthrough-conflict"></a>
-### BUSBAR-4011 — auth.chain names `keys` alongside upstream_credentials: passthrough
+### BUSBAR-4011 — auth.chain names `keys` alongside upstream_credentials: passthrough *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `keys-in-chain-passthrough-conflict`
 
-The auth chain names the `keys` verifier while `upstream_credentials` is set to `passthrough`. keys-in-chain requires a valid virtual key on every request and supersedes passthrough's accept-and-forward-the-caller-credential intent, so passthrough never takes effect. Warned once at first request.
+RETIRED. Nothing emits this code. Since BYOK-MODEL, the `keys` verifier and a passthrough member set are allowed together: a keys-verified caller holding the `allow_caller_credential` grant brings its own provider key on the carrier the passthrough member reads (`busbar --validate` prints it), which is never the carrier the `keys` verifier reads.
 
-**What to do:** Resolve the config conflict: use `upstream_credentials: own` (or omit it) alongside `keys`, or drop `keys` from the chain if you genuinely want to forward caller credentials. The two settings are mutually exclusive.
+**What to do:** Nothing to do. To let keys-verified callers bring their own provider key, grant `allow_caller_credential` on their role binding.
 
 <a id="self-subject-unsafe"></a>
 ### BUSBAR-4012 — Token-exchange refused an unsafe self-serve subject
@@ -2103,6 +2103,17 @@ No `auth.signing_key` is configured or the delegate keyset could not sign, so no
 A revoke writes one entry to the identity store; the store did not take it, so the token is not revoked.
 
 **What to do:** Restore the core store and retry the revoke.
+
+<a id="caller-key-absent"></a>
+### BUSBAR-4060 — A caller brought no upstream key on its passthrough carrier
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `caller-key-absent`
+
+A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`) and audited (`egress.caller_credential_refused`) at most once per plane instance per minute, with the repeats counted.
+
+**What to do:** Have the caller present its own provider key on the named carrier (`busbar --validate` prints the carrier each passthrough member reads), or use `upstream_credentials: own`.
 
 ## 5xxx — Proxy & routing
 

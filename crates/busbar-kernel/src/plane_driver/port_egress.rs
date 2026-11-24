@@ -148,6 +148,10 @@ pub struct SessionFacts {
     /// The request's verified ID_SUBJECT (`None` = no principal, or the anonymous one): whose own connection a
     /// caller-mode member presents on the customer walk. Never read by an operator egress.
     pub subject: Option<Arc<str>>,
+    /// The admitted head's lines a Caller-source member reads its carrier from (BYOK-MODEL rule 5): captured
+    /// only on a seat with a Caller-source member ([`PortUpstream::caller_head`]). Never read by an operator
+    /// egress.
+    pub admitted: Option<crate::auth_bindings::caller_source::AdmittedHead>,
 }
 
 /// A seat's lane health ([`PortUpstream::usable`]).
@@ -244,6 +248,16 @@ pub trait PortUpstream: Send + Sync {
                 },
             );
         });
+    }
+    /// BYOK-MODEL rule 5: the lines of `http`'s admitted head this walk's Caller-source members read their
+    /// carriers from, captured once for the request ([`SessionFacts::admitted`]). Default, and on a seat with no
+    /// Caller-source member: nothing is captured (rule 9).
+    fn caller_head(
+        &self,
+        http: &super::port::HttpIn,
+    ) -> Option<crate::auth_bindings::caller_source::AdmittedHead> {
+        let _ = http;
+        None
     }
     fn walk<'a>(
         &'a self,
@@ -699,8 +713,8 @@ impl<F: FarEnd> WalkSend<'_, '_, F> {
 }
 
 /// The breaker's reading of the plane's verdict (the old `OnPieceOut::fault`). FC_MEMBER_DOWN is the
-/// member down for every request until its breaker recovers, whatever the verdict (on a passthrough attempt
-/// the far end records nothing: the credential that failed is the caller's own). FC_RETRY_ELSEWHERE is a
+/// member down for every request until its breaker recovers, whatever the verdict (on an attempt that
+/// presented the caller's own credential the breaker table reads it as the caller's fault and records nothing). FC_RETRY_ELSEWHERE is a
 /// request this member cannot serve and another may: nothing counts against the member's health. ATT_HARD is
 /// a hard-down only with FC_AUTH or FC_BILLING (plane.rs, docs/circuit-breaker.md "Hard-down vs transient"):
 /// a hard-down benches the member for the sticky cooldown on one answer, so ATT_HARD with any other class,
@@ -830,7 +844,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                 Pick::Member {
                     name,
                     member_set,
-                    passthrough,
+                    caller_owned,
                     provider,
                 } => {
                     let Some(target) = (s.targets)(&member_set, &name) else {
@@ -850,9 +864,9 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                         // The operator's sighting fetch is a sighting (TGT_SIGHT): the plane is told
                         // so, and Verify judges it as it judges a sighting probe.
                         flags: if s.sight.get() {
-                            target_flags(target.flags, passthrough) | TGT_SIGHT
+                            target_flags(target.flags, caller_owned) | TGT_SIGHT
                         } else {
-                            target_flags(target.flags, passthrough)
+                            target_flags(target.flags, caller_owned)
                         },
                         params: target.params,
                     };
@@ -1031,11 +1045,21 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         // The last member wanted the caller's own connection, which the caller does not hold.
         self.connect_required()
             .map(|_| busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED)
+            // The last member was a Caller source whose carrier held no key (BYOK-MODEL rule 7): 401.
+            .or_else(|| {
+                self.caller_carrier()
+                    .map(|_| busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED)
+            })
     }
 
     fn connect_required(&self) -> Option<Box<str>> {
         let s = self.0;
         s.far.get()?.connect_required(s.token)
+    }
+
+    fn caller_carrier(&self) -> Option<Box<str>> {
+        let s = self.0;
+        s.far.get()?.caller_carrier(s.token)
     }
 }
 
@@ -1762,6 +1786,7 @@ impl PortEgress {
             wants,
         );
         route.subject.clone_from(&facts.subject);
+        route.admitted.clone_from(&facts.admitted);
         if let Some(receipt) = receipt {
             route.native_member_grants = Some(Arc::clone(receipt.shared_member_grants()));
             route.authorization = facts
@@ -1815,6 +1840,17 @@ impl PortEgress {
 impl PortUpstream for PortEgress {
     fn target(&self, set: &str, qualified_member: &str) -> Option<MemberTarget> {
         (self.targets)(set, qualified_member)
+    }
+
+    fn caller_head(
+        &self,
+        http: &super::port::HttpIn,
+    ) -> Option<crate::auth_bindings::caller_source::AdmittedHead> {
+        // The seat's carriers, fixed at assembly: `None` on a seat with no Caller-source member.
+        let fields = self.egress.caller_fields.as_deref()?;
+        Some(crate::auth_bindings::caller_source::AdmittedHead::new(
+            http.caller_lines(fields),
+        ))
     }
 
     fn usable(&self, now: u64) -> Option<LaneHealth> {

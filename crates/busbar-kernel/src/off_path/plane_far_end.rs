@@ -13,19 +13,16 @@ use busbar_kernel_egress::ports::DestinationId;
 use crate::plane_driver::{AuthBinding, Egress, EgressFarEnd};
 
 impl Egress {
-    /// A probe of the member at `destination`, in whichever member set holds it. A caller-mode member
-    /// has no credential of its own to probe with: never probed.
+    /// A probe of the member at `destination`, in whichever member set holds it. A native or caller-mode
+    /// member is probed only through its selected row (`Egress::probe_selected`), whose probe set is
+    /// assembled without a member that has no credential of its own.
     #[must_use]
     pub fn probe(&self, destination: DestinationId, timeout: Duration) -> Option<EgressFarEnd<'_>> {
         let route = self.routes.get(&destination)?;
         if matches!(
             &route.auth,
             Some(AuthBinding::Native(_) | AuthBinding::Caller(_))
-        ) || route
-            .auth
-            .as_ref()
-            .is_some_and(AuthBinding::forwards_caller_credential)
-        {
+        ) {
             return None;
         }
         let member = self

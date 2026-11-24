@@ -38,10 +38,6 @@ pub struct Member {
     pub capacity: std::sync::Arc<std::collections::BTreeMap<Box<str>, u64>>,
     /// The lane this member is priced on, as the verify step sealed it.
     pub lane: Option<busbar_contract::LaneId>,
-    /// Through this member set the member is reached with the caller's own credential (the member set's
-    /// `upstream_credentials: passthrough`): its auth call is lent the caller's verified
-    /// credential, and nothing else is presented when the caller presented none.
-    pub passthrough: bool,
 }
 
 /// What the walk over one member set is bounded by.

@@ -21,6 +21,28 @@ pub enum Reading {
     Answered(Option<WireFault>),
 }
 
+/// Whose credential the attempt presented: the table's input column (BYOK-MODEL rule 6), read from the
+/// member's one upstream credential source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialOwner {
+    /// The member's own configured credential (an Operator source), or none.
+    Operator,
+    /// The caller's own: a key it presented on its carrier (Caller source) or its stored grant
+    /// (Connection source).
+    Caller,
+}
+
+/// The fault the table reads for `fault`, an answer to an attempt that presented `owner`'s credential.
+/// The row "Caller/Connection source + upstream auth refusal (401/403) = not a member fault": the
+/// upstream refusing the caller's own credential is the caller's fault, never the member's, so one
+/// caller's key never benches a member every tenant shares. Every other row reads as stated.
+#[must_use]
+pub const fn owned_fault(fault: Option<WireFault>, owner: CredentialOwner) -> Option<WireFault> {
+    // RED SEAM (phase B red commit): the row is not yet read.
+    let _ = owner;
+    fault
+}
+
 /// The disposition one [`Reading`] carries.
 #[must_use]
 pub const fn classify(reading: Reading) -> Disposition {

@@ -240,7 +240,7 @@ pub enum TargetIdentity {
 
 /// The TGT_* flags of the `Target` core hands a plane for one pick: the target record's own, with
 /// `TGT_CALLER_OWNED` stated by core alone, exactly when this attempt presents the caller's own
-/// credential (the pick's passthrough, DESIGN-REFINE section 13). A target record never states it.
+/// credential (the pick's `caller_owned`, read from the member's source; DESIGN-REFINE section 13). A target record never states it.
 #[must_use]
 pub fn target_flags(stated: u32, caller_owned: bool) -> u32 {
     let flags = stated & !TGT_CALLER_OWNED;
@@ -418,6 +418,11 @@ pub trait Members: Send {
     /// member's upstream (IF §12.12): the `RF_CONNECT_URL` core minted for the caller (empty = none could
     /// be). The exchange then fails with it ([`run_attempts`]). `None` = it was not (the default).
     fn connect_required(&self) -> Option<Box<str>> {
+        None
+    }
+    /// Once `next` answered `None`: the carrier of the last attempt, a Caller-source member whose carrier held no
+    /// key (BYOK-MODEL rule 7), which the exhausted 401 names. `None` = it was not (the default).
+    fn caller_carrier(&self) -> Option<Box<str>> {
         None
     }
 }

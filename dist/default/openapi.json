@@ -11344,6 +11344,13 @@
         },
         "noun": "dtls_fingerprint_mismatch"
       },
+      "egress.caller_credential_refused": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "egress"
+      },
       "egress.credential_in_clear_admitted": {
         "data_schema": {
           "additionalProperties": true,
@@ -11359,13 +11366,6 @@
         "noun": "egress"
       },
       "egress.insecure_transport_refused": {
-        "data_schema": {
-          "additionalProperties": true,
-          "type": "object"
-        },
-        "noun": "egress"
-      },
-      "egress.passthrough_refused": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"

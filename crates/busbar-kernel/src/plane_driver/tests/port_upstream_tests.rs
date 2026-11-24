@@ -1752,15 +1752,18 @@ mod caller_rig {
     pub(super) const POOL: &str = "p";
 
     /// The far-end rig's walk over pool `p` and its one member `m0` (destination 1), which answers every
-    /// request 401, with the production breaker behind it. `caller_owned` configures the member
-    /// `upstream_credentials: passthrough`; otherwise it presents its own configured credential.
+    /// request 401, with the production breaker behind it. `caller_owned` binds the member to a Caller source
+    /// (`upstream_credentials: passthrough`: the caller's own key on `x-api-key`); otherwise it presents its own
+    /// configured credential.
     pub(super) fn egress(rig: &ProbeEgress, caller_owned: bool) -> Egress {
         let e = &rig.egress;
-        let mut pools = e.member_sets.clone();
-        pools
-            .get_mut(POOL)
-            .unwrap()
-            .edit_members(|members| members[0].passthrough = caller_owned);
+        let pools = e.member_sets.clone();
+        let mut routes = e.routes.clone();
+        if caller_owned {
+            rig.secure();
+            routes.get_mut(&DestinationId::new(1)).unwrap().auth =
+                Some(crate::plane_driver::far_end::tests::byok_far_end_tests::caller_binding(0).0);
+        }
         Egress {
             caller: e.caller,
             conns: Arc::clone(&e.conns),
@@ -1773,27 +1776,22 @@ mod caller_rig {
             journal: Arc::clone(&e.journal),
             telemetry: Arc::clone(&e.telemetry),
             member_sets: pools,
-            routes: e.routes.clone(),
+            routes,
             stream_ceiling_secs: e.stream_ceiling_secs,
             stated_ceiling_secs: e.stated_ceiling_secs,
             error_body_max: e.error_body_max,
             request_body_max: e.request_body_max,
-            passthrough_admitted: e.passthrough_admitted,
+            caller_fields: e.caller_fields.clone(),
+            caller_refusals: Default::default(),
         }
     }
 
-    /// One unit's route over the pool, carrying the caller's verified key.
+    /// One unit's route over the pool, carrying the admitted head (the caller's own key on `x-api-key`).
     pub(super) fn route() -> UnitRoute {
-        UnitRoute {
+        crate::plane_driver::far_end::tests::byok_far_end_tests::admitted_route(UnitRoute {
             member_set: POOL.into(),
-            caller_credential: Some(
-                crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
-                    b"caller-key".to_vec(),
-                ))
-                .foreign_to_busbar(),
-            ),
             ..UnitRoute::default()
-        }
+        })
     }
 
     pub(super) fn token() -> Pass<Route> {

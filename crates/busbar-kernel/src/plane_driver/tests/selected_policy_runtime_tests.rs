@@ -245,7 +245,7 @@ impl FarEnd for NoSend {
         Pick::Member {
             name: "seat\u{1f}up".into(),
             member_set: "seat".into(),
-            passthrough: false,
+            caller_owned: false,
             provider: "up".into(),
         }
     }
@@ -700,7 +700,7 @@ impl FarEnd for CatalogNoSend {
         Pick::Member {
             name: "seat\u{1f}m".into(),
             member_set: self.walk.as_str().into(),
-            passthrough: false,
+            caller_owned: false,
             provider: "provider".into(),
         }
     }

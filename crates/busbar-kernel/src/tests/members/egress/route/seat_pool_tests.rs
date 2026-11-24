@@ -154,7 +154,8 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         stated_ceiling_secs: 0,
         error_body_max: DEFAULT_ERROR_BODY_MAX,
         request_body_max: crate::config::limits::default_request_body_max_bytes(),
-        passthrough_admitted: true,
+        caller_fields: None,
+        caller_refusals: Default::default(),
     };
     let walk = PortEgress::new(
         Arc::new(egress),
@@ -177,6 +178,7 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         deadline: None,
         log: None,
         subject: None,
+        admitted: None,
     };
     let token = walk.token();
     let make = |wants: &Wants, receipt: Option<&RequestMemberSetReceipt>| {
@@ -241,7 +243,8 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         stated_ceiling_secs: 0,
         error_body_max: DEFAULT_ERROR_BODY_MAX,
         request_body_max: crate::config::limits::default_request_body_max_bytes(),
-        passthrough_admitted: true,
+        caller_fields: None,
+        caller_refusals: Default::default(),
     };
     let walk = PortEgress::new(
         Arc::new(egress),
@@ -262,6 +265,7 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         deadline: None,
         log: None,
         subject: None,
+        admitted: None,
     };
     // Every member the bound walk picks under `wants`, until it has none left.
     let picks = |wants: Wants| -> Vec<String> {

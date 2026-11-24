@@ -102,6 +102,10 @@ struct ServeEffects<'a> {
     /// The one member the request's walk may name ([`Effects::issued_member`]): set only where a credential core
     /// issued for a member of the route's walk kind admitted it.
     issued_member: Option<Box<str>>,
+    /// The admitted head's lines the walk's Caller-source members read their carriers from (BYOK-MODEL rule 5),
+    /// captured once when the request is served, only on a seat with a Caller-source member
+    /// ([`PortUpstream::caller_head`]); a line or a recovery poll has none.
+    caller_head: Option<crate::auth_bindings::caller_source::AdmittedHead>,
 }
 
 impl ServeEffects<'_> {
@@ -1296,6 +1300,8 @@ impl Seated<'_> {
             line_key: None,
             // A line carries no bearer: no issued credential admits it.
             issued_member: None,
+            // A line or a recovery poll is no admitted head: no Caller-source member is given a key.
+            caller_head: None,
         }
     }
 
@@ -1752,8 +1758,8 @@ pub struct HttpIn {
 /// never lent one of them, whatever the route's chain read (an anonymous chain reads none): the plane builds every
 /// upstream request from what it is lent, so a credential the client presented to Busbar never reaches an upstream
 /// through it. The upstream gets the credential core seals for it; a caller's own credential reaches an upstream only
-/// through core's configured passthrough (`upstream_credentials: passthrough`, the lent `auth::CallerCredential`),
-/// never through the plane.
+/// through a Caller source (`upstream_credentials: passthrough`), read at its one resolution point from the carrier
+/// assembly fixed (`caller_source::AdmittedHead`), never through the plane.
 pub const CLIENT_CREDENTIAL_FIELDS: [&str; 8] = [
     "authorization",
     "proxy-authorization",
@@ -1989,6 +1995,27 @@ impl HttpIn {
                 field(name, value);
             }
         });
+    }
+
+    /// BYOK-MODEL rule 5: every line of the caller carriers `fields` (lowercase) as the head holds them, in
+    /// order, duplicates kept, so the one resolution point's grammar reads them as the gate would read the
+    /// head itself. Core's own read for the one resolution point; never lent to a plane (each declared caller
+    /// carrier is withheld from [`Self::each_header`]). A line whose name or value is not a header line is
+    /// left out.
+    pub(crate) fn caller_lines(&self, fields: &[Box<str>]) -> http::HeaderMap {
+        let mut lines = http::HeaderMap::new();
+        self.each_field(|name, value| {
+            if !fields.iter().any(|field| field.eq_ignore_ascii_case(name)) {
+                return;
+            }
+            if let (Ok(name), Ok(value)) = (
+                http::HeaderName::from_bytes(name.as_bytes()),
+                http::HeaderValue::from_bytes(value),
+            ) {
+                lines.append(name, value);
+            }
+        });
+        lines
     }
 
     /// The first value of head field `name` (ASCII case-insensitive) as it arrived, a carrier
@@ -2340,6 +2367,9 @@ async fn serve_session(
         summary,
         line_key: None,
         issued_member,
+        caller_head: upstream
+            .as_ref()
+            .and_then(|upstream| upstream.caller_head(&http)),
     };
     let headers = lent_headers(&http);
     // `records.user`: a node that keeps the end user asks the plane for its projection (PJ_END_USER).
@@ -2581,6 +2611,7 @@ async fn drive_session(
                     subject: principal
                         .filter(|subject| *subject != crate::auth::native_chain::ANONYMOUS)
                         .map(Arc::from),
+                    admitted: effects.caller_head.clone(),
                 };
                 upstream.walk(facts, run).instrument(forward.clone()).await
             }

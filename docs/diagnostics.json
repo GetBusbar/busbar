@@ -1722,10 +1722,10 @@
     "slug": "keys-in-chain-passthrough-conflict",
     "title": "auth.chain names `keys` alongside upstream_credentials: passthrough",
     "severity": "actionable",
-    "summary": "The auth chain names the `keys` verifier while `upstream_credentials` is set to `passthrough`. keys-in-chain requires a valid virtual key on every request and supersedes passthrough's accept-and-forward-the-caller-credential intent, so passthrough never takes effect. Warned once at first request.",
-    "action": "Resolve the config conflict: use `upstream_credentials: own` (or omit it) alongside `keys`, or drop `keys` from the chain if you genuinely want to forward caller credentials. The two settings are mutually exclusive.",
+    "summary": "RETIRED. Nothing emits this code. Since BYOK-MODEL, the `keys` verifier and a passthrough member set are allowed together: a keys-verified caller holding the `allow_caller_credential` grant brings its own provider key on the carrier the passthrough member reads (`busbar --validate` prints it), which is never the carrier the `keys` verifier reads.",
+    "action": "Nothing to do. To let keys-verified callers bring their own provider key, grant `allow_caller_credential` on their role binding.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-4012",
@@ -2276,6 +2276,18 @@
     "severity": "actionable",
     "summary": "A revoke writes one entry to the identity store; the store did not take it, so the token is not revoked.",
     "action": "Restore the core store and retry the revoke.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-4060",
+    "number": 4060,
+    "class": "auth",
+    "slug": "caller-key-absent",
+    "title": "A caller brought no upstream key on its passthrough carrier",
+    "severity": "actionable",
+    "summary": "A request was routed to a member set whose members are `upstream_credentials: passthrough` (the caller brings its own upstream key), but the head held no key on the carrier assembly fixed for it (absent or empty). An empty key is never sent: the request is answered 401 (`authentication required`), naming the carrier, with no Retry-After, and nothing is charged to the member. Each refusal is counted (`busbar_caller_credential_refused_total`) and audited (`egress.caller_credential_refused`) at most once per plane instance per minute, with the repeats counted.",
+    "action": "Have the caller present its own provider key on the named carrier (`busbar --validate` prints the carrier each passthrough member reads), or use `upstream_credentials: own`.",
     "since": "1.6.0",
     "retired": false
   },
