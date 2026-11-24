@@ -554,8 +554,8 @@ correct the rate.
 The rate cards the upgrade converts are the ones 1.5.5 kept: `rate_card:` in config.yaml and the
 `root.rate_card` that admin-API changes wrote to the 1.5.5 overlay file, which the upgrade folds
 into config.yaml first. A 1.5.5 Store holds no rate card or rate history, so there is no Store
-data to convert. A Store or configuration written by a 1.6.0 pre-release build is not a supported
-upgrade source: its rate cards and rate history are not converted. Start from the 1.5.5
+data to convert. A Store or configuration written by one of the 1.6.0 pre-release builds is not a
+supported upgrade source: its rate cards and rate history are not converted. Start from the 1.5.5
 deployment, or rewrite the card in the `units:` form by hand on a fresh Store.
 
 Rate-card changes price subsequent usage; they do not reprice booked usage. Corrections use
