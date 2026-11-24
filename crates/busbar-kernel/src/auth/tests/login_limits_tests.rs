@@ -1031,3 +1031,138 @@ async fn begins_and_submissions_share_one_per_source_budget() {
         "another source's submission is unaffected: {other:?}"
     );
 }
+
+// ---- FINISH-g4-plugin-login point 7: the begin limit never fails open --------------------------
+
+/// A source busbar cannot tell is never unlimited: every unknown source (no peer, an internal peer
+/// forwarding with no trusted proxy, an unparseable forwarded hop) begins in ONE shared bucket of
+/// the per-source budget, so the begin after `per_source.max_submissions_per_minute` of them in a
+/// minute is throttled before any plugin call, whatever the reason each was unknown.
+#[test]
+fn unknown_sources_share_one_begin_bucket_and_are_limited() {
+    let guard = LoginGuard::with_sink(no_audit);
+    let mut policy = LoginLimitsPolicy::default();
+    policy.source.submissions_per_minute = 3;
+    guard.configure(policy.clone());
+    let unknown = [
+        UnknownSource::NoPeer,
+        UnknownSource::UnconfiguredProxy,
+        UnknownSource::Unparseable,
+    ];
+    for why in unknown {
+        assert_eq!(
+            guard.begin_throttled("corp-sso", ClientSource::Unknown(why), T0),
+            None,
+            "{why:?}: inside the shared budget"
+        );
+    }
+    for why in unknown {
+        assert_eq!(
+            guard.begin_throttled("corp-sso", ClientSource::Unknown(why), T0 + 1),
+            Some(policy.retry_after_secs("corp-sso")),
+            "{why:?}: the shared bucket is spent: throttled, never unlimited"
+        );
+    }
+    assert_eq!(
+        guard.begin_throttled(
+            "corp-sso",
+            ClientSource::Known("203.0.113.70".parse().unwrap()),
+            T0 + 1
+        ),
+        None,
+        "a known source keeps its own budget"
+    );
+    assert_eq!(
+        guard.begin_throttled(
+            "corp-sso",
+            ClientSource::Unknown(UnknownSource::NoPeer),
+            T0 + 61
+        ),
+        None,
+        "a minute later the shared bucket begins again"
+    );
+}
+
+/// `X-Forwarded-For` from a peer that is not a configured trusted proxy is never believed: with
+/// no `trusted_proxies`, an internal peer that forwards is unattributable (the shared bucket) and
+/// a public peer is itself the source. Either way, rotating the header buys no fresh budget.
+#[test]
+fn x_forwarded_for_without_trusted_proxies_is_not_trusted_and_is_limited_as_the_peer() {
+    let guard = LoginGuard::with_sink(no_audit);
+    let mut policy = LoginLimitsPolicy::default();
+    policy.source.submissions_per_minute = 2;
+    guard.configure(policy.clone());
+    let forwarded = |client: &str| {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-forwarded-for", client.parse().unwrap());
+        headers
+    };
+    for peer in ["10.0.0.5", "192.0.2.80"] {
+        let peer: std::net::IpAddr = peer.parse().unwrap();
+        let mut admitted = 0;
+        for i in 0..10 {
+            let claimed = format!("198.51.100.{i}");
+            let source = guard.source_of(Some(peer), &forwarded(&claimed));
+            assert_ne!(
+                source,
+                ClientSource::Known(claimed.parse().unwrap()),
+                "{peer}: the forwarded address is not believed"
+            );
+            if guard.begin_throttled("corp-sso", source, T0).is_none() {
+                admitted += 1;
+            }
+        }
+        assert_eq!(
+            admitted, 2,
+            "{peer}: ten begins under ten forwarded addresses spend ONE budget"
+        );
+    }
+}
+
+/// THE GLOBAL BEGIN CEILING: whatever the sources, this node admits at most
+/// `begin_ceiling_per_minute()` redirect begins a minute (20 x the per-source budget: 600 by
+/// default); the next is throttled before any plugin call, and a minute later begins resume.
+#[test]
+fn the_global_begin_ceiling_refuses_past_its_cap_whatever_the_sources() {
+    assert_eq!(
+        LoginLimitsPolicy::default().begin_ceiling_per_minute(),
+        600,
+        "the documented default: 20 x max_submissions_per_minute (30)"
+    );
+    let guard = LoginGuard::with_sink(no_audit);
+    let mut policy = LoginLimitsPolicy::default();
+    policy.source.submissions_per_minute = 2;
+    guard.configure(policy.clone());
+    let ceiling = policy.begin_ceiling_per_minute();
+    assert_eq!(ceiling, 40);
+    let source = |i: u32| ClientSource::Known(std::net::IpAddr::V4((0x0b00_0000 + i).into()));
+    for i in 0..ceiling {
+        assert_eq!(
+            guard.begin_throttled("corp-sso", source(i), T0),
+            None,
+            "begin {i}: one per source, under the ceiling"
+        );
+    }
+    assert_eq!(
+        guard.begin_throttled("corp-sso", source(ceiling), T0 + 1),
+        Some(policy.retry_after_secs("corp-sso")),
+        "a fresh source past the node ceiling is throttled"
+    );
+    assert_eq!(
+        guard.begin_throttled("corp-sso", source(ceiling + 1), T0 + 61),
+        None,
+        "a minute later begins resume"
+    );
+
+    let mut disabled = policy.clone();
+    disabled.source.enabled = false;
+    let off = LoginGuard::with_sink(no_audit);
+    off.configure(disabled);
+    let admitted = (0..ceiling + 5)
+        .filter(|&i| off.begin_throttled("corp-sso", source(i), T0).is_none())
+        .count();
+    assert_eq!(
+        admitted, ceiling as usize,
+        "the node ceiling holds even with the per-source limiter disabled"
+    );
+}
