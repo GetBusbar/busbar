@@ -1377,7 +1377,8 @@ pub(super) fn refuse_prepared(
                      credential lines (at most one warning a minute per listener)"
                 );
             }
-            return Err(InputError::Invalid);
+            // Told apart from any other failure: its connection counts it (`credential_budget`).
+            return Err(InputError::UnpaidCredentials);
         }
         tracing::warn!(
             ?reason,
