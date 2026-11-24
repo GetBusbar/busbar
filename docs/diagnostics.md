@@ -1841,13 +1841,13 @@ A key-bound token or a proof-of-possession presentation was refused because its 
 **What to do:** Have the client present its key-bound token with the proof of possession the refusal names (an issuer that verifies such proofs must be configured) or an unbound token; if the IdP binds tokens for bearer-only clients, change the IdP client
 
 <a id="login-throttled-source"></a>
-### BUSBAR-4033 — Credential sign-in throttled: the client's source spent its budget
+### BUSBAR-4033 — Sign-in throttled (credential form or redirect start)
 
 - **Severity:** benign_recurring
 - **Since:** 1.6.0
 - **Slug:** `login-throttled-source`
 
-One client source (an IPv4 address, or an IPv6 /64 with /48 and /32 aggregates) exceeded the per-source failure ceiling or the submission rate inside the window, typically one client spraying many usernames. busbar answered 429 with Retry-After without calling the login plugin. The first refusal per source and window is logged at warn and audited; later ones log at debug.
+One client source (an IPv4 address, or an IPv6 /64 with /48 and /32 aggregates) spent its per-source budget inside the window: on the credential form, the failure ceiling or the submission rate (typically one client spraying many usernames); on a redirect sign-in start, the submissions a minute that starts share with credential form submissions. busbar answered 429 with Retry-After without calling the login plugin. The first refusal per source and window is logged at warn and audited; later ones log at debug.
 
 **What to do:** None for a single client. If every user arrives from one address (an ingress or load balancer), configure `client_address.trusted_proxies` so busbar sees the real client address.
 

@@ -2008,8 +2008,8 @@ diagnostics! {
 
     /// A credential sign-in was refused because its source address spent its failure or submission budget.
     LOGIN_THROTTLED_SOURCE = 4033, Auth, BenignRecurring, "login-throttled-source", "1.6.0", false,
-        "Credential sign-in throttled: the client's source spent its budget",
-        "One client source (an IPv4 address, or an IPv6 /64 with /48 and /32 aggregates) exceeded the per-source failure ceiling or the submission rate inside the window, typically one client spraying many usernames. busbar answered 429 with Retry-After without calling the login plugin. The first refusal per source and window is logged at warn and audited; later ones log at debug.",
+        "Sign-in throttled (credential form or redirect start)",
+        "One client source (an IPv4 address, or an IPv6 /64 with /48 and /32 aggregates) spent its per-source budget inside the window: on the credential form, the failure ceiling or the submission rate (typically one client spraying many usernames); on a redirect sign-in start, the submissions a minute that starts share with credential form submissions. busbar answered 429 with Retry-After without calling the login plugin. The first refusal per source and window is logged at warn and audited; later ones log at debug.",
         "None for a single client. If every user arrives from one address (an ingress or load balancer), configure `client_address.trusted_proxies` so busbar sees the real client address.";
 
     STORE_COMMIT_FENCED_IN_DOUBT = 1011, Durability, Actionable, "store-commit-fenced-in-doubt", "1.6.0", false,
