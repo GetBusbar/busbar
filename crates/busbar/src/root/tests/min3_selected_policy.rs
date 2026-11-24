@@ -74,7 +74,7 @@ fn captured_targets_compile_with_the_late_cost_generation_and_actual_capability(
 }
 
 #[test]
-fn token_support_requires_declared_physical_classes_with_attempt_accounting() {
+fn attempt_usage_support_requires_declared_attempt_classes_and_refuses_the_retired_token_unit() {
     let described = |unit, facts, attempt| {
         let mut frame = Reply::new();
         frame
@@ -107,8 +107,12 @@ fn token_support_requires_declared_physical_classes_with_attempt_accounting() {
             metrics: Vec::new(),
         }
     };
-    assert!(supports_tokens(&described(p::UNIT_TOKENS, p::FB_ATTEMPT_USAGE, true)).unwrap());
-    assert!(!supports_tokens(&described(p::UNIT_COUNT, p::FB_ATTEMPT_USAGE, true)).unwrap());
-    assert!(!supports_tokens(&described(p::UNIT_TOKENS, p::FB_PREPARED_ESTIMATES, false)).unwrap());
-    assert!(supports_tokens(&described(p::UNIT_TOKENS, p::FB_ATTEMPT_USAGE, false)).is_err());
+    assert!(supports_attempt_usage(&described(p::UNIT_COUNT, p::FB_ATTEMPT_USAGE, true)).unwrap());
+    assert!(
+        !supports_attempt_usage(&described(p::UNIT_COUNT, p::FB_PREPARED_ESTIMATES, false))
+            .unwrap()
+    );
+    assert!(supports_attempt_usage(&described(p::UNIT_COUNT, p::FB_ATTEMPT_USAGE, false)).is_err());
+    // Unit 2 was UNIT_TOKENS: retired, the describe is refused.
+    assert!(supports_attempt_usage(&described(2, p::FB_ATTEMPT_USAGE, true)).is_err());
 }
