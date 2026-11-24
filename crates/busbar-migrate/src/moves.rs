@@ -117,8 +117,8 @@ pub struct LegacyReach {
 
 /// Where one plane's member groups and registrations sit inside its block (`D_GROUP_PATH`,
 /// `D_UPSTREAM_PATH`, RFC 6901 pointers each ending in its only `*`), and the member noun it declares.
-/// Only the group pointers handed in are rewritten: for a plane that declares no group path the boot
-/// hands in the block's reserved group pointer, where the one group reader reads its groups.
+/// Only the group pointers handed in are rewritten: a plane that declares no group path has no member
+/// groups (the boot reads none), and none are rewritten.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupPaths {
     /// The plane's root term.
@@ -154,6 +154,19 @@ pub struct LegacyPlane {
     pub term: String,
     /// `(legacy name, class)`.
     pub classes: Vec<(String, String)>,
+}
+
+impl Moves {
+    /// The root term of the plane that declares the 1.5.5 names (its [`LegacyReach`], else its
+    /// [`LegacyPlane`]): the block that holds what 1.5.5 kept under that root. `None` when no installed
+    /// plane declares them.
+    #[must_use]
+    pub fn legacy_term(&self) -> Option<&str> {
+        self.reach
+            .as_ref()
+            .map(|reach| reach.term.as_str())
+            .or_else(|| self.legacy.as_ref().map(|legacy| legacy.term.as_str()))
+    }
 }
 
 impl LegacyPlane {

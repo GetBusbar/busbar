@@ -854,7 +854,9 @@ fn a_unit_admitted_on_a_delegated_token_opens_no_recoverable_work() {
                 .mint_signed_async(
                     NewKeySpec {
                         name: "delegating root".into(),
-                        allowed_pools: Some(vec!["a".into()]),
+                        plane_scopes: Some(vec![busbar_contract::records::ScopeRef::of(
+                            "pool", "a",
+                        )]),
                         ..Default::default()
                     },
                     2_000,

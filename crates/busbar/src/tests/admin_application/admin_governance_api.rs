@@ -50,7 +50,7 @@ async fn test_1_5_2_admin_path_bypasses_governance_and_mints() {
         .mint_signed_async(
             busbar_kernel::governance::NewKeySpec {
                 name: "vk".to_string(),
-                allowed_pools: Some(vec!["pa".to_string()]),
+                plane_scopes: Some(vec![busbar_contract::records::ScopeRef::of("pool", "pa")]),
                 group: None,
                 labels: Default::default(),
                 ..Default::default()

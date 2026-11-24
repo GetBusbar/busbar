@@ -169,22 +169,29 @@ fn groups_are_read_where_the_plane_declares_them() {
     assert_eq!(groups["r"].tiers, [0], "no tier written: declared order");
 }
 
-/// A plane that declares no group path keeps its groups under the reserved `pools:` word of its
-/// block, as every plane section did in 1.5.5; there nothing outside that word is a group.
+/// A plane that declares no group path has no groups: core holds no set key of its own, so a `pools:`
+/// word in its block is no group key. A plane that declares `/pools/*` has its groups read there, and
+/// only there.
 #[test]
-fn a_plane_declaring_no_group_path_keeps_its_reserved_groups() {
+fn a_plane_declaring_no_group_path_has_no_groups() {
     let section = block(
         "upstreams:\n  m1: {url: 'https://a.example'}\n\
          pools:\n  q:\n    members: [m1]\n\
          other:\n  members: [m1]\n",
     );
-    let groups = declared_groups(&section, &[], &["/upstreams/*"]).expect("groups read");
+    let undeclared = declared_groups(&section, &[], &["/upstreams/*"]).expect("nothing to read");
+    assert_eq!(
+        undeclared,
+        BTreeMap::new(),
+        "a plane declaring no group path has no group"
+    );
+    let groups = declared_groups(&section, &["/pools/*"], &["/upstreams/*"]).expect("groups read");
     assert_eq!(group_members(&groups), [("q", vec!["m1"])]);
     let declared = declared_groups(&section, &["/other/*"], &["/upstreams/*"]);
     assert_eq!(
         declared.expect("an empty path holds no group"),
         BTreeMap::new(),
-        "a declared path replaces the default one"
+        "a declared path holding no member list holds no group"
     );
 }
 

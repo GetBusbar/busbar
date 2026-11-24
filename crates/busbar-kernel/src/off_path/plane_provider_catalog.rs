@@ -216,24 +216,13 @@ fn fold_group(group: &mut MemberSetCfg, section_hooks: &[String]) {
     group.fold_members();
 }
 
-/// Where `plane`'s member sets sit: its declared set paths, else the walker's transitional
-/// fallback path (`crate::plane_driver::request_admission::group_entries`).
-fn set_paths_of(plane: &ProviderPlane) -> Vec<String> {
-    if plane.group_paths.is_empty() {
-        vec![format!(
-            "/{}/*",
-            busbar_contract::section::RESERVED_POOLS_KEY
-        )]
-    } else {
-        plane.group_paths.clone()
-    }
-}
-
 /// The member keys `plane`'s own settings schema states on a member of one of its member sets:
 /// what the one reader keeps for the plane ([`MemberRef::attrs`]) instead of refusing.
 fn set_member_keys(plane: &ProviderPlane) -> SchemaKeys {
     use busbar_contract::member_set::SET_MEMBERS_KEY;
-    let pointers: Vec<String> = set_paths_of(plane)
+    // A plane that declares no set path has no member set, so no set member key is its own.
+    let pointers: Vec<String> = plane
+        .group_paths
         .iter()
         .map(|set| format!("{set}/{SET_MEMBERS_KEY}/*"))
         .collect();

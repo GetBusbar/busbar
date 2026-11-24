@@ -163,7 +163,8 @@ fn priced(
     directory: &std::path::Path,
     prices: &Prices,
 ) -> Option<std::collections::HashMap<String, busbar_kernel::config::ProviderDef>> {
-    let pools = busbar_contract::section::RESERVED_POOLS_KEY;
+    // The llm plane's own root term (its D_ROOT_TERM), spelled by the test.
+    let pools = "pools";
     let fee = crate::root::boot::axis_test_grammar()
         .section_key_of(planes().fee)
         .to_owned();

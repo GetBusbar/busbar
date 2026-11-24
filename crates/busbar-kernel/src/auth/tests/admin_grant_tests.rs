@@ -155,7 +155,7 @@ async fn expired_admin_key_reason() {
     .expect("governance");
     let spec = || NewKeySpec {
         name: "console".into(),
-        allowed_pools: Some(Vec::new()),
+        plane_scopes: Some(Vec::new()),
         admin: Some(AdminGrant {
             scope: "full".into(),
             verbs: Vec::new(),

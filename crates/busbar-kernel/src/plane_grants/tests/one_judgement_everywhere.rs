@@ -19,7 +19,8 @@ use crate::trust::validate::{validate_visibility, Grant};
 const YAKS: &str = "yaks";
 /// Another stub plane's kind: a grant of it is no grant of `yaks`.
 const ZEDS: &str = "zeds";
-/// The kind of core's own pool table (`allowed_pools`).
+/// The kind core's own member set table is granted under in these tests: the stub fallback
+/// plane's (root term `pools`, granted as `allowed_pools`).
 const POOL: &str = "pool";
 
 const NOW: u64 = 1_800_000_000;
@@ -115,6 +116,8 @@ fn every_judge_answers_as_permits_for_a_plane_kind() {
 /// The same table over core's own pool kind: the pool check governance answers equals `permits`.
 #[test]
 fn the_pool_check_answers_as_permits() {
+    // Core's table is the plane's whose root term is `pools` and kind is `pool`.
+    crate::test_hooks::member_sets::declare_grant("pools", &[POOL]);
     for (row, key, want) in table(POOL) {
         for (item, want) in ITEMS.into_iter().zip(want) {
             let permits = Grants::of(&key).permits(POOL, item);

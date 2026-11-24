@@ -230,7 +230,6 @@ fn fixture_with(bound: bool, signature: bool, deploy: impl FnOnce(&mut App)) -> 
             BTreeMap::from([(
                 "reader".into(),
                 crate::config::RoleBindingCfg {
-                    allowed_pools: None,
                     group: Some("g".into()),
                     admin_scope: None,
                     verbs: None,
