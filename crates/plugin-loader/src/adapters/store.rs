@@ -20,7 +20,7 @@ use busbar_contract::persistence::{
     Failure, Page, PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
 };
 use busbar_contract::plugin::KernelSeal;
-use busbar_plugin_abi::fail::refused::R_INVALID;
+use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
 use busbar_plugin_abi::fail::{CallError, FaultReason};
 use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::caller::{CallStack, Caller};
@@ -134,7 +134,8 @@ impl Op {
 
 impl<N: Needs> StoreAdapter<N> {
     /// Called by the registry right after INSTANCE and before `open_store` returns (inside the lane job for a lane
-    /// store). Retains the store's kernel seal for candidate encoding, makes the one sync `info` call,
+    /// store). Before any call it refuses a store whose describe facts lack `FB_ATOMIC_COMMIT` (ruling 3,
+    /// BUSBAR-3180). Retains the store's kernel seal for candidate encoding, makes the one sync `info` call,
     /// refuses a refused, failed or malformed answer and a durability that
     /// disagrees with the describe facts, and picks the lane by `F_BLOCKING_FILE`.
     pub fn new(
@@ -156,6 +157,7 @@ impl<N: Needs> StoreAdapter<N> {
     ) -> Result<Self, OpenError> {
         let inst: &Instance = proxy.instance();
         let facts = inst.facts;
+        atomic_commit(facts, &inst.name, &inst.identity)?;
         let undeclared = AtomicBool::new(false);
         let info = sync_bufs(inst.max_out, |_, out| {
             let answer = proxy.info(out).map_err(OpenError::Call)?;
@@ -247,6 +249,15 @@ impl<N: Needs> PersistenceBackend for StoreAdapter<N> {
             authority(info, &clock, false)?;
             Ok(clock)
         }))
+    }
+
+    /// M16: the instance's `max_out`, the buffer every request is encoded into; a candidate that does not fit is
+    /// refused `Overloaded` before it is sent (`exec`).
+    fn max_commit_bytes(&self) -> Option<usize> {
+        self.state
+            .proxy
+            .as_ref()
+            .map(|proxy| proxy.instance().max_out)
     }
 }
 
@@ -460,6 +471,26 @@ fn durability(facts: u64, info: &BackendInfo) -> Result<(), OpenError> {
     }
 }
 
+/// Ruling 3 (board M17, BUSBAR-3180): a store that does not declare `FB_ATOMIC_COMMIT` in its describe facts has not
+/// promised that one `commit` applies whole or not at all, so it is refused by that declared fact before any read
+/// or write: at `check` (`--validate`, `Registry::check_endpoints_with_refs`) and at open (`StoreAdapter::new`).
+/// `name` is the configured instance, `module` the store image's identity.
+pub(crate) fn atomic_commit(facts: u64, name: &str, module: &str) -> Result<(), OpenError> {
+    if facts & wire::FB_ATOMIC_COMMIT != 0 {
+        return Ok(());
+    }
+    Err(OpenError::Config {
+        code: R_CONFIG,
+        text: format!(
+            "BUSBAR-3180: {name} (module {module}) is a store that does not declare FB_ATOMIC_COMMIT: it has not \
+             promised that one commit applies whole or not at all, so busbar refuses it before any read or write. \
+             Install a store release that declares it.\n\
+             See https://getbusbar.com/docs/1.6/errors/BUSBAR-3180"
+        ),
+        error: None,
+    })
+}
+
 fn invalid(text: &str) -> OpenError {
     OpenError::Config {
         code: R_INVALID,
@@ -518,7 +549,7 @@ mod grow_tests {
             fn describe(d: &mut Describe<'_>) {
                 d.schema(r#"{"type":"object"}"#);
                 // Inline (no F_BLOCKING_FILE): the call runs on the thread that awaits it.
-                d.facts(wire::FB_EPHEMERAL);
+                d.facts(wire::FB_EPHEMERAL | wire::FB_ATOMIC_COMMIT);
             }
         }
 
