@@ -196,8 +196,13 @@ the breaker opened that `503` would hide the cause.
 
 The operator sees:
 
-- the audit event `upstream_untrusted` on the `busbar::audit` log target at WARN, naming the
-  `member_set`, the `member`, the `trigger` and the handshake's own words in `detail`;
+- one durable audit record per refused handshake, `egress.tls_verification_failed` (diagnostic
+  [BUSBAR-5047](diagnostics.md#egress-tls-verification-failed)), whose resource names the dialled
+  host, the `trigger`, the matched `outbound.tls.destinations` entries, the operator anchors in force
+  and the repeats its one-a-minute limit held since the previous record (`suppressed=<n>`);
+- the WARN log line `upstream_untrusted` (log target `busbar::audit`), naming the `member_set`, the
+  `member`, the `trigger` and the handshake's own words in `detail`. It is a log line, not an audit
+  record: the record above is the only durable one;
 - the counter `busbar_upstream_untrusted_total{pool, lane, trigger}` (`pool` is the member-set label
   word of the plane, the same one `busbar_failovers_total` carries), which is worth alerting on at
   any increase, plus `busbar_failovers_total{reason="untrusted"}`;
@@ -206,7 +211,15 @@ The operator sees:
   `usable` stays `true`.
 
 Other certificate failures, such as an unknown issuer, an expired certificate or a protocol fault,
-are ordinary connection-security failures of the destination and are handled as transient faults.
+are ordinary connection-security failures of the destination and are handled as transient faults. A
+certificate failure still writes its `egress.tls_verification_failed` record, with `trigger=other`; a
+protocol fault or a dropped connection writes none.
+
+The not-trusted class covers the member walks of a plane (upstreams, pools and registrations dialled
+through their member route). A plugin's own outbound connection (a need it opens itself) has no
+member to refuse: a certificate or pin that does not verify fails that connection as an ordinary TLS
+failure, and its evidence is the same `egress.tls_verification_failed` record (BUSBAR-5047), with
+its trigger.
 
 To clear it, confirm the far end really is yours. If the server's key was rotated, write its new
 key into the pin. If the host moved, write the destination at the host its certificate names. If

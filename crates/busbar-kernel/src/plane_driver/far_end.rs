@@ -92,10 +92,12 @@ const WRITE_PAUSE_MAX_MS: u64 = 64;
 
 pub const DEFAULT_ERROR_BODY_MAX: usize = 256 * 1024;
 
-/// Audit action (`busbar::audit`): a member's far end was refused at its handshake as not the destination
-/// configured, its key moved from its pin or its certificate not naming the host (OWNER RULING 6). The
-/// event names the member set, the member, the `trigger` (`pin_mismatch`, `name_mismatch`) and the
-/// handshake's own words.
+/// The `action` word of the WARN log line (target `busbar::audit`) a member's far end refused at its handshake
+/// as not the destination configured writes: its key moved from its pin or its certificate does not name the
+/// host (OWNER RULING 6). The line names the member set, the member, the `trigger` (`pin_mismatch`,
+/// `name_mismatch`) and the handshake's own words. It is a log line and a metric, NOT a durable audit record:
+/// the one durable record of the refused handshake is the connector's `egress.tls_verification_failed`
+/// (BUSBAR-5047), written once per refusal with the same trigger word.
 pub const AUDIT_UPSTREAM_UNTRUSTED: &str = "upstream_untrusted";
 
 /// One member's sealed route: the need the plane declared for it, the `base_url` the target is
@@ -2021,12 +2023,13 @@ impl EgressFarEnd<'_> {
     /// (`why`), so not a byte of the request reached it. A possible interception must not look like an
     /// outage, so it is a hard, stated reason and never a transient failure: the member is NOT charged
     /// to the breaker (a trip would turn the next callers' answers into "no upstream" and hide it) and
-    /// no transient upstream failure is stated against it. It is audited [`AUDIT_UPSTREAM_UNTRUSTED`]
-    /// (`busbar::audit`, at WARN), counted on `busbar_upstream_untrusted_total`, and named on the
+    /// no transient upstream failure is stated against it. It is named on one WARN line
+    /// [`AUDIT_UPSTREAM_UNTRUSTED`] (`busbar::audit`; the durable record is the connector's BUSBAR-5047
+    /// `egress.tls_verification_failed` row, never a second one here), counted on `busbar_upstream_untrusted_total`, and named on the
     /// lane's `/stats` `dead_reason` until a far end of the member answers again. The walk moves on (a
     /// member that verifies may still serve). The refusal is counted (`untrusted_refused`), not a walk-wide
     /// mark: the unit is refused not trusted (403, `R_NOT_TRUSTED`) only when every attempt of the walk was
-    /// refused so; a walk where another member failed otherwise ends the ordinary 503. The audit event,
+    /// refused so; a walk where another member failed otherwise ends the ordinary 503. The line,
     /// the metric and the failover fire for this member either way.
     fn refuse_untrusted(&self, why: busbar_contract::conn::Untrusted, text: &str) -> FarPiece {
         let e = self.egress;
