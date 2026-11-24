@@ -90,7 +90,7 @@ fn lifted(deploy: &DeployCfg, term: &str) -> Vec<&'static str> {
         out.push("insecure_transport");
     }
     if let Some(words) = deploy.plane_reserved.get(term) {
-        for word in crate::config::prepass::PLANE_SECTION_CORE_WORDS {
+        for word in crate::config::prepass::section_core_words(term) {
             if words.get(word).is_some() {
                 out.push(word);
             }
@@ -129,17 +129,34 @@ fees: { per_request: 3 }
 insecure_transport: { accept: plaintext, reason: lab }
 ";
 
-const TOP_LEVEL_RESERVED: [&str; 9] = [
+/// Core's top-level words in every plane block. The member-set key (`pools` in [`RESERVED_BLOCK`]) is
+/// no word of these: it is core's in a block because that block's plane declared it ([`DECLARED_SET_KEY`]).
+const TOP_LEVEL_RESERVED: [&str; 8] = [
     "hooks",
     "upstream_credentials",
     "usage_observations",
     "routes",
-    "pools",
     "work",
     "rate_card",
     "fees",
     "insecure_transport",
 ];
+
+/// The member-set key the test plane `xyz` declares (`D_GROUP_PATH` `/pools/*`), spelled by the test.
+const DECLARED_SET_KEY: &str = "pools";
+
+/// Bind the plane `xyz` as declaring its member sets under [`DECLARED_SET_KEY`].
+fn bind_xyz() {
+    crate::test_hooks::member_sets::bind(&[crate::test_hooks::member_sets::Described {
+        key: "xyz",
+        fallback: false,
+        root_term: "xyz",
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        scope_kinds: &[],
+        member_paths: &[],
+        member_set_paths: &["/pools/*"],
+    }]);
+}
 
 #[test]
 fn the_reserved_word_list_is_the_documented_tables() {
@@ -162,6 +179,7 @@ fn the_reserved_word_list_is_the_documented_tables() {
 
 #[test]
 fn every_unreserved_key_reaches_the_plane_unchanged_and_in_order() {
+    bind_xyz();
     // Reserved words interleaved with the plane's own keys: the order of the plane's keys survives.
     let mut plane_entries = Vec::<String>::new();
     for line in PLANE_KEYS.lines() {
@@ -203,6 +221,10 @@ fn every_unreserved_key_reaches_the_plane_unchanged_and_in_order() {
             "core's `{word}` is in core's lifted view: {lifted:?}"
         );
     }
+    assert!(
+        bag.get(DECLARED_SET_KEY).is_none() && lifted.contains(&DECLARED_SET_KEY),
+        "the set key the plane declared is core's: lifted off its bag into core's view: {lifted:?}"
+    );
     // Core reads no other key: not even the audience a plane's block used to carry (D6). The only
     // audience reader, `recognizer::plane_audiences`, takes the settled `routes.<id>.audience` map and
     // no plane block, so `canonical_uri` in the bag (asserted above to reach the plane untouched)
@@ -297,7 +319,7 @@ fn a_planes_own_members_feed_its_catalog_alone() {
     )
     .expect("a plane block with its own members parses");
     let planes = [
-        provider_plane("dec", &["/models/*"], &[]),
+        provider_plane("dec", &["/models/*"], &["/pools/*"]),
         provider_plane("other", &[], &[]),
     ];
     let resolved = resolve_with_provider_planes(&deploy, &definitions, &planes)
@@ -362,7 +384,7 @@ fn a_word_tier_is_a_label_and_never_a_refusal() {
         "pools:\n  g:\n    members: [{name: a, tier: large}, {name: b, tier: small}, c]\n  \
          h:\n    members: [{name: a, tier: 2}, {name: b, tier: overflow}]\n",
     );
-    let groups = declared_groups(&block, &[], &[])
+    let groups = declared_groups(&block, &["/pools/*"], &[])
         .unwrap_or_else(|why| panic!("a word tier is a label, so the group reads: {why}"));
     assert_eq!(groups["g"].member_set.members, ["a", "b", "c"]);
     assert_eq!(

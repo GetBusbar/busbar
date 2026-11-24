@@ -18,6 +18,39 @@ fn blob(s: &Section) -> serde_json::Value {
     serde_json::from_slice(s.settings.expose(&crate::seal::lend())).expect("the blob is JSON")
 }
 
+/// Bind the planes these tests deal for: `tools`, whose member sets sit under its declared `pools`
+/// key (`/pools/*`), and `pools`, whose member sets sit at its block's top (`/*`). A set key is
+/// core's in a block because the block's plane declared it there.
+fn bind_set_planes() {
+    use crate::test_hooks::member_sets::{bind, Described};
+    let words = busbar_contract::member_set::MemberSetWords {
+        set: "pool",
+        sets: "pools",
+        member: "model",
+        members: "models",
+    };
+    bind(&[
+        Described {
+            key: "tools",
+            fallback: false,
+            root_term: "tools",
+            words,
+            scope_kinds: &[],
+            member_paths: &[],
+            member_set_paths: &["/pools/*"],
+        },
+        Described {
+            key: "pools",
+            fallback: false,
+            root_term: "pools",
+            words,
+            scope_kinds: &[],
+            member_paths: &["/models/*"],
+            member_set_paths: &["/*"],
+        },
+    ]);
+}
+
 fn verbs(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -176,6 +209,7 @@ fn paths(s: &Section) -> Vec<String> {
 
 #[test]
 fn red_each_exact_depth_is_stripped_and_recorded_at_its_path() {
+    bind_set_planes();
     let d = doc("\
 tools:
   work: {max_live: 4}
@@ -212,11 +246,19 @@ tools:
         .iter()
         .any(|(p, v)| p == &verbs(&["tools", "pools"])
             && v.pointer("/p1/member_granted") == Some(&json!(true))));
-    assert!(is_reserved(busbar_contract::section::RESERVED_POOLS_KEY));
+    assert!(
+        is_reserved_in("tools", "pools"),
+        "the set key `tools` declared is reserved in its block"
+    );
+    assert!(
+        !is_reserved("pools") && !is_reserved_in("streams", "pools"),
+        "a set key is reserved only in the block of the plane that declared it"
+    );
 }
 
 #[test]
 fn a_reserved_word_below_the_exact_depths_is_not_stripped() {
+    bind_set_planes();
     let d = doc("\
 tools:
   t1:
@@ -237,6 +279,7 @@ tools:
 
 #[test]
 fn red_root_pools_named_after_a_knob_are_pools_and_cross() {
+    bind_set_planes();
     let d = doc("\
 pools:
   hooks: [g]
@@ -291,7 +334,6 @@ fn red_a_value_plainly_not_its_knob_names_an_entry() {
         ("affinity", "{url: a}"),
         ("work", "{url: a}"),
         ("fees", "{url: a}"),
-        ("pools", "{url: a}"),
         ("rate_card", "{url: a}"),
         ("timeout", "{url: a}"),
     ] {
@@ -310,7 +352,6 @@ fn red_a_value_plainly_not_its_knob_names_an_entry() {
         ("affinity", "{mode: session, header_name: x}"),
         ("work", "{max_live: 2, retain_s: 3}"),
         ("fees", "{per_request: 1}"),
-        ("pools", "{p: {members: [a]}}"),
         ("rate_card", "{lane: {input_utok: 1}}"),
         ("timeout", "10s"),
         ("hooks", "a"),
@@ -323,6 +364,14 @@ fn red_a_value_plainly_not_its_knob_names_an_entry() {
     ] {
         assert!(!names_an_entry(key, &y(knob)), "{key}: {knob}");
     }
+    // A member-set key is judged as named member sets in the block of the plane that declared it.
+    bind_set_planes();
+    assert!(names_an_entry_in("tools", "pools", &y("{url: a}")));
+    assert!(!names_an_entry_in(
+        "tools",
+        "pools",
+        &y("{p: {members: [a]}}")
+    ));
 }
 
 /// NEEDS 572: `usage_observations` is a map of member -> policy (busbar_contract::section::

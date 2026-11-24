@@ -1801,9 +1801,13 @@ Rename the registration; any other name works.
 These words configure behavior of the section or of its pools. A registration is refused when it takes one
 of these names and its body is shaped like a registration instead of the setting.
 
+A plane's member-set key is reserved in that plane's block because the plane declares where its member
+sets sit (for example `pools:` under `tools:`); it is read and walked by Busbar and never handed to the plane.
+A plane that declares its member sets at the top of its block (the `pools:` block itself) reserves no key
+for them. A plane that declares no member-set path has no member sets.
+
 | Name | What it is for |
 |---|---|
-| `pools` | The named pools of a plane's section: read and walked by Busbar, never part of the plane's settings (a block written under `pools:` itself has its pools at its top). |
 | `breaker` | A pool's circuit-breaker ladder (`base_cooldown_secs`, `max_cooldown_secs`, `trip`). See [`breaker`](#breaker). |
 | `on_exhausted` | What a pool does when every member is unavailable (`fallback_pool`, `queue`, or `reject`). See [`on_exhausted`](#on_exhausted). |
 | `affinity` | A pool's session affinity (`mode`, `header_name`). See [`affinity`](#affinity). |
