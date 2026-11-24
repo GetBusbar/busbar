@@ -2141,8 +2141,10 @@ impl GovState {
             let reached = (name, cell.window_start);
             grant.charge.cells.push(reached);
         }
-        // M10 dark seam: the charge as applied, at the windows it landed on (off until SW).
-        super::batch::seam::add(|tail| super::batch::build::admitted(tail, &grant.charge));
+        // M10 dark seam (designer ruling M10-RT-FINDINGS B): the charge is in memory only here.
+        // The grant carries it by value; its end (`AdmitGrant::drop`, when the admission's last
+        // unit finishes) reports it into that unit's ONE end tail, netted with every refund and
+        // release, so a crash before the end never bills it.
         Ok(grant)
     }
 

@@ -913,6 +913,14 @@ impl AdmitGrant {
 
 impl Drop for AdmitGrant {
     fn drop(&mut self) {
+        // M10 dark seam (designer ruling M10-RT-FINDINGS B): the admission ends with its last
+        // holder, the admission's last unit, inside that unit's end: its charge joins that ONE
+        // tail, netted with the refunds and releases applied there; with no end open, one
+        // tail-only item of its own, at the admission's end (off until SW).
+        if batch::seam::building() {
+            let _tail = batch::seam::grouped();
+            batch::seam::add(|tail| batch::build::admitted(tail, &self.charge));
+        }
         self.settled();
     }
 }
