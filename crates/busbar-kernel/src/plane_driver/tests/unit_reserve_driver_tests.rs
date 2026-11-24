@@ -420,6 +420,9 @@ fn routes() -> RequestRoutes {
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".into()],
             group_paths: vec!["/*".into()],
+            words: busbar_contract::member_set::MemberSetWords::CORE,
+            want_keys: Vec::new(),
+            settings_schema: None,
         }],
     )
     .unwrap();
