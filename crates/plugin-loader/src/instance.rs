@@ -3320,6 +3320,9 @@ mod breaker_tests;
 mod fault_class_tests;
 
 #[cfg(test)]
+mod probe_tests;
+
+#[cfg(test)]
 mod route_auth_tests;
 
 /// OPERATOR-INFRASTRUCTURE R1: private-reach CHECK endpoints against the operator-written settings.
