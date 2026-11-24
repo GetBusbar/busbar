@@ -9,7 +9,7 @@
 use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,9 +24,9 @@ use busbar_plugin_abi::fail::refused::R_INVALID;
 use busbar_plugin_abi::fail::{CallError, FaultReason};
 use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::caller::{CallStack, Caller};
-use busbar_plugin_abi::host_side::driver::{Driver, Instance};
+use busbar_plugin_abi::host_side::driver::{block_for, Driver, Instance};
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, BufQueues, HostOut};
+use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, HostOut};
 use busbar_plugin_abi::host_side::scrub::Scrub;
 use busbar_plugin_abi::kinds::store::store as wire;
 use busbar_plugin_abi::records::Full;
@@ -97,6 +97,18 @@ struct State<N: Needs> {
     undeclared: AtomicBool,
     lane: Option<StoreLane>,
     seal: Box<dyn KernelSeal + Send + Sync>,
+    /// HOT-3 B: per method ([`Op::method`]), the bytes this instance's last request and answer held.
+    sizes: [Sizes; 4],
+}
+
+/// HOT-3 B: one method's last request and answer lengths, so the next of each is lent a pooled block of the class
+/// that holds it (a store scan or a large read answers past 4 KiB every time; without this every such answer
+/// grew its block from 4 KiB, a zeroed allocation, a copy and a wipe, and the grown block was freed). Relaxed:
+/// a size from a concurrent call is as good a guess as this one's, and a wrong guess costs one grow.
+#[derive(Default)]
+struct Sizes {
+    request: AtomicUsize,
+    answer: AtomicUsize,
 }
 
 /// One store request, owning what the kernel handed over, so a lane job can carry it.
@@ -105,6 +117,18 @@ enum Op {
     Scan(Arc<Scan>),
     Commit(PreparedCandidate, CommitKey),
     Clock(DatasetId),
+}
+
+impl Op {
+    /// The method's index in [`State::sizes`].
+    fn method(&self) -> usize {
+        match self {
+            Op::Read(_) => 0,
+            Op::Scan(_) => 1,
+            Op::Commit(..) => 2,
+            Op::Clock(_) => 3,
+        }
+    }
 }
 
 impl<N: Needs> StoreAdapter<N> {
@@ -149,6 +173,7 @@ impl<N: Needs> StoreAdapter<N> {
             undeclared,
             lane: lane_for(facts, rt),
             seal,
+            sizes: Default::default(),
         };
         Ok(Self {
             state: Arc::new(state),
@@ -255,8 +280,10 @@ impl<N: Needs> State<N> {
             return Err(Failure::Overloaded);
         };
         let inst: &Instance = proxy.instance();
-        let req = request(inst.max_out, op, &*self.seal).map_err(|_| Failure::Overloaded)?;
-        let mut drv = Driver::new(&*self.needs, caller(inst));
+        let sizes = &self.sizes[op.method()];
+        let req = request_at(inst.max_out, op, &*self.seal, &sizes.request)
+            .map_err(|_| Failure::Overloaded)?;
+        let mut drv = Driver::new(&*self.needs, caller(inst)).with_answer_hint(&sizes.answer);
         let answer = match op {
             // The persistence port carries no clock reading: none is handed in, and a store that needs
             // the time asks the host once.
@@ -300,20 +327,34 @@ impl<N: Needs> Drop for State<N> {
     }
 }
 
-/// The request records of `op` in a pooled buffer of the instance's `max_out` class (§8.8 encoders).
-fn request(
+/// The request records of `op` in a pooled buffer growing up to the instance's `max_out` (§8.8 encoders), lent at
+/// the class that held this method's last request (`last`, HOT-3 B: a large commit or read is encoded without a
+/// grow); `last` is then this request's length.
+fn request_at(
     max_out: usize,
     op: &Op,
     seal: &(dyn KernelSeal + Send + Sync),
+    last: &AtomicUsize,
 ) -> Result<HostOut, Full> {
-    let mut req = BufQueues::global().acquire(max_out);
+    let mut req = block_for(max_out, last.load(Ordering::Relaxed));
     match op {
         Op::Read(r) => codec::encode_read(&mut req, r)?,
         Op::Scan(s) => codec::encode_scan(&mut req, s)?,
         Op::Commit(c, k) => codec::encode_candidate(&mut req, c, k, seal)?,
         Op::Clock(d) => codec::encode_dataset(&mut req, d)?,
     }
+    last.store(req.bytes().len(), Ordering::Relaxed);
     Ok(req)
+}
+
+/// The request records of `op` as the first request of its method encodes them (no size seen yet).
+#[cfg(test)]
+fn request(
+    max_out: usize,
+    op: &Op,
+    seal: &(dyn KernelSeal + Send + Sync),
+) -> Result<HostOut, Full> {
+    request_at(max_out, op, seal, &AtomicUsize::new(0))
 }
 
 /// The chain's caller, borrowed from the instance (round 14: no refcount RMW); `Driver::new` mints `chain`.
@@ -438,6 +479,7 @@ mod grow_tests {
     use super::*;
     use busbar_contract::persistence::Address;
     use busbar_plugin_abi::host_side::caller::InstanceLimits;
+    use busbar_plugin_abi::host_side::out_bufs::BufQueues;
 
     use crate::instance::{InstanceSpec, OpenPurpose, StoreSeal};
     use crate::test_host::{admit_linked, NativeStores, PlainBinder};
@@ -653,7 +695,7 @@ mod grow_tests {
                 }
                 let grows = busbar_ffi::host::grows_on_this_thread() - grows;
                 let misses = BufQueues::global().misses() - misses;
-                println!("WORK-COUNT section=store_large_answer grows={grows} pool_allocations={misses} rounds={ROUNDS}");
+                println!("BUF-GROW store_large_answer grows={grows} pool_allocations={misses} rounds={ROUNDS}");
                 assert_eq!(grows, 0, "{ROUNDS} steady 60 KiB answers grew their block");
                 assert!(
                     misses + grows <= ROUNDS,

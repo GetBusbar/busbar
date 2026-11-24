@@ -16,7 +16,7 @@
 //! an op outside the chain's `NeedRow` is FAULT NeedNotAllowed for the whole chain (§6.1 "Allowed Needs").
 
 use core::any::Any;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -35,7 +35,9 @@ use crate::host_side::out_bufs::{BufQueues, ChainBufs, HostOut};
 use crate::host_side::scrub::Scrub;
 use crate::host_side::watch::{self, ENTRY_CANCEL, ENTRY_RESUME};
 use crate::need::{NeedRec, dir, egress, need_flag, need_status, op};
-use crate::records::{RecDelRec, RecErr, RecPredRec, RecPutRec, Records, TokenRec, commit, tag};
+use crate::records::{
+    RawWrite, RecDelRec, RecErr, RecPredRec, RecPutRec, Records, TokenRec, commit, tag,
+};
 use crate::types::{KindCode, Status, Token};
 
 /// One mapped plugin image. `Linked` = compiled into the binary (never unmapped). `Loaded` owns the dl handle,
@@ -284,6 +286,9 @@ pub struct Driver<'a, N: Needs> {
     /// An `open` chain: Image-owned (no Instance yet), so a FAULT is audited and refuses, never quarantines.
     open: bool,
     store_migration: Option<Arc<crate::host_side::entry::StoreMigrationAdmission>>,
+    /// HOT-3 B: the caller's record of the bytes its last answer of this method held (`with_answer_hint`):
+    /// read to lend the answer block of the class that holds it, written with this chain's terminal answer.
+    answer_hint: Option<&'a AtomicUsize>,
 }
 impl<'a, N: Needs> Driver<'a, N> {
     /// Sets `caller.chain = next_chain()` (whatever the adapter wrote is overwritten); `max_steps` = 10,000.
@@ -299,6 +304,7 @@ impl<'a, N: Needs> Driver<'a, N> {
             row: NeedRow::of(caller.kind, false),
             open: false,
             store_migration: None,
+            answer_hint: None,
         }
     }
     /// Override the step cap (tests, Image-owned chains); never touches `chain`.
@@ -333,6 +339,16 @@ impl<'a, N: Needs> Driver<'a, N> {
     pub fn with_row(self, row: NeedRow) -> Self {
         Driver { row, ..self }
     }
+    /// HOT-3 B: lend this chain's answer blocks at the pool class that holds the `hint` bytes (the length the
+    /// caller's last answer of the same method had), and write this chain's terminal answer length back to it.
+    /// A large answer that comes again then lands in a block that already holds it: no `grow`, so no
+    /// allocation, no copy of the written bytes and no second wipe. Without a hint the first block is class 0.
+    pub fn with_answer_hint(self, hint: &'a AtomicUsize) -> Self {
+        Driver {
+            answer_hint: Some(hint),
+            ..self
+        }
+    }
 
     /// The step loop (§10.5), one future, no box. `entry` is the first step's watchdog index (the method bit,
     /// or `ENTRY_OPEN`); `req` is the request buffer the caller filled (it becomes `ChainBufs::req` and lives
@@ -359,6 +375,8 @@ impl<'a, N: Needs> Driver<'a, N> {
         F: FnOnce(&mut HostOut, &mut OutLease) -> First<'i, K> + Send,
     {
         let caller = &self.caller;
+        let hint = self.answer_hint;
+        let sized = hint.map_or(0, |hint| hint.load(Ordering::Relaxed));
         let mut guard: ChainGuard<'_, 'i, N, K> = ChainGuard {
             chain: None,
             needs: self.needs,
@@ -367,7 +385,7 @@ impl<'a, N: Needs> Driver<'a, N> {
             needed: false,
             bufs: ChainBufs {
                 req,
-                out: [BufQueues::global().acquire(max_out), HostOut::default()],
+                out: [block_for(max_out, sized), HostOut::default()],
                 results: HostOut::default(),
             },
         };
@@ -409,6 +427,7 @@ impl<'a, N: Needs> Driver<'a, N> {
             };
             guard.needed = true;
             guard.bufs.on_need(max_out);
+            presize(&mut guard.bufs.out[1 - cur], max_out, sized);
             {
                 let ChainBufs { out, results, .. } = &mut guard.bufs;
                 if let Err(reason) = run_needs(
@@ -456,6 +475,9 @@ impl<'a, N: Needs> Driver<'a, N> {
         match status {
             Status::OK | Status::REFUSED | Status::FAILED => {
                 let buf = core::mem::take(&mut guard.bufs.out[cur]);
+                if let Some(hint) = hint {
+                    hint.store(buf.bytes().len(), Ordering::Relaxed);
+                }
                 match OwnedAnswer::new(status, buf) {
                     Ok(answer) => Ok(Finished { answer, instance }),
                     Err(reason) => Err(self.fault(reason)),
@@ -708,6 +730,25 @@ pub(crate) fn step<R>(
     let _owner = crate::host_side::entry::Owning::set(slot);
     let _watched = Watched::enter(slot, entry);
     out.lend(call)
+}
+
+/// HOT-3 B: a pooled block of the class that holds `bytes` (within `max_out`; class 0 for anything that fits
+/// 4 KiB), for a request or answer whose size the caller knows from its last one. The block is taken from the
+/// pool like any growth (`HostOut`'s room: the class-0 block taken first goes straight back, all zero, nothing
+/// written, nothing to wipe), so a size seen before costs no allocation, no copy and no grow.
+pub fn block_for(max_out: usize, bytes: usize) -> HostOut {
+    let mut out = BufQueues::global().acquire(max_out);
+    presize(&mut out, max_out, bytes);
+    out
+}
+
+/// Makes `out` (empty or held) hold at least `bytes` (clamped to `max_out`) before an entry is lent it; nothing
+/// when it already does or holds no block. A refused room leaves it as it was: the entry still grows it.
+fn presize(out: &mut HostOut, max_out: usize, bytes: usize) {
+    let bytes = bytes.min(max_out);
+    if out.is_held() && bytes > out.capacity() {
+        let _ = out.room(bytes.saturating_sub(out.written()));
+    }
 }
 
 /// One synchronous entry on caller-owned, fixed output storage. Uses the same owner and watchdog guards
@@ -1316,6 +1357,40 @@ mod tests {
     const E: &[u8] = &[];
 
     const DEST: &[u8] = b"db:5432";
+
+    /// HOT-3 B: busbar-ffi's `grow` grows to the pool's classes, so a grown block comes back to a queue.
+    #[test]
+    fn the_grow_classes_are_the_pool_classes() {
+        assert_eq!(
+            busbar_ffi::host::CLASSES,
+            crate::host_side::out_bufs::CLASSES
+        );
+    }
+
+    /// HOT-3 B: a size seen before is lent at the class that holds it; a small or unknown one at class 0; the
+    /// block is all zero and empty either way.
+    #[test]
+    fn a_block_for_a_known_size_is_the_class_that_holds_it() {
+        let classes = crate::host_side::out_bufs::CLASSES;
+        for (bytes, class) in [
+            (0, classes[0]),
+            (100, classes[0]),
+            (classes[0], classes[0]),
+            (classes[0] + 1, classes[1]),
+            (60 << 10, classes[1]),
+            (classes[1] + 1, classes[2]),
+        ] {
+            let out = block_for(16 << 20, bytes);
+            assert_eq!(out.capacity(), class, "{bytes} bytes");
+            assert!(out.bytes().is_empty());
+            assert!(out.whole().iter().all(|&byte| byte == 0));
+        }
+        assert_eq!(
+            block_for(classes[0], classes[1]).capacity(),
+            classes[0],
+            "never past max_out"
+        );
+    }
 
     #[test]
     fn open_rows() {
