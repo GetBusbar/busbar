@@ -489,6 +489,9 @@ pub struct NodeBook {
     pub verb_store: crate::root::kernel::VerbStoreHandle,
     /// The signer threads and the notary (SEALING-FIX §3.3); `None` on a keyless book.
     pub audit: Option<Arc<audit_services::AuditServices>>,
+    /// THE SWITCH: the cold-read state boot hydrate returned (`None` once main took it for
+    /// [`run_cold_reads`], and on a test book).
+    pub cold_reads: Option<busbar_kernel::governance::batch::ColdReads>,
 }
 impl NodeBook {
     #[cfg(test)]
@@ -523,7 +526,46 @@ pub(crate) async fn node_book(
         node_lease: None,
         verb_store: None,
         audit: None,
+        cold_reads: None,
     })
+}
+
+/// THE SWITCH (point 1 (f)): the per-tick cold read of other nodes' spend (soft budgets), on the
+/// control runtime: each tick is ONE `cold_read_tick` (at most one facade read per tracked bucket
+/// that is due), every `advanced.usage_flush_interval_ms` (read on each wait, as the governance
+/// tick does). No listener or data worker calls it, so nothing on a request touches the store.
+/// Near-cap is not used as a trigger here (`near_cap` false): a bucket nobody touched is still
+/// read every `ColdReadPolicy::refresh_ticks` ticks, which bounds how stale others' spend can be.
+/// Ends on shutdown; the cold read carries no money of this node's, so ending it loses nothing.
+pub(crate) async fn run_cold_reads(
+    governance: Arc<busbar_kernel::governance::GovState>,
+    mut reads: busbar_kernel::governance::batch::ColdReads,
+    mut shutdown: tokio::sync::broadcast::Receiver<()>,
+) {
+    let policy = busbar_kernel::governance::batch::ColdReadPolicy::default();
+    loop {
+        let interval =
+            std::time::Duration::from_millis(busbar_kernel::limits::usage_flush_interval_ms());
+        tokio::select! {
+            _ = tokio::time::sleep(interval) => {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_secs());
+                let tick = governance
+                    .cold_read_tick(&mut reads, policy, |_, _| false, now)
+                    .await;
+                if !tick.failed.is_empty() {
+                    tracing::debug!(
+                        read = tick.read,
+                        merged = tick.merged,
+                        failed = tick.failed.len(),
+                        "cold read tick: some buckets retried next tick"
+                    );
+                }
+            }
+            _ = shutdown.recv() => break,
+        }
+    }
 }
 
 pub(crate) async fn build_on_store(
