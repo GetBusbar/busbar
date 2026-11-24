@@ -283,11 +283,55 @@ pub fn read_response(value: &Value, sent_id: &Value) -> Result<Reply, NotAnAnswe
             message: match err.get("message").and_then(Value::as_str) {
                 Some(m) => m.to_string(),
                 // Non-conforming upstream: keep its text (bounded) rather than dropping it.
-                None => err.to_string().chars().take(512).collect(),
+                None => rendered_error_prefix(err),
             },
         }),
         (Some(result), None) => Ok(Reply::Result(result.clone())),
     }
+}
+
+const ERROR_PREFIX_CHARS: usize = 512;
+
+/// The compact serializer can split UTF-8 across writes. Refuse the next scalar's leading
+/// byte, allowing every continuation byte of the last retained scalar through.
+struct ErrorPrefix {
+    bytes: Vec<u8>,
+    chars_left: usize,
+}
+
+impl std::io::Write for ErrorPrefix {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut end = 0;
+        for &byte in bytes {
+            if byte & 0xc0 != 0x80 {
+                if self.chars_left == 0 {
+                    break;
+                }
+                self.chars_left -= 1;
+            }
+            end += 1;
+        }
+        self.bytes.extend_from_slice(&bytes[..end]);
+        Ok(end)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Keep at most 2,048 UTF-8 bytes. The serializer streams borrowed string segments and stops
+/// on the first refused write. It may scan a whole segment or sort a visited object's keys.
+fn rendered_error_prefix(error: &Value) -> String {
+    let mut prefix = ErrorPrefix {
+        bytes: Vec::new(),
+        chars_left: ERROR_PREFIX_CHARS,
+    };
+    let result = crate::json::to_writer(&mut prefix, error);
+    if prefix.chars_left != 0 {
+        result.expect("valid JSON error value");
+    }
+    String::from_utf8(prefix.bytes).expect("JSON serializer emits UTF-8")
 }
 
 /// Whether a response's `id` names the request that was sent.
