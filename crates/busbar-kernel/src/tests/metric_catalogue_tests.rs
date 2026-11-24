@@ -83,6 +83,7 @@ busbar_lane_state gauge [lane,pool] count -\n\
 busbar_line_break_refused_total counter [] - -\n\
 busbar_login_attempts_total counter [method,outcome] - -\n\
 busbar_login_throttled_total counter [limiter,method] - -\n\
+busbar_member_set_queued gauge [pool] count -\n\
 busbar_metering_pending_coalesced_total counter [] - -\n\
 busbar_plane_channel_slot_full_total counter [] - -\n\
 busbar_plane_channel_unattributed_total counter [] - -\n\
@@ -95,7 +96,6 @@ busbar_plugin_observations_dropped_total counter [] - -\n\
 busbar_plugin_request_headers_truncated_total counter [] - -\n\
 busbar_plugin_response_headers_rejected_total counter [] - -\n\
 busbar_plugin_text_cut_total counter [field,plugin] - -\n\
-busbar_pool_queued gauge [pool] count -\n\
 busbar_request_duration_seconds histogram [ingress_protocol,pool] seconds -\n\
 busbar_request_phase_client_errors_total counter [ingress_protocol,phase,plane,pool,process_boot_nonce] - -\n\
 busbar_request_phase_duration_bin_total counter [ingress_protocol,phase,plane,pool,process_boot_nonce,upper_bound_ms] - -\n\

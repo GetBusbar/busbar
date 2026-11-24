@@ -64,7 +64,7 @@ fn stated_metric_words_are_kept_in_order() {
         pair("member_label", "model"),
         pair("producer_drive", "LlmProducerDrive"),
         pair(
-            "help.busbar_pool_queued",
+            "help.busbar_member_set_queued",
             "Requests waiting for a member of the pool",
         ),
     ])
@@ -76,7 +76,7 @@ fn stated_metric_words_are_kept_in_order() {
             ("member_label", "model"),
             ("producer_drive", "LlmProducerDrive"),
             (
-                "help.busbar_pool_queued",
+                "help.busbar_member_set_queued",
                 "Requests waiting for a member of the pool"
             ),
         ]
@@ -113,8 +113,8 @@ fn a_pair_off_the_grammar_is_refused() {
         ("member_set_label", "__pool"),
         ("member_label", "9model"),
         ("producer_drive", "Example-Drive"),
-        ("help.busbar_pool_queued", "line\nbreak"),
-        ("help.busbar_pool_queued", long_word.as_str()),
+        ("help.busbar_member_set_queued", "line\nbreak"),
+        ("help.busbar_member_set_queued", long_word.as_str()),
     ] {
         assert_eq!(
             describe(&[pair(slot, word)]).unwrap_err(),

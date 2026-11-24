@@ -142,7 +142,7 @@ deliberate, and it is the signal an operator most often has nothing else to see.
 | `busbar_lane_available` | gauge | `pool`, `lane` | Unified availability from the shared `classify` taxonomy (the same one routing dispatches on): `1` = the lane would admit a request right now, `0` = unavailable for ANY reason (breaker Open, at-capacity, dead, budget, probe-in-flight). Pair with `busbar_lane_state` (breaker) and `busbar_lane_available_permits` (capacity) to see which axis is the cause. Replaces the former `busbar_lane_at_capacity`. Side-effect-free. |
 | `busbar_lane_recovery_hint_ms` | gauge | `pool`, `lane` | Honest lower bound (ms) on when an unavailable lane could next serve, from the same `recovery_hint_ms` that feeds `Retry-After`: breaker `until` for an Open lane, the at-capacity floor (2000ms) for a saturated one. `0` when available or the reason has no self-recovery (dead/budget). Side-effect-free. |
 | `busbar_lane_available_permits` | gauge | `pool`, `lane` | Free concurrency permits for a bounded lane (`0` = saturated), the independent capacity axis. Unbounded lanes emit no sample. Side-effect-free. |
-| `busbar_pool_queued` | gauge | `pool` | Requests currently parked in the `on_exhausted: queue` bounded wait, per pool. Side-effect-free. |
+| `busbar_member_set_queued` | gauge | `pool` | Requests currently parked in the `on_exhausted: queue` bounded wait, per pool. Side-effect-free. |
 | `busbar_unit_checkpoints_terminal` | gauge | none | Finished governed requests whose spend still awaits settlement in the store (the admission gate's terminal backlog). New governed admission is refused with `503 durability_unavailable` while it is at its fixed cap of 20,000. A value that keeps rising means the store is not keeping up. Side-effect-free. |
 | `busbar_governed_admissions_live` | gauge | none | Governed admissions alive: each is released only after its unit's terminal checkpoint is staged, so a shutdown drain waits for this to reach `0`. Side-effect-free. |
 | `busbar_route_policy_selections_total` | counter | `pool`, `policy` | Requests where a routing policy produced a usable ranked order. Only incremented on a successful `Order` outcome; abstains and on-error fallbacks are not counted. |
@@ -222,6 +222,7 @@ operator-chosen and not listed.
 | `busbar_line_break_refused_total` | counter | none | none | Messages refused before they were written because a line break inside would make them more than one framed message |
 | `busbar_login_attempts_total` | counter | `method`, `outcome` | none | Credential submissions, by login method and outcome |
 | `busbar_login_throttled_total` | counter | `method`, `limiter` | none | Throttled credential submissions, by login method and limiter |
+| `busbar_member_set_queued` | gauge | `pool` | count | Per-pool requests currently parked in the on_exhausted queue bounded wait (scrape-time) |
 | `busbar_metering_pending_coalesced_total` | counter | none | none | Metering cells coalesced into a per-bucket overflow sentinel because the write-behind accumulator was at its cap (sustained store outage); totals preserved, per-key attribution collapsed |
 | `busbar_plane_channel_slot_full_total` | counter | none | none | Plane channel messages dropped because the receiving slot's queue was full |
 | `busbar_plane_channel_unattributed_total` | counter | none | none | Plane channel messages dropped because no ask was open and there was no fallback to write them to |
@@ -234,7 +235,6 @@ operator-chosen and not listed.
 | `busbar_plugin_request_headers_truncated_total` | counter | none | none | Plugin route requests whose forwarded headers were truncated to the plugin cap |
 | `busbar_plugin_response_headers_rejected_total` | counter | none | none | Plugin route responses whose headers the host rejected |
 | `busbar_plugin_text_cut_total` | counter | `plugin`, `field` | none | Over-cap values received in plugin and hook replies, by plugin and field |
-| `busbar_pool_queued` | gauge | `pool` | count | Per-pool requests currently parked in the on_exhausted queue bounded wait (scrape-time) |
 | `busbar_request_duration_seconds` | histogram | `ingress_protocol`, `pool` | seconds | End-to-end request duration in seconds |
 | `busbar_request_phase_client_errors_total` | counter | `plane`, `phase`, `pool`, `ingress_protocol`, `process_boot_nonce` | none | Request phase observations whose outcome was client_error |
 | `busbar_request_phase_duration_bin_total` | counter | `plane`, `phase`, `pool`, `ingress_protocol`, `process_boot_nonce`, `upper_bound_ms` | none | Request phase observations per exclusive duration bin, by upper bound in milliseconds (+Inf for the last bin) |
