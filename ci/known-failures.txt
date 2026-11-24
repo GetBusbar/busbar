@@ -13,7 +13,6 @@ busbar-default::bin/busbar::distribution::admin_response_consistency::admin_resp
 busbar-default::bin/busbar::distribution::config_document_patch::document_patch_is_durable_conditional_and_preserves_hidden_base_configuration
 busbar-default::bin/busbar::distribution::every_write_audited::every_refused_write_is_audited_once_4
 busbar-default::bin/busbar::native_stats_lanes::stats_states_the_hard_down_reason_of_a_lane_its_upstream_refused_without_the_dead_latch
-busbar-default::bin/busbar::native_stats_lanes::test_admin_v1_pool_detail_reports_the_per_pool_breaker_cell
 busbar-default::c_a2a_push_url_set_time::push_urls_are_judged_at_set_time
 busbar-default::e2e_live_dialects::gemini_budget_cut_renders_go_away_and_settles_the_report
 busbar-default::e2e_live_dialects::realtime_budget_cut_renders_quota_and_settles_the_report
