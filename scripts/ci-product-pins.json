@@ -24,12 +24,12 @@
     {
       "repo": "busbar-auth-ldap",
       "url": "https://github.com/GetBusbar/busbar-auth-ldap",
-      "commit": "2404150829b8a27671d1ff4fd29be8f2e3852607",
+      "commit": "8ac2e3aa47f264fb67000d0ecc662b131e59b290",
       "package": "busbar-auth-ldap-plugin",
       "kind": "auth",
       "alias": "ldap",
       "image": "libbusbar_auth_ldap_plugin.so",
-      "lock_sha256": "f07844745ce09798bccdc5242276d46d9b8c186ca1c32eafc8ef973a92718a4e",
+      "lock_sha256": "7f59405e7fbc9a378db17528d7004b94b509e5ce152292b197f98b1c1fd8f46d",
       "former_names": [
         "busbar-auth-ldap-plugin"
       ]
