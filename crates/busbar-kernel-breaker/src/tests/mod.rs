@@ -1393,3 +1393,67 @@ fn a_fault_on_a_held_member_replaces_its_not_trusted_hold() {
         "a hard-down is its own reason, not the not-trusted hold"
     );
 }
+
+/// Designer 2A landing condition L1: the not-trusted hold keeps its OWN count, never the fault streak the
+/// Consecutive trip reads. N holds in a row (each re-dial refused again) leave the fault streak at 0, so
+/// they can never trip the breaker by another name; and a real fault after the hold is lifted starts the
+/// streak from 1, not N+1.
+#[test]
+fn untrusted_holds_in_a_row_never_charge_the_fault_streak_the_trip_reads() {
+    let cfg = BreakerCfg {
+        trip: TripConfig {
+            mode: TripMode::Consecutive,
+            consecutive_n: 3,
+            ..TripConfig::default()
+        },
+        ..BreakerCfg::default()
+    };
+    let unit = BreakerUnit::new();
+    let d = DestinationId::new(10);
+    let cell = unit.cell("pool", d);
+    let holds = 5u32;
+    assert!(holds > cfg.trip.consecutive_n);
+    let mut at = NOW;
+    assert!(unit.hold_untrusted("pool", d, &cfg, at), "a fresh hold");
+    assert_eq!(cell.streak(), 0, "a hold is no fault: the streak stays 0");
+    for n in 1..holds {
+        at += 10_000;
+        assert!(
+            unit.try_admit("pool", d, at)
+                .is_ok_and(|admit| admit.probe_epoch.is_some()),
+            "the hold's cooldown ends in one re-dial, the single-flight probe"
+        );
+        let _ = unit.hold_untrusted("pool", d, &cfg, at);
+        assert_eq!(
+            cell.streak(),
+            0,
+            "hold {} in a row leaves the fault streak at 0",
+            n + 1
+        );
+        assert!(unit.held_untrusted("pool", d), "still held, not tripped");
+    }
+    assert_eq!(cell.err_count(), 0, "never a fault");
+    at += 10_000;
+    let epoch = unit
+        .try_admit("pool", d, at)
+        .ok()
+        .and_then(|admit| admit.probe_epoch)
+        .expect("one re-dial after the last hold, the single-flight probe");
+    unit.release_probe_served("pool", d, epoch);
+    assert!(
+        !unit.held_untrusted("pool", d),
+        "the verified re-dial lifts the hold"
+    );
+    assert_eq!(cell.streak(), 0, "lifted, the fault streak is still 0");
+    let effect = cell.record_failure(at + 1, &cfg, None, 0);
+    assert_eq!(
+        cell.streak(),
+        1,
+        "a real fault after a lifted hold starts the streak from 1, not {}",
+        holds + 1
+    );
+    assert!(
+        !effect.tripped(),
+        "one real fault under consecutive_n = 3 does not trip: {effect:?}"
+    );
+}

@@ -487,6 +487,34 @@ mod tests {
             "they are named escaped: {reason:?}"
         );
     }
+
+    /// Designer 2A landing condition L2: U+2028 (LINE SEPARATOR) and U+2029 (PARAGRAPH SEPARATOR) are no
+    /// control characters, yet a log viewer or a JSON-in-JS reader breaks a line at them; the far end's
+    /// words on the BUSBAR-5047 line carry each escaped, never raw.
+    #[test]
+    fn the_5047_reason_escapes_the_line_and_paragraph_separators() {
+        capture::install();
+        for (host, sep, named) in [
+            ("ls-5047.test:443", '\u{2028}', "\\u{2028}"),
+            ("ps-5047.test:443", '\u{2029}', "\\u{2029}"),
+        ] {
+            tls_refused(
+                host,
+                "name_mismatch",
+                &format!("not valid for a.test{sep}Injected: 1"),
+                &Judge::Process,
+                &mut None,
+            );
+            let lines = capture::of(host);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            let reason = &lines[0].reason;
+            assert!(
+                !reason.contains(sep),
+                "no raw {named} on the line: {reason:?}"
+            );
+            assert!(reason.contains(named), "it is named escaped: {reason:?}");
+        }
+    }
 }
 
 /// THE LIMITER'S OWN BOUNDS, on a limiter value of the test's own (the process's one is shared by every
