@@ -13,7 +13,7 @@ const SOURCES: [(&str, &str); 3] = [
 ];
 
 /// Functions that reach no backend primitive, so need no gate.
-const UNGATED: [(&str, &str); 8] = [
+const UNGATED: [(&str, &str); 5] = [
     ("module_version", "a constant string"),
     ("supports", "a table of algorithm names"),
     (
@@ -25,15 +25,23 @@ const UNGATED: [(&str, &str); 8] = [
         "install",
         "moves a ticketer made behind the gate into a config",
     ),
+];
+
+/// Functions that reach no backend primitive, named by the exact `{file}: pub fn {name}` the scan
+/// reports, so a function of the same name elsewhere that reaches the backend is still caught.
+const UNGATED_AT: [(&str, &str); 3] = [
     (
-        "digest",
+        "src/lib.rs: pub fn digest",
         "work::digest, a test-support counter bumped by hashes already behind the gate",
     ),
     (
-        "bytes",
+        "src/lib.rs: pub fn bytes",
         "work::bytes, a test-support counter bumped by hashes already behind the gate",
     ),
-    ("read", "work::read, loads the test-support digest counters"),
+    (
+        "src/lib.rs: pub fn read",
+        "work::read, loads the test-support digest counters",
+    ),
 ];
 
 /// Every `pub fn` with a body of its own (rustfmt layout: the signature's last line ends in `{`)
@@ -78,9 +86,11 @@ fn every_facade_entry_to_the_backend_waits_for_the_power_on_self_test() {
     for (file, source) in SOURCES {
         for (name, gated) in functions(source) {
             seen += 1;
-            let exempt = UNGATED.iter().any(|(n, _)| *n == name);
+            let at = format!("{file}: pub fn {name}");
+            let exempt =
+                UNGATED.iter().any(|(n, _)| *n == name) || UNGATED_AT.iter().any(|(n, _)| *n == at);
             if !gated && !exempt {
-                missing.push(format!("{file}: pub fn {name}"));
+                missing.push(at);
             }
             assert!(
                 !(gated && exempt),
