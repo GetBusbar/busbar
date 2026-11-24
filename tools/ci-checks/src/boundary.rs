@@ -17,7 +17,8 @@
 //!   an array of two or more literals, each a top-level directory of the repository scanned, is paths;
 //! - S4 auth-reads-no-plane-block: core's authn, ingress and validation code reads no key out of a plane's
 //!   block (it absorbs busbar-contract's `plane_agnostic_auth`, whose plane words S2 now covers everywhere);
-//! - S5 abi-kind-neutral: the plane kind's ABI items carry no authn word outside the `retired {}` list;
+//! - S5 abi-kind-neutral: the plane kind's ABI items carry no authn word outside the `retired {}` list
+//!   and the registry's `core_kind_items:` (the exact identifiers that name kinds core owns, G06b);
 //! - S6 one-authn-impl: a chain runner (`run_chain*`) is called only from `busbar-kernel/src/auth/native_*`.
 //! - S11 one-arrival: outside the loader's image-arrival code (admission and image identity, archive fetch,
 //!   unpacking, signature check), no branch (`if`/`while` conditions incl. `let` patterns, `match` scrutinee,
@@ -153,6 +154,10 @@ pub(crate) struct Vocab {
     /// them in [`Vocab::branch`]: a literal equal to one is still the claiming plane's key. Every other word of
     /// the claiming entry stays refused everywhere.
     pub kind_claimed: BTreeMap<String, String>,
+    /// S5: the plane kind's ABI identifiers that name kinds core owns (the registry's `core_kind_items:`,
+    /// designer 1 BOUNDARY-DESIGN-GROUPS G06b), exactly as written: an identifier equal to one is core's
+    /// vocabulary; any other authn word in the plane kind's ABI is still refused.
+    pub kind_items: BTreeSet<String>,
     /// S3: literal values (lower-case) that name a plugin or one of its words.
     pub branch: BTreeSet<String>,
     /// S8: the planes' names (their aliases), normalized.
@@ -210,6 +215,7 @@ impl Vocab {
                 .iter()
                 .map(|c| normalize(c))
                 .collect(),
+            kind_items: registry.core_kind_items.iter().cloned().collect(),
             ..Vocab::default()
         };
         for entry in &registry.entries {
@@ -915,11 +921,18 @@ fn word_list(list: &[&str]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// S5 over one parsed plane-kind ABI file.
-pub(crate) fn plane_abi_hits(file: &syn::File) -> Vec<(usize, String)> {
+/// S5 over one parsed plane-kind ABI file. An identifier exactly equal to one of `kind_items` (the registry's
+/// `core_kind_items:`: an item naming a kind core owns) is core's vocabulary and not read; a literal never is.
+pub(crate) fn plane_abi_hits(
+    file: &syn::File,
+    kind_items: &BTreeSet<String>,
+) -> Vec<(usize, String)> {
     let authn = word_list(&AUTHN_WORDS);
     let mut hits = Vec::new();
     for (line, text) in production_live(file) {
+        if kind_items.contains(&text) {
+            continue;
+        }
         for word in listed_in(&words_of(&text), &authn, &[]) {
             hits.push((line, format!("the authn word `{word}` in `{text}`")));
         }
@@ -1199,7 +1212,7 @@ pub(crate) fn core_file_findings(
             emit(
                 &mut findings,
                 rel,
-                plane_abi_hits(file),
+                plane_abi_hits(file, &vocab.kind_items),
                 "S5 abi-kind-neutral",
                 "the plane kind's ABI carries ",
             );
