@@ -6,10 +6,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use busbar_contract::Count;
-use busbar_plugin_abi::plane::{FB_ATTEMPT_USAGE, UNIT_COUNT};
+use busbar_plugin_abi::plane::UNIT_COUNT;
 use busbar_ports::codec::fallback_usage::{
     AttemptEnd, AttemptUsage, Completeness, Declaration, UsageSource,
 };
+use busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE;
 use busbar_ports::plane::UsageClass;
 
 use crate::governance::unit_checkpoint::partitions::{

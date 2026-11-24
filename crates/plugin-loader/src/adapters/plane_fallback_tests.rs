@@ -2,10 +2,10 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_plugin_abi::fallback_usage::{
+use busbar_ports::codec::fallback_usage::Declaration;
+use busbar_ports::codec::fallback_wire::{
     self as wire, Completeness, Estimate, EstimateValue, SelectedResource, UsageSource,
 };
-use busbar_ports::codec::fallback_usage::Declaration;
 
 /// The class lists of a plane that states attempt accounting, built directly: since CN1 the loader
 /// refuses such a describe at load (`a_plane_declaring_attempt_usage_is_refused_at_load_with_its_code`),
@@ -27,7 +27,7 @@ fn declared() -> PlaneDescribe {
 fn malformed_late_attempt_record_reaches_no_callback() {
     let described = declared();
     let declaration = Declaration::new(
-        p::FB_ATTEMPT_USAGE,
+        FB_ATTEMPT_USAGE,
         &described.usage_classes,
         &described.attempt_classes,
     )
@@ -44,7 +44,7 @@ fn malformed_late_attempt_record_reaches_no_callback() {
         },
     )
     .unwrap();
-    reply.put(t::ATTEMPT_USAGE_END, b"broken").unwrap();
+    reply.put(rt::ATTEMPT_USAGE_END, b"broken").unwrap();
     let mut callbacks = 0;
     assert!(decode_answer(
         Call::Piece(p::FROM_UPSTREAM),
@@ -63,7 +63,7 @@ fn malformed_late_attempt_record_reaches_no_callback() {
 fn selected_mismatch_and_duplicate_estimates_publish_nothing() {
     let described = declared();
     let declaration =
-        Declaration::new(p::FB_PREPARED_ESTIMATES, &described.usage_classes, &[]).unwrap();
+        Declaration::new(FB_PREPARED_ESTIMATES, &described.usage_classes, &[]).unwrap();
     let selected = SelectedResource {
         attempt: 1,
         exchange: 0,
@@ -107,7 +107,7 @@ fn selected_mismatch_and_duplicate_estimates_publish_nothing() {
 fn undeclared_features_and_nonzero_exchange_reject_attempt_reports() {
     let described = declared();
     let declared = Declaration::new(
-        p::FB_ATTEMPT_USAGE,
+        FB_ATTEMPT_USAGE,
         &described.usage_classes,
         &described.attempt_classes,
     )
@@ -144,7 +144,7 @@ fn undeclared_features_and_nonzero_exchange_reject_attempt_reports() {
 fn complete_preparation_publishes_typed_unknown_after_validation() {
     let described = declared();
     let declaration =
-        Declaration::new(p::FB_PREPARED_ESTIMATES, &described.usage_classes, &[]).unwrap();
+        Declaration::new(FB_PREPARED_ESTIMATES, &described.usage_classes, &[]).unwrap();
     let selected = SelectedResource {
         attempt: 3,
         exchange: 0,
@@ -190,7 +190,7 @@ fn complete_preparation_publishes_typed_unknown_after_validation() {
 fn decline_has_no_prepared_view_and_wrong_record_order_is_atomic() {
     let described = declared();
     let declaration = Declaration::new(
-        p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES,
+        FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES,
         &described.usage_classes,
         &described.attempt_classes,
     )
@@ -285,10 +285,10 @@ fn attempt_describe() -> Reply {
 fn a_plane_declaring_attempt_usage_is_refused_at_load_with_its_code() {
     let reply = attempt_describe();
     for (facts, code) in [
-        (p::FB_ATTEMPT_USAGE, "describe.attempt_usage"),
-        (p::FB_PREPARED_ESTIMATES, "describe.prepared_estimates"),
+        (FB_ATTEMPT_USAGE, "describe.attempt_usage"),
+        (FB_PREPARED_ESTIMATES, "describe.prepared_estimates"),
         (
-            p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES,
+            FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES,
             "describe.attempt_usage",
         ),
     ] {
@@ -327,16 +327,16 @@ fn each_attempt_word_from_a_plane_without_its_fact_is_a_plane_fault() {
     let mut cases: Vec<(u16, Call, Reply)> = Vec::new();
     let mut reply = Reply::new();
     wire::write_selected(&mut reply, selected).unwrap();
-    cases.push((t::SELECTED_RESOURCE, Call::Upstream, reply));
+    cases.push((rt::SELECTED_RESOURCE, Call::Upstream, reply));
     let mut reply = Reply::new();
     wire::write_prepared_estimates(&mut reply, selected, &estimates).unwrap();
-    cases.push((t::PREPARED_ESTIMATES, Call::Upstream, reply));
+    cases.push((rt::PREPARED_ESTIMATES, Call::Upstream, reply));
     let mut reply = Reply::new();
     wire::write_attempt_usage(&mut reply, usage).unwrap();
-    cases.push((t::ATTEMPT_USAGE, Call::Piece(p::FROM_UPSTREAM), reply));
+    cases.push((rt::ATTEMPT_USAGE, Call::Piece(p::FROM_UPSTREAM), reply));
     let mut reply = Reply::new();
     wire::write_attempt_end(&mut reply, end).unwrap();
-    cases.push((t::ATTEMPT_USAGE_END, Call::Piece(p::FROM_UPSTREAM), reply));
+    cases.push((rt::ATTEMPT_USAGE_END, Call::Piece(p::FROM_UPSTREAM), reply));
     for (tag, call, reply) in cases {
         let mut callbacks = 0;
         assert_eq!(

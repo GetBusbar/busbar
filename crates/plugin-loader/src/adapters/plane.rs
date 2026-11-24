@@ -8,7 +8,7 @@
 //! first and only then hands it over, so a sink never sees part of an answer that ends in a FAULT. It checks
 //! framing, the pod and tail rules and where a record may stand (§8.6 placement: TRAILERS, EMIT, WORK, JUDGE, the
 //! FORWARD rule, the DEMUX combinations). Session state (the once rule of a deferred FORWARD, the current target) is
-//! K8's. A REFUSED or FAILED answer is a `PortError` whose text went through `scrub::fail_text` (I14, C-SCRUB-CUT).
+//! K8's. A REFUSED or FAILED answer is a `PortError` whose text went through `scrub::failtext` (I14, C-SCRUB-CUT).
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -21,7 +21,6 @@ use busbar_contract::plane::metric_labels;
 use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
 use busbar_plugin_abi::fail::refused::R_INVALID;
 use busbar_plugin_abi::fail::{failed, CallError, FaultReason};
-use busbar_plugin_abi::fallback_usage::{self as attempt_wire, SelectedResource};
 use busbar_plugin_abi::host_side::answer::{
     top_level, Answer, DeferredAnswer, MetricObsIn, Refusal, Unwalked,
 };
@@ -37,6 +36,10 @@ use busbar_plugin_abi::records::{
 };
 use busbar_plugin_abi::types::{Bytes, Slice, Status, Str};
 use busbar_plugin_abi::vocab::route1;
+use busbar_ports::codec::fallback_wire::words::{
+    tag as rt, FB_ATTEMPT_USAGE, FB_PREPARED_ESTIMATES,
+};
+use busbar_ports::codec::fallback_wire::{self as attempt_wire, SelectedResource};
 
 use crate::instance::ErrorBook;
 use busbar_ports::codec::fallback_usage::Declaration;
@@ -308,18 +311,21 @@ pub fn decode_describe(
     facts: u64,
 ) -> Result<PlaneDescribe, DescribeInvalid> {
     // CN1 (designer ruling DELETE): attempt usage and prepared estimates are not served. A plane
-    // that declares either fact is refused at load, and the refusal names the fact.
-    if facts & p::FB_ATTEMPT_USAGE != 0 {
+    // that declares either fact is refused at load, and the refusal names the fact. INTERFACE-MOVE row 1-I:
+    // both bits are retired values of the plane interface (`p::RETIRED_VALUES`), refused here for ever.
+    if facts & FB_ATTEMPT_USAGE != 0 {
         return Err(DescribeInvalid("describe.attempt_usage"));
     }
-    if facts & p::FB_PREPARED_ESTIMATES != 0 {
+    if facts & FB_PREPARED_ESTIMATES != 0 {
         return Err(DescribeInvalid("describe.prepared_estimates"));
     }
     let mut d = PlaneDescribe::default();
     // The two class lists grow here as the describe is read and become the describe's shared
     // lists once it is whole.
     let mut usage_classes: Vec<UsageClass> = Vec::new();
-    let mut attempt_classes: Vec<Box<str>> = Vec::new();
+    // INTERFACE-MOVE row 1-I: D_ATTEMPT_CLASS is retired (a describe stating it is refused below), so no image
+    // declares an attempt class.
+    let attempt_classes: Vec<Box<str>> = Vec::new();
     let mut protocol_auth_words: Vec<&str> = Vec::new();
     let mut resource_routes: Vec<(u32, Vec<Box<str>>)> = Vec::new();
     // D_ROUTE_CHARGES bodies, judged once the routes, their admissions and the classes are known.
@@ -412,7 +418,7 @@ pub fn decode_describe(
             }
             t::D_USAGE_CLASS => {
                 let bad = DescribeInvalid("describe.usage_class");
-                if facts & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0
+                if facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0
                     && usage_classes.len() >= attempt_wire::MAX_CLASSES
                 {
                     return Err(bad);
@@ -436,14 +442,6 @@ pub fn decode_describe(
                     unit: u.unit,
                     expected_units: (!e.is_nan()).then_some(e),
                 });
-            }
-            t::D_ATTEMPT_CLASS => {
-                let class = attempt_wire::class_text(rec.body)
-                    .map_err(|_| DescribeInvalid("describe.attempt_class"))?;
-                if attempt_classes.len() >= attempt_wire::MAX_CLASSES {
-                    return Err(DescribeInvalid("describe.attempt_class"));
-                }
-                attempt_classes.push(class.into());
             }
             t::D_ADMIN_OPENAPI => {
                 let bad = DescribeInvalid("describe.admin_openapi");
@@ -922,8 +920,7 @@ pub fn decode_describe(
     d.attempt_classes = attempt_classes.into();
     Declaration::new(facts, &d.usage_classes, &d.attempt_classes)
         .map_err(|_| DescribeInvalid("describe.attempt_class"))?;
-    if facts & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0 && methods & p::M_UPSTREAM == 0
-    {
+    if facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0 && methods & p::M_UPSTREAM == 0 {
         return Err(DescribeInvalid("describe.attempt_upstream"));
     }
     d.provider_schema = decode_provider_schema(describe)
@@ -1419,7 +1416,7 @@ fn decode_recording(
         items += 1;
     })?;
     if call == Call::Upstream
-        && declaration.facts() & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0
+        && declaration.facts() & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0
     {
         tally_walk();
         declaration
@@ -1704,15 +1701,15 @@ fn walk<'o>(
             return Err(FaultReason::UnknownTag(t::CHANNEL));
         }
         let feature = match rec.tag {
-            t::SELECTED_RESOURCE => p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES,
-            t::PREPARED_ESTIMATES => p::FB_PREPARED_ESTIMATES,
-            t::ATTEMPT_USAGE | t::ATTEMPT_USAGE_END => p::FB_ATTEMPT_USAGE,
+            rt::SELECTED_RESOURCE => FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES,
+            rt::PREPARED_ESTIMATES => FB_PREPARED_ESTIMATES,
+            rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END => FB_ATTEMPT_USAGE,
             _ => 0,
         };
         if feature != 0 && declaration.facts() & feature == 0 {
             return Err(misplaced(rec.tag));
         }
-        if matches!(rec.tag, t::ATTEMPT_USAGE | t::ATTEMPT_USAGE_END)
+        if matches!(rec.tag, rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END)
             && matches!(call, Call::Piece(_))
             && exchange != Some(0)
         {
@@ -1812,8 +1809,8 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::USAGE | t::AUDIT => session,
         t::USAGE_UNREAD => session && !core::mem::replace(&mut s.usage_unread, true),
         t::RUN_USAGE => session && !core::mem::replace(&mut s.run_usage, true),
-        t::SELECTED_RESOURCE | t::PREPARED_ESTIMATES => call == Call::Upstream,
-        t::ATTEMPT_USAGE | t::ATTEMPT_USAGE_END => {
+        rt::SELECTED_RESOURCE | rt::PREPARED_ESTIMATES => call == Call::Upstream,
+        rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END => {
             call == Call::Piece(p::FROM_UPSTREAM) || call == Call::End
         }
         t::STORE | t::DELETE => flow || call == Call::End,
@@ -1875,22 +1872,22 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
             }
         }
         t::EXPECT => s.expect = true,
-        t::SELECTED_RESOURCE => {
+        rt::SELECTED_RESOURCE => {
             if core::mem::replace(&mut s.selected, true) {
                 return bad;
             }
         }
-        t::PREPARED_ESTIMATES => {
+        rt::PREPARED_ESTIMATES => {
             if core::mem::replace(&mut s.prepared, true) {
                 return bad;
             }
         }
-        t::ATTEMPT_USAGE => {
+        rt::ATTEMPT_USAGE => {
             if s.attempt_end {
                 return bad;
             }
         }
-        t::ATTEMPT_USAGE_END => {
+        rt::ATTEMPT_USAGE_END => {
             if core::mem::replace(&mut s.attempt_end, true) {
                 return bad;
             }
@@ -2075,10 +2072,10 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         g::CONVERSATION => PlaneOut::Conversation(body),
-        t::SELECTED_RESOURCE => PlaneOut::SelectedResource(attempt_wire::decode_selected(*rec)?),
-        t::PREPARED_ESTIMATES => PlaneOut::PreparedEstimates(attempt_wire::decode_prepared(*rec)?),
-        t::ATTEMPT_USAGE => PlaneOut::AttemptUsage(attempt_wire::decode_attempt_usage(*rec)?),
-        t::ATTEMPT_USAGE_END => PlaneOut::AttemptUsageEnd(attempt_wire::decode_attempt_end(*rec)?),
+        rt::SELECTED_RESOURCE => PlaneOut::SelectedResource(attempt_wire::decode_selected(*rec)?),
+        rt::PREPARED_ESTIMATES => PlaneOut::PreparedEstimates(attempt_wire::decode_prepared(*rec)?),
+        rt::ATTEMPT_USAGE => PlaneOut::AttemptUsage(attempt_wire::decode_attempt_usage(*rec)?),
+        rt::ATTEMPT_USAGE_END => PlaneOut::AttemptUsageEnd(attempt_wire::decode_attempt_end(*rec)?),
         // INTERFACE-MOVE row 11: one reason byte of the wire set (UR_UNREADABLE, UR_TRUNCATED).
         t::USAGE_UNREAD => {
             let [reason] = *body else {
@@ -3361,8 +3358,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
         let view = target(tgt);
-        let enabled =
-            self.proxy.instance().facts & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0;
+        let enabled = self.proxy.instance().facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0;
         let selected = if enabled {
             attempt_wire::selected_from_admission(tgt.admission)
                 .map_err(|r| PortError::Call(CallError::Fault(fault(r))))?
@@ -3373,7 +3369,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             || selected.is_some_and(|selected| selected.attempt != tgt.attempt)
         {
             return Err(PortError::Call(CallError::Fault(misplaced(
-                t::SELECTED_RESOURCE,
+                rt::SELECTED_RESOURCE,
             ))));
         }
         sync_out(max_out, |out| {

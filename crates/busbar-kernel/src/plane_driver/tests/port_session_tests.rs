@@ -31,7 +31,7 @@ enum It {
     Prepared(
         &'static [(
             &'static str,
-            busbar_plugin_abi::fallback_usage::EstimateValue,
+            busbar_ports::codec::fallback_wire::EstimateValue,
         )],
     ),
     /// [`It::Prepared`] stated for attempt `n`: a retry's preparation names its own attempt.
@@ -39,7 +39,7 @@ enum It {
         u32,
         &'static [(
             &'static str,
-            busbar_plugin_abi::fallback_usage::EstimateValue,
+            busbar_ports::codec::fallback_wire::EstimateValue,
         )],
     ),
     /// UP_NEW: opens upstream exchange `n` on the session's current target.
@@ -79,7 +79,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
     for it in items {
         sink(match it {
             It::Prepared(entries) | It::PreparedAt(_, entries) => {
-                use busbar_plugin_abi::fallback_usage as wire;
+                use busbar_ports::codec::fallback_wire as wire;
                 let attempt = match it {
                     It::PreparedAt(attempt, _) => *attempt,
                     _ => 1,
@@ -124,16 +124,16 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 outbound: 0,
             },
             It::AttemptUsage => {
-                PlaneOut::AttemptUsage(busbar_plugin_abi::fallback_usage::AttemptUsage {
+                PlaneOut::AttemptUsage(busbar_ports::codec::fallback_wire::AttemptUsage {
                     attempt: 1,
                     class: "tokens",
                     amount: 7,
                     scale: 0,
-                    source: busbar_plugin_abi::fallback_usage::UsageSource::Reported,
+                    source: busbar_ports::codec::fallback_wire::UsageSource::Reported,
                 })
             }
             It::SelectedResource | It::SelectedResourceAt(_) => {
-                PlaneOut::SelectedResource(busbar_plugin_abi::fallback_usage::SelectedResource {
+                PlaneOut::SelectedResource(busbar_ports::codec::fallback_wire::SelectedResource {
                     attempt: match it {
                         It::SelectedResourceAt(attempt) => *attempt,
                         _ => 1,
@@ -329,7 +329,7 @@ fn an_unsolicited_upstream_echo_releases_neither_emits_nor_usage() {
 /// A session handle that says when it was dropped (a drop without `end` is a cancel).
 #[test]
 fn complete_preparation_requires_every_declared_class_before_any_effect() {
-    use busbar_plugin_abi::fallback_usage::{self as wire, EstimateValue};
+    use busbar_ports::codec::fallback_wire::{self as wire, EstimateValue};
     const COMPLETE: &[(&str, EstimateValue)] = &[
         ("tokens", EstimateValue::Unknown),
         (
@@ -343,7 +343,7 @@ fn complete_preparation_requires_every_declared_class_before_any_effect() {
     const PARTIAL: &[(&str, EstimateValue)] = &[("tokens", EstimateValue::Unknown)];
     for (entries, valid) in [(PARTIAL, false), (COMPLETE, true)] {
         let script = Script {
-            facts: busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES,
+            facts: busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES,
             classes: ["tokens", "requests"]
                 .into_iter()
                 .map(|class| busbar_ports::plane::UsageClass {
@@ -386,9 +386,9 @@ fn complete_preparation_requires_every_declared_class_before_any_effect() {
 
 #[test]
 fn owned_selected_preparation_retains_complete_actual_estimates() {
-    use busbar_plugin_abi::fallback_usage::EstimateValue;
+    use busbar_ports::codec::fallback_wire::EstimateValue;
     let script = Script {
-        facts: busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES,
+        facts: busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES,
         classes: vec![busbar_ports::plane::UsageClass {
             class: "tokens".into(),
             unit: busbar_plugin_abi::plane::UNIT_COUNT,
@@ -475,7 +475,7 @@ fn selected_sender_has_no_borrowed_legacy_fallback() {
 #[test]
 fn later_forward_rejects_prior_attempt_owned_session_usage() {
     let script = Script {
-        facts: busbar_plugin_abi::plane::FB_ATTEMPT_USAGE,
+        facts: busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE,
         classes: vec![busbar_ports::plane::UsageClass {
             class: "tokens".into(),
             unit: busbar_plugin_abi::plane::UNIT_COUNT,

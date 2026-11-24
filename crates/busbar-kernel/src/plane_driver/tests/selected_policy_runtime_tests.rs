@@ -12,7 +12,8 @@ use busbar_contract::caps::{Pass, Route};
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::services::Caller;
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{FB_ATTEMPT_USAGE, UNIT_COUNT};
+use busbar_plugin_abi::plane::UNIT_COUNT;
+use busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE;
 use busbar_ports::plane::{route_who, PlanePort, PlaneSession, RouteInfo, UsageClass};
 use busbar_ports::CallCx;
 
@@ -1169,7 +1170,7 @@ fn selected_retry_preparation_resizes_the_real_admission_before_staging() {
     // A plane states PREPARED_ESTIMATES only under FB_PREPARED_ESTIMATES (validate_preparation),
     // and the retry's preparation names its own attempt, 2.
     let script = Script {
-        facts: FB_ATTEMPT_USAGE | busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES,
+        facts: FB_ATTEMPT_USAGE | busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES,
         classes: classes(),
         attempt_classes: vec!["tokens".into()],
         request: vec![It::Forward, It::Expect("tokens")],
@@ -1178,7 +1179,7 @@ fn selected_retry_preparation_resizes_the_real_admission_before_staging() {
                 It::SelectedResource,
                 It::Prepared(&[(
                     "tokens",
-                    busbar_plugin_abi::fallback_usage::EstimateValue::Known {
+                    busbar_ports::codec::fallback_wire::EstimateValue::Known {
                         amount: 8,
                         scale: 0,
                     },
@@ -1192,7 +1193,7 @@ fn selected_retry_preparation_resizes_the_real_admission_before_staging() {
                     2,
                     &[(
                         "tokens",
-                        busbar_plugin_abi::fallback_usage::EstimateValue::Known {
+                        busbar_ports::codec::fallback_wire::EstimateValue::Known {
                             amount: 11,
                             scale: 0,
                         },
