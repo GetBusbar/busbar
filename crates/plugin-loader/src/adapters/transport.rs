@@ -3,7 +3,7 @@
 
 //! The transport adapter: `TransportPort` over the transport kind's `Proxy` (IF §11.3, §8.7, §8.8).
 //!
-//! Every method is one sync proxy call on the thread's `sync_out`, decoded straight into `TransportOut` items
+//! Every method is one sync proxy call on the thread's `syncout`, decoded straight into `TransportOut` items
 //! while the answer buffer is live (no copy). An answer is checked whole before the sink sees any item, so a
 //! malformed answer reaches the sink with nothing: the adapter quarantines the instance and returns FAULT
 //! (`BadRecords`, or `UnknownTag` for a tag outside the transport table). The adapter only decodes; the
@@ -22,8 +22,8 @@ use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
 use busbar_plugin_abi::records::{tag as generic, Rec, RecErr, Records, Reply, U32Rec, Writer};
 use busbar_plugin_abi::transport::{
     self as t, tag, ConnInfo, CLOSE_ABORT, CLOSE_GRACEFUL, DG_SECURED, EV_KEYING, EV_PATH,
-    EV_RENDEZVOUS, E_HEAD, FB_CLIENT, FB_SERVER, ICE_CONTROLLING, MSG_BINARY, MSG_FIN, MSG_TEXT,
-    ROLE_CLIENT, ROLE_SERVER, SH_END_STREAM,
+    EV_RENDEZVOUS, E_HEAD, FB_CLIENT, FB_SERVER, MSG_BINARY, MSG_FIN, MSG_TEXT, ROLE_CLIENT,
+    ROLE_SERVER, SH_END_STREAM,
 };
 use busbar_plugin_abi::types::{Bytes, Status, Str};
 use busbar_plugin_abi::wire::{Breach, Wire};
@@ -815,8 +815,14 @@ fn walk(
                 }
             }
             tag::RENDEZVOUS => TransportOut::Rendezvous(rec.text()?),
-            tag::ICE_TERMS => ice_terms(&rec)?,
-            tag::ICE_CANDIDATE => TransportOut::IceCandidate(rec.text()?),
+            tag::PATH_TARGET => TransportOut::PathTarget(rec.text()?),
+            tag::PATH_PROVEN => {
+                let p = rec.pod::<t::PathReqRec>()?;
+                if p.from != 0 {
+                    return Err(GRAMMAR);
+                }
+                TransportOut::PathProven { path: p.path }
+            }
             tag::PATH_BIND => {
                 let p = rec.pod::<t::PathReqRec>()?;
                 if p.from != 0 {
@@ -906,28 +912,6 @@ fn pairs(tail: &[u8]) -> Result<Records<'_>, Bad> {
         rec.pair()?;
     }
     Ok(Records::new(tail))
-}
-
-/// Connectivity terms: the terms record + exactly four nested TEXT (local ufrag, local pwd, remote ufrag, remote pwd).
-fn ice_terms<'o>(rec: &Rec<'o>) -> Result<TransportOut<'o>, Bad> {
-    let (r, tail) = rec.pod_tail::<t::IceTermsRec>()?;
-    reserved(r._r)?;
-    bits(r.flags, ICE_CONTROLLING)?;
-    let mut texts = Records::new(tail);
-    let local_ufrag = utf8(next_text(&mut texts)?)?;
-    let local_pwd = next_text(&mut texts)?;
-    let remote_ufrag = utf8(next_text(&mut texts)?)?;
-    let remote_pwd = next_text(&mut texts)?;
-    if texts.next().is_some() {
-        return Err(GRAMMAR);
-    }
-    Ok(TransportOut::IceTerms {
-        controlling: r.flags & ICE_CONTROLLING != 0,
-        local_ufrag,
-        local_pwd,
-        remote_ufrag,
-        remote_pwd,
-    })
 }
 
 fn next_text<'o>(texts: &mut Records<'o>) -> Result<&'o [u8], Bad> {
