@@ -572,10 +572,6 @@ pub trait PlanePort: Send + Sync + 'static {
     /// class per request. No default: a port that copied here would do it on every request.
     fn usage_shared(&self) -> (std::sync::Arc<[UsageClass]>, std::sync::Arc<[Box<str>]>);
     fn facts(&self) -> u64;
-    /// Whether the actual opened image declares the demux callback. Foreign ports opt in explicitly.
-    fn has_demux(&self) -> bool {
-        false
-    }
     /// D_TICK_S, if declared.
     fn tick_s(&self) -> Option<u64>;
     /// D_SESSION_CEILING_S: the session ceiling the plane states in whole seconds (its protocol's
