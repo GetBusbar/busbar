@@ -196,7 +196,7 @@ async fn correction_acceptance_durably_captures_unflushed_raw_counts_and_fee_epo
             .await
             .unwrap()
             .unwrap()
-            .tokens
+            .unit_count("tokens")
             .whole_for_test(),
         CORRECTED_INPUT
     );
@@ -871,7 +871,7 @@ async fn restarted_unlanded_correction_revalidates_foreign_usage_before_repostin
             .await
             .unwrap()
             .unwrap()
-            .tokens
+            .unit_count("tokens")
             .whole_for_test(),
         FOREIGN_INPUT,
         "fresh Store counts remain authoritative while old branches are quarantined separately"
@@ -942,7 +942,7 @@ async fn restarted_unlanded_correction_revalidates_foreign_usage_before_repostin
             .await
             .unwrap()
             .unwrap()
-            .tokens
+            .unit_count("tokens")
             .whole_for_test(),
         CORRECTED_INPUT + FOREIGN_INPUT + CONCURRENT_INPUT
     );
@@ -1076,7 +1076,7 @@ async fn restarted_landed_correction_keeps_foreign_basis_and_does_not_reapply_th
             .await
             .unwrap()
             .unwrap()
-            .tokens
+            .unit_count("tokens")
             .whole_for_test(),
         CORRECTED_INPUT + CONCURRENT_INPUT + NEXT_WINDOW_INPUT
     );
@@ -1237,7 +1237,7 @@ async fn checkpointed_common_positive_survives_lost_handoff_ack_and_posts_once_b
             .await
             .unwrap()
             .unwrap()
-            .tokens
+            .unit_count("tokens")
             .whole_for_test(),
         hydrated
     );
@@ -1286,7 +1286,7 @@ async fn checkpointed_common_positive_survives_lost_handoff_ack_and_posts_once_b
             .await
             .unwrap()
             .unwrap()
-            .tokens
+            .unit_count("tokens")
             .whole_for_test(),
         hydrated,
         "posting common raw work never installs the old whole before/accepted aggregates into hydrated RAM"

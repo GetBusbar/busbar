@@ -22,11 +22,27 @@ struct GroupBucketRead {
     #[serde(rename = "pool")]
     scope: Option<String>,
     requests: u64,
-    tokens: u64,
+    units: Vec<UnitCountRead>,
     spend_cents: i64,
     requests_cap: Option<u64>,
     budget_cap: Option<i64>,
     budget_remaining_cents: Option<i64>,
+}
+#[derive(Debug, serde::Deserialize)]
+struct UnitCountRead {
+    unit: String,
+    count: u64,
+}
+
+impl GroupBucketRead {
+    /// The bucket's count of the LLM plane's declared sum (the 1.5.5 `tokens` member, now one
+    /// entry of `units`); zero when the read lists no count for it.
+    fn tokens(&self) -> u64 {
+        self.units
+            .iter()
+            .find(|entry| entry.unit == "tokens")
+            .map_or(0, |entry| entry.count)
+    }
 }
 
 fn usage_group_cfg() -> GroupCfg {
@@ -212,21 +228,21 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
 
     let day = find("day", None);
     assert_eq!(day.requests, 2);
-    assert_eq!(day.tokens, 150_000);
+    assert_eq!(day.tokens(), 150_000);
     assert_eq!(day.requests_cap, Some(5));
     assert_eq!(day.budget_cap, None);
     assert_eq!(day.budget_remaining_cents, None);
 
     let month = find("month", None);
     assert_eq!(month.requests, 2);
-    assert_eq!(month.tokens, 150_000);
+    assert_eq!(month.tokens(), 150_000);
     assert_eq!(month.spend_cents, 150, "150k tokens at 1c/1k tokens");
     assert_eq!(month.budget_cap, Some(1_000));
     assert_eq!(month.budget_remaining_cents, Some(850));
 
     let frontier = find("month", Some("frontier"));
     assert_eq!(frontier.requests, 1);
-    assert_eq!(frontier.tokens, 100_000);
+    assert_eq!(frontier.tokens(), 100_000);
     assert_eq!(frontier.spend_cents, 100);
     assert_eq!(frontier.budget_cap, Some(500));
     assert_eq!(frontier.budget_remaining_cents, Some(400));
@@ -466,7 +482,7 @@ async fn get_group_usage_governance_off_zero_usage_caps_projected() {
     );
     for b in &view.buckets {
         assert_eq!(b.requests, 0, "governance off = zero usage ({b:?})");
-        assert_eq!(b.tokens, 0);
+        assert_eq!(b.tokens(), 0);
         assert_eq!(b.spend_cents, 0);
         assert_eq!(
             b.budget_remaining_cents, b.budget_cap,

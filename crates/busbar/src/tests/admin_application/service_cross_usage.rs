@@ -35,6 +35,9 @@ fn card(micro_per_token: f64) -> RateCard {
 }
 
 fn enforcement_groups() -> BTreeMap<String, busbar_kernel::config::GroupCfg> {
+    // The `tokens` limit is parsed here, before the application admits its plane images: the
+    // fixture plane declares the name for this parse; the served plane declares its own sum.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     json::from_value(&json::json!({
         (GROUP): {"limits": [{"tokens": u64::MAX, "per": "day"}]}
     }))

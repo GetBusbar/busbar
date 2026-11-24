@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A budget cell's count of any unit by name: the bridged sum reads exactly what the fixed reader
-//! reads, and a sum a plane declared reads only its own members on its own plane's lanes.
+//! A budget cell's count of any unit by name: a sum a plane declared reads only its own members on
+//! its own plane's lanes (the fixture plane's sum, `test_hooks`, on the unqualified ones).
 
 use std::collections::BTreeMap;
 
@@ -27,14 +27,14 @@ fn counts(rows: &[(&str, u64)]) -> BTreeMap<String, Count> {
         .collect()
 }
 
-/// The sum core still derives itself: the first name the unit list prints, read from the list
-/// rather than written here.
-fn bridged_name() -> &'static str {
+/// The first name the unit list prints (the fixture plane's sum, declared first), read from the
+/// list rather than written here.
+fn first_unit_name() -> &'static str {
     let mut first = None;
     each_unit_name(|name| {
         first.get_or_insert(name);
     });
-    first.expect("the unit list names the bridged sum first")
+    first.expect("the unit list names the fixture plane's sum first")
 }
 
 fn install_fixture() {
@@ -47,8 +47,12 @@ fn install_fixture() {
     .expect("the fixture sum installs");
 }
 
+/// The fallback plane's sum counts its member classes on its own (unqualified) lanes only. Core
+/// once derived this sum itself and counted the four names on every lane; with that gone the
+/// same classes on another plane's lane count toward no sum that plane did not declare (the
+/// expected total drops the other lane's 2 + 3 for that reason).
 #[test]
-fn the_bridged_unit_total_equals_the_fixed_reader_over_reserved_and_open_classes() {
+fn the_fallback_planes_sum_totals_its_members_on_its_own_lanes_and_never_an_open_class() {
     let era = RawRateEra::legacy(0);
     let mut cell = BudgetCell::fresh(0);
     let [a, b, c, d] = RESERVED_UNITS;
@@ -64,17 +68,13 @@ fn the_bridged_unit_total_equals_the_fixed_reader_over_reserved_and_open_classes
         &counts(&[(a, 2), (d, 3), ("widgets", 500)]),
     )
     .unwrap();
-    let bridged = bridged_name();
-    assert_eq!(cell.unit_total(bridged), cell.total_tokens());
-    // The four reserved classes on both lanes, and never the open class.
-    assert_eq!(
-        cell.unit_total(bridged),
-        whole_count(11 + 13 + 17 + 19 + 2 + 3)
-    );
+    let first = first_unit_name();
+    // The four member classes on the fallback plane's lane, and never the open class.
+    assert_eq!(cell.unit_total(first), whole_count(11 + 13 + 17 + 19));
     // An open class is a unit by its own name, on every lane that holds it.
     assert_eq!(cell.unit_total("widgets"), whole_count(1_500));
     // A fresh cell holds nothing of any unit.
-    assert_eq!(BudgetCell::fresh(0).unit_total(bridged), Count::ZERO);
+    assert_eq!(BudgetCell::fresh(0).unit_total(first), Count::ZERO);
 }
 
 #[test]
@@ -107,8 +107,9 @@ fn a_declared_sum_totals_only_its_members_on_its_own_planes_lanes() {
     assert_eq!(cell.unit_total(FIXTURE_SUM), whole_count(5 + 2 + 4));
     // A class that is no member stays its own unit, untouched by the sum.
     assert_eq!(cell.unit_total("sprockets"), whole_count(100));
-    // The bridged reader is unchanged by the installed sum.
-    assert_eq!(cell.unit_total(bridged_name()), cell.total_tokens());
+    // The fallback plane's sum adds nothing on another plane's lanes: the member class held on
+    // this plane's lane counts toward no sum this plane did not declare.
+    assert_eq!(cell.unit_total(first_unit_name()), Count::ZERO);
     // A name nothing declares holds nothing.
     assert_eq!(cell.unit_total("never_declared_points"), Count::ZERO);
 }
@@ -132,8 +133,8 @@ fn unit_series_lists_only_the_members_of_the_named_sum_on_the_lane() {
 }
 
 /// The derived usage view carries one count per sum of the list, the cell's rows plus the
-/// observed lanes, and its leading entry is the first name of the list (the bridged sum): the
-/// figure the report's fixed member keeps, equal to what the fixed reader gave.
+/// observed lanes, in the list's order: its leading entry is the first name of the list, counted
+/// on the cell and on each observed lane by that sum's own members.
 #[test]
 fn the_derived_view_counts_every_sum_and_leads_with_the_first_name_of_the_list() {
     use crate::persistence::observations::BudgetTotal;
@@ -148,13 +149,24 @@ fn the_derived_view_counts_every_sum_and_leads_with_the_first_name_of_the_list()
         units: BTreeMap::from([(own.clone(), counts(&[("gadgets", 4), (b, 3)]))]),
         ..BudgetTotal::default()
     };
-    let (lead, units) = super::state::native_runtime::sum_counts(&cell, &observed).unwrap();
+    let units = super::state::native_runtime::sum_counts(&cell, &observed).unwrap();
+    let first = first_unit_name();
+    let observed_first = super::units::total_of(
+        first,
+        &own,
+        observed.units[&own]
+            .iter()
+            .map(|(class, n)| (class.as_str(), *n)),
+    )
+    .unwrap();
     assert_eq!(
-        lead,
-        cell.total_tokens().checked_add(whole_count(3)).unwrap(),
-        "the leading figure is the fixed reader's count plus the observed members"
+        units.first(),
+        Some(&(
+            first,
+            cell.unit_total(first).checked_add(observed_first).unwrap()
+        )),
+        "the leading entry is the first sum, its cell count plus its observed members"
     );
-    assert_eq!(units.first(), Some(&(bridged_name(), lead)));
     assert_eq!(
         units
             .iter()
@@ -167,7 +179,9 @@ fn the_derived_view_counts_every_sum_and_leads_with_the_first_name_of_the_list()
         units.iter().all(|(name, _)| super::units::is_sum(name)),
         "the view lists sums only"
     );
-    let (alone, _) =
-        super::state::native_runtime::sum_counts(&cell, &BudgetTotal::default()).unwrap();
-    assert_eq!(alone, cell.total_tokens());
+    let alone = super::state::native_runtime::sum_counts(&cell, &BudgetTotal::default())
+        .unwrap()
+        .first()
+        .map_or(Count::ZERO, |&(_, n)| n);
+    assert_eq!(alone, cell.unit_total(first));
 }
