@@ -201,44 +201,6 @@ impl RootSettings {
     }
 }
 
-/// A stored root rate card in the rate card's 1.6.0 form: each 1.5.5 lane's four `*_utok` tiers as `units`
-/// at the exact nano-unit rate the rate card holds them by (a lane already pricing its token classes by
-/// `units` is kept). A rate the rate card cannot hold is refused naming its lane and tier, never
-/// rounded.
-fn units_rate_card(
-    rate_card: &BTreeMap<String, RateEntryCfg>,
-) -> Result<BTreeMap<String, RateEntryCfg>, String> {
-    rate_card
-        .iter()
-        .map(|(lane, entry)| {
-            if entry.prices_tokens_by_units() {
-                return Ok((lane.clone(), entry.clone()));
-            }
-            let mut units = entry.units.clone();
-            for (class, nanos) in entry.raw_tier_rates().units() {
-                let nanos = nanos.ok_or_else(|| {
-                    format!(
-                        "the stored overlay's rate_card['{lane}'].{class}_utok is a rate \
-                         the rate card cannot hold (a non-zero rate is a whole number of \
-                         nano-units; it is never rounded)"
-                    )
-                })?;
-                units.insert(
-                    class.to_owned(),
-                    busbar_kernel_ledger::cost::UnitRate::from_nanos(nanos),
-                );
-            }
-            Ok((
-                lane.clone(),
-                RateEntryCfg {
-                    units,
-                    ..RateEntryCfg::default()
-                },
-            ))
-        })
-        .collect()
-}
-
 impl RootSettings {
     pub fn is_empty(&self) -> bool {
         let RootSettings {
@@ -325,9 +287,9 @@ impl RootSettings {
         // plane they stay unapplied here and [`apply_root_to_deploy`] refuses them.
         if let Ok(Some(plane)) = self.legacy_rate_card_plane() {
             if let Some(stored) = rate_card {
-                if let Ok(sheet) = units_rate_card(stored) {
-                    deploy.plane_rate_cards.insert(plane.to_owned(), sheet);
-                }
+                deploy
+                    .plane_rate_cards
+                    .insert(plane.to_owned(), stored.clone());
             }
             if let Some(fee) = per_request_fee {
                 deploy
@@ -645,12 +607,9 @@ pub fn from_state(hooks: &HashMap<String, HookCfg>, global_hooks: &[String]) -> 
 /// because of that grammar (a shorthand no module the read admits declares) refuses the read.
 pub fn apply_root_to_deploy(deploy: &mut DeployCfg, doc: &OverlayDoc) -> Result<(), String> {
     if let Some(root) = &doc.root {
-        // A stored root rate card or fee that no plane can carry, or a rate card rate it cannot hold, is
-        // refused, never dropped (migrate never refuses what it can carry; this it cannot).
+        // A stored root rate card or fee that no plane can carry is refused, never dropped (migrate
+        // never refuses what it can carry; this it cannot).
         root.legacy_rate_card_plane()?;
-        if let Some(rate_card) = &root.rate_card {
-            units_rate_card(rate_card)?;
-        }
         root.apply_to_deploy(deploy);
         // The stored root's settings bags are read under this read's grammar: record their words.
         if let Some(store) = root.store.as_ref() {

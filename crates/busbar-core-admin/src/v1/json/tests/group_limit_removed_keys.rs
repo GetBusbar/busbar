@@ -61,6 +61,8 @@ fn the_group_doors_still_accept_1_5_5_limit_shapes() {
             member_set_paths: &["/*"],
         },
     ]);
+    // `tokens` names the fixture plane's sum here; a plane image declares it in production.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     let limits = r#"[{"requests":5,"per":"minute"},{"tokens":9,"per":"day"},{"budget":3,"per":"month","pool":"a","on_exhaust":"downgrade","downgrade_to":"b"},{"concurrent":2}]"#;
     serde_json::from_str::<GroupPatchReq>(&format!(r#"{{"limits":{limits}}}"#)).expect("PATCH");
     serde_json::from_str::<PutGroupReq>(&format!(r#"{{"config":{{"limits":{limits}}}}}"#))

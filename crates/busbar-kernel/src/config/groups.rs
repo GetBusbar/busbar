@@ -644,7 +644,7 @@ fn unknown_unit<E: de::Error>(name: &str) -> E {
 
 /// Call `each` with every metric name, in the order the refusals list them: `requests`, every
 /// name of the one list of units (`units::each_unit_name`, read from the declarations), then
-/// `budget` and `concurrent`. With no unit declared beyond the bridged one this is 1.5.5's four.
+/// `budget` and `concurrent`. Every unit name comes from the admitted planes' declarations.
 fn each_metric_word(mut each: impl FnMut(&'static str)) {
     each(LimitMetric::Requests.as_str());
     crate::governance::units::each_unit_name(&mut each);

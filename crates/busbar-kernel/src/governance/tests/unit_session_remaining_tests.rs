@@ -81,7 +81,6 @@ fn rates(limits: &[String]) -> CostBasis {
                 UnitRate::from_whole_micros(1).expect("a rate"),
             ),
         ]),
-        ..Default::default()
     };
     let prices = BTreeMap::from([(lane(PLANE), rate()), (lane(OTHER_PLANE), rate())]);
     CostBasis::resolve_parts(Some(&prices), 0, &groups)
