@@ -27,6 +27,8 @@ mod cancellation;
 mod retain;
 #[path = "store_clock_tests.rs"]
 mod store_clock;
+#[path = "store_clock_reads_tests.rs"]
+mod store_clock_reads;
 
 const START: u64 = 1_800_000_000;
 
