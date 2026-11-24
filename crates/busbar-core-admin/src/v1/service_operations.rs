@@ -246,7 +246,7 @@ impl AdminService {
             _ => None,
         };
         Ok(InfoView {
-            version: env!("CARGO_PKG_VERSION"),
+            version: busbar_contract::release::RELEASE,
             api_revision: crate::v1::contract::ADMIN_API_REVISION,
             build: BuildInfo {
                 auth_modules: auth_modules_compiled_in(),
