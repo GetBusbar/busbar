@@ -1183,3 +1183,36 @@ async fn transport_undeclared_acceptance_kept() {
     h.needs.release(&waived);
     h.needs.release(&verified);
 }
+
+// PLUGIN-URL-CREDENTIAL (core side): a FETCH whose URL holds userinfo, or an '@' after its authority would end,
+// is refused before any lookup or dial, even when its authority is one the instance declared; the same URL
+// without it, or with a percent-encoded `%40` in its path, is admitted.
+#[tokio::test]
+async fn a_fetch_url_with_userinfo_or_a_later_at_is_refused_before_any_lookup() {
+    let h = harness();
+    h.instance(
+        1,
+        &[(FETCH, TLS_REQUIRED, OPERATOR, "https://tok.internal/")],
+    );
+    let cx = caller(1, 91, 0);
+    for url in [
+        "https://tok.internal/en@vault.example/v1/",
+        "https://tok.internal?x@vault.example",
+        "https://tok.internal#a@vault.example",
+        "https://u:p@tok.internal/",
+    ] {
+        let before = h.effects.snapshot();
+        assert!(h.fetch(&cx, url, OPERATOR).await.is_err(), "{url}");
+        assert_eq!(
+            h.effects.snapshot(),
+            before,
+            "{url}: refused before any lookup or dial"
+        );
+    }
+    for url in [
+        "https://tok.internal/v1/",
+        "https://tok.internal/en%40vault.example/v1/",
+    ] {
+        assert_eq!(h.fetch(&cx, url, OPERATOR).await, Ok(()), "{url}");
+    }
+}
