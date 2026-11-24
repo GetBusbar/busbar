@@ -1376,8 +1376,21 @@ fn audit_action_catalogue_closed() {
             problems.push(format!("`{action}` is written but not catalogued"));
         }
     }
+    // A retired name stays catalogued (published names are retired, never deleted), and nothing
+    // may write it; every other catalogued name has a writer.
+    for action in RETIRED_AUDIT_ACTIONS {
+        if !AUDIT_ACTIONS.contains(action) {
+            problems.push(format!(
+                "`{action}` is retired but left the catalogue: a published name is never deleted"
+            ));
+        }
+    }
     for action in AUDIT_ACTIONS {
-        if !written.contains(*action) {
+        let retired = RETIRED_AUDIT_ACTIONS.contains(action);
+        if retired && written.contains(*action) {
+            problems.push(format!("`{action}` is retired but still written"));
+        }
+        if !retired && !written.contains(*action) {
             problems.push(format!("`{action}` is catalogued but nothing writes it"));
         }
     }
@@ -1386,6 +1399,26 @@ fn audit_action_catalogue_closed() {
         "the audit action catalogue is not the set the engine writes:\n  {}",
         problems.join("\n  ")
     );
+}
+
+/// The catalogue scan sees an engine event's constructor in events.rs; the row is written only where
+/// the constructor is called. Each section 17 event the closed catalogue relies on has a production
+/// caller outside events.rs (the audit flusher's stall and recovery, the plugin health sink).
+#[test]
+fn engine_event_constructors_have_production_callers() {
+    let sources = production_sources();
+    for call in [
+        "events::store_disconnected()",
+        "events::store_connected()",
+        "events::plugin_health(",
+    ] {
+        let callers = sources
+            .iter()
+            .filter(|src| src.path != "busbar-kernel/src/audit/events.rs")
+            .filter(|src| src.text.windows(call.len()).any(|w| w == call.as_bytes()))
+            .count();
+        assert!(callers > 0, "no production code calls `{call}`");
+    }
 }
 
 fn egress_literals(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {
