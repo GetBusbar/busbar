@@ -2896,6 +2896,20 @@
             "minItems": 1,
             "type": "array",
             "uniqueItems": true
+          },
+          "media": {
+            "additionalProperties": false,
+            "description": "The route's datagram listener: the address each of its media sessions binds its own UDP port on. Absent: the route opens no media session.",
+            "properties": {
+              "listen": {
+                "description": "An IP address with no port (each media session binds port 0 on it).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "listen"
+            ],
+            "type": "object"
           }
         },
         "type": "object"
@@ -2910,7 +2924,7 @@
         },
         "type": "object",
         "x-busbar-runtime-validation": [
-          "route ids fit u32; audiences are absolute http(s) resource indicators without fragments"
+          "route ids fit u32; audiences are absolute http(s) resource indicators without fragments; media.listen is an IP address with no port"
         ]
       },
       "ConfigReloadView": {
@@ -11219,12 +11233,33 @@
         },
         "noun": "credential"
       },
+      "datagram_session_ended": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "datagram_session_ended"
+      },
+      "datagram_target_denied": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "datagram_target_denied"
+      },
       "diagnostic.raised": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"
         },
         "noun": "diagnostic"
+      },
+      "dtls_fingerprint_mismatch": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "dtls_fingerprint_mismatch"
       },
       "egress.credential_in_clear_admitted": {
         "data_schema": {
@@ -51130,6 +51165,20 @@
               "minItems": 1,
               "type": "array",
               "uniqueItems": true
+            },
+            "media": {
+              "additionalProperties": false,
+              "description": "The route's datagram listener: the address each of its media sessions binds its own UDP port on. Absent: the route opens no media session.",
+              "properties": {
+                "listen": {
+                  "description": "An IP address with no port (each media session binds port 0 on it).",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "listen"
+              ],
+              "type": "object"
             }
           },
           "type": "object"
@@ -51144,7 +51193,7 @@
           },
           "type": "object",
           "x-busbar-runtime-validation": [
-            "route ids fit u32; audiences are absolute http(s) resource indicators without fragments"
+            "route ids fit u32; audiences are absolute http(s) resource indicators without fragments; media.listen is an IP address with no port"
           ]
         },
         "PluginFetch": {

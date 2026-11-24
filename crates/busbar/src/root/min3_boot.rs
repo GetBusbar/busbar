@@ -214,9 +214,9 @@ mod entitle;
 /// ([`KernelServices::plane_trust_book`]), the one the admin trust verbs decide in; `None` (no kernel, or no Store
 /// attached to the record) answers unknown for every check. ENTITLE is not built here: the seat adds it over the
 /// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. CONNECTIONS is the
-/// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them. SIGN and RENDEZVOUS have no
-/// production owner at boot yet (no host signing key or media carrier is built here), so each answers its
-/// fail-closed value. POOL_HEALTH is the serving kernel's reader of the published App's lanes
+/// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them. SIGN has no
+/// production owner at boot yet (no host signing key is built here), so it answers its fail-closed value.
+/// RENDEZVOUS is each seat's own ([`seat_media`]), set over these by the seat; here it is `None`. POOL_HEALTH is the serving kernel's reader of the published App's lanes
 /// ([`KernelServices::plane_pools`]); `None` answers `R_UNSUPPORTED` to every POOL_HEALTH.
 fn plane_services(
     observations: &ObsCustody,
@@ -235,6 +235,19 @@ fn plane_services(
         pools,
         ..Services::default()
     }
+}
+
+/// RENDEZVOUS of plane instance `instance` (§12.13, D-MEDIA-GENERIC-PATH): built over the generation's media
+/// inputs for the routes its mounted `port` declares media sessions on (D_ROUTE_MEDIA); `None` without those
+/// inputs or such a route, so its RV_ACCEPT and rendezvous dial answer `Unavailable`.
+fn seat_media(
+    media: Option<&super::min3_media::MediaBoot>,
+    instance: &str,
+    port: Arc<dyn busbar_ports::plane::PlanePort>,
+) -> Option<super::min3_media::SeatRendezvous> {
+    media?.rendezvous(instance, |route| {
+        busbar_ports::plane::PlanePort::route_media(&*port, route).is_some()
+    })
 }
 
 /// Whether a WORK_OPEN target (a path and query) lies on one of the instance's ROUTE_RECOVERY patterns.
@@ -1755,6 +1768,9 @@ struct Steps<'r> {
     logins: Option<Arc<ConnectLogins>>,
     /// Every seat's caller connections, by instance: what core's connect and callback routes answer through.
     connects: Mutex<super::connect_mount::Seats>,
+    /// What every seat's RENDEZVOUS is built over, once for the generation; set once the carrier table is bound,
+    /// before any plane is composed. `None`: no seat has one ([`super::min3_media::MediaBoot::of`]).
+    media: Option<super::min3_media::MediaBoot>,
 }
 
 impl Steps<'_> {
@@ -2068,14 +2084,17 @@ impl Steps<'_> {
         // resolver's re-check).
         .with_media_routes(driver.media_routes())
         .with_services(entitle::install(
-            plane_services(
-                &self.shared.observations,
-                tickets,
-                judge,
-                self.trust.clone(),
-                connections,
-                Some(pools),
-            ),
+            Services {
+                media: seat_media(self.media.as_ref(), spec.name, driver.port()),
+                ..plane_services(
+                    &self.shared.observations,
+                    tickets,
+                    judge,
+                    self.trust.clone(),
+                    connections,
+                    Some(pools),
+                )
+            },
             services.standing(),
         ));
         // The audience the seat is bound to ([`seat_audience`]). A plane that states a protected
@@ -2641,6 +2660,9 @@ pub(crate) struct ServingReady {
     staged_catalogs:
         std::collections::BTreeMap<String, super::min3_provider_catalog::StagedCatalog>,
     auth_policy: busbar_kernel::config::min3::Min3Config,
+    /// This generation's egress guard: what every far address a datagram session names is judged by
+    /// ([`super::min3_media::MediaBoot`]).
+    datagram_guard: Guard,
     /// The fields the `keys` chain member reads a key from (`auth.chain` `keys` entry `carriers`).
     key_carriers: busbar_kernel::issued::KeyCarriers,
     request_body_cap: usize,
@@ -3296,6 +3318,7 @@ fn prepare_serving_owned(
         implicit_auth,
         staged_catalogs,
         auth_policy: cfg.min3.clone(),
+        datagram_guard: guard.clone(),
         key_carriers: cfg
             .auth
             .as_ref()
@@ -3436,6 +3459,7 @@ pub(super) async fn finish_with_store(
         implicit_auth,
         mut staged_catalogs,
         auth_policy,
+        datagram_guard,
         key_carriers,
         request_body_cap,
         built,
@@ -3567,6 +3591,7 @@ pub(super) async fn finish_with_store(
         trust_approvals: auth_policy.trust.clone(),
         logins: None,
         connects: Mutex::default(),
+        media: None,
     };
     // LEGACY-KEYFILE-MARKER r2 §3: before any converting open, hand the registry the plan's side-table
     // marks; the loader checks each against the image's D_SECRET_PATH and writes `$migrated` into the
@@ -4049,6 +4074,36 @@ pub(super) async fn finish_with_store(
         };
         steps.seat.catalogs.insert(name, Arc::new(catalog));
     }
+    let framers = match fixed_transports {
+        Some(fixed) => fixed.framers,
+        None => {
+            // The carrier table is bound once, here, and held for the process: a reload keeps `fixed.framers`.
+            let framers = super::min3_framers::NativeFramers::new(transports::table(
+                transports::opened(&walked.opened, &specs),
+            )?)
+            .carrying_assigned()?;
+            tracing::info!("{}", framers.carrier_line());
+            // The hand-over: the connector dials each assigned carrier through its instance, its sessions charged
+            // to the boot's process admission (Data class), once for the process. (A process boots once; only a
+            // test process composes a second time, and it keeps the first hand-over, as the connector does.)
+            let connector = super::connector::the();
+            if !connector.carries_natively() {
+                let storage = super::plane_node::node().dial_storage().ok_or(
+                    "the native dial has no process account: the boot admission is not bound",
+                )?;
+                connector.carry_natively(framers.native_carriers(), storage)?;
+            }
+            framers
+        }
+    };
+    // The generation's datagram carrier inputs, decided once and before any plane is composed: each seat's
+    // RENDEZVOUS is built over them ([`Steps::compose_plane`]).
+    steps.media = super::min3_media::MediaBoot::of(
+        super::min3_media::datagram_transport(&framers),
+        super::min3_media::host_certificate,
+        datagram_guard,
+        &auth_policy.route_media,
+    );
     let hooks = hooks.ok_or("native planes have no frozen hook construction inputs")?;
     for (index, who, port) in opened_planes {
         let (_, spec) = specs
@@ -4078,28 +4133,6 @@ pub(super) async fn finish_with_store(
         DEFAULT_CALL_BUDGET,
         Arc::clone(&environment.app.request_id_counter),
     )?;
-    let framers = match fixed_transports {
-        Some(fixed) => fixed.framers,
-        None => {
-            // The carrier table is bound once, here, and held for the process: a reload keeps `fixed.framers`.
-            let framers = super::min3_framers::NativeFramers::new(transports::table(
-                transports::opened(&walked.opened, &specs),
-            )?)
-            .carrying_assigned()?;
-            tracing::info!("{}", framers.carrier_line());
-            // The hand-over: the connector dials each assigned carrier through its instance, its sessions charged
-            // to the boot's process admission (Data class), once for the process. (A process boots once; only a
-            // test process composes a second time, and it keeps the first hand-over, as the connector does.)
-            let connector = super::connector::the();
-            if !connector.carries_natively() {
-                let storage = super::plane_node::node().dial_storage().ok_or(
-                    "the native dial has no process account: the boot admission is not bound",
-                )?;
-                connector.carry_natively(framers.native_carriers(), storage)?;
-            }
-            framers
-        }
-    };
     // CC-44: from here a plugin's FETCH through this generation's Needs rides the admitted client transport its
     // URL's scheme resolves to (the same carriers, charged to the same account), never a client of core's own.
     let fetch_storage = super::plane_node::node()
