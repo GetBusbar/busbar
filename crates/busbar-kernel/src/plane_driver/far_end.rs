@@ -324,9 +324,15 @@ impl AttemptCredential {
     /// rule 7: `NativeBinding::credential` answers `R_AUTH_REQUIRED` for that case alone); `None` for every
     /// other refusal.
     fn absent_carrier(&self, error: &busbar_ports::PortError) -> Option<&str> {
-        // RED SEAM (phase B red commit): no refusal is named yet.
-        let _ = (self, error);
-        None
+        match (self, error) {
+            (
+                Self::Native(crate::auth_bindings::native::SelectedCredential::Required(native)),
+                busbar_ports::PortError::Refused { code, .. },
+            ) if *code == busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED => {
+                native.caller_carrier()
+            }
+            _ => None,
+        }
     }
 }
 
@@ -2269,8 +2275,10 @@ impl EgressFarEnd<'_> {
                 &input,
                 // The unit's admitted head, which a Caller-source binding reads its carrier from (the one
                 // resolution point); none on a seat with no Caller-source member, a probe, an operator egress.
-                // RED SEAM (phase B red commit): no admitted head is lent yet.
-                None,
+                self.route
+                    .admitted
+                    .as_ref()
+                    .map(crate::auth_bindings::caller_source::AdmittedHead::head),
             )
             .await
     }

@@ -41,8 +41,7 @@ pub(crate) fn caller_credential_refused(
     use std::sync::atomic::Ordering;
     metrics::counter!(crate::snapshot::CALLER_CREDENTIAL_REFUSED_TOTAL).increment(1);
     // Minute numbers start at 1 so a fresh latch (0) is always due.
-    // RED SEAM (phase B red commit): the latch never moves past its first minute.
-    let minute = now_ns.min(1);
+    let minute = now_ns / 60_000_000_000 + 1;
     let last = refusals.minute.load(Ordering::Relaxed);
     if last == minute
         || refusals

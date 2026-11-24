@@ -1532,9 +1532,17 @@ fn section_member(
 /// credential of its own (a Caller source: the caller brings the key, BYOK-MODEL rule 6) is not assembled into the
 /// probe set: a probe would hold no key to present, and none is skipped at run time.
 fn probe_targets(seat: &SeatMemberSet, catalog: Option<&CatalogSeat>) -> Vec<ProbeTarget> {
-    // RED SEAM (phase B red commit): the probe set is not yet assembled by source.
-    let _ = catalog;
-    let callers: Vec<busbar_kernel_egress::ports::DestinationId> = Vec::new();
+    let callers: Vec<_> = catalog
+        .into_iter()
+        .flat_map(|catalog| catalog.sealed.associations.values())
+        .filter(|association| {
+            matches!(
+                association.source,
+                busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Caller(_)
+            )
+        })
+        .map(|association| association.destination)
+        .collect();
     let mut targets: Vec<_> = seat
         .member_sets
         .values()
