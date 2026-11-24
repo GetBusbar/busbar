@@ -1160,6 +1160,24 @@ fn fake_browser(
     Box::pin(async { axum::response::Response::new(axum::body::Body::from("hosted flow")) })
 }
 
+fn fake_no_login(
+    _: Arc<AppHandle>,
+    req: axum::http::Request<axum::body::Body>,
+    page: Arc<str>,
+) -> seam::Answer<axum::response::Response> {
+    SEAM_SEEN
+        .lock()
+        .unwrap()
+        .push(("no_login", route_tag(&req)));
+    Box::pin(
+        async move { axum::response::Response::new(axum::body::Body::from(String::from(&*page))) },
+    )
+}
+
+fn fake_no_login_page(public_url: Option<&str>) -> String {
+    format!("no login at {}", public_url.unwrap_or("-"))
+}
+
 fn fake_credential_form(
     _: Arc<AppHandle>,
     req: axum::http::Request<axum::body::Body>,
@@ -1175,6 +1193,8 @@ fn fake_credential_form(
 fn install_fake_seam() {
     seam::install(seam::LoginSeam {
         browser: fake_browser,
+        no_login: fake_no_login,
+        no_login_page: fake_no_login_page,
         credential_form: fake_credential_form,
     });
 }
@@ -1263,6 +1283,11 @@ async fn get_auth_token_is_the_hosted_flow_only_as_assembled() {
         !seam_entries("get-assembled-without").contains(&"browser"),
         "a router assembled with no bound method never enters the hosted flow: {:?}",
         seam_entries("get-assembled-without")
+    );
+    assert_eq!(
+        seam_entries("get-assembled-without"),
+        ["no_login"],
+        "it answers the no-login page it was assembled with"
     );
 
     let assembled_with = crate::router::build_router(Arc::clone(&app));
