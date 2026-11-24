@@ -104,3 +104,98 @@ fn exercise_conversion(from: u32) {
     assert_eq!(old.commit(late).unwrap(), Committed::Fenced);
     assert_eq!(now.read(DATA_NS, &[9]).unwrap().map(|v| v.to_vec()), None);
 }
+
+/// A store that declares a small commit bound (its describe `max_out`), over the real backend.
+struct DeclaresBound {
+    actual: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    bound: usize,
+}
+impl busbar_contract::persistence::PersistenceBackend for DeclaresBound {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.actual.info()
+    }
+    fn read(
+        &self,
+        request: std::sync::Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        self.actual.read(request)
+    }
+    fn scan(
+        &self,
+        request: std::sync::Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        self.actual.scan(request)
+    }
+    fn commit(
+        &self,
+        candidate: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        self.actual.commit(candidate, key)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.actual.clock(dataset)
+    }
+    fn max_commit_bytes(&self) -> Option<usize> {
+        Some(self.bound)
+    }
+}
+
+/// M16 (designer 1 CHANGE): a store's declared commit bound sizes COMMIT GROUPS only; every read
+/// keeps core's read budget. A 40 KiB record readable before admission stays readable after
+/// admission over a store declaring a 128 KiB bound (which the M16 clamp of the global limits
+/// turned into a 32 KiB read budget).
+#[test]
+fn a_record_readable_before_is_readable_after_admission_under_a_declared_commit_bound() {
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let old = Store::new(
+        rt.block_on(crate::root::real_store::core_over(backend.clone())),
+        rt.handle().clone(),
+    );
+    let manifest = busbar_kernel::persistence::import_target::target::manifest_address();
+    let ns = NamespaceId(manifest.namespace);
+    let mut bytes = old.read(ns, &manifest.key).unwrap().unwrap().to_vec();
+    for at in [8, 12, 16, 20] {
+        bytes[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
+    }
+    let big = vec![7u8; 40 * 1024];
+    let mut c = Candidate::default();
+    c.put
+        .push((ns, manifest.key.clone(), SecureVec::from(bytes)));
+    c.delete
+        .push((witness::BIRTH_NAMESPACE, witness::BIRTH_KEY.to_vec()));
+    c.put.push((DATA_NS, vec![1], SecureVec::from(big.clone())));
+    assert_eq!(old.commit(c).unwrap(), Committed::Applied);
+    assert_eq!(
+        old.read(DATA_NS, &[1]).unwrap().map(|v| v.to_vec()),
+        Some(big.clone()),
+        "readable before"
+    );
+
+    let bounded: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend> =
+        std::sync::Arc::new(DeclaresBound {
+            actual: backend,
+            bound: 128 * 1024,
+        });
+    let startup = rt
+        .block_on(crate::root::boot::admit_format(bounded, false))
+        .expect("a small declared commit bound does not fail admission");
+    let now = Store::new(
+        startup
+            .store()
+            .expect("ordinary admission after the publication"),
+        rt.handle().clone(),
+    );
+    assert_eq!(
+        now.read(DATA_NS, &[1]).unwrap().map(|v| v.to_vec()),
+        Some(big),
+        "readable after"
+    );
+    let rows = now.scan(DATA_NS, None, 16).unwrap().rows;
+    assert_eq!(rows.len(), 1, "scanned after");
+}
