@@ -309,15 +309,21 @@ The auth ABI includes `M_LOGIN` and the `login` steps `LOGIN_BEGIN`, `LOGIN_COMP
 button for each such provider:
 
 - **GitHub and OIDC sign in by redirect.** Busbar sends the browser to the identity provider,
-  which returns it to `<public_url>/auth/token`. Busbar creates the state and nonce, checks both
-  on return before the plugin is called, and accepts each sign-in once.
+  which returns it to `<public_url>/auth/token`. Busbar creates the state and nonce and checks the
+  state before the plugin is called; the plugin checks the nonce against the identity provider's
+  answer. Busbar accepts each sign-in once and sends the browser only to an origin the provider's
+  settings name: the origins of its `https` settings URLs (`http` only on a loopback IP), such as
+  `issuer`, `authorization_endpoint` or `authorize_base`. An authorization URL the plugin answers on
+  any other origin is refused (502) and audited. Each source may begin
+  `auth.login_limits.per_source.max_submissions_per_minute` redirect sign-ins a minute (429 past it).
 - **LDAP signs in through a credential form.** Busbar serves a username and password form and
   forwards only those two fields to the plugin. The [login attempt limits](configuration.md#login-attempt-limits)
   apply.
 
 Hosted sign-in needs top-level `public_url` set to an absolute `https` URL (`http` only for a
-loopback host) with no user info, and an `auth.signing_key`. A provider with `browser_login` whose
-plugin declares no login is refused at startup and reload, with a message naming
+loopback host) with no user info, and an `auth.signing_key`; startup and reload are refused without
+either. A provider with `browser_login` whose plugin declares no login, or a redirect provider whose
+settings name no `https` origin, is refused at startup and reload, with a message naming
 `identity-providers.<name>.browser_login`. The signed-in identity is mapped through
 `auth.role_bindings` like any other; Busbar applies its own mint policy and issues the key.
 
