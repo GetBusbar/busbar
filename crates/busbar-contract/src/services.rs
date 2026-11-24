@@ -59,7 +59,7 @@ impl std::fmt::Debug for Incarnation {
 /// ```
 /// Ordinary stage passes cannot issue callers.
 /// ```compile_fail,E0308
-/// use busbar_contract::{caps::{Grant, Sign}, services::Caller, abi::mechanism::KindCode};
+/// use busbar_contract::{caps::{Grant, Sign}, services::Caller, kinds::codes::KindCode};
 /// fn forged(pass: &Grant<Sign>) { let _ = Caller::issue(pass, "forged".into(), KindCode::Plane); }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
