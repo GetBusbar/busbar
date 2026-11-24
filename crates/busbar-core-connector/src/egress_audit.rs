@@ -72,6 +72,18 @@ pub fn dial_refused(
     crate::cold::egress::dial_refused(shown(target), class, why, owner, now);
 }
 
+/// Whether `e` is a certificate-verification refusal (the BUSBAR-5047 class): a bad certificate, none
+/// presented, or our own verifier's refusal (the pin). Never an I/O error, a peer alert or a protocol fault.
+#[must_use]
+pub(crate) fn is_verification(e: &rustls::Error) -> bool {
+    matches!(
+        e,
+        rustls::Error::InvalidCertificate(_)
+            | rustls::Error::NoCertificatesPresented
+            | rustls::Error::General(_)
+    )
+}
+
 /// A TLS VERIFICATION FAILURE on a dial of `target`: one BUSBAR-5047 line and one audit record
 /// naming the matched `advanced.tls.destinations` entries and the operator anchors in force. `now`
 /// is the op's clock memo, as for [`dial_refused`].

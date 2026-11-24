@@ -448,6 +448,54 @@ async fn a_need_dial_to_an_untrusted_certificate_writes_5047() {
         );
     }
 }
+/// BUSBAR-5047 on the need path, the name-mismatch case: a far end whose certificate chains to the anchor
+/// the need trusts but names another host is refused as a TLS failure and writes one coded line for the
+/// dialled host (the downcast of the connector's wrapped rustls error), never a certificate body.
+#[tokio::test]
+async fn a_need_dial_to_a_certificate_naming_another_host_writes_5047() {
+    crate::conns::egress_audit::capture::install();
+    let (ca, acceptor) = tls_server(&["elsewhere-5047.test"]);
+    let (l, addr) = listener().await;
+    serve_tls_echo(l, acceptor);
+    let io = test_io();
+    let addrs = [addr];
+    let dest = "mismatch-5047.test:443";
+    let got = io
+        .dial(Dial {
+            instance: 7,
+            dest,
+            route: super::super::judge::Route {
+                addrs: addrs.to_vec(),
+                tunnel: None,
+            },
+            unix: None,
+            tls: Some(plan("mismatch-5047.test", Some(anchor(ca)), false)),
+            timeout: BUDGET,
+        })
+        .await;
+    assert_eq!(
+        got.err(),
+        Some(NeedErr::Tls),
+        "a certificate for another host"
+    );
+
+    let host = crate::conns::egress_audit::shown(dest);
+    let lines = crate::conns::egress_audit::capture::of(host);
+    assert_eq!(lines.len(), 1, "one BUSBAR-5047 line for {host}: {lines:?}");
+    assert!(
+        !lines[0].reason.is_empty(),
+        "the line states why: {:?}",
+        lines[0]
+    );
+    for body in ["BEGIN CERTIFICATE", "MII"] {
+        assert!(
+            !lines[0].reason.contains(body) && !lines[0].message.contains(body),
+            "no certificate body is written: {:?}",
+            lines[0]
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_peer_that_does_not_speak_tls_is_a_tls_failure() {
     let (l, addr) = listener().await;
