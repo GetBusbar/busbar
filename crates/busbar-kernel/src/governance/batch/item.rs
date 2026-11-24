@@ -119,8 +119,40 @@ impl<L> OutboxItem<L> {
 /// clamped to the lines there are. Consecutive ranges `0..a, a..b, .., k..lines` cover every item
 /// exactly once.
 fn covered<L>(items: &[OutboxItem<L>], lines: Range<usize>) -> Range<usize> {
-    let _ = (items, lines);
-    todo!("M10 B2 red: the sealed range is not cut yet")
+    let mut total = 0usize;
+    for item in items {
+        if item.audit_line().is_some() {
+            total += 1;
+        }
+    }
+    let end_line = lines.end.min(total);
+    let start_line = lines.start.min(end_line);
+    // The item index just past line `n` (counting from one); 0 for n == 0.
+    let past = |n: usize| -> usize {
+        if n == 0 {
+            return 0;
+        }
+        let mut seen = 0usize;
+        for (at, item) in items.iter().enumerate() {
+            if item.audit_line().is_some() {
+                seen += 1;
+                if seen == n {
+                    return at + 1;
+                }
+            }
+        }
+        items.len()
+    };
+    let start = past(start_line);
+    // Trailing tail-only items ride with the range that reaches the last line (with every item
+    // when there is no line): never with an empty range past it, so consecutive ranges cover
+    // each item exactly once.
+    let end = if end_line == total && (start_line < end_line || total == 0) {
+        items.len()
+    } else {
+        past(end_line)
+    };
+    start..end
 }
 
 /// THE SEALED RANGE'S TAILS: the tails of exactly the items `lines` covers, in order. The fold

@@ -83,8 +83,31 @@ pub fn add(apply: impl FnOnce(&mut MoneyTail) -> Result<(), TailError>) {
     if !building() {
         return;
     }
-    let _ = apply;
-    todo!("M10 B2 red: the seam records nothing yet")
+    let alone = OPEN.with(|open| {
+        let mut open = open.borrow_mut();
+        match open.last_mut() {
+            Some(top) => {
+                let refused = match &mut top.tail {
+                    Ok(tail) => apply(tail).err(),
+                    Err(_) => None,
+                };
+                if let Some(error) = refused {
+                    top.tail = Err(error);
+                }
+                None
+            }
+            None => {
+                let mut tail = MoneyTail::new();
+                Some(apply(&mut tail).map(|()| tail))
+            }
+        }
+    });
+    if let Some(tail) = alone {
+        finish(Built {
+            event: TailEvent::Alone,
+            tail,
+        });
+    }
 }
 
 /// A unit end open on this thread: what the appliers report until it is dropped is that unit's
