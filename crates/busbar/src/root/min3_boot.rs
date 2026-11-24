@@ -1601,6 +1601,14 @@ fn build(
     let secrets = BootSecrets::empty(Arc::clone(&binder), Arc::clone(process.slots()));
     let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()))
         .with_plane_max_out(cfg.limits.request_body_max_bytes);
+    // PLUGIN-FAULT-POLICY v3: each instance this build leases gets the breaker cell its configuration resolved
+    // (`plugins.breakers.<instance>` over the kind's default), decided once in resolve.
+    let breakers = cfg.plugin_breakers.clone();
+    process
+        .slots()
+        .set_breaker_cfgs(Arc::new(move |kind, name: &str| {
+            breakers.cell_cfg(busbar_plugin_loader::boot::kind_of(kind), name)
+        }));
     // Both boot and --validate build this registry before opening any instance. A named
     // store must resolve here, before unrelated semantic errors can hide its refusal.
     // A blank module names no image: it is not resolved here, so the config validator's collecting
