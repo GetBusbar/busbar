@@ -249,7 +249,7 @@ fn nested_records_and_metrics_are_back_patched() {
         .put_nested(0x0101, |n| {
             n.put_text(tag::TEXT, "a")?;
             n.put_pair(tag::PAIR, "k", b"v")?;
-            n.put_nested(0x0102, |inner| inner.put_fact(fact::PJ_TOOL_COUNT, 2))
+            n.put_nested(0x0102, |inner| inner.put_fact(fact::PJ_STREAM, 2))
         })
         .expect("nested");
     reply
@@ -467,13 +467,12 @@ fn the_generic_codes_and_projection_keys_are_frozen() {
             fact::PJ_MEMBER,
             fact::PJ_TOTAL_CHARS,
             fact::PJ_MESSAGE_COUNT,
-            fact::PJ_TOOL_COUNT,
             fact::PJ_SYSTEM_CHARS,
             fact::PJ_STREAM,
             fact::PJ_END_USER,
             fact::PJ_TEXT_COMPLETE,
         ],
-        [0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x17, 0x18]
+        [0x10, 0x11, 0x12, 0x14, 0x15, 0x17, 0x18]
     );
     assert_eq!(fact::RETIRED_VALUES, &[("PJ_MAX_TOKENS", 0x16)]);
     let bytes = record(tag::TEXT, 0, b"one");

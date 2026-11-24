@@ -391,7 +391,8 @@ pub mod fact {
     pub const PJ_MEMBER: u32 = 0x10; // text: the model the client asked for
     pub const PJ_TOTAL_CHARS: u32 = 0x11; // screenable text chars, system included
     pub const PJ_MESSAGE_COUNT: u32 = 0x12; // wire turn count
-    pub const PJ_TOOL_COUNT: u32 = 0x13; // declared tools (0 = none)
+    // 0x13 was 1.5.5's declared-tools count; it is not core vocabulary (a plane states such a count as its own
+    // projection field) and the number is not reused.
     pub const PJ_SYSTEM_CHARS: u32 = 0x14;
     pub const PJ_STREAM: u32 = 0x15; // 1 = client asked for a stream
     /// Projection keys this contract once named and never will again: 0x16 was the client output cap, which a
