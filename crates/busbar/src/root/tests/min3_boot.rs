@@ -494,6 +494,9 @@ fn the_boot_types_only_the_declared_registration_table() {
                 "docs": {"url": "https://docs.example/api", "auth": "corp-outbound"},
                 "local": {"command": {"argv": ["/opt/example/server"]}},
             },
+            "unselected": {
+                "ignored": {"url": "https://example.invalid/api"},
+            },
         }),
         &["/servers/*"],
         &busbar_kernel::plugin_config::upstream_anchor,

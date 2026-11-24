@@ -249,7 +249,9 @@ pub(crate) fn usage_refusal(
             lane: lane.clone(),
             class: None,
         },
-        MoneyError::NoRateCardInForce { .. } | MoneyError::Overflow => AdminError::Internal,
+        MoneyError::NoRateCardInForce { .. }
+        | MoneyError::UnresolvedRateEra { .. }
+        | MoneyError::Overflow => AdminError::Internal,
     }
 }
 

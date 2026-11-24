@@ -76,26 +76,47 @@ fn wrong_resource_attempt_or_exchange_cannot_publish_prepared_values() {
     let classes = classes();
     let declaration = Declaration::new(p::FB_PREPARED_ESTIMATES, &classes, &[]).unwrap();
     let mut reply = Reply::new();
-    wire::write_selected(&mut reply, selected()).unwrap();
-    wire::write_prepared_estimates(&mut reply, selected(), &estimates()).unwrap();
-    for expected in [
+    wire::write_selected(
+        &mut reply,
         SelectedResource {
             resource: "opus",
             ..selected()
         },
+    )
+    .unwrap();
+    wire::write_prepared_estimates(&mut reply, selected(), &estimates()).unwrap();
+    assert!(declaration
+        .validate_preparation(Some(selected()), Records::new(reply.as_bytes()))
+        .is_err());
+
+    let mut reply = Reply::new();
+    wire::write_selected(&mut reply, selected()).unwrap();
+    wire::write_prepared_estimates(
+        &mut reply,
         SelectedResource {
             attempt: 1,
             ..selected()
         },
-        SelectedResource {
-            exchange: 1,
-            ..selected()
-        },
-    ] {
-        assert!(declaration
-            .validate_preparation(Some(expected), Records::new(reply.as_bytes()))
-            .is_err());
-    }
+        &estimates(),
+    )
+    .unwrap();
+    assert!(declaration
+        .validate_preparation(Some(selected()), Records::new(reply.as_bytes()))
+        .is_err());
+
+    let mut prepared = Reply::new();
+    wire::write_prepared_estimates(&mut prepared, selected(), &estimates()).unwrap();
+    let record = Records::new(prepared.as_bytes()).next().unwrap().unwrap();
+    let (mut head, tail) = record.pod_tail::<p::PreparedEstimatesRec>().unwrap();
+    head.exchange = 1;
+    let mut reply = Reply::new();
+    wire::write_selected(&mut reply, selected()).unwrap();
+    reply
+        .put_pod_tail(tag::PREPARED_ESTIMATES, &head, tail)
+        .unwrap();
+    assert!(declaration
+        .validate_preparation(Some(selected()), Records::new(reply.as_bytes()))
+        .is_err());
 }
 
 #[test]

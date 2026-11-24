@@ -272,3 +272,24 @@ fn a_member_whose_probe_came_back_is_pickable_again() {
         "a member whose probe was given back is admitted by a later pick"
     );
 }
+
+#[test]
+fn a_picked_probe_transfers_ownership_once() {
+    let node = Node::with_lanes(&["a"]);
+    let destination = DestinationId::new(0);
+    node.breaker.set(
+        destination,
+        Health {
+            offers_probe: Some(7),
+            ..Health::default()
+        },
+    );
+    let members = [member(destination, "a")];
+    let mut pick = node
+        .pick("primary", &members, &mut node.request_ctx())
+        .unwrap();
+    assert_eq!(pick.take_probe_epoch(), Some(7));
+    assert_eq!(pick.take_probe_epoch(), None);
+    drop(pick);
+    assert!(node.breaker.probe_releases().is_empty());
+}

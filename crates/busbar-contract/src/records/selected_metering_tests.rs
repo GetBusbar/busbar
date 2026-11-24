@@ -71,6 +71,13 @@ fn selected_meter_rejects_request_as_usage_and_fee_overflow_atomically() {
     let mut row: MeteringRow = json::from_value(&wire).unwrap();
     let before = row.clone();
     let delta: MeteringDelta = json::from_value(&selected("fee")).unwrap();
-    assert!(row.checked_add_delta(&delta).is_err());
+    assert_eq!(
+        row.checked_add_delta(&delta),
+        Err(crate::CountError::Overflow)
+    );
     assert_eq!(row, before);
+    wire["pricing"]["charged"] = json::json!(u64::MAX - 1);
+    let mut near: MeteringRow = json::from_value(&wire).unwrap();
+    near.checked_add_delta(&delta).unwrap();
+    assert_eq!(near, before);
 }

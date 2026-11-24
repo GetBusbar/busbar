@@ -80,7 +80,7 @@ pub struct Caller<'a> {
     pub mono_ns: u64,
     /// Round 8: the instance's core-owned operator limits (§12.22), copied from the Instance (Copy, 16 bytes; no
     /// allocation). The connector applies `connect_timeout_ms`/`timeout_ms` to dials and I/O and
-    /// `plaintext` to TLS_NONE/`http://` Needs; `deadline` above already includes `timeout_ms`.
+    /// `accept` to transport security decisions; `deadline` above already includes `timeout_ms`.
     pub limits: InstanceLimits,
 }
 

@@ -6,7 +6,7 @@ use busbar_kernel::{
     governance::{
         unit_checkpoint::UnitCheckpoint,
         unit_checkpoint_store::{
-            StoreUnitCheckpoints, UnitCheckpointAudit, UnitCheckpointEvidence,
+            AuditLookup, StoreUnitCheckpoints, UnitCheckpointAudit, UnitCheckpointEvidence,
         },
     },
     persistence::journal::runtime::{Carried, RuntimeJournal},
@@ -75,8 +75,21 @@ impl UnitCheckpointAudit for AuditAdapter {
     ) -> RecordStoreResult<()> {
         super::unit_checkpoint_audit::confirm(&self.book, &self.evidence, snapshot, hint).await
     }
+    fn recovery_identity(&self, snapshot: &UnitCheckpoint) -> Option<(u64, u64)> {
+        let facts: super::unit_checkpoint_audit::RunningAudit =
+            busbar_contract::json::parse(snapshot.audit.as_deref()?).ok()?;
+        Some((snapshot.unit, facts.incarnation))
+    }
+    async fn recover_in_batch(
+        &self,
+        snapshot: &UnitCheckpoint,
+        lookup: &mut AuditLookup,
+    ) -> RecordStoreResult<()> {
+        super::unit_checkpoint_audit::recover(&self.book, &self.evidence, snapshot, Some(lookup))
+            .await
+    }
     async fn recover(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
-        super::unit_checkpoint_audit::recover(&self.book, &self.evidence, snapshot).await
+        super::unit_checkpoint_audit::recover(&self.book, &self.evidence, snapshot, None).await
     }
 }
 /// The book's checkpoint custody. `checkpoint` is the Bootstrap signer thread's handle; `None` on a

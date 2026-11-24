@@ -5,6 +5,7 @@
 //! protected records. This mapping is never writable through a plugin record namespace.
 
 use super::*;
+#[cfg(test)]
 use crate::persistence::scoped::ScopedStore;
 #[cfg(test)]
 use busbar_contract::Secret;

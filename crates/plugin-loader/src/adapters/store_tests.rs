@@ -313,3 +313,30 @@ fn request_clock_is_exactly_the_sixteen_dataset_bytes() {
     .expect("fits max_out");
     assert_eq!(req.bytes(), &d.0[..]);
 }
+
+#[test]
+fn failed_store_info_retains_its_declared_diagnostic() {
+    use busbar_plugin_abi::records::{tag, FailRec, Reply, U32Rec, Writer};
+    let mut reply = Reply::new();
+    reply
+        .put_pod_tail(
+            tag::FAIL,
+            &FailRec {
+                status: Status::FAILED.0,
+                code: 1,
+            },
+            b"backend unavailable",
+        )
+        .unwrap();
+    reply
+        .put_pod(tag::ERROR, &U32Rec { value: 9, _r: 0 })
+        .unwrap();
+    let answer = Answer::parse(Status::FAILED, reply.as_bytes()).unwrap();
+    let errors = ErrorBook::Declared {
+        identity: "local",
+        numbers: &[9],
+    };
+    assert!(
+        matches!(super::info_answer(&answer, &Scrub::new(), &errors, &AtomicBool::new(false)), Err(OpenError::Failed { error: Some(code), .. }) if code.number == 9 && code.plugin == "local")
+    );
+}

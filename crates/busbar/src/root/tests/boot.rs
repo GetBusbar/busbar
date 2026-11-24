@@ -12,13 +12,17 @@ async fn isolated_card_case(name: &str) -> bool {
         println!("{witness}");
         return true;
     }
-    let output = tokio::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &test, "--nocapture"])
-        .env(CHILD, &test)
-        .kill_on_drop(true)
-        .output()
-        .await
-        .expect("the isolated native fixture starts");
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env(CHILD, &test)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("the isolated native fixture timed out")
+    .expect("the isolated native fixture starts");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(

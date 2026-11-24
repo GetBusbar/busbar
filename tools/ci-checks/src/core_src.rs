@@ -125,8 +125,15 @@ pub(crate) fn transport_findings(files: &[(String, String)]) -> Vec<String> {
     let mut findings = Vec::new();
     let mut verdicts = 0;
     for (path, source) in files {
-        let Ok(file) = syn::parse_file(source) else {
-            continue;
+        let file = match syn::parse_file(source) {
+            Ok(file) => file,
+            Err(error) => {
+                findings.push(format!(
+                    "{path}:{}: syn could not parse the file: {error}",
+                    error.span().start().line
+                ));
+                continue;
+            }
         };
         if is_test(&file.attrs) {
             continue;

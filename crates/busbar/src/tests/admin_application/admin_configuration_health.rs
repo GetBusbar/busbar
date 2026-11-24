@@ -52,8 +52,14 @@ async fn pool_members(
         .unwrap()
         .iter()
         .map(|row| {
+            let cells = row.as_array().expect("the pool row is an array");
+            assert_eq!(
+                cells.len(),
+                names.len(),
+                "pool row matches its fields: {row}"
+            );
             let mut keyed = Map::new();
-            for (name, cell) in names.iter().zip(row.as_array().unwrap().iter()) {
+            for (name, cell) in names.iter().zip(cells.iter()) {
                 keyed.insert(name, cell.clone());
             }
             Value::from(keyed)
@@ -534,7 +540,12 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
         .unwrap();
     let after = busbar_contract::json::parse_value(&after).unwrap();
     assert_eq!(
-        before["config_version"], after["config_version"],
+        before["config_version"]
+            .as_u64()
+            .expect("/info reports the configuration version before reload"),
+        after["config_version"]
+            .as_u64()
+            .expect("/info reports the configuration version after reload"),
         "a rejected reload changes nothing"
     );
 

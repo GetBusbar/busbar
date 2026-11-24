@@ -84,6 +84,8 @@ struct Table {
     texts: Mutex<Vec<bool>>,
     /// Every write: the connection, the bytes, and whether they completed the caller's message.
     written: Mutex<Vec<(u64, Vec<u8>, bool)>>,
+    /// Maximum bytes accepted by each write; zero keeps the full-write default.
+    write_chunk: AtomicU64,
     /// The connections whose read fails once their scripted pieces are spent.
     broken: Mutex<std::collections::HashSet<u64>>,
     /// The connections whose stream FAILS once their scripted pieces are read.
@@ -92,6 +94,7 @@ struct Table {
     causes: Mutex<HashMap<u64, ConnCause>>,
     /// The connections whose first read answers an error ([`Script::ReadFails`]).
     read_fails: Mutex<HashMap<u64, ConnError>>,
+    empty_messages: Mutex<Vec<bool>>,
     /// The head lines the framer states for every target (`PollConns::head_defaults`).
     defaults: Mutex<Vec<(Vec<u8>, Vec<u8>)>>,
     budget_defaults: std::sync::atomic::AtomicBool,
@@ -293,9 +296,30 @@ impl Table {
         end: bool,
         text: bool,
     ) -> Result<usize, ConnError> {
-        self.written.lock().unwrap().push((c.0, b.to_vec(), end));
+        if let Some(err) = self.read_fails.lock().unwrap().remove(&c.0) {
+            return Err(err);
+        }
+        let chunk = self.write_chunk.load(Ordering::SeqCst) as usize;
+        let accepted = if chunk == 0 {
+            b.len()
+        } else {
+            b.len().min(chunk)
+        };
+        self.written
+            .lock()
+            .unwrap()
+            .push((c.0, b[..accepted].to_vec(), end));
         self.texts.lock().unwrap().push(text);
-        Ok(b.len())
+        Ok(accepted)
+    }
+    fn write_empty_message(
+        &self,
+        _: InstanceId,
+        _: ConnId,
+        text: bool,
+    ) -> Result<usize, ConnError> {
+        self.empty_messages.lock().unwrap().push(text);
+        Ok(0)
     }
     fn close(&self, _: InstanceId, _: ConnId) -> Result<(), ConnError> {
         self.closed.fetch_add(1, Ordering::SeqCst);
@@ -335,12 +359,13 @@ impl Table {
         })
     }
 
-    fn poll_read(
+    fn poll_read_fields(
         &self,
         _: InstanceId,
         conn: ConnId,
         _: &mut Context<'_>,
         buf: &mut [u8],
+        fields: &mut busbar_contract::secure::SecureVec,
     ) -> Poll<Result<Piece, ConnError>> {
         let Some(p) = self
             .live
@@ -370,7 +395,11 @@ impl Table {
             .get_mut(&conn.0)
             .and_then(VecDeque::pop_front)
             .unwrap_or_default();
-        buf[..b.len()].copy_from_slice(&b);
+        if p.kind == PieceKind::Fields && b.len() > buf.len() {
+            *fields = b.into();
+        } else {
+            buf[..b.len()].copy_from_slice(&b);
+        }
         Poll::Ready(Ok(p))
     }
 
@@ -378,6 +407,7 @@ impl Table {
     /// The table states no message kind and no close code, and carries no locate answer; an owned
     /// head is lent to the open as its fields, as a table that keeps none lends it.
     fn egress_conns(self: &Arc<Self>) -> Arc<crate::plane_driver::EgressConns> {
+        let empty_message = Arc::clone(self);
         let (locate, open, write, read) = (
             Arc::clone(self),
             Arc::clone(self),
@@ -417,11 +447,13 @@ impl Table {
                     write.write(caller, conn, bytes, end, text)
                 },
             ),
-            poll_read: Box::new(
-                move |caller: InstanceId, conn: ConnId, cx: &mut Context<'_>, buf: &mut [u8]| {
-                    read.poll_read(caller, conn, cx, buf)
-                },
-            ),
+            write_empty_message: Box::new(move |caller, conn, text| {
+                empty_message.write_empty_message(caller, conn, text)
+            }),
+            poll_read_fields: Box::new(move |caller, conn, cx, buf, fields| {
+                read.poll_read_fields(caller, conn, cx, buf, fields)
+            }),
+            failed_before_send: Box::new(|_, _| false),
             failure_cause: Box::new(move |caller: InstanceId, conn: ConnId| {
                 cause.failure_cause(caller, conn)
             }),
@@ -1058,7 +1090,7 @@ async fn selected_registration_probes_retain_the_exact_pool_and_member() {
     rig.egress.routes.get_mut(&destination).unwrap().auth = None;
     let mut other = rig.egress.member_sets.get(POOL).unwrap().clone();
     other.name = "other".into();
-    other.members[0].name = "other\u{1f}m0".into();
+    other.edit_members(|members| members[0].name = "other\u{1f}m0".into());
     rig.egress.member_sets.insert("other".into(), other);
     let far = rig
         .egress
@@ -1114,7 +1146,11 @@ async fn an_undeclared_plane_and_a_passthrough_member_are_never_probed() {
             .is_none(),
         "the rig's second member's configured binding is passthrough: it is never probed"
     );
-    r.egress.member_sets.get_mut(POOL).unwrap().members[0].passthrough = true;
+    r.egress
+        .member_sets
+        .get_mut(POOL)
+        .unwrap()
+        .edit_members(|members| members[0].passthrough = true);
     assert!(
         r.egress
             .probe_selected(POOL, "m0", DestinationId::new(1), second)
@@ -1480,8 +1516,8 @@ async fn native_member_grants_match_qualified_identity_and_deny_absent_pools() {
         None,
     );
     let pool = r.egress.member_sets.get_mut(POOL).unwrap();
-    pool.members[0].name = "other\u{1f}m1".into();
-    pool.members[1].name = "plane\u{1f}m1".into();
+    pool.edit_members(|members| members[0].name = "other\u{1f}m1".into());
+    pool.edit_members(|members| members[1].name = "plane\u{1f}m1".into());
     let t = token();
     let far = r.egress.unit(UnitRoute {
         native_member_grants: Some(Arc::new(std::collections::BTreeMap::from([(
@@ -1670,6 +1706,37 @@ async fn a_529_fails_over_with_its_retry_after() {
 }
 
 #[tokio::test]
+async fn a_proxy_fault_only_releases_a_registration_walk_with_proven_unsent_evidence() {
+    for proven_unsent in [false, true] {
+        let proxy = Script::ReadFault(ConnCause {
+            stage: CAUSE_PROXY,
+            outbound: false,
+            text: "proxy unavailable".into(),
+        });
+        let mut r = rig(
+            &[("a.test", proxy.clone()), ("b.test", proxy)],
+            OnExhausted::Status503,
+            None,
+        );
+        Arc::get_mut(&mut r.egress.conns)
+            .unwrap()
+            .failed_before_send = Box::new(move |_, _| proven_unsent);
+        let t = token();
+        let far = r.egress.unit(UnitRoute {
+            once: true,
+            ..route()
+        });
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        assert!(far.send(&t, request()).await);
+        assert!(far.next(&t).await.unwrap().fail_over);
+        assert_eq!(
+            matches!(far.member(&t, 2).await, Pick::Member { .. }),
+            proven_unsent
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_answered_failure_of_an_at_most_once_operation_is_not_retried_elsewhere() {
     let r = rig(
         &[
@@ -1694,6 +1761,7 @@ async fn an_answered_failure_of_an_at_most_once_operation_is_not_retried_elsewhe
         "an at-most-once operation is not failed over once answered: {pieces:?}"
     );
     assert_eq!(pieces[0].status.map(|s| s.0), Some(529), "{pieces:?}");
+    assert!(matches!(far.member(&t, 2).await, Pick::Exhausted { .. }));
     let observed = r.book.observed.lock().unwrap().clone();
     assert!(
         observed
@@ -1859,17 +1927,20 @@ async fn a_need_walks_only_the_members_whose_capacity_meets_it() {
         OnExhausted::Status503,
         None,
     );
-    {
-        let members = &mut r.egress.member_sets.get_mut(POOL).unwrap().members;
-        members[0].capacity = Arc::new(std::collections::BTreeMap::from([(
-            Box::from("window"),
-            1000,
-        )]));
-        members[1].capacity = Arc::new(std::collections::BTreeMap::from([
-            (Box::from("window"), 4000),
-            (Box::from("depth"), 1),
-        ]));
-    }
+    r.egress
+        .member_sets
+        .get_mut(POOL)
+        .unwrap()
+        .edit_members(|members| {
+            members[0].capacity = Arc::new(std::collections::BTreeMap::from([(
+                Box::from("window"),
+                1000,
+            )]));
+            members[1].capacity = Arc::new(std::collections::BTreeMap::from([
+                (Box::from("window"), 4000),
+                (Box::from("depth"), 1),
+            ]));
+        });
     let t = token();
 
     let far = r.egress.unit(route());
@@ -1959,6 +2030,8 @@ async fn a_passthrough_members_401_records_nothing_and_is_relayed() {
     assert!(!p.fail_over, "{p:?}");
     assert_eq!(p.status, Some((401, 2)));
     assert_eq!(p.bytes, b"your key");
+    // Retirement publishes the deferred transport verdict; inspect after that publication.
+    drop(far);
     assert_eq!(
         *r.book.observed.lock().unwrap(),
         vec![(
@@ -2051,7 +2124,10 @@ async fn the_attempt_cap_and_a_refused_dial_fail_over() {
                     sent,
                     "the silent connection opens before its answer times out"
                 );
-                let p = far.next(&t).await.expect("the attempt-cap refusal");
+                let p = tokio::time::timeout(std::time::Duration::from_millis(500), far.next(&t))
+                    .await
+                    .expect("the 50ms attempt cap must beat the walk deadline")
+                    .expect("the attempt-cap refusal");
                 assert!(p.fail_over, "{p:?}");
             }
             "m1" => assert!(!sent, "the refused dial sends nothing"),
@@ -2067,6 +2143,12 @@ async fn the_attempt_cap_and_a_refused_dial_fail_over() {
         .iter()
         .all(|(_, o)| *o == Outcome::Transient { retry_after: None }));
     let opened = r.table.opened.lock().unwrap().clone();
+    let mut targets: Vec<_> = opened.iter().map(|open| open.0.as_str()).collect();
+    targets.sort_unstable();
+    assert_eq!(
+        targets,
+        ["https://a.test/v1/chat", "https://b.test/v1/chat"]
+    );
     assert!(
         opened.iter().all(|o| o.3 <= 50),
         "the open is bounded by the attempt cap: {:?}",
@@ -2952,9 +3034,15 @@ async fn a_passthrough_pool_member_is_lent_the_callers_credential_or_an_empty_on
         OnExhausted::Status503,
         None,
     );
-    for member in &mut r.egress.member_sets.get_mut(POOL).unwrap().members {
-        member.passthrough = true;
-    }
+    r.egress
+        .member_sets
+        .get_mut(POOL)
+        .unwrap()
+        .edit_members(|members| {
+            for member in members {
+                member.passthrough = true;
+            }
+        });
     let t = token();
     for credential in [Some(b"caller-key".to_vec()), None] {
         let far = r.egress.unit(UnitRoute {
@@ -3258,7 +3346,11 @@ async fn prioritize_preserves_weighted_rotation_tiers_restrictions_and_affinity(
         counts[name[1..].parse::<usize>().unwrap()] += 1;
     }
     assert_eq!(counts, [0, 8, 4], "SWRR uses weights 2:1, not source order");
-    r.egress.member_sets.get_mut(POOL).unwrap().members[1].tier = 9;
+    r.egress
+        .member_sets
+        .get_mut(POOL)
+        .unwrap()
+        .edit_members(|members| members[1].tier = 9);
     let far = r.egress.unit(route());
     far.constrain(&t, constraint.clone());
     assert!(matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m2"));
@@ -3384,7 +3476,7 @@ async fn a_far_request_on_a_spelled_need_dials_that_needs_base_url() {
 async fn a_member_bound_over_an_upgrade_need_dials_its_spelled_base() {
     use busbar_contract::json::JsonContainerTrait as _;
     let mut r = rig(
-        &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+        &[("a.test", Script::Headed(101, None, b""))],
         OnExhausted::Status503,
         None,
     );
@@ -3426,6 +3518,27 @@ async fn a_member_bound_over_an_upgrade_need_dials_its_spelled_base() {
         let opened = r.table.opened.lock().unwrap().clone();
         assert_eq!(opened.len(), before + 1, "one open");
         assert_eq!(opened[before].0, dialled);
+        if dialled.starts_with("wss://") {
+            let head = far.next(&t).await.expect("upgrade head");
+            assert!(!head.fail_over);
+            assert!(far.lock().live.as_ref().unwrap().error_left.is_none());
+            for text in [false, true] {
+                assert!(
+                    far.write(
+                        &t,
+                        OutboundRequest {
+                            body: Vec::new(),
+                            text,
+                            ..request()
+                        }
+                    )
+                    .await
+                );
+            }
+            assert_eq!(*r.table.empty_messages.lock().unwrap(), [false, true]);
+            assert!(far.close(&t, true).await);
+            assert_eq!(*r.table.written.lock().unwrap(), [(1, Vec::new(), true)]);
+        }
         let coding = opened[before]
             .1
             .iter()
@@ -4162,6 +4275,82 @@ async fn read_last_as(script: Script, fault: u8) -> (Vec<(DestinationId, Outcome
 }
 
 #[tokio::test]
+async fn a_plane_fault_before_completion_reaches_the_breaker() {
+    let r = rig(
+        &[("a.test", Script::Answer(200, None, vec![b"error"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(route());
+    let _ = far.member(&t, 1).await;
+    assert!(far.send(&t, request()).await);
+    let head = far.next(&t).await.expect("response head");
+    assert!(!head.last);
+    far.judged(&t, FAULT_TRANSIENT);
+    assert_eq!(
+        r.book.observed.lock().unwrap().last(),
+        Some(&(
+            DestinationId::new(1),
+            Outcome::Transient { retry_after: None }
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_plane_fault_refunds_only_an_unreleased_debit_once() {
+    for trailers in [false, true] {
+        for released in [false, true] {
+            let script = Script::Ended(
+                14,
+                WireStatusClass::FarEndFault,
+                Some(WireFault::Transient),
+                vec![b"event"],
+            );
+            let r = rig(&[("a.test", script)], OnExhausted::Status503, None);
+            let t = token();
+            let far = r.egress.unit(route());
+            let _ = far.member(&t, 1).await;
+            assert!(far.send(&t, request()).await);
+            assert!(!far.next(&t).await.unwrap().last);
+            if released {
+                far.taken(&t);
+            }
+            if trailers {
+                while !far.next(&t).await.unwrap().last {}
+            }
+            far.judged(&t, FAULT_TRANSIENT);
+            assert_eq!(r.book.refunded.load(Ordering::SeqCst), u64::from(!released));
+            far.judged(&t, FAULT_TRANSIENT);
+            drop(far);
+            assert_eq!(r.book.refunded.load(Ordering::SeqCst), u64::from(!released));
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_elapsed_head_budget_does_not_locate_an_unlimited_head() {
+    let r = rig(
+        &[("a.test", Script::Silent)],
+        OnExhausted::Status503,
+        Some(0),
+    );
+    r.table.budget_defaults.store(true, Ordering::SeqCst);
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(!far.send(&t, request()).await);
+    assert!(r.table.opened.lock().unwrap().is_empty());
+    assert_eq!(
+        r.book.observed.lock().unwrap().last(),
+        Some(&(
+            DestinationId::new(1),
+            Outcome::Transient { retry_after: None }
+        ))
+    );
+}
+
+#[tokio::test]
 async fn a_fault_read_inside_a_success_records_the_breaker_and_counts_no_upstream_failure() {
     let (observed, failed) = read_last_as(
         Script::Answer(
@@ -4186,6 +4375,32 @@ async fn a_fault_read_inside_a_success_records_the_breaker_and_counts_no_upstrea
     assert!(
         failed.is_empty(),
         "a fault inside a success counts no upstream failure (1.5.5): {failed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_plane_fault_on_a_successful_body_piece_precedes_completion() {
+    let r = rig(
+        &[("a.test", Script::Answer(200, None, vec![b"data", b"more"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(far.send(&t, request()).await);
+    let piece = far.next(&t).await.expect("response data");
+    assert!(!piece.last);
+    far.judged(&t, FAULT_TRANSIENT);
+    assert_eq!(
+        *r.book.observed.lock().unwrap(),
+        [
+            (DestinationId::new(1), Outcome::Success),
+            (
+                DestinationId::new(1),
+                Outcome::Transient { retry_after: None }
+            ),
+        ]
     );
 }
 
@@ -4793,11 +5008,13 @@ async fn delegated_users_dispatch_with_their_own_auth_and_no_shared_fallback() {
         .connection_required = true;
     // Root qualifies member ledger names, while the plane selects its configured entry.
     for pool in r.egress.member_sets.values_mut() {
-        for member in &mut pool.members {
-            member.name = format!("plane{}{}", crate::governance::PLANE_LANE_SEP, member.name)
-                .as_str()
-                .into();
-        }
+        pool.edit_members(|members| {
+            for member in members {
+                member.name = format!("plane{}{}", crate::governance::PLANE_LANE_SEP, member.name)
+                    .as_str()
+                    .into();
+            }
+        });
     }
     let services = crate::host_services::KernelServices::new();
     let caller = busbar_contract::services::Caller::issue(
@@ -5246,6 +5463,7 @@ async fn a_member_whose_first_read_fails_on_its_credential_refused_its_credentia
     let far = r.egress.unit(route());
     assert!(attempt(&far, &t, 1).await);
     assert!(far.credential_refused(&t));
+    assert_eq!(far.unsent(&t), Some(RefusalCode::UnsentAuthFailed));
 }
 
 #[tokio::test]
@@ -5667,6 +5885,24 @@ async fn native_selected_send_seals_credentials_and_requires_secure_connector() 
     );
     assert!(rig.table.opened.lock().unwrap().is_empty());
     rig.table.secured.store(true, Ordering::SeqCst);
+    let waived = rig.egress.unit(route());
+    let _ = waived.member(&token, 1).await;
+    let before = port.calls.load(Ordering::SeqCst);
+    let mut unauthenticated = request();
+    unauthenticated.no_member_auth = true;
+    assert!(waived.send(&token, unauthenticated).await);
+    assert_eq!(port.calls.load(Ordering::SeqCst), before);
+    assert!(rig
+        .table
+        .opened
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .1
+        .iter()
+        .all(|(name, _)| !name.eq_ignore_ascii_case("authorization")));
+    let _ = drain(&waived, &token).await;
     let far = rig.egress.unit(route());
     let _ = far.member(&token, 1).await;
     let mut request = request();
@@ -5675,7 +5911,7 @@ async fn native_selected_send_seals_credentials_and_requires_secure_connector() 
         .push((b"AuThOrIzAtIoN".to_vec(), b"plane-value".to_vec()));
     assert!(far.send(&token, request).await);
     let opened = rig.table.opened.lock().unwrap();
-    let fields = &opened[0].1;
+    let fields = &opened.last().unwrap().1;
     assert_eq!(
         fields
             .iter()
@@ -5720,7 +5956,11 @@ async fn native_missing_exact_row_and_passthrough_never_fall_back_to_shared_auth
             None,
         );
         let selected_set = if passthrough { "p" } else { "another-pool" };
-        rig.egress.member_sets.get_mut("p").unwrap().members[0].passthrough = passthrough;
+        rig.egress
+            .member_sets
+            .get_mut("p")
+            .unwrap()
+            .edit_members(|members| members[0].passthrough = passthrough);
         rig.egress
             .routes
             .get_mut(&DestinationId::new(1))
@@ -5928,6 +6168,8 @@ fn test_a_slash_target_leaves_the_configured_endpoint_path_unchanged() {
         ("http://h/endpoint/", "http://h/endpoint/"),
         ("https://h:8443/a/b", "https://h:8443/a/b"),
         ("http://h", "http://h/"),
+        ("https://h?variant=2", "https://h/?variant=2"),
+        ("https://h?next=/a", "https://h/?next=/a"),
         ("http://h/", "http://h/"),
         ("http://h\\endpoint", "http://h/endpoint"),
     ] {

@@ -97,6 +97,7 @@ record() {
   [ -n "$out" ] || die "record needs <backend> <out-dir>"
   command -v jq >/dev/null || die "jq is required"
   command -v python3 >/dev/null || die "python3 is required (the stand-in upstream)"
+  [ -d /proc/self/fd ] || command -v lsof >/dev/null || die "listener ownership needs procfs or lsof"
   mkdir -p "$out/readback"
   out="$(cd "$out" && pwd)"
   work="$(mktemp -d)"
@@ -162,7 +163,50 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("content-length", str(len(out))); self.end_headers(); self.wfile.write(out)
 http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
-  python3 -I "$work/upstream.py" "$mp" >"$work/upstream.log" 2>&1 & pids+=($!)
+  owns_listener() {
+    kill -0 "$1" 2>/dev/null || return 1
+    if [ ! -d /proc/self/fd ]; then
+      lsof -nP -a -p "$1" -iTCP:"$2" -sTCP:LISTEN -t >/dev/null 2>&1
+      return
+    fi
+    python3 -I - "$1" "$2" <<'PYOWNER'
+from pathlib import Path
+import sys
+process, port = Path("/proc") / sys.argv[1], int(sys.argv[2])
+sockets = set()
+try:
+    for fd in (process / "fd").iterdir():
+        try:
+            target = str(fd.readlink())
+            if target.startswith("socket:["):
+                sockets.add(target)
+        except FileNotFoundError:
+            continue
+    for filename in ("tcp", "tcp6"):
+        table = process / "net" / filename
+        if not table.exists():
+            continue
+        with table.open() as entries:
+            next(entries, None)
+            for line in entries:
+                fields = line.split()
+                if (fields[3] == "0A" and int(fields[1].split(":")[1], 16) == port
+                        and f"socket:[{fields[9]}]" in sockets):
+                    sys.exit(0)
+except OSError:
+    pass
+sys.exit(1)
+PYOWNER
+  }
+  python3 -I "$work/upstream.py" "$mp" >"$work/upstream.log" 2>&1 &
+  local upid=$!; pids+=("$upid")
+  local upstream_wait=0
+  until owns_listener "$upid" "$mp"; do
+    kill -0 "$upid" 2>/dev/null || die "the launched stand-in upstream exited before binding its port"
+    upstream_wait=$((upstream_wait+1))
+    [ "$upstream_wait" -lt 100 ] || die "the launched stand-in upstream did not bind its port"
+    sleep 0.1
+  done
 
   "$bin" --generate-signing-key >"$work/signing.key" 2>/dev/null
   cat >"$work/providers.yaml" <<YAML
@@ -215,8 +259,11 @@ YAML
         FIXTURE_UPSTREAM_KEY=unused BUSBAR_ADMIN_TOKEN="$admin" RUST_LOG=warn "$bin" ) >>"$work/busbar.log" 2>&1 &
     bpid=$!; pids+=($bpid)
     local n=0
-    until curl -fsS -m 2 "http://127.0.0.1:${lp}/healthz" >/dev/null 2>&1; do
-      n=$((n+1)); [ $n -lt 600 ] || die "1.5.5 did not come up: $(tail -c 800 "$work/busbar.log")"; sleep 0.1
+    until owns_listener "$bpid" "$lp" && owns_listener "$bpid" "$ap" &&
+        curl -fsS -m 2 "http://127.0.0.1:${lp}/healthz" >/dev/null 2>&1 &&
+        kill -0 "$bpid" 2>/dev/null; do
+      kill -0 "$bpid" 2>/dev/null || die "the launched 1.5.5 exited before serving its listeners"
+      n=$((n+1)); [ $n -lt 600 ] || die "the launched 1.5.5 did not own and serve both listener ports"; sleep 0.1
     done
   }
   boot
@@ -242,7 +289,13 @@ YAML
   # 6. THE GRACEFUL STOP (1.5.5's final flush writes everything it counted), then 1.5.5 BOOTS AGAIN
   #    over the same store and answers what it reads back: the readback is 1.5.5's own reading of
   #    the rows it wrote, never of counters it still held in memory. Then it stops for the dump.
-  stop() { kill "$1"; wait "$1" 2>/dev/null || true; }
+  stop() {
+    kill "$1"; wait "$1" 2>/dev/null || true
+    # Once waited, this PID can be reused; cleanup must no longer signal it.
+    local pid kept=()
+    for pid in "${pids[@]}"; do [ "$pid" = "$1" ] || kept+=("$pid"); done
+    pids=("${kept[@]}")
+  }
   stop "$bpid"
   boot
   i=0
@@ -329,15 +382,19 @@ PY
       ;;
     valkey)
       local cli; cli="$(command -v valkey-cli || command -v redis-cli || echo valkey-cli)"
-      python3 -I - "$MIGRATION_FIXTURE_VALKEY_URL" "${MIGRATION_FIXTURE_DOCKER:-}" "$cli" >"$out/$dump" <<'PY'
+      python3 -I - "${MIGRATION_FIXTURE_CLIENT_URL:-$MIGRATION_FIXTURE_VALKEY_URL}" "${MIGRATION_FIXTURE_DOCKER:-}" "$cli" >"$out/$dump" <<'PY'
 import json, subprocess, sys
 url, container, cli = sys.argv[1], sys.argv[2], sys.argv[3]
-def run(*args):
-    cmd = ([ "docker", "exec", "-i", container ] if container else []) + [cli, "-u", url, "--no-raw"] + list(args)
-    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
 def raw(*args):
     cmd = ([ "docker", "exec", "-i", container ] if container else []) + [cli, "-u", url, "--raw"] + list(args)
-    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.splitlines()
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        raise SystemExit("Valkey fixture client could not complete") from None
+    if result.returncode != 0:
+        # Neither argv (which contains the credential URL) nor client stderr is printable evidence.
+        raise SystemExit("Valkey fixture client failed (exit %s)" % result.returncode)
+    return result.stdout.splitlines()
 out = {}
 for key in sorted(raw("--scan")):
     kind = raw("TYPE", key)[0]
@@ -384,15 +441,20 @@ check() {
   local ver name bsha
   read -r ver name bsha <<<"$busbar"
   [ "$ver" = "v$RELEASE_VERSION" ] || die "$m: written by $ver, not the pinned v$RELEASE_VERSION"
-  [ "$(pinned "$GOLDEN_DIGESTS" "$RELEASE_VERSION" "$name")" = "$bsha" ] || die "$m: binary $name $bsha is not the pinned v$RELEASE_VERSION binary"
+  local expected_binary
+  expected_binary="$(pinned "$GOLDEN_DIGESTS" "$RELEASE_VERSION" "$name")"
+  [[ "$expected_binary" =~ ^[0-9a-f]{64}$ && "$bsha" =~ ^[0-9a-f]{64}$ ]] || die "$m: missing or malformed pinned/recorded binary digest"
+  [ "$expected_binary" = "$bsha" ] || die "$m: binary $name $bsha is not the pinned v$RELEASE_VERSION binary"
   local ptag passet psha
   read -r ptag passet psha <<<"$plugin"
+  [[ "$psha" =~ ^[0-9a-f]{64}$ ]] || die "$m: missing or malformed recorded plugin digest"
   [ "$(awk -F'\t' -v a="$passet" '$3 == a { print $2 "\t" $4; exit }' "$PLUGIN_DIGESTS")" = "$(printf '%s\t%s' "$ptag" "$psha")" ] \
     || die "$m: plugin $passet ($ptag) $psha is not a pinned 1.5-line release asset"
   local files=0 f sha
   while IFS=$'\t' read -r what value; do
     [ "$what" = file ] || continue
     read -r f sha <<<"$value"
+    [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "$m: missing or malformed file digest"
     [ -f "$dir/$f" ] || die "$m names $f, which is missing"
     [ "$(sha256 "$dir/$f")" = "$sha" ] || die "$dir/$f does not match its MANIFEST digest"
     files=$((files+1))

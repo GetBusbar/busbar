@@ -539,83 +539,139 @@ fn restart_request_body_is_documented_optional() {
 }
 
 #[cfg(feature = "openapi-schema")]
-#[test]
-fn openapi_every_operation_has_a_typed_response_schema() {
-    let doc = openapi_doc();
+fn typed_success_response_counts(doc: &serde_json::Value) -> (usize, usize) {
     let schemas = doc["components"]["schemas"].as_object().expect("schemas");
     let paths = doc["paths"].as_object().expect("paths");
     let mut op_count = 0usize;
     let mut with_body = 0usize;
     for (path, methods) in paths {
         for (method, op) in methods.as_object().expect("methods") {
-            if method.starts_with("x-") {
+            if !matches!(
+                method.as_str(),
+                "get" | "put" | "post" | "delete" | "options" | "head" | "patch" | "trace"
+            ) {
                 continue;
             }
             op_count += 1;
             let by_status = op[OAS_OPERATION_STATUSES]
                 .as_object()
                 .expect("documented statuses");
-
-            let success = by_status
-                .keys()
-                .find(|s| s.starts_with('2') && s.as_str() != "204");
-            let Some(status) = success else {
-                assert!(
-                    by_status.contains_key("204"),
-                    "{method} {path} has no 2xx success response"
-                );
-                continue;
-            };
-            with_body += 1;
-            let content = by_status[status]["content"]
-                .as_object()
-                .unwrap_or_else(|| panic!("{method} {path} {status} declares no body"));
-            // A live stream's body is `text/event-stream`; its schema is a component as well.
-            let streamed = content.contains_key("text/event-stream");
-            if !streamed && !content.contains_key("application/json") {
-                // A text body (the listener's probes): every representation is a typed string.
+            let mut has_success = false;
+            let mut has_body = false;
+            for (status, response) in by_status.iter().filter(|(s, _)| s.starts_with('2')) {
+                has_success = true;
+                // HEAD and the no-content statuses promise no response body.
+                if method == "head" || matches!(status.as_str(), "204" | "205") {
+                    continue;
+                }
+                has_body = true;
+                let content = response["content"]
+                    .as_object()
+                    .filter(|content| !content.is_empty())
+                    .unwrap_or_else(|| panic!("{method} {path} {status} declares no body"));
                 for (media, entry) in content {
+                    let schema = &entry["schema"];
+                    // Check every advertised representation, including negotiated metrics text.
+                    if media != "application/json" && media != "text/event-stream" {
+                        assert!(
+                            (media.starts_with("text/") || media == "application/openmetrics-text")
+                                && schema["type"] == "string",
+                            "{method} {path} {status} {media} is neither JSON nor a typed text body"
+                        );
+                        continue;
+                    }
+                    if path.ends_with("/openapi.json") && media == "application/json" {
+                        assert_eq!(
+                            schema["type"], "object",
+                            "{method} {path} {status} must at least declare an object body"
+                        );
+                        continue;
+                    }
+                    let reference = schema["$ref"].as_str().unwrap_or_else(|| {
+                        panic!("{method} {path} {status} {media} has no $ref response schema")
+                    });
+                    let name = reference
+                        .strip_prefix("#/components/schemas/")
+                        .unwrap_or_else(|| {
+                            panic!("{method} {path} {status} {media} is not a component ref: {reference}")
+                        });
                     assert!(
-                        media.starts_with("text/") && entry["schema"]["type"] == "string",
-                        "{method} {path} {status} {media} is neither JSON nor a typed text body"
+                        schemas.contains_key(name),
+                        "{method} {path} {status} {media} references undefined schema {name}"
                     );
                 }
-                continue;
             }
-            let content = &by_status[status]["content"];
-            let schema = if streamed {
-                &content["text/event-stream"]["schema"]
-            } else {
-                &content["application/json"]["schema"]
-            };
-
-            if path.ends_with("/openapi.json") {
-                assert_eq!(
-                    schema["type"], "object",
-                    "{method} {path} must at least declare an object body"
-                );
-                continue;
-            }
-            let reference = schema["$ref"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{method} {path} {status} has no $ref response schema"));
-            let name = reference
-                .strip_prefix("#/components/schemas/")
-                .unwrap_or_else(|| {
-                    panic!("{method} {path} $ref is not a component ref: {reference}")
-                });
-            assert!(
-                schemas.contains_key(name),
-                "{method} {path} references undefined schema {name}"
-            );
+            assert!(has_success, "{method} {path} has no 2xx success response");
+            with_body += usize::from(has_body);
         }
     }
+    (op_count, with_body)
+}
 
+#[cfg(feature = "openapi-schema")]
+#[test]
+fn openapi_every_operation_has_a_typed_response_schema() {
+    let (op_count, with_body) = typed_success_response_counts(&openapi_doc());
     assert!(op_count >= 30, "unexpectedly few operations: {op_count}");
     assert!(
         with_body >= 28,
         "too few operations with a response body: {with_body}/{op_count}"
     );
+}
+
+#[cfg(feature = "openapi-schema")]
+#[test]
+fn response_schema_guard_checks_later_successes_and_all_representations() {
+    let valid = serde_json::json!({
+        "components": {"schemas": {"Item": {"type": "object"}}},
+        "paths": {"/items": {"post": {"responses": {
+            "200": {"content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/Item"}
+            }}},
+            "201": {"content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/Item"}
+            }}},
+            "204": {"description": "No content"},
+            "205": {"description": "Reset content"}
+        }}}}
+    });
+    assert_eq!(typed_success_response_counts(&valid), (1, 1));
+    for broken in [
+        serde_json::json!({"description": "Created"}),
+        serde_json::json!({"content": {"application/json": {}}}),
+        serde_json::json!({"content": {"application/json": {
+            "schema": {"$ref": "#/components/schemas/Missing"}
+        }}}),
+    ] {
+        let mut doc = valid.clone();
+        doc["paths"]["/items"]["post"]["responses"]["201"] = broken;
+        assert!(
+            std::panic::catch_unwind(|| typed_success_response_counts(&doc)).is_err(),
+            "a valid 200 must not hide an untyped or dangling 201"
+        );
+    }
+    let mut streamed = valid.clone();
+    streamed["paths"]["/items"]["post"]["responses"]["201"]["content"] = serde_json::json!({"text/event-stream": {
+        "schema": {"$ref": "#/components/schemas/Item"}
+    }});
+    assert_eq!(typed_success_response_counts(&streamed), (1, 1));
+    let mut negotiated = valid.clone();
+    let content = &mut negotiated["paths"]["/items"]["post"]["responses"]["200"]["content"];
+    content["text/plain"] = serde_json::json!({"schema": {"type": "string"}});
+    content["application/openmetrics-text"] = serde_json::json!({"schema": {"type": "string"}});
+    assert_eq!(typed_success_response_counts(&negotiated), (1, 1));
+    negotiated["paths"]["/items"]["post"]["responses"]["200"]["content"]["text/plain"] =
+        serde_json::json!({});
+    assert!(std::panic::catch_unwind(|| typed_success_response_counts(&negotiated)).is_err());
+    let bodyless = serde_json::json!({
+        "components": {"schemas": {}},
+        "paths": {"/items": {
+            "head": {"responses": {"200": {"description": "Headers only"}}},
+            "delete": {"responses": {"204": {"description": "No content"}}},
+            "post": {"responses": {"205": {"description": "Reset content"}}}
+        }}
+    });
+    assert_eq!(typed_success_response_counts(&bodyless), (3, 0));
 }
 
 #[test]

@@ -34,6 +34,8 @@ if [ ! -x "$C/lego-$LEGO_VER" ]; then
 fi
 
 docker pull -q "$IMAGE" >/dev/null
+# Start the two-variant run together; an earlier run must not decide this run's first result.
+rm -f target/tls-evidence/assertions-{ecdsa,rsa}.json target/tls-evidence/assertions.json
 for variant in ecdsa rsa; do
   kt=ec256; [ "$variant" = rsa ] && kt=rsa2048
   certs="$C/certs-$variant"; mkdir -p "$certs"
@@ -41,7 +43,7 @@ for variant in ecdsa rsa; do
     --path "$certs" --http --http.port :80 run
   name="busbar-tls-lab-$variant-$$"
   docker run -d --rm --name "$name" -p 443:8443 \
-    -e ANTHROPIC_KEY=lab-placeholder-not-a-credential -e BUSBAR_ADMIN_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+    -e ANTHROPIC_KEY=lab-placeholder-not-a-credential -e BUSBAR_ADMIN_TOKEN_SHA256="$(head -c 32 /dev/urandom | sha256sum | cut -d' ' -f1)" \
     -v "$PWD/scripts/release/tls-lab-config.yaml:/etc/busbar/config.yaml:ro" \
     -v "$certs/certificates/$HOST.crt:/etc/busbar/tls/fullchain.pem:ro" \
     -v "$certs/certificates/$HOST.key:/etc/busbar/tls/privkey.pem:ro" \

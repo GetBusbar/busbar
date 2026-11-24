@@ -182,3 +182,12 @@ fn a_value_ends_at_its_own_end() {
     }
     assert_eq!(string_end(b"x\"", 0), None, "not at a quote");
 }
+
+#[test]
+fn removing_a_large_member_reserves_only_the_rendered_body() {
+    let body = format!(r#"{{"large":"{}","keep":1}}"#, "x".repeat(65_536));
+    let result = crate::spans::apply_top(body.as_bytes(), &[crate::spans::Edit::Remove("large")])
+        .expect("the member was removed");
+    assert_eq!(result, br#"{"keep":1}"#);
+    assert!(result.capacity() < 1024);
+}

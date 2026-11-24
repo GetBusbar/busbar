@@ -5,7 +5,7 @@
 #
 # The single definition of "representative traffic" for both profile-guided passes:
 #   * PGO  - scripts/pgo-build.sh runs it TRAIN_RUNS times against the -Cprofile-generate binary,
-#            with LLVM_PROFILE_FILE set by the caller (inherited by every process started here);
+#            with separate setup and serving profile paths set by the caller;
 #   * BOLT - the CI training job runs it against the `llvm-bolt -instrument` rewrite of the
 #            PGO-optimized binary, whose counters are written when the gateway exits gracefully.
 # One workload for both is the point: a BOLT layout trained on different traffic than the PGO
@@ -182,13 +182,25 @@ BUSBAR_CONFIG="$WORK/config.yaml" BUSBAR_PROVIDERS="$WORK/providers.yaml" \
 # 64 x 20 ms default stream would spend the window asleep.
 MOCK_STREAM_CHUNKS=16 MOCK_STREAM_INTERVAL_MS=5 "$BENCH_MOCK" -port "$RUN_MOCK_PORT" \
   >"$WORK/mock.log" 2>&1 & MOCK_PID=$!
+gateway_env=()
+if [ -n "${PGO_SERVING_PROFILE_FILE:-}" ]; then
+  gateway_env+=("LLVM_PROFILE_FILE=$PGO_SERVING_PROFILE_FILE")
+fi
 BUSBAR_CONFIG="$WORK/config.yaml" BUSBAR_PROVIDERS="$WORK/providers.yaml" \
-  "$INSTRUMENTED" & BUSBAR_PID=$!
-for _ in $(seq 1 50); do
-  curl -sf -o /dev/null "http://127.0.0.1:$RUN_PORT/healthz" && break; sleep 0.2
+  env "${gateway_env[@]}" "$INSTRUMENTED" & BUSBAR_PID=$!
+# The mock's read-only control endpoint is available even with recording disabled.
+# Check both children on each attempt so a startup failure is reported before warmup.
+ready_deadline=$((SECONDS + 10))
+while :; do
+  kill -0 "$MOCK_PID" 2>/dev/null || pgo_fail "run $RUN/$TRAIN_RUNS: benchmark mock exited during startup"
+  kill -0 "$BUSBAR_PID" 2>/dev/null || pgo_fail "run $RUN/$TRAIN_RUNS: instrumented busbar exited during startup"
+  mock_ready=no; gateway_ready=no
+  if curl --noproxy '*' --max-time 1 -fs -o /dev/null "http://127.0.0.1:$RUN_MOCK_PORT/__mock/state"; then mock_ready=yes; fi
+  if curl --noproxy '*' --max-time 1 -fs -o /dev/null "http://127.0.0.1:$RUN_PORT/healthz"; then gateway_ready=yes; fi
+  if [ "$mock_ready" = yes ] && [ "$gateway_ready" = yes ]; then break; fi
+  [ "$SECONDS" -lt "$ready_deadline" ] || pgo_fail "run $RUN/$TRAIN_RUNS: startup timed out (mock ready=$mock_ready, busbar ready=$gateway_ready)"
+  sleep 0.2
 done
-curl -sf -o /dev/null "http://127.0.0.1:$RUN_PORT/healthz" \
-  || pgo_fail "run $RUN/$TRAIN_RUNS: instrumented busbar never became healthy (not host-executable, or crashed)"
 
 # Mint the run's client key on the admin listener (the key store is in-memory, so it dies with
 # the run's gateway). The admin bearer goes in a header file inside $WORK, not on curl's argv.
@@ -229,6 +241,10 @@ HDRS="$(ingress_headers openai bbk_bogus.bogus)"
 drive "auth refusal" refused "$UNIT" openai gpt-4o-mini "$(ingress_body openai gpt-4o-mini hello)"
 
 # graceful stop so the runtime flushes this run's .profraw files before the next run boots
-kill "$BUSBAR_PID"; wait "$BUSBAR_PID" 2>/dev/null || true; BUSBAR_PID=""
+kill -TERM "$BUSBAR_PID" || pgo_fail "run $RUN/$TRAIN_RUNS: gateway exited before graceful shutdown"
+gateway_status=0
+wait "$BUSBAR_PID" || gateway_status=$?
+BUSBAR_PID=""
+[ "$gateway_status" -eq 0 ] || pgo_fail "run $RUN/$TRAIN_RUNS: serving gateway exited with status $gateway_status"
 kill "$MOCK_PID" 2>/dev/null || true; wait "$MOCK_PID" 2>/dev/null || true; MOCK_PID=""
 log "run $RUN/$TRAIN_RUNS complete"

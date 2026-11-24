@@ -441,11 +441,10 @@ fn an_old_row_reads_as_whole_units_and_a_new_row_as_a_mantissa() {
         Ok(ok("27.5"))
     );
 
-    for _ in 0..3 {
-        assert_eq!(Count::from_stored(27, SCALE_WHOLE_UNITS), Ok(ok("27")));
+    for whole in [-27_i128, 0, 27] {
         assert_eq!(
-            Count::from_stored(27_000_000, SCALE_MICRO_UNITS),
-            Ok(ok("27"))
+            Count::from_stored(whole, SCALE_WHOLE_UNITS),
+            Count::from_stored(whole * 1_000_000, SCALE_MICRO_UNITS)
         );
     }
 
@@ -639,4 +638,52 @@ fn a_float_spelled_count_is_the_count_and_never_a_silent_zero() {
     ] {
         assert!(!e.to_string().is_empty(), "{e:?} must say what it refused");
     }
+}
+
+#[test]
+fn totals_check_the_final_signed_mantissa() {
+    let step = Count::EPSILON;
+    let debit = Count::from_micros(-1);
+    assert_eq!(Count::total([MAX, step, debit]), Ok(MAX));
+    assert_eq!(Count::total([MIN, debit, step]), Ok(MIN));
+    assert_eq!(Count::total([MAX, step]), Err(CountError::Overflow));
+    assert_eq!(Count::total([MIN, debit]), Err(CountError::Overflow));
+}
+
+#[test]
+fn complete_root_count_can_end_at_eof() {
+    assert_eq!(Count::read_at(b" 12.5", ""), Ok(Some(ok("12.5"))));
+    assert_eq!(Count::read_at(b"-3", ""), Err(CountError::Negative));
+    assert_eq!(Count::read_at(b"1e", ""), Err(CountError::Truncated));
+}
+
+#[test]
+fn the_root_count_consumes_the_complete_document() {
+    assert_eq!(Count::read_at(b"12.5 \t\r\n", ""), Ok(Some(ok("12.5"))));
+    for input in [b"12.5 10".as_slice(), b"12x", b"12\x0c"] {
+        assert_eq!(Count::read_at(input, ""), Err(CountError::Malformed));
+    }
+}
+
+#[test]
+fn serde_whole_numbers_use_the_same_scale_and_range_as_decimal_text() {
+    use serde::de::{value::Error, Visitor};
+    let visitor = super::CountVisitor;
+    assert_eq!(
+        visitor.visit_i64::<Error>(i64::MIN).unwrap(),
+        ok(&i64::MIN.to_string())
+    );
+    assert_eq!(
+        super::CountVisitor.visit_u64::<Error>(u64::MAX).unwrap(),
+        ok(&u64::MAX.to_string())
+    );
+    let largest = MAX.micros() / 1_000_000;
+    assert_eq!(
+        super::CountVisitor.visit_i128::<Error>(largest).unwrap(),
+        ok(&largest.to_string())
+    );
+    assert!(super::CountVisitor
+        .visit_i128::<Error>(largest + 1)
+        .is_err());
+    assert!(super::CountVisitor.visit_u128::<Error>(u128::MAX).is_err());
 }

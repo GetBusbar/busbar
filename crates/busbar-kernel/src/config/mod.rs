@@ -10,7 +10,7 @@ pub mod measurement_rates;
 pub mod rate_card;
 pub use measurement_rates::PluginRateCards;
 pub mod overlay;
-mod overlay_native;
+pub(crate) mod overlay_native;
 mod overlay_store;
 
 pub mod filled;

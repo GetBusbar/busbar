@@ -287,9 +287,19 @@ async fn config_tree_effective_has_every_section() {
         .await;
     assert_eq!(narrowed.status, 200, "{}", narrowed.text);
     assert_eq!(keys(&narrowed.body["sections"]), vec!["limits".to_owned()]);
+    let narrowed_limits = &narrowed.body["sections"]["limits"];
     assert_eq!(
-        text_of(&narrowed.body["sections"]["limits"]["request_body_max_bytes"]),
-        text_of(&tree.body["sections"]["limits"]["request_body_max_bytes"]),
+        keys(narrowed_limits),
+        vec!["request_body_max_bytes".to_owned()]
+    );
+    let full_value = &tree.body["sections"]["limits"]["request_body_max_bytes"];
+    assert!(
+        full_value.is_number(),
+        "the full tree contains the numeric limit"
+    );
+    assert_eq!(
+        text_of(&narrowed_limits["request_body_max_bytes"]),
+        text_of(full_value),
     );
     let missing = s.get("/config/tree?section=limits.no_such_key").await;
     assert_eq!(missing.status, 404, "{}", missing.text);
@@ -344,6 +354,26 @@ async fn config_tree_declared_round_trips() {
         text_of(&narrowed.body["layers"]["base"]["sections"]),
         text_of(&json!({"groups": {"team": team}})),
     );
+
+    let missing = s
+        .get("/config/tree?view=declared&layer=base&section=groups.no_such_group")
+        .await;
+    assert_eq!(missing.status, 404, "{}", missing.text);
+
+    std::fs::remove_file(s.dir.join("config.json")).unwrap();
+    for layer in ["base", "merged"] {
+        let unavailable = s
+            .get(&format!(
+                "/config/tree?view=declared&layer={layer}&section=groups.team"
+            ))
+            .await;
+        assert_eq!(unavailable.status, 200, "{}", unavailable.text);
+        assert_eq!(unavailable.body["layers"]["base"]["state"], "unavailable");
+        assert_eq!(
+            unavailable.body["layers"]["base"]["reason"],
+            "the configuration file could not be read"
+        );
+    }
     s.finish();
     println!("{WITNESS}");
 }

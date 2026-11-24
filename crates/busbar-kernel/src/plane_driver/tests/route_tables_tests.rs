@@ -118,3 +118,19 @@ fn each_pool_keeps_its_own_depth() {
     assert_eq!(super::change_member_set_queued_depth(p, -2), 0);
     assert_eq!(super::change_member_set_queued_depth(q, -1), 0);
 }
+
+#[test]
+fn an_older_publication_restores_the_newer_queue_depth() {
+    let set = "publication-order-fixture";
+    let gauge = std::cell::Cell::new(0);
+    let mut interleave = true;
+    super::publish_queued_depth(set, 1, |old| {
+        if std::mem::take(&mut interleave) {
+            super::publish_queued_depth(set, 1, |new| gauge.set(new));
+        }
+        gauge.set(old);
+    });
+    assert_eq!(gauge.get(), 2);
+    assert_eq!(super::queued_depth_of(set), 2);
+    super::change_member_set_queued_depth(set, -2);
+}

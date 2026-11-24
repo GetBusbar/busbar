@@ -15,8 +15,9 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 /// What the provider does with one request, in the order requests arrive (across connections).
@@ -76,10 +77,135 @@ impl Seen {
     }
 }
 
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
+const ACCEPT_INTERVAL: Duration = Duration::from_millis(5);
+
+fn bound_io(stream: &TcpStream) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))
+}
+
+/// Keeps a shutdown handle for each socket until its connection worker is reaped.
+struct Connection {
+    client: TcpStream,
+    upstream: Mutex<Option<TcpStream>>,
+    stopped: AtomicBool,
+}
+
+impl Connection {
+    fn attach_upstream(&self, stream: &TcpStream) -> std::io::Result<()> {
+        let mut upstream = self.upstream.lock().expect("fixture upstream");
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        *upstream = Some(stream.try_clone()?);
+        Ok(())
+    }
+
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        let _ = self.client.shutdown(Shutdown::Both);
+        if let Some(upstream) = self.upstream.lock().expect("fixture upstream").take() {
+            let _ = upstream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+struct Fixture {
+    stop: Arc<AtomicBool>,
+    listener: Option<JoinHandle<()>>,
+}
+
+impl Fixture {
+    fn start(
+        seen: Arc<Mutex<Seen>>,
+        serve: impl Fn(TcpStream, &Connection) + Send + Sync + 'static,
+    ) -> (SocketAddr, Self) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        listener
+            .set_nonblocking(true)
+            .expect("poll loopback listener");
+        let addr = listener.local_addr().expect("local address");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::clone(&stop);
+        let serve = Arc::new(serve);
+        let listener = thread::spawn(move || {
+            let mut workers: Vec<(Arc<Connection>, JoinHandle<()>)> = Vec::new();
+            while !stopping.load(Ordering::Acquire) {
+                let mut at = 0;
+                while at < workers.len() {
+                    if workers[at].1.is_finished() {
+                        let (_, worker) = workers.swap_remove(at);
+                        let _ = worker.join();
+                    } else {
+                        at += 1;
+                    }
+                }
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        if stream
+                            .set_nonblocking(false)
+                            .and_then(|()| bound_io(&stream))
+                            .is_err()
+                        {
+                            break;
+                        }
+                        let Ok(client) = stream.try_clone() else {
+                            break;
+                        };
+                        let connection = Arc::new(Connection {
+                            client,
+                            upstream: Mutex::new(None),
+                            stopped: AtomicBool::new(false),
+                        });
+                        seen.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .connections += 1;
+                        let running = Arc::clone(&connection);
+                        let serve = Arc::clone(&serve);
+                        match thread::Builder::new().spawn(move || serve(stream, &running)) {
+                            Ok(worker) => workers.push((connection, worker)),
+                            Err(_) => break,
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(ACCEPT_INTERVAL);
+                    }
+                    Err(_) => break,
+                }
+            }
+            drop(listener);
+            for (connection, _) in &workers {
+                connection.stop();
+            }
+            for (_, worker) in workers {
+                let _ = worker.join();
+            }
+        });
+        (
+            addr,
+            Self {
+                stop,
+                listener: Some(listener),
+            },
+        )
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(listener) = self.listener.take() {
+            let _ = listener.join();
+        }
+    }
+}
+
 /// A scripted HTTP/1.1 provider on loopback.
 pub struct Provider {
     addr: SocketAddr,
     seen: Arc<Mutex<Seen>>,
+    _fixture: Fixture,
 }
 
 fn head_end(bytes: &[u8]) -> Option<usize> {
@@ -156,77 +282,68 @@ impl Provider {
     #[must_use]
     pub fn start(script: Vec<Behaviour>) -> Self {
         assert!(!script.is_empty(), "a provider needs a behaviour");
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let addr = listener.local_addr().expect("local address");
         let seen = Arc::new(Mutex::new(Seen::default()));
-        let script = Arc::new(script);
-        let served = Arc::new(Mutex::new(0_usize));
-        let (all_seen, all_script) = (Arc::clone(&seen), script);
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { break };
-                all_seen.lock().expect("seen").connections += 1;
-                let (seen, script, served) = (
-                    Arc::clone(&all_seen),
-                    Arc::clone(&all_script),
-                    Arc::clone(&served),
-                );
-                thread::spawn(move || {
-                    let mut far = Far::new(stream);
-                    loop {
-                        let Some(request) = far.request() else {
-                            if !far.carry.is_empty() {
-                                seen.lock().expect("seen").cut += 1;
-                            }
-                            return;
-                        };
-                        seen.lock().expect("seen").requests.push(request);
-                        let turn = {
-                            let mut served = served.lock().expect("served");
-                            *served += 1;
-                            (*served - 1).min(script.len() - 1)
-                        };
-                        match &script[turn] {
-                            Behaviour::Answer {
-                                status,
-                                lines,
-                                body,
-                            } => answer(&mut far.stream, *status, lines, body),
-                            Behaviour::AnswerThenClose { status, body } => {
-                                answer(&mut far.stream, *status, &[], body);
-                                let _ = far.stream.shutdown(Shutdown::Both);
-                                return;
-                            }
-                            Behaviour::Silent => {
-                                // Held open until the far side gives up.
-                                let mut sink = [0_u8; 64];
-                                while matches!(far.stream.read(&mut sink), Ok(n) if n > 0) {}
-                                return;
-                            }
-                            Behaviour::CloseOnRequest => {
-                                let _ = far.stream.shutdown(Shutdown::Both);
-                                return;
-                            }
-                            Behaviour::BreakAfterFirstPiece(piece) => {
-                                let head = "HTTP/1.1 200 X\r\ntransfer-encoding: chunked\r\n\r\n";
-                                let _ = far.stream.write_all(head.as_bytes());
-                                let _ = far
-                                    .stream
-                                    .write_all(format!("{:x}\r\n", piece.len()).as_bytes());
-                                let _ = far.stream.write_all(piece);
-                                let _ = far.stream.write_all(b"\r\n");
-                                let _ = far.stream.flush();
-                                // Long enough for the piece to be read before the cut.
-                                thread::sleep(Duration::from_millis(50));
-                                let _ = far.stream.shutdown(Shutdown::Both);
-                                return;
-                            }
-                        }
+        let requests = Arc::clone(&seen);
+        let served = Mutex::new(0_usize);
+        let (addr, fixture) = Fixture::start(Arc::clone(&seen), move |stream, _| {
+            let seen = &requests;
+            let mut far = Far::new(stream);
+            loop {
+                let Some(request) = far.request() else {
+                    if !far.carry.is_empty() {
+                        seen.lock().expect("seen").cut += 1;
                     }
-                });
+                    return;
+                };
+                seen.lock().expect("seen").requests.push(request);
+                let turn = {
+                    let mut served = served.lock().expect("served");
+                    *served += 1;
+                    (*served - 1).min(script.len() - 1)
+                };
+                match &script[turn] {
+                    Behaviour::Answer {
+                        status,
+                        lines,
+                        body,
+                    } => answer(&mut far.stream, *status, lines, body),
+                    Behaviour::AnswerThenClose { status, body } => {
+                        answer(&mut far.stream, *status, &[], body);
+                        let _ = far.stream.shutdown(Shutdown::Both);
+                        return;
+                    }
+                    Behaviour::Silent => {
+                        // Held open until the far side gives up.
+                        let mut sink = [0_u8; 64];
+                        while matches!(far.stream.read(&mut sink), Ok(n) if n > 0) {}
+                        return;
+                    }
+                    Behaviour::CloseOnRequest => {
+                        let _ = far.stream.shutdown(Shutdown::Both);
+                        return;
+                    }
+                    Behaviour::BreakAfterFirstPiece(piece) => {
+                        let head = "HTTP/1.1 200 X\r\ntransfer-encoding: chunked\r\n\r\n";
+                        let _ = far.stream.write_all(head.as_bytes());
+                        let _ = far
+                            .stream
+                            .write_all(format!("{:x}\r\n", piece.len()).as_bytes());
+                        let _ = far.stream.write_all(piece);
+                        let _ = far.stream.write_all(b"\r\n");
+                        let _ = far.stream.flush();
+                        // Long enough for the piece to be read before the cut.
+                        thread::sleep(Duration::from_millis(50));
+                        let _ = far.stream.shutdown(Shutdown::Both);
+                        return;
+                    }
+                }
             }
         });
-        Self { addr, seen }
+        Self {
+            addr,
+            seen,
+            _fixture: fixture,
+        }
     }
 
     /// Where it listens.
@@ -263,6 +380,7 @@ impl Provider {
 pub struct Proxy {
     addr: SocketAddr,
     seen: Arc<Mutex<Seen>>,
+    _fixture: Fixture,
 }
 
 fn relay(mut from: TcpStream, mut to: TcpStream) {
@@ -279,51 +397,58 @@ impl Proxy {
     /// When loopback cannot be bound.
     #[must_use]
     pub fn start(refuse_with: Option<u16>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let addr = listener.local_addr().expect("local address");
         let seen = Arc::new(Mutex::new(Seen::default()));
-        let all_seen = Arc::clone(&seen);
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { break };
-                all_seen.lock().expect("seen").connections += 1;
-                let seen = Arc::clone(&all_seen);
-                thread::spawn(move || {
-                    let mut far = Far::new(stream);
-                    let Some(head) = far.request() else {
-                        seen.lock().expect("seen").cut += 1;
-                        return;
-                    };
-                    let target = String::from_utf8_lossy(&head)
-                        .split_whitespace()
-                        .nth(1)
-                        .map(str::to_owned);
-                    seen.lock().expect("seen").requests.push(head);
-                    if let Some(status) = refuse_with {
-                        let _ = far
-                            .stream
-                            .write_all(format!("HTTP/1.1 {status} X\r\n\r\n").as_bytes());
-                        return;
-                    }
-                    let Some(upstream) = target.and_then(|at| TcpStream::connect(at).ok()) else {
-                        let _ = far.stream.write_all(b"HTTP/1.1 502 X\r\n\r\n");
-                        return;
-                    };
-                    let _ = far
-                        .stream
-                        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
-                    let (Ok(down), Ok(mut up)) = (far.stream.try_clone(), upstream.try_clone())
-                    else {
-                        return;
-                    };
-                    // Bytes the client sent with its CONNECT belong to the tunnel.
-                    let _ = up.write_all(&far.carry);
-                    thread::spawn(move || relay(upstream, down));
-                    relay(far.stream, up);
-                });
+        let requests = Arc::clone(&seen);
+        let (addr, fixture) = Fixture::start(Arc::clone(&seen), move |stream, connection| {
+            let seen = &requests;
+            let mut far = Far::new(stream);
+            let Some(head) = far.request() else {
+                seen.lock().expect("seen").cut += 1;
+                return;
+            };
+            let target = String::from_utf8_lossy(&head)
+                .split_whitespace()
+                .nth(1)
+                .map(str::to_owned);
+            seen.lock().expect("seen").requests.push(head);
+            if let Some(status) = refuse_with {
+                let _ = far
+                    .stream
+                    .write_all(format!("HTTP/1.1 {status} X\r\n\r\n").as_bytes());
+                return;
             }
+            let Some(upstream) = target
+                .and_then(|at| at.parse::<SocketAddr>().ok())
+                .filter(|at| at.ip().is_loopback())
+                .and_then(|at| TcpStream::connect_timeout(&at, IO_TIMEOUT).ok())
+            else {
+                let _ = far.stream.write_all(b"HTTP/1.1 502 X\r\n\r\n");
+                return;
+            };
+            if bound_io(&upstream)
+                .and_then(|()| connection.attach_upstream(&upstream))
+                .is_err()
+            {
+                return;
+            }
+            let _ = far
+                .stream
+                .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
+            let (Ok(down), Ok(mut up)) = (far.stream.try_clone(), upstream.try_clone()) else {
+                return;
+            };
+            // Bytes the client sent with its CONNECT belong to the tunnel.
+            let _ = up.write_all(&far.carry);
+            thread::scope(|scope| {
+                scope.spawn(move || relay(upstream, down));
+                relay(far.stream, up);
+            });
         });
-        Self { addr, seen }
+        Self {
+            addr,
+            seen,
+            _fixture: fixture,
+        }
     }
 
     /// Where it listens.
@@ -370,6 +495,18 @@ mod tests {
             }
         }
         got
+    }
+
+    #[test]
+    fn an_idle_loopback_provider_stops_listening_when_dropped() {
+        let provider = Provider::start(vec![Behaviour::Silent]);
+        let addr = provider.addr();
+        drop(provider);
+
+        assert!(
+            TcpListener::bind(addr).is_ok(),
+            "fixture teardown must release the listener"
+        );
     }
 
     #[test]

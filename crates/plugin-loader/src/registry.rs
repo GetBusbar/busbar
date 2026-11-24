@@ -77,6 +77,15 @@ impl LoadablePlugin {
         self.configuration_statement.as_deref()
     }
 
+    /// The retained door Statement; native images use their describe declarations instead.
+    pub(crate) fn door_configuration_statement(&self) -> Option<&busbar_contract::rendering::Read> {
+        if self.native {
+            None
+        } else {
+            self.configuration_statement()
+        }
+    }
+
     /// Whether this row is the module `name`: its manifest's name, or the name its Statement
     /// states. Process start registers a plane under its Statement's name (`decision`), while its
     /// signed manifest carries its repo's name.
@@ -160,6 +169,12 @@ pub struct SkippedPlugin {
 const SKIP_LINE_FILE_CHARS: usize = 96;
 
 impl SkippedPlugin {
+    /// Whether this kind can contribute a configuration grammar diagnostic.
+    #[must_use]
+    pub fn has_skip_line(&self) -> bool {
+        [kind::SECRET, kind::PLANE, kind::AUTH].contains(&self.manifest.kind.as_str())
+    }
+
     /// The operator's line for a skipped file whose kind can declare config grammar (`kind:
     /// secret | plane | auth`): which file, and why it was not admitted. `None` for other kinds.
     ///
@@ -168,9 +183,10 @@ impl SkippedPlugin {
     #[must_use]
     pub fn skip_line(&self) -> Option<String> {
         use crate::sign::RejectKind;
-        let kind = [kind::SECRET, kind::PLANE, kind::AUTH]
-            .into_iter()
-            .find(|k| *k == self.manifest.kind)?;
+        if !self.has_skip_line() {
+            return None;
+        }
+        let kind = &self.manifest.kind;
         let why = match self.kind {
             RejectKind::VerificationUnavailable => "verification unavailable",
             RejectKind::Unsigned => "unsigned",
@@ -187,9 +203,9 @@ impl SkippedPlugin {
                 "first-party, but its release does not attest the FIPS gates"
             }
         };
-        let escaped = self.file.escape_debug().to_string();
-        let mut file: String = escaped.chars().take(SKIP_LINE_FILE_CHARS).collect();
-        if file.len() < escaped.len() {
+        let mut escaped = self.file.escape_debug();
+        let mut file: String = escaped.by_ref().take(SKIP_LINE_FILE_CHARS).collect();
+        if escaped.next().is_some() {
             file.push('\u{2026}');
         }
         Some(format!("\"{file}\" (kind {kind}) was not admitted: {why}"))
@@ -494,13 +510,20 @@ fn examine(path: &Path, policy: &TrustPolicy) -> FileOutcome {
 
     match evaluate_with_verification(&unpacked.lib_bytes, &unpacked.manifest, policy) {
         Ok((verdict, verification)) => {
-            let settings_schema = match unpacked.manifest.settings_schema_text() {
-                Ok(schema) => schema,
-                Err(reason) => return FileOutcome::Invalid { file, reason },
-            };
             let configuration_statement = match unpacked.manifest.stated() {
                 Ok(statement) => statement.map(Box::new),
                 Err(reason) => return FileOutcome::Invalid { file, reason },
+            };
+            let settings_schema = match configuration_statement.as_deref() {
+                Some(statement) => {
+                    match busbar_artifact_metadata::settings_schema::statement_schema(
+                        &statement.settings_schema,
+                    ) {
+                        Ok(schema) => schema.or_else(|| unpacked.manifest.settings_schema.clone()),
+                        Err(reason) => return FileOutcome::Invalid { file, reason },
+                    }
+                }
+                None => unpacked.manifest.settings_schema.clone(),
             };
             // validate_structure classified these bytes: a native stamp is read once, here.
             let native = matches!(crate::sign::native_stamp(&unpacked.lib_bytes), Ok(Some(_)));
@@ -711,17 +734,19 @@ pub struct InventoryEntry {
 }
 
 pub fn inventory(dir: &Path, policy: &TrustPolicy) -> Vec<InventoryEntry> {
-    let files = match discover(dir) {
-        Ok(f) => f,
-        Err(e) => {
-            return vec![InventoryEntry {
-                file: dir.display().to_string(),
-                manifest: None,
-                signature: "-".into(),
-                status: format!("INVALID: {e}"),
-            }];
-        }
-    };
+    try_inventory(dir, policy).unwrap_or_else(|error| {
+        vec![InventoryEntry {
+            file: dir.display().to_string(),
+            manifest: None,
+            signature: "-".into(),
+            status: format!("INVALID: {error}"),
+        }]
+    })
+}
+
+/// List archive rows, reporting an error when the directory cannot be enumerated.
+pub fn try_inventory(dir: &Path, policy: &TrustPolicy) -> Result<Vec<InventoryEntry>, String> {
+    let files = discover(dir)?;
     let mut loadable = Vec::new();
     let mut rows = Vec::new();
     let examined: Vec<FileOutcome> = files.iter().map(|path| examine(path, policy)).collect();
@@ -804,7 +829,7 @@ pub fn inventory(dir: &Path, policy: &TrustPolicy) -> Vec<InventoryEntry> {
             }
         }
     }
-    rows
+    Ok(rows)
 }
 
 #[cfg(test)]

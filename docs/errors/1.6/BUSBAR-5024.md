@@ -12,7 +12,7 @@ A routing policy's restrict left no eligible lane and its `on_empty` is reject (
 
 ## How to fix it
 
-None — self-heals per request. If unexpected, review pool membership tags against the restrict's required tags.
+None — self-heals per request. If unexpected, review the member set's membership tags against the restrict's required tags.
 
 ---
 

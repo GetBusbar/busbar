@@ -358,13 +358,27 @@ async fn a_far_end_that_closes_an_idle_connection_is_never_lent_it() {
     let addr = listener.local_addr().unwrap();
     let conn = connected(addr).await;
     let (far, _) = listener.accept().unwrap();
+    assert!(
+        conn.reusable(),
+        "the connection can be lent while the peer is open"
+    );
     let idle = Idle::default();
-    idle.put(0, key(1), conn, Instant::now(), POSTURE);
+    let key = key(1);
+    idle.put(0, key.clone(), conn, Instant::now(), POSTURE);
+    {
+        let cores = idle.cores.get().expect("the idle pool was initialized");
+        let entries = cores[0].map.lock().unwrap();
+        assert_eq!(
+            entries.get(&key).map(Vec::len),
+            Some(1),
+            "the connection was retained before the peer closed"
+        );
+    }
     drop(far);
     // Once the reactor has seen the far end's FIN, the lend's one look at the socket lets the closed connection go.
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
-        idle.take(0, &key(1), Instant::now(), POSTURE).is_none(),
+        idle.take(0, &key, Instant::now(), POSTURE).is_none(),
         "a connection its far end closed is closed, not lent"
     );
 }
@@ -4281,34 +4295,78 @@ mod dial_and_request_bounds {
         addr: SocketAddr,
         accepted: Arc<AtomicUsize>,
         first: Arc<Mutex<Vec<u8>>>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for Silent {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Some(worker) = self.worker.take() {
+                worker.thread().unpark();
+                let result = worker.join();
+                if !std::thread::panicking() {
+                    result.expect("silent far-end worker");
+                }
+            }
+        }
     }
 
     impl Silent {
         fn new() -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
             let addr = listener.local_addr().expect("its address");
-            let (accepted, first) = (Arc::new(AtomicUsize::new(0)), Arc::default());
+            listener
+                .set_nonblocking(true)
+                .expect("nonblocking listener");
+            let accepted = Arc::new(AtomicUsize::new(0));
+            let first = Arc::new(Mutex::new(Vec::new()));
             let (taken, firsts) = (Arc::clone(&accepted), Arc::clone(&first));
-            std::thread::spawn(move || {
-                for tcp in listener.incoming() {
-                    let Ok(mut tcp) = tcp else { return };
-                    taken.fetch_add(1, Ordering::SeqCst);
-                    let firsts: Arc<Mutex<Vec<u8>>> = Arc::clone(&firsts);
-                    std::thread::spawn(move || {
-                        let mut byte = [0_u8; 1];
-                        if let Ok(1) = tcp.read(&mut byte) {
-                            firsts.lock().expect("first bytes").push(byte[0]);
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stopping = Arc::clone(&stop);
+            let worker = std::thread::spawn(move || {
+                use std::io::ErrorKind;
+                let mut peers = Vec::new();
+                while !stopping.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((peer, _)) => {
+                            peer.set_nonblocking(true).expect("nonblocking peer");
+                            taken.fetch_add(1, Ordering::SeqCst);
+                            peers.push((peer, true));
                         }
-                        // Held, never answered, until the client lets go.
-                        let mut rest = [0_u8; 512];
-                        while let Ok(1..) = tcp.read(&mut rest) {}
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                ErrorKind::WouldBlock | ErrorKind::Interrupted
+                            ) => {}
+                        Err(error) => panic!("silent fixture accept: {error}"),
+                    }
+                    peers.retain_mut(|(peer, unread)| {
+                        let mut bytes = [0; 512];
+                        match peer.read(&mut bytes) {
+                            Ok(0) => false,
+                            Ok(_) => {
+                                if *unread {
+                                    firsts.lock().expect("first bytes").push(bytes[0]);
+                                    *unread = false;
+                                }
+                                true
+                            }
+                            Err(error) => matches!(
+                                error.kind(),
+                                ErrorKind::WouldBlock | ErrorKind::Interrupted
+                            ),
+                        }
                     });
+                    std::thread::park_timeout(Duration::from_millis(5));
                 }
             });
             Self {
                 addr,
                 accepted,
                 first,
+                stop,
+                worker: Some(worker),
             }
         }
 
@@ -4736,57 +4794,63 @@ mod dial_and_request_bounds {
         connector.close(OWNER, conn).unwrap();
     }
 
-    /// TESTS.tsv:372. One open bound over the connect and the TLS handshake: the connect lands with most of it spent
-    /// and the handshake that follows is not given a new one.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    /// TESTS.tsv:372. The TLS handshake gets only what remains of the original open bound.
+    #[tokio::test(start_paused = true)]
     async fn the_overall_open_deadline_survives_connect_and_the_tls_transition() {
-        let far = Silent::new();
-        let dialled = Instant::now();
-        let mut conn = NativeConnection::dial(
-            carrier(CARRIER_HTTP),
-            NativeDial {
-                located: locate(&format!("https://localhost:{}/", far.addr.port())).unwrap(),
-                addr: far.addr,
-                also: Vec::new(),
-                tls: Some(client_config()),
-                anchors: None,
-                open_timeout: Duration::from_millis(1_000),
-                storage: storage(),
-                tunnel: None,
-            },
-        )
-        .expect("the connect begins");
-        // Unpolled, the connect lands in the kernel; the first poll moves the dial to its handshake with 800 ms of
-        // its bound spent.
-        tokio::time::sleep(Duration::from_millis(800)).await;
-        let flushed = tokio::time::timeout(
-            Duration::from_secs(5),
-            std::future::poll_fn(|cx| conn.poll_flushed(cx)),
-        )
-        .await
-        .expect("the bound answers the dial");
-        let took = dialled.elapsed();
-        let Err(failure) = flushed else {
-            panic!("a far end that never answers its handshake never opens");
-        };
-        assert_eq!(
-            failure.cause.stage,
-            super::super::native_dial::stage::DEADLINE
-        );
-        assert!(
-            took >= Duration::from_millis(1_000),
-            "not before the bound: {took:?}"
-        );
-        assert!(
-            took < Duration::from_millis(1_500),
-            "the handshake was not given a new bound at the transition: {took:?}"
-        );
-        assert_eq!(far.accepted.load(Ordering::SeqCst), 1, "the connect landed");
-        assert_eq!(
-            far.first_byte().await,
-            Some(HANDSHAKE_RECORD),
-            "the handshake began"
-        );
+        crate::conns::native_dial::USE_TOKIO_DIAL_CLOCK
+            .scope((), async {
+                let far = Silent::new();
+                let mut conn = NativeConnection::dial(
+                    carrier(CARRIER_HTTP),
+                    NativeDial {
+                        located: locate(&format!("https://localhost:{}/", far.addr.port()))
+                            .unwrap(),
+                        addr: far.addr,
+                        also: Vec::new(),
+                        tls: Some(client_config()),
+                        anchors: None,
+                        open_timeout: Duration::from_millis(1_000),
+                        storage: storage(),
+                        tunnel: None,
+                    },
+                )
+                .expect("the connect begins");
+                let mut cx = std::task::Context::from_waker(Waker::noop());
+                // Spend 800 ms of the bound before polling the connect and TLS transition.
+                tokio::time::advance(Duration::from_millis(800)).await;
+                let fixture_until = Instant::now() + Duration::from_secs(5);
+                loop {
+                    assert!(conn.poll_flushed(&mut cx).is_pending());
+                    if let Some(first) = far.first.lock().expect("first bytes").first() {
+                        assert_eq!(*first, HANDSHAKE_RECORD, "the TLS handshake began");
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < fixture_until,
+                        "the loopback fixture is ready"
+                    );
+                    // Keep this task runnable while the real socket becomes ready. The virtual
+                    // deadline must advance only at the explicit calls in this test.
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(far.accepted.load(Ordering::SeqCst), 1, "the connect landed");
+
+                tokio::time::advance(Duration::from_millis(199)).await;
+                assert!(
+                    conn.poll_flushed(&mut cx).is_pending(),
+                    "not before the bound"
+                );
+
+                tokio::time::advance(Duration::from_millis(2)).await;
+                let std::task::Poll::Ready(Err(failure)) = conn.poll_flushed(&mut cx) else {
+                    panic!("the original deadline ends the silent TLS handshake");
+                };
+                assert_eq!(
+                    failure.cause.stage,
+                    super::super::native_dial::stage::DEADLINE
+                );
+            })
+            .await;
     }
 
     /// TESTS.tsv:201. Landing spends the dial's bound: a landed connection outlives it. The request's bound runs on
@@ -5102,4 +5166,40 @@ async fn release_resets_an_unended_open_body_and_keeps_an_ended_one() {
             "an answer read to its end is kept only when its request body is not left open (open_body {open_body})"
         );
     }
+}
+
+#[test]
+fn closing_a_checked_out_exchange_keeps_its_slot_retired() {
+    use super::native_conns::{Exchange, NativeHeld, State};
+    use std::task::Waker;
+
+    let held = NativeHeld::new(
+        Exchange {
+            state: State::Gone,
+            sending: None,
+            stream: None,
+            ended: false,
+            failed: None,
+            cause: None,
+            refused: None,
+            key: None,
+            reopen: None,
+            kept: false,
+            redialled: false,
+            resend: false,
+            sealed: None,
+            evidence: smallvec::SmallVec::new(),
+            upgraded: None,
+            last_text: None,
+            closed_with: None,
+            judged_under: crate::guard::generation(),
+            open_body: false,
+        },
+        0,
+    );
+    let exchange = held.begin(Waker::noop()).unwrap();
+    assert!(held.take().is_none());
+    assert!(held.ready(Waker::noop()));
+    held.end(exchange);
+    assert!(held.begin(Waker::noop()).is_none());
 }

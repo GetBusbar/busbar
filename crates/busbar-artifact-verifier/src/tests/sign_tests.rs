@@ -63,7 +63,9 @@ fn native_former_names_enforce_alias_and_count() {
         ],
         ..Manifest::default()
     };
-    validate_identity_for(&manifest, "busbar", true).expect("distinct names include the alias");
+    assert!(validate_identity_for(&manifest, "busbar", true)
+        .expect("distinct names include the alias")
+        .is_none());
 
     manifest.former_names.retain(|name| name != "fixture");
     let error = validate_identity_for(&manifest, "busbar", true).unwrap_err();
@@ -92,4 +94,51 @@ fn native_former_names_enforce_alias_and_count() {
     );
     let error = validate_identity_for(&manifest, "busbar", true).unwrap_err();
     assert!(error.contains("at most eight words"), "{error}");
+}
+
+#[test]
+fn trust_configuration_reports_invalid_embedded_roots_even_with_opt_in() {
+    let floors = BTreeMap::new();
+    let input = TrustInput {
+        publishers: &[],
+        allow_untrusted: true,
+        min_versions: &floors,
+        first_party_floors: &floors,
+        binary_version: "1.6.0",
+    };
+    assert!(TrustPolicy::from_config_with_roots(input, None)
+        .unwrap()
+        .first_party_keys
+        .is_empty());
+    let error = TrustPolicy::from_config_with_roots(input, Some("invalid"))
+        .err()
+        .unwrap();
+    assert!(error.contains(RELEASE_KEYS_ENV), "{error}");
+}
+
+#[test]
+fn canonical_fields_match_the_wire_manifest_with_only_signature_omitted() {
+    use busbar_json::JsonValueMutTrait;
+    for manifest in [
+        Manifest::default(),
+        Manifest {
+            signature: "fixture seal".into(),
+            host: Some("busbar".into()),
+            statement: Some("00".into()),
+            settings_schema: Some("{}".into()),
+            former_names: vec!["older".into()],
+            declares: Declares {
+                disk: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    ] {
+        let mut wire = json::to_value(&manifest).unwrap();
+        wire.as_object_mut().unwrap().remove(&"signature");
+        assert_eq!(
+            canonical_manifest_bytes(&manifest),
+            json::to_vec(&wire).unwrap()
+        );
+    }
 }

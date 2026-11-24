@@ -68,15 +68,17 @@ fn audit_ring_view_is_the_contract() {
     }
 
     // A write through the tamper hook is a write to the visible window.
-    let mut tampered = AuditRing::from_sealed(records.clone());
+    let mut tampered = AuditRing::new();
+    tampered.restore(records.iter().cloned());
     tampered.window_mut_for_tamper_test()[1].usage.fee_count += 1;
     assert!(AuditChain::verify_window(tampered.as_slice()).is_err());
 
     // Resume keeps the newest AUDIT_RING sealed records.
-    let resumed = AuditRing::from_sealed(records.clone());
+    let mut resumed = AuditRing::new();
+    resumed.restore(records.iter().cloned());
     assert_eq!(resumed.as_slice(), &records[total - AUDIT_RING..]);
-    let short = AuditRing::from_sealed(records[..5].to_vec());
-    assert_eq!(short.as_slice(), &records[..5]);
+    resumed.restore(records[..5].iter().cloned());
+    assert_eq!(resumed.as_slice(), &records[..5]);
 
     // push_unique dedupes inside the view and re-admits what has left it.
     let mut ring = AuditRing::new();

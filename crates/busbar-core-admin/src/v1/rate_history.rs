@@ -252,15 +252,15 @@ pub fn window(query: &HashMap<String, String>) -> Result<Window, Box<Response>> 
 #[must_use]
 pub fn page(snapshot: &Snapshot, window: &Window) -> RateHistoryPage {
     let listed = cursor::keyset(
-        entries(snapshot),
+        snapshot.entries.values().collect(),
         window,
         RATE_HISTORY_OP,
         "",
-        |entry| entry.key.clone(),
+        |entry| entry.key.hex(),
         false,
     );
     RateHistoryPage {
-        items: listed.items,
+        items: project_rows(snapshot, listed.items),
         next_cursor: listed.next_cursor,
         generation: snapshot.generation.map(|generation| generation.to_string()),
     }
@@ -270,13 +270,19 @@ pub fn page(snapshot: &Snapshot, window: &Window) -> RateHistoryPage {
 /// resolves them and its spans in force computed over the whole stored history.
 #[must_use]
 pub fn entries(snapshot: &Snapshot) -> Vec<RateHistoryEntry> {
+    project_rows(snapshot, snapshot.entries.values())
+}
+
+fn project_rows<'a>(
+    snapshot: &Snapshot,
+    entries: impl IntoIterator<Item = &'a StoredEntry>,
+) -> Vec<RateHistoryEntry> {
     // The spans depend on dates, voids and keys only, never on a figure: no rate card is built.
     let history = snapshot.history(|_| RateCard::absent(0));
     let view = history.current();
     let mut spans = in_force(&view);
-    snapshot
-        .entries
-        .values()
+    entries
+        .into_iter()
         .map(|stored| {
             let resolved = view.entry_keyed(&stored.key);
             row(

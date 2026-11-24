@@ -9,10 +9,10 @@ pub const RENDERING_MAGIC: &[u8; 8] = b"BBSTMT04";
 /// The rendering before common unit declarations were signed.
 pub const RENDERING_MAGIC_WITHOUT_MEASUREMENTS: &[u8; 8] = b"BBSTMT03";
 
-/// The rendering before a need's response-header retention policy was rendered: its signed facts
+/// The rendering before a need's response-header retention policy was recorded.
 pub const RENDERING_MAGIC_WITHOUT_NEED_RETENTION: &[u8; 8] = b"BBSTMT02";
 
-/// The first eight bytes of the rendering before the kind tail was rendered whole: a manifest that
+/// The rendering that recorded only the size of each kind tail.
 pub const RENDERING_MAGIC_TAIL_SIZE_ONLY: &[u8; 8] = b"BBSTMT01";
 
 /// A blob, read back: its format, its flags and its bytes.
@@ -130,7 +130,7 @@ pub struct Read {
 }
 
 impl Read {
-    /// Its reference-capable, not-secret settings paths: what its extensions state under
+    /// Public settings paths declared in the reference-fields extension.
     pub fn reference_fields(&self) -> Result<Vec<String>, String> {
         crate::extensions::reference_fields(&self.extensions.bytes)
     }
@@ -189,6 +189,17 @@ impl In<'_> {
     pub fn str(&mut self, what: &'static str) -> Result<String, Unreadable> {
         let at = self.at;
         String::from_utf8(self.bytes(what)?).map_err(|_| Unreadable { at, what })
+    }
+    fn measurement_name(&mut self, what: &'static str) -> Result<String, Unreadable> {
+        let at = self.at;
+        let len = self.u32(what)? as usize;
+        let bytes = self.take(len, what)?;
+        if !crate::measurement::valid_name(bytes) {
+            return Err(Unreadable { at, what });
+        }
+        std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|_| Unreadable { at, what })
     }
     pub fn blob(&mut self, what: &'static str) -> Result<ReadBlob, Unreadable> {
         Ok(ReadBlob {
@@ -441,28 +452,28 @@ pub fn read(bytes: &[u8]) -> Result<Read, Unreadable> {
     let trust_from = i.str("trust_from")?;
     let answers = i.strs("answers")?;
     let claims = i.strs("claims")?;
+    let count_at = i.at;
     let n = i.count("measurement_classes")?;
     if n > crate::measurement::MAX_MEASUREMENT_CLASSES {
         return Err(Unreadable {
-            at: i.at,
+            at: count_at,
             what: "at most 64 measurement classes",
         });
     }
     let mut measurement_classes = Vec::new();
     for _ in 0..n {
-        let class = i.str("measurement_class.class")?;
-        let family = i.str("measurement_class.family")?;
-        if !crate::measurement::valid_name(class.as_bytes())
-            || !crate::measurement::valid_name(family.as_bytes())
-            || measurement_classes
-                .iter()
-                .any(|prior: &ReadMeasurementClass| prior.class == class)
+        let class_at = i.at;
+        let class = i.measurement_name("measurement_class.class")?;
+        if measurement_classes
+            .iter()
+            .any(|prior: &ReadMeasurementClass| prior.class == class)
         {
             return Err(Unreadable {
-                at: i.at,
-                what: "distinct valid measurement classes and families",
+                at: class_at,
+                what: "distinct measurement class names",
             });
         }
+        let family = i.measurement_name("measurement_class.family")?;
         measurement_classes.push(ReadMeasurementClass { class, family });
     }
     if i.at != bytes.len() {
@@ -496,4 +507,29 @@ pub fn read(bytes: &[u8]) -> Result<Read, Unreadable> {
         claims,
         measurement_classes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measurement_names_are_validated_on_the_input_slice_before_ownership() {
+        for (len, valid) in [(0, false), (256, true), (257, false)] {
+            let mut input = (len as u32).to_le_bytes().to_vec();
+            input.resize(4 + len, b'a');
+            let mut cursor = In { b: &input, at: 0 };
+            let name = cursor.measurement_name("class");
+            assert_eq!(name.is_ok(), valid);
+            if !valid {
+                assert_eq!(
+                    name.unwrap_err(),
+                    Unreadable {
+                        at: 0,
+                        what: "class"
+                    }
+                );
+            }
+        }
+    }
 }

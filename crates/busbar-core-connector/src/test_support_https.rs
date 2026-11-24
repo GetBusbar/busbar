@@ -277,6 +277,15 @@ impl RequestBuilder {
     }
 }
 
+// Dropping the exchange (including timeout) must stop the task that owns its socket.
+struct Driver(tokio::task::JoinHandle<Result<(), hyper::Error>>);
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// One HTTP/1.1 exchange on `io`, the connection driven beside it until the body is read.
 async fn exchange<S>(
     io: S,
@@ -289,7 +298,7 @@ where
     let (mut sender, conn) = http1::handshake(TokioIo::new(io))
         .await
         .map_err(|e| error("HTTP handshake", e))?;
-    let driver = tokio::spawn(conn);
+    let mut driver = Driver(tokio::spawn(conn));
     let answered = async {
         let (head, body) = sender
             .send_request(request)
@@ -304,7 +313,8 @@ where
         Ok::<_, Error>((head, body))
     };
     let answered = answered.await;
-    driver.abort();
+    driver.0.abort();
+    let _ = (&mut driver.0).await;
     let (head, body) = answered?;
     Ok(Response {
         status: head.status,

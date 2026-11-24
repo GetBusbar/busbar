@@ -1670,7 +1670,27 @@ fn response_key(stream: u64) -> ResponseKey {
 
 #[tokio::test]
 async fn an_abandoned_registration_stops_its_answer_and_holds_nothing() {
-    let s = scripted(Box::new(serving), None, false);
+    let (reset, reset_seen) = oneshot::channel();
+    let mut reset = Some(reset);
+    let s = scripted(
+        Box::new(move |call| {
+            if matches!(
+                call,
+                Seen::Emit {
+                    stream: 1,
+                    piece: E_RESET,
+                    ..
+                }
+            ) {
+                if let Some(reset) = reset.take() {
+                    let _ = reset.send(());
+                }
+            }
+            serving(call)
+        }),
+        None,
+        false,
+    );
     let mut r = rig();
     let (registration, registrations) = mpsc::channel(1);
     r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
@@ -1690,21 +1710,24 @@ async fn an_abandoned_registration_stops_its_answer_and_holds_nothing() {
             })
             .await
             .unwrap();
+        // Neither peer EOF nor channel closure can cause this reset: all remain live
+        // until the framer observes cancellation of the abandoned registration itself.
+        reset_seen
+            .await
+            .expect("abandonment resets the announced answer");
         drop(registration);
         drop(feeds);
-        drop(peer);
-        inbound
+        // join! retains this completed branch's output until drive finishes. Keeping the
+        // peer alive proves normal completion releases the answer without an EOF fallback.
+        (inbound, peer)
     };
-    let (outcome, _inbound) = tokio::time::timeout(Duration::from_secs(1), async {
+    let (outcome, _kept) = tokio::time::timeout(Duration::from_secs(1), async {
         tokio::join!(Box::pin(drive(s.conn, Vec::new(), server, r.wiring)), body)
     })
     .await
     .expect("an answer nobody will feed must not keep the connection");
     assert!(
-        matches!(
-            outcome,
-            Outcome::PeerClosed | Outcome::CoreClosed(CR_NORMAL)
-        ),
+        matches!(outcome, Outcome::CoreClosed(CR_NORMAL)),
         "{outcome:?}"
     );
     assert_eq!(
@@ -2144,11 +2167,13 @@ fn a_set_gathers_only_what_joins_and_keeps_the_rest_next() {
         };
         head[..len].to_vec()
     }
-    fn kinds(set: &[Piece]) -> Vec<u32> {
-        set.iter().map(|piece| piece.piece).collect()
+    fn contents(set: &[Piece]) -> Vec<(u32, Vec<u8>)> {
+        set.iter()
+            .map(|piece| (piece.piece, piece.bytes.to_vec()))
+            .collect()
     }
     // The first piece of a turn is already taken: `turn` takes it and gathers.
-    fn turn(slots: &mut Slots) -> Vec<u32> {
+    fn turn(slots: &mut Slots) -> Vec<(u32, Vec<u8>)> {
         let slot = slots.by_stream.get_mut(&1).expect("the slot");
         let first = slot
             .ahead
@@ -2161,7 +2186,7 @@ fn a_set_gathers_only_what_joins_and_keeps_the_rest_next() {
         if let Some(next) = next {
             slots.by_stream.get_mut(&1).expect("the slot").ahead = Some(next);
         }
-        kinds(&set)
+        contents(&set)
     }
     let (ok, switching) = (status(200), status(101));
     let big = vec![0x42_u8; SET_BODY_MAX + 1];
@@ -2180,14 +2205,21 @@ fn a_set_gathers_only_what_joins_and_keeps_the_rest_next() {
     for one in [piece(E_HEAD, &ok), piece(E_BODY, b"ok"), piece(E_END, b"")] {
         tx.try_send(one).expect("queued");
     }
-    assert_eq!(turn(&mut slots), [E_HEAD, E_BODY, E_END]);
+    assert_eq!(
+        turn(&mut slots),
+        [
+            (E_HEAD, ok.clone()),
+            (E_BODY, b"ok".to_vec()),
+            (E_END, Vec::new())
+        ]
+    );
     // A large body crosses on its own, and its end after it.
     for one in [piece(E_HEAD, &ok), piece(E_BODY, &big), piece(E_END, b"")] {
         tx.try_send(one).expect("queued");
     }
-    assert_eq!(turn(&mut slots), [E_HEAD]);
-    assert_eq!(turn(&mut slots), [E_BODY]);
-    assert_eq!(turn(&mut slots), [E_END]);
+    assert_eq!(turn(&mut slots), [(E_HEAD, ok.clone())]);
+    assert_eq!(turn(&mut slots), [(E_BODY, big)]);
+    assert_eq!(turn(&mut slots), [(E_END, Vec::new())]);
     // A second body does not join the first; a reset joins nothing.
     for one in [
         piece(E_BODY, b"a"),
@@ -2196,19 +2228,27 @@ fn a_set_gathers_only_what_joins_and_keeps_the_rest_next() {
     ] {
         tx.try_send(one).expect("queued");
     }
-    assert_eq!(turn(&mut slots), [E_BODY]);
-    assert_eq!(turn(&mut slots), [E_BODY]);
-    assert_eq!(turn(&mut slots), [E_RESET]);
+    assert_eq!(turn(&mut slots), [(E_BODY, b"a".to_vec())]);
+    assert_eq!(turn(&mut slots), [(E_BODY, b"b".to_vec())]);
+    assert_eq!(turn(&mut slots), [(E_RESET, Vec::new())]);
     // An interim head crosses alone: what follows it may be a new owner's.
     for one in [piece(E_HEAD, &switching), piece(E_BODY, b"ws")] {
         tx.try_send(one).expect("queued");
     }
-    assert_eq!(turn(&mut slots), [E_HEAD]);
+    assert_eq!(turn(&mut slots), [(E_HEAD, switching)]);
     assert!(
         slots.by_stream[&1].ahead.is_none(),
         "nothing was taken past the interim head"
     );
-    assert_eq!(turn(&mut slots), [E_BODY]);
+    assert_eq!(turn(&mut slots), [(E_BODY, b"ws".to_vec())]);
+    assert!(slots.by_stream[&1].ahead.is_none(), "no deferred duplicate");
+    assert!(
+        matches!(
+            slots.by_stream.get_mut(&1).unwrap().pieces.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ),
+        "every queued piece was consumed exactly once"
+    );
 }
 
 #[tokio::test]
@@ -3582,11 +3622,12 @@ fn an_accepted_connection_waiting_for_its_first_byte_has_made_nothing() {
 #[test]
 fn an_accepted_connection_keeps_its_read_block_while_bytes_arrive_and_is_still_served() {
     use futures::FutureExt;
+    use tokio::io::AsyncReadExt as _;
     let runtime = custody_runtime();
     let _entered = runtime.enter();
     let waker = futures::task::noop_waker();
     let mut cx = std::task::Context::from_waker(&waker);
-    let parts = accept_parts(answer_nothing);
+    let parts = accept_parts(answer_kept_alive);
     let holders = Arc::clone(&parts.holders);
     let (mut driven, mut kept) = parts.task(accepted_ledger());
     assert!(
@@ -3606,7 +3647,14 @@ fn an_accepted_connection_keeps_its_read_block_while_bytes_arrive_and_is_still_s
     assert_eq!(holders.walk(), 0, "a tick that saw bytes keeps it");
     assert!(driven.as_mut().poll(&mut cx).is_pending());
     send(&mut kept.peer, b"GET / HTTP/1.1\r\n\r\n");
-    assert!(driven.as_mut().poll(&mut cx).is_pending(), "still served");
+    assert!(driven.as_mut().poll(&mut cx).is_pending(), "kept alive");
+    let mut answer = [0u8; HEALTHZ_RESPONSE.len()];
+    kept.peer
+        .read_exact(&mut answer)
+        .now_or_never()
+        .expect("the request after housekeeping was answered")
+        .expect("read the full answer");
+    assert_eq!(&answer[..], HEALTHZ_RESPONSE);
     drop((driven, kept));
 }
 

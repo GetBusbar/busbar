@@ -34,7 +34,7 @@ pub fn diagnostics(file: &[u8], stamp: &str) -> Result<Vec<u16>, String> {
         .as_array()
         .ok_or_else(|| "diagnostics.json: not a JSON array".to_owned())?;
     let mut live = Vec::new();
-    let mut slugs: Vec<&str> = Vec::new();
+    let mut slugs = std::collections::HashSet::new();
     let mut last = 0u64;
     for (at, row) in rows.iter().enumerate() {
         let text = |key: &str| row.get(key).and_then(|v| v.as_str()).unwrap_or_default();
@@ -53,10 +53,9 @@ pub fn diagnostics(file: &[u8], stamp: &str) -> Result<Vec<u16>, String> {
         if !kebab(slug) {
             return Err(format!("row {at}: slug {slug:?} is not kebab case"));
         }
-        if slugs.contains(&slug) {
+        if !slugs.insert(slug) {
             return Err(format!("row {at}: slug {slug:?} twice"));
         }
-        slugs.push(slug);
         for key in ["title", "summary", "action", "since"] {
             if text(key).trim().is_empty() {
                 return Err(format!("row {at}: empty {key:?}"));

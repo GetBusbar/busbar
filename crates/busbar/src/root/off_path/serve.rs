@@ -19,40 +19,33 @@ impl Served {
     pub(crate) fn spawn_work_recovery(
         &self,
         app: Arc<busbar_kernel::state::AppHandle>,
+        workers: Arc<crate::root::min3_candidate::Workers>,
         mut shutdown: tokio::sync::broadcast::Receiver<()>,
     ) -> tokio::task::JoinHandle<()> {
-        struct Ready(Option<Arc<crate::root::min3_boot::Booted>>);
+        struct Ready(Arc<crate::root::min3_candidate::Workers>);
         impl Drop for Ready {
             fn drop(&mut self) {
-                if let Some(native) = &self.0 {
-                    crate::root::min3_boot::set_recovery_ready(native, false);
-                }
+                self.0.recovery_scheduler(false);
             }
         }
-        // The MIN-3 plane seats' durable WORK is recovered by this scheduler (IF §12.24 step 3).
-        let native = self.native.clone();
-        let ready = Ready(native.clone());
-        let ports = native
-            .as_ref()
-            .is_some_and(|booted| !booted.seats.is_empty());
-        if let Some(native) = &native {
-            crate::root::min3_boot::set_recovery_ready(native, ports);
-        }
+        workers.recovery_scheduler(true);
+        let ready = Ready(workers);
         tokio::spawn(async move {
             let _ready = ready;
-            let Some(native) = native.filter(|_| ports) else {
-                return;
-            };
             loop {
                 tokio::select! {
                     biased;
                     _ = shutdown.recv() => break,
                     _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
                 }
+                let current = app.load();
+                let Ok(generation) = crate::root::min3_candidate::generation(&current) else {
+                    continue;
+                };
                 tokio::select! {
                     biased;
                     _ = shutdown.recv() => break,
-                    _ = crate::root::min3_boot::recover_ports(&native, app.load()) => {}
+                    _ = crate::root::min3_boot::recover_ports(&generation.native, current) => {}
                 }
             }
         })

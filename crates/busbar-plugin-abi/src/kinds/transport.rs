@@ -291,7 +291,8 @@ crate::kind! {
             /// 1.6 growth, describe: SchemeRec + TEXT scheme (`[a-z][a-z0-9+.-]{0,31}`): a URL scheme this
             /// transport dials or serves (SCH_* flags, default port). At most 8.
             D_SCHEME = 0x0183;
-            /// 1.6 growth, describe: TEXT, an HTTP upgrade token this transport takes a conn over for. At most 4.
+            /// 1.6 growth, describe: TEXT, a 1..=64-byte HTTP upgrade token this transport takes a conn over for.
+            /// At most 4 distinct words (compared case-insensitively).
             D_UPGRADE_WORD = 0x0184;
             /// 1.6 growth, describe, empty: the transport frames messages (MSG_*), not a byte stream.
             D_MESSAGES = 0x0185;
@@ -354,12 +355,11 @@ crate::kind! {
         /// the session; nothing else is called on it after E_CLOSE. Sent exactly once, only when core ends a
         /// live session itself (CR_NORMAL: core done with an idle client conn or an upstream conn it retires;
         /// CR_DRAIN: shutdown or a reconfigure retiring the listener; CR_REVOKED: the conn's credential or
-        /// grant was revoked; CR_TIMEOUT: idle or deadline; CR_CAPACITY_EXHAUSTED: shed under core's limits;
-        /// CR_POISONED: core refuses the conn for a protocol violation it detected); never after the transport
+        /// grant was revoked; CR_TIMEOUT: idle or deadline); never after the transport
         /// answered CLOSE, after EOF/PATH_GONE (CR_PEER_CLOSED is never sent: the framer already saw it), after a
         /// socket failure (CR_TRANSPORT_FAILED is never sent: nothing can be written), or to a quarantined
         /// instance (its sessions are dropped with no call, §11.2).
-        /// Transport 2.0: `emit`'s `pieces` is a **set**. Either a non-empty subset of E_HEAD, E_BODY,
+        /// `emit`'s `pieces` is a **set**. Either a non-empty subset of E_HEAD, E_BODY,
         /// E_TRAILERS, E_END, which the transport takes in exactly that order, with one entry of `parts` per
         /// piece present, in that order (E_END's entry is empty); or exactly one of E_RESET (no entry),
         /// E_REFUSE (one entry: the text), E_CLOSE (no entry), E_CONSUMED (no entry), E_IDLE (no entry;
@@ -498,7 +498,7 @@ crate::kind! {
         /// (C-STYLE-VOCAB (r22)). A plane-stated subprotocol line is an ordinary line, written as handed.
         /// Answer: WIRE_PART* (or SEND_TO* for datagram sessions), STREAM_OPENED?, WAKE_AT?, STREAM_FULL?
         /// (round 16, for this piece's stream). E_CLOSE (round 16): WIRE_PART* or SEND_TO*, then CLOSE? only.
-        /// Transport 2.0: `pieces` is the set described at E_HEAD; `parts` holds one entry per piece present;
+        /// `pieces` is the set described at E_HEAD; `parts` holds one entry per piece present;
         /// `credit` is E_CONSUMED's byte count (0 otherwise). Statement 7 (text only): a WAKE_AT on a session
         /// with no open stream is not honoured; the engine closes idle sessions by its own bound.
         sync fn emit(&self, h: &Host, s: &mut Session, stream: u64, pieces: u32, arg: u32, credit: u64, parts: Slice<'_, Bytes<'_>>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, s, stream, pieces, arg, credit, parts, out); Err(crate::fail::Fail::unsupported()) }

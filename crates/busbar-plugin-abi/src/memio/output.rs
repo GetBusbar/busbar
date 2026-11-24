@@ -125,9 +125,11 @@ impl Output {
         let Some(stream) = self.submitted.pop_front() else {
             return;
         };
-        if let Some(wire) = wire {
+        if let Some(wire) = wire
+            && let Some(state) = self.streams.get_mut(&stream)
+        {
             self.wires.push((wire, stream));
-            self.handed(stream);
+            state.handed = true;
         }
     }
 
@@ -342,6 +344,21 @@ mod tests {
         out.engine_reset(1);
         assert_eq!(ends(&mut out), [(1, END_FAILED, 0)]);
         assert_eq!(out.open_streams(), 0);
+    }
+
+    #[test]
+    fn a_late_assignment_consumes_the_closed_streams_queue_position() {
+        let mut out = Output::translating();
+        for stream in [1, 2] {
+            out.open(stream);
+            out.told(stream);
+            out.submit(stream);
+        }
+        out.engine_reset(1);
+        out.assigned(Some(5));
+        out.assigned(Some(7));
+        assert_eq!(out.wires, [(7, 2)]);
+        assert_eq!(out.label(7, WIRE_CONTROL), (2, WIRE_CONTROL));
     }
 
     #[test]

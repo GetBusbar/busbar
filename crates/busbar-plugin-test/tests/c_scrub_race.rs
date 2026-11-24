@@ -20,6 +20,14 @@ fn value(slot: u32, round: usize) -> String {
 
 #[test]
 fn both_slots_are_masked_after_every_round() {
+    crate::arena_rig::own_process(
+        "BUSBAR_C_SCRUB_RACE_OWN_PROCESS",
+        "c_scrub_race::both_slots_are_masked_after_every_round",
+        exercise_threads,
+    );
+}
+
+fn exercise_threads() {
     let scrub = Arc::new(Scrub::new());
     let barrier = Arc::new(Barrier::new(3));
     let writers: Vec<_> = [10u32, 11]

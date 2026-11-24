@@ -668,6 +668,10 @@ impl Node {
     /// One bounded native pulse driven by the retained process upkeep. It examines at most the
     /// adopted 64 candidates, resuming from `cursor` across pulses; no retry queue or timer.
     pub(crate) async fn drive_native(&self, cursor: &mut Option<u64>) -> usize {
+        self.drive_native_through(cursor, u64::MAX).await
+    }
+
+    pub(super) async fn drive_native_through(&self, cursor: &mut Option<u64>, upper: u64) -> usize {
         let mut candidates = [None; NATIVE_PULSE_CANDIDATES];
         {
             let guard = self
@@ -677,7 +681,6 @@ impl Node {
             let Some(book) = guard.as_ref() else {
                 return 0;
             };
-            let upper = book.max_key();
             for candidate in &mut candidates {
                 let Some((class, key)) = book.next(*cursor, upper) else {
                     *cursor = None;
@@ -685,7 +688,8 @@ impl Node {
                 };
                 *cursor = Some(key.get());
                 if let Some(entry) = book.get(class, key) {
-                    if matches!(entry.state, RetainedState::Native(_)) {
+                    if matches!(&entry.state, RetainedState::Native(native) if native.terminal.is_some())
+                    {
                         *candidate = Some((class, key, entry.call));
                     }
                 }
@@ -725,13 +729,21 @@ impl Node {
     /// calls a second, each holding its request's admission until then: a faster caller filled
     /// the data listeners' places with finished calls and was answered 503 "at capacity".
     pub(crate) async fn drive_native_sweep(&self, cursor: &mut Option<u64>) -> usize {
-        let pulses = self
-            .terminal_pending()
-            .div_ceil(NATIVE_PULSE_CANDIDATES)
-            .saturating_add(1);
+        let (upper, count) = {
+            let guard = self
+                .lost
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(book) = guard.as_ref() else {
+                *cursor = None;
+                return 0;
+            };
+            (book.max_key(), book.len())
+        };
+        let pulses = count.div_ceil(NATIVE_PULSE_CANDIDATES).saturating_add(1);
         let mut retired = 0;
         for _ in 0..pulses {
-            retired += self.drive_native(cursor).await;
+            retired += self.drive_native_through(cursor, upper).await;
             if cursor.is_none() {
                 break;
             }

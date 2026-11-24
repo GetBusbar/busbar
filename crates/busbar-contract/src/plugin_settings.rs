@@ -162,7 +162,7 @@ impl Settings {
             return Err(fields::contradiction_refusal(&path, rules.owner));
         }
         let mut held = ResolvedSettings(self.0.clone());
-        canonicalize(&mut held.0 .0, rules.sources)?;
+        canonicalize_settings(&mut held.0 .0, rules.sources)?;
         let paths = [rules.secrets, rules.references].concat();
         if let Some(at) = fields::undeclared_reference(&held.0 .0, &paths) {
             return Err(fields::undeclared_refusal(
@@ -186,13 +186,6 @@ impl Settings {
                         .map_err(|_| "invalid secret reference (value not echoed)".to_owned())?;
                 let field = at.join(".");
                 let secret = rules.secrets.contains(path);
-                if secret {
-                    tracing::info!(setting = field.as_str(), reference = %reference.describe(),
-                        "plugin setting resolved as a SECRET REFERENCE at a field the plugin declares secret");
-                } else {
-                    tracing::info!(setting = field.as_str(), reference = %reference.describe(),
-                        "plugin setting resolved as a REFERENCE at a field the plugin declares reference-capable (not secret)");
-                }
                 let mut value = resolver
                     .resolve_string_at_config(&reference, scope)
                     .map_err(|error| {
@@ -201,6 +194,13 @@ impl Settings {
                             if secret { "secret " } else { "" }
                         )
                     })?;
+                if secret {
+                    tracing::info!(setting = field.as_str(), reference = %reference.describe(),
+                        "plugin setting resolved as a SECRET REFERENCE at a field the plugin declares secret");
+                } else {
+                    tracing::info!(setting = field.as_str(), reference = %reference.describe(),
+                        "plugin setting resolved as a REFERENCE at a field the plugin declares reference-capable (not secret)");
+                }
                 wipe(slot);
                 *slot = Value::String(std::mem::take(&mut value.0));
             }
@@ -295,7 +295,7 @@ impl Settings {
         sources: &crate::secret_ref::Sugars,
     ) -> Result<std::collections::BTreeSet<String>, String> {
         let mut tree = self.0.clone();
-        canonicalize(&mut tree.0, sources)?;
+        canonicalize_settings(&mut tree.0, sources)?;
         let mut modules = std::collections::BTreeSet::new();
         for path in declared {
             for at in crate::secret_fields::declared_references(&tree.0, path) {
@@ -323,7 +323,7 @@ impl Settings {
         sources: &crate::secret_ref::Sugars,
     ) -> Result<Option<String>, String> {
         let mut tree = self.0.clone();
-        canonicalize(&mut tree.0, sources)?;
+        canonicalize_settings(&mut tree.0, sources)?;
         Ok(crate::secret_fields::undeclared_reference(
             &tree.0, declared,
         ))
@@ -409,7 +409,7 @@ impl ResolvedSettings {
     ) -> Result<LentSettings, String> {
         let prefix = "settings";
         let mut settings = self.0.clone();
-        canonicalize(&mut settings.0, sources)?;
+        canonicalize_settings(&mut settings.0, sources)?;
         if let Some(at) = crate::secret_fields::undeclared_reference(&settings.0, declared) {
             return Err(crate::secret_fields::undeclared_refusal(
                 &format!("{field_base}.{at}"),
@@ -466,23 +466,19 @@ impl ResolvedSettings {
     }
 
     /// Add a kind-owned public default without reading owner settings.
-    pub fn default_text(&mut self, key: &str, value: String) {
+    pub fn default_text(&mut self, key: &str, mut value: String) -> Result<(), &'static str> {
         use serde_json::map::Entry;
-        match self
-            .0
-             .0
-            .as_object_mut()
-            .expect("settings object")
-            .entry(key)
-        {
+        let Some(object) = self.0 .0.as_object_mut() else {
+            value.zeroize();
+            return Err("settings must be an object to add a default");
+        };
+        match object.entry(key) {
             Entry::Vacant(slot) => {
                 slot.insert(Value::String(value));
             }
-            Entry::Occupied(_) => {
-                let mut value = value;
-                value.zeroize();
-            }
+            Entry::Occupied(_) => value.zeroize(),
         }
+        Ok(())
     }
     /// Lend an already guarded credential to an exact path declared by its receiving owner.
     /// The receiving field must appear in its admitted secret declaration.
@@ -498,22 +494,25 @@ impl ResolvedSettings {
         {
             return Err("an injected credential requires one exact declared settings path".into());
         }
-        let segments: Vec<_> = path.split('.').collect();
         let mut target = &mut self.0 .0;
-        for segment in &segments[..segments.len() - 1] {
-            target = target
-                .as_object_mut()
-                .ok_or("credential path crosses a non-object")?
-                .entry(*segment)
-                .or_insert_with(|| Value::Object(Map::new()));
+        let mut segments = path.split('.').peekable();
+        while let Some(segment) = segments.next() {
+            target = match target {
+                Value::Object(object) => object.entry(segment).or_insert_with(|| {
+                    if segments.peek().is_some() {
+                        Value::Object(Map::new())
+                    } else {
+                        Value::Null
+                    }
+                }),
+                Value::Array(items) => busbar_json::pointer_index(segment)
+                    .and_then(|index| items.get_mut(index))
+                    .ok_or("credential path has no such array element")?,
+                _ => return Err("credential path crosses a scalar"),
+            };
         }
-        let slot = target
-            .as_object_mut()
-            .ok_or("credential path crosses a non-object")?
-            .entry(*segments.last().expect("nonempty path"))
-            .or_insert(Value::Null);
-        wipe(slot);
-        *slot = Value::String(std::mem::take(&mut value.0));
+        wipe(target);
+        *target = Value::String(std::mem::take(&mut value.0));
         Ok(())
     }
 }
@@ -546,6 +545,19 @@ fn unwrap_literals(value: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(unwrap_literals),
         _ => {}
     }
+}
+
+/// Normalize values of an owner settings bag. Its top-level keys always name settings.
+pub fn canonicalize_settings(
+    tree: &mut Value,
+    sources: &crate::secret_ref::Sugars,
+) -> Result<(), String> {
+    let object = tree
+        .as_object_mut()
+        .ok_or("plugin settings must be an object")?;
+    object
+        .values_mut()
+        .try_for_each(|item| canonicalize(item, sources))
 }
 
 /// Rewrite every admitted source shorthand (`{ <sugar>: … }`) in `tree` to its canonical
@@ -1305,6 +1317,44 @@ mod tests {
         ) -> Result<crate::Secret<String>, String> {
             Ok(crate::Secret::new("resolved-canary".to_owned()))
         }
+    }
+
+    #[test]
+    fn settings_names_remain_fields_and_existing_array_indices_can_be_updated() {
+        let mut sources = crate::secret_ref::Sugars::default();
+        sources
+            .declare(
+                "example",
+                &[(sugar_words::REWRITE_SUGAR, "shelf".into(), "entry".into())],
+            )
+            .unwrap();
+        let mut root = serde_json::json!({"shelf": "ordinary"});
+        canonicalize_settings(&mut root, &sources).unwrap();
+        assert_eq!(root, serde_json::json!({"shelf": "ordinary"}));
+
+        let declared = vec![
+            "rows.0.field".to_owned(),
+            "rows.1.field".to_owned(),
+            "rows.01.field".to_owned(),
+        ];
+        let mut bag = ResolvedSettings::from(serde_json::json!({"rows": [{}]}));
+        assert!(bag
+            .insert_secret(
+                &declared[0],
+                &declared,
+                crate::Secret::new("fixture".into())
+            )
+            .is_ok());
+        assert!(bag.0 .0["rows"][0]["field"].is_string());
+        for path in &declared[1..] {
+            assert!(bag
+                .insert_secret(path, &declared, crate::Secret::new("fixture".into()))
+                .is_err());
+        }
+        assert_eq!(bag.0 .0["rows"].as_array().unwrap().len(), 1);
+        let mut scalar = ResolvedSettings::from(Value::Bool(true));
+        assert!(scalar.default_text("name", "example".into()).is_err());
+        assert_eq!(scalar.0 .0, Value::Bool(true));
     }
 
     #[test]

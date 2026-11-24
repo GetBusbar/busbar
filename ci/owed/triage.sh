@@ -37,8 +37,9 @@ BEGIN {
   # The note of each row, from the table the sweep read (either column layout).
   while ((getline line < tests) > 0) {
     n = split(line, col, "\t")
-    if (col[1] ~ /\//) note[col[2] "\t" col[1]] = (n >= 4 ? col[4] : "")
-    else note[col[1] "\t" col[2]] = (n >= 4 ? col[4] : "")
+    if (++test_rows == 1 && col[1] == "test" && col[2] == "file") { root_table = 1; continue }
+    if (root_table) note[col[1] "\t" col[2]] = (n >= 4 ? col[4] : "")
+    else note[col[2] "\t" col[1]] = (n >= 4 ? col[4] : "")
   }
   words = "auth|credential|secret|token|key|tls|mtls|cert|trust|grant|scope|pin|sign|seal|refus|reject|denied|forbid|revok|rotat|tamper|forge|replay|private|metadata|egress|allow|operator|admin|principal|identity|budget|money|fee|bill|charg|ledger|audit|journal|spend|cost|price|refund|meter|quota|limit|usage|settle|debt"
   print "test", "file", "fate", "same_name", "class", "ruling"

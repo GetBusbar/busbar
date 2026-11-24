@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The host's OS sockets: a non-blocking dial (TCP, or a unix-domain stream for an
+//! The host’s nonblocking TCP and Unix domain sockets.
 
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -20,7 +20,8 @@ use crate::io::{Direction, Registered, Source};
 /// The listen backlog of one acceptor's socket.
 const BACKLOG: i32 = 1024;
 
-/// An authority this host dials without resolving a name: an IP literal with its port, or
+/// Parse an IP literal with its port, or `localhost` with a port, without a DNS lookup.
+/// `localhost` maps to IPv4 loopback.
 #[must_use]
 pub fn address_of(authority: &str) -> Option<SocketAddr> {
     if let Ok(addr) = authority.parse::<SocketAddr>() {
@@ -35,10 +36,11 @@ pub fn address_of(authority: &str) -> Option<SocketAddr> {
 /// How long a dialled socket sits idle before the OS probes it (1.5.5's `tcp_keepalive`).
 pub const KEEPALIVE_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The prefix of a UNIX-DOMAIN target (the
+/// The prefix of a Unix domain socket target.
 pub const UNIX_TARGET: &str = "unix:";
 
-/// The socket path a unix-domain target names: `unix:` then an absolute path (one leading `/`;
+/// Return the socket path after `unix:` when it starts with exactly one slash and is longer
+/// than the root path.
 #[must_use]
 pub fn unix_path(target: &str) -> Option<&str> {
     let path = target.strip_prefix(UNIX_TARGET)?;

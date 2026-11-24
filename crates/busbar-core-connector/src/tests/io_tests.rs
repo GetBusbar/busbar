@@ -210,6 +210,7 @@ fn short_write_then_drain_resumes() {
             .await
             .expect("a drained peer re-drives the writer")
             .unwrap();
+            assert!(n > 0, "the writer must make progress on a nonempty buffer");
             short |= n < rest.len();
             sent += n;
         }
@@ -240,13 +241,15 @@ fn large_response_read_counts() {
         let mut buf = vec![0_u8; 16 * 1024];
         let mut got = 0_usize;
         while got < TOTAL {
-            got += tokio::time::timeout(
+            let n = tokio::time::timeout(
                 HANG,
                 futures::future::poll_fn(|cx| sized_read(&reg, &ops, &mut buf, cx)),
             )
             .await
             .expect("the response is read")
             .unwrap();
+            assert!(n > 0, "the response ended before all bytes were read");
+            got += n;
         }
         assert_eq!(got, TOTAL);
         let data_ops = ops.get();

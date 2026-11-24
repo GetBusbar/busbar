@@ -8,17 +8,64 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use crate::cfg::{BreakerCfg, TripMode};
+use crate::increment_lifetime_count;
 
 /// Cell state encoding for the atomic `breaker_state` field. Kept as plain `u64` constants (not a
 const ST_CLOSED: u64 = 0;
 const ST_OPEN: u64 = 1;
 const ST_HALF_OPEN: u64 = 2;
 
+/// Active probe dispatches share an ordering across cells, including pools created mid-probe.
+/// A suppression stamps the latest dispatch while holding the cell transition lock.
+static LAST_PROBE: AtomicU64 = AtomicU64::new(0);
+
+/// The dispatch boundary of an out-of-band health probe.
+#[derive(Clone, Copy, Debug)]
+pub struct ProbeDispatch(u64);
+
+impl ProbeDispatch {
+    /// Capture before asking the plane to probe.
+    #[must_use]
+    pub fn begin() -> Self {
+        let previous = LAST_PROBE
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |epoch| {
+                epoch.checked_add(1)
+            })
+            .unwrap_or(u64::MAX);
+        Self(previous.saturating_add(1))
+    }
+}
+
 /// Maximum number of occupied seconds retained in one cell's outcome window.
 const OUTCOME_WINDOW_BUCKET_CAPACITY: usize = 1024;
 
-/// Lock a `std::sync::Mutex` without panicking on poison — a poisoned outcome-window or
+#[cfg(test)]
+type LockObserver = (usize, Box<dyn FnOnce()>);
+
+#[cfg(test)]
+std::thread_local! {
+    static LOCK_OBSERVER: std::cell::RefCell<Option<LockObserver>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Lock a mutex, recovering its value if a prior holder panicked.
 fn lock_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    #[cfg(test)]
+    LOCK_OBSERVER.with(|slot| {
+        let observer = {
+            let mut slot = slot.borrow_mut();
+            if slot
+                .as_ref()
+                .is_some_and(|(address, _)| *address == std::ptr::from_ref(m) as usize)
+            {
+                slot.take().map(|(_, observer)| observer)
+            } else {
+                None
+            }
+        };
+        if let Some(observer) = observer {
+            observer();
+        }
+    });
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -114,16 +161,21 @@ mod window_tests;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ProbeOwner {
-    /// Direct cell operations and active health observations can resolve the current probe.
+    /// Direct cell operations can resolve the current probe.
     Current,
     /// An organic attempt can resolve only the probe it won at admission.
     Attempt(Option<u64>),
+    /// A background probe may resolve the half-open state it saw at dispatch.
+    Background(ProbeDispatch),
 }
 
 impl ProbeOwner {
     fn can_resolve(self, cell: &BreakerCell) -> bool {
         match self {
             Self::Current => true,
+            Self::Background(dispatch) => {
+                cell.last_suppression.load(Ordering::Relaxed) < dispatch.0
+            }
             Self::Attempt(epoch) => epoch == Some(cell.probe_epoch()),
         }
     }
@@ -132,6 +184,9 @@ impl ProbeOwner {
 /// One breaker cell: the FSM state for a single `(member set, destination)` pair.
 pub struct BreakerCell {
     breaker_state: AtomicU64,
+    // Publishes the cooldown deadline together with the fact that the cell is Closed.
+    // MAX directs readers to the transition lock. It also covers an actual MAX deadline.
+    published_closed_deadline: AtomicU64,
     streak: AtomicU32,
     cooldown_until: AtomicU64,
     /// Unix seconds this cell last began suppressing (see [`Self::suppressed_since`]); 0 when
@@ -139,6 +194,7 @@ pub struct BreakerCell {
     suppressed_since: AtomicU64,
     /// The current suppression includes a stated hard-down. Serialized with FSM transitions.
     reported_hard_down: AtomicBool,
+    last_suppression: AtomicU64,
     probe_in_flight: AtomicBool,
     /// Monotonic single-flight probe generation, bumped each time a probe is WON (an Open→HalfOpen
     probe_epoch: AtomicU64,
@@ -164,10 +220,12 @@ impl BreakerCell {
     pub fn new() -> Self {
         Self {
             breaker_state: AtomicU64::new(ST_CLOSED),
+            published_closed_deadline: AtomicU64::new(0),
             streak: AtomicU32::new(0),
             cooldown_until: AtomicU64::new(0),
             suppressed_since: AtomicU64::new(0),
             reported_hard_down: AtomicBool::new(false),
+            last_suppression: AtomicU64::new(0),
             probe_in_flight: AtomicBool::new(false),
             probe_epoch: AtomicU64::new(0),
             err: AtomicU64::new(0),
@@ -190,7 +248,7 @@ impl BreakerCell {
     /// Count one served success on this cell. The FSM is [`Self::record_success`]'s: this is the
     /// count alone, so a health probe that closes the cell is not counted as a served answer.
     pub fn count_ok(&self) {
-        self.ok.fetch_add(1, Ordering::Relaxed);
+        increment_lifetime_count(&self.ok);
     }
 
     /// The consecutive-failure streak the escalating cooldown reads.
@@ -215,15 +273,17 @@ impl BreakerCell {
         self.suppressed_since.load(Ordering::Acquire)
     }
 
-    /// Take `from`'s suppression start, for a cell created carrying `from`'s state.
-    pub fn carry_suppressed_since(&self, from: &BreakerCell) {
-        self.suppressed_since
-            .store(from.suppressed_since(), Ordering::Release);
+    fn stamp_transition(&self) {
+        self.last_suppression
+            .store(LAST_PROBE.load(Ordering::SeqCst), Ordering::Relaxed);
     }
 
     /// Under `transition_lock`, before arming a suppression at `now`: a cell not suppressing at
     /// `now` (Closed, its cooldown elapsed) begins one now; one already suppressing keeps its start.
     fn suppress_locked(&self, now: u64) {
+        self.published_closed_deadline
+            .store(u64::MAX, Ordering::Release);
+        self.stamp_transition();
         if self.breaker_state.load(Ordering::Acquire) == ST_CLOSED
             && self.cooldown_until.load(Ordering::Acquire) <= now
         {
@@ -262,12 +322,17 @@ impl BreakerCell {
         self.reported_hard_down.load(Ordering::Acquire)
     }
 
-    /// Carry a live default cell's health into a new pool, keeping its active diagnostic with
-    /// the captured FSM state and leaving the new pool's lifetime counters at zero.
+    /// Carry a live default cell's state, suppression start and active diagnostic into a new pool.
+    /// The new pool starts with zero lifetime counts.
     pub fn inherit_health(&self, default: &BreakerCell) {
-        let (snapshot, reported) = {
+        let (snapshot, reported, suppression, since) = {
             let _tx = lock_recover(&default.transition_lock);
-            (default.snapshot_locked(), default.reported_hard_down())
+            (
+                default.snapshot_locked(),
+                default.reported_hard_down(),
+                default.last_suppression.load(Ordering::Relaxed),
+                default.suppressed_since(),
+            )
         };
         self.restore_with_cause(
             CellSnapshot {
@@ -276,6 +341,8 @@ impl BreakerCell {
                 ..snapshot
             },
             reported,
+            Some(suppression),
+            since,
         );
     }
 
@@ -285,27 +352,57 @@ impl BreakerCell {
         lock_recover(&self.transition_lock)
     }
 
-    /// Carry a [`Self::snapshot`] into this cell. A snapshot taken mid-probe restores as Open: the
-    pub fn restore(&self, snap: CellSnapshot) {
-        self.restore_with_cause(snap, false);
+    /// Observe this thread's next acquisition of this cell's transition lock, before it blocks.
+    #[cfg(test)]
+    pub(crate) fn observe_transition_lock(&self, observer: impl FnOnce() + 'static) {
+        LOCK_OBSERVER.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            assert!(slot.is_none());
+            *slot = Some((
+                std::ptr::from_ref(&self.transition_lock) as usize,
+                Box::new(observer),
+            ));
+        });
     }
 
-    fn restore_with_cause(&self, snap: CellSnapshot, reported: bool) {
+    /// Carry a [`Self::snapshot`] into this cell. A snapshot taken mid-probe restores as Open.
+    pub fn restore(&self, snap: CellSnapshot) {
+        self.restore_with_cause(snap, false, None, 0);
+    }
+
+    fn restore_with_cause(
+        &self,
+        snap: CellSnapshot,
+        reported: bool,
+        inherited: Option<u64>,
+        suppressed_since: u64,
+    ) {
         let _tx = lock_recover(&self.transition_lock);
+        self.last_suppression.store(
+            inherited.unwrap_or_else(|| LAST_PROBE.load(Ordering::SeqCst)),
+            Ordering::Relaxed,
+        );
         let state = if snap.state == ST_HALF_OPEN {
             ST_OPEN
         } else {
             snap.state
         };
+        self.published_closed_deadline
+            .store(u64::MAX, Ordering::Release);
         self.reported_hard_down.store(reported, Ordering::Release);
         self.cooldown_until
             .store(snap.cooldown_until, Ordering::Release);
-        self.suppressed_since.store(0, Ordering::Release);
+        self.suppressed_since
+            .store(suppressed_since, Ordering::Release);
         self.breaker_state.store(state, Ordering::Release);
         self.probe_in_flight.store(false, Ordering::Release);
         self.streak.store(snap.streak, Ordering::Relaxed);
         self.err.store(snap.err, Ordering::Relaxed);
         self.ok.store(snap.ok, Ordering::Relaxed);
+        if state == ST_CLOSED {
+            self.published_closed_deadline
+                .store(snap.cooldown_until, Ordering::Release);
+        }
     }
 }
 
@@ -390,7 +487,7 @@ impl BreakerState {
 
 /// The decoded breaker situation for one cell at an instant — the output of the single
 /// [`BreakerCell::verdict`] decoder. Read-only: `ProbeWinnable` reports that a probe COULD be won,
-/// it does not win one ([`BreakerCell::acquire`] still owns that CAS).
+/// it does not win one ([`BreakerCell::acquire`] owns that transition under its transition lock).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BreakerVerdict {
     /// Closed and any pending soft cooldown has elapsed — admit without a probe.
@@ -429,7 +526,7 @@ pub enum DeniedBy {
 pub enum ProbeAdmit {
     /// Refused, with the situation that refused it.
     Denied(DeniedBy),
-    /// Admitted on a Closed-and-ready cell — a no-op CAS that won no probe; nothing to release.
+    /// Admitted on a Closed-and-ready cell, checked under the transition lock; no probe to release.
     ReadyNoProbe,
     /// Won the single-flight recovery probe (Open→HalfOpen). Carries the owner-token epoch for a
     /// later owner-checked release.
@@ -451,8 +548,8 @@ pub enum FailureEffect {
     Reopened,
     /// A Closed cell stayed closed but was benched for a cooldown, below the trip threshold.
     Benched,
-    /// Nothing changed: an already-Open cell, or a sub-threshold failure on a cell that does not
-    /// bench below the threshold.
+    /// No trip, reopen, or below-threshold bench was applied. Failure counters still advance,
+    /// and an honored Retry-After may extend suppression even when this is returned.
     Nothing,
 }
 
@@ -466,6 +563,11 @@ impl FailureEffect {
 impl BreakerCell {
     /// THE single decoder of a cell's breaker situation. Read-only — no Open→HalfOpen transition,
     pub fn verdict(&self, now: u64) -> BreakerVerdict {
+        let until = self.published_closed_deadline.load(Ordering::Acquire);
+        if until != u64::MAX {
+            return decode(ST_CLOSED, until, now);
+        }
+        let _tx = lock_recover(&self.transition_lock);
         let state = self.breaker_state.load(Ordering::Acquire);
         let until = self.cooldown_until.load(Ordering::Acquire);
         decode(state, until, now)
@@ -481,21 +583,36 @@ impl BreakerCell {
 
     /// The cell's current [`BreakerState`], for observability.
     pub fn state(&self) -> BreakerState {
+        if self.published_closed_deadline.load(Ordering::Acquire) != u64::MAX {
+            return BreakerState::Closed;
+        }
+        let _tx = lock_recover(&self.transition_lock);
         match self.breaker_state.load(Ordering::Acquire) {
             ST_CLOSED => BreakerState::Closed,
             ST_OPEN => BreakerState::Open {
                 until: self.cooldown_until.load(Ordering::Acquire),
             },
             ST_HALF_OPEN => BreakerState::HalfOpen,
-            _ => BreakerState::Closed,
+            _ => BreakerState::Open { until: u64::MAX },
         }
+    }
+
+    pub(crate) fn suppression_start(&self, now: u64) -> Option<u64> {
+        let until = self.published_closed_deadline.load(Ordering::Acquire);
+        if until != u64::MAX && until <= now {
+            return None;
+        }
+        let _tx = lock_recover(&self.transition_lock);
+        let state = self.breaker_state.load(Ordering::Acquire);
+        let until = self.cooldown_until.load(Ordering::Acquire);
+        (state != ST_CLOSED || until > now).then(|| self.suppressed_since())
     }
 
     /// Evaluate the trip condition for a Closed → Open transition.
     fn should_trip(&self, now: u64, cfg: &BreakerCfg) -> bool {
-        let window = lock_recover(&self.outcome_window);
         match cfg.trip.mode {
             TripMode::ErrorRate => {
+                let window = lock_recover(&self.outcome_window);
                 let (count, errors) = window.outcomes_in_window(now, cfg.trip.window_s);
                 if count < cfg.trip.min_requests {
                     return false;
@@ -504,6 +621,13 @@ impl BreakerCell {
             }
             TripMode::Consecutive => self.streak.load(Ordering::Relaxed) >= cfg.trip.consecutive_n,
         }
+    }
+
+    /// Advance the failure streak while holding `transition_lock`.
+    fn increment_streak_locked(&self) {
+        let streak = self.streak.load(Ordering::Relaxed);
+        self.streak
+            .store(streak.saturating_add(1), Ordering::Relaxed);
     }
 
     /// Compute the escalating cooldown duration, with jitter and an optional requested-wait floor.
@@ -569,7 +693,6 @@ impl BreakerCell {
             max_honored_retry_after_secs,
         );
 
-        self.reported_hard_down.store(false, Ordering::Release);
         self.suppress_locked(now_time);
         self.cooldown_until
             .fetch_max(now_time.saturating_add(duration), Ordering::Release);
@@ -596,6 +719,8 @@ impl BreakerCell {
     }
 
     fn recover_locked(&self, until: u64) {
+        self.published_closed_deadline
+            .store(u64::MAX, Ordering::Release);
         self.reported_hard_down.store(false, Ordering::Release);
         self.streak.store(0, Ordering::Release);
 
@@ -606,6 +731,8 @@ impl BreakerCell {
         }
         self.breaker_state.store(ST_CLOSED, Ordering::Release);
         self.probe_in_flight.store(false, Ordering::Release);
+        self.published_closed_deadline
+            .store(until, Ordering::Release);
     }
 
     /// Full recovery to Closed: reset streak/window, clear the cooldown, release the probe.
@@ -633,14 +760,16 @@ impl BreakerCell {
     }
 
     /// Fold an active probe's success into the window even when a newer suppression vetoes recovery.
-    pub(crate) fn record_background_success(&self, now: u64, observed_cooldown: Option<u64>) {
+    pub(crate) fn record_background_success(&self, now: u64, dispatch: ProbeDispatch) {
         let _tx = lock_recover(&self.transition_lock);
-        if let Some(observed) = observed_cooldown {
-            self.close_if_recoverable_locked(now, observed);
-        } else if self.breaker_state.load(Ordering::Acquire) == ST_CLOSED
-            && self.cooldown_until() <= now
-        {
-            self.streak.store(0, Ordering::Release);
+        if self.last_suppression.load(Ordering::Relaxed) < dispatch.0 {
+            if self.breaker_state.load(Ordering::Acquire) != ST_CLOSED
+                || self.cooldown_until() > now
+            {
+                self.close_locked();
+            } else {
+                self.streak.store(0, Ordering::Release);
+            }
         }
         lock_recover(&self.outcome_window).push(now, false);
     }
@@ -676,6 +805,7 @@ impl BreakerCell {
                 if now < until {
                     return ProbeAdmit::Denied(DeniedBy::Cooling { until });
                 }
+                self.stamp_transition();
                 self.breaker_state.store(ST_HALF_OPEN, Ordering::Release);
 
                 self.probe_epoch.fetch_add(1, Ordering::AcqRel);
@@ -713,22 +843,25 @@ impl BreakerCell {
         max_honored_retry_after_secs: u64,
         owner: ProbeOwner,
     ) -> FailureEffect {
-        lock_recover(&self.outcome_window).push(now_time, true);
-        self.err.fetch_add(1, Ordering::Relaxed);
-
+        increment_lifetime_count(&self.err);
         let _tx = lock_recover(&self.transition_lock);
+        lock_recover(&self.outcome_window).push(now_time, true);
+        // Decide ownership before this result stamps its own Retry-After.
+        let can_resolve = owner.can_resolve(self);
         // A positive upstream wait applies to this cell regardless of which request observed it.
-        if cfg.honor_retry_after {
-            let wait = retry_after.unwrap_or(0).min(max_honored_retry_after_secs);
-            if wait > 0 {
-                self.suppress_locked(now_time);
-                self.cooldown_until
-                    .fetch_max(now_time.saturating_add(wait), Ordering::Release);
-            }
+        let wait = if cfg.honor_retry_after {
+            retry_after.unwrap_or(0).min(max_honored_retry_after_secs)
+        } else {
+            0
+        };
+        if wait > 0 {
+            self.suppress_locked(now_time);
+            self.cooldown_until
+                .fetch_max(now_time.saturating_add(wait), Ordering::Release);
         }
-        match self.breaker_state.load(Ordering::Acquire) {
+        let effect = match self.breaker_state.load(Ordering::Acquire) {
             ST_CLOSED => {
-                self.streak.fetch_add(1, Ordering::Relaxed);
+                self.increment_streak_locked();
                 if self.should_trip(now_time, cfg) {
                     self.open_locked(now_time, cfg, retry_after, max_honored_retry_after_secs);
                     FailureEffect::Tripped
@@ -748,14 +881,24 @@ impl BreakerCell {
                 }
             }
 
-            ST_HALF_OPEN if owner.can_resolve(self) => {
-                self.streak.fetch_add(1, Ordering::Relaxed);
+            ST_HALF_OPEN if can_resolve => {
+                self.increment_streak_locked();
                 self.open_locked(now_time, cfg, retry_after, max_honored_retry_after_secs);
                 FailureEffect::Reopened
             }
 
             _ => FailureEffect::Nothing,
+        };
+        // Publish only once, after applying any local bench and upstream wait.
+        if (wait > 0 || effect == FailureEffect::Benched)
+            && self.breaker_state.load(Ordering::Relaxed) == ST_CLOSED
+        {
+            self.published_closed_deadline.store(
+                self.cooldown_until.load(Ordering::Relaxed),
+                Ordering::Release,
+            );
         }
+        effect
     }
 
     /// Record a success against the cell: reset the streak (unless the cell is Open — see below),

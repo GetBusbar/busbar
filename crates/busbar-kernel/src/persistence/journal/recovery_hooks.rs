@@ -289,7 +289,11 @@ impl<'a> StoreJournal<'a> {
         Ok((predicates, values))
     }
 
-    async fn original_at(&self, ordinal: u64) -> Result<(JournalRecord, Secret<Vec<u8>>)> {
+    pub(super) async fn original_at(
+        &self,
+        ordinal: u64,
+        expected_bytes: Option<usize>,
+    ) -> Result<(JournalRecord, Secret<Vec<u8>>)> {
         let Some(value) = self
             .read(vec![self.address(b'R', ordinal)])
             .await?
@@ -303,6 +307,9 @@ impl<'a> StoreJournal<'a> {
             });
         };
         let bytes = value.expose(&crate::seal::lend());
+        if expected_bytes.is_some_and(|expected| bytes.len() != expected) {
+            return Err(Error::Corrupt);
+        }
         if bytes.len() > self.store.limits().scan_bytes {
             return Err(Error::Budget);
         }
@@ -322,7 +329,7 @@ impl<'a> StoreJournal<'a> {
             return Ok(false);
         }
         for ordinal in floor.saturating_add(1)..=proof.head.count {
-            let (record, _) = self.original_at(ordinal).await?;
+            let (record, _) = self.original_at(ordinal, None).await?;
             if record.class != RecordClass::ChainBreak {
                 continue;
             }
@@ -341,7 +348,7 @@ impl<'a> StoreJournal<'a> {
                 continue;
             }
             for anchor_ordinal in floor.saturating_add(1)..=previous.count {
-                let (anchor, _) = self.original_at(anchor_ordinal).await?;
+                let (anchor, _) = self.original_at(anchor_ordinal, None).await?;
                 if anchor.identity() == bridge.before && anchor.hash == current.prev_hash {
                     return Ok(true);
                 }
@@ -458,7 +465,7 @@ impl<'a> StoreJournal<'a> {
         {
             return Err(Error::Invalid);
         }
-        let (record, value) = self.original_at(ordinal).await?;
+        let (record, value) = self.original_at(ordinal, None).await?;
         if record.node_seq != sequence {
             return Err(Error::Corrupt);
         }
@@ -482,7 +489,7 @@ impl<'a> StoreJournal<'a> {
         if ordinal == 0 || ordinal > proof.head.count || original.node != self.node {
             return Err(Error::Invalid);
         }
-        let (current, bytes) = self.original_at(ordinal).await?;
+        let (current, bytes) = self.original_at(ordinal, None).await?;
         if current.identity() != original.identity()
             || bytes.expose(&crate::seal::lend()) != &original.body
         {
@@ -943,6 +950,7 @@ fn matches_value(expected: &ExpectedValue, value: &Option<Secret<Vec<u8>>>) -> b
 }
 
 pub(super) fn seal_record(node: u64, previous: Head, entry: Entry) -> Result<Record> {
+    JournalRecord::check_body_len(entry.body.len()).map_err(|_| Error::Overflow)?;
     let mut record = JournalRecord {
         class: entry.class,
         node,
@@ -957,5 +965,6 @@ pub(super) fn seal_record(node: u64, previous: Head, entry: Entry) -> Result<Rec
         hash: [0; 32],
     };
     record.hash = record.digest_of_chain();
-    Ok(Record::new(node, record.node_seq, record.encode()))
+    let bytes = record.try_encode().map_err(|_| Error::Overflow)?;
+    Ok(Record::new(node, record.node_seq, bytes))
 }

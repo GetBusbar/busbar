@@ -9,7 +9,7 @@
 //! `/healthz` polled until it answers.
 //! When that harness lands on dev, this module is the one to replace with it.
 
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -44,6 +44,88 @@ impl Ports {
     pub fn release(self) {
         drop(self.held);
     }
+}
+
+/// Bound helper-process runtime and captured output; keep draining pipes after the capture cap.
+pub fn bounded_output(
+    command: &mut Command,
+    timeout: Duration,
+) -> std::io::Result<std::process::Output> {
+    fn reader(
+        pipe: impl Read + Send + 'static,
+    ) -> std::io::Result<std::thread::JoinHandle<std::io::Result<Vec<u8>>>> {
+        std::thread::Builder::new()
+            .name("hammer-command-output".into())
+            .spawn(move || {
+                let mut pipe = pipe;
+                let mut out = Vec::new();
+                let mut block = [0u8; 8192];
+                loop {
+                    let n = match pipe.read(&mut block) {
+                        Ok(n) => n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    };
+                    if n == 0 {
+                        return Ok(out);
+                    }
+                    let keep = n.min((1024usize * 1024).saturating_sub(out.len()));
+                    out.extend_from_slice(&block[..keep]);
+                }
+            })
+    }
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = match reader(child.stdout.take().expect("piped stdout")) {
+        Ok(reader) => reader,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+    };
+    let stderr = match reader(child.stderr.take().expect("piped stderr")) {
+        Ok(reader) => reader,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout.join();
+            return Err(e);
+        }
+    };
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "helper command timed out",
+                ));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(e);
+            }
+        }
+    };
+    let stdout = stdout
+        .join()
+        .map_err(|_| std::io::Error::other("stdout reader panicked"))??;
+    let stderr = stderr
+        .join()
+        .map_err(|_| std::io::Error::other("stderr reader panicked"))??;
+    Ok(std::process::Output {
+        status: status?,
+        stdout,
+        stderr,
+    })
 }
 
 /// The binary's version line, e.g. `(1, 6, 0)`.
@@ -155,13 +237,17 @@ impl Gateway {
         };
         let deadline = started + Duration::from_secs(60);
         loop {
-            if let Ok(Some(status)) = gw.child.try_wait() {
-                return Err(format!(
-                    "busbar exited during boot ({status}):\n{}",
-                    gw.log_tail(40)
-                ));
+            match gw.child.try_wait() {
+                Ok(Some(status)) => {
+                    return Err(format!(
+                        "busbar exited during boot ({status}):\n{}",
+                        gw.log_tail(40)
+                    ))
+                }
+                Err(e) => return Err(format!("cannot inspect gateway child: {e}")),
+                Ok(None) => {}
             }
-            if let Ok(r) = call(gw.listen, "GET", "/healthz", &[], b"") {
+            if let Ok(r) = call_until(gw.listen, "GET", "/healthz", &[], b"", deadline) {
                 if r.status == 200 {
                     // Only the child's own listener counts: if another process holds the port
                     // (it was taken, or the child failed to bind it), every case would load
@@ -196,27 +282,57 @@ impl Gateway {
     }
 
     pub fn log_tail(&self, lines: usize) -> String {
-        let text = std::fs::read_to_string(self.work.join("busbar.log")).unwrap_or_default();
-        let all: Vec<&str> = text.lines().collect();
-        all[all.len().saturating_sub(lines)..].join("\n")
+        let read = (|| -> std::io::Result<String> {
+            let mut file = std::fs::File::open(self.work.join("busbar.log"))?;
+            let end = file.seek(SeekFrom::End(0))?;
+            let begin = end.saturating_sub(64 * 1024);
+            file.seek(SeekFrom::Start(begin))?;
+            let mut bytes = Vec::new();
+            file.take(end - begin).read_to_end(&mut bytes)?;
+            let text = String::from_utf8_lossy(&bytes);
+            let mut tail: Vec<_> = text.lines().rev().take(lines).collect();
+            tail.reverse();
+            Ok(tail.join("\n"))
+        })();
+        read.unwrap_or_else(|e| format!("cannot read gateway log tail: {e}"))
     }
 
     /// The graceful stop (so the instrumented binary's profile is written at exit), then a hard
     /// kill after 10 s.
     pub fn stop(&mut self) {
-        if !self.alive() {
-            return;
+        match self.child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("gateway status unavailable during cleanup: {e}; attempting kill/reap");
+                if let Err(e) = self.child.kill() {
+                    eprintln!("gateway kill: {e}");
+                }
+                if let Err(e) = self.child.wait() {
+                    eprintln!("gateway reap: {e}");
+                }
+                return;
+            }
         }
         self.ask_to_stop();
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
-            if !self.alive() {
-                return;
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Err(e) => {
+                    eprintln!("gateway status during cleanup: {e}");
+                    break;
+                }
+                Ok(None) => {}
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Err(e) = self.child.kill() {
+            eprintln!("gateway kill: {e}");
+        }
+        if let Err(e) = self.child.wait() {
+            eprintln!("gateway reap: {e}");
+        }
     }
 
     /// SIGTERM, which the engine drains on.
@@ -226,7 +342,9 @@ impl Gateway {
             .ok()
             .and_then(rustix::process::Pid::from_raw)
         {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+            if let Err(e) = rustix::process::kill_process(pid, rustix::process::Signal::TERM) {
+                eprintln!("gateway SIGTERM: {e}");
+            }
         }
     }
 
@@ -237,12 +355,19 @@ impl Gateway {
     /// killed hard and that run writes no profile.
     #[cfg(windows)]
     fn ask_to_stop(&self) {
-        let _ = Command::new("taskkill")
-            .args(["/PID", self.pid.to_string().as_str()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        match bounded_output(
+            Command::new("taskkill")
+                .args(["/PID", self.pid.to_string().as_str()])
+                .stdin(Stdio::null()),
+            Duration::from_secs(5),
+        ) {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => eprintln!(
+                "gateway console stop: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ),
+            Err(e) => eprintln!("gateway console stop: {e}"),
+        }
     }
 }
 
@@ -273,21 +398,64 @@ pub fn call(
     headers: &[(String, String)],
     body: &[u8],
 ) -> Result<Resp, String> {
-    let mut s =
-        TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(Duration::from_secs(30))).ok();
+    call_until(
+        addr,
+        method,
+        path,
+        headers,
+        body,
+        Instant::now() + Duration::from_secs(30),
+    )
+}
+
+fn call_until(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    deadline: Instant,
+) -> Result<Resp, String> {
+    let remaining = || {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| "setup HTTP deadline elapsed".to_string())
+    };
+    let mut socket = TcpStream::connect_timeout(&addr, remaining()?.min(Duration::from_secs(2)))
+        .map_err(|e| e.to_string())?;
     let mut head = format!(
         "{method} {path} HTTP/1.1\r\nhost: {addr}\r\nconnection: close\r\ncontent-length: {}\r\n",
         body.len()
     );
-    for (k, v) in headers {
-        head.push_str(&format!("{k}: {v}\r\n"));
+    for (key, value) in headers {
+        head.push_str(&format!("{key}: {value}\r\n"));
     }
     head.push_str("\r\n");
-    s.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
-    s.write_all(body).map_err(|e| e.to_string())?;
+    for mut bytes in [head.as_bytes(), body] {
+        while !bytes.is_empty() {
+            socket
+                .set_write_timeout(Some(remaining()?))
+                .map_err(|e| e.to_string())?;
+            let n = socket.write(bytes).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("setup HTTP write returned zero".into());
+            }
+            bytes = &bytes[n..];
+        }
+    }
     let mut raw = Vec::new();
-    s.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    let mut block = [0u8; 8192];
+    loop {
+        socket
+            .set_read_timeout(Some(remaining()?))
+            .map_err(|e| e.to_string())?;
+        let n = socket.read(&mut block).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&block[..n]);
+    }
     parse_response(&raw)
 }
 

@@ -264,7 +264,8 @@ async fn hold_plugin_floor(rows: &dyn PluginRows, plugins: &PluginsCfg) -> Resul
         // Each native image receives an exact archive-bound admission observation.
         // The synchronous dlopen guard checks this proof; it performs no Store I/O.
         if let Some(registry) = super::loader::rows::registry_of(rows) {
-            let mut prepared = Vec::new();
+            let mut prepared = Vec::with_capacity(registry.loadable().len());
+            let shared_plugins = std::cell::OnceCell::new();
             for image in registry.loadable() {
                 let row = PluginRows::resolve(registry, &image.manifest.name)
                     .ok_or("admitted native image lost its registry row")?;
@@ -286,7 +287,7 @@ async fn hold_plugin_floor(rows: &dyn PluginRows, plugins: &PluginsCfg) -> Resul
                     row,
                     archive,
                     release_keys_version: image.release_keys_version(),
-                    plugins: Arc::new(plugins.clone()),
+                    plugins: Arc::clone(shared_plugins.get_or_init(|| Arc::new(plugins.clone()))),
                     floor: Some(Arc::new(proof)),
                 });
             }
@@ -898,14 +899,31 @@ pub(crate) struct Judged {
     sugars: busbar_contract::secret_ref::Sugars,
 }
 
-/// Stage 1: read and judge, nothing installed.
-pub(crate) fn start_scan() -> StartScan {
+/// Publish the startup images and judge the captured registry using their secret words.
+pub(crate) fn start_scan() -> (StartScan, Option<String>) {
     let plugins = configured_block();
-    let scanned = match &plugins {
-        Some(p) => judge(p).map(Some),
-        None => Ok(None),
+    let published = images::publish_start(plugins.as_ref());
+    judge_start(plugins, published)
+}
+
+fn judge_start(
+    plugins: Option<PluginsCfg>,
+    published: Result<PluginRegistry, String>,
+) -> (StartScan, Option<String>) {
+    let (registry, refusal) = match published {
+        Ok(registry) => (Ok(plugins.as_ref().map(|_| registry)), None),
+        Err(refusal) => (
+            plugins.as_ref().map(scanned_registry).transpose(),
+            Some(refusal),
+        ),
     };
-    StartScan { plugins, scanned }
+    let scanned = registry.map(|registry| {
+        registry.map(|registry| Judged {
+            registry,
+            sugars: crate::root::native_secrets::NATIVE.sugars(),
+        })
+    });
+    (StartScan { plugins, scanned }, refusal)
 }
 
 /// Stage 2: the start installation, every duty the start scan had except one: it admits no
@@ -1009,15 +1027,6 @@ pub(crate) fn phase_one(
     input: &busbar_kernel::config::grammar::PhaseOneIn<'_>,
 ) -> Result<busbar_kernel::config::Grammar, busbar_kernel::config::GrammarRefusal> {
     images::prepare(process, input).map(|prepared| prepared.grammar)
-}
-
-/// The scan of `plugins`' directory under its trust policy, with `linked`, and the secret modules
-/// it admits judged together with the linked secret rows: one owner per word, name and alias.
-fn judge(plugins: &PluginsCfg) -> Result<Judged, String> {
-    let registry = scanned_registry(plugins)?;
-    // WP3 step 2: the secret words are the native images' (published by the start-stage images prepare).
-    let sugars = crate::root::native_secrets::NATIVE.sugars();
-    Ok(Judged { registry, sugars })
 }
 
 /// The registry build's scan, alone: no data dir (the high-water marks are neither read nor
@@ -1335,13 +1344,14 @@ static START_SKIPS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new(
 const SKIP_LINES: usize = 16;
 
 fn skip_lines(skipped: &[crate::root::loader::SkippedPlugin]) -> Vec<String> {
-    let mut lines: Vec<String> = skipped
-        .iter()
-        .filter_map(crate::root::loader::SkippedPlugin::skip_line)
+    let mut relevant = skipped.iter().filter(|entry| entry.has_skip_line());
+    let mut lines: Vec<_> = relevant
+        .by_ref()
+        .take(SKIP_LINES)
+        .filter_map(|entry| entry.skip_line())
         .collect();
-    if lines.len() > SKIP_LINES {
-        let more = lines.len() - SKIP_LINES;
-        lines.truncate(SKIP_LINES);
+    let more = relevant.count();
+    if more > 0 {
         lines.push(format!("\u{2026} and {more} more (busbar --list-plugins)"));
     }
     lines
@@ -1417,7 +1427,7 @@ pub(crate) fn plugins_block_is_historical() -> bool {
 /// Deferred to the reader, which reports them itself (`None`): an unreadable file, an
 /// interpolation or YAML error, and a `plugins:` block that does not read as the current shape (a
 /// historical block is the startup upgrade's). Only `plugins:` is read here; the scan's own
-/// refusals (an invalid trust policy, an invalid archive, a conflict) come from [`judge`].
+/// refusals (an invalid trust policy, an invalid archive, a conflict) come from [`scanned_registry`].
 fn configured_block() -> Option<PluginsCfg> {
     use busbar_contract::yaml::ValueExt;
     let path = crate::root::cli::resolve_config_path(crate::root::cli::argv().config.as_deref());

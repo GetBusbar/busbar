@@ -305,51 +305,38 @@ fn catalog_projects_each_inventory_row_into_the_catalog_vocabulary() {
 }
 
 #[test]
-fn catalog_cache_ttl_prunes_stale_entries() {
+fn catalog_cache_keeps_only_entries_within_its_ttl() {
     let now = CATALOG_CACHE_TTL_SECS + 10;
-    let dir = std::path::PathBuf::from("cached");
-    let mut cache = HashMap::from([(
-        dir.clone(),
-        CatalogCacheEntry {
-            key: 0,
-            rows: Vec::new(),
-            misses: 1,
-            inserted_at: now,
-        },
-    )]);
-    assert!(
-        cache.contains_key(&dir),
-        "the input contains a cached entry"
-    );
-    cache.get_mut(&dir).expect("entry present").inserted_at =
-        now.saturating_sub(CATALOG_CACHE_TTL_SECS + 1);
-    prune_catalog_cache(&mut cache, now);
-    assert!(
-        !cache.contains_key(&dir),
-        "an entry older than CATALOG_CACHE_TTL_SECS must be pruned on the next cache access"
-    );
-}
+    let cases = [
+        ("just-inserted", now, true),
+        ("fresh", now - CATALOG_CACHE_TTL_SECS + 1, true),
+        ("at-ttl", now - CATALOG_CACHE_TTL_SECS, false),
+        ("expired", now - CATALOG_CACHE_TTL_SECS - 1, false),
+        ("future", now + 1, false),
+    ];
+    let mut cache: HashMap<_, _> = cases
+        .iter()
+        .map(|&(dir, inserted_at, _)| {
+            (
+                std::path::PathBuf::from(dir),
+                CatalogCacheEntry {
+                    key: 0,
+                    rows: Vec::new(),
+                    misses: 1,
+                    inserted_at,
+                },
+            )
+        })
+        .collect();
 
-#[test]
-fn catalog_cache_future_inserted_at_is_treated_as_stale() {
-    let now = CATALOG_CACHE_TTL_SECS + 10;
-    let dir = std::path::PathBuf::from("cached");
-    let mut cache = HashMap::from([(
-        dir.clone(),
-        CatalogCacheEntry {
-            key: 0,
-            rows: Vec::new(),
-            misses: 1,
-            inserted_at: now,
-        },
-    )]);
-    assert!(
-        cache.contains_key(&dir),
-        "the input contains a cached entry"
-    );
-    cache.get_mut(&dir).expect("entry present").inserted_at = now + CATALOG_CACHE_TTL_SECS + 1;
     prune_catalog_cache(&mut cache, now);
-    assert!(!cache.contains_key(&dir), "an entry whose inserted_at is in the future (backward clock jump) must be treated as stale, not ageless");
+    for (dir, _, keep) in cases {
+        assert_eq!(
+            cache.contains_key(std::path::Path::new(dir)),
+            keep,
+            "cache entry {dir}"
+        );
+    }
 }
 
 #[test]
@@ -373,8 +360,15 @@ fn admin_usage_breakdown_json_serves_no_token_fields() {
 
 #[test]
 fn plugins_dir_fingerprint_treats_a_missing_dir_as_ok_empty() {
-    let missing = tmp_plugins_dir("fingerprint-missing");
-    std::fs::remove_dir_all(&missing).unwrap();
+    struct RemoveDir(std::path::PathBuf);
+    impl Drop for RemoveDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = RemoveDir(tmp_plugins_dir("fingerprint-missing"));
+    let missing = dir.0.join("missing");
     assert!(
         !missing.exists(),
         "precondition: the directory must genuinely not exist"
@@ -382,9 +376,8 @@ fn plugins_dir_fingerprint_treats_a_missing_dir_as_ok_empty() {
     let fp = plugins_dir_fingerprint(&missing, &|_| true, 1024)
         .expect("a missing dir must not I/O-error");
 
-    let empty = tmp_plugins_dir("fingerprint-really-empty");
-    std::fs::create_dir_all(&empty).unwrap();
-    let empty_fp = plugins_dir_fingerprint(&empty, &|_| true, 1024)
+    let empty = dir.0.as_path();
+    let empty_fp = plugins_dir_fingerprint(empty, &|_| true, 1024)
         .expect("a real empty dir must not I/O-error either");
     assert_eq!(
         fp, empty_fp,
@@ -394,7 +387,7 @@ fn plugins_dir_fingerprint_treats_a_missing_dir_as_ok_empty() {
 
     std::fs::write(empty.join("something"), b"x").unwrap();
     let nonempty_fp =
-        plugins_dir_fingerprint(&empty, &|_| true, 1024).expect("a populated dir must not error");
+        plugins_dir_fingerprint(empty, &|_| true, 1024).expect("a populated dir must not error");
     assert_ne!(
         fp, nonempty_fp,
         "a populated dir's fingerprint must differ from the empty one"
@@ -1237,31 +1230,59 @@ mod usage_as_of {
         first.author = Author::Opening;
         history.insert(opening, first);
         history.insert(saved, draft(300, 10.0));
+        let before_source = source(history.clone());
+        history.insert(late_peer, draft(200, 2.0));
+        let after_source = source(history.clone());
+        let correction = EntryKey::new(wall + 1, [2; 8], 1);
+        history.insert(
+            correction,
+            PriceEntryDraft {
+                effective_from: wall,
+                effective_until: Some(wall + 1),
+                appended_at: wall + 1,
+                rate_card: card(5.0),
+                author: Author::Amend {
+                    reason_hash: [7; 32],
+                },
+            },
+        );
+        let corrected_source = source(history);
         let version = saved.id().metering_version();
         for gov in [
             metering_rows(&[(payg, 0)]),
             priced_metering_rows([(payg, 300, version.as_str())]),
         ] {
-            let before = read_as_of(gov.clone(), source(history.clone()), payg, Some(saved))
+            let before = read_as_of(gov.clone(), before_source, payg, Some(saved))
                 .await
                 .expect("the saved key is present before peer delivery");
             assert_eq!(before.total.spend_micros, 10_000);
             assert_eq!(before.rate_card_version, Some(saved.hex()));
             assert!(wall > 300, "all three entries cover the row instant");
 
-            let mut after_history = history.clone();
-            after_history.insert(late_peer, draft(200, 2.0));
-            let after_source = source(after_history);
             let current = read_as_of(gov.clone(), after_source, payg, None)
                 .await
                 .unwrap();
             assert_eq!(current.total.spend_micros, 10_000);
-            let after = read_as_of(gov, after_source, payg, Some(saved))
+            let after = read_as_of(gov.clone(), after_source, payg, Some(saved))
                 .await
                 .expect("late delivery cannot invalidate the saved boundary");
             assert_eq!(after.total.spend_micros, before.total.spend_micros);
             assert_eq!(after.rate_card_version, before.rate_card_version);
             assert_eq!(after.total.tokens_input, before.total.tokens_input);
+
+            // A later amendment can reprice both legacy and entry-bound rows. The saved
+            // boundary must still hide it, even after the earlier peer entry arrived.
+            let corrected = read_as_of(gov.clone(), corrected_source, payg, None)
+                .await
+                .expect("the current read can see the correction");
+            assert_eq!(corrected.total.spend_micros, 5_000);
+            assert_eq!(corrected.rate_card_version, Some(correction.hex()));
+            let replayed = read_as_of(gov, corrected_source, payg, Some(saved))
+                .await
+                .expect("the saved read still resolves its original price");
+            assert_eq!(replayed.total.spend_micros, before.total.spend_micros);
+            assert_eq!(replayed.rate_card_version, before.rate_card_version);
+            assert_eq!(replayed.total.tokens_input, before.total.tokens_input);
         }
     }
 }

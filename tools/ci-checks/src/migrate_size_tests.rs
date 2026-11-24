@@ -54,6 +54,10 @@ fn bloat_json_names_and_sizes_are_read_in_any_key_order() {
         vec![("a::{{closure}}<\"q\">".to_owned(), 7), ("b".to_owned(), 9)]
     );
     assert!(parse_bloat("{}").is_err());
+    assert!(parse_bloat(r#"{"functions":[{"name":"sample","size":5}"#).is_err());
+    assert!(parse_bloat(r#"{"functions":[]}"#)
+        .expect("closed empty array")
+        .is_empty());
 }
 
 /// (1) A 310 KB fn in `busbar_migrate` fails the byte gate; the same fn in a non-migrator module

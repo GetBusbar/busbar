@@ -53,7 +53,7 @@ fn a_seat_walks_one_member_per_network_upstream_in_name_order_under_its_lane() {
         "a command upstream is never walked"
     );
     let walked = pool.member_sets.get("tools").expect("the instance's pool");
-    let lanes: Vec<&str> = walked.members.iter().map(|m| m.name.as_str()).collect();
+    let lanes: Vec<&str> = walked.members().iter().map(|m| m.name.as_str()).collect();
     assert_eq!(lanes, ["tools\u{1f}alpha", "tools\u{1f}beta"]);
     for (index, member) in pool.members.iter().enumerate() {
         assert_eq!(member.destination, DestinationId::new(index as u64));

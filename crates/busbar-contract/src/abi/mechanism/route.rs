@@ -41,7 +41,7 @@ impl RouteMethod {
 /// (`"none"`/`"key"`/`"admin"`).
 ///
 /// - `None`: unauthenticated — busbar bypasses the auth chain for this exact route (like `/healthz`).
-/// - `Key`: a valid busbar client token, the same bar every data-plane route enforces.
+/// - `Key`: requires a valid busbar client token for this route.
 /// - `Admin`: the operator admin chain, and the route is confined to the ADMIN listener exactly like
 ///   `/api/v1/admin/*` (physically absent from the data listener).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -49,7 +49,7 @@ impl RouteMethod {
 pub enum RouteAuth {
     /// Unauthenticated — the auth chain is bypassed for this exact route.
     None,
-    /// A valid busbar client token (the data-plane bar).
+    /// Requires a valid busbar client token for this route.
     Key,
     /// The operator admin chain; the route is confined to the admin listener.
     Admin,

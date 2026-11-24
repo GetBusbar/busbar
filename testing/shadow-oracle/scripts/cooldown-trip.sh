@@ -52,7 +52,10 @@ BIN="${BUSBAR_BIN:?}"; RAW="${RAW:?}"
 # 33 script cells recorded nothing while the ledger still read green.
 ORACLE_BIN="${BUSBAR_ORACLE_BIN:?the Rust oracle engine must be published as BUSBAR_ORACLE_BIN}"
 LISTEN_PORT="${COOLDOWN_LISTEN_PORT:-${SCRIPT_LISTEN_PORT:-48861}}" ADMIN_PORT="${COOLDOWN_ADMIN_PORT:-${SCRIPT_ADMIN_PORT:-48862}}" MOCK_PORT="${COOLDOWN_MOCK_PORT:-${SCRIPT_MOCK_PORT:-48796}}"
-fail() { echo "{\"status\":-1,\"headers\":{},\"body\":\"\",\"effects\":{\"error\":\"$1\"}}" >"$RAW/captured.json"; exit 0; }
+fail() {
+  jq -n --arg error "$1" '{status:-1, headers:{}, body:"", effects:{error:$error}}' >"$RAW/captured.json" || exit 1
+  exit 0
+}
 for p in "$LISTEN_PORT" "$ADMIN_PORT" "$MOCK_PORT"; do assert_port_free "$p" || fail "port $p busy"; done
 
 W="$RAW/cooldown-work"; mkdir -p "$W"

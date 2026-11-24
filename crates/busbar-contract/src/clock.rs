@@ -6,7 +6,8 @@
 //! A [`Reading`] is taken once, where a wake enters our code, and passed down as a value. A
 //! [`Deadline`] is an absolute point on the monotonic clock, made once from a reading. Waits are
 //! absolute: [`until`] races work against a deadline, [`HostClock::block_until`] blocks a thread
-//! until a deadline; both hand the caller the reading of the wake that ended them. Behind
+//! until a deadline. The blocking wait returns its wake reading; `until` returns a wake reading
+//! with completed work or [`Expired`] when the timer wins. Behind
 //! [`HostClock`] sits the engine's one reader of the operating-system clock, [`os`].
 //!
 //! HOLD (owner, 18 Nov): the design puts that reader in `busbar_plugin_abi::host_side::clock` so the

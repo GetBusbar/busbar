@@ -14,13 +14,18 @@ pub const PLUGIN_TARGET: &str = env!("BUSBAR_PLUGIN_TARGET");
 
 #[must_use]
 pub fn now() -> u64 {
+    try_now().unwrap_or(u64::MAX)
+}
+
+/// Read the wall clock for freshness checks.
+pub fn try_now() -> Result<u64, &'static str> {
     clock_secs(std::time::SystemTime::now())
 }
 
-/// Seconds since the epoch; a clock before the epoch reads as the far future so every expiry check fails closed.
-fn clock_secs(at: std::time::SystemTime) -> u64 {
+fn clock_secs(at: std::time::SystemTime) -> Result<u64, &'static str> {
     at.duration_since(std::time::UNIX_EPOCH)
-        .map_or(u64::MAX, |d| d.as_secs())
+        .map(|d| d.as_secs())
+        .map_err(|_| "the system clock is before the Unix epoch; correct the clock to check release freshness")
 }
 
 /// A public key a root or a release signer holds.
@@ -362,8 +367,8 @@ impl std::fmt::Display for SealRefusal {
             } => write!(
                 f,
                 "the release manifest carries {valid} valid signature(s) from the '{role}' \
-                 signers, below the threshold of {threshold}; it was not signed by a current \
-                 release signer"
+                 signers, below the threshold of {threshold}; install a published release with \
+                 enough signatures from current signers to meet the threshold"
             ),
             SealRefusal::SignerRevoked { keyids } => write!(
                 f,
@@ -463,18 +468,29 @@ pub fn verify_release(
         })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ReleaseDocuments<'a> {
+    Encoded(Seal<'a>),
+    Parsed(&'a Signed<KeysDoc>, &'a Signed<TargetsDoc>),
+}
+
 pub(crate) fn verify_release_guarded(
     verifier: &Verifier<'_>,
     roots: &[crate::sign::FirstPartyKey],
-    seal: Seal<'_>,
+    seal: ReleaseDocuments<'_>,
     subject: Subject<'_>,
     checks: Checks,
 ) -> crate::verification::Result<Verified, SealRefusal> {
     let malformed = |doc: &'static str| move |why: String| SealRefusal::Malformed { doc, why };
 
-    let keys = verifier
-        .read_keys(seal.keys)
-        .map_err(|error| error.map_refused(malformed("keys document")))?;
+    let keys = match seal {
+        ReleaseDocuments::Encoded(raw) => std::borrow::Cow::Owned(
+            verifier
+                .read_keys(raw.keys)
+                .map_err(|error| error.map_refused(malformed("keys document")))?,
+        ),
+        ReleaseDocuments::Parsed(keys, _) => std::borrow::Cow::Borrowed(keys),
+    };
     let mut vouching: Vec<&str> = Vec::new();
     let mut retired = None;
     for (keyid, sig) in &keys.signatures {
@@ -538,7 +554,12 @@ pub(crate) fn verify_release_guarded(
         }
     };
 
-    let targets = wire::read_targets(seal.targets).map_err(malformed("release manifest"))?;
+    let targets = match seal {
+        ReleaseDocuments::Encoded(raw) => std::borrow::Cow::Owned(
+            wire::read_targets(raw.targets).map_err(malformed("release manifest"))?,
+        ),
+        ReleaseDocuments::Parsed(_, targets) => std::borrow::Cow::Borrowed(targets),
+    };
     if targets.doc.role != PLUGINS_ROLE {
         return Err(SealRefusal::Malformed {
             doc: "release manifest",
@@ -648,5 +669,37 @@ pub(crate) fn verify_release_guarded(
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_clock_secs(at: std::time::SystemTime) -> u64 {
-    clock_secs(at)
+    clock_secs(at).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod refusal_display_tests {
+    use super::SealRefusal;
+
+    #[test]
+    fn below_threshold_diagnosis_preserves_nonzero_current_signer_count() {
+        let refusal = SealRefusal::TargetsSignature {
+            role: "release".into(),
+            threshold: 2,
+            valid: 1,
+        };
+        let text = refusal.to_string();
+        assert!(text.contains("1 valid signature(s)"));
+        assert!(text.contains("threshold of 2"));
+        assert!(!text.contains("not signed by a current"));
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+    #[test]
+    fn pre_epoch_freshness_check_reports_the_clock() {
+        let epoch = std::time::UNIX_EPOCH;
+        assert_eq!(clock_secs(epoch), Ok(0));
+        assert_eq!(
+            clock_secs(epoch - std::time::Duration::from_secs(1)),
+            Err("the system clock is before the Unix epoch; correct the clock to check release freshness")
+        );
+    }
 }

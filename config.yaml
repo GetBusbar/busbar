@@ -23,7 +23,7 @@ config_version: 1
 # ── Listen address ───────────────────────────────────────────────────────────────────────────────
 listen: "0.0.0.0:8080"
 
-# A listener without TLS refuses to boot unless its plaintext is accepted explicitly, loopback included
+# A non-loopback listener without TLS refuses to boot unless its plaintext is accepted explicitly
 # (BUSBAR-3172). This example serves plaintext; for production add `tls:` (cert and key) and remove the
 # acceptance:
 #   tls:
@@ -49,8 +49,8 @@ listen_insecure_transport: { accept: [plaintext], reason: "example config: TLS t
 #   client_ca: { file: /etc/busbar/admin-client-ca.pem }   # present ⇒ mTLS required on the admin plane
 # admin_require_mtls: true                               # false ⇒ waive the exposed-admin mTLS guard
 #
-# The admin listener without `admin_tls` serves plaintext and needs its own explicit acceptance, loopback
-# included (BUSBAR-3172). Remove it once `admin_tls` is set.
+# The loopback admin listener can serve plaintext by default. This optional acceptance records why.
+# A non-loopback admin listener without TLS requires its own plaintext acceptance (BUSBAR-3172).
 admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback-only admin plane on this host" }
 
 # ── busbar AS an OAuth 2.1 authorization server (issuer:) ──────────────────────────────────────
@@ -135,7 +135,8 @@ identity-providers:
 
 # auth.chain - an ORDERED list of identity-provider NAMES identifying the caller. `keys` is the
 # built-in signed-key verifier: clients present busbar-minted keys (POST /api/v1/admin/keys).
-# An EMPTY chain is an open relay (no client auth; dev only). admin_auth gates /api/v1/admin/*
+# An empty chain is refused. For a local trial, name anonymous and grant it the intended pools.
+# admin_auth gates /api/v1/admin/*
 # (default [admin-tokens]); role_bindings map a provider's asserted ROLES to policy (allowed_pools /
 # group / admin_scope), NESTED BY PROVIDER NAME. Whose key hits the provider is
 # `pools.upstream_credentials` (see the pools section), not an auth concern.

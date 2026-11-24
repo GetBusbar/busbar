@@ -96,7 +96,13 @@ pub(crate) fn can_restart() -> bool {
 
 pub fn begin_drain() {
     if DRAIN_AT_EXIT.load(Ordering::Acquire) {
-        DRAIN_ASKED.store(asking_unit(), Ordering::Release);
+        // A later request can share the pending restart without delaying the first one's drain.
+        let _ = DRAIN_ASKED.compare_exchange(
+            NO_UNIT,
+            asking_unit(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
         return;
     }
     send_shutdown();

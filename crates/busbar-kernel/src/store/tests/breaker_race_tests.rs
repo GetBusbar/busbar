@@ -17,7 +17,7 @@ fn race(
     store: &Arc<HealthState>,
     reset: impl Fn(&HealthState),
     transition: impl Fn(&HealthState),
-    observe: impl Fn(&HealthState) -> bool + Send + Sync + 'static,
+    observe: impl Fn(&HealthState, bool) -> bool + Send + Sync + 'static,
     once: bool,
     cycles: usize,
 ) -> usize {
@@ -38,7 +38,7 @@ fn race(
                 start.wait();
                 loop {
                     let finished = done.load(Ordering::Acquire);
-                    if observe(&store) {
+                    if observe(&store, finished) {
                         bad.fetch_add(1, Ordering::Relaxed);
                     }
                     if finished || once {
@@ -73,7 +73,7 @@ fn race1_a_fresh_trip_is_never_read_with_a_stale_cooldown() {
                 .unit
                 .hard_down_all(lane_destination(0), HealthState::now_secs());
         },
-        move |s| matches!(s.lane_breaker_state(0, now), BreakerState::Open { until } if until <= now),
+        move |s, _| matches!(s.lane_breaker_state(0, now), BreakerState::Open { until } if until <= now),
         false,
         CYCLES_RACE1,
     );
@@ -91,7 +91,7 @@ fn race2_a_just_closed_cell_is_never_denied() {
         &store,
         |s| s.force_open_in("p", 0, 0),
         |s| s.recover_lane(0, HealthState::now_secs()),
-        move |s| s.try_admit_breaker("p", 0, now).is_err(),
+        move |s, _| s.try_admit_breaker("p", 0, now).is_err(),
         true,
         CYCLES,
     );
@@ -109,19 +109,19 @@ fn race3_a_refusal_carries_the_cooldown_that_refused_it() {
         &store,
         |s| s.force_open_in("p", 0, 0),
         |s| {
-            let _ = s
-                .unit
-                .hard_down_all(lane_destination(0), HealthState::now_secs());
+            s.unit.hard_down_all(lane_destination(0), now);
         },
-        move |s| match s.try_admit_breaker("p", 0, now) {
-            Ok(_) => false,
-            Err(u) => u.recovery_hint_ms(now).unwrap_or(0) < 1_000_000,
+        // The acquire of 'finished' precedes this read, and the next reset
+        // cannot happen until the reader reaches the end barrier.
+        move |s, finished| match s.try_admit_breaker("p", 0, now) {
+            Ok(_) => finished,
+            Err(u) => u.recovery_hint_ms(now) != Some(1_800_000),
         },
-        true,
+        false,
         CYCLES,
     );
     assert_eq!(
         bad, 0,
-        "an admission refused by a thirty-minute hard-down reported a short retry hint {bad} time(s)"
+        "a completed hard-down admitted a request or a refusal reported a short hint {bad} time(s)"
     );
 }

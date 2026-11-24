@@ -315,7 +315,12 @@ fn effective(
         ),
     );
     body.insert("digest", digest(&sections));
-    body.insert("sections", select(sections, section)?);
+    let selected = match select(sections, section) {
+        Ok(selected) => selected,
+        Err(_) if state == "unavailable" => Value::from(Map::new()),
+        Err(missing) => return Err(missing),
+    };
+    body.insert("sections", selected);
     Ok(())
 }
 
@@ -347,8 +352,8 @@ async fn declared(
     }
 }
 
-/// Narrow one layer's `sections` to `section`; whether the layer holds it. A layer that is not
-/// available holds nothing and is left as it is.
+/// Narrow one layer's sections. A match or an unavailable layer must be returned:
+/// a failed read cannot establish absence. A definitively absent layer still holds nothing.
 fn narrow(layer: &mut Value, section: Option<&[String]>) -> bool {
     let Some(path) = section else {
         return true;
@@ -356,6 +361,9 @@ fn narrow(layer: &mut Value, section: Option<&[String]>) -> bool {
     let Some(members) = layer.as_object_mut() else {
         return false;
     };
+    if members.get(&"state").and_then(Value::as_str) == Some("unavailable") {
+        return true;
+    }
     let Some(sections) = members.remove(&"sections") else {
         return false;
     };

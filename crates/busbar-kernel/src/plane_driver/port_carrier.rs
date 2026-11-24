@@ -579,10 +579,10 @@ impl CarrierSession {
                     busbar_plugin_abi::fail::refused::R_BUDGET,
                 ));
             }
-            if let (false, Some(detach)) = (registered, ran.detach.clone()) {
+            if let (false, Some(detach)) = (registered, ran.detach.as_ref()) {
                 registered = true;
                 expires = started + Duration::from_secs(detach.ttl_s).min(HELD_MAX);
-                signals = Some(self.register(&detach, resolver.subject())?);
+                signals = Some(self.register(detach, resolver.subject())?);
             }
             if task.held.is_empty() && ran.wake_at.is_none() && signals.is_none() {
                 return Ok(());

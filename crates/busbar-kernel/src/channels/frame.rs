@@ -50,6 +50,7 @@ pub struct Framer {
     name: crate::limits::output::OutputBuffer,
     data: crate::limits::output::OutputBuffer,
     has_data: bool,
+    pending_cr: bool,
 }
 
 impl Framer {
@@ -65,6 +66,7 @@ impl Framer {
             data: OutputBuffer::with_source(&source, 0).map_err(|_| Overlong)?,
             source,
             has_data: false,
+            pending_cr: false,
         })
     }
 
@@ -86,30 +88,40 @@ impl Framer {
             return out.into_bytes().map(Some).map_err(|_| Overlong);
         }
         while !bytes.is_empty() {
+            if std::mem::take(&mut self.pending_cr) {
+                if self.framing == Framing::Sse {
+                    if let Some(rest) = bytes.strip_prefix(b"\n") {
+                        *bytes = rest;
+                        continue;
+                    }
+                } else if bytes[0] != b'\n' {
+                    self.append_line(b"\r")?;
+                }
+            }
             let end = bytes
                 .iter()
-                .position(|byte| *byte == b'\n')
+                .position(|b| *b == b'\n' || (self.framing == Framing::Sse && *b == b'\r'))
                 .unwrap_or(bytes.len());
-            if self
-                .line
-                .as_ref()
-                .len()
-                .checked_add(end)
-                .is_none_or(|len| len > MAX_MESSAGE)
-            {
-                return Err(Overlong);
-            }
-            self.line.write_bytes(&bytes[..end]).map_err(|_| Overlong)?;
-            *bytes = &bytes[end..];
-            if bytes.is_empty() {
+            let (payload, tail) = bytes.split_at(end);
+            let payload = if self.framing == Framing::Ndjson {
+                if let Some(without_cr) = payload.strip_suffix(b"\r") {
+                    self.pending_cr = tail.is_empty();
+                    without_cr
+                } else {
+                    payload
+                }
+            } else {
+                payload
+            };
+            self.append_line(payload)?;
+            let Some((&delimiter, rest)) = tail.split_first() else {
+                *bytes = &[];
                 return Ok(None);
-            }
-            *bytes = &bytes[1..];
+            };
+            *bytes = rest;
+            self.pending_cr = self.framing == Framing::Sse && delimiter == b'\r';
             let fresh = OutputBuffer::with_source(&self.source, 0).map_err(|_| Overlong)?;
-            let mut line = std::mem::replace(&mut self.line, fresh);
-            if line.as_ref().last() == Some(&b'\r') {
-                line.truncate(line.as_ref().len() - 1);
-            }
+            let line = std::mem::replace(&mut self.line, fresh);
             if self.framing == Framing::Ndjson {
                 if !line.as_ref().iter().all(u8::is_ascii_whitespace) {
                     return line.into_bytes().map(Some).map_err(|_| Overlong);
@@ -119,6 +131,13 @@ impl Framer {
             }
         }
         Ok(None)
+    }
+
+    fn append_line(&mut self, payload: &[u8]) -> Result<(), Overlong> {
+        if payload.len() > MAX_MESSAGE - self.line.as_ref().len() {
+            return Err(Overlong);
+        }
+        self.line.write_bytes(payload).map_err(|_| Overlong)
     }
 
     /// Test convenience over the same incremental parser; production never collects uncharged frames.
@@ -134,6 +153,9 @@ impl Framer {
     /// An unterminated NDJSON line is a final message; an incomplete SSE event is not.
     pub fn finish(&mut self) -> Result<Option<bytes::Bytes>, Overlong> {
         use crate::limits::output::OutputBuffer;
+        if std::mem::take(&mut self.pending_cr) && self.framing == Framing::Ndjson {
+            self.append_line(b"\r")?;
+        }
         let fresh = OutputBuffer::with_source(&self.source, 0).map_err(|_| Overlong)?;
         let line = std::mem::replace(&mut self.line, fresh);
         if self.framing == Framing::Ndjson && !line.as_ref().iter().all(u8::is_ascii_whitespace) {

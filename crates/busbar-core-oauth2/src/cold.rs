@@ -14,6 +14,13 @@ pub(crate) fn store_failed(what: &str, f: impl std::fmt::Debug) -> StorageError 
     StorageError::new(format!("oauth_as store: {what}: {f:?}"))
 }
 
+/// A store record that could not be encoded, named with what it was.
+#[cold]
+#[inline(never)]
+pub(crate) fn store_encode_failed(what: &str, e: &dyn std::fmt::Display) -> StorageError {
+    StorageError::new(format!("oauth_as store: {what} did not encode: {e}"))
+}
+
 /// A store record that did not decode, named with what it was.
 #[cold]
 #[inline(never)]

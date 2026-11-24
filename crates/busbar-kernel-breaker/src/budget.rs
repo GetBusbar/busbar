@@ -38,13 +38,15 @@ impl LifetimeBudget {
     pub fn remaining(&self) -> Option<i64> {
         self.refund_ceiling
             .as_ref()
-            .map(|_| self.remaining.load(Ordering::Relaxed))
+            .map(|_| self.remaining.load(Ordering::Relaxed).max(0))
     }
 
-    /// Restore an explicit finite balance across a rebuild. Unlimited budgets ignore the snapshot.
+    /// Restore a finite balance up to the current cap. Unlimited budgets ignore the snapshot.
     pub fn restore(&self, remaining: i64) {
-        if self.refund_ceiling.is_some() {
-            self.remaining.store(remaining.max(0), Ordering::Relaxed);
+        if let Some(ceiling) = &self.refund_ceiling {
+            let ceiling = ceiling.read().unwrap_or_else(PoisonError::into_inner);
+            self.remaining
+                .store(remaining.clamp(0, *ceiling), Ordering::Relaxed);
         }
     }
 
@@ -77,6 +79,17 @@ impl LifetimeBudget {
                 Ok(_) => return true,
                 Err(observed) => cur = observed,
             }
+        }
+    }
+
+    /// Debit an already-admitted request, including when another admitted request consumed the last slot.
+    pub fn debit_admitted(&self) {
+        if self.refund_ceiling.is_some() {
+            let _ = self
+                .remaining
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    Some(n.saturating_sub(1))
+                });
         }
     }
 

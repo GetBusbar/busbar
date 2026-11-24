@@ -205,6 +205,26 @@ impl<'a> HostRecords<'a> {
         prefix: &[u8],
         after: Option<&Cursor>,
     ) -> Result<Page> {
+        self.scan_page(schema, prefix, after, false).await
+    }
+
+    /// A live, forward-only page for maintenance that revalidates each mutation.
+    pub(crate) async fn scan_maintenance(
+        &self,
+        schema: &str,
+        prefix: &[u8],
+        after: Option<&Cursor>,
+    ) -> Result<Page> {
+        self.scan_page(schema, prefix, after, true).await
+    }
+
+    async fn scan_page(
+        &self,
+        schema: &str,
+        prefix: &[u8],
+        after: Option<&Cursor>,
+        allow_change: bool,
+    ) -> Result<Page> {
         let address = self.address(schema, prefix)?;
         let namespace = NamespaceId(address.namespace);
         let prefix = address.key;
@@ -227,13 +247,15 @@ impl<'a> HostRecords<'a> {
                 namespace,
                 prefix: prefix.clone(),
                 after: after_key.clone(),
-                generation: after.map(|cursor| cursor.generation),
-                allow_change: false,
+                generation: after
+                    .filter(|_| !allow_change)
+                    .map(|cursor| cursor.generation),
+                allow_change,
                 max_items: limits.scan_items,
                 max_bytes: limits.scan_bytes,
             }))
             .await?;
-        if after.is_some_and(|cursor| cursor.generation != page.generation) {
+        if !allow_change && after.is_some_and(|cursor| cursor.generation != page.generation) {
             return Err(Error::Backend(Failure::StaleScan));
         }
         if page.rows.len() > limits.scan_items {

@@ -1500,3 +1500,198 @@ fn the_wait_terminals_shed_advertises_only_the_kept_members_cooldown() {
         .shed();
     assert_eq!(shed.retry_after_secs, Some(300));
 }
+
+#[test]
+fn drained_members_do_not_extend_the_queue_retry_hint() {
+    let mut node = exhausted_pool(2, &[0, 60]);
+    node.tune("primary", |set| {
+        set.edit_members(|members| members[1].weight = 0)
+    });
+    let first = DestinationId::new(0);
+    node.capacity.set_ceiling(first, 1);
+    let _held = node.capacity.saturate(first);
+    assert_eq!(
+        node.walker("primary").shed().retry_after_secs,
+        Some(AT_CAPACITY_RETRY_AFTER_SECS)
+    );
+}
+
+#[test]
+fn dropping_a_completed_queue_wait_releases_its_probe() {
+    let mut node = Node::with_lanes(&["a"]);
+    let destination = DestinationId::new(0);
+    node.pool("primary", vec![member(destination, "a")]);
+    node.tune("primary", |set| {
+        set.on_exhausted = OnExhausted::Queue { max_ms: 250 }
+    });
+    node.capacity.set_ceiling(destination, 1);
+    node.capacity.saturate_until_waited(destination);
+    let mut walker = node.walker("primary");
+    let ports = super::ports(&node, &walker.permits, &walker.pools);
+    let at = node.clock.now();
+    let Step::Wait(wait) = walker.walk.next(&ports, None, &walker.token, at) else {
+        panic!("expected queue")
+    };
+    assert_eq!(walker.walk.walking(), Some(("primary", true)));
+    let parked = walker.walk.park(&ports, &wait, &walker.token, at).unwrap();
+    node.breaker.set(
+        destination,
+        Health {
+            offers_probe: Some(9),
+            ..Health::default()
+        },
+    );
+    let waited = node.wait_parked(parked, &ports);
+    assert!(node.breaker.probe_releases().is_empty());
+    drop(waited);
+    assert_eq!(
+        node.breaker.probe_releases(),
+        vec![("primary".to_owned(), destination, 9)]
+    );
+}
+
+#[test]
+fn a_queued_continuation_uses_the_shaped_member_and_remains_degraded() {
+    struct Tier;
+    impl busbar_kernel_egress::walk::Shape for Tier {
+        fn shape(
+            &self,
+            _: &str,
+            members: &[busbar_kernel_egress::Member],
+            primary: bool,
+            _: &mut Vec<DestinationId>,
+            kept: &mut Vec<busbar_kernel_egress::Member>,
+        ) -> Option<busbar_kernel_egress::Shaped> {
+            assert!(primary);
+            kept.extend(members.iter().cloned().map(|mut m| {
+                m.tier = 23;
+                m
+            }));
+            Some(busbar_kernel_egress::Shaped::Kept)
+        }
+    }
+    let mut node = Node::with_lanes(&["a"]);
+    let destination = DestinationId::new(0);
+    node.pool("primary", vec![member(destination, "a")]);
+    node.tune("primary", |set| {
+        set.on_exhausted = OnExhausted::Queue { max_ms: 250 }
+    });
+    node.capacity.set_ceiling(destination, 1);
+    node.capacity.saturate_until_waited(destination);
+    let mut walker = node.walker("primary").shaped(Tier);
+    let taken = walker.take();
+    assert_eq!(taken.member.tier, 23);
+    drop(taken);
+    let ports = super::ports(&node, &walker.permits, &walker.pools);
+    let continued = walker
+        .walk
+        .continue_member(
+            &ports,
+            "primary",
+            destination,
+            &Tier,
+            &walker.token,
+            node.clock.now(),
+        )
+        .unwrap();
+    assert_eq!(continued.member.tier, 23);
+    assert!(continued.degraded);
+}
+
+#[test]
+fn a_terminal_shape_change_queues_only_the_still_eligible_destination() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Narrow(AtomicBool);
+    impl busbar_kernel_egress::Shape for Narrow {
+        fn shape(
+            &self,
+            _: &str,
+            members: &[busbar_kernel_egress::Member],
+            _: bool,
+            _: &mut Vec<DestinationId>,
+            kept: &mut Vec<busbar_kernel_egress::Member>,
+        ) -> Option<busbar_kernel_egress::Shaped> {
+            if self.0.swap(true, Ordering::Relaxed) {
+                kept.extend(
+                    members
+                        .iter()
+                        .filter(|m| m.destination == DestinationId::new(1))
+                        .cloned(),
+                );
+                Some(busbar_kernel_egress::Shaped::Kept)
+            } else {
+                Some(busbar_kernel_egress::Shaped::AsLent)
+            }
+        }
+    }
+    let node = queue_node(250);
+    let a = DestinationId::new(0);
+    let b = DestinationId::new(1);
+    node.capacity.set_ceiling(a, 1);
+    node.capacity.set_ceiling(b, 1);
+    let stale = node.capacity.saturate(a);
+    node.capacity.saturate_until_waited(b);
+    let mut walker = node.walker("primary");
+    let ports = super::ports(&node, &walker.permits, &walker.pools);
+    let at = node.clock.now();
+    let Step::Wait(wait) = walker.walk.next_shaped(
+        &ports,
+        Some(0),
+        Some(&Narrow(AtomicBool::new(false))),
+        &walker.token,
+        at,
+    ) else {
+        panic!("expected queue")
+    };
+    let parked = walker.walk.park(&ports, &wait, &walker.token, at).unwrap();
+    drop(stale);
+    let waited = node.wait_parked(parked, &ports);
+    let woke = waited.at();
+    let taken = walker
+        .walk
+        .waited(&ports, waited, &walker.token, woke)
+        .unwrap();
+    assert_eq!(taken.member.destination, b);
+}
+
+#[test]
+fn a_queue_win_held_past_the_request_deadline_releases_capacity_and_probe() {
+    let mut node = Node::with_lanes(&["a"]);
+    let member = DestinationId::new(0);
+    node.timeout_secs = 1;
+    node.pool("primary", vec![super::member(member, "a")]);
+    node.tune("primary", |set| {
+        set.on_exhausted = OnExhausted::Queue { max_ms: 250 }
+    });
+    node.capacity.set_ceiling(member, 1);
+    node.capacity.saturate_until_waited(member);
+    let mut walker = node.walker("primary");
+    let ports = super::ports(&node, &walker.permits, &walker.pools);
+    let at = node.clock.now();
+    let Step::Wait(wait) = walker.walk.next(&ports, None, &walker.token, at) else {
+        panic!("expected queue")
+    };
+    let parked = walker.walk.park(&ports, &wait, &walker.token, at).unwrap();
+    node.breaker.set(
+        member,
+        Health {
+            offers_probe: Some(7),
+            ..Health::default()
+        },
+    );
+    let waited = node.wait_parked(parked, &ports);
+    let woke = waited.at();
+    node.clock.advance_secs(1);
+    assert_eq!(
+        walker
+            .walk
+            .waited(&ports, waited, &walker.token, woke)
+            .unwrap_err(),
+        busbar_kernel_egress::wire::Shed::request_timeout()
+    );
+    assert!(ports.capacity.try_acquire(member).is_some());
+    assert_eq!(
+        node.breaker.probe_releases(),
+        vec![("primary".to_owned(), member, 7)]
+    );
+}

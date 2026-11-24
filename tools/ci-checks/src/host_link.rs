@@ -21,7 +21,7 @@ pub(crate) const BANNED_PACKAGES: [&str; 8] = [
     "aws-lc-sys",
     "rustls",
     "busbar-contract",
-    "plugin-loader",
+    "busbar-plugin-loader",
     "busbar-plugin-test",
 ];
 /// Substrings of an exported or undefined symbol the artifact may not carry.

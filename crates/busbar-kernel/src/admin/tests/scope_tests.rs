@@ -17,6 +17,22 @@ async fn body_of(response: Response) -> json::Value {
 }
 
 #[tokio::test]
+async fn typed_error_uses_one_request_id_outside_a_request_scope() {
+    let details = json::json!({ "field": "groups" });
+    let response = admin_error_envelope_details(400, "invalid_request", None, "invalid", &details);
+    let header_id = response.headers()[HEADER_REQUEST_ID]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let body = body_of(response).await;
+    assert_eq!(
+        body["error"]["request_id"].as_str(),
+        Some(header_id.as_str())
+    );
+    assert_eq!(body["error"]["details"]["field"].as_str(), Some("groups"));
+}
+
+#[tokio::test]
 async fn an_under_scoped_admin_call_answers_insufficient_scope_with_a_bearer_challenge() {
     let response = scope_insufficient_for("full", Some("post_keys"));
     assert_eq!(response.status(), StatusCode::FORBIDDEN);

@@ -8,12 +8,17 @@ use busbar_kernel::audit_ring;
 async fn test_admin_v1_restart_refuses_when_it_cannot_restart() {
     if std::env::var_os("BUSBAR_ADMIN_RESTART_UNSUPERVISED_PROCESS").is_none() {
         let current = std::thread::current();
-        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        let mut child =
+            tokio::process::Command::new(std::env::current_exe().expect("test executable"));
+        child
             .args(["--exact", current.name().expect("test name"), "--nocapture"])
             .env("BUSBAR_ADMIN_RESTART_UNSUPERVISED_PROCESS", "1")
             .env_remove("INVOCATION_ID")
             .env_remove("KUBERNETES_SERVICE_HOST")
-            .output()
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(90), child.output())
+            .await
+            .expect("the unsupervised restart assertions timed out")
             .expect("run the restart assertions in an unsupervised process");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);

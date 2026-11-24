@@ -12,8 +12,8 @@
 
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::process::Command;
-use std::time::{Duration, Instant};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use busbar_core_connector::child_job;
 
@@ -60,15 +60,39 @@ fn run_tied_role() {
     }
 }
 
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Reap(Child);
+
+impl Drop for Reap {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[test]
 fn a_tied_child_dies_with_its_killed_parent() {
-    let dir = std::env::temp_dir().join(format!("busbar-run-tied-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("scratch directory");
-    let report = dir.join("port");
-    let mut helper = this_binary_as("helper")
-        .env(REPORT, &report)
-        .spawn()
-        .expect("spawn the helper");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time since epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("busbar-run-tied-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).expect("fresh scratch directory");
+    let dir = Scratch(dir);
+    let report = dir.0.join("port");
+    let mut helper = Reap(
+        this_binary_as("helper")
+            .env(REPORT, &report)
+            .spawn()
+            .expect("spawn the helper"),
+    );
 
     let started = Instant::now();
     let port = loop {
@@ -78,7 +102,7 @@ fn a_tied_child_dies_with_its_killed_parent() {
         {
             break port;
         }
-        if let Some(status) = helper.try_wait().expect("poll the helper") {
+        if let Some(status) = helper.0.try_wait().expect("poll the helper") {
             panic!("the helper ended before its child reported ({status:?})");
         }
         assert!(
@@ -92,8 +116,8 @@ fn a_tied_child_dies_with_its_killed_parent() {
         "the tied child does not hold port {port}"
     );
 
-    helper.kill().expect("TerminateProcess the helper");
-    let _ = helper.wait();
+    helper.0.kill().expect("TerminateProcess the helper");
+    helper.0.wait().expect("reap the terminated helper");
 
     let killed = Instant::now();
     while TcpListener::bind(("127.0.0.1", port)).is_err() {
@@ -103,7 +127,6 @@ fn a_tied_child_dies_with_its_killed_parent() {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
