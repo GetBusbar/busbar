@@ -519,7 +519,6 @@ pub(crate) fn mount_plane_route(
               mut headers: axum::http::HeaderMap,
               body: axum::body::Body| {
             auth::ConsumedCredentials::strip_from(consumed.as_deref(), &mut headers);
-            let caller_credential = consumed.as_deref().and_then(|c| c.caller.clone());
             let ticket = consumed.as_deref().and_then(|c| c.ticket.clone());
             let host_ticket_admission = consumed
                 .as_deref()
@@ -571,7 +570,6 @@ pub(crate) fn mount_plane_route(
                     gov: gov.map(|axum::extract::Extension(g)| g),
                     signed_authority: signed_authority.map(|axum::extract::Extension(a)| a),
                     principal: principal.map(|axum::extract::Extension(p)| p),
-                    caller_credential,
                     ticket,
                     host_ticket_admission,
                     engine,

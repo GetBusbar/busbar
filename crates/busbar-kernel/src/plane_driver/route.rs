@@ -88,11 +88,10 @@ pub enum Pick {
         name: Text,
         /// The member set's configured name: the member sets' own shared name for it.
         member_set: Text,
-        /// Whether this attempt's upstream credential belongs to the caller (TGT_CALLER_OWNED:
-        /// configured passthrough, or a caller-mode binding presenting the caller's own grant;
-        /// `AuthBinding::credential_is_callers`); the plane is told on every piece from this
-        /// attempt on.
-        passthrough: bool,
+        /// Whether this attempt presents the caller's own credential (TGT_CALLER_OWNED), read from the
+        /// member's one upstream credential source (a Caller or Connection source); the plane is told on
+        /// every piece from this attempt on.
+        caller_owned: bool,
         /// The provider the member is served by (the metering row's provider): the route's own
         /// shared name.
         provider: Text,
@@ -326,6 +325,13 @@ pub trait FarEnd: Sync {
     /// caller-mode member's upstream (IF §12.12): the `RF_CONNECT_URL` core minted for the caller
     /// (empty = none could be). `None` = it was not.
     fn connect_required(&self, token: &Pass<Route>) -> Option<Box<str>> {
+        let _ = token;
+        None
+    }
+
+    /// Whether the walk's LAST attempt was a Caller-source member whose carrier held no key (BYOK-MODEL
+    /// rule 7): the carrier's field name, which the exhausted 401 names. `None` = it was not.
+    fn caller_carrier(&self, token: &Pass<Route>) -> Option<Box<str>> {
         let _ = token;
         None
     }

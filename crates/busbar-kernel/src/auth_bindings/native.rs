@@ -301,6 +301,27 @@ impl NativeBinding {
     pub fn key(&self) -> &SelectedRouteKey {
         &self.spec.key
     }
+    /// Whose credential this binding presents, read from its one source: the breaker table's owner column
+    /// and the plane's TGT_CALLER_OWNED (BYOK-MODEL rule 6).
+    #[must_use]
+    pub fn owner(&self) -> busbar_kernel_breaker::classify::CredentialOwner {
+        match self.spec.source {
+            UpstreamCredentialSource::Operator => {
+                busbar_kernel_breaker::classify::CredentialOwner::Operator
+            }
+            UpstreamCredentialSource::Caller(_) | UpstreamCredentialSource::Connection => {
+                busbar_kernel_breaker::classify::CredentialOwner::Caller
+            }
+        }
+    }
+    /// The carrier a Caller source reads, fixed at assembly; `None` for any other source.
+    #[must_use]
+    pub fn caller_carrier(&self) -> Option<&str> {
+        match &self.spec.source {
+            UpstreamCredentialSource::Caller(carrier) => Some(carrier.field()),
+            UpstreamCredentialSource::Operator | UpstreamCredentialSource::Connection => None,
+        }
+    }
     pub fn destination(&self) -> DestinationId {
         self.spec.destination
     }
@@ -361,7 +382,7 @@ impl NativeBinding {
         if let Some(carrier) = carrier {
             let value = admitted
                 .and_then(|head| presented(carrier, head))
-                .ok_or_else(refused)?;
+                .ok_or_else(no_caller_key)?;
             let value = SecureVec::from(value.as_bytes());
             let lent = [busbar_plugin_abi::types::Pair {
                 name: busbar_plugin_abi::types::Str::new(carrier.field()),
@@ -422,6 +443,17 @@ impl NativeBinding {
             CredGet::Direct(direct) => direct.await.map(NativeCredential::Direct),
         };
         result
+    }
+}
+
+/// A Caller-source attempt's carrier held no key (absent or empty), or the unit holds no admitted head (BYOK-MODEL
+/// rule 7): `R_AUTH_REQUIRED`, the one refusal the far end ends 401 naming the carrier. Fixed text: never a
+/// value, a header line or caller data.
+fn no_caller_key() -> PortError {
+    PortError::Refused {
+        code: busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED,
+        text: "no caller upstream key on the carrier".into(),
+        error: None,
     }
 }
 

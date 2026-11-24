@@ -25,9 +25,9 @@
 //!    member's lifetime budget; a caller fault is relayed to the plane as it came; a hard failure
 //!    (a rejected key: 401/403) takes the member down across every member set and is relayed to the
 //!    plane, whose verdict decides (an auth failure ends the unit, rendered in the caller's own
-//!    wire format; a billing one asks to retry); a passthrough member's 401/403 is the caller's own
-//!    key failing and records nothing; a transient failure is recorded and the piece fails over
-//!    before the plane sees it. A failure before any answer — refused, reset, the attempt's cap —
+//!    wire format; a billing one asks to retry); an attempt presenting the caller's own credential
+//!    reads its 401/403 as the caller's fault (the breaker table's owner column) and records nothing;
+//!    a transient failure is recorded and the piece fails over before the plane sees it. A failure before any answer — refused, reset, the attempt's cap —
 //!    fails over too.
 //! 4. [`FarEnd::write`], for a duplex session's HELD far end only: once the attempt's far end has
 //!    answered, each later turn's frame goes into the same connection (`Conns::write`, one message
@@ -67,6 +67,7 @@ use busbar_contract::transport::codes::{
     FAULT_NONE, STATUS_CALLER_FAULT, STATUS_FAR_END_FAULT, STATUS_OTHER, STATUS_SUCCESS,
 };
 use busbar_contract::transport::wire::{WireFault, WireStatus, WireStatusClass};
+use busbar_kernel_breaker::classify::CredentialOwner;
 use busbar_kernel_egress::{
     ports::{
         disposition, net, AttemptOutcome, Breaker, Classified, DestinationId, Dispatched,
@@ -267,10 +268,6 @@ pub struct ConfiguredAuthBinding {
     /// The style's `StyleDecl::points`: a style that signs the body states `HeadBody` and is
     /// called there with the whole body; any other is called at `Head`.
     pub points: AuthPoints,
-    /// The member is configured `upstream_credentials: passthrough`: its one auth call carries
-    /// the caller's own verified credential (THE DESIGN, section 6.6, style `caller-credential`). No other
-    /// binding is ever handed it.
-    pub passthrough: bool,
     /// A binding refreshed off the request path (`auth_calls::PerRequestHandle`): its current
     /// handle is asked for each attempt, in place of `handle`; one that answers none refuses the
     /// unit `credential_unavailable`. `None` = the handle stands for the generation.
@@ -286,19 +283,50 @@ pub enum AuthBinding {
     /// presents the walk's verified subject's own grant, or fails the exchange connect-required.
     Caller(crate::auth_bindings::native::CallerRouteBinding),
 }
-impl AuthBinding {
-    /// The upstream credential belongs to the caller: a caller-mode binding (the verified caller's
-    /// own grant) or a configured passthrough one. Read ONLY for the breaker's reading and the
-    /// plane's TGT_CALLER_OWNED (a caller's own 401/403 is not blamed on the member); no security
-    /// decision reads it.
-    pub(crate) fn credential_is_callers(&self) -> bool {
-        matches!(self, Self::Caller(_)) || self.forwards_caller_credential()
+/// One attempt's credential form, resolved ONCE when the attempt is claimed (CORE-SIZE C11 T4): the
+/// native row its `(member set, member, destination)` selects, which its send presents and whose
+/// source ([`crate::auth_bindings::native::NativeBinding::owner`]) is the breaker table's owner column
+/// and the plane's TGT_CALLER_OWNED. Nothing re-selects it for the attempt.
+#[derive(Clone)]
+enum AttemptCredential {
+    /// The route's binding is not native (none, configured, or caller-mode): read off `route.auth`.
+    Route,
+    /// The native row the attempt selects.
+    Native(crate::auth_bindings::native::SelectedCredential),
+    /// The route's native bindings hold no row for the attempt: refused at its send.
+    Unselected,
+}
+
+impl AttemptCredential {
+    fn of(binding: Option<&AuthBinding>, member_set: &str, member: &Member) -> Self {
+        match binding {
+            Some(AuthBinding::Native(rows)) => rows
+                .select(member_set, member.name.as_str(), member.destination)
+                .map_or(Self::Unselected, |row| Self::Native(row.clone())),
+            _ => Self::Route,
+        }
     }
-    /// This member forwards the credential the caller presented to Busbar: configured
-    /// `upstream_credentials: passthrough` ONLY (SEC-01). A caller-mode binding presents a grant
-    /// core holds for the caller, never the credential the caller presented.
-    pub(crate) fn forwards_caller_credential(&self) -> bool {
-        matches!(self, Self::Configured(binding) if binding.passthrough)
+
+    /// Whose credential the attempt presents, read from its source: a native row's own source, or the
+    /// caller's for a caller-mode binding (the verified caller's own grant).
+    fn owner(&self, binding: Option<&AuthBinding>) -> CredentialOwner {
+        match (self, binding) {
+            (
+                Self::Native(crate::auth_bindings::native::SelectedCredential::Required(native)),
+                _,
+            ) => native.owner(),
+            (_, Some(AuthBinding::Caller(_))) => CredentialOwner::Caller,
+            _ => CredentialOwner::Operator,
+        }
+    }
+
+    /// The carrier of a Caller-source row whose resolution refused for want of a key on it (BYOK-MODEL
+    /// rule 7: `NativeBinding::credential` answers `R_AUTH_REQUIRED` for that case alone); `None` for every
+    /// other refusal.
+    fn absent_carrier(&self, error: &busbar_ports::PortError) -> Option<&str> {
+        // RED SEAM (phase B red commit): no refusal is named yet.
+        let _ = (self, error);
+        None
     }
 }
 
@@ -340,11 +368,23 @@ pub struct Egress {
     /// before its head (the opening and the `upstream` answer's queued messages).
     pub request_body_max: usize,
 
-    /// SEC-01 LOCK 1: this seat's plane is admitted for `upstream_credentials: passthrough` (the
-    /// catalog-plane predicate: the plane walks provider-backed members), stated by the root where
-    /// the plane is known. On a plane outside it no attempt relays the caller's credential, whatever
-    /// a member or binding was configured to do.
-    pub passthrough_admitted: bool,
+    /// The carriers this seat's Caller-source members read (BYOK-MODEL rule 5), fixed at assembly
+    /// ([`crate::auth_bindings::caller_source::caller_fields`]): what a request on the seat captures of
+    /// its admitted head for the one resolution point. `None`: the seat has no Caller-source member and
+    /// captures nothing (rule 9).
+    pub caller_fields: Option<Arc<[Box<str>]>>,
+    /// The seat's refusals of a Caller-source attempt that had no key on its carrier (rule 7): counted
+    /// always, audited rate-limited per seat by this one atomic latch ([`CallerRefusals`]).
+    pub caller_refusals: CallerRefusals,
+}
+
+/// One seat's caller-credential refusals (BYOK-MODEL rule 8): the minute its last audit row was written
+/// and the repeats since, both atomics, so a refusal on the request path takes no lock; the audit row of
+/// a minute goes through the one audit gate ([`crate::cold::far_end::caller_credential_refused`]).
+#[derive(Debug, Default)]
+pub struct CallerRefusals {
+    pub(crate) minute: std::sync::atomic::AtomicU64,
+    pub(crate) repeats: std::sync::atomic::AtomicU64,
 }
 
 /// What one unit's walk is told at its start.
@@ -377,9 +417,11 @@ pub struct UnitRoute {
     pub wants_stream: bool,
     /// The dispatch record's leg.
     pub leg: u8,
-    /// The caller's verified credential, as the identity step read it, for a member configured for
-    /// passthrough. Zeroised on drop; never logged, stored or handed to the plane.
-    pub caller_credential: Option<crate::auth::CallerCredential>,
+    /// The admitted head's lines a Caller-source member reads its carrier from (BYOK-MODEL rule 5),
+    /// captured only on a seat with a Caller-source member ([`Egress::caller_fields`]); read only at the
+    /// one resolution point (`NativeBinding::credential`), never handed to the plane. `None` (and on every
+    /// operator egress and probe): a Caller-source attempt has no credential and is refused (rule 7).
+    pub admitted: Option<crate::auth_bindings::caller_source::AdmittedHead>,
     /// The verified ID_SUBJECT of the customer the walk serves: the subject whose own connection a
     /// caller-mode member presents ([`AuthBinding::Caller`]). `None` = no principal (and on every
     /// operator egress and probe): such a member then presents nothing and is never dialled.
@@ -502,7 +544,7 @@ impl Default for UnitRoute {
             affinity: None,
             wants_stream: false,
             leg: 0,
-            caller_credential: None,
+            admitted: None,
             subject: None,
             once: false,
             accept: busbar_plugin_abi::host_side::caller::Accept::default(),
@@ -581,6 +623,7 @@ impl Egress {
                 local: None,
                 credential_refused: false,
                 connect_required: None,
+                caller_carrier: None,
                 attempts: 0,
                 untrusted_refused: 0,
                 untrusted_held: 0,
@@ -602,7 +645,9 @@ impl Egress {
 
     /// A native probe retains the exact configured member set/member selection. A member whose selected
     /// row takes no credential (a keyless provider, `api_key: none`) is never probed: a probe of it
-    /// says nothing about a lane that never authenticates (docs/configuration.md, health).
+    /// says nothing about a lane that never authenticates (docs/configuration.md, health). A
+    /// member with no credential of its own (a Caller source) is not assembled into the probe set
+    /// (`plane_seats::probe_targets`); probed anyway, it holds no admitted head and presents nothing.
     pub fn probe_selected(
         &self,
         member_set: &str,
@@ -622,7 +667,6 @@ impl Egress {
                     return None;
                 }
             }
-            Some(AuthBinding::Configured(binding)) if binding.passthrough => return None,
             Some(AuthBinding::Caller(_)) => return None,
             _ => {}
         }
@@ -630,11 +674,7 @@ impl Egress {
         let member = found
             .members()
             .iter()
-            .find(|member| {
-                !member.passthrough
-                    && member.name == qualified_member
-                    && member.destination == destination
-            })?
+            .find(|member| member.name == qualified_member && member.destination == destination)?
             .clone();
         Some(self.probe_member(name.clone(), member, timeout))
     }
@@ -668,6 +708,7 @@ impl Egress {
                 local: None,
                 credential_refused: false,
                 connect_required: None,
+                caller_carrier: None,
                 attempts: 0,
                 untrusted_refused: 0,
                 untrusted_held: 0,
@@ -699,14 +740,11 @@ struct Live {
 
     degraded: bool,
 
-    /// The attempt's upstream credential belongs to the caller
-    /// ([`AuthBinding::credential_is_callers`], or a member marked passthrough): the breaker's
-    /// reading and TGT_CALLER_OWNED only.
-    callers_credential: bool,
-    /// The attempt forwards the credential the caller presented
-    /// ([`AuthBinding::forwards_caller_credential`], or a member marked passthrough): the
-    /// presentation guards and SEC-01.
-    forwards_caller_credential: bool,
+    /// The attempt's credential form, resolved once when it was claimed ([`AttemptCredential`]).
+    credential: AttemptCredential,
+    /// Whose credential the attempt presents, read from its source ([`AttemptCredential::owner`]): the
+    /// breaker table's owner column and the plane's TGT_CALLER_OWNED.
+    owner: CredentialOwner,
 
     anchor_ms: u128,
     attempt_start_ms: u128,
@@ -881,6 +919,9 @@ struct State {
     /// §12.12): the `RF_CONNECT_URL` minted for the caller, empty when none could be. Attempt-scoped, as
     /// `credential_refused` is.
     connect_required: Option<Box<str>>,
+    /// The attempt in hand was a Caller-source member whose carrier held no key (BYOK-MODEL rule 7): the
+    /// carrier's field name. Attempt-scoped, as `credential_refused` is.
+    caller_carrier: Option<Box<str>>,
     /// The attempts this walk installed, one per member dialled (`EgressFarEnd::claim_member`).
     /// Walk-scoped, never cleared by a later attempt.
     attempts: u32,
@@ -979,7 +1020,8 @@ struct Reading {
     member_set: Text,
     metric_member_set: Text,
     destination: DestinationId,
-    callers_credential: bool,
+    /// The attempt's credential owner: the breaker table's owner column for the plane's stated verdict.
+    owner: CredentialOwner,
     probe: Option<u64>,
     stated: Option<StatedLabels>,
     reason: Option<Box<str>>,
@@ -995,7 +1037,7 @@ impl Reading {
             metric_member_set: EgressFarEnd::metric_member_set(&live.member_set, &live.member)
                 .clone(),
             destination: live.member.destination,
-            callers_credential: live.callers_credential,
+            owner: live.owner,
             stated: live.stated.clone(),
             reason: None,
             call: live.call,
@@ -1600,7 +1642,6 @@ impl EgressFarEnd<'_> {
         now: u64,
     ) {
         let hard = matches!(classified.disposition, Disposition::HardDown);
-        let callers_key = hard && read.callers_credential;
         if !matches!(
             classified.outcome,
             Outcome::Success | Outcome::RecordNothing
@@ -1609,23 +1650,20 @@ impl EgressFarEnd<'_> {
                 member_set = %read.member_set,
                 destination = read.destination.get(),
                 outcome = ?classified.outcome,
-                callers_key,
                 "DIAG-B10 a classified reading charges the member's breaker (a sub-threshold bench where the cell benches)"
             );
         }
-        if !callers_key
-            && self.breaker().observe_attempt(
-                &read.member_set,
-                read.destination,
-                AttemptOutcome {
-                    outcome: classified.outcome,
-                    probe_epoch: read.probe,
-                    reason: read.reason.as_deref(),
-                },
-                now,
-                token,
-            )
-        {
+        if self.breaker().observe_attempt(
+            &read.member_set,
+            read.destination,
+            AttemptOutcome {
+                outcome: classified.outcome,
+                probe_epoch: read.probe,
+                reason: read.reason.as_deref(),
+            },
+            now,
+            token,
+        ) {
             // A definitive answer (on busbar's own credential) is a hard-down, named as one.
             if hard {
                 self.egress
@@ -1637,7 +1675,7 @@ impl EgressFarEnd<'_> {
                     .breaker_trip(&read.metric_member_set, read.destination);
             }
         }
-        if !callers_key && !matches!(classified.outcome, Outcome::RecordNothing) {
+        if !matches!(classified.outcome, Outcome::RecordNothing) {
             read.probe = None;
         }
     }
@@ -1663,16 +1701,16 @@ impl EgressFarEnd<'_> {
             return;
         }
         let plane = held.plane.take();
-        let stated = plane
-            .as_ref()
-            .and_then(|verdict| WireFault::from_code(verdict.fault));
-        // A caller-owned attempt (TGT_CALLER_OWNED: it presented the caller's own credential): the plane's
-        // hard verdict is the caller's own failure, ATT_RELAY for the breaker, whatever the breaker's table
-        // would read it as, so no plane's reading lets one caller bench a member every tenant shares
-        // (DESIGN-REFINE section 13).
-        if read.callers_credential && stated == Some(WireFault::Hard) {
-            return;
-        }
+        // The plane's verdict, read through the breaker table's owner column: a hard verdict on an attempt that
+        // presented the caller's own credential (TGT_CALLER_OWNED) is the caller's own failure, never the
+        // member's, so no plane's reading lets one caller bench a member every tenant shares (DESIGN-REFINE
+        // section 13).
+        let stated = busbar_kernel_breaker::classify::owned_fault(
+            plane
+                .as_ref()
+                .and_then(|verdict| WireFault::from_code(verdict.fault)),
+            read.owner,
+        );
         // The plane's reason, by value from its verdict: a reading the plane stated no verdict on
         // states no reason.
         read.reason = plane
@@ -1705,9 +1743,8 @@ impl EgressFarEnd<'_> {
         self.record_reading(read, token, classified, now);
         let inside_success =
             held.after_success && matches!(held.class, Some(WireStatusClass::Success));
-        let hard = matches!(classified.disposition, Disposition::HardDown);
         let client_fault = matches!(classified.disposition, Disposition::ClientFault);
-        if !inside_success && !client_fault && !(hard && read.callers_credential) {
+        if !inside_success && !client_fault {
             self.egress.telemetry.upstream_failure_stated(
                 &read.metric_member_set,
                 read.destination,
@@ -1780,14 +1817,11 @@ impl EgressFarEnd<'_> {
         let picked_member_set = member_set.clone();
         let route = self.egress.routes.get(&member.destination);
 
-        // Two readings, never one: whose the upstream credential is (the breaker's reading and the
-        // plane's TGT_CALLER_OWNED), and whether the attempt forwards the credential the caller
-        // presented (the presentation guards and SEC-01). A caller-mode binding is the first only.
+        // The attempt's credential form, resolved once, here: its send presents it, and its source says whose
+        // credential the attempt presents (the breaker table's owner column, the plane's TGT_CALLER_OWNED).
         let binding = route.and_then(|r| r.auth.as_ref());
-        let forwards_caller_credential =
-            member.passthrough || binding.is_some_and(AuthBinding::forwards_caller_credential);
-        let callers_credential =
-            member.passthrough || binding.is_some_and(AuthBinding::credential_is_callers);
+        let credential = AttemptCredential::of(binding, member_set.as_str(), &member);
+        let owner = credential.owner(binding);
         let provider = route.map(|r| r.provider.clone()).unwrap_or_default();
         let live = Live {
             member_set,
@@ -1797,8 +1831,8 @@ impl EgressFarEnd<'_> {
             conn: None,
             record,
             degraded,
-            callers_credential,
-            forwards_caller_credential,
+            credential,
+            owner,
             anchor_ms: 0,
             attempt_start_ms: 0,
             journaled: false,
@@ -1827,6 +1861,7 @@ impl EgressFarEnd<'_> {
             let mut w = self.lock();
             w.credential_refused = false;
             w.connect_required = None;
+            w.caller_carrier = None;
             w.unsent = None;
             w.attempts = w.attempts.saturating_add(1);
             w.live.replace(live)
@@ -1835,7 +1870,7 @@ impl EgressFarEnd<'_> {
         Pick::Member {
             name,
             member_set: picked_member_set,
-            passthrough: callers_credential,
+            caller_owned: owner == CredentialOwner::Caller,
             provider,
         }
     }
@@ -2166,27 +2201,6 @@ impl EgressFarEnd<'_> {
         head.min(ceiling.saturating_sub(spent))
     }
 
-    /// The live attempt forwards the credential the caller presented (configured passthrough only).
-    fn live_forwards_caller_credential(&self) -> bool {
-        self.lock()
-            .live
-            .as_ref()
-            .is_some_and(|l| l.forwards_caller_credential)
-    }
-
-    /// SEC-01: whether this unit may relay its caller's credential at all: only on a plane admitted
-    /// for passthrough (LOCK 1, [`Egress::passthrough_admitted`]), and only a credential marked
-    /// foreign to Busbar (LOCK 2, fail closed, [`crate::auth::CallerCredential::is_foreign_to_busbar`]):
-    /// an unmarked one is treated as Busbar's own. A unit carrying none relays none.
-    fn may_relay_caller_credential(&self) -> bool {
-        self.egress.passthrough_admitted
-            && self
-                .route
-                .caller_credential
-                .as_ref()
-                .is_none_or(crate::auth::CallerCredential::is_foreign_to_busbar)
-    }
-
     async fn native_credential(
         &self,
         binding: &crate::auth_bindings::native::NativeBinding,
@@ -2253,9 +2267,9 @@ impl EgressFarEnd<'_> {
                     mono_ns: now.mono_ns,
                 },
                 &input,
-                // Phase B: the unit's admitted head, which a Caller-source binding reads its carrier from (the
-                // one resolution point). Phase A lends none, so a Caller source refuses here, as the walk
-                // already refuses it above.
+                // The unit's admitted head, which a Caller-source binding reads its carrier from (the one
+                // resolution point); none on a seat with no Caller-source member, a probe, an operator egress.
+                // RED SEAM (phase B red commit): no admitted head is lent yet.
                 None,
             )
             .await
@@ -2352,19 +2366,8 @@ impl EgressFarEnd<'_> {
             timestamp: now.secs,
             headers,
             defaults,
-
-            // Lent only where a relay may happen at all (SEC-01): the send refused any other first.
-            caller_credential: if (binding.passthrough || self.live_forwards_caller_credential())
-                && self.may_relay_caller_credential()
-            {
-                Some(self.route.caller_credential.as_ref().map_or_else(
-                    busbar_contract::SharedSecret::default,
-                    crate::auth::CallerCredential::lend,
-                ))
-            } else {
-                None
-            },
-
+            // A configured binding presents its own credential only: no caller credential is ever lent
+            // to it (a caller's key reaches an upstream only through a Caller source's native binding).
             extensions,
             ..FieldsRequest::default()
         };
@@ -2436,12 +2439,11 @@ impl EgressFarEnd<'_> {
                     live.member_set.clone(),
                     live.member.name.clone(),
                     live.record.clone(),
-                    live.member.passthrough,
+                    live.credential.clone(),
                 )
             })
         };
-        let Some((destination, selected_set, qualified_member, record, member_relays)) = live
-        else {
+        let Some((destination, selected_set, qualified_member, record, credential)) = live else {
             self.lock().unsent = Some(RefusalCode::UnsentNoAttempt);
             return false;
         };
@@ -2458,29 +2460,6 @@ impl EgressFarEnd<'_> {
             self.lock().unsent = Some(RefusalCode::UnsentNoRoute);
             return false;
         };
-        // SEC-01, the locks at use, whatever the config said: an attempt that would relay the caller's
-        // credential (its member or its binding is passthrough) is never sent on a plane outside the
-        // passthrough predicate (LOCK 1), nor with a credential not marked foreign to Busbar (LOCK 2).
-        // The unit is refused before anything is dialled, as a credential it cannot present is.
-        let relays = member_relays
-            || matches!(&route.auth, Some(AuthBinding::Configured(binding)) if binding.passthrough);
-        if relays && !self.may_relay_caller_credential() {
-            // Counted every time; said and audited once per route per window.
-            crate::cold::far_end::passthrough_refused(
-                if e.passthrough_admitted {
-                    "credential"
-                } else {
-                    "plane"
-                },
-                &self.route.member_set,
-                &route.provider,
-                e.clock.now().mono_ns,
-            );
-            self.lock().refused = Some(ReasonCode::CredentialUnavailable);
-            self.settle_attempt(&record);
-            return false;
-        }
-
         // A request that rides the member's message transport names no need of its own: it is the member's
         // need whose transport spells the base URL `ws://` or `wss://`. A member with none bound is not sent
         // to (the walk moves on; the caller of an upgrade is answered before any 101).
@@ -2628,9 +2607,9 @@ impl EgressFarEnd<'_> {
             delegated.and_then(|bound| bound.present(need.0, member, url, now.secs))
         };
         if bound
-            && matches!(route.auth.as_ref(), Some(AuthBinding::Native(bindings))
-    if matches!(bindings.select(&selected_set, &qualified_member, destination),
-        Ok(crate::auth_bindings::native::SelectedCredential::Required(binding)) if binding.framed()))
+            && matches!(&credential,
+                AttemptCredential::Native(crate::auth_bindings::native::SelectedCredential::Required(binding))
+                    if binding.framed())
         {
             tracing::warn!(provider = %route.provider, "a frame member cannot use a delegated credential");
             self.lock().unsent = Some(RefusalCode::UnsentAuthFailed);
@@ -2732,20 +2711,18 @@ impl EgressFarEnd<'_> {
         }
         let mut native = None;
         let mut frame_auth = None;
-        if let Some(AuthBinding::Native(bindings)) = route.auth.as_ref().filter(|_| !bound) {
-            if self.live_forwards_caller_credential() {
-                self.lock().refused = Some(ReasonCode::CredentialUnavailable);
-                self.settle_attempt(&record);
-                return false;
-            }
-            let result = match bindings.select(&selected_set, &qualified_member, destination) {
-                Ok(crate::auth_bindings::native::SelectedCredential::None) => Ok(None),
-                Ok(crate::auth_bindings::native::SelectedCredential::Required(binding))
-                    if waived && !binding.framed() =>
-                {
-                    Ok(None)
-                }
-                Ok(crate::auth_bindings::native::SelectedCredential::Required(binding)) => {
+        if let Some(AuthBinding::Native(_)) = route.auth.as_ref().filter(|_| !bound) {
+            // The row the attempt selected when it was claimed (never selected again for it).
+            let result = match &credential {
+                AttemptCredential::Native(
+                    crate::auth_bindings::native::SelectedCredential::None,
+                ) => Ok(None),
+                AttemptCredential::Native(
+                    crate::auth_bindings::native::SelectedCredential::Required(binding),
+                ) if waived && !binding.framed() => Ok(None),
+                AttemptCredential::Native(
+                    crate::auth_bindings::native::SelectedCredential::Required(binding),
+                ) => {
                     if binding.framed() && ((!rides_messages && !request.open_body) || waived) {
                         tracing::warn!(provider = %route.provider, "a frame credential requires a held exchange and cannot be waived");
                         Err(busbar_ports::PortError::Refused {
@@ -2770,14 +2747,34 @@ impl EgressFarEnd<'_> {
                         .map(Some)
                     }
                 }
-                Err(error) => Err(error),
+                // The native bindings hold no row for this attempt (or it was claimed off a native route).
+                AttemptCredential::Unselected | AttemptCredential::Route => {
+                    Err(busbar_ports::PortError::Refused {
+                        code: busbar_plugin_abi::fail::refused::R_POLICY,
+                        text: "native outbound credential unavailable".into(),
+                        error: None,
+                    })
+                }
             };
             match result {
                 Ok(value) => native = value,
-                Err(_) => {
+                Err(error) => {
+                    // A Caller-source attempt whose carrier held no key (rule 7): the walk ends 401, naming the
+                    // carrier, with no Retry-After and nothing charged; counted always, audited rate-limited.
+                    let carrier = credential.absent_carrier(&error);
+                    if let Some(field) = carrier {
+                        crate::cold::far_end::caller_credential_refused(
+                            &e.caller_refusals,
+                            &self.route.member_set,
+                            &route.provider,
+                            field,
+                            e.clock.now().mono_ns,
+                        );
+                    }
                     let mut walk = self.lock();
                     walk.unsent = Some(RefusalCode::UnsentAuthFailed);
                     walk.credential_refused = true;
+                    walk.caller_carrier = carrier.map(Box::from);
                     drop(walk);
                     self.settle_attempt(&record);
                     return false;
@@ -2787,7 +2784,7 @@ impl EgressFarEnd<'_> {
         if let Some(AuthBinding::Caller(binding)) = route.auth.as_ref().filter(|_| !bound) {
             // The caller's own grant, or nothing: never a waived (bare) exchange, never a relayed
             // caller credential in its place.
-            if waived || self.live_forwards_caller_credential() {
+            if waived {
                 self.lock().refused = Some(ReasonCode::CredentialUnavailable);
                 self.settle_attempt(&record);
                 return false;
@@ -3724,14 +3721,15 @@ impl EgressFarEnd<'_> {
                         && l.error_left.is_none()
                         && l.unjudged.is_none()
                 })
-                .map(|l| (l.record.attempt, l.member.destination))
+                .map(|l| (l.record.attempt, l.member.destination, l.owner))
         };
-        let classified = target.map(|(_, destination)| {
+        // The trailers' status, read through the breaker table's owner column (BYOK-MODEL rule 6).
+        let classified = target.map(|(_, destination, owner)| {
             self.breaker().classify(
                 destination,
                 UpstreamStatus {
                     class: piece.status,
-                    fault: piece.fault,
+                    fault: busbar_kernel_breaker::classify::owned_fault(piece.fault, owner),
                     code: wire_code(piece),
                     retry_after: piece.retry_after_secs,
                 },
@@ -3744,7 +3742,9 @@ impl EgressFarEnd<'_> {
         if let Some(code) = piece.status_code {
             out.status = Some((code, class_code(piece.status)));
         }
-        if target == Some((live.record.attempt, live.member.destination)) {
+        if target.is_some_and(|(attempt, destination, _)| {
+            (attempt, destination) == (live.record.attempt, live.member.destination)
+        }) {
             if let Some(classified) = classified {
                 live.unjudged = Some(Unjudged {
                     classified,
@@ -3898,21 +3898,23 @@ impl EgressFarEnd<'_> {
         at: Clocked,
     ) -> FarPiece {
         let e = self.egress;
-        let status = UpstreamStatus {
-            class: piece.status,
-            fault: piece.fault,
-            code: wire_code(piece),
-            retry_after: piece.retry_after_secs,
-        };
         let far_status = Some((piece.status_code.unwrap_or(0), class_code(piece.status)));
         let success = self.successful_head(piece);
-        let target = {
+        let (target, owner) = {
             let mut w = self.lock();
             let Some(live) = w.live.as_mut() else {
                 return fail_over();
             };
             live.answered = true;
-            (live.record.attempt, live.member.destination)
+            ((live.record.attempt, live.member.destination), live.owner)
+        };
+        // The transport's reading, through the breaker table's owner column (BYOK-MODEL rule 6): the upstream
+        // refusing the caller's own credential is the caller's fault, never the member's.
+        let status = UpstreamStatus {
+            class: piece.status,
+            fault: busbar_kernel_breaker::classify::owned_fault(piece.fault, owner),
+            code: wire_code(piece),
+            retry_after: piece.retry_after_secs,
         };
         let now = at.secs;
         if self.probe_of.is_some() {
@@ -4473,6 +4475,10 @@ impl FarEnd for EgressFarEnd<'_> {
 
     fn connect_required(&self, _token: &Pass<Route>) -> Option<Box<str>> {
         self.lock().connect_required.clone()
+    }
+
+    fn caller_carrier(&self, _token: &Pass<Route>) -> Option<Box<str>> {
+        self.lock().caller_carrier.clone()
     }
 
     fn need(&self, _token: &Pass<Route>, needs: &Needs) {

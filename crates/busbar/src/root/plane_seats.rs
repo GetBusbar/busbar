@@ -1346,15 +1346,17 @@ fn section_targets(
     })
 }
 
-/// THE PASSTHROUGH PREDICATE AS A SEAT SEES IT (SEC-01): a plane is admitted for
-/// `upstream_credentials: passthrough` only when it walks provider-backed members (it states
-/// D_PROVIDER_PROTOCOL and D_PROVIDER_SCHEMA, so its admitted description has member paths). The
-/// provider catalog reads members only at those member paths (it reads none for a plane with
-/// none), so a seat whose catalog serves members is on such a plane; a seat with no catalog, or a
-/// catalog that serves none, is not, and nothing it walks relays a caller's credential. No plane
-/// is named.
-pub(crate) fn admits_passthrough(catalog: Option<&CatalogSeat>) -> bool {
-    catalog.is_some_and(|catalog| !catalog.sealed.associations.is_empty())
+/// The carriers a seat's Caller-source members read (BYOK-MODEL rule 5), from the one source each catalog member's
+/// association fixed at assembly: what a request on the seat captures of its admitted head. Only a provider
+/// catalog's members can be Caller sources (a section set or a registration never is), so a seat with no catalog,
+/// or none of whose members is a Caller source, captures nothing (`None`, rule 9). No plane is named.
+pub(crate) fn caller_fields_of(catalog: Option<&CatalogSeat>) -> Option<Arc<[Box<str>]>> {
+    busbar_kernel::auth_bindings::caller_source::caller_fields(
+        catalog
+            .into_iter()
+            .flat_map(|catalog| catalog.sealed.associations.values())
+            .map(|association| &association.source),
+    )
 }
 
 fn extend_catalog(
@@ -1370,41 +1372,34 @@ fn extend_catalog(
             return Err("catalog member group collides with the registration group".into());
         }
         let cfg = &configured.config;
-        let members =
-            cfg.members
-                .iter()
-                .map(|member| {
-                    let qualified = format!(
-                        "{instance}{}{name}",
-                        busbar_kernel::governance::PLANE_LANE_SEP,
-                        name = member.name()
-                    );
-                    let association = catalog
-                        .sealed
-                        .associations
-                        .get(&(name.clone(), qualified.clone()))
-                        .ok_or("catalog group member has no sealed association")?;
-                    // The member's capacities (`capacity.<name>=<decimal>` tags, and each capacity it
-                    // carries under one of its plane's want keys) are what a plane's needs (W_NEEDS)
-                    // are met by; a capacity tag core cannot read refuses the group.
-                    let walked = busbar_kernel_egress::Member::new(
-                        association.destination,
-                        qualified,
-                        member.weight,
-                    )
-                    .with_capacity_tags(member.tags.iter().map(String::as_str))?;
-                    let mut walked = with_written_capacity(walked, member.name(), Some(member))?;
-                    walked.attempt_timeout_ms = association.attempt_timeout_ms;
-                    // BYOK-MODEL: read off the one source fixed at assembly (a Caller source exists only on a plane
-                    // whose catalog declares its carrier). Phase B: the far end reads the source itself and this
-                    // flag goes.
-                    walked.passthrough = matches!(
-                    association.source,
-                    busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Caller(_)
+        let members = cfg
+            .members
+            .iter()
+            .map(|member| {
+                let qualified = format!(
+                    "{instance}{}{name}",
+                    busbar_kernel::governance::PLANE_LANE_SEP,
+                    name = member.name()
                 );
-                    Ok(walked)
-                })
-                .collect::<Result<Vec<_>, String>>()?;
+                let association = catalog
+                    .sealed
+                    .associations
+                    .get(&(name.clone(), qualified.clone()))
+                    .ok_or("catalog group member has no sealed association")?;
+                // The member's capacities (`capacity.<name>=<decimal>` tags, and each capacity it
+                // carries under one of its plane's want keys) are what a plane's needs (W_NEEDS)
+                // are met by; a capacity tag core cannot read refuses the group.
+                let walked = busbar_kernel_egress::Member::new(
+                    association.destination,
+                    qualified,
+                    member.weight,
+                )
+                .with_capacity_tags(member.tags.iter().map(String::as_str))?;
+                let mut walked = with_written_capacity(walked, member.name(), Some(member))?;
+                walked.attempt_timeout_ms = association.attempt_timeout_ms;
+                Ok(walked)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let walk = member_set_walk(instance, name, members, cfg, &|fallback| {
             let (actual, _) = catalog
                 .groups
@@ -1498,11 +1493,10 @@ fn with_written_capacity(
 
 /// THE SECTION MEMBER HALF: registration `member` of a section member set as its walk offers it, at
 /// `destination` and walk rung `tier`, with what its set member writes for it (`written`: its
-/// weight, per-attempt cap, capacity tags and the capacities its plane's want keys name). It never
-/// relays its caller's credential (SEC-01 LOCK 1): a section set is read only on a plane outside
-/// the passthrough predicate (a plane that walks provider-backed members has its sets read by its
-/// provider catalog, [`section_groups`]), so whatever the set states for `upstream_credentials`,
-/// the member is never marked passthrough.
+/// weight, per-attempt cap, capacity tags and the capacities its plane's want keys name). It is never a
+/// Caller source: a section set is read only on a plane that walks no provider-backed member (a plane that
+/// does has its sets read by its provider catalog, [`section_groups`]), so whatever the set states for
+/// `upstream_credentials`, the seat captures nothing for it ([`caller_fields_of`]).
 ///
 /// # Errors
 /// A capacity tag core cannot read, or one capacity stated twice.
@@ -1531,21 +1525,29 @@ fn section_member(
         walked.attempt_timeout_ms = written.attempt_timeout_ms;
     }
     walked.tier = tier;
-    walked.passthrough = false;
     Ok(walked)
 }
 
-/// Every probe retains the selected group/member pair, including repeated members across groups.
-fn probe_targets(seat: &SeatMemberSet) -> Vec<ProbeTarget> {
+/// Every probe retains the selected group/member pair, including repeated members across groups. A member with no
+/// credential of its own (a Caller source: the caller brings the key, BYOK-MODEL rule 6) is not assembled into the
+/// probe set: a probe would hold no key to present, and none is skipped at run time.
+fn probe_targets(seat: &SeatMemberSet, catalog: Option<&CatalogSeat>) -> Vec<ProbeTarget> {
+    // RED SEAM (phase B red commit): the probe set is not yet assembled by source.
+    let _ = catalog;
+    let callers: Vec<busbar_kernel_egress::ports::DestinationId> = Vec::new();
     let mut targets: Vec<_> = seat
         .member_sets
         .values()
         .flat_map(|walked| {
-            walked.members().iter().map(|member| ProbeTarget {
-                destination: member.destination,
-                member_set: walked.name.as_str().to_owned(),
-                qualified_member: member.name.as_str().to_owned(),
-            })
+            walked
+                .members()
+                .iter()
+                .filter(|member| !callers.contains(&member.destination))
+                .map(|member| ProbeTarget {
+                    destination: member.destination,
+                    member_set: walked.name.as_str().to_owned(),
+                    qualified_member: member.name.as_str().to_owned(),
+                })
         })
         .collect();
     targets.sort_by(|a, b| {
@@ -1807,7 +1809,8 @@ fn egress_of(
             busbar_kernel::config::limits::default_request_body_max_bytes(),
             |l| l.request_body_max_bytes,
         ),
-        passthrough_admitted: admits_passthrough(catalog),
+        caller_fields: caller_fields_of(catalog),
+        caller_refusals: Default::default(),
     })
 }
 
@@ -1833,7 +1836,7 @@ fn probes_of(
         ),
         |l| (l.default_probe_interval_secs, l.default_probe_timeout_secs),
     );
-    let members = probe_targets(seat);
+    let members = probe_targets(seat, catalog);
     let schedule = Arc::new(ProbeSchedule::new(members.len()));
     let probers: Vec<ProbeMember> = members
         .iter()

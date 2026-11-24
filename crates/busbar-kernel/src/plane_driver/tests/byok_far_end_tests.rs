@@ -1,45 +1,55 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! BYOK-MODEL, PHASE B ONLY (the far end). These tests are RED until phase B: the far end still refuses
-//! every Caller-source attempt on a native binding (SEC-01's request-path shape, `far_end.rs`, owned by
-//! phase B) and passes no admitted head to the one resolution point. Phase B makes them green by lending
-//! the unit's admitted head to `NativeBinding::credential` (and filling [`with_admitted_head`]), deleting
-//! the request-path passthrough flags. Not `#[ignore]`d on purpose; phase B owns this file.
+//! BYOK-MODEL, PHASE B (the far end): a Caller-source member is lent exactly the value of the carrier
+//! assembly fixed, read from the unit's admitted head at the one resolution point (`NativeBinding::credential`),
+//! once per attempt; nothing else on the request path asks "is this passthrough". Rules 5-8 at use, the breaker
+//! table's owner column (rule 6), the 401 naming the carrier (rule 7), the refusal counted always and audited
+//! rate-limited (rule 8), every declared caller carrier withheld from the plane (INTERFACE-MOVE row 15 (b)).
 //!
-//! Also owed by phase B (no API exists for them in phase A): a caller without `allow_caller_credential`
-//! refused before the head is read (rule 3, at the walk); the 401-class refusal with its published code,
-//! one sentence naming the carrier, no Retry-After, nothing charged (rule 7); the breaker row "Caller
-//! source + upstream auth refusal = not a member fault" and no probe assembled (rule 6); usage and audit
-//! rows with source=caller and a keyed fingerprint (rule 8).
+//! Elsewhere: a caller without `allow_caller_credential` is refused at admission, before any head is read
+//! (`caller_source_tests::rule3_*`, and the walk kind `request_admission::caller_grant_kinds`); probes are not assembled for a Caller-source member
+//! (`busbar/src/root/tests/plane_seats.rs`, `a_caller_source_member_is_not_assembled_into_the_probe_set`).
 
 use super::*;
+use crate::auth_bindings::caller_source::AdmittedHead;
 use crate::auth_bindings::native::{
     NativeBinding, NativeBindingSpec, NativeRouteBindings, SelectedCredential, SelectedRouteKey,
 };
 use crate::auth_bindings::native_tests::NativePort;
 use crate::custody::{CredCache, CredPolicy};
+use crate::plane_driver::far_end::AttemptCredential;
+use crate::plane_driver::FarEnd;
+use crate::refusal::RefusalMap;
+use busbar_kernel_breaker::classify::CredentialOwner;
 
-/// PHASE B: the unit carries its admitted head to the far end. Phase A has no such field: this returns
-/// `route` unchanged, so the tests below are red.
-fn with_admitted_head(route: UnitRoute, _head: &http::HeaderMap) -> UnitRoute {
-    route
+/// The Busbar key the gate consumed (on `authorization`) and the caller's own provider key (on the declared
+/// carrier `x-api-key`).
+const BUSBAR_KEY: &str = "bbk_busbar-virtual-key";
+const PROVIDER_KEY: &str = "sk-provider-own-key";
+
+/// The unit carries its admitted head's caller-carrier lines to the far end.
+fn with_admitted_head(route: UnitRoute, head: &http::HeaderMap) -> UnitRoute {
+    UnitRoute {
+        admitted: Some(AdmittedHead::new(head.clone())),
+        ..route
+    }
 }
 
 fn admitted() -> http::HeaderMap {
     let mut head = http::HeaderMap::new();
     head.insert(
         http::header::AUTHORIZATION,
-        http::HeaderValue::from_static("Bearer bbk_busbar-virtual-key"),
+        http::HeaderValue::from_str(&format!("Bearer {BUSBAR_KEY}")).unwrap(),
     );
     head.insert(
         http::HeaderName::from_static("x-api-key"),
-        http::HeaderValue::from_static("sk-provider-own-key"),
+        http::HeaderValue::from_static(PROVIDER_KEY),
     );
     head
 }
 
-/// A Caller source on `x-api-key`, as assembly fixes it under a `keys` chain.
+/// A Caller source on `x-api-key`, as assembly fixes it under a `keys` chain reading `authorization`.
 fn caller_source() -> crate::auth_bindings::caller_source::UpstreamCredentialSource {
     crate::auth_bindings::caller_source::UpstreamCredentialSource::Caller(
         crate::auth_bindings::caller_source::choose_carrier(
@@ -63,75 +73,94 @@ fn caller_source() -> crate::auth_bindings::caller_source::UpstreamCredentialSou
     )
 }
 
-/// `rig`'s destinations bound to Caller-source native bindings (one port each), members marked as the
-/// seat marks a Caller-source member.
-fn caller_rig(answers: &[(&'static str, Script)]) -> (Rig, Vec<Arc<NativePort>>) {
-    let mut rig = rig(answers, OnExhausted::Status503, None);
-    rig.table.secured.store(true, Ordering::SeqCst);
-    rig.egress
-        .member_sets
-        .get_mut(POOL)
-        .unwrap()
-        .edit_members(|members| members.iter_mut().for_each(|m| m.passthrough = true));
-    rig.egress.passthrough_admitted = true;
+/// The Caller-source native binding of member `m<index>` of pool `p` at destination `index + 1`, over its own
+/// port (a per-request style declaring FB_PASSTHROUGH, as `bind_caller`'s keyless instance is).
+pub(crate) fn caller_binding(index: usize) -> (AuthBinding, Arc<NativePort>) {
     let cache = Arc::new(CredCache::new(
         CredPolicy::DEFAULT,
         |_, _| crate::retry::Retry::Stop,
         |_, _| {},
     ));
+    let port = Arc::new(NativePort {
+        bearer: true,
+        passthrough: true,
+        ..NativePort::default()
+    });
+    let destination = DestinationId::new(index as u64 + 1);
+    let name = format!("m{index}");
+    let binding = Arc::new(
+        NativeBinding::new(
+            NativeBindingSpec {
+                key: SelectedRouteKey {
+                    plane: "plane".into(),
+                    member_set: POOL.into(),
+                    member: name.clone().into(),
+                },
+                destination,
+                upstream: "provider".into(),
+                auth_instance: 31,
+                credential_namespace: index as u64 + 1,
+                style_flags: busbar_plugin_abi::auth::STYLE_PER_REQUEST,
+                source: caller_source(),
+                cache_max_s: None,
+            },
+            port.clone(),
+            cache,
+        )
+        .unwrap(),
+    );
+    let rows = NativeRouteBindings::new([(
+        POOL.into(),
+        name.into(),
+        destination,
+        SelectedCredential::Required(binding),
+    )])
+    .unwrap();
+    (AuthBinding::Native(rows), port)
+}
+
+/// The admitted head a Caller-source unit carries (the caller's provider key on `x-api-key`).
+pub(crate) fn admitted_route(route: UnitRoute) -> UnitRoute {
+    with_admitted_head(route, &admitted())
+}
+
+/// `rig`'s destinations bound to Caller-source native bindings (one port each), as the seat assembles a
+/// Caller-source member set: nothing on the member says "passthrough"; the seat captures `x-api-key`.
+fn caller_rig(answers: &[(&'static str, Script)]) -> (Rig, Vec<Arc<NativePort>>) {
+    let mut rig = rig(answers, OnExhausted::Status503, None);
+    rig.table.secured.store(true, Ordering::SeqCst);
+    rig.egress.caller_fields = Some(Arc::from([Box::<str>::from("x-api-key")]));
     let mut ports = Vec::new();
     for index in 0..answers.len() {
-        let port = Arc::new(NativePort {
-            bearer: true,
-            passthrough: true,
-            ..NativePort::default()
-        });
-        let destination = DestinationId::new(index as u64 + 1);
-        let name = format!("m{index}");
-        let binding = Arc::new(
-            NativeBinding::new(
-                NativeBindingSpec {
-                    key: SelectedRouteKey {
-                        plane: "plane".into(),
-                        member_set: "p".into(),
-                        member: name.clone().into(),
-                    },
-                    destination,
-                    upstream: "provider".into(),
-                    auth_instance: 31,
-                    credential_namespace: index as u64 + 1,
-                    style_flags: busbar_plugin_abi::auth::STYLE_PER_REQUEST,
-                    source: caller_source(),
-                    cache_max_s: None,
-                },
-                port.clone(),
-                Arc::clone(&cache),
-            )
-            .unwrap(),
-        );
-        rig.egress.routes.get_mut(&destination).unwrap().auth = Some(AuthBinding::Native(
-            NativeRouteBindings::new([(
-                "p".into(),
-                name.into(),
-                destination,
-                SelectedCredential::Required(binding),
-            )])
-            .unwrap(),
-        ));
+        let (binding, port) = caller_binding(index);
+        rig.egress
+            .routes
+            .get_mut(&DestinationId::new(index as u64 + 1))
+            .unwrap()
+            .auth = Some(binding);
         ports.push(port);
     }
     (rig, ports)
 }
 
-/// PHASE B (rule 5): a Caller-source member is sent, lent exactly the value of the carrier assembly fixed,
-/// read from the admitted head at the one resolution point; the Busbar key in `authorization` (the gate's
-/// carrier) is never lent and never reaches the upstream.
+fn contains(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|w| w == needle.as_bytes())
+}
+
+/// Rule 5, and the owed "Busbar key in Authorization + provider key on the declared carrier: served, Busbar
+/// key never upstream": the Caller-source attempt is sent, lent exactly the fixed carrier's value; the plane is
+/// told the attempt is caller-owned; no byte of the Busbar key reaches the far end.
 #[tokio::test]
 async fn phase_b_a_caller_source_member_is_sent_with_the_fixed_carrier_value_only() {
     let (rig, ports) = caller_rig(&[("a.test", Script::Answer(200, None, vec![b"ok"]))]);
     let t = token();
     let far = rig.egress.unit(with_admitted_head(route(), &admitted()));
-    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    let Pick::Member { caller_owned, .. } = far.member(&t, 1).await else {
+        panic!("a member")
+    };
+    assert!(caller_owned, "TGT_CALLER_OWNED is read from the source");
     assert!(
         far.send(&t, request()).await,
         "the Caller-source attempt is sent"
@@ -139,12 +168,24 @@ async fn phase_b_a_caller_source_member_is_sent_with_the_fixed_carrier_value_onl
     let _ = drain(&far, &t).await;
     assert_eq!(
         *ports[0].lent.lock().unwrap(),
-        vec![vec![b"sk-provider-own-key".to_vec()]]
+        vec![vec![PROVIDER_KEY.as_bytes().to_vec()]]
     );
+    let opened = rig.table.opened.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1, "dialled once");
+    let (target, head, body, _) = &opened[0];
+    assert!(!target.contains(BUSBAR_KEY));
+    assert!(!contains(body, BUSBAR_KEY));
+    for (name, value) in head {
+        assert!(
+            !contains(value, BUSBAR_KEY),
+            "the Busbar key reached the far end in `{name}`"
+        );
+    }
 }
 
-/// PHASE B (rule 4 at use): failover inside a one-provider Caller set reads and lends the key once per
-/// attempt, to the same provider; nothing is cached across attempts.
+/// Rule 4 at use and CORE-SIZE C11 T4: failover inside a one-provider Caller set reads and lends the key once
+/// per attempt, to the same provider; the credential form is resolved once per attempt (one port call per
+/// attempt, its result used for the dial); nothing is cached across attempts.
 #[tokio::test]
 async fn phase_b_failover_inside_a_one_provider_caller_set_lends_the_key_once_per_attempt() {
     let (rig, ports) = caller_rig(&[
@@ -161,7 +202,400 @@ async fn phase_b_failover_inside_a_one_provider_caller_set_lends_the_key_once_pe
     for port in ports {
         assert_eq!(
             *port.lent.lock().unwrap(),
-            vec![vec![b"sk-provider-own-key".to_vec()]]
+            vec![vec![PROVIDER_KEY.as_bytes().to_vec()]]
         );
+        assert_eq!(
+            port.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "one resolution per attempt"
+        );
+    }
+    assert_eq!(rig.table.opened.lock().unwrap().len(), 2, "one dial each");
+}
+
+/// Rule 7: no key on the carrier (absent, empty, only on the gate's carrier, or no admitted head at all): the
+/// attempt has no credential, nothing is called or dialled, the walk names the carrier for its 401, states no
+/// Retry-After and charges nothing to the member; the refusal is counted.
+#[tokio::test]
+async fn phase_b_no_key_on_the_carrier_is_refused_401_naming_the_carrier() {
+    let mut only_gate = http::HeaderMap::new();
+    only_gate.insert(
+        http::header::AUTHORIZATION,
+        http::HeaderValue::from_static("Bearer sk-on-the-gate-carrier"),
+    );
+    let mut empty = http::HeaderMap::new();
+    empty.insert(
+        http::HeaderName::from_static("x-api-key"),
+        http::HeaderValue::from_static(""),
+    );
+    for (case, head) in [
+        ("absent", Some(http::HeaderMap::new())),
+        ("empty", Some(empty)),
+        ("only on the gate's carrier", Some(only_gate)),
+        ("no admitted head", None),
+    ] {
+        let (rig, ports) = caller_rig(&[("a.test", Script::Answer(200, None, vec![b"ok"]))]);
+        let t = token();
+        let unit = match &head {
+            Some(head) => with_admitted_head(route(), head),
+            None => route(),
+        };
+        let far = rig.egress.unit(unit);
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        assert!(!far.send(&t, request()).await, "{case}: nothing is sent");
+        assert_eq!(
+            far.caller_carrier(&t).as_deref(),
+            Some("x-api-key"),
+            "{case}: the walk names the carrier"
+        );
+        assert!(
+            far.credential_refused(&t),
+            "{case}: no Retry-After is stated for it"
+        );
+        assert_eq!(ports[0].calls.load(Ordering::SeqCst), 0, "{case}");
+        assert!(rig.table.opened.lock().unwrap().is_empty(), "{case}");
+        assert!(
+            rig.book.observed.lock().unwrap().is_empty(),
+            "{case}: nothing is charged to the member"
+        );
+    }
+    let text = crate::cold::far_end::caller_key_refusal_text("x-api-key");
+    assert!(
+        text.contains("`x-api-key`") && text.contains("BUSBAR-4060"),
+        "{text}"
+    );
+    assert_eq!(
+        crate::refusal::CoreRefusals::default()
+            .for_core(0, busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED)
+            .status,
+        401
+    );
+}
+
+/// Rule 8: every refusal is counted; the seat's atomic latch lets one audit row (and its WARN line) through
+/// per minute, naming the repeats it counted since; a new minute writes the next.
+#[test]
+fn phase_b_a_caller_refusal_is_counted_always_and_audited_once_a_minute_with_its_repeats() {
+    // The recorder and the WARN capture of the deleted passthrough_lock_tests, kept here.
+    const MINUTE: u64 = 60_000_000_000;
+    let counted = MetricCount::default();
+    let _recording = metrics::set_default_local_recorder(&counted);
+    let lines = LogLines::default();
+    let writer = lines.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .finish(),
+    );
+    let refusals = crate::plane_driver::CallerRefusals::default();
+    let refuse = |at: u64| {
+        crate::cold::far_end::caller_credential_refused(
+            &refusals,
+            "byok-rule8-set",
+            "byok-rule8-provider",
+            "x-api-key",
+            at,
+        );
+    };
+    for at in [5, 6, 7] {
+        refuse(at);
+    }
+    assert_eq!(
+        counted.get("busbar_caller_credential_refused_total{}"),
+        3,
+        "every refusal is counted"
+    );
+    assert_eq!(
+        lines.carrying("egress.caller_credential_refused"),
+        1,
+        "one row in the minute"
+    );
+    refuse(MINUTE + 5);
+    assert_eq!(counted.get("busbar_caller_credential_refused_total{}"), 4);
+    assert_eq!(
+        lines.carrying("egress.caller_credential_refused"),
+        2,
+        "the next minute's row"
+    );
+    assert_eq!(lines.carrying("repeats=2"), 1, "the row counts the repeats");
+    assert_eq!(
+        lines.carrying(PROVIDER_KEY) + lines.carrying(BUSBAR_KEY),
+        0,
+        "no row or line carries a key"
+    );
+}
+
+/// Rule 6: the upstream refusing the caller's own key (401) is the caller's fault by the breaker table's owner
+/// column: relayed to the plane as it came, and the member is never charged a hard-down. The control: the same
+/// answer on the member's own configured credential is a hard-down.
+#[tokio::test]
+async fn phase_b_a_caller_source_401_is_the_callers_fault_never_a_member_hard_down() {
+    let (rig, _) = caller_rig(&[("a.test", Script::Answer(401, None, vec![b"your key"]))]);
+    let t = token();
+    let far = rig.egress.unit(with_admitted_head(route(), &admitted()));
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(far.send(&t, request()).await);
+    let p = far.next(&t).await.expect("a piece");
+    assert!(!p.fail_over, "{p:?}");
+    assert_eq!(p.status, Some((401, 2)));
+    assert_eq!(p.bytes, b"your key");
+    far.judged(&t, FAULT_HARD);
+    drop(far);
+    let observed = rig.book.observed.lock().unwrap().clone();
+    assert!(
+        observed
+            .iter()
+            .all(|(_, outcome)| *outcome == Outcome::RecordNothing),
+        "the caller's own rejected key records nothing against the member: {observed:?}"
+    );
+
+    let control = rig_control_401().await;
+    assert!(
+        control
+            .iter()
+            .any(|(_, outcome)| *outcome == Outcome::HardDown),
+        "control: the member's own refused credential is a hard-down: {control:?}"
+    );
+}
+
+async fn rig_control_401() -> Vec<(DestinationId, Outcome)> {
+    let r = rig(
+        &[("a.test", Script::Answer(401, None, vec![b"no"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(far.send(&t, request()).await);
+    let _ = far.next(&t).await;
+    far.judged(&t, FAULT_HARD);
+    drop(far);
+    let observed = r.book.observed.lock().unwrap().clone();
+    observed
+}
+
+/// The breaker table's row itself: (Caller, 401/403 hard) reads as the caller's fault; every other row as stated.
+#[test]
+fn phase_b_the_breaker_table_owner_column() {
+    use busbar_kernel_breaker::classify::{owned_fault, CredentialOwner};
+    assert_eq!(
+        owned_fault(Some(WireFault::Hard), CredentialOwner::Caller),
+        Some(WireFault::Caller)
+    );
+    assert_eq!(
+        owned_fault(Some(WireFault::Hard), CredentialOwner::Operator),
+        Some(WireFault::Hard)
+    );
+    for fault in [
+        None,
+        Some(WireFault::Transient),
+        Some(WireFault::RateLimit),
+        Some(WireFault::Caller),
+        Some(WireFault::Healthy),
+    ] {
+        assert_eq!(owned_fault(fault, CredentialOwner::Caller), fault);
+    }
+}
+
+/// INTERFACE-MOVE row 15 (b): EVERY caller carrier a plane declares, chosen or not, is withheld from the head
+/// the plane is lent (so from every upstream request the plane builds); the admitted head the one resolution
+/// point reads keeps them, as the head held them.
+#[test]
+fn phase_b_every_declared_caller_carrier_is_withheld_from_the_plane() {
+    use crate::plane_driver::port::{HttpHead, HttpIn};
+    crate::plane_driver::port::declare_carriers(["x-byok-chosen", "x-byok-unchosen"]);
+    let mut headers = http::HeaderMap::new();
+    for (name, value) in [
+        ("x-byok-chosen", "sk-chosen"),
+        ("X-BYOK-UNCHOSEN", "sk-unchosen"),
+        ("x-byok-chosen", "sk-duplicate"),
+        ("content-type", "application/json"),
+    ] {
+        headers.append(
+            http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            http::HeaderValue::from_static(value),
+        );
+    }
+    let http = HttpIn::new(
+        HttpHead::Parts {
+            method: "POST",
+            uri: http::Uri::from_static("/v1/chat"),
+            headers,
+        },
+        bytes::Bytes::new(),
+        1,
+    );
+    let mut lent = Vec::new();
+    http.each_header(|name, value| lent.push((name.to_owned(), value.to_vec())));
+    assert_eq!(
+        lent,
+        vec![("content-type".to_owned(), b"application/json".to_vec())],
+        "no declared caller carrier is lent to the plane"
+    );
+    let captured = http.caller_lines(&[Box::from("x-byok-chosen")]);
+    assert_eq!(
+        captured
+            .get_all("x-byok-chosen")
+            .iter()
+            .map(|v| v.as_bytes().to_vec())
+            .collect::<Vec<_>>(),
+        vec![b"sk-chosen".to_vec(), b"sk-duplicate".to_vec()],
+        "the chosen carrier's lines, in order, duplicates kept"
+    );
+    assert!(captured.get("x-byok-unchosen").is_none());
+    assert!(captured.get("content-type").is_none());
+}
+
+/// Owed: doubled spaces and duplicate carrier lines have one defined reading (the gate's grammar): the first
+/// line of the carrier, its value whole on a non-`authorization` field, the bearer token on `authorization`
+/// past any run of spaces; a second line is never forwarded by accident.
+#[tokio::test]
+async fn phase_b_duplicate_lines_and_doubled_spaces_have_one_reading() {
+    let mut head = http::HeaderMap::new();
+    head.append(
+        http::header::AUTHORIZATION,
+        http::HeaderValue::from_str(&format!("Bearer  {BUSBAR_KEY}")).unwrap(),
+    );
+    head.append(
+        http::HeaderName::from_static("x-api-key"),
+        http::HeaderValue::from_static("sk-first"),
+    );
+    head.append(
+        http::HeaderName::from_static("x-api-key"),
+        http::HeaderValue::from_static("sk-second"),
+    );
+    let (rig, ports) = caller_rig(&[("a.test", Script::Answer(200, None, vec![b"ok"]))]);
+    let t = token();
+    let far = rig.egress.unit(with_admitted_head(route(), &head));
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(far.send(&t, request()).await);
+    let _ = drain(&far, &t).await;
+    assert_eq!(
+        *ports[0].lent.lock().unwrap(),
+        vec![vec![b"sk-first".to_vec()]],
+        "the first line, never the second, never the doubled-space Busbar key"
+    );
+}
+
+/// The unit's admitted head never prints: its `Debug` states presence only.
+#[test]
+fn phase_b_the_admitted_head_never_prints() {
+    let route = with_admitted_head(route(), &admitted());
+    let printed = format!("{route:?}");
+    assert!(
+        !printed.contains(PROVIDER_KEY) && !printed.contains(BUSBAR_KEY),
+        "{printed}"
+    );
+}
+
+/// The attempt's owner is read from its source: a Caller-source native row and a caller-mode binding are the
+/// caller's; a configured binding and an Operator row are the operator's.
+#[test]
+fn phase_b_the_attempt_owner_is_read_from_its_source() {
+    let (binding, _) = caller_binding(0);
+    let member = Member::new(DestinationId::new(1), "m0", 1);
+    let credential = AttemptCredential::of(Some(&binding), POOL, &member);
+    assert_eq!(credential.owner(Some(&binding)), CredentialOwner::Caller);
+    let r = rig(
+        &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    let configured = r.egress.routes[&DestinationId::new(1)].auth.clone();
+    let credential = AttemptCredential::of(configured.as_ref(), POOL, &member);
+    assert_eq!(
+        credential.owner(configured.as_ref()),
+        CredentialOwner::Operator
+    );
+}
+
+/// A recorder counting every counter series it is handed, keyed `name{label=value,..}`.
+#[derive(Default)]
+struct MetricCount(Mutex<std::collections::BTreeMap<String, Arc<AtomicU64>>>);
+
+impl MetricCount {
+    fn get(&self, series: &str) -> u64 {
+        self.0
+            .lock()
+            .unwrap()
+            .get(series)
+            .map_or(0, |n| n.load(Ordering::Relaxed))
+    }
+}
+
+impl metrics::Recorder for MetricCount {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let labels = key
+            .labels()
+            .map(|l| format!("{}={}", l.key(), l.value()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let cell = Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(format!("{}{{{labels}}}", key.name()))
+                .or_default(),
+        );
+        metrics::Counter::from_arc(cell)
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// The WARN lines written while it is the thread's subscriber.
+#[derive(Clone, Default)]
+struct LogLines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogLines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogLines {
+    /// How many written lines carry `needle`.
+    fn carrying(&self, needle: &str) -> usize {
+        String::from_utf8_lossy(&self.0.lock().unwrap())
+            .lines()
+            .filter(|line| line.contains(needle))
+            .count()
     }
 }

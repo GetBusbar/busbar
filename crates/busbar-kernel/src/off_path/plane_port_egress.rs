@@ -269,20 +269,31 @@ pub fn upstream_targets(
 /// operator's admin action (`PortUpstream::operator_walk`), never a customer's request.
 impl crate::plane_driver::port_egress::PortEgress {
     /// Whether `named` (an operator name) is a member of this instance's member set an operator may
-    /// reach: one that does not relay a caller's own credential. An operator egress has no caller,
-    /// and busbar never substitutes its own credential for one.
+    /// reach: one whose credential source is not the caller's (read off its selected native row, off the
+    /// request path). An operator egress has no caller, and busbar never substitutes its own credential for
+    /// one; a Caller-source member reached anyway holds no admitted head and presents nothing.
     pub(crate) fn operator_reachable(&self, named: &str) -> bool {
-        self.egress.member_sets.get(self.member_set.as_str()).is_some_and(|set| {
-            set.members().iter().any(|member| {
-                crate::plane_driver::port_egress::operator_name(member.name.as_bytes()) == named.as_bytes()
-                    && !member.passthrough
-                    && !matches!(
-                        self.egress
-                            .routes
-                            .get(&member.destination)
-                            .and_then(|route| route.auth.as_ref()),
-                        Some(crate::plane_driver::AuthBinding::Configured(binding)) if binding.passthrough
+        use crate::auth_bindings::native::SelectedCredential;
+        let set = self.member_set.as_str();
+        let callers = |member: &busbar_kernel_egress::Member| {
+            matches!(
+                self.egress
+                    .routes
+                    .get(&member.destination)
+                    .and_then(|route| route.auth.as_ref()),
+                Some(crate::plane_driver::AuthBinding::Native(rows))
+                    if matches!(
+                        rows.select(set, member.name.as_str(), member.destination),
+                        Ok(SelectedCredential::Required(native))
+                            if native.owner() == busbar_kernel_breaker::classify::CredentialOwner::Caller
                     )
+            )
+        };
+        self.egress.member_sets.get(set).is_some_and(|walked| {
+            walked.members().iter().any(|member| {
+                crate::plane_driver::port_egress::operator_name(member.name.as_bytes())
+                    == named.as_bytes()
+                    && !callers(member)
             })
         })
     }

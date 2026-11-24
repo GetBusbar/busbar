@@ -458,8 +458,9 @@ pub fn usage_tap_fault(protocol: &str, reason: &'static str) {
 
 pub const ADMISSION_DENIED_TOTAL: &str = "busbar_admission_denied_total";
 
-/// SEC-01: passthrough attempts refused at use, by the lock that refused them (`plane`, `credential`).
-pub const PASSTHROUGH_REFUSED_TOTAL: &str = "busbar_passthrough_refused_total";
+/// BYOK-MODEL rule 8: Caller-source attempts refused before dialling because the caller presented no key on the
+/// carrier (counted always; audited rate-limited).
+pub const CALLER_CREDENTIAL_REFUSED_TOTAL: &str = "busbar_caller_credential_refused_total";
 
 pub const METERING_PENDING_COALESCED_TOTAL: &str = "busbar_metering_pending_coalesced_total";
 

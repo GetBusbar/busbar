@@ -156,8 +156,6 @@ pub struct PlaneReqCtx {
 
     pub principal: Option<busbar_contract::auth::AuthPrincipal>,
 
-    pub caller_credential: Option<crate::auth::CallerCredential>,
-
     pub ticket: Option<Vec<u8>>,
 
     pub host_ticket_admission: Option<crate::host_services::HostTicketAdmission>,

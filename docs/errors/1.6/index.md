@@ -170,7 +170,7 @@ The thousands digit is the area.
 | [BUSBAR-4008](/docs/1.6/errors/BUSBAR-4008/) | Admin auth offload saturated (permit not acquired; request denied fail-closed) | 1.6.0 |
 | [BUSBAR-4009](/docs/1.6/errors/BUSBAR-4009/) | Admin auth chain did not complete in time (request denied fail-closed) | 1.6.0 |
 | [BUSBAR-4010](/docs/1.6/errors/BUSBAR-4010/) | Admin request forbidden (audit record suppressed this window) | 1.6.0 |
-| [BUSBAR-4011](/docs/1.6/errors/BUSBAR-4011/) | auth.chain names `keys` alongside upstream_credentials: passthrough | 1.6.0 |
+| [BUSBAR-4011](/docs/1.6/errors/BUSBAR-4011/) | auth.chain names `keys` alongside upstream_credentials: passthrough *(retired)* | 1.6.0 |
 | [BUSBAR-4012](/docs/1.6/errors/BUSBAR-4012/) | Token-exchange refused an unsafe self-serve subject | 1.6.0 |
 | [BUSBAR-4013](/docs/1.6/errors/BUSBAR-4013/) | Egress API key contains invalid header bytes (auth header omitted) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4014](/docs/1.6/errors/BUSBAR-4014/) | Minted egress credential contains invalid header bytes (auth header omitted) — RETIRED *(retired)* | 1.6.0 |
@@ -217,6 +217,7 @@ The thousands digit is the area.
 | [BUSBAR-4057](/docs/1.6/errors/BUSBAR-4057/) | Delegated mint refused: the token would be too large | 1.6.0 |
 | [BUSBAR-4058](/docs/1.6/errors/BUSBAR-4058/) | Delegated credential refused: no delegate signer | 1.6.0 |
 | [BUSBAR-4059](/docs/1.6/errors/BUSBAR-4059/) | Delegated token revoke refused: the store is unavailable | 1.6.0 |
+| [BUSBAR-4060](/docs/1.6/errors/BUSBAR-4060/) | A caller brought no upstream key on its passthrough carrier | 1.6.0 |
 
 ## 5xxx: Proxy & routing
 
