@@ -1302,6 +1302,415 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
     assert_eq!(super::money_lane(&registration), "fixture-member");
 }
 
+/// The plane instance of the unpriced-walk fixture: its own name, so its catalog binding is its own.
+const PRICED_SEAT: &str = "fwdgap4seat";
+
+/// A far end scoped to the request's resolved walk (the walk key its receipt names), whose picks
+/// are scripted; it counts the picks it is asked for and records every request it is sent.
+struct PricedFar {
+    scope: Option<busbar_contract::kept::Text>,
+    picks: Mutex<VecDeque<Pick>>,
+    asked: AtomicUsize,
+    sent: Mutex<Vec<OutboundRequest>>,
+}
+
+impl FarEnd for PricedFar {
+    fn scope(&self, _: &Pass<Route>) -> Option<crate::plane_driver::RoutedScope> {
+        self.scope
+            .clone()
+            .map(|member_set| crate::plane_driver::RoutedScope {
+                member_set,
+                container: busbar_contract::kept::Text::EMPTY,
+            })
+    }
+
+    async fn member(&self, _: &Pass<Route>, _: u32) -> Pick {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        self.picks.lock().unwrap().pop_front().unwrap_or_else(spent)
+    }
+
+    async fn send(&self, _: &Pass<Route>, request: OutboundRequest) -> bool {
+        self.sent.lock().unwrap().push(request);
+        false
+    }
+
+    async fn next(&self, _: &Pass<Route>) -> Option<FarPiece> {
+        None
+    }
+
+    async fn write(&self, _: &Pass<Route>, _: OutboundRequest) -> bool {
+        false
+    }
+}
+
+/// The plane's request answer: it declares no usage, so its request is an ordinary (not selected) one.
+struct Declares;
+impl crate::plane_driver::port_session::Calls for Declares {
+    type Session = ();
+    fn request(
+        &self,
+        _: &busbar_ports::plane::PlaneIn<'_>,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        Ok(())
+    }
+    fn piece(
+        &self,
+        _: &mut (),
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        unreachable!()
+    }
+    fn rewrite(
+        &self,
+        _: &mut (),
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        unreachable!()
+    }
+    fn end(
+        &self,
+        _: (),
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        Ok(())
+    }
+    fn probe(
+        &self,
+        _: &busbar_ports::plane::TargetIn<'_>,
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        unreachable!()
+    }
+    fn render(
+        &self,
+        _: &busbar_ports::plane::PlaneIn<'_>,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        unreachable!()
+    }
+    fn upstream(
+        &self,
+        _: &mut (),
+        _: &busbar_ports::plane::TargetIn<'_>,
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        unreachable!()
+    }
+}
+
+/// The request's invocation, and nothing it may emit before it is admitted.
+struct Invoked(crate::host_services::InvocationContext);
+impl crate::plane_driver::port_session::Effects for Invoked {
+    fn invocation(&self) -> Option<&crate::host_services::InvocationContext> {
+        Some(&self.0)
+    }
+    fn emit(&self, _: u64, _: &[u8]) {
+        panic!("a request that is not admitted emits nothing")
+    }
+}
+
+struct NoNest;
+impl crate::host_services::NestRoute for NoNest {
+    fn nest(
+        &self,
+        _: crate::host_services::InvocationContext,
+        _: crate::host_services::Nest,
+        _: crate::host_services::NestDone,
+    ) {
+        panic!("the unpriced-walk request nests no child")
+    }
+}
+
+struct Posted;
+impl crate::plane_driver::EndPost for Posted {
+    fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
+}
+
+/// The seat's catalog (`crate::tests::pools_grammar`): one member `m`, the walk a FORWARD naming
+/// `m` resolves to.
+fn priced_seat_routes() -> crate::plane_driver::request_admission::RequestRoutes {
+    use crate::config::{self, providers};
+    use std::sync::Arc;
+    crate::tests::bind_llm_plane_as(PRICED_SEAT);
+    let grammar = crate::tests::pools_grammar(PRICED_SEAT);
+    let definitions = providers::catalog_from_str(
+        "provider:\n  protocol: wire\n  base_url: https://upstream.example\n",
+        &grammar,
+    )
+    .unwrap();
+    let deployment = config::deploy_from_yaml_str(
+        "providers:\n  provider: {api_key: none}\npools:\n  models:\n    m:\n      provider: provider\n      upstream_model: wire-m\n  p: {members: [m]}\n",
+        &grammar,
+    )
+    .unwrap();
+    let mut resolved = config::resolve_with_provider_planes(
+        &deployment,
+        &definitions,
+        &[crate::tests::pools_plane(PRICED_SEAT, &["wire"])],
+    )
+    .unwrap();
+    crate::plane_driver::request_admission::RequestRoutes::new(
+        PRICED_SEAT,
+        Some(Arc::from("pool")),
+        Some(Arc::new(resolved.catalogs.remove(PRICED_SEAT).unwrap())),
+        None,
+    )
+    .unwrap()
+}
+
+/// One request on [`PRICED_SEAT`] (unit `unit`), admitted for real on its own egress walk as the
+/// production path admits it: its walk resolved and its money asked of the real [`PlaneMoney`]
+/// over a real `GovState`, under a rate card that prices the one lane `models<SEP>priced`. The walk
+/// is then asked for its first member over the plane's scripted `picks`. A `counted` unit's route
+/// charges no money unit. Answers the member the walk handed out to be dialled (if any), how many
+/// picks the far end was asked for, and how many requests it was sent.
+///
+/// [`PlaneMoney`]: crate::plane_driver::PlaneMoney
+async fn first_member_under_the_card(
+    unit: u64,
+    picks: Vec<Pick>,
+    counted: bool,
+) -> (Option<Candidate>, usize, usize) {
+    use crate::host_services::{InvocationContext, KernelServices, ServingGeneration};
+    use crate::plane_driver::port_admission::{AdmittedUnit, Pending};
+    use crate::plane_driver::port_session::Task;
+    use crate::plane_driver::request_admission::RequestAllocation;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    // The models plane's own card, composed under its plane as the configuration composes it
+    // (as `a_provider_model_is_billed_under_its_model_name_...` composes it): it prices `priced`.
+    let plane_card: BTreeMap<String, crate::config::RateEntryCfg> = [(
+        "priced".to_string(),
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 2000000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 8000000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 2000000),
+        ]),
+    )]
+    .into();
+    let card = busbar_kernel_ledger::cost::compose_plane_rate_cards(
+        None,
+        &BTreeMap::from([("models".to_string(), plane_card)]),
+    );
+    let groups = BTreeMap::from([(
+        "g".to_string(),
+        crate::config::groups::GroupCfg {
+            enabled: true,
+            ..Default::default()
+        },
+    )]);
+    let cost = Arc::new(crate::cost::CostBasis::resolve_parts(
+        card.as_ref(),
+        0,
+        &groups,
+    ));
+
+    let gov = Arc::new(
+        crate::governance::GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .expect("gov"),
+    );
+    let money = Arc::new(crate::plane_driver::PlaneMoney::new(
+        Arc::clone(&gov),
+        Arc::new(Posted),
+    ));
+    let key = Arc::new(busbar_contract::records::VirtualKey {
+        id: "unpriced-walk".into(),
+        generation_hash: "h:unpriced-walk".into(),
+        name: "unpriced-walk".into(),
+        enabled: true,
+        group: Some("g".into()),
+        allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::of(
+            "pool",
+            crate::plane_grants::grant::ALL_ITEMS,
+        )]),
+        revision: 1,
+        ..Default::default()
+    });
+    let core = Arc::new(KernelServices::new());
+    let caller = busbar_contract::services::Caller::for_test(
+        Arc::from(PRICED_SEAT),
+        busbar_contract::kinds::codes::KindCode::Plane,
+    );
+    let _lease = core.admit_native_invocation(&caller).unwrap();
+    assert!(core.units().pre_admitted_for(
+        unit,
+        &caller,
+        crate::host_units::UnitRecord {
+            principal: Some(key),
+            depth: 0,
+            delegate: None,
+        }
+    ));
+    let context = InvocationContext::new(
+        Arc::new(ServingGeneration::new(core, Arc::new(NoNest))),
+        caller,
+        unit,
+    )
+    .unwrap();
+
+    let allocation = RequestAllocation::new(context.clone(), cost, 100).unwrap();
+    let allocation = if counted {
+        allocation.counted()
+    } else {
+        allocation
+    };
+    let classes: Arc<[String]> = Arc::from(vec!["tokens".to_string()]);
+    // The listener's ordinary commit (`port_mount`): the real admission, its rollback, its unit.
+    let pending = Arc::new(Pending::new(
+        allocation,
+        Arc::new(priced_seat_routes()),
+        None,
+        move |receipt| {
+            let request = money
+                .admit_existing(
+                    receipt
+                        .begin()
+                        .expect("the walk's receipt begins its commit"),
+                    Arc::clone(&classes),
+                    crate::plane_driver::FeeRefund::CallerStatus,
+                )
+                .expect("the request's money is admitted");
+            let rollback = money
+                .admission_rollback(&request)
+                .expect("the admission's rollback is armed");
+            let unit = crate::plane_driver::port::Unit {
+                ctx: crate::teller::UnitCtx {
+                    call: busbar_contract::caps::CallId::UNBOUND,
+                    key: request.unit(),
+                    origin: busbar_contract::caps::OriginKind::Client,
+                    session: None,
+                    generation: crate::registry::Generation::FIRST,
+                    admin_listener: false,
+                    kernel_verb_only: false,
+                },
+                money: crate::plane_driver::port_money::PortMoney::new(
+                    money.clone(),
+                    classes,
+                    Arc::new(crate::plane_driver::CoreAudit),
+                ),
+                journal: None,
+            };
+            Ok(AdmittedUnit::ordinary(request, unit, rollback).expect("the unit is admitted"))
+        },
+    ));
+
+    // The request's own declaration, from the plane's actual request answer.
+    let calls = Declares;
+    let effects = Invoked(context.clone());
+    let declaration = {
+        let input = busbar_ports::plane::PlaneIn {
+            route: 1,
+            flags: 0,
+            auth: 0,
+            method: "POST",
+            path: "/",
+            query: "",
+            headers: &[],
+            identity: &[],
+            request_id: context.unit(),
+            carrier: 0,
+            work: "",
+            ticket_record: &[],
+        };
+        let (task, _) =
+            Task::begin(&calls, &input, &[], &effects).expect("the plane's request begins");
+        task.request_declaration()
+            .expect("the request states its declaration")
+    };
+
+    let tok = token();
+    let scripted = Mutex::new(Some(VecDeque::from(picks)));
+    let make = |_: &Wants, receipt: Option<&super::RequestMemberSetReceipt>| PricedFar {
+        scope: receipt
+            .and_then(|receipt| receipt.walk_key())
+            .map(|key| key.into()),
+        picks: Mutex::new(scripted.lock().unwrap().take().unwrap_or_default()),
+        asked: AtomicUsize::new(0),
+        sent: Mutex::new(Vec::new()),
+    };
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &tok, &target_for, &verify)
+        .pending(Arc::clone(&pending))
+        .expect("the walk is the request's own");
+    let wants = Wants {
+        member: Some("m".into()),
+        ..Wants::default()
+    };
+    let mut members = walk.members();
+    pending
+        .admit(Some(&mut members), Some(&wants), declaration)
+        .expect("the request is admitted on its walk");
+    assert!(
+        pending.admitted().is_some(),
+        "the walk below runs under a live admission"
+    );
+    let picked = members.next(&wants).await;
+    let far = walk
+        .far()
+        .expect("the admitted walk's far end was built from its receipt");
+    let asked = far.asked.load(Ordering::SeqCst);
+    let sent = far.sent.lock().unwrap().len();
+    (picked, asked, sent)
+}
+
+/// MONEY (#42, FWD-GAP-4): through the live walk, with the request's real admission attached
+/// (`EgressWalk::pending`), a member whose lane the rate card in force cannot price is never handed
+/// out to be dialled: the walk passes it over and hands out the next member, which the card prices;
+/// with only the unpriced member to pick, the walk ends with nothing dialled. A call is refused
+/// before it is served, never served as free. The control: a counted unit (its route charges no
+/// money unit) is priced at nothing, so the same unpriced member is walked as any other.
+#[tokio::test]
+async fn an_unpriced_member_is_skipped_by_the_walk_and_the_next_priced_member_is_dialled() {
+    let lane = |name: &str| format!("models{}{name}", crate::governance::PLANE_LANE_SEP);
+
+    let (picked, asked, sent) = first_member_under_the_card(
+        4_101,
+        vec![member(&lane("unpriced")), member(&lane("priced"))],
+        false,
+    )
+    .await;
+    assert_eq!(
+        picked.as_ref().map(super::money_lane),
+        Some(lane("priced").as_str()),
+        "the walk hands out the priced member, never the unpriced one before it"
+    );
+    assert_eq!(
+        asked, 2,
+        "the unpriced member was picked and passed over before the priced one was handed out"
+    );
+    assert_eq!(sent, 0, "nothing is sent while the walk chooses");
+
+    let (picked, asked, sent) =
+        first_member_under_the_card(4_102, vec![member(&lane("unpriced"))], false).await;
+    assert_eq!(
+        picked.as_ref().map(super::money_lane),
+        None,
+        "with only the unpriced member picked, the walk ends: nothing is dialled"
+    );
+    assert_eq!(asked, 2, "the unpriced member, then the pool's end");
+    assert_eq!(sent, 0, "nothing was dialled");
+
+    let (picked, _, _) =
+        first_member_under_the_card(4_103, vec![member(&lane("unpriced"))], true).await;
+    assert_eq!(
+        picked.as_ref().map(super::money_lane),
+        Some(lane("unpriced").as_str()),
+        "a counted unit is priced at nothing: no lane is unpriced for it"
+    );
+}
+
 /// OWED-095 P095-46 (PROOF-093-G rows 24/25): the per-attempt cap a pool member is staged with, as the
 /// native provider catalog resolves it (`off_path::plane_provider_catalog::add_member_set`; the root copies
 /// it onto the walked member, `root::plane_seats::extend_catalog`).
