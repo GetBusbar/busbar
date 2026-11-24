@@ -1783,6 +1783,9 @@ pub struct Described {
     pub items: Vec<(u16, Vec<u8>)>,
     pub schema: Option<Box<str>>,
     pub metrics: Vec<MetricInfo>,
+    /// INTERFACE-MOVE row 17: the D_ENDPOINT_PATH positions of `items`, decoded and judged once at admission
+    /// (`decode_described`) and kept; read through [`Described::endpoint_paths`].
+    pub endpoint_paths: Box<[busbar_ports::codec::endpoint_paths::EndpointPath]>,
 }
 
 impl Described {
@@ -1803,13 +1806,10 @@ impl Described {
     }
 
     /// INTERFACE-MOVE row 17 (row 13 folded in): the image's D_ENDPOINT_PATH positions in describe order, each with
-    /// its purpose (`fetch` | `browser-redirect`). Judged at admission (`decode_described`), so this read cannot
-    /// fail for an admitted image; read at check time only. A browser login reads its `browser-redirect` ones.
-    pub fn endpoint_paths(&self) -> Box<[busbar_ports::codec::endpoint_paths::EndpointPath]> {
-        busbar_ports::codec::endpoint_paths::decode_endpoint_paths(
-            self.items.iter().map(|(t, b)| (*t, b.as_slice())),
-        )
-        .unwrap_or_default()
+    /// its purpose (`fetch` | `browser-redirect`), as admission decoded and judged them once (`decode_described`);
+    /// never decoded again. Read at check time only. A browser login reads its `browser-redirect` ones.
+    pub fn endpoint_paths(&self) -> &[busbar_ports::codec::endpoint_paths::EndpointPath] {
+        &self.endpoint_paths
     }
 
     /// Exact describe texts, in image order. Admission validates D_UPSTREAM_PATH before exposing it.

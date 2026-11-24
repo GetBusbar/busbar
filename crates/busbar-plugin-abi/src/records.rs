@@ -114,14 +114,15 @@ pub const D_ERRORS: u16 = 0x004C;
 
     /// INTERFACE-MOVE row 17 (row 13 folded in): one config position whose operator-written value names a host,
     /// and what that host is for. Body: Pod EndpointPathRec (`purpose` one of `endpoint_purpose::*`, `_r` 0) + the
-    /// RFC 6901 JSON Pointer as tail, the D_UPSTREAM_PATH token grammar (`~0`, `~1`; a `*` token = every array
-    /// element or object member; never `""`, the whole bag). At most `ENDPOINT_PATH_MAX`, each pointer once. Any
+    /// RFC 6901 JSON Pointer as tail (`~0`, `~1`; a `*` token = every array element or object member; never `""`,
+    /// the whole bag): at most 8 tokens and 256 bytes, the first token literal, `*` in at most one token. At most
+    /// `ENDPOINT_PATH_MAX`, no two overlapping (one naming a position the other names, or one under it). Any
     /// kind. Core reads them at check (validate, boot, apply), never per request: only a value the operator wrote
     /// at a FETCH position names a host a private-reach CHECK endpoint (operator infrastructure, loopback allowed)
     /// may dial; a value anywhere else grants nothing. A FETCH value states its port (`host:port`, or a URL, its
     /// explicit port or its scheme's default). BROWSER_REDIRECT positions name the origins a browser login may be
-    /// sent to; they grant no reach. A bad item (unknown purpose, nonzero `_r`, not a pointer, `""`, repeated,
-    /// over the bound, or at a D_TRUST_PATH position) is DescribeInvalid.
+    /// sent to; they grant no reach. A bad item (unknown purpose, nonzero `_r`, not a pointer, `""`, outside the
+    /// grammar, overlapping another, over the bound, or at a D_TRUST_PATH position) is DescribeInvalid.
     pub const D_ENDPOINT_PATH: u16 = 0x004F;
 
     /// Describe: one metric this plugin may report (Pod MetricDecl; tail = nested TEXT name, TEXT help,
