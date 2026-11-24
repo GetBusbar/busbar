@@ -3796,7 +3796,7 @@ mod anchor_seals {
             assert_eq!(open(need, target, member), Err(ConnError::Refused), "{why}");
         }
         assert_eq!(
-            c.seal_reach(OWNER, NEED, "inside", &far.target, false),
+            c.anchor(OWNER, NEED, "inside", &far.target, &Anchors::default()),
             Ok(())
         );
         assert_eq!(
@@ -3804,10 +3804,7 @@ mod anchor_seals {
             Err(ConnError::Refused),
             "a withdrawn reach admits nothing"
         );
-        assert_eq!(
-            c.seal_reach(OWNER, NEED, "inside", &far.target, true),
-            Ok(())
-        );
+        assert_eq!(c.anchor(OWNER, NEED, "inside", &far.target, &reach), Ok(()));
         assert_eq!(open(NEED, &far.target, "inside"), Ok(()));
         assert_eq!(far.accepted(2).await, 2);
         let metadata = "http://169.254.169.254:80/latest";
@@ -4268,10 +4265,12 @@ mod native_exchange {
         );
         DeclaredConns::accept_plaintext(c, owner);
         PollConns::anchor(c, owner, SEALED, "", SEALED_AT, pin).expect("the destination sealed");
-        PollConns::anchor(c, owner, SEALED, "planner", SEALED_AT, pin)
-            .expect("the registration sealed");
-        PollConns::seal_reach(c, owner, SEALED, "planner", SEALED_AT, true)
-            .expect("the reach sealed");
+        let reaching = Anchors {
+            private_reach: true,
+            ..pin.clone()
+        };
+        PollConns::anchor(c, owner, SEALED, "planner", SEALED_AT, &reaching)
+            .expect("the registration sealed with its private reach");
         let conn = c
             .open(owner, NEED, &desc(far))
             .expect("the instance opens a connection");
