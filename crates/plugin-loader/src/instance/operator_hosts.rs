@@ -106,12 +106,40 @@ fn strike_one(written: &(Host, Option<u16>), unnamed: &mut Vec<(Host, u16)>) {
 /// Drop from `unnamed` every endpoint a resolved reference value names. The value is borrowed from the caller's
 /// wiped buffer; what is read from it is wiped when this returns.
 fn strike(value: &[u8], unnamed: &mut Vec<(Host, u16)>) {
-    let Ok(text) = core::str::from_utf8(value) else {
-        return;
-    };
-    if let Some(found) = written_authority(text) {
+    if let Some(found) = resolved_authority(value) {
         strike_one(&found, unnamed);
     }
+}
+
+/// What a resolved reference value names, read inside the caller's wiped buffer: the authority is cut out in
+/// place (after `scheme://`, before the first `/`, `?` or `#`) and everything up to and including its last `@` is
+/// dropped before any helper sees it, so only the `host[:port]` slice reaches `host_port` (and only the host
+/// reaches `busbar_contract::net`). No copy of the value, its userinfo or its path is made.
+fn resolved_authority(value: &[u8]) -> Option<(Host, Option<u16>)> {
+    let text = core::str::from_utf8(value).ok()?.trim();
+    if text.is_empty() || text.len() > 2048 {
+        return None;
+    }
+    let rest = match text.split_once("://") {
+        Some((scheme, rest)) => {
+            let first = scheme.bytes().next()?;
+            if !first.is_ascii_alphabetic()
+                || !scheme
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+            {
+                return None;
+            }
+            rest
+        }
+        None => text,
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port_text = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if let Ok(ip) = host_port_text.parse::<IpAddr>() {
+        return Some((Host::Ip(ip), None));
+    }
+    host_port(host_port_text)
 }
 
 fn refusal(name: &str, module: &str) -> OpenError {
