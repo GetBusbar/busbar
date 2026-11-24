@@ -110,8 +110,8 @@ fn plugins_md_names_redirect_and_credential_sign_in() {
 
 /// Review item 6 and design-review conditions (1), (5) and (7): the pages say what core checks and
 /// what the plugin checks (core the state, the plugin the nonce), that the browser is sent only to
-/// an origin the provider's settings name, that a redirect begin is limited per source, and that
-/// hosted login without `auth.signing_key` is refused.
+/// an origin the provider's settings name, that redirect begins and form submissions share one
+/// per-source budget, and that hosted login without `auth.signing_key` is refused.
 #[test]
 fn the_pages_state_who_checks_what_and_the_hosted_login_refusals() {
     for (page, text) in [
@@ -146,7 +146,15 @@ fn the_pages_state_who_checks_what_and_the_hosted_login_refusals() {
     }
     let limits = flat(section(CONFIGURATION_MD, "### Login attempt limits"));
     assert!(
-        limits.contains("redirect sign-in begins"),
-        "docs/configuration.md's login limits do not cover the redirect begin: {limits}"
+        limits.contains(
+            "Redirect sign-in starts (GitHub, OIDC) and credential form submissions draw from the \
+             same per-source budget, `per_source.max_submissions_per_minute`"
+        ),
+        "docs/configuration.md's login limits do not say redirect starts and form submissions \
+         share one per-source budget: {limits}"
+    );
+    assert!(
+        !limits.contains("also limits redirect sign-in begins"),
+        "docs/configuration.md's login limits still describe a separate begin limit: {limits}"
     );
 }
