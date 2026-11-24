@@ -28,7 +28,7 @@ use crate::plane_driver::port_intents::Resolver;
 use crate::plane_driver::port_session::{
     finish, Calls, ClientSink, Effects, SessionError, Task, ToClient, UpExchange, Violation,
 };
-use crate::plane_driver::port_upstream::tests::NoIntents;
+use crate::plane_driver::port_upstream::tests::{NoAudits, NoIntents};
 use crate::plane_driver::port_upstream::{
     run_attempts, Attempted, Candidate, Chunk, Failure, Members, SendFailed, TargetIdentity,
     UpChunks, UpOpen, UpSend, Wants,
@@ -763,6 +763,7 @@ impl Session {
                 &mut far,
                 &Resolver::new(&NoIntents, None),
                 &fx,
+                &NoAudits,
             ));
             (result, totals(task.usage()))
         };
@@ -909,6 +910,7 @@ fn a_far_end_that_refuses_the_handshake_is_answered_before_any_101() {
         &mut far,
         &Resolver::new(&NoIntents, None),
         &fx,
+        &NoAudits,
     ));
     assert!(
         matches!(result, Ok(Attempted::Exhausted { attempts: 2, .. })),
@@ -2117,6 +2119,7 @@ fn gated_unit_duplex_message_without_output_never_reaches_the_caller() {
             &mut far,
             &Resolver::new(&NoIntents, None),
             &gate,
+            &NoAudits,
         ))
     };
     assert!(
