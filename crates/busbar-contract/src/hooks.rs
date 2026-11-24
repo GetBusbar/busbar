@@ -268,13 +268,12 @@ impl RoutingDecision {
     }
 }
 
-/// Replacement request messages and injected function definitions from a hook's `rewrite` reply.
-/// The target protocol renders these dialect-agnostic JSON arrays.
-///
-/// The legacy [`parse_rewrite`](crate::hook_wire::reply::parse_rewrite) returns `None`
-/// when the reply's array fields fail its shape checks.
+/// A parsed, validated `rewrite` reply: the replacement message body and any injected definitions. Both are
+/// opaque protocol-agnostic JSON arrays busbar re-renders per target protocol. FAIL-CLOSED —
+/// the engine's parser returns `None` for a malformed rewrite so the caller proceeds with the
+/// ORIGINAL body, never a corrupted one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RewriteReply {
     pub messages: Vec<serde_json::Value>,
-    pub tools: Vec<serde_json::Value>,
+    pub definitions: Vec<serde_json::Value>,
 }
