@@ -786,7 +786,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         }
         let narrowing = constraint
             .enforce(
-                stage
+                &stage
                     .candidates
                     .iter()
                     .map(|c| (c.facts.idx, &c.facts.tags[..])),
@@ -832,7 +832,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         }
         let narrowing = constraint
             .enforce(
-                stage
+                &stage
                     .candidates
                     .iter()
                     .map(|c| (c.facts.idx, &c.facts.tags[..])),
