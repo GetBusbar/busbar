@@ -62,6 +62,7 @@ fn laneless_unit(cm: &CostModel, key: &VirtualKey, now: u64, id: u8) -> UnitChec
         provider: None,
         era_at: era_now(),
         era_entry: None,
+        budget_by_arrival_day: true,
         units: BTreeMap::new(),
         targets: targets(cm, key, now),
         metered: false,
