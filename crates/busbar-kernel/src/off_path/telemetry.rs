@@ -19,8 +19,8 @@ use crate::telemetry::{
     KEY_SEP, MEMBER_SET_LABEL_UNRESOLVED, OUTCOMES, REASONS, RESPONSE_READY,
 };
 
-/// The process's translation slot table: one slot per ordered pair of the model plane's declared
-/// dialects. Built once per process, on the first translation. Another plane's pair takes the unbanked cold path
+/// The process's translation slot table: one slot per ordered pair of the fallback plane's declared
+/// protocol words. Built once per process, on the first translation. Another plane's pair takes the unbanked cold path
 /// once and its kept handle after; it is bounded by declarations, since a session counts only the stating plane's
 /// own D_PROVIDER_PROTOCOL words (`port_session::Task::translation`).
 pub(crate) fn translation_slots() -> Vec<(&'static str, &'static str, CounterSlot)> {
