@@ -13,8 +13,8 @@
 //! THE FACADE. A bucket-window's totals are the FROZEN SHARED BASE (today's `busbar.usage.v1`
 //! plain row and its dated `era_bucket` row: after the switch nothing writes them again; a store
 //! migrated from 1.5.5 keeps its totals there) PLUS the SUM of every node's own row
-//! (`node_cells::read_bucket`). A node's own row is SIGNED (a correction of usage another node
-//! accrued is a negative delta in the correcting node's own row): nodes are summed first, the sum
+//! (`node_cells::read_bucket`). A node's own row is SIGNED (a refund or a held session's
+//! signed remainder; a correction is its own sibling row family, never a usage row): nodes are summed first, the sum
 //! is added to the base, and only the result is read through `node_cells::checked_total`: past
 //! the count range is an error; below zero reads as 0 with its deficit returned ([`Deficits`],
 //! ruling M10-REFUND-AFTER-CORRECTION), never refused, so boot opens and the cold tick can repair
