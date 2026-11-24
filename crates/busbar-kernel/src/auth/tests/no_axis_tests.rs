@@ -397,6 +397,10 @@ fn native_hosted_login_with(settings: serde_json::Value) -> AuthCfg {
         ..Default::default()
     });
     let mut cfg = AuthCfg::default_none();
+    // Hosted login keys its cookie, sealed STATE and limiter from the signing key.
+    cfg.signing_key = Some(crate::config::secret::descriptor_reference(
+        "BUSBAR_T_LOGIN_SIGNING_KEY",
+    ));
     cfg.methods.insert(
         "corp-sso".into(),
         AuthMethodCfg {
@@ -714,4 +718,32 @@ fn a_redirect_login_whose_settings_declare_no_origin_refuses_the_bind() {
     let app = app_with(built, Some("https://busbar.example"));
     bind(&app, &opened(FB_LOGIN_CREDENTIAL, M_LOGIN))
         .unwrap_or_else(|refusal| panic!("a credential login refused: {refusal}"));
+}
+
+/// Design-review condition (7): hosted login keys its login cookie, the sealed plugin STATE and the
+/// attempt limiter from `auth.signing_key`. Without it each node would key them with its own random
+/// key (a callback landing on another node fails) and no self-serve key could be issued, so a
+/// `browser_login` without a signing key refuses the build and names the key to set. An explicit
+/// keyless declaration is no signing key.
+#[test]
+fn hosted_login_without_a_signing_key_is_refused() {
+    for signing_key in [None, Some(crate::config::SecretRef::none())] {
+        let mut cfg = native_hosted_login();
+        let keyless = signing_key.is_some();
+        cfg.signing_key = signing_key;
+        let Err(refusal) = login(&cfg) else {
+            panic!("a browser_login with no signing key built (keyless declaration: {keyless})");
+        };
+        assert!(
+            refusal.starts_with("identity-providers.corp-sso.browser_login: ")
+                && refusal.contains("auth.signing_key"),
+            "the refusal names the provider and the key to set: {refusal}"
+        );
+    }
+    let mut verifier_only = native_hosted_login();
+    verifier_only.signing_key = None;
+    if let Some(method) = verifier_only.methods.get_mut("corp-sso") {
+        method.browser_login = None;
+    }
+    login(&verifier_only).expect("a provider with no browser_login needs no signing key");
 }
