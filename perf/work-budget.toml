@@ -33,30 +33,30 @@ upstream_connects = 1   # this section's far end closes every socket (`connectio
 # digest_bytes, digest_bytes_before_answer and store_round_trips_before_answer are not budgeted until
 # CI prints them.
 allocations = 7176
-plugin_crossings = 285
-store_round_trips = 271
+plugin_crossings = 201
+store_round_trips = 187
 connector_clock_reads = 18
 crossings_auth = 0
 crossings_export = 0
 crossings_hook = 0
 crossings_plane = 7
 crossings_secret = 0
-crossings_store = 271
+crossings_store = 187
 crossings_transport = 9
 crossings_unknown = 0
 
 [streamed]
 upstream_connects = 1   # same: the far end closes every socket
 allocations = 7148
-plugin_crossings = 285
-store_round_trips = 271
+plugin_crossings = 201
+store_round_trips = 187
 connector_clock_reads = 18
 crossings_auth = 0
 crossings_export = 0
 crossings_hook = 0
 crossings_plane = 7
 crossings_secret = 0
-crossings_store = 271
+crossings_store = 187
 crossings_transport = 9
 crossings_unknown = 0
 
