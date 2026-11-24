@@ -64,10 +64,13 @@ fn cost_model(budget_cents: Option<u64>, fee: i64) -> CostBasis {
             ..Default::default()
         },
     )]);
-    let rate = || crate::config::RateEntryCfg {
-        input_utok: 1.0,
-        output_utok: 1.0,
-        ..Default::default()
+    let rate = || {
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 1000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
+        ])
     };
 
     let card = BTreeMap::from([("m".to_string(), rate()), ("m2".to_string(), rate())]);
@@ -170,7 +173,7 @@ async fn usage(r: &Rig) -> (Count, i64) {
         .derived_bucket_usage_async(&r.cost, &r.key.id, WINDOW_TOTAL, true, NOW)
         .await
         .expect("usage");
-    (u.tokens, u.spend_cents)
+    (u.unit_count("tokens"), u.spend_cents)
 }
 
 #[tokio::test]
@@ -378,7 +381,7 @@ async fn group_month(r: &Rig, at: u64) -> (Count, i64) {
         )
         .await
         .expect("usage");
-    (u.tokens, u.spend_cents)
+    (u.unit_count("tokens"), u.spend_cents)
 }
 
 fn a_later_window() -> u64 {
@@ -799,11 +802,12 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
     )]);
     let card = BTreeMap::from([(
         "m".to_string(),
-        crate::config::RateEntryCfg {
-            input_utok: 1.0,
-            output_utok: 1.0,
-            ..Default::default()
-        },
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 1000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
+        ]),
     )]);
     let mut counts = Vec::new();
     for (billed, cost) in [
@@ -2520,10 +2524,12 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
     let mut r = rig(None, 0).await;
     let rates = BTreeMap::from([(
         "m".into(),
-        crate::config::RateEntryCfg {
-            input_utok: 10_000.0,
-            ..Default::default()
-        },
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 10000000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 10000000),
+        ]),
     )]);
     r.cost = Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new()));
     r.unit.cost = Arc::clone(&r.cost);
@@ -2585,7 +2591,7 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
         .derived_bucket_usage_async(&cost, &key_id, WINDOW_TOTAL, true, NOW)
         .await
         .unwrap();
-    assert_eq!(derived.tokens, total);
+    assert_eq!(derived.unit_count("tokens"), total);
     assert_eq!(derived.spend_cents, expected.minor_i64().unwrap());
     assert_eq!(
         reopened
@@ -3362,10 +3368,13 @@ fn finish_cost(budget_cents: u64) -> Arc<CostBasis> {
             ..Default::default()
         },
     )]);
-    let rate = || crate::config::RateEntryCfg {
-        input_utok: 1.0,
-        output_utok: 1.0,
-        ..Default::default()
+    let rate = || {
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 1000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
+        ])
     };
     let card = BTreeMap::from([("m".to_string(), rate())]);
     Arc::new(CostBasis::resolve_parts(Some(&card), 0, &groups))

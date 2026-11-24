@@ -153,10 +153,6 @@ pub struct StoredEntry {
     pub correction: Option<Vec<u8>>,
 }
 
-/// The layout version of a stored entry (born in 1.6.0: no released store carries price entries,
-/// so the `rate_card` field name keeps version 1).
-const ENTRY_VERSION: u32 = 1;
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// `C` is the rate card in its canonical JSON form; the codec names that type only inside the
@@ -179,13 +175,33 @@ struct EntryJson<C> {
     correction: Option<String>,
 }
 
+/// An entry whose rate card records no sum members: the original encoding, byte for byte (born in
+/// 1.6.0: no released store carries price entries, so the `rate_card` field name keeps version 1).
+const ENTRY_V1: u32 = 1;
+/// An entry whose rate card records the member classes each sum it prices was expanded to when it was
+/// applied (`RateCardFields::sums`): the history prices it by those members, never by the sums
+/// installed when it is read. An entry of a rate card that prices no sum stays version 1, so its bytes
+/// and digest are unchanged. A version 1 entry that prices a sum needs no conversion: no released
+/// version wrote one (rate-card sums are new in 1.6.0, unreleased; a pre-release store is
+/// unsupported).
+const ENTRY_V2_SUMS: u32 = 2;
+
+/// The version an entry of `fields` is written as, and must be read as.
+fn entry_version(fields: &RateCardFields) -> u32 {
+    if fields.sums.is_some() {
+        ENTRY_V2_SUMS
+    } else {
+        ENTRY_V1
+    }
+}
+
 impl StoredEntry {
     #[must_use]
     pub fn value(&self) -> Vec<u8> {
         let rate_card: json::Value =
             json::parse_value(&self.rate_card.to_bytes()).unwrap_or_default();
         let json = EntryJson {
-            v: ENTRY_VERSION,
+            v: entry_version(&self.rate_card),
             from: self.effective_from,
             until: self.effective_until,
             appended_at: self.appended_at,
@@ -203,7 +219,7 @@ impl StoredEntry {
     pub fn from_value(key: EntryKey, value: &[u8]) -> std::result::Result<Self, String> {
         let json: EntryJson<busbar_contract::json::Value> = busbar_contract::json::parse(value)
             .map_err(|e| format!("rate-card entry {key}: not an entry: {e}"))?;
-        if json.v != ENTRY_VERSION {
+        if !(ENTRY_V1..=ENTRY_V2_SUMS).contains(&json.v) {
             return Err(format!(
                 "rate-card entry {key}: version {} is not known",
                 json.v
@@ -213,6 +229,13 @@ impl StoredEntry {
             &busbar_contract::json::to_vec(&json.rate_card)
                 .map_err(|e| format!("rate-card entry {key}: {e}"))?,
         )?;
+        if json.v != entry_version(&rate_card) {
+            return Err(format!(
+                "rate-card entry {key}: version {} does not match its fields (recorded sum members \
+                 are version {ENTRY_V2_SUMS} exactly)",
+                json.v
+            ));
+        }
         let base = match json.base {
             Some(hex) => Some(
                 EntryKey::parse_hex(&hex)
