@@ -105,6 +105,14 @@ fn owner_constraint<'h>(
         if name.eq_ignore_ascii_case("dpop") {
             proof_lines += 1;
             proof = std::str::from_utf8(value).ok();
+            // A route that reads the proof field (a member's proof carrier) gets its verdict too.
+            if let Some(text) = proof.filter(|_| reads(name)) {
+                let key_bound = bound(text.trim());
+                verdict(LineVerdict {
+                    at,
+                    bound: key_bound || disagrees(text.trim()),
+                });
+            }
             continue;
         }
         let authorization = name.eq_ignore_ascii_case("authorization");

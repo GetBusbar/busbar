@@ -70,6 +70,14 @@ pub(crate) fn seam_constraint<'h>(
         if name.eq_ignore_ascii_case(PROOF_FIELD) {
             proof_lines += 1;
             proof = std::str::from_utf8(value).ok();
+            // A route whose chain member declares this field as its proof carrier reads the line
+            // as well, so it gets its verdict like every other line the route reads.
+            if let Some(text) = proof.filter(|_| reads(name)) {
+                verdict(LineVerdict {
+                    at,
+                    bound: seam_bound(text.trim()),
+                });
+            }
             continue;
         }
         let authorization = name.eq_ignore_ascii_case(AUTHORIZATION);

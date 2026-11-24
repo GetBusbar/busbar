@@ -180,7 +180,8 @@ impl CoreKey {
 /// each `with_auth_input` view charged per line, reserved before any judge reads a line or decodes
 /// a token. A request that cannot pay is refused `DataRefused::Capacity` (the reason every view
 /// gave, so the same outcome per caller: no refusal-table row, the data route ends the request
-/// unanswered, the unrouted judgement and the delegate surface answer 503), before any decode.
+/// unanswered, the unrouted judgement denies it on its 401 path, the delegate surface answers
+/// 503), before any decode.
 pub(crate) struct HeadCredentials {
     // Declaration order: the lines retire before their credit.
     lines: Vec<HeadLine>,
@@ -340,21 +341,15 @@ impl HeadCredentials {
     /// over [`Self::fields`]): its answer is the head's sender constraint, and in the same reading
     /// it states each bearer line's verdict, kept on the line for the bound-carrier scan
     /// (`native_data`), which asks nothing more (CRED-ONCE designer ruling, 2026-11-24: one
-    /// function, one call, nothing to keep in step). A build that links no owner binds nothing:
-    /// every line is unbound and the head `Unbound`. Asked once per head read: by the sender
-    /// constraint (`native_sender::judge`) or, where none is judged, by the delegate surface.
+    /// function, one call, nothing to keep in step). A build that links no owner gets the seam's
+    /// no-owner reading (`issuer::seam::NO_OWNER_CONSTRAINT`): one path either way. Asked once
+    /// per head read: by the sender constraint (`native_sender::judge`) or, where none is
+    /// judged, by the delegate surface.
     pub(crate) fn ask_owner(
         &self,
         reads: impl Fn(&str) -> bool,
     ) -> crate::issuer::seam::Constraint<'_> {
         use std::sync::atomic::Ordering;
-        if crate::issuer::seam::seam().is_none() {
-            for line in &self.lines {
-                line.verdict
-                    .store(Verdict::Unbound.stored(), Ordering::Relaxed);
-            }
-            return crate::issuer::seam::Constraint::Unbound;
-        }
         crate::issuer::seam::constraint(self.fields(), reads, |stated| {
             // A position past the lines the owner was given names no line: nothing is stated.
             if let Some(line) = self.lines.get(stated.at) {

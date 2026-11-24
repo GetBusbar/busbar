@@ -1332,6 +1332,17 @@ Every plugin route's path is judged when the configuration is assembled, before 
 
 **What to do:** Declare the route under the instance's own prefix, or at a literal path core does not serve. A plugin you did not write is refused as installed: report the message to its publisher.
 
+<a id="config-auth-carrier-proof-field"></a>
+### BUSBAR-3181 — A credential carrier is named as the proof-of-possession field
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-auth-carrier-proof-field`
+
+A data chain would read a credential from the head field that carries a proof of possession (`DPoP`, RFC 9449): the `keys` entry's `settings.carriers` names it, or a chain member declares it as a credential header (declared as the member's proof carrier it is legal). A proof is not a credential, and a proof field read as a credential could never be judged, so every request carrying one would be refused. The configuration is refused where it is applied rather than refusing those requests one by one.
+
+**What to do:** Remove the proof field from the `keys` entry's `settings.carriers`, or use a chain member that reads its credential from another header.
+
 <a id="migrate-path-missing"></a>
 ### BUSBAR-3401 — The retired migration command was given no file to migrate — RETIRED *(retired)*
 
