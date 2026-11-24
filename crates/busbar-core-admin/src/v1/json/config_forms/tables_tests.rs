@@ -7,7 +7,16 @@ use serde_json::{json, Value};
 fn agrees<T: DeserializeOwned>(name: &str, cases: &[Value]) {
     let mut schema = super::super::schema_document();
     // Retain the full definition graph, without inheriting a document-root shape.
-    let definitions = schema["$defs"].take();
+    let mut definitions = schema["$defs"].take();
+    // The member-set tables exist once per admitted declaring plane; this crate's tests link no
+    // plane, so the llm plane's tables are generated here from its declared words, as an admitted
+    // llm plane has them generated.
+    super::member_set_definitions(
+        definitions
+            .as_object_mut()
+            .expect("the schema document has $defs"),
+        &LLM.words,
+    );
     schema = json!({"$schema":"https://json-schema.org/draft/2020-12/schema",
         "x-busbar-settings-profile":"integer-token-v1", "$defs":definitions,
         "$ref":format!("#/$defs/{name}")});
