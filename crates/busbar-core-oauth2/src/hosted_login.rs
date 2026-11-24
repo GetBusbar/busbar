@@ -146,6 +146,14 @@ async fn begin(
         pkce::random_b64url(pkce::STATE_BYTES),
     ) else {
         tracing::warn!("OS randomness unavailable for hosted sign-in");
+        record_gated(
+            app,
+            source,
+            &LoginAudit::Failed {
+                method: method.to_owned(),
+                reason: FailReason::Outage,
+            },
+        );
         return error_page(
             StatusCode::SERVICE_UNAVAILABLE,
             "Sign-in unavailable",
@@ -155,22 +163,11 @@ async fn begin(
 
     let begun = match view.login_kind {
         LoginKind::Redirect => {
+            // The kernel admitted the URL's origin; a URL core still may not send a browser to
+            // (`allowed_location`) is refused, and audited, by `begin_answer`.
             match begin_redirect(app, method, &redirect_uri, &state, &nonce).await {
-                // The kernel admitted the URL's origin; a URL core still may not send a browser to
-                // (`allowed_location`) is refused below, and audited here.
-                Ok(start) if allowed_location(&start.url).is_none() => {
-                    record_gated(
-                        app,
-                        source,
-                        &begin_refused(method, &LoginOutcome::SecurityCheckFailed),
-                    );
-                    Begun::Redirect(start)
-                }
                 Ok(start) => Begun::Redirect(start),
-                Err(outcome) => {
-                    record_gated(app, source, &begin_refused(method, &outcome));
-                    Begun::Refused(begin_fail_reason(&outcome))
-                }
+                Err(outcome) => Begun::Refused(begin_fail_reason(&outcome)),
             }
         }
         LoginKind::Credential => {
@@ -261,7 +258,13 @@ fn begin_answer(
     begun: Begun,
     audit: &dyn Fn(&LoginAudit),
 ) -> Response {
-    let _ = audit;
+    let refused = |reason: FailReason| {
+        audit(&LoginAudit::Failed {
+            method: method.to_owned(),
+            reason,
+        });
+        begin_unavailable()
+    };
     match begun {
         Begun::Redirect(RedirectStart { url, sealed_state }) => {
             let Some(location) = allowed_location(&url) else {
@@ -272,7 +275,7 @@ fn begin_answer(
                     "sign-in refused (502): the login plugin answered an authorization URL that is \
                      not an absolute https URL (http only on a loopback host) without user info"
                 );
-                return begin_unavailable();
+                return refused(FailReason::SecurityCheck);
             };
             if sealed_state.is_empty() {
                 diag_warn!(
@@ -281,7 +284,7 @@ fn begin_answer(
                     cause = "no plugin state",
                     "sign-in refused (502): the login plugin's state was not sealed"
                 );
-                return begin_unavailable();
+                return refused(FailReason::SecurityCheck);
             }
             let cookie = LoginCookie {
                 method: method.to_string(),
@@ -303,10 +306,10 @@ fn begin_answer(
                     max = LOGIN_COOKIE_MAX_BYTES,
                     "sign-in refused (502): the login plugin's state does not fit the login cookie"
                 );
-                return begin_unavailable();
+                return refused(FailReason::SecurityCheck);
             }
             let Ok(set) = header::HeaderValue::try_from(set) else {
-                return begin_unavailable();
+                return refused(FailReason::SecurityCheck);
             };
             let mut resp = Response::builder()
                 .status(StatusCode::FOUND)
@@ -339,7 +342,7 @@ fn begin_answer(
             resp
         }
 
-        Begun::Refused(_) => begin_unavailable(),
+        Begun::Refused(reason) => refused(reason),
     }
 }
 
@@ -623,17 +626,9 @@ impl FailReason {
     }
 }
 
-/// The audit row of a redirect BEGIN that sent the browser nowhere: a failed security check (an
-/// authorization URL on an undeclared origin, or one core may not send a browser to), an outage, or
-/// a refusal.
-fn begin_refused(method: &str, outcome: &LoginOutcome) -> LoginAudit {
-    LoginAudit::Failed {
-        method: method.to_owned(),
-        reason: begin_fail_reason(outcome),
-    }
-}
-
-/// Why a BEGIN step the plugin answered without a start failed, as its audit row states it.
+/// Why a BEGIN the plugin answered without a start sent the browser nowhere, as its audit row
+/// states it: a failed security check (an authorization URL on an undeclared origin), an outage,
+/// or a refusal.
 fn begin_fail_reason(outcome: &LoginOutcome) -> FailReason {
     match outcome {
         LoginOutcome::SecurityCheckFailed => FailReason::SecurityCheck,
@@ -841,7 +836,7 @@ async fn credential_submit(
         Ok(cookie) => cookie,
         Err(response) => return *response,
     };
-    if let Err(response) = claim_once(app, &cookie).await {
+    if let Err(response) = claim_once(app, &cookie, &audit).await {
         return *response;
     }
 
@@ -878,14 +873,21 @@ fn credential_precheck(
     kind_of: impl Fn(&str) -> Option<LoginKind>,
     audit: &dyn Fn(&LoginAudit),
 ) -> Result<LoginCookie, Box<Response>> {
-    let _ = audit;
     let Some(cookie) = LoginCookie::decode(cookie_raw, seal) else {
         return Err(Box::new(clear_and(session_expired())));
     };
+    let failed = |reason: FailReason| {
+        audit(&LoginAudit::Failed {
+            method: cookie.method.clone(),
+            reason,
+        });
+    };
     if !busbar_contract::redacted::constant_time_eq(submitted_state, &cookie.state) {
+        failed(FailReason::State);
         return Err(Box::new(clear_and(security_check_failed())));
     }
     let Some(kind) = kind_of(&cookie.method) else {
+        failed(FailReason::Unbound);
         return Err(Box::new(clear_and(error_page(
             StatusCode::BAD_REQUEST,
             "Sign-in method not found",
@@ -894,6 +896,7 @@ fn credential_precheck(
         ))));
     };
     if kind != LoginKind::Credential {
+        failed(FailReason::SecurityCheck);
         return Err(Box::new(clear_and(error_page(
             StatusCode::BAD_REQUEST,
             "Sign-in unavailable",
@@ -952,13 +955,30 @@ fn session_expired() -> Response {
     )
 }
 
-/// Spend the login's state: a cookie completes at most once, fleet-wide.
-async fn claim_once(app: &App, cookie: &LoginCookie) -> Result<(), Box<Response>> {
+/// Spend the login's state: a cookie completes at most once, fleet-wide. A replay or an outage of
+/// the claim store writes one audit row through `audit`.
+async fn claim_once(
+    app: &App,
+    cookie: &LoginCookie,
+    audit: &(dyn Fn(&LoginAudit) + Sync),
+) -> Result<(), Box<Response>> {
     let expires_at = cookie.iat.saturating_add(u64::from(LOGIN_COOKIE_MAX_AGE));
+    let failed = |reason: FailReason| {
+        audit(&LoginAudit::Failed {
+            method: cookie.method.clone(),
+            reason,
+        });
+    };
     match claim_login_state(app, &cookie.state, cookie.iat, expires_at).await {
         StateClaim::Fresh => Ok(()),
-        StateClaim::Replayed => Err(clear_and(session_expired())),
-        StateClaim::Unavailable => Err(clear_and(provider_unreachable(None))),
+        StateClaim::Replayed => {
+            failed(FailReason::Replayed);
+            Err(clear_and(session_expired()))
+        }
+        StateClaim::Unavailable => {
+            failed(FailReason::Outage);
+            Err(clear_and(provider_unreachable(None)))
+        }
     }
     .map_err(Box::new)
 }
