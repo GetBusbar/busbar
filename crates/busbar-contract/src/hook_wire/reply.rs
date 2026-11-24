@@ -3,23 +3,6 @@
 
 //! THE 1.5.5 HOOK WIRE, REPLY SIDE: what the HOST still reads of a hook's 1.5.5 JSON after the hook
 
-/// Per-entry cap on label pairs (a labeled series stays small — cardinality guard).
-pub const MAX_METRIC_LABELS: usize = 8;
-/// Metric-help length cap (chars), sanitized through `sanitize_cap` before exposure.
-pub const MAX_METRIC_HELP_CHARS: usize = 200;
-/// Display-hint + label-value caps (same sanitize rule as help).
-pub const MAX_METRIC_LABEL_CHARS: usize = 64;
-/// Display-unit cap (chars).
-pub const MAX_METRIC_UNIT_CHARS: usize = 16;
-
-/// Validate a hook-reported metric NAME or LABEL KEY: `^[a-z][a-z0-9_]{0,63}$`. Anything else is
-pub fn valid_metric_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    matches!(bytes.next(), Some(b'a'..=b'z'))
-        && name.len() <= 64
-        && bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
-}
-
 /// Char-boundary-safe sanitize + cap (`String::truncate` takes BYTES and panics off a
 pub fn sanitize_cap(raw: &str, n: usize) -> String {
     raw.chars().filter(kept).take(n).collect()
@@ -45,13 +28,13 @@ fn kept(c: &char) -> bool {
 pub enum TextField {
     /// A hook's reject message ([`REJECT_MESSAGE_MAX_CHARS`]).
     RejectMessage,
-    /// A metric's `help` ([`MAX_METRIC_HELP_CHARS`]).
+    /// A metric's `help` (200 chars).
     MetricHelp,
-    /// A metric's `label` display hint ([`MAX_METRIC_LABEL_CHARS`]).
+    /// A metric's `label` display hint (64 chars).
     MetricLabel,
-    /// A metric's `unit` ([`MAX_METRIC_UNIT_CHARS`]).
+    /// A metric's `unit` (16 chars).
     MetricUnit,
-    /// A metric label VALUE ([`MAX_METRIC_LABEL_CHARS`]).
+    /// A metric label VALUE (64 chars).
     MetricLabelValue,
     /// A plugin diagnostic's message.
     DiagMessage,
@@ -149,6 +132,7 @@ pub fn sanitize_reject_message_counted(raw: &str) -> (String, Option<usize>) {
 }
 
 use crate::hooks::RewriteReply;
+use crate::json::{JsonContainerTrait, JsonValueTrait, Value};
 
 /// The top-level keys a `rewrite` reply may carry. Any other key makes the reply invalid, never
 /// ignored: a hook that sends a key core does not read would otherwise be bypassed silently.
@@ -157,22 +141,23 @@ pub const REWRITE_REPLY_KEYS: [&str; 2] = ["messages", "definitions"];
 /// Parse the untyped `rewrite` value fail-closed: it must be an object with only
 /// [`REWRITE_REPLY_KEYS`], a nonempty `messages` array, and an optional `definitions` array (absent
 /// or `null` is empty). Any other shape returns `None`, so the caller keeps the original body.
-pub fn parse_rewrite(value: &serde_json::Value) -> Option<RewriteReply> {
+pub fn parse_rewrite(value: &Value) -> Option<RewriteReply> {
     crate::stage_probe::tick(crate::stage_probe::Derive::ProjectCopy);
     if value
         .as_object()?
-        .keys()
-        .any(|key| !REWRITE_REPLY_KEYS.contains(&key.as_str()))
+        .iter()
+        .any(|(key, _)| !REWRITE_REPLY_KEYS.contains(&key))
     {
         return None;
     }
-    let messages: Vec<serde_json::Value> = value.get("messages")?.as_array()?.clone();
+    let messages: Vec<Value> = value.get("messages")?.as_array()?.to_vec();
     if messages.is_empty() {
         return None;
     }
     let definitions = match value.get("definitions") {
-        None | Some(serde_json::Value::Null) => Vec::new(),
-        Some(t) => t.as_array()?.clone(),
+        None => Vec::new(),
+        Some(t) if t.is_null() => Vec::new(),
+        Some(t) => t.as_array()?.to_vec(),
     };
     Some(RewriteReply {
         messages,
@@ -204,12 +189,13 @@ pub fn sanitize_reject_message(raw: &str) -> String {
 #[cfg(test)]
 mod bc2_rewrite_tests {
     use super::*;
+    use crate::json::json;
 
     #[test]
     fn non_array_definitions_is_refused() {
-        let v = serde_json::json!({"messages":[{}],"definitions":"x"});
+        let v = json!({"messages":[{}],"definitions":"x"});
         assert!(parse_rewrite(&v).is_none());
-        assert!(parse_rewrite(&serde_json::json!({"messages":[{}],"definitions":null})).is_some());
+        assert!(parse_rewrite(&json!({"messages":[{}],"definitions":null})).is_some());
     }
 
     /// 1.6.0 renamed the 1.5.5 reply key `tools` to `definitions`. A reply still carrying the old key
@@ -217,25 +203,21 @@ mod bc2_rewrite_tests {
     /// ignored while the original definitions stay.
     #[test]
     fn old_key_tools_is_refused() {
-        for old in [
-            serde_json::json!([]),
-            serde_json::json!(null),
-            serde_json::json!([{}]),
-        ] {
-            let v = serde_json::json!({"messages":[{}],"tools":old});
+        for old in [json!([]), json!(null), json!([{}])] {
+            let v = json!({"messages":[{}],"tools":old});
             assert!(parse_rewrite(&v).is_none(), "{v}");
         }
-        let both = serde_json::json!({"messages":[{}],"definitions":[],"tools":[]});
+        let both = json!({"messages":[{}],"definitions":[],"tools":[]});
         assert!(parse_rewrite(&both).is_none());
     }
 
     #[test]
     fn unknown_key_is_refused_and_known_keys_parse() {
-        let v = serde_json::json!({"messages":[{}],"extra":1});
+        let v = json!({"messages":[{}],"extra":1});
         assert!(parse_rewrite(&v).is_none());
-        assert!(parse_rewrite(&serde_json::json!(["messages"])).is_none());
-        let ok = parse_rewrite(&serde_json::json!({"messages":[{}],"definitions":[{"n":1}]}))
+        assert!(parse_rewrite(&json!(["messages"])).is_none());
+        let ok = parse_rewrite(&json!({"messages":[{}],"definitions":[{"n":1}]}))
             .expect("known keys parse");
-        assert_eq!(ok.definitions, vec![serde_json::json!({"n":1})]);
+        assert_eq!(ok.definitions, vec![json!({"n":1})]);
     }
 }

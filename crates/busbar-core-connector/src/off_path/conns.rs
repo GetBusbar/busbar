@@ -26,7 +26,7 @@ pub mod test_support;
 pub mod test_support_far_ends;
 
 // A registration is held as it is sealed, at declaration: off the request path (callers:
-// `seal_anchors` and `seal_private_reach` below).
+// `seal_anchors` below).
 impl<V> crate::conns::ByMember<V> {
     /// Hold `value` for `member`: a member already held keeps its name and takes the new value (the
     /// old one is answered); a new member's name is kept once, as it is first sealed.
@@ -51,9 +51,8 @@ fn seal_registration<V>(members: &mut BTreeMap<String, V>, member: &str, sealed:
 }
 
 // A need is declared and its registrations sealed once per configuration (callers:
-// `DeclaredConns::declare` and `declare_pinned`, `PollConns::anchor` and
-// `seal_reach`, which the root calls as it loads an instance or seats a plane's members): off the
-// request path.
+// `DeclaredConns::declare` and `declare_pinned`, and `PollConns::anchor`, which the root calls as it
+// loads an instance or seats a plane's members): off the request path.
 impl crate::Connector {
     /// [`DeclaredConns::declare`](busbar_contract::conn::DeclaredConns::declare): the need recorded
     /// over the entry serving its scheme, its target judged, or the refusal and its reason kept.
@@ -106,7 +105,7 @@ impl crate::Connector {
                     why = Some(NeedRefusal::Policy(refusal_text::UNSERVED));
                     Err(ConnError::Refused)
                 } else {
-                    self.slab.declare(owner, need);
+                    self.declare_table(owner, need);
                     Ok(())
                 }
             }
@@ -155,10 +154,7 @@ impl crate::Connector {
                 Err(ConnError::Refused)
             }
         };
-        self.declared
-            .lock()
-            .expect("declared needs")
-            .insert((owner, need), (spec.clone(), answer, why));
+        self.hold_declared(owner, need, (spec.clone(), answer, why));
         answer
     }
 
@@ -208,10 +204,7 @@ impl crate::Connector {
                 Err(ConnError::Refused)
             }
         };
-        self.declared
-            .lock()
-            .expect("declared needs")
-            .insert((owner, need), (spec.clone(), answer, why));
+        self.hold_declared(owner, need, (spec.clone(), answer, why));
         answer
     }
 
@@ -316,43 +309,6 @@ impl crate::Connector {
         }
         Ok(())
     }
-
-    /// [`PollConns::seal_reach`](busbar_contract::conn::PollConns::seal_reach): the registration's
-    /// own target's authority, read by the need's entry as a dial reads it, holds private reach
-    /// (or, with `reach` off, no longer does).
-    pub(crate) fn seal_private_reach(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        member: &str,
-        target: &str,
-        reach: bool,
-    ) -> Result<(), ConnError> {
-        if !reach {
-            self.reaching
-                .lock()
-                .expect("reach")
-                .remove(owner, need, member);
-            return Ok(());
-        }
-        let (located, _) = self
-            .place_of(owner, need, target)
-            .flatten()
-            .ok_or(ConnError::Refused)?;
-        if member.is_empty() {
-            return Err(ConnError::Refused);
-        }
-        // The registration's own copy, held as long as it is sealed (off the request path).
-        let mut authority = located.authority.as_str().to_owned();
-        authority.make_ascii_lowercase();
-        self.reaching.lock().expect("reach").insert(
-            owner,
-            need,
-            member,
-            (authority, located.secure),
-        );
-        Ok(())
-    }
 }
 
 /// `target` without its userinfo: the authority's text up to and including its last `@` left out,
@@ -422,15 +378,16 @@ impl crate::Connector {
     pub(crate) fn retire(&self, owner: InstanceId) {
         use busbar_contract::conn::Conns as _;
 
+        // FAIL-CLOSED, FIRST: the owner's page leaves the need book in one publication (its needs,
+        // their native records, its authority and plaintext grants together), so from here every
+        // open of its needs is refused as undeclared before its connections are let go.
+        let page = self.write_need_book(|book| book.owners.remove(&owner));
+        drop(page);
         for conn in self.slab.forget(owner) {
             let _ = self.close(owner, conn);
         }
         flush_native_idle(&self.native_idle, Some(owner));
 
-        forget_owned(
-            &mut *self.native_needs.lock().expect("native needs"),
-            |(o, _)| *o == owner,
-        );
         forget_owned(
             &mut *self.declared.lock().expect("declared needs"),
             |(o, _)| *o == owner,
@@ -448,14 +405,88 @@ impl crate::Connector {
             |(o, _, _)| *o == owner,
         );
         self.reaching.lock().expect("reaching").forget(owner);
-        self.plaintext_owners
-            .lock()
-            .expect("plaintext owners")
-            .remove(&owner);
         self.flagged
             .lock()
             .expect("flagged")
             .retain(|(o, _)| *o != owner);
+    }
+}
+
+// The need book is written by a declaration, a grant, a posture change and a retirement only (callers:
+// `record`, `set_native_need`, `declare_table`, `hold_declared`, `accept_plaintext`,
+// `set_posture`, `retire`): off the request path. An open, a read and a close only load it.
+impl crate::Connector {
+    /// Change the need book: one writer at a time (a lock no open takes), the change made on a copy and
+    /// published whole, so an open loads the book before the change or after it, never part of it. Only the
+    /// changed owner's page is copied; every other page is shared. CRASH: a writer that panics publishes
+    /// nothing (the copy is dropped) and the book stays the last whole one, so the writer lock is taken past
+    /// its poisoning.
+    pub(crate) fn write_need_book<R>(
+        &self,
+        change: impl FnOnce(&mut crate::conns::native_conns::NeedBook) -> R,
+    ) -> R {
+        let writer = self
+            .need_book_writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut book = crate::conns::native_conns::NeedBook::clone(&self.need_book.load());
+        let answer = change(&mut book);
+        self.need_book.store(Arc::new(book));
+        drop(writer);
+        answer
+    }
+
+    /// Change `owner`'s page of the need book (made where it held nothing).
+    pub(crate) fn write_owner<R>(
+        &self,
+        owner: InstanceId,
+        change: impl FnOnce(&mut crate::conns::native_conns::OwnerNeeds) -> R,
+    ) -> R {
+        self.write_need_book(|book| change(Arc::make_mut(book.owners.entry(owner).or_default())))
+    }
+
+    /// Change `owner`'s `need` in the need book (made where the book held none).
+    pub(crate) fn write_need<R>(
+        &self,
+        owner: InstanceId,
+        need: NeedId,
+        change: impl FnOnce(&mut crate::conns::native_conns::NeedEntry) -> R,
+    ) -> R {
+        self.write_owner(owner, |page| change(page.needs.entry(need).or_default()))
+    }
+
+    /// Record that `owner` declared `need` to the connection table: the table's own need set first (its insert
+    /// checks it), then the need book an open checks it by.
+    pub(crate) fn declare_table(&self, owner: InstanceId, need: NeedId) {
+        self.slab.declare(owner, need);
+        self.write_need(owner, need, |entry| entry.table = true);
+    }
+
+    /// Keep `declared` as `owner`'s declaration of `need` (whole, its answer and its refusal), and in the need
+    /// book its timeout, its answer and (in the need's own cell) its refusal, under the declarations' lock: an
+    /// open reading the book finds what this declaration states.
+    pub(crate) fn hold_declared(
+        &self,
+        owner: InstanceId,
+        need: NeedId,
+        declared: crate::conns::Declared,
+    ) {
+        let (timeout_ms, answer) = (declared.0.timeout_ms, declared.1);
+        let refusal = declared.2.clone().map(Arc::new);
+        let mut held = self.declared.lock().expect("declared needs");
+        let before = held.insert((owner, need), declared);
+        self.write_need(owner, need, |entry| {
+            entry.timeout_ms = timeout_ms;
+            entry.answer = Some(answer);
+            entry.refusal.store(refusal);
+        });
+        drop(held);
+        drop(before);
+    }
+
+    /// Publish the deployment's reuse posture in the need book (boot, bootstrap recovery or a config commit).
+    pub(crate) fn set_posture(&self, posture: crate::reuse::ReusePosture) {
+        self.write_need_book(|book| book.posture = posture);
     }
 }
 

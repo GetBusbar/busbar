@@ -44,7 +44,7 @@
     {"id": "answer_context", "on": "answer",
      "at": {"jsonrpc-v03": "/body/result/contextId", "jsonrpc-v10": "/body/result/contextId", "http_json-v03": "/body/contextId", "http_json-v10": "/body/contextId", "grpc-v10": "/body/contextId"}}
   ],
-  "units": {"per_request": 1},
+  "units": {},
   "units_by_upstream": {
     "jsonrpc-v03": {"a2a.request_bytes": 77, "a2a.response_bytes": 117},
     "jsonrpc-v10": {"a2a.request_bytes": 75, "a2a.response_bytes": 114},

@@ -2518,7 +2518,7 @@ fn test_plugins_fetch_three_shapes_parse() {
 enabled: true
 dir: plugins
 fetch:
-  - github: org/repo@v1.2.3
+  - release: org/repo@v1.2.3
     sha256: abc123
   - url: https://host/plugin.tar.gz
   - env: BUSBAR_PLUGIN_URL
@@ -2534,36 +2534,39 @@ fetch:
     );
     assert!(matches!(&cfg.fetch[2], PluginFetch::Env(e) if e.env == "BUSBAR_PLUGIN_URL"));
 
-    let bad = "enabled: true\nfetch:\n  - github: org/repo@v1\n    shaa: nope\n";
+    let bad = "enabled: true\nfetch:\n  - release: org/repo@v1\n    shaa: nope\n";
     assert!(
         busbar_contract::yaml::from_str::<PluginsCfg>(bad).is_err(),
         "typo'd fetch key must be rejected"
     );
 }
 
-/// The neutral key and its 1.5.5 spelling load to the same release ref; both, or neither, is refused.
+/// `release` resolves to its download URL; the 1.5.5 key spelling is no field of 1.6.0 (the startup
+/// upgrade moves it, crates/busbar-migrate formats/1.5.5/key-moves.tsv), so an entry writing it, alone
+/// or beside `release`, matches no fetch shape and the parse refuses it; an entry with no source is
+/// refused when the fetch targets resolve.
 #[test]
-fn test_fetch_release_key_and_its_older_spelling_resolve_alike() {
-    use crate::config::{PluginFetch, PluginsCfg};
-    let neutral = "enabled: true\nfetch:\n  - release: acme/widget@v2.0.1\n    sha256: deadbeef\n";
-    let older = "enabled: true\nfetch:\n  - github: acme/widget@v2.0.1\n    sha256: deadbeef\n";
-    let resolve = |yaml: &str| {
-        let cfg: PluginsCfg = busbar_contract::yaml::from_str(yaml).expect("parses");
-        let target = cfg.fetch_targets().expect("resolves").remove(0);
-        (target.url, target.filename, target.sha256)
-    };
-    assert_eq!(resolve(neutral), resolve(older));
+fn test_fetch_release_key_resolves_and_its_older_spelling_is_refused() {
+    use crate::config::PluginsCfg;
+    let release = "enabled: true\nfetch:\n  - release: acme/widget@v2.0.1\n    sha256: deadbeef\n";
+    let cfg: PluginsCfg = busbar_contract::yaml::from_str(release).expect("parses");
+    let target = cfg.fetch_targets().expect("resolves").remove(0);
     assert_eq!(
-        resolve(neutral).0,
+        target.url,
         "https://getbusbar.com/download/widget/v2.0.1/widget.tar.gz"
+    );
+    assert_eq!(target.filename, "widget.tar.gz");
+    assert_eq!(target.sha256.as_deref(), Some("deadbeef"));
+    let older = "enabled: true\nfetch:\n  - github: acme/widget@v2.0.1\n    sha256: deadbeef\n";
+    assert!(
+        busbar_contract::yaml::from_str::<PluginsCfg>(older).is_err(),
+        "the 1.5.5 key spelling is not read by 1.6.0"
     );
     let both =
         "enabled: true\nfetch:\n  - release: acme/widget@v2.0.1\n    github: acme/widget@v2.0.1\n";
-    let cfg: PluginsCfg = busbar_contract::yaml::from_str(both).expect("parses");
-    assert!(matches!(&cfg.fetch[0], PluginFetch::Release(_)));
     assert!(
-        cfg.fetch_targets().is_err(),
-        "both spellings at once are refused"
+        busbar_contract::yaml::from_str::<PluginsCfg>(both).is_err(),
+        "the 1.5.5 key spelling beside `release` is refused"
     );
     let neither = "enabled: true\nfetch:\n  - sha256: deadbeef\n";
     let cfg: PluginsCfg = busbar_contract::yaml::from_str(neither).expect("parses");
@@ -2574,12 +2577,12 @@ fn test_fetch_release_key_and_its_older_spelling_resolve_alike() {
 }
 
 #[test]
-fn test_fetch_specs_maps_github_and_url() {
+fn test_fetch_specs_maps_release_and_url() {
     use crate::config::PluginsCfg;
     let yaml = "\
 enabled: true
 fetch:
-  - github: acme/widget@v2.0.1
+  - release: acme/widget@v2.0.1
     sha256: deadbeef
   - url: https://host/plugins/store-durable.tar.gz
 ";

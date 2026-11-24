@@ -4,7 +4,6 @@
 use foldhash::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::codes::Outcome;
@@ -12,9 +11,7 @@ use busbar_contract::kinds::RecordBytes;
 use busbar_contract::records::size_limits::Span;
 use busbar_contract::records::Retention;
 use busbar_contract::services::codes::service::{self as svc, ItemSpan, MAX_SPANS};
-use busbar_contract::services::{
-    merge_list, Caller, Later, NestAsk, Ran, Reading, RecordsList, Stored,
-};
+use busbar_contract::services::{merge_list, Caller, Later, NestAsk, Ran, RecordsList, Stored};
 
 #[path = "host_observations.rs"]
 mod observations_runtime;
@@ -50,7 +47,6 @@ use crate::trust::book::{
 };
 use crate::trust::demotion::{DemotionRecord, Verdict, WriteFailure};
 use crate::trust::section::TrustEntry;
-use crate::trust::signed;
 
 /// A destination whose transport already supplied authority and security intent. The intent is
 /// independent of its spelling and is not evidence that connection security has completed.
@@ -510,19 +506,6 @@ pub(crate) fn submit_async(
     Ran::Later
 }
 
-pub trait SignKey: Send + Sync {
-    /// Signs `data` in `domain`: appends the signature, then the signing key's id, to `out` (the
-    /// answer's own buffer) and answers the signature's length. `None` = no key, and `out` is
-    /// left as it was.
-    fn sign(&self, domain: &str, data: &[u8], out: &mut Vec<u8>) -> Option<usize>;
-}
-
-impl SignKey for crate::governance::GovState {
-    fn sign(&self, domain: &str, data: &[u8], out: &mut Vec<u8>) -> Option<usize> {
-        self.sign_in_domain(domain, data, out)
-    }
-}
-
 /// An instance's signing declaration: the domain its subkey is derived for, and its key-id prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signing {
@@ -828,8 +811,6 @@ struct Records {
 
 pub type WallMs = Arc<dyn Fn() -> u64 + Send + Sync>;
 
-pub type MonoNs = Arc<dyn Fn() -> u64 + Send + Sync>;
-
 pub type Standing = Arc<
     dyn Fn(
             &Arc<busbar_contract::records::VirtualKey>,
@@ -838,11 +819,6 @@ pub type Standing = Arc<
         + Send
         + Sync,
 >;
-
-/// Nanoseconds since `origin` on the node's monotonic clock (one reading), saturating.
-fn since_origin_ns(origin: Instant) -> u64 {
-    u64::try_from(crate::store::elapsed(origin).as_nanos()).unwrap_or(u64::MAX)
-}
 
 struct NativeWorkWriter {
     instance: Arc<str>,
@@ -927,11 +903,8 @@ impl Drop for WorkOpening {
 
 pub struct KernelServices {
     observations: observations_runtime::ObservationRuntime,
-    outbound: crate::host_outbound::Custody,
-    origin: Instant,
     pub(crate) wall_ms: WallMs,
 
-    mono_ns: Option<MonoNs>,
     instances: Mutex<HashMap<Arc<str>, AdmittedInstance>>,
     /// Each admitted native plane incarnation, with its own lane text spelled once as it was
     /// admitted (`KernelServices::admit_native_invocation`).
@@ -949,7 +922,6 @@ pub struct KernelServices {
     batcher: Arc<WriteBehind>,
 
     chains: Arc<crate::host_chains::ChainBook>,
-    signer: Option<Arc<dyn SignKey>>,
     pub(crate) trust: Arc<TrustBook>,
 
     trust_resync: Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicBool)>,
@@ -977,11 +949,10 @@ pub struct KernelServices {
 }
 
 /// All policy and I/O dependencies supplied by the S7 composition root.
-/// Optional signing and ticket services represent configured absence, never deferred wiring.
+/// An optional ticket service represents configured absence, never deferred wiring.
 pub struct CoreServicesInputs {
     pub persistence: Arc<crate::persistence::facade::CoreStore>,
     pub workers: Arc<dyn Offload>,
-    pub signer: Option<Arc<dyn SignKey>>,
     pub demotions: Arc<DemotionRecord>,
     pub demotion_owner: Option<Arc<str>>,
     pub tickets: Option<Arc<dyn TicketPress>>,
@@ -990,10 +961,6 @@ pub struct CoreServicesInputs {
 }
 
 pub use crate::channels::line_carriers::CarrierSink;
-
-pub(crate) const SESSION_EMIT_ACTION: &str = "session.emit";
-
-pub(crate) const SESSION_NOT_OPEN: &str = "no such carrier session is open for this instance";
 
 /// ONE DECISION ATTEMPT, as either path builds it (r3 §4.2). Request context is captured here, at
 /// build time, because the durable write may run on the host workers (condition B-C2).
@@ -1157,9 +1124,7 @@ impl KernelServices {
     pub fn from_inputs(inputs: CoreServicesInputs) -> Self {
         Self {
             observations: observations_runtime::ObservationRuntime::default(),
-            origin: crate::off_path::host_services::boot_instant(),
             wall_ms: Arc::new(crate::store::now_ms),
-            mono_ns: None,
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
             record_bootstrap: Mutex::default(),
@@ -1171,7 +1136,6 @@ impl KernelServices {
             units: Arc::default(),
             batcher: Arc::default(),
             chains: Arc::default(),
-            signer: inputs.signer,
             trust: Arc::default(),
             trust_resync: Arc::default(),
             upkeep: Arc::default(),
@@ -1190,7 +1154,6 @@ impl KernelServices {
                 NEST_DEPTH_MAX as usize + 1,
             )),
             sessions: crate::channels::line_carriers::LineCarriers::new(),
-            outbound: crate::host_outbound::Custody::default(),
             tickets: inputs.tickets,
             member_sets: Arc::default(),
         }
@@ -1200,9 +1163,7 @@ impl KernelServices {
     pub fn new() -> Self {
         Self {
             observations: observations_runtime::ObservationRuntime::default(),
-            origin: crate::off_path::host_services::boot_instant(),
             wall_ms: Arc::new(crate::store::now_ms),
-            mono_ns: None,
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
             record_bootstrap: Mutex::default(),
@@ -1214,7 +1175,6 @@ impl KernelServices {
             units: Arc::default(),
             batcher: Arc::default(),
             chains: Arc::default(),
-            signer: None,
             trust: Arc::default(),
             trust_resync: Arc::default(),
             upkeep: Arc::default(),
@@ -1230,7 +1190,6 @@ impl KernelServices {
                 NEST_DEPTH_MAX as usize + 1,
             )),
             sessions: crate::channels::line_carriers::LineCarriers::new(),
-            outbound: crate::host_outbound::Custody::default(),
             tickets: None,
             member_sets: Arc::default(),
         }
@@ -1561,12 +1520,6 @@ impl KernelServices {
         self
     }
 
-    #[must_use]
-    pub fn with_signer(mut self, signer: Arc<dyn SignKey>) -> Self {
-        self.signer = Some(signer);
-        self
-    }
-
     pub(crate) fn workers(&self) -> Option<&dyn Offload> {
         self.workers.as_deref()
     }
@@ -1574,12 +1527,6 @@ impl KernelServices {
     #[must_use]
     pub fn with_wall_clock(mut self, wall_ms: WallMs) -> Self {
         self.wall_ms = wall_ms;
-        self
-    }
-
-    #[must_use]
-    pub fn with_mono_clock(mut self, mono_ns: MonoNs) -> Self {
-        self.mono_ns = Some(mono_ns);
         self
     }
 
@@ -2655,15 +2602,7 @@ pub const NOT_A_KIND: &str = "not a record kind the instance declared";
 
 pub const NO_STORE: &str = "no store is bound";
 
-pub const NO_DOMAIN: &str = "the instance declares no signing domain";
-
-pub const NO_KEY: &str = "no signing key is configured";
-
 pub const NOT_A_COUNTERPARTY: &str = "not a counterparty the instance declares";
-
-pub const NO_ROOT_KEY: &str = "the counterparty declares no root key";
-
-pub const SIGNATURES_NOT_JSON: &str = "the signatures are not one JSON document";
 
 pub const NO_WORKERS: &str = "no workers are bound";
 
@@ -2872,19 +2811,6 @@ impl KernelServices {
         }
     }
 
-    /// `clock.now`: the kernel's one clock. Never pends.
-    pub fn now(&self) -> Reading {
-        let wall = crate::store::now_ns();
-        let mono_ns = self
-            .mono_ns
-            .as_ref()
-            .map_or_else(|| since_origin_ns(self.origin), |mono| mono());
-        Reading {
-            wall_ns: wall,
-            mono_ns,
-        }
-    }
-
     /// `dest.judge`: judge `dest` against egress class `class`'s rules.
     pub fn dest_judge(&self, dest: &str, class: u32, flags: u32, later: Option<Later>) -> Ran {
         let resolve = flags & svc::DEST_RESOLVE != 0;
@@ -3034,35 +2960,6 @@ impl KernelServices {
         Ran::Now(self.unbound(caller, &list.kind))
     }
 
-    /// `sign`: sign `data` under `caller`'s declared signing domain.
-    pub fn sign(&self, caller: &Caller, data: &[u8]) -> Stored {
-        let Some(facts) = self.facts(caller) else {
-            return Stored::refused(NOT_ADMITTED);
-        };
-        let Some(signing) = facts.signing.as_ref() else {
-            return Stored::refused(NO_DOMAIN);
-        };
-        // The key (prefix + kid) leads the answer, the signature follows. The prefix is written
-        // first; the signer appends the signature and then its key id to the answer's own buffer;
-        // the key id is rotated in front of the signature, in place.
-        let mut stored = Stored::ready(0);
-        let prefix_len = signing.kid_prefix.len();
-        stored
-            .bytes
-            .extend_from_slice(signing.kid_prefix.as_bytes());
-        let Some(sig_len) = self
-            .signer
-            .as_ref()
-            .and_then(|s| s.sign(&signing.domain, data, &mut stored.bytes))
-        else {
-            return Stored::refused(NO_KEY);
-        };
-        let key_len = stored.bytes.len() - sig_len;
-        stored.bytes[prefix_len..].rotate_right(key_len - prefix_len);
-        stored.spans.push(span(0, key_len, key_len, sig_len));
-        stored
-    }
-
     /// `trust.sight`: judge `hash`, the catalogue `counterparty` reports, against the trust state.
     pub fn trust_sight(
         &self,
@@ -3126,85 +3023,6 @@ impl KernelServices {
             answer,
             at_ms,
         )
-    }
-
-    /// `session.emit`: write `bytes`, unsolicited, on the open carrier session `session`.
-    pub fn session_emit(&self, caller: &Caller, session: u64, bytes: &[u8]) -> Stored {
-        let Some(principal) = self.sessions.emit(caller.incarnation(), session, bytes) else {
-            return Stored::refused(SESSION_NOT_OPEN);
-        };
-
-        // `session:<u64>` is at most 28 bytes: the audit subject is spelled on the stack.
-        let mut subject = [0u8; 28];
-        let subject = {
-            use std::io::Write as _;
-            let mut at = &mut subject[..];
-            let _ = write!(at, "session:{session}");
-            let len = 28 - at.len();
-            std::str::from_utf8(&subject[..len]).unwrap_or_default()
-        };
-        crate::audit::auditlog::emit_admin_hostless_now(
-            SESSION_EMIT_ACTION,
-            subject,
-            busbar_contract::vocab::OUTCOME_APPLIED,
-            &principal,
-        );
-        Stored::ready(0)
-    }
-
-    /// Publish, bind, revoke or prepare scoped outbound custody. READY is a nonzero scalar revision
-    /// or `1` for preparation; prepared bodies are consumed by one secured governed dispatch.
-    pub fn outbound_authorize(
-        &self,
-        caller: &Caller,
-        unit: Option<u64>,
-        ask: busbar_contract::services::OutboundAuthorization<'_>,
-        _later: Later,
-    ) -> Ran {
-        let refused = || Ran::Now(Stored::refused(crate::host_outbound::REFUSED));
-        if caller.kind() != busbar_contract::kinds::codes::KindCode::Plane {
-            return refused();
-        }
-        let Some(unit) = unit else {
-            return refused();
-        };
-        if !self.units.generic_effects_allowed(unit, caller) {
-            return refused();
-        }
-        let Some(principal) = self.units.get(unit).and_then(|r| r.principal.clone()) else {
-            return refused();
-        };
-        let now = (self.wall_ms)() / 1000;
-        if !principal.enabled
-            || principal.deleted_at.is_some()
-            || principal.expires_at.is_some_and(|at| at <= now)
-        {
-            return refused();
-        }
-        if ask.action == svc::OUTBOUND_PREPARE {
-            let Some(prepared) = crate::host_outbound::Prepared::new(&ask, now) else {
-                return refused();
-            };
-            return if self.units.prepare_outbound(unit, prepared) {
-                Ran::Now(Stored::ready(1))
-            } else {
-                refused()
-            };
-        }
-        match self
-            .outbound
-            .authorize(caller, &principal.id, &ask, (self.wall_ms)() / 1000)
-        {
-            Ok((revision, bound)) => {
-                if let Some(bound) = bound {
-                    if !self.units.bind_outbound(unit, bound) {
-                        return refused();
-                    }
-                }
-                Ran::Now(Stored::ready(revision))
-            }
-            Err(_) => refused(),
-        }
     }
 
     /// `ticket.mint`: mint a ticket for the principal of `unit`.
@@ -3361,51 +3179,6 @@ impl KernelServices {
             }
             Err(Unjudged::UnknownInstance) => Ran::Now(Stored::refused(NOT_ADMITTED)),
             Err(Unjudged::UnknownCounterparty) => Ran::Now(Stored::refused(NOT_A_COUNTERPARTY)),
-        }
-    }
-
-    /// `trust.serves`: THE KERNEL'S APPROVE as a query: whether `counterparty` serves `item`.
-    pub fn trust_serves(
-        &self,
-        caller: &Caller,
-        counterparty: &str,
-        item: Option<&str>,
-        digest: Option<&str>,
-    ) -> Stored {
-        let facts = TrustFacts {
-            counterparty,
-            item,
-            digest,
-        };
-        Stored::ready(match self.trust.judge(caller.namespace(), &facts) {
-            Ok(()) => svc::DISTRUST_NONE,
-            Err(why) => distrust_code(why),
-        })
-    }
-
-    /// `trust.verify`: verify `sigs` (a JSON array as the document wrote it; empty = none).
-    pub fn trust_verify(&self, caller: &Caller, cp: &str, payload: &[u8], sigs: &[u8]) -> Stored {
-        let key = match self.trust.root_key(caller.namespace(), cp) {
-            Ok(Some(key)) => key,
-            Ok(None) => return Stored::refused(NO_ROOT_KEY),
-            Err(Unjudged::UnknownInstance) => return Stored::refused(NOT_ADMITTED),
-            Err(Unjudged::UnknownCounterparty) => return Stored::refused(NOT_A_COUNTERPARTY),
-        };
-        let sigs = match sigs {
-            [] => busbar_contract::json::Value::new(),
-            json => match busbar_contract::json::parse_value(json) {
-                Ok(v) => v,
-                Err(_) => return Stored::refused(SIGNATURES_NOT_JSON),
-            },
-        };
-        let judged = signed::root_key(&key).and_then(|root| signed::verify(payload, &sigs, &root));
-        let (value, named) = judged
-            .err()
-            .unwrap_or((svc::SIGNED_VERIFIED, String::new()));
-        Stored {
-            bytes: named.into_bytes(),
-            spans: Vec::new(),
-            ..Stored::ready(value)
         }
     }
 
@@ -3694,16 +3467,6 @@ impl KernelServices {
             },
         )
     }
-
-    /// `snapshot.read`: the host's metric families of `scope`.
-    pub fn snapshot_read(&self, _caller: &Caller, scope: u32, later: Later) -> Ran {
-        // Capture the crossing's owned authorization before moving onto an async task.
-        let read = crate::export::scrape::read(scope);
-        let Some(workers) = self.workers() else {
-            return Ran::Now(Stored::refused(NO_WORKERS));
-        };
-        submit_async(workers, later, async move { read.await.stored() })
-    }
 }
 
 pub type Judged = Box<dyn FnOnce(Result<SocketAddr, u64>) + Send>;
@@ -3828,18 +3591,6 @@ pub(crate) fn sight_code(sight: Sight) -> u64 {
         Sight::Same => svc::TRUST_SAME,
         Sight::Drifted => svc::TRUST_DRIFTED,
         Sight::Quarantined => svc::TRUST_QUARANTINED,
-    }
-}
-
-#[must_use]
-pub fn distrust_code(why: Distrust) -> u64 {
-    match why {
-        Distrust::Unknown => svc::DISTRUST_UNKNOWN,
-        Distrust::Unsighted => svc::DISTRUST_UNSIGHTED,
-        Distrust::Quarantined => svc::DISTRUST_QUARANTINED,
-        Distrust::NotApproved => svc::DISTRUST_NOT_APPROVED,
-        Distrust::Changed => svc::DISTRUST_CHANGED,
-        Distrust::UnknownItem => svc::DISTRUST_UNKNOWN_ITEM,
     }
 }
 

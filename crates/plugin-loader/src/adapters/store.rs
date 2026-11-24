@@ -9,7 +9,7 @@
 use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,9 +24,9 @@ use busbar_plugin_abi::fail::refused::R_INVALID;
 use busbar_plugin_abi::fail::{CallError, FaultReason};
 use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::caller::{CallStack, Caller};
-use busbar_plugin_abi::host_side::driver::{Driver, Instance};
+use busbar_plugin_abi::host_side::driver::{block_for, note_size, Driver, Instance};
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, BufQueues, HostOut};
+use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, HostOut};
 use busbar_plugin_abi::host_side::scrub::Scrub;
 use busbar_plugin_abi::kinds::store::store as wire;
 use busbar_plugin_abi::records::Full;
@@ -97,6 +97,19 @@ struct State<N: Needs> {
     undeclared: AtomicBool,
     lane: Option<StoreLane>,
     seal: Box<dyn KernelSeal + Send + Sync>,
+    /// HOT-3 B: per method ([`Op::method`]), the bytes this instance's last request and answer held.
+    sizes: [Sizes; 4],
+}
+
+/// HOT-3 B: one method's last request and answer lengths, so the next of each is lent a pooled block of the class
+/// that holds it (a store scan or a large read answers past 4 KiB every time; without this every such answer
+/// grew its block from 4 KiB, a zeroed allocation, a copy and a wipe, and the grown block was freed). Written only when
+/// the class changes (`note_size`), so a steady size is a read per call. Relaxed: a size from a concurrent call is
+/// as good a guess as this one's, and a wrong guess costs one grow (from the pool).
+#[derive(Default)]
+struct Sizes {
+    request: AtomicUsize,
+    answer: AtomicUsize,
 }
 
 /// One store request, owning what the kernel handed over, so a lane job can carry it.
@@ -105,6 +118,18 @@ enum Op {
     Scan(Arc<Scan>),
     Commit(PreparedCandidate, CommitKey),
     Clock(DatasetId),
+}
+
+impl Op {
+    /// The method's index in [`State::sizes`].
+    fn method(&self) -> usize {
+        match self {
+            Op::Read(_) => 0,
+            Op::Scan(_) => 1,
+            Op::Commit(..) => 2,
+            Op::Clock(_) => 3,
+        }
+    }
 }
 
 impl<N: Needs> StoreAdapter<N> {
@@ -149,6 +174,7 @@ impl<N: Needs> StoreAdapter<N> {
             undeclared,
             lane: lane_for(facts, rt),
             seal,
+            sizes: Default::default(),
         };
         Ok(Self {
             state: Arc::new(state),
@@ -255,8 +281,10 @@ impl<N: Needs> State<N> {
             return Err(Failure::Overloaded);
         };
         let inst: &Instance = proxy.instance();
-        let req = request(inst.max_out, op, &*self.seal).map_err(|_| Failure::Overloaded)?;
-        let mut drv = Driver::new(&*self.needs, caller(inst));
+        let sizes = &self.sizes[op.method()];
+        let req = request_at(inst.max_out, op, &*self.seal, &sizes.request)
+            .map_err(|_| Failure::Overloaded)?;
+        let mut drv = Driver::new(&*self.needs, caller(inst)).with_answer_hint(&sizes.answer);
         let answer = match op {
             // The persistence port carries no clock reading: none is handed in, and a store that needs
             // the time asks the host once.
@@ -300,20 +328,35 @@ impl<N: Needs> Drop for State<N> {
     }
 }
 
-/// The request records of `op` in a pooled buffer of the instance's `max_out` class (§8.8 encoders).
-fn request(
+/// The request records of `op` in a pooled buffer growing up to the instance's `max_out` (§8.8 encoders), lent at
+/// the class that held this method's last request (`last`, HOT-3 B: a large commit or read is encoded without a
+/// grow); `last` then records this request's length when its class changed (`note_size`).
+fn request_at(
     max_out: usize,
     op: &Op,
     seal: &(dyn KernelSeal + Send + Sync),
+    last: &AtomicUsize,
 ) -> Result<HostOut, Full> {
-    let mut req = BufQueues::global().acquire(max_out);
+    let seen = last.load(Ordering::Relaxed);
+    let mut req = block_for(max_out, seen);
     match op {
         Op::Read(r) => codec::encode_read(&mut req, r)?,
         Op::Scan(s) => codec::encode_scan(&mut req, s)?,
         Op::Commit(c, k) => codec::encode_candidate(&mut req, c, k, seal)?,
         Op::Clock(d) => codec::encode_dataset(&mut req, d)?,
     }
+    note_size(last, seen, req.bytes().len());
     Ok(req)
+}
+
+/// The request records of `op` as the first request of its method encodes them (no size seen yet).
+#[cfg(test)]
+fn request(
+    max_out: usize,
+    op: &Op,
+    seal: &(dyn KernelSeal + Send + Sync),
+) -> Result<HostOut, Full> {
+    request_at(max_out, op, seal, &AtomicUsize::new(0))
 }
 
 /// The chain's caller, borrowed from the instance (round 14: no refcount RMW); `Driver::new` mints `chain`.
@@ -428,3 +471,241 @@ fn invalid(text: &str) -> OpenError {
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
+
+/// HOT-3 B: what a large store answer costs in steady state. The image is a real linked store, admitted and opened
+/// through the registry as production opens one (`test_host::NativeStores`), and called through the
+/// `PersistenceBackend` the kernel holds. `grow` is counted on this thread (busbar-ffi's local counter); the
+/// buffer queues' allocations are process-wide, so the case runs in its own process of this test binary.
+#[cfg(test)]
+mod grow_tests {
+    use super::*;
+    use busbar_contract::persistence::Address;
+    use busbar_plugin_abi::host_side::caller::InstanceLimits;
+    use busbar_plugin_abi::host_side::out_bufs::BufQueues;
+
+    use crate::instance::{InstanceSpec, OpenPurpose, StoreSeal};
+    use crate::test_host::{admit_linked, NativeStores, PlainBinder};
+
+    const DATASET: [u8; 16] = [0x41; 16];
+    const DOMAIN: [u8; 16] = [0x42; 16];
+    const AUTHORITY: [u8; 16] = [0x43; 16];
+    const OBSERVED_AT: u64 = 1_700_000_000;
+    /// The one value the image reads back: with its record heads the answer fits the 64 KiB class, not 4 KiB.
+    const VALUE_LEN: usize = 60 << 10;
+
+    /// The store image: `read` answers every address with a value of [`VALUE_LEN`] bytes; the rest answer the
+    /// least the adapter decodes.
+    mod image {
+        use super::{AUTHORITY, DATASET, DOMAIN, OBSERVED_AT, VALUE_LEN};
+
+        use busbar_plugin_abi::fail::Fail;
+        use busbar_plugin_abi::host::Host;
+        use busbar_plugin_abi::need::ChainBytes;
+        use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_abi::records::{Out, Records, Reply, Writer};
+        use busbar_plugin_abi::store as wire;
+        use busbar_plugin_abi::Store;
+
+        pub struct LargeStore;
+
+        impl Open for LargeStore {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(LargeStore)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.schema(r#"{"type":"object"}"#);
+                // Inline (no F_BLOCKING_FILE): the call runs on the thread that awaits it.
+                d.facts(wire::FB_EPHEMERAL);
+            }
+        }
+
+        impl Store for LargeStore {
+            async fn read(&self, _h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+                let addresses = req.with(|bytes| {
+                    Records::new(bytes)
+                        .filter(|rec| matches!(rec, Ok(rec) if rec.tag == wire::tag::ADDRESS))
+                        .count()
+                });
+                let mut reply = Reply::new();
+                let done = wire::ReadDone {
+                    code: wire::READ_VALUES,
+                    _r: 0,
+                    observed_at: OBSERVED_AT,
+                    authority: AUTHORITY,
+                };
+                reply.put_pod(wire::tag::READ_DONE, &done)?;
+                let value = vec![0x5Au8; VALUE_LEN];
+                for _ in 0..addresses {
+                    let found = wire::ValueRec { found: 1, _r: 0 };
+                    reply.put_pod_tail(wire::tag::VALUE, &found, &value)?;
+                }
+                Ok(reply)
+            }
+
+            async fn scan(&self, _h: &'static Host, _req: ChainBytes) -> Result<Reply, Fail> {
+                let mut reply = Reply::new();
+                let done = wire::ScanDone {
+                    code: wire::SCAN_PAGE,
+                    continuation: wire::SCAN_EXHAUSTED,
+                    generation: 0,
+                };
+                reply.put_pod(wire::tag::SCAN_DONE, &done)?;
+                Ok(reply)
+            }
+
+            async fn commit(&self, _h: &'static Host, _cand: ChainBytes) -> Result<Reply, Fail> {
+                let mut reply = Reply::new();
+                let done = wire::Committed {
+                    code: wire::COMMIT_APPLIED,
+                    _r: 0,
+                    observed_at: OBSERVED_AT,
+                    authority: AUTHORITY,
+                };
+                reply.put_pod(wire::tag::COMMITTED, &done)?;
+                Ok(reply)
+            }
+
+            async fn clock(&self, _h: &'static Host, _dataset: ChainBytes) -> Result<Reply, Fail> {
+                let mut reply = Reply::new();
+                let clock = wire::ClockRec {
+                    observed_at: OBSERVED_AT,
+                    authority: AUTHORITY,
+                };
+                reply.put_pod(wire::tag::CLOCK, &clock)?;
+                Ok(reply)
+            }
+
+            fn info(&self, _h: &Host, out: &mut Out<'_>) -> Result<(), Fail> {
+                let info = wire::InfoRec {
+                    dataset: DATASET,
+                    atomic_domain: DOMAIN,
+                    clock_authority: AUTHORITY,
+                    physical_version: 1,
+                    durability: wire::DUR_EPHEMERAL,
+                };
+                out.put_pod(wire::tag::INFO, &info)?;
+                Ok(())
+            }
+        }
+
+        busbar_plugin_abi::plugin!(Store, LargeStore, name: "grow-large-store");
+    }
+
+    /// Names the one test a child process of this binary runs (the child runs the case itself).
+    const OWN_PROCESS: &str = "BUSBAR_STORE_GROW_OWN_PROCESS";
+
+    /// Runs `case` in a fresh process of this test binary that runs only the test `name` of this module, so no
+    /// other test takes or returns a pooled block while it measures. Passes only when that child ran exactly
+    /// this one test and it passed.
+    fn own_process(name: &str, case: impl FnOnce()) {
+        let path = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+        let full = format!("{path}::{name}");
+        if std::env::var_os(OWN_PROCESS).is_some_and(|child| *child == *full) {
+            case();
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args(["--exact", &full, "--test-threads=1", "--nocapture"])
+            .env(OWN_PROCESS, &full)
+            .output()
+            .expect("run this test in its own process");
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(
+            out.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed"),
+            "{full} in its own process: {}\n{stdout}\n{stderr}",
+            out.status
+        );
+    }
+
+    fn seal() -> StoreSeal {
+        Arc::new(|| -> Box<dyn KernelSeal + Send + Sync> {
+            Box::new(busbar_contract::plugin::TestKernelSeal)
+        })
+    }
+
+    fn spec() -> InstanceSpec<'static> {
+        InstanceSpec {
+            purpose: OpenPurpose::Canonical,
+            store_migration: None,
+            identity: "grow-large-store",
+            name: "large",
+            config_json: b"{}",
+            limits: InstanceLimits::default(),
+            public_url: None,
+            caller_upstreams: &[],
+            token_exchange_upstreams: &[],
+            route_auth: None,
+        }
+    }
+
+    fn read_one() -> Arc<Read> {
+        Arc::new(Read {
+            dataset: DatasetId(DATASET),
+            addresses: vec![Address {
+                namespace: [5; 16],
+                key: b"large".to_vec(),
+            }],
+            time: None,
+        })
+    }
+
+    /// A store that answers 60 KiB every time: after the first answer (which grows its block once and teaches
+    /// the instance the size), every answer is lent a pooled block of the class that holds it. Steady state: no
+    /// `grow` (no copy of the written bytes, no second wipe) and at most one allocation per answer; the pool
+    /// keeps the block, so in a process doing nothing else it is none.
+    #[test]
+    fn a_steady_large_answer_takes_a_pooled_block_and_never_grows() {
+        own_process(
+            "a_steady_large_answer_takes_a_pooled_block_and_never_grows",
+            || {
+                const ROUNDS: u64 = 8;
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_time()
+                    .build()
+                    .expect("runtime");
+                let admitted = admit_linked(&image::PLUGIN).expect("the linked store image admits");
+                let stores = NativeStores::new(admitted, Arc::new(PlainBinder))
+                    .expect("one registry over the store image");
+                let handle = rt
+                    .block_on(stores.open(&spec(), seal()))
+                    .expect("the store opens");
+                let backend = &handle.backend;
+                let one = || {
+                    let got = rt.block_on(backend.read(read_one()));
+                    let values = match got {
+                        Ok(ReadResult::Values { values, .. }) => values,
+                        other => panic!("the store answers its value: {other:?}"),
+                    };
+                    let value = values.first().and_then(Option::as_ref).expect("found");
+                    assert_eq!(
+                        value.expose(&busbar_contract::plugin::TestKernelSeal).len(),
+                        VALUE_LEN
+                    );
+                };
+                one();
+                let grows = busbar_ffi::host::grows_on_this_thread();
+                let misses = BufQueues::global().misses();
+                for _ in 0..ROUNDS {
+                    one();
+                }
+                let grows = busbar_ffi::host::grows_on_this_thread() - grows;
+                let misses = BufQueues::global().misses() - misses;
+                println!("BUF-GROW store_large_answer grows={grows} pool_allocations={misses} rounds={ROUNDS}");
+                assert_eq!(grows, 0, "{ROUNDS} steady 60 KiB answers grew their block");
+                assert!(
+                    misses + grows <= ROUNDS,
+                    "{misses} pool allocations for {ROUNDS} steady answers"
+                );
+                assert_eq!(misses, 0, "the pool kept the answer block between answers");
+                drop(handle);
+            },
+        );
+    }
+}

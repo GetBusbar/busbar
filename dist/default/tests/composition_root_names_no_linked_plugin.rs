@@ -60,7 +60,7 @@ wire-b = "busbar_wire_b::image"
 [package.metadata.busbar.carriers]
 http = "wire-a"
 rtc = "wire-b"
-websocket = "wire-c"
+framed-duplex = "wire-c"
 "#;
 
 fn carrier_row(constant: &str, entry: &str) -> String {
@@ -86,7 +86,7 @@ fn the_generator_emits_one_carrier_pair_per_assigned_enabled_row() {
                 "wire-b".to_string()
             ),
             (
-                "websocket".to_string(),
+                "framed-duplex".to_string(),
                 "::busbar_ports::plane::core_carrier::FRAMED_DUPLEX",
                 "wire-c".to_string()
             ),
@@ -177,7 +177,7 @@ fn the_generator_refuses_a_bad_carrier_table() {
         (
             "a stated table with no row",
             CARRIER_MANIFEST.replace(
-                "http = \"wire-a\"\nrtc = \"wire-b\"\nwebsocket = \"wire-c\"\n",
+                "http = \"wire-a\"\nrtc = \"wire-b\"\nframed-duplex = \"wire-c\"\n",
                 "",
             ),
         ),

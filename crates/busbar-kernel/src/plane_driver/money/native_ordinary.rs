@@ -8,6 +8,7 @@ use crate::governance::unit_checkpoint::{OrdinaryTerminalCompletion, OrdinaryTer
 use crate::plane_driver::request_admission::{AdmittedRequest, CommittingRequest};
 use busbar_contract::storage::StorageCredit;
 use std::alloc::Layout;
+use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, Mutex};
 
 pub struct NativeOrdinaryTerminalSlot {
@@ -15,6 +16,9 @@ pub struct NativeOrdinaryTerminalSlot {
     // The original request source that funds this slot's dependent fee observer.
     source: busbar_contract::storage::StorageSource,
     pub(super) state: Mutex<OrdinaryState>,
+    // The root's BUSBAR-8034 log coalescing for this unit: one bit per terminal site that logged a
+    // refused transfer. Lives and dies with the slot, so it is freed when the unit retires.
+    money_refusals_logged: AtomicU8,
     _credit: StorageCredit,
 }
 
@@ -58,8 +62,16 @@ impl NativeOrdinaryTerminalSlot {
                 reservation,
                 terminal: None,
             }),
+            money_refusals_logged: AtomicU8::new(0),
             _credit: credit,
         }))
+    }
+
+    /// M10 SW-A4: this unit's coalescing byte for the BUSBAR-8034 line (the root sets one bit per
+    /// terminal site that logged a refused transfer; the count stays per attempt). Freed with the
+    /// slot when the unit retires.
+    pub fn money_refusals_logged(&self) -> &AtomicU8 {
+        &self.money_refusals_logged
     }
 
     /// The exact admitted request this slot owns, for the Node's terminal callers.

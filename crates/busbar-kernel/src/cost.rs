@@ -279,6 +279,12 @@ pub struct CostBasis {
 
     capped_bucket_ids: std::collections::HashSet<String>,
 
+    /// Some bucket of some group declares `on_exhaust: downgrade` (a money budget or a budget of a
+    /// unit naming `downgrade_to`): decided once when the rates are resolved at config apply. When
+    /// `false` no refusal can name a downgrade, so the up-front downgrade read is absent from the
+    /// request pipeline (`RequestAllocation::downgraded`; DECIDE-ONCE 4/8).
+    declares_downgrade: bool,
+
     generation: u64,
 }
 
@@ -300,6 +306,7 @@ impl CostBasis {
         let (groups, group_idx) = Self::project_groups(groups_cfg);
         Self {
             capped_bucket_ids: Self::capped_bucket_ids(&groups),
+            declares_downgrade: Self::declares_downgrade_in(&groups),
             generation: crate::trust::validate::next_generation(),
             rate_card: rates,
             routing_prices: std::sync::Arc::new(
@@ -333,6 +340,7 @@ impl CostBasis {
         let (groups, group_idx) = Self::project_groups(groups_cfg);
         Self {
             capped_bucket_ids: Self::capped_bucket_ids(&groups),
+            declares_downgrade: Self::declares_downgrade_in(&groups),
             generation: crate::trust::validate::next_generation(),
             rate_card: self.rate_card.clone(),
             routing_prices: std::sync::Arc::clone(&self.routing_prices),
@@ -357,6 +365,24 @@ impl CostBasis {
 
     pub fn bucket_enforces_a_cap(&self, bucket_id: &str) -> bool {
         self.capped_bucket_ids.contains(bucket_id)
+    }
+
+    /// Whether any budget of these rates declares `on_exhaust: downgrade`: a group bucket's money
+    /// budget or one of its budgets of a unit names a `downgrade_to`. These are exactly the facts
+    /// a budget refusal reads its downgrade from (the key's own bucket never declares one), so
+    /// `false` means no admission on these rates can answer with a downgrade.
+    fn declares_downgrade_in(groups: &[GroupRuntime]) -> bool {
+        groups.iter().flat_map(|g| g.buckets.iter()).any(|b| {
+            b.downgrade_to.is_some() || b.unit_budgets.iter().any(|u| u.downgrade_to.is_some())
+        })
+    }
+
+    /// Some budget of these rates declares `on_exhaust: downgrade`, decided once when the rates
+    /// were resolved. `false`: a request's walk is never re-routed, so its pipeline carries no
+    /// up-front downgrade read and its chain is resolved once, by its admission's plan.
+    #[must_use]
+    pub fn declares_downgrade(&self) -> bool {
+        self.declares_downgrade
     }
 
     fn project_groups(
@@ -472,6 +498,7 @@ impl CostBasis {
             groups: Vec::new(),
             group_idx: HashMap::new(),
             capped_bucket_ids: std::collections::HashSet::new(),
+            declares_downgrade: false,
             generation: crate::trust::validate::next_generation(),
         }
     }

@@ -386,12 +386,12 @@ fn a_live_pool_inherits_the_report_but_a_persisted_snapshot_has_no_known_cause()
     let dest = DestinationId::new(2);
     assert!(unit.hard_down_stated(dest, Some("operator detail"), NOW));
     let pool = unit.cell("pool", dest);
-    assert!(unit.reported_hard_down("pool", dest).pool);
+    assert!(unit.reported_hard_down("pool", dest).member_set);
     let snap = pool.snapshot();
     pool.restore(snap);
     assert_eq!(pool.snapshot(), snap);
     let report = unit.reported_hard_down("pool", dest);
-    assert!(!report.pool);
+    assert!(!report.member_set);
     assert!(report.destination);
     assert_eq!(
         unit.hard_down_reason(dest).as_deref(),
@@ -1157,19 +1157,19 @@ fn a_failed_half_open_probe_changes_the_stated_hard_down_to_transient() {
     let dest = DestinationId::new(9);
     let pool = unit.cell("pool", dest);
     assert!(unit.hard_down_stated(dest, Some("operator detail"), NOW));
-    assert!(unit.reported_hard_down("pool", dest).pool);
+    assert!(unit.reported_hard_down("pool", dest).member_set);
     assert!(matches!(pool.acquire(NOW + 1), ProbeAdmit::ProbeWon(_)));
     let cfg = consecutive_cfg(10, 300);
     assert_eq!(
         pool.record_failure(NOW + 1, &cfg, None, 3600),
         FailureEffect::Reopened
     );
-    assert!(!unit.reported_hard_down("pool", dest).pool);
+    assert!(!unit.reported_hard_down("pool", dest).member_set);
 
     let deadline = pool.cooldown_until();
     assert!(matches!(pool.acquire(deadline), ProbeAdmit::ProbeWon(_)));
     assert!(pool.record_success(deadline));
-    assert!(!unit.reported_hard_down("pool", dest).pool);
+    assert!(!unit.reported_hard_down("pool", dest).member_set);
 }
 
 #[test]
@@ -1286,4 +1286,174 @@ fn a_soft_cooldown_keeps_fast_verdicts_for_historical_and_current_times() {
             )),
         );
     });
+}
+
+/// THE NOT-TRUSTED HOLD (PM decision on OWNER RULING 6, B13): a far end refused as not the destination
+/// configured puts its member on a self-closing hold under its own reason, with the breaker's own cooldown
+/// logic but never as a fault: the member is held out of the member set that met it (another member set
+/// meets it on its own dial, and is held in turn), its error count stays 0, and once the cooldown ends
+/// exactly one request re-dials it (the single-flight probe). A re-dial that SERVES on a member set no
+/// breaker policy grades lifts the hold.
+#[test]
+fn a_not_trusted_hold_holds_the_member_out_uncharged_and_closes_itself_on_a_verified_redial() {
+    let unit = BreakerUnit::new();
+    let d = DestinationId::new(7);
+    assert!(unit.try_admit("pool", d, NOW).is_ok(), "ready before");
+    assert!(
+        unit.hold_untrusted("pool", d, &BreakerCfg::default(), NOW),
+        "a fresh hold"
+    );
+    assert!(unit.held_untrusted("pool", d), "held out as not trusted");
+    assert!(
+        matches!(
+            unit.try_admit("pool", d, NOW + 1),
+            Err(crate::LaneState::Suppressed { .. })
+        ),
+        "the held member is passed over"
+    );
+    assert!(
+        !unit.held_untrusted("another", d),
+        "no other member set's admission is decided by it"
+    );
+    assert_eq!(
+        unit.lifetime(d).map(|(_, err)| err),
+        Some(0),
+        "a not-trusted hold is never a fault"
+    );
+    let later = NOW + 10_000;
+    let redial = unit
+        .try_admit("pool", d, later)
+        .expect("the hold closes itself: its cooldown ends in one re-dial");
+    let epoch = redial
+        .probe_epoch
+        .expect("the re-dial is the single-flight probe");
+    assert!(
+        matches!(
+            unit.try_admit("pool", d, later),
+            Err(crate::LaneState::ProbeInFlight)
+        ),
+        "one handshake per cooldown, not one per request"
+    );
+    unit.release_probe_served("pool", d, epoch);
+    assert!(
+        !unit.held_untrusted("pool", d),
+        "a re-dial that verified lifts the hold"
+    );
+    assert!(
+        unit.try_admit("pool", d, later)
+            .is_ok_and(|admit| admit.probe_epoch.is_none()),
+        "and the member is ready again"
+    );
+}
+
+/// The hold on a member set a breaker policy grades: the re-dial's success, recorded as any served answer
+/// is, lifts it; a re-dial refused not trusted again holds the member again with the breaker's escalated
+/// cooldown, still never a fault.
+#[test]
+fn a_redial_refused_again_holds_longer_and_a_served_one_lifts_the_hold() {
+    let cfg = BreakerCfg::default();
+    let unit = BreakerUnit::new();
+    let d = DestinationId::new(8);
+    let cell = unit.cell("pool", d);
+    assert!(unit.hold_untrusted("pool", d, &cfg, NOW));
+    let first = cell.cooldown_until().saturating_sub(NOW);
+    assert!(first > 0, "the hold arms a cooldown");
+    let at = NOW + 10_000;
+    let redial = unit.try_admit("pool", d, at).expect("one re-dial");
+    assert!(redial.probe_epoch.is_some());
+    assert!(
+        !unit.hold_untrusted("pool", d, &cfg, at),
+        "a re-dial refused again is no fresh hold"
+    );
+    let second = cell.cooldown_until().saturating_sub(at);
+    assert!(
+        second > first,
+        "the cooldown escalates as the breaker's does: {first}s then {second}s"
+    );
+    assert_eq!(cell.err_count(), 0, "still never a fault");
+    let later = at + 10_000;
+    assert!(unit.try_admit("pool", d, later).is_ok());
+    assert!(
+        cell.record_success(later),
+        "the served re-dial closes the cell"
+    );
+    assert!(!unit.held_untrusted("pool", d), "and lifts the hold");
+}
+
+/// A breaker trip or a hard-down on a held member replaces the hold: the member is then down for that
+/// reason, no longer held as not trusted.
+#[test]
+fn a_fault_on_a_held_member_replaces_its_not_trusted_hold() {
+    let unit = BreakerUnit::new();
+    let d = DestinationId::new(9);
+    assert!(unit.hold_untrusted("pool", d, &BreakerCfg::default(), NOW));
+    let _ = unit.hard_down_all(d, NOW + 1);
+    assert!(
+        !unit.held_untrusted("pool", d),
+        "a hard-down is its own reason, not the not-trusted hold"
+    );
+}
+
+/// Designer 2A landing condition L1: the not-trusted hold keeps its OWN count, never the fault streak the
+/// Consecutive trip reads. N holds in a row (each re-dial refused again) leave the fault streak at 0, so
+/// they can never trip the breaker by another name; and a real fault after the hold is lifted starts the
+/// streak from 1, not N+1.
+#[test]
+fn untrusted_holds_in_a_row_never_charge_the_fault_streak_the_trip_reads() {
+    let cfg = BreakerCfg {
+        trip: TripConfig {
+            mode: TripMode::Consecutive,
+            consecutive_n: 3,
+            ..TripConfig::default()
+        },
+        ..BreakerCfg::default()
+    };
+    let unit = BreakerUnit::new();
+    let d = DestinationId::new(10);
+    let cell = unit.cell("pool", d);
+    let holds = 5u32;
+    assert!(holds > cfg.trip.consecutive_n);
+    let mut at = NOW;
+    assert!(unit.hold_untrusted("pool", d, &cfg, at), "a fresh hold");
+    assert_eq!(cell.streak(), 0, "a hold is no fault: the streak stays 0");
+    for n in 1..holds {
+        at += 10_000;
+        assert!(
+            unit.try_admit("pool", d, at)
+                .is_ok_and(|admit| admit.probe_epoch.is_some()),
+            "the hold's cooldown ends in one re-dial, the single-flight probe"
+        );
+        let _ = unit.hold_untrusted("pool", d, &cfg, at);
+        assert_eq!(
+            cell.streak(),
+            0,
+            "hold {} in a row leaves the fault streak at 0",
+            n + 1
+        );
+        assert!(unit.held_untrusted("pool", d), "still held, not tripped");
+    }
+    assert_eq!(cell.err_count(), 0, "never a fault");
+    at += 10_000;
+    let epoch = unit
+        .try_admit("pool", d, at)
+        .ok()
+        .and_then(|admit| admit.probe_epoch)
+        .expect("one re-dial after the last hold, the single-flight probe");
+    unit.release_probe_served("pool", d, epoch);
+    assert!(
+        !unit.held_untrusted("pool", d),
+        "the verified re-dial lifts the hold"
+    );
+    assert_eq!(cell.streak(), 0, "lifted, the fault streak is still 0");
+    let effect = cell.record_failure(at + 1, &cfg, None, 0);
+    assert_eq!(
+        cell.streak(),
+        1,
+        "a real fault after a lifted hold starts the streak from 1, not {}",
+        holds + 1
+    );
+    assert!(
+        !effect.tripped(),
+        "one real fault under consecutive_n = 3 does not trip: {effect:?}"
+    );
 }

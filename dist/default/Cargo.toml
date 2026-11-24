@@ -376,7 +376,7 @@ auth-oauth = "oauth"
 row = "auth-admin-tokens"
 
 # THE OUTBOUND CARRIERS (dial decision v2, sections 2.2 to 2.5): `[package.metadata.busbar.carriers]`, one
-# key per carrier (`http`, `grpc`, `websocket`, `rtc`), each naming the linked row whose MIN-3 image
+# key per carrier (core's own words `http`, `framed-messages`, `framed-duplex`, `rtc`), each naming the linked row whose MIN-3 image
 # carries that dial, stated here in packaging so the root's source names no transport:
 #   [package.metadata.busbar.carriers]
 #   http = "<the row's package, or its row key>"
@@ -385,8 +385,8 @@ row = "auth-admin-tokens"
 # `busbar-<package>`, and its post-check refuses any remaining mention. The generator (src/linked_gen.rs `carrier_rows`) refuses an unknown key, a key stated twice, a value
 # that is not a linked row on `min3-images`, and one row under two keys (one image frames one carrier);
 # boot and every config read refuse an assigned image that is not an admitted transport with the
-# carrier's role. http (deletion step E3) and rtc (E10) are assigned with their rows' move to
-# `min3-images`; grpc and websocket are separate plugins this distribution does not link (owner ruling,
+# carrier's role and declared framing (D_MESSAGES). http (deletion step E3) and rtc (E10) are assigned with their rows' move to
+# `min3-images`; the framed-messages and framed-duplex transports are separate plugins this distribution does not link (owner ruling,
 # PLAN-MECHANICS section 2), so they have no row here and `busbar --list-plugins` and the boot line print `none`.
 [package.metadata.busbar.carriers]
 http = "busbar-transport-http"
@@ -396,10 +396,10 @@ rtc = "busbar-transport-webrtc"
 # one key per carrier, each naming the image's identity (its package name), never a linked row. The carrier has a
 # supplier exactly when the deployment installs an admitted image of that identity (a ws:// provider with none
 # installed is refused at configuration); validation holds an installed image to the carrier's role as it holds a
-# linked one. websocket: the transport-ws plugin (owner ruling: former built-ins are separate plugins), which also
+# linked one. framed-duplex: the transport-ws plugin (owner ruling: former built-ins are separate plugins), which also
 # takes the upgraded connection of a WebSocket route.
 [package.metadata.busbar.installed-carriers]
-websocket = "busbar-transport-ws"
+framed-duplex = "busbar-transport-ws"
 
 # The root's own unit modules (the kernel-loop halves of planes that still live in the root), each
 # compiled when its row's cargo feature is on (the node, keyed `node`, in every build) and exporting

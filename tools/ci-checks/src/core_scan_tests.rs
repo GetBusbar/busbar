@@ -249,6 +249,59 @@ fn core_scan_s2_skips_only_a_retired_catalogue_entry() {
     );
 }
 
+/// S2 frozen-text home (designer 1, BOUNDARY-DESIGN-GROUPS G10): the one file holding frozen 1.5.5
+/// customer text is not read for concept words, and only that exact path; the same text in any other
+/// file, a file of the same name elsewhere included, is still a finding.
+#[test]
+fn core_scan_s2_exempts_only_the_frozen_text_home() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let text = "// SPDX-License-Identifier: Apache-2.0\n\
+                /// The noun, frozen.\n\
+                pub(crate) const FROZEN_STRATEGY_NOUN: &str = \"ranking strategy\";\n";
+    let home = "crates/busbar-kernel/src/frozen_customer_text.rs";
+    let found = core_file_findings(home, text, &vocab, &BTreeSet::new());
+    assert!(at(&found, "(S2 ").is_empty(), "{found:#?}");
+    for other in [
+        "crates/busbar-kernel/src/hooks/strategy.rs",
+        "crates/busbar-kernel/src/hooks/frozen_customer_text.rs",
+        "crates/busbar-contract/src/frozen_customer_text.rs",
+    ] {
+        let found = core_file_findings(other, text, &vocab, &BTreeSet::new());
+        assert_eq!(
+            at(&found, "(S2 concept-words)"),
+            [format!("{other}:3")],
+            "{found:#?}"
+        );
+    }
+}
+
+/// The frozen-text home holds frozen text only: an item that is not a `const` string literal is a
+/// finding there (the exemption never covers code), and S3 still reads the home.
+#[test]
+fn core_scan_s2_frozen_text_home_holds_only_text_constants() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let text = "pub(crate) const FROZEN_STRATEGY_NOUN: &str = \"ranking strategy\";\n\
+                pub(crate) const COUNT: usize = 2;\n\
+                pub fn picks(word: &str) -> bool {\n    word == \"ranking\"\n}\n";
+    let home = "crates/busbar-kernel/src/frozen_customer_text.rs";
+    let found = core_file_findings(home, text, &vocab, &BTreeSet::new());
+    assert!(at(&found, "(S2 concept-words)").is_empty(), "{found:#?}");
+    assert_eq!(
+        at(&found, "(S2 frozen-text home)"),
+        [format!("{home}:2"), format!("{home}:3")],
+        "{found:#?}"
+    );
+    assert_eq!(
+        at(&found, "(S3 no-plane-string-branch)"),
+        [format!("{home}:4")],
+        "{found:#?}"
+    );
+}
+
 // ---- S1-S6: core's tree --------------------------------------------------------------------------------------------
 
 #[test]

@@ -16,7 +16,7 @@ use busbar_kernel::inbound::native::{
     AcceptedConnection, ArrivalRefusal, CompletingPhysicalRequest, PhysicalConnection,
     PhysicalListener, PhysicalRequest, StreamOwner,
 };
-use busbar_kernel::inbound::Head;
+use busbar_kernel::inbound::{Fields, Head};
 use busbar_kernel::limits::process_admission::{
     AdmissionClass, ByteCredit, ProcessAdmission, RequestLease,
 };
@@ -864,18 +864,6 @@ fn text_copy(text: &str) -> Result<String, InputError> {
     Ok(copied)
 }
 
-fn value_copy(value: &[u8]) -> Result<Vec<u8>, InputError> {
-    let mut copied = Vec::new();
-    copied
-        .try_reserve_exact(value.len())
-        .map_err(|_| InputError::Capacity)?;
-    if copied.capacity() > value.len() {
-        return Err(InputError::Capacity);
-    }
-    copied.extend_from_slice(value);
-    Ok(copied)
-}
-
 /// Validate borrowed records and quote every destination allocation before copying any field.
 fn decode_head(bytes: &[u8], request: &RequestLease) -> Result<DecodedHead, InputError> {
     let (mut method, mut path, mut authority, mut scheme) = (None, None, None, None);
@@ -935,17 +923,13 @@ fn decode_head(bytes: &[u8], request: &RequestLease) -> Result<DecodedHead, Inpu
     head.target = text_copy(path)?;
     head.query = query.map(text_copy).transpose()?;
     head.authority = text_copy(authority)?;
-    head.fields
-        .try_reserve_exact(fields)
-        .map_err(|_| InputError::Capacity)?;
-    if head.fields.capacity() > fields {
-        return Err(InputError::Capacity);
-    }
+    // Every field line is copied once, into one allocation (HEADER-COPY), inside the charge above.
+    head.fields = Fields::with_room(fields, field_bytes).ok_or(InputError::Capacity)?;
     for record in Records::new(bytes) {
         let record = record.map_err(|_| InputError::Invalid)?;
         if record.tag == tag::PAIR {
             let (name, value) = record.pair().map_err(|_| InputError::Invalid)?;
-            head.fields.push((text_copy(name)?, value_copy(value)?));
+            head.fields.push(name, value).ok_or(InputError::Capacity)?;
         }
     }
     // H_SCHEME is validated text only; physical security comes from the accepted socket.

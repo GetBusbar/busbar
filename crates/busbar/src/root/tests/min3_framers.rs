@@ -13,7 +13,7 @@ use busbar_plugin_abi::types::KindCode;
 use busbar_ports::plane::core_carrier;
 
 use super::{CarrierRefused, Carriers, NativeFramers};
-use crate::root::min3_boot::transports::tests::with_facts;
+use crate::root::min3_boot::transports::tests::{declaring_framing, with_facts};
 
 const FOUR: [(u32, &str); 4] = [
     (core_carrier::HTTP, "stream-image"),
@@ -66,7 +66,7 @@ fn the_checked_read_refuses_zero_stdio_and_out_of_range_without_a_panic() {
         .contains("the plane's exchange is refused"));
     assert!(CarrierRefused::NoSupplier(core_carrier::FRAMED_MESSAGES)
         .to_string()
-        .contains("`grpc`"));
+        .contains("`framed-messages`"));
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn a_doubled_carrier_an_image_under_two_carriers_and_a_bad_number_are_refused() 
     .err()
     .expect("one image under two carriers");
     assert!(
-        two.contains("`a` is assigned two carriers, `http` and `grpc`"),
+        two.contains("`a` is assigned two carriers, `http` and `framed-messages`"),
         "{two}"
     );
     for bad in [CARRIER_DEFAULT, CARRIER_STDIO, 9] {
@@ -142,7 +142,7 @@ fn validation_reads_the_described_kind_and_role() {
     for (row, kind, facts, carrier) in [
         (0, KindCode::Transport, FB_SERVER, "`http`"),
         (0, KindCode::Transport, FB_CLIENT | FB_DATAGRAM, "`http`"),
-        (2, KindCode::Plane, FB_CLIENT, "`websocket`"),
+        (2, KindCode::Plane, FB_CLIENT, "`framed-duplex`"),
         (3, KindCode::Transport, FB_CLIENT, "`rtc`"),
     ] {
         let mut rows = good.to_vec();
@@ -215,7 +215,7 @@ fn the_opened_table_lends_the_assigned_instance_and_refuses_the_rest() {
     );
     assert_eq!(
         held.carrier_line(),
-        "outbound carriers (assigned by the build): http=stream-image grpc=none websocket=none \
+        "outbound carriers (assigned by the build): http=stream-image framed-messages=none framed-duplex=none \
          rtc=datagram-image"
     );
 }
@@ -228,7 +228,7 @@ fn an_assigned_image_with_no_opened_instance_refuses_the_boot() {
         .err()
         .expect("the assigned image was not opened");
     assert!(
-        refused.contains("`grpc`") && refused.contains("no opened instance"),
+        refused.contains("`framed-messages`") && refused.contains("no opened instance"),
         "{refused}"
     );
     let none = NativeFramers::new(Vec::new())
@@ -236,7 +236,7 @@ fn an_assigned_image_with_no_opened_instance_refuses_the_boot() {
         .expect("nothing assigned binds nothing");
     assert_eq!(
         none.carrier_line(),
-        "outbound carriers (assigned by the build): http=none grpc=none websocket=none rtc=none"
+        "outbound carriers (assigned by the build): http=none framed-messages=none framed-duplex=none rtc=none"
     );
 }
 
@@ -339,4 +339,107 @@ fn the_installed_table_names_each_transport_by_the_words_it_declares() {
     );
     let broken: [(u16, &[u8]); 1] = [(protocol, b"\xff")];
     assert_eq!(super::declared_protocols(broken.into_iter()), None);
+}
+
+/// G03 (carriers from declarations): the duplex carrier is offered only by an image that DECLARES message framing
+/// (`D_MESSAGES`), and a byte-stream carrier only by one that does not. An image that declares nothing is never
+/// bridged to the duplex carrier: the boot binding refuses it, naming the carrier (fail closed).
+#[test]
+fn a_carrier_is_offered_only_when_its_admitted_image_declares_its_framing() {
+    let duplex = table(&[(core_carrier::FRAMED_DUPLEX, "session-image")]).expect("one carrier");
+    let silent = NativeFramers::new(vec![with_facts("session-image", FB_CLIENT)])
+        .carrying(&duplex)
+        .err()
+        .expect("an image that declares no message framing is not offered the duplex carrier");
+    assert!(
+        silent.contains("`framed-duplex`") && silent.contains("D_MESSAGES"),
+        "{silent}"
+    );
+
+    let declared = NativeFramers::new(vec![declaring_framing(
+        "session-image",
+        FB_CLIENT,
+        true,
+        &["x-own-a"],
+    )])
+    .carrying(&duplex)
+    .expect("an image that declares message framing is offered the duplex carrier");
+    assert_eq!(
+        &*declared
+            .for_carrier(core_carrier::FRAMED_DUPLEX)
+            .expect("offered")
+            .instance,
+        "session-image"
+    );
+
+    for carrier in [core_carrier::HTTP, core_carrier::FRAMED_MESSAGES] {
+        let stream = table(&[(carrier, "stream-image")]).expect("one carrier");
+        let refused = NativeFramers::new(vec![declaring_framing(
+            "stream-image",
+            FB_CLIENT,
+            true,
+            &[],
+        )])
+        .carrying(&stream)
+        .err()
+        .expect("a byte-stream carrier is not offered by an image that declares message framing");
+        assert!(refused.contains("D_MESSAGES"), "{refused}");
+    }
+}
+
+/// G03 (handshake heads from declarations): the head lines a carrier's transport owns on its opening are exactly
+/// the ones its image declares (`D_OWNED_HEAD`); core supplies none of its own for any carrier.
+#[test]
+fn a_handshake_head_is_owned_only_through_the_declaration() {
+    let duplex = table(&[(core_carrier::FRAMED_DUPLEX, "session-image")]).expect("one carrier");
+    if let Ok(framers) =
+        NativeFramers::new(vec![with_facts("session-image", FB_CLIENT)]).carrying(&duplex)
+    {
+        for one in framers.native_carriers() {
+            assert!(
+                one.owned_head.is_empty() && !one.messages,
+                "carrier {} owns head lines its image never declared: {:?}",
+                one.carrier,
+                one.owned_head
+            );
+        }
+    }
+
+    let framers = NativeFramers::new(vec![declaring_framing(
+        "session-image",
+        FB_CLIENT,
+        true,
+        &["x-own-a", "x-own-b"],
+    )])
+    .carrying(&duplex)
+    .expect("a declaring image is offered");
+    let carriers = framers.native_carriers();
+    assert_eq!(carriers.len(), 1);
+    assert!(carriers[0].messages);
+    assert_eq!(
+        &*carriers[0].owned_head,
+        &[Box::<str>::from("x-own-a"), Box::from("x-own-b")][..]
+    );
+
+    let stream = table(&[(core_carrier::HTTP, "stream-image")]).expect("one carrier");
+    let plain = NativeFramers::new(vec![with_facts("stream-image", FB_SERVER | FB_CLIENT)])
+        .carrying(&stream)
+        .expect("a byte-stream image that declares nothing is offered its stream carrier");
+    let carriers = plain.native_carriers();
+    assert_eq!(carriers.len(), 1);
+    assert!(!carriers[0].messages && carriers[0].owned_head.is_empty());
+}
+
+/// G03: a claim's transport word is served when the build assigns the carrier core's own word names; core names
+/// each carrier by its framing, never by a transport's protocol.
+#[test]
+fn a_claim_is_served_by_the_carrier_core_names_it_by() {
+    let duplex = table(&[(core_carrier::FRAMED_DUPLEX, "session-image")]).expect("one carrier");
+    assert!(duplex.serves_claim("framed-duplex"));
+    assert!(duplex.serves_claim("FRAMED-DUPLEX"));
+    assert!(!duplex.serves_claim("http"));
+    assert!(!duplex.serves_claim("x-unknown"));
+    let stream = table(&[(core_carrier::HTTP, "stream-image")]).expect("one carrier");
+    assert!(stream.serves_claim("http"));
+    assert!(!stream.serves_claim("framed-duplex"));
 }

@@ -176,7 +176,10 @@ pub(in crate::config) async fn seed_bytes(
     let generation = crate::door::op_id().0;
     let head = busbar_contract::json::to_vec(&busbar_contract::json::json!({"version":1,"generation":generation,"length":bytes.len(),"digest":Sha256::digest(bytes)})).unwrap();
     let mut mutations = Vec::new();
-    for (index, bytes) in bytes.chunks(busbar_contract::MAX_RECORD_BYTES).enumerate() {
+    for (index, bytes) in bytes
+        .chunks(busbar_contract::bounded::MAX_RECORD_BYTES)
+        .enumerate()
+    {
         let mut key = b"chunk:".to_vec();
         key.extend_from_slice(&generation);
         key.extend_from_slice(&(index as u64).to_be_bytes());
@@ -316,7 +319,7 @@ async fn partial_staging_keeps_old_head_and_replays_the_same_generation() {
     backend.fail_stage.store(2, Ordering::SeqCst);
     let mut doc = OverlayDoc::default();
     doc.deleted
-        .push("x".repeat(busbar_contract::MAX_RECORD_BYTES * 2));
+        .push("x".repeat(busbar_contract::bounded::MAX_RECORD_BYTES * 2));
     assert!(write_async(&overlay, &doc).await.is_err());
     assert_eq!(overlay.read_bytes_async().await.unwrap(), before);
     assert!(persist_root_async(Some(&overlay), &settings(99))

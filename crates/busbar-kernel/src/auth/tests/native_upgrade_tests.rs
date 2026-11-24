@@ -378,14 +378,14 @@ fn arrival_at(
     let mut head = crate::inbound::Head::default();
     head.method = "GET".into();
     head.target = target.into();
-    head.fields = vec![
+    let mut lines: Vec<(String, Vec<u8>)> = vec![
         ("connection".into(), b"Upgrade".to_vec()),
         ("upgrade".into(), b"websocket".to_vec()),
     ];
     for (name, value) in fields {
-        head.fields
-            .push(((*name).into(), value.as_bytes().to_vec()));
+        lines.push(((*name).into(), value.as_bytes().to_vec()));
     }
+    head.fields = lines.into();
     let (request, owner) = f
         .connection
         .head(
@@ -1043,4 +1043,42 @@ mod dpop_at_every_site {
         assert_eq!(port.calls.load(Ordering::SeqCst), 0, "no chain ran");
         assert_eq!(f.replay.0.load(Ordering::SeqCst), 0, "no replay key spent");
     }
+}
+
+/// ADMIT-SNAPSHOT binding 1, on the upgrade route and a keyed core route: a refusal reason never
+/// comes from a discarded admission pass. A credential that earns no key is refused Scope; when a
+/// publication overlaps that pass (forced: `state::OVERLAP_NEXT_ADMISSION`) the pass is discarded
+/// and the request, holding the replaced generation, answers the stale reason (Policy), never the
+/// discarded Scope. No replay key is spent either way.
+#[tokio::test]
+async fn an_overlapped_upgrade_or_core_key_admission_answers_the_stale_reason() {
+    let overlapped = || crate::state::OVERLAP_NEXT_ADMISSION.with(|armed| armed.set(true));
+    let f = fixture(false);
+
+    let (mut request, cx, _owner) = arrival(&f, 1, Some("Bearer good"));
+    let preparation = request.begin_data_preparation().unwrap();
+    overlapped();
+    let refused = f.route.authorize(preparation, cx).await.unwrap_err();
+    assert_eq!(refused.reason(), DataRefused::Policy, "the upgrade route");
+
+    let (request, cx, _owner) = arrival(&f, 3, Some("Bearer good"));
+    let binding = request.binding().clone();
+    let unoverlapped =
+        crate::auth::native_data::verify_core_key(&f.route.chain, &binding, cx).await;
+    assert!(
+        matches!(unoverlapped, Err(DataRefused::Scope)),
+        "the keyed core route refuses a credential that earns no key as Scope: {:?}",
+        unoverlapped.as_ref().err()
+    );
+    let (request, cx, _owner) = arrival(&f, 5, Some("Bearer good"));
+    let binding = request.binding().clone();
+    overlapped();
+    let answered = crate::auth::native_data::verify_core_key(&f.route.chain, &binding, cx).await;
+    assert!(
+        matches!(answered, Err(DataRefused::Policy)),
+        "the keyed core route answered {:?}",
+        answered.as_ref().err()
+    );
+    assert!(!crate::state::OVERLAP_NEXT_ADMISSION.with(std::cell::Cell::get));
+    assert_eq!(f.replay.0.load(Ordering::SeqCst), 0, "no replay key spent");
 }

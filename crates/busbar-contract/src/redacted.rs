@@ -69,7 +69,7 @@ pub trait OwnerSeal: __owner::Minted {}
 #[macro_export]
 macro_rules! own_seal {
     ($name:ident) => {
-        /// This crate's own seal over the secrets it holds (`busbar_contract::OwnerSeal`).
+        /// This crate's own seal over the secrets it holds (`busbar_contract::redacted::OwnerSeal`).
         #[derive(Debug)]
         pub(crate) struct $name(());
 

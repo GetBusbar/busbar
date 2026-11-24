@@ -26,7 +26,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
-use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_RATE_LIMITED, R_UNSUPPORTED};
+use busbar_plugin_abi::fail::refused::{
+    R_DENIED, R_INVALID, R_NOT_FOUND, R_RATE_LIMITED, R_UNSUPPORTED,
+};
 use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
 use busbar_plugin_abi::plane::{
     DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, ISSUE_ONCE, LK_CALLER, LK_CHAIN, LK_PREFIX,
@@ -2442,6 +2444,9 @@ pub struct KernelIntents<R: PluginRecords> {
     /// The instance's routes that declare D_ROUTE_MEDIA, with their declarations: an offer is accepted and a
     /// leg dialled only on one of them. Empty (the default): no route opens a media session.
     media_routes: Box<[(u32, busbar_ports::plane::RouteMedia)]>,
+    /// The client-facing prefix of every ticket this instance mints: its own declared prefix, or core's assignment
+    /// (empty: none). A mint never takes a prefix from the plane per call.
+    ticket_prefix: Box<str>,
 }
 
 /// Decides WORK intents (§12.24).
@@ -2489,7 +2494,8 @@ pub trait DurableWork: Send + Sync + 'static {
 }
 
 /// The production [`WorkDecider`] (§12.24): the checks core owns, then [`DurableWork`]. OPEN needs a target on one
-/// of the instance's ROUTE_RECOVERY routes (`recovers`), else `R_INVALID`; FIND and SETTLE need a reference. The
+/// of the instance's ROUTE_RECOVERY routes (`recovers`), else `R_INVALID`; FIND and SETTLE need a reference. FIND
+/// and SETTLE answer another principal's reference exactly as an unknown one (`R_NOT_FOUND`). The
 /// verified-principal rule is the resolver's: a WORK with no principal never reaches here.
 pub struct DurableDecider {
     work: Arc<dyn DurableWork>,
@@ -2550,6 +2556,9 @@ impl DurableDecider {
                         reference: Cow::Borrowed(reference),
                         target: Cow::Owned(target.into()),
                     },
+                    // Another principal's reference answers exactly as one that names no row: FIND is no oracle
+                    // for which references exist.
+                    Err(R_DENIED | R_NOT_FOUND) => WorkOutcome::refused(R_NOT_FOUND),
                     Err(code) => WorkOutcome::refused(code),
                 }
             }
@@ -2564,6 +2573,8 @@ impl DurableDecider {
                         reference: Cow::Borrowed(""),
                         target: Cow::Borrowed(""),
                     },
+                    // As FIND: SETTLE is no oracle for which references exist.
+                    Err(R_DENIED | R_NOT_FOUND) => WorkOutcome::refused(R_NOT_FOUND),
                     Err(code) => WorkOutcome::refused(code),
                 }
             }
@@ -2603,6 +2614,7 @@ impl<R: PluginRecords> KernelIntents<R> {
             retain_max: 0,
             admin_routes: Box::default(),
             media_routes: Box::default(),
+            ticket_prefix: Box::default(),
         }
     }
 
@@ -2645,6 +2657,14 @@ impl<R: PluginRecords> KernelIntents<R> {
         routes: Box<[(u32, busbar_ports::plane::RouteMedia)]>,
     ) -> Self {
         self.media_routes = routes;
+        self
+    }
+
+    /// The instance's own declared ticket prefix (`[A-Za-z0-9_-]`, at most 16 bytes): what leads every ticket it
+    /// mints. None (the default): core assigns none, and a mint under any prefix but the empty one is refused.
+    #[must_use]
+    pub fn with_ticket_prefix(mut self, prefix: &str) -> Self {
+        self.ticket_prefix = prefix.into();
         self
     }
 }
@@ -2839,9 +2859,17 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
     fn mint<'a>(&'a self, m: TicketMint<'a>) -> BoxFut<'a, Result<(Box<str>, u64), u32>> {
         Box::pin(async move {
             let tickets = self.services.tickets.as_ref().ok_or(R_UNSUPPORTED)?;
+            // The prefix is the instance's own (declared, or core's assignment), never one a mint names per
+            // call: empty asks for the instance's own, any other must be it, so no plane mints tickets that look
+            // like another's.
+            let prefix = match m.prefix {
+                "" => &*self.ticket_prefix,
+                asked if asked == &*self.ticket_prefix => asked,
+                _ => return Err(R_INVALID),
+            };
             let who = self.who.caller();
             tickets
-                .mint(&who, m)
+                .mint(&who, TicketMint { prefix, ..m })
                 .await
                 .map_err(|denied| denied_status(&denied))
         })

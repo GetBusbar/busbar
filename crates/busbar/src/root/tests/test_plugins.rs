@@ -177,7 +177,7 @@ pub fn config_document(config: &busbar_kernel::config::PluginsCfg) -> busbar_con
                 busbar_contract::json::json!({"url": value.url, "sha256": value.sha256})
             }
             busbar_kernel::config::PluginFetch::Release(value) => {
-                busbar_contract::json::json!({"release": value.release.as_ref().or(value.github.as_ref()), "sha256": value.sha256})
+                busbar_contract::json::json!({"release": value.release, "sha256": value.sha256})
             }
             busbar_kernel::config::PluginFetch::Env(value) => {
                 busbar_contract::json::json!({"env": value.env})

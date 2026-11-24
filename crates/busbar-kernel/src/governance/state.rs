@@ -569,6 +569,9 @@ impl GovState {
         if units.values().any(|n| n.is_negative()) {
             return Err(CountError::Negative);
         }
+        // M10 dark seam: the counts and their metering are ONE tail (the open unit end's, else
+        // one of their own; off until SW).
+        let _tail = super::batch::seam::grouped();
 
         let (set_plane, set) = split_plane_lane(member_set);
         // Chains are a handful of buckets deep: the borrowed targets live on the stack.
@@ -634,6 +637,247 @@ impl GovState {
             version: era.entry_id,
         };
         self.pending_metering.try_accrue_units_ref(key, usage_units)
+    }
+
+    /// M10 B2b, A HELD SESSION'S NEGATIVE REMAINDER (designer M10-SESSION-END-BELOW-PUBLISHED
+    /// option 1; the doctor's ruling allows a signed accrual here and NEVER for an ordinary unit):
+    /// `returned` (every class negative) is what the session's end bills BELOW what its running
+    /// reports already published, taken back from exactly where they published it: the same chain,
+    /// member set and lane as [`Self::record_counts_served_on`], the admission's cohort, the arrival
+    /// window (`now` is the session's arrival, so a window that rolled since keeps the return under
+    /// its own window), and the same metering row. It only returns what the same session published
+    /// there, so the committed sum cannot go below zero. In memory a cell NEVER goes below zero: a
+    /// return the cell no longer holds (a correction took it, the cell was released) is clamped,
+    /// counted ([`super::batch::build::session_clamped_total`]) and logged, and the tail carries
+    /// only what was returned. A rolled window's return is parked under that window, bounded by
+    /// the session's own published count there (as a parked refund is).
+    pub(crate) fn record_session_returned(
+        &self,
+        cost: &crate::cost::CostBasis,
+        key: &VirtualKey,
+        chain: Option<&crate::cost::ChainPlan>,
+        member_set: &str,
+        lane: &str,
+        provider: Option<&str>,
+        returned: &BTreeMap<String, Count>,
+        now: u64,
+        era: RawRateEra,
+    ) -> Result<(), CountError> {
+        if returned.values().any(|n| !n.is_negative()) {
+            return Err(CountError::Malformed);
+        }
+        if returned.is_empty() {
+            return Ok(());
+        }
+        // M10 dark seam: the cells and the metering row given back are ONE tail (the open unit
+        // end's; off until SW).
+        let _tail = super::batch::seam::grouped();
+        let (set_plane, set) = split_plane_lane(member_set);
+        let mut targets: ChainScratch<ChainTarget<'_>> = ChainScratch::new();
+        match cost.chain_carried(key, chain) {
+            Ok(chain) => targets.extend(chain.iter().filter(|b| b.applies_to(set_plane, set)).map(
+                |b| ChainTarget {
+                    bucket: b.bucket_id,
+                    window: budget_window(b.window, now),
+                    group: b.group_name,
+                },
+            )),
+            Err(missing) => {
+                diag_debug!(ACCRUAL_GROUP_MISSING, key = %key.id, group = missing,
+                    "group missing at a session's return; returned to the key bucket only");
+                targets.push(ChainTarget {
+                    bucket: &key.id,
+                    window: 0,
+                    group: None,
+                });
+            }
+        }
+        let cohort = BudgetEra::at(era, now);
+        for target in &targets {
+            self.return_session_bucket(target.bucket, target.window, lane, cohort, returned)?;
+        }
+        self.meter_session_returned(key, lane, provider, returned, era, now)
+    }
+
+    /// One bucket of [`Self::record_session_returned`], under its shard lock.
+    fn return_session_bucket(
+        &self,
+        bucket_id: &str,
+        window: u64,
+        lane: &str,
+        cohort: BudgetEra,
+        returned: &BTreeMap<String, Count>,
+    ) -> Result<(), CountError> {
+        let mut map = self.budget.write(bucket_id);
+        // Micro-units actually given back per class (negative), for the tail.
+        let mut applied: BTreeMap<&str, i128> = BTreeMap::new();
+        let mut clamped = 0usize;
+        match map.get_mut(bucket_id) {
+            Some(cell) if cell.window_start == window => {
+                let row = cell
+                    .lanes
+                    .iter()
+                    .find(|m| &*m.lane == lane && m.cohort() == cohort);
+                for (class, n) in returned {
+                    let want = n.micros().checked_neg().ok_or(CountError::Overflow)?;
+                    let held = row
+                        .and_then(|m| m.cur.get(class))
+                        .map_or(0, |held| held.micros().max(0));
+                    let take = want.min(held);
+                    if take < want {
+                        clamped += 1;
+                    }
+                    if take > 0 {
+                        applied.insert(class.as_str(), -take);
+                    }
+                }
+                if !applied.is_empty() {
+                    cell.mutate(|cell| {
+                        let Some(row) = (cell.lanes.iter_mut())
+                            .find(|m| &*m.lane == lane && m.cohort() == cohort)
+                        else {
+                            return;
+                        };
+                        for (class, change) in &applied {
+                            if let Some(slot) = row.cur.get_mut(*class) {
+                                // Never below zero, on the branch's copy too.
+                                let take =
+                                    change.checked_neg().unwrap_or(0).min(slot.micros().max(0));
+                                if let Ok(left) = slot.checked_sub(Count::from_micros(take)) {
+                                    *slot = left;
+                                }
+                            }
+                        }
+                        cell.dirty = true;
+                    });
+                }
+            }
+            Some(cell) if cell.window_start > window => {
+                // The window rolled since the session published: what it published there was
+                // moved under that window (or already written), so the return parks under it.
+                let mut plain = super::exact_debt::ExactUsageDelta::default();
+                let mut dated = (cohort != BudgetEra::from(0))
+                    .then(super::exact_debt::ExactUsageDelta::default);
+                let dated_lane = dated.is_some().then(|| cohort_lane(cohort, lane));
+                for (class, n) in returned {
+                    plain.checked_unit(lane, class, n.micros())?;
+                    if let (Some(dated), Some(name)) = (dated.as_mut(), dated_lane.as_deref()) {
+                        dated.checked_unit(name, class, n.micros())?;
+                    }
+                    applied.insert(class.as_str(), n.micros());
+                }
+                cell.park(window, plain);
+                if let Some(dated) = dated {
+                    cell.park_eras(window, dated);
+                }
+                cell.mutate(|cell| cell.dirty = true);
+            }
+            // Released, or still on an older window than the arrival: nothing the session
+            // published is held here.
+            _ => clamped = returned.len(),
+        }
+        drop(map);
+        if clamped > 0 {
+            for _ in 0..clamped {
+                super::batch::build::count_session_clamped();
+            }
+            tracing::warn!(
+                bucket = bucket_id,
+                window,
+                classes = clamped,
+                reason = super::batch::build::SESSION_CLAMP_REASON,
+                "a held session's negative remainder was clamped at zero: the cell no longer held what it published"
+            );
+        }
+        if super::batch::seam::building() && !applied.is_empty() {
+            super::batch::seam::add(|tail| {
+                super::batch::build::session_returned(
+                    tail, bucket_id, window, lane, cohort, &applied,
+                )
+            });
+        }
+        Ok(())
+    }
+
+    /// The metering row of [`Self::record_session_returned`]: the identity
+    /// [`Self::meter_classes`] files the session's classes under, given the negative classes
+    /// (`MeterCounts::try_merge_session_units`). The pending row nets only what it still holds
+    /// (today's flusher refuses a negative class); a row that nets to nothing is dropped.
+    fn meter_session_returned(
+        &self,
+        key: &VirtualKey,
+        lane: &str,
+        provider: Option<&str>,
+        returned: &BTreeMap<String, Count>,
+        era: RawRateEra,
+        now: u64,
+    ) -> Result<(), CountError> {
+        let (plane, subject) = busbar_kernel_ledger::cost::split_plane_lane(lane);
+        let (metered_lane, provider) = metering_columns(lane, plane, subject, provider);
+        let identity = super::batch::build::meter_identity(MeterKeyRef {
+            key_id: &key.id,
+            bucket: metering_bucket(now),
+            lane: metered_lane,
+            provider,
+            priced_from_ms: era.effective_from,
+            key_group_at_use: key.group.as_deref().unwrap_or(""),
+            version: era.entry_id,
+        });
+        let mut map = self
+            .pending_metering
+            .shard_for(&key.id)
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        // Today's flusher refuses a negative class (`metering_flush::metering_chunk`), so the
+        // pending row only nets what it still holds: never below zero. What it cannot net (the
+        // running rows were already written) is counted with the clamps; the tail below still
+        // returns all of it (the cold path's committed rows hold what it returns).
+        let mut netted: BTreeMap<String, Count> = BTreeMap::new();
+        let mut clamped = 0usize;
+        let row = map.get_mut(&identity);
+        for (class, n) in returned {
+            let want = Count::ZERO.checked_sub(*n)?;
+            let held = row
+                .as_ref()
+                .and_then(|row| row.usage_units.get(class))
+                .map_or(Count::ZERO, |held| (*held).max(Count::ZERO));
+            let take = want.min(held);
+            if take < want {
+                clamped += 1;
+            }
+            if !take.is_zero() {
+                netted.insert(class.clone(), Count::ZERO.checked_sub(take)?);
+            }
+        }
+        if let Some(row) = row {
+            if !netted.is_empty() {
+                row.try_merge_session_units(&netted)?;
+                if row.is_zero() {
+                    map.remove(&identity);
+                }
+            }
+        }
+        drop(map);
+        if clamped > 0 {
+            for _ in 0..clamped {
+                super::batch::build::count_session_clamped();
+            }
+            tracing::warn!(
+                key = %key.id,
+                classes = clamped,
+                reason = super::batch::build::SESSION_CLAMP_REASON,
+                "a held session's negative remainder found its metering row already written: the pending row stays at zero"
+            );
+        }
+        if super::batch::seam::building() {
+            let delta = super::batch::MeterDelta {
+                pricing: None,
+                requests: 0,
+                usage_units: returned.clone(),
+            };
+            super::batch::seam::add(|tail| tail.add_session_meter(identity, delta));
+        }
+        Ok(())
     }
 
     pub fn record_lane_counts_in_era(
@@ -1921,8 +2165,10 @@ impl GovState {
             let reached = (name, cell.window_start);
             grant.charge.cells.push(reached);
         }
-        // M10 dark seam: the charge as applied, at the windows it landed on (off until SW).
-        super::batch::seam::add(|tail| super::batch::build::admitted(tail, &grant.charge));
+        // M10 dark seam (designer ruling M10-RT-FINDINGS B): the charge is in memory only here.
+        // The grant carries it by value; its end (`AdmitGrant::drop`, when the admission's last
+        // unit finishes) reports it into that unit's ONE end tail, netted with every refund and
+        // release, so a crash before the end never bills it.
         Ok(grant)
     }
 
@@ -2239,6 +2485,9 @@ impl GovState {
         charge: &FeeCharge,
         observer: Option<&super::fee_debt::FeeDebtObserver>,
     ) {
+        // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
+        // off until SW).
+        let _tail = super::batch::seam::grouped();
         let lane = charge.lane.as_deref().map(|l| (l, PER_REQUEST));
         for (leg, (bucket_id, window)) in charge.cells.iter().enumerate() {
             let mut map = self.budget.write(bucket_id);
@@ -2309,6 +2558,9 @@ impl GovState {
         charge: &FeeCharge,
         observer: Option<&super::fee_debt::FeeDebtObserver>,
     ) {
+        // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
+        // off until SW).
+        let _tail = super::batch::seam::grouped();
         for (bucket_id, window) in &charge.cells {
             let mut map = self.budget.write(bucket_id);
             let Some(cell) = map.get_mut(bucket_id) else {
@@ -2480,6 +2732,9 @@ impl GovState {
         fee_unit: &str,
         era: Option<RawRateEra>,
     ) {
+        // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
+        // off until SW).
+        let _tail = super::batch::seam::grouped();
         // The plane's fee lane is the qualified member set's own leading `"<plane>\u{1f}"`,
         // borrowed.
         let Some(fee_lane) = fee_lane_of(member_set) else {
@@ -2509,6 +2764,10 @@ impl GovState {
         let window = budget_window(budget_period, now);
         let mut map = self.budget.write(bucket_id);
         if let Some(cell) = map.get_mut(bucket_id) {
+            // M10 dark seam: the unit taken back as applied, per cohort (a clamp adds nothing;
+            // off until SW).
+            let before = super::batch::seam::building()
+                .then(|| super::batch::build::UnitLeg::of(cell, window, lane, unit));
             cell.mutate(|cell| {
                 if cell.window_start == window {
                     let held = (cell.lanes.iter_mut())
@@ -2571,6 +2830,14 @@ impl GovState {
                     }
                 }
             });
+            if let Some(before) = before {
+                let after = super::batch::build::UnitLeg::of(cell, window, lane, unit);
+                super::batch::seam::add(|tail| {
+                    super::batch::build::unit_refunded(
+                        tail, bucket_id, window, lane, unit, &before, &after,
+                    )
+                });
+            }
         }
     }
 

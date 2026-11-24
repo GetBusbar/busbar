@@ -699,7 +699,7 @@ async fn unknown_commit_replays_exact_candidate_and_never_applies_the_new_reques
 #[tokio::test]
 async fn overlays_larger_than_record_bound_round_trip_without_a_content_cap() {
     let backend = OverlayStore::from_core(crate::real_store::core().await).unwrap();
-    let payload = "x".repeat(busbar_contract::MAX_RECORD_BYTES * 2 + 17);
+    let payload = "x".repeat(busbar_contract::bounded::MAX_RECORD_BYTES * 2 + 17);
     let mut doc = OverlayDoc::default();
     doc.named_maps.insert(
         "export".into(),

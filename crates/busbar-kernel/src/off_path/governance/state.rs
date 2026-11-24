@@ -33,10 +33,10 @@ pub(crate) fn mod_dated_delta(delta: &UsageDelta, cohort: impl Into<BudgetEra>) 
     let mut lanes: Vec<_> = delta
         .lanes
         .iter()
-        .map(|model| LaneTokensDelta {
-            lane: crate::governance::cohort_lane(cohort, &model.lane),
-            scale: model.scale,
-            usage_units: model.usage_units.clone(),
+        .map(|entry| LaneTokensDelta {
+            lane: crate::governance::cohort_lane(cohort, &entry.lane),
+            scale: entry.scale,
+            usage_units: entry.usage_units.clone(),
         })
         .collect();
     if delta.billable_requests != 0 {
@@ -482,9 +482,9 @@ pub(crate) fn state_durable_cell(
             }
             cur.insert(unit, n);
         }
-        let model = rest.lane.clone();
+        let rest_lane = rest.lane.clone();
         cell.lanes.extend(LaneCell::in_cohort(
-            model,
+            rest_lane,
             cohort,
             cur,
             BTreeMap::new(),

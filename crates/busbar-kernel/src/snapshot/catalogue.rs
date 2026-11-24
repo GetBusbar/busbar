@@ -64,8 +64,7 @@ pub struct MetricDecl {
     /// The help text, with `HELP_SET` / `HELP_MEMBER` where the plane's word goes: read it
     /// with [`Self::help_in`].
     pub help: &'static str,
-    /// A plane may emit this family on core's behalf, with exactly [`Self::labels`] (the
-    /// metric-family guard, `busbar_contract::plane::check_metric_families`).
+    /// A plane may emit this family on core's behalf, with exactly [`Self::labels`].
     pub plane_carried: bool,
 }
 
@@ -195,6 +194,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         FAILOVERS_TOTAL,
         &[SET, "reason"],
         "Failover events, by {set} and reason",
+    ),
+    row(
+        UPSTREAM_UNTRUSTED_TOTAL,
+        Counter,
+        &[SET, "lane", "trigger"],
+        None,
+        "Upstream dials refused as not trusted (a possible interception: the far end's key moved from its pin, or its certificate does not name the host, or it chains to no root the destination trusts), by {set}, lane and trigger (pin_mismatch, name_mismatch, unknown_issuer); never counted as an outage",
     ),
     carried(
         ROUTE_POLICY_SELECTIONS_TOTAL,
@@ -341,6 +347,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         &[],
         None,
         "Metering cells coalesced into a per-bucket overflow sentinel because the write-behind accumulator was at its cap (sustained store outage); totals preserved, per-key attribution collapsed",
+    ),
+    row(
+        MONEY_RESULTS_REFUSED_TOTAL,
+        Counter,
+        &["site"],
+        None,
+        "Money steps at a unit's end that answered an error, so their money was not carried and the step is retried (BUSBAR-8034), by site",
     ),
     row(
         RATE_CARD_ALARMS_TOTAL,
@@ -563,7 +576,7 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         Counter,
         &["part"],
         None,
-        "Hooked-request projections the host refused because a plane asked for more room than the request can need, by part (arena, messages, signals)",
+        "Request answers refused because the plane's projection passed a host cap, by part: conversation (a second document: a CONVERSATION beside another CONVERSATION or a CONTENT; its size is held by the request body limit), content (over 4 MiB, or a second document), fields (a declared key stated twice; at most 64 keys of at most 1,024 bytes), facts (a projection fact id stated twice)",
     ),
     row(
         PLANE_CHANNEL_UNATTRIBUTED_TOTAL,
@@ -592,13 +605,6 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         &[],
         None,
         "Connections a listener accepted past its connection cap and closed unanswered",
-    ),
-    row(
-        PLUGIN_TEXT_CUT_TOTAL,
-        Counter,
-        &["plugin", "field"],
-        None,
-        "Over-cap values received in plugin and hook replies, by plugin and field",
     ),
     row(
         PLUGIN_INSPECT_CAP_REFUSALS_TOTAL,

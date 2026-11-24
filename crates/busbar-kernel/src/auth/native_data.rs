@@ -1403,11 +1403,11 @@ impl PendingData {
                 return Err(DataRefused::Binding);
             }
             let mut key = None;
-            // The reason the gate's closure refused for: the gate reports only that it did.
-            let mut refused = DataRefused::Policy;
             let lease = binding
                 .handle()
                 .admit_current(binding.app(), binding.invocation(), |app| {
+                    // A pass may be discarded and run again: each starts from a clean capture.
+                    key = None;
                     let now = crate::store::now();
                     self.prepared.fresh(now).map_err(|_| DataRefused::Policy)?;
                     if !self.prepared.belongs_to(&self.route.owners.chain)
@@ -1420,11 +1420,10 @@ impl PendingData {
                         || app.config_generation.load(Ordering::Acquire)
                             != self.route.owners.chain.epoch()
                     {
-                        refused = DataRefused::Binding;
                         return Err(DataRefused::Binding);
                     }
-                    let resolved = governed_key(app, &self.prepared, &self.route.owners.chain, now)
-                        .inspect_err(|reason| refused = *reason)?;
+                    let resolved =
+                        governed_key(app, &self.prepared, &self.route.owners.chain, now)?;
                     // Approve before the plane (ONE-PATH step 3, architecture rule 7): on every
                     // route whose record names a kind, a listing included, a key holding no grant
                     // of any of those kinds is refused here (403), before the plane is asked (or
@@ -1434,7 +1433,6 @@ impl PendingData {
                     // the request). The name it may use is still judged by the selection and the
                     // walk.
                     if !self.route.holds_scope(&resolved) || !self.route.reaches(&resolved) {
-                        refused = DataRefused::Scope;
                         return Err(DataRefused::Scope);
                     }
                     // With a selection the key's scope is judged against it here; with none, the
@@ -1445,13 +1443,16 @@ impl PendingData {
                         .as_ref()
                         .is_some_and(|selected| !selected.scope_allowed(&resolved))
                     {
-                        refused = DataRefused::Scope;
                         return Err(DataRefused::Scope);
                     }
                     key = Some(resolved);
                     Ok(())
                 })
-                .map_err(|_| refused)?;
+                .map_err(|refusal| match refusal {
+                    // Refused stale, the closure's last pass discarded: the stale answer.
+                    crate::state::AdmissionRefusal::StaleGeneration => DataRefused::Policy,
+                    crate::state::AdmissionRefusal::Policy(reason) => reason,
+                })?;
             match self.prepared.claim_classified().await {
                 super::native_admin::NativeReplayClaim::Claimed => {}
                 super::native_admin::NativeReplayClaim::Duplicate => {
@@ -2576,24 +2577,26 @@ pub async fn verify_core_key_for(
     };
     binding.check_live().map_err(|_| DataRefused::Cancelled)?;
     let mut key = None;
-    let mut refused = DataRefused::Policy;
     let lease = binding
         .handle()
         .admit_current(binding.app(), binding.invocation(), |app| {
+            // A pass may be discarded and run again: each starts from a clean capture.
+            key = None;
             let now = crate::store::now();
             prepared.fresh(now).map_err(|_| DataRefused::Policy)?;
             if !prepared.belongs_to(chain)
                 || app.config_generation.load(Ordering::Acquire) != chain.epoch()
             {
-                refused = DataRefused::Binding;
                 return Err(DataRefused::Binding);
             }
-            key = Some(
-                governed_key(app, &prepared, chain, now).inspect_err(|reason| refused = *reason)?,
-            );
+            key = Some(governed_key(app, &prepared, chain, now)?);
             Ok(())
         })
-        .map_err(|_| refused)?;
+        .map_err(|refusal| match refusal {
+            // Refused stale, the closure's last pass discarded: the stale answer.
+            crate::state::AdmissionRefusal::StaleGeneration => DataRefused::Policy,
+            crate::state::AdmissionRefusal::Policy(reason) => reason,
+        })?;
     match prepared.claim_classified().await {
         super::native_admin::NativeReplayClaim::Claimed => {}
         super::native_admin::NativeReplayClaim::Duplicate => return Err(DataRefused::Replay),

@@ -50,7 +50,8 @@ fn context_with_key(
     context_with_principal(unit, Some(key))
 }
 
-/// A unit whose record holds `principal`: `None` is a caller no credential verified.
+/// A unit whose record holds `principal`. Registration refuses `None` (a caller no credential
+/// verified): see `an_unverified_caller_never_reaches_the_no_default_answer`.
 fn context_with_principal(
     unit: u64,
     principal: Option<Arc<VirtualKey>>,

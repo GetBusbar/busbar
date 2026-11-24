@@ -3,8 +3,8 @@
 
 //! The host-service numbers and inspection shapes core's seams speak.
 //!
-//! These names are core's own. The span, destination-verdict, work, signed-document, snapshot,
-//! disk, unit, refusal and outbound numbers and shapes are defined here, moved out of the old
+//! These names are core's own. The span, destination-verdict, work, signed-document,
+//! disk, unit and refusal numbers and shapes are defined here, moved out of the old
 //! plugin interface folder `abi/` (`abi::host::service`); the legacy service codes, moved with
 //! them into the private `legacy` file, are named through [`service`]. Nothing here is part of the plugin interface.
 //!
@@ -110,11 +110,6 @@ pub const SIGNED_NOT_BY_ROOT: u64 = 7;
 /// `trust.verify` verdict: the declared root key is not a key this verifier reads.
 pub const SIGNED_MALFORMED_ROOT: u64 = 8;
 
-/// [`SnapshotReadIn::scope`]: the host recorder's WHOLE snapshot, in its order (kind, then name),
-pub const SNAPSHOT_SCOPE_WHOLE: u32 = 0;
-/// [`SnapshotReadIn::scope`]: the families the configured hooks REPORT (each hook's own metrics,
-pub const SNAPSHOT_SCOPE_HOOKS: u32 = 1;
-
 /// [`DiskWritten::faults`]: dropping the oldest archive failed (the archive series may exceed the
 pub const DISK_RETENTION_FAILED: u8 = 1;
 /// [`DiskWritten::faults`]: shifting an archive up one slot failed (it was left in place).
@@ -133,17 +128,6 @@ pub const SCHEME_UNDECLARED: u8 = 0;
 pub const REFUSE_STOPPED: u32 = 4;
 /// [`UnitRefuseIn::cause`]: `unit.hand_in` answered stop.
 pub const REFUSE_CHECK_FAILED: u32 = 5;
-
-/// Publish or replace host-held outbound credential custody.
-pub const OUTBOUND_PUBLISH: u32 = 1;
-/// Bind an existing custody revision to the serving unit.
-pub const OUTBOUND_BIND: u32 = 2;
-/// Revoke custody, including a revision-zero tombstone for an absent connection.
-pub const OUTBOUND_REVOKE: u32 = 3;
-/// Prepare a sealed request body for one governed dispatch by the serving unit.
-pub const OUTBOUND_PREPARE: u32 = 4;
-/// Publish a reusable sealed request body in host-held connection custody.
-pub const OUTBOUND_PUBLISH_BODY: u32 = 5;
 
 /// THE TICKET (moved out of the old plugin interface folder `abi/`, `abi::mechanism::ticket`): how a
 /// host names the request or stream a call belongs to.
@@ -183,12 +167,10 @@ pub mod service {
         DEST_NO_HOST, DEST_OBFUSCATED, DEST_PLAINTEXT, DEST_PLAINTEXT_INTENT, DEST_REFUSE_PRIVATE,
         DEST_RESOLVE, DEST_SCHEME, DEST_UNRESOLVABLE, DISK_APPEND_FAILED, DISK_OPEN_FAILED,
         DISK_RENAME_FAILED, DISK_RETENTION_FAILED, DISK_SHIFT_FAILED, MAX_SPANS, MAX_WORK_RECORD,
-        OUTBOUND_BIND, OUTBOUND_PREPARE, OUTBOUND_PUBLISH, OUTBOUND_PUBLISH_BODY, OUTBOUND_REVOKE,
         REFUSE_CHECK_FAILED, REFUSE_STOPPED, SCHEME_UNDECLARED, SIGNED_ALGORITHM, SIGNED_CRITICAL,
         SIGNED_MALFORMED_HEADER, SIGNED_MALFORMED_ROOT, SIGNED_MALFORMED_SIGNATURE, SIGNED_NONE,
-        SIGNED_NOT_BY_ROOT, SIGNED_TOO_MANY, SIGNED_VERIFIED, SNAPSHOT_SCOPE_HOOKS,
-        SNAPSHOT_SCOPE_WHOLE, WORK_LIVE, WORK_SETTLED, WORK_STATUS_ABSENT, WORK_STATUS_LIVE,
-        WORK_STATUS_SETTLED, WORK_STATUS_SETTLING,
+        SIGNED_NOT_BY_ROOT, SIGNED_TOO_MANY, SIGNED_VERIFIED, WORK_LIVE, WORK_SETTLED,
+        WORK_STATUS_ABSENT, WORK_STATUS_LIVE, WORK_STATUS_SETTLED, WORK_STATUS_SETTLING,
     };
 }
 

@@ -8,7 +8,7 @@
 //! Every plugin entry here runs inline under `entry::guard` (describe) or through the driver (every open step,
 //! which takes the same guard per step), on the thread that polls the future (I10, §10.7).
 
-use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -39,6 +39,16 @@ pub(crate) enum Secrets {
     /// instance's scrub set): only the DRY_RUN credential judgement of an auth image that states
     /// `auth::tag::D_JUDGE_CREDENTIAL` for the binding's style (1.6 growth).
     Resolved,
+}
+
+/// What OPERATOR-INFRASTRUCTURE R1 does with an operator-written secret reference the `RefSource` cannot resolve.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Unresolved {
+    /// The binder's unresolvable-reference refusal: every open, and a check given a real `RefSource`.
+    Refuse,
+    /// `--validate` (`Registry::check`), which never opens a secret source: an endpoint the plain settings leave
+    /// unnamed is not refused while such a reference may name it; the open judges it before any dial.
+    Defer,
 }
 
 /// DRY_RUN never receives a serving capability or performs I/O.
@@ -590,6 +600,37 @@ fn resolved_secret_at(
     None
 }
 
+/// R1-CHECK-ENDPOINTS 3a: settled write-backs refused because they named a host the operator's bag did not write.
+static SETTLED_HOSTS_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// BUSBAR-6020: the refusal of a settled answer at `pointer` that names a host the operator never wrote. Core
+/// text naming the instance and the pointer, never the value; counted and logged once per refusal (open time).
+fn introduced_host_refused(name: &str, pointer: &str) -> OpenError {
+    SETTLED_HOSTS_REFUSED.fetch_add(1, Ordering::Relaxed);
+    let diag = busbar_contract::diagnostic::PLUGIN_SETTLED_HOST_REFUSED;
+    busbar_contract::diag_warn!(
+        diag,
+        instance = name,
+        pointer,
+        "settled configuration names a host the operator did not write; nothing is written back"
+    );
+    plan_error(
+        diag.coded(format!(
+            "{name}: the settled configuration names a host at {pointer} that the instance's own settings do \
+             not write; a settled answer may not grant its plugin private reach, so nothing is written back"
+        ))
+        .to_string(),
+    )
+}
+
+impl Registry {
+    /// How many settled write-backs this process refused for naming a host the operator's bag did not write
+    /// (BUSBAR-6020).
+    pub fn settled_hosts_refused(&self) -> u64 {
+        SETTLED_HOSTS_REFUSED.load(Ordering::Relaxed)
+    }
+}
+
 /// Whether `pointer` is at or under a D_SECRET_PATH `pattern` (`*` stands for any one step).
 fn under_pattern(pattern: &str, pointer: &str) -> bool {
     let mut steps = pointer.split('/').skip(1);
@@ -776,7 +817,7 @@ impl<N: Needs> Drop for RetireNeeds<N> {
     }
 }
 
-fn bind_error(name: &str, e: BindError) -> OpenError {
+pub(crate) fn bind_error(name: &str, e: BindError) -> OpenError {
     let text = match e {
         BindError::BadNetwork => {
             format!("{name}: CHECK network authority is missing, repeated or contradictory")
@@ -1018,13 +1059,26 @@ pub(crate) struct Opened {
 }
 
 impl Registry {
-    fn freeze_check_answer(
+    /// The judged CHECK answer's endpoints, after OPERATOR-INFRASTRUCTURE R1 (`judge_operator_reach`, over the
+    /// bag `p` bound and the `refs` it resolved through), frozen for instance `p.id`.
+    async fn freeze_check_answer(
         &self,
         s: &InstanceSpec<'_>,
-        id: u64,
-        answer: &[u8],
+        p: &Prepared,
+        slot: u32,
+        refs: &dyn RefSource,
+        unresolved: Unresolved,
+        declared: Vec<crate::instance::DeclaredEndpoint>,
     ) -> Result<Vec<crate::instance::DeclaredEndpoint>, OpenError> {
-        let declared = self.judge_check_answer(s, answer)?;
+        let bind = crate::instance::operator_hosts::Bind {
+            id: p.id,
+            slot,
+            bound: p.bound.as_slice(),
+            refs,
+            unresolved,
+        };
+        self.judge_operator_reach(s, bind, &declared).await?;
+        let id = p.id;
         let endpoints: Vec<_> = declared
             .iter()
             .map(|e| {
@@ -1368,8 +1422,10 @@ impl Registry {
                 },
             );
         }
-        self.freeze_check_answer(s, id, check_answer.records().rest())?;
+        let declared = self.judge_check_answer(s, check_answer.records().rest())?;
         drop(checked);
+        self.freeze_check_answer(s, &p, lease.slot(), refs, Unresolved::Refuse, declared)
+            .await?;
         let finished = self
             .run_open::<K, N>(s, &p, &lease, 0, p.bound.as_slice(), &**needs)
             .await;
@@ -1511,6 +1567,21 @@ impl Registry {
         }
         let config_json = restore_upstream_facts(&mut settled, operator.as_ref(), described, s)?
             .unwrap_or(config_json);
+        // R1-CHECK-ENDPOINTS 3a: the bag written back is the operator's bag on the next boot, where it decides
+        // private reach (`judge_operator_reach`): it may name no host the operator's bag did not write.
+        let opaque: Vec<&str> = described
+            .paths(tag::D_SECRET_PATH)
+            .chain(described.paths(tag::D_TRUST_PATH))
+            .collect();
+        let ref_paths: Vec<&str> = described.paths(tag::D_REF_PATH).collect();
+        if let Some(pointer) = crate::instance::operator_hosts::introduced_host(
+            operator.as_ref(),
+            &settled,
+            &opaque,
+            &ref_paths,
+        ) {
+            return Err(introduced_host_refused(s.name, &pointer));
+        }
         let mut core_cfg = Vec::new();
         for rec in out.core_cfg {
             let rec = rec.map_err(fault)?;
@@ -1567,8 +1638,10 @@ impl Registry {
         &self,
         s: &InstanceSpec<'_>,
         refs: &dyn RefSource,
+        unresolved: Unresolved,
     ) -> Result<Vec<crate::instance::DeclaredEndpoint>, OpenError> {
-        self.dry_run_with::<K>(s, refs, Secrets::Handles).await
+        self.dry_run_with::<K>(s, refs, Secrets::Handles, unresolved)
+            .await
     }
 
     /// [`Self::dry_run`] with the D_SECRET_PATH positions bound as `secrets` says.
@@ -1577,6 +1650,7 @@ impl Registry {
         s: &InstanceSpec<'_>,
         refs: &dyn RefSource,
         secrets: Secrets,
+        unresolved: Unresolved,
     ) -> Result<Vec<crate::instance::DeclaredEndpoint>, OpenError> {
         let kind = K::CODE;
         let reserved = self.reserve(s)?;
@@ -1607,7 +1681,11 @@ impl Registry {
         }
         let answer = finished.answer.answer();
         if answer.status == Status::OK {
-            return self.freeze_check_answer(s, p.id, answer.records().rest());
+            let declared = self.judge_check_answer(s, answer.records().rest())?;
+            drop(finished);
+            return self
+                .freeze_check_answer(s, &p, lease.slot(), refs, unresolved, declared)
+                .await;
         }
         let latch = AtomicBool::new(false);
         Err(

@@ -3023,6 +3023,13 @@ struct Matrix<'t> {
     /// Every unit a run has read the records of: a signed sender's run reads the node's records,
     /// and a unit an earlier run read is never its.
     seen: BTreeSet<String>,
+    /// Each node's minting principals (by `current`: its round and the config it booted with), as their tokens, and the
+    /// next one's turn: the cells' keys are minted round-robin over them.
+    minters: BTreeMap<(usize, String), (Vec<String>, AtomicU64)>,
+    /// The runs the table makes, one key minted for each.
+    runs: usize,
+    /// How often a mint waited out a spent budget (none, once the mints are spread).
+    waits: AtomicU64,
 }
 
 impl<'t> Matrix<'t> {
@@ -3048,7 +3055,15 @@ impl<'t> Matrix<'t> {
         let current = door_entries(&plan.config, &plan.entry, first)
             .unwrap_or_else(|why| panic!("XDIALECT {plane}: {why}"));
         let (node, public_url) = Self::boot_node(plane, table, &plan, &far_ends, &current);
-        Matrix {
+        let runs = table
+            .cells
+            .iter()
+            .map(|cell| match (&cell.expect, cell.mode) {
+                (Expect::Served, Mode::Stream) => Cut::ALL.len() + 1,
+                _ => 1,
+            })
+            .sum();
+        let mut matrix = Matrix {
             plane: plane.to_owned(),
             table,
             runtime,
@@ -3066,7 +3081,32 @@ impl<'t> Matrix<'t> {
             current: (0, current),
             parked: BTreeMap::new(),
             seen: BTreeSet::new(),
+            minters: BTreeMap::new(),
+            runs,
+            waits: AtomicU64::new(0),
+        };
+        matrix.provision();
+        matrix
+    }
+
+    /// Give the current node its minting principals, once ([`super::minting_principals`]).
+    fn provision(&mut self) {
+        if !self.minters.contains_key(&self.current) {
+            let tag = format!("xdialect-{}", self.plane);
+            let tokens = super::minting_principals(&self.node, &tag, self.runs);
+            self.minters
+                .insert(self.current.clone(), (tokens, AtomicU64::new(0)));
         }
+    }
+
+    /// The token of the principal whose turn it is to mint on the current node.
+    fn minter(&self) -> String {
+        let (tokens, turn) = self
+            .minters
+            .get(&self.current)
+            .expect("every node is provisioned when it becomes the current one");
+        let n = turn.fetch_add(1, Ordering::Relaxed) as usize;
+        tokens[n % tokens.len()].clone()
     }
 
     /// Make the node of this round of the table whose doors admit what this cell's caller needs
@@ -3095,6 +3135,7 @@ impl<'t> Matrix<'t> {
             std::mem::replace(&mut self.current, wanted),
             (left, left_url),
         );
+        self.provision();
     }
 
     /// One node of the deployment, its config (`config`: the plane's section with each door's
@@ -3114,7 +3155,10 @@ impl<'t> Matrix<'t> {
                     panic!("XDIALECT {plane}: deploy.yaml names no far end {dialect}")
                 })
         };
-        let mut deployment = Deployment::new(&format!("xdialect-{plane}"));
+        // The admin chain admits keys: the cells' keys are minted by admin keys of their own
+        // ([`super::minting_principals`]).
+        let mut deployment =
+            Deployment::new(&format!("xdialect-{plane}")).admin_auth("[admin-tokens, keys]");
         for image in &plan.stage {
             deployment = match image.as_str() {
                 "ws-transport" => deployment.staged_image("transport", super::WS_TRANSPORT_IMAGE),
@@ -3282,14 +3326,20 @@ impl<'t> Matrix<'t> {
     fn mint(&self, cell: &Cell, sigv4: bool) -> Result<(Key, Option<SigV4Key>), String> {
         let n = self.keys.fetch_add(1, Ordering::Relaxed);
         let name = format!("xdialect-{}-{n}", self.plane);
+        let minter = self.minter();
         if sigv4 {
             if !self.mint.is_null() {
                 return Err(
                     "deploy.yaml: custom mint fields are not supported for SigV4 keys".to_owned(),
                 );
             }
-            let (key, akid, secret) = within_mint_budget(|| {
-                super::mint_aws(&self.node, &name, (self.grant_field(), json!(["*"])))
+            let (key, akid, secret) = within_mint_budget(&self.waits, || {
+                super::mint_aws_as(
+                    &self.node,
+                    &minter,
+                    &name,
+                    (self.grant_field(), json!(["*"])),
+                )
             })?;
             Ok((key, Some((akid, secret))))
         } else {
@@ -3334,10 +3384,10 @@ impl<'t> Matrix<'t> {
                     .collect::<Result<Vec<_>, _>>()?;
                 spec["allowed_agents"] = json!(agents);
             }
-            let key = within_mint_budget(|| {
-                let reply = self
-                    .node
-                    .operator("POST", "/api/v1/admin/keys", Some(&spec));
+            let key = within_mint_budget(&self.waits, || {
+                let reply =
+                    self.node
+                        .operator_as(&minter, "POST", "/api/v1/admin/keys", Some(&spec));
                 if reply.status >= 300 {
                     return Err(format!(
                         "the operator mints a key: {} {}",
@@ -4508,6 +4558,16 @@ pub fn run(plane: &str) {
         .filter(|(_, faults)| !faults.is_empty())
         .count();
     println!(
+        "XDIALECT {plane} key mints: {} over {} minting principal(s); {} mint budget wait(s)",
+        matrix.keys.load(Ordering::Relaxed),
+        matrix
+            .minters
+            .values()
+            .map(|(tokens, _)| tokens.len())
+            .sum::<usize>(),
+        matrix.waits.load(Ordering::Relaxed)
+    );
+    println!(
         "XDIALECT {plane} {} passed, {failed} failed, {ran} ran of {} rows; {} documents verified",
         ran - failed,
         table.cells.len(),
@@ -4530,15 +4590,20 @@ pub fn case_of(id: &str, text: &str) -> Case {
 }
 
 /// One key minted the way an operator mints a run of them: the admin API spends at most 60 key
-/// mutations per principal per minute (`ratelimit::MutationClass::Crud`, 1.5.5's budget), and a
-/// table of more cells than that mints past it. A refused mint (429 `rate_limited`) waits the window
-/// out and is asked again, a few times; any other answer is the mint's own.
-fn within_mint_budget<T>(mut mint: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+/// mutations per principal per minute (`ratelimit::MutationClass::Crud`, 1.5.5's budget). The mints
+/// are spread over minting principals so none spends that much ([`super::minting_principals`]);
+/// should one still be refused (429 `rate_limited`), it waits the window out and is asked again, a
+/// few times, each wait counted in `waits`; any other answer is the mint's own.
+fn within_mint_budget<T>(
+    waits: &AtomicU64,
+    mut mint: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
     let mut tries = 0;
     loop {
         match mint() {
             Err(why) if why.contains(": 429") && tries < 3 => {
                 tries += 1;
+                waits.fetch_add(1, Ordering::Relaxed);
                 std::thread::sleep(std::time::Duration::from_secs(61));
             }
             answered => return answered,
