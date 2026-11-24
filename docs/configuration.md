@@ -1339,7 +1339,7 @@ with a pool's own value differently, by TYPE:
 | Reserved key | Type | Combine rule |
 |---|---|---|
 | `pools.hooks` | LIST | **ADDITIVE**: a pool fires `pools.hooks` ∪ its own `hooks:`. Deduped by name: a hook named in BOTH lists fires exactly ONCE, at its first position. |
-| `pools.upstream_credentials` | SCALAR (`own` \| `passthrough`) | **OVERRIDE**: a pool's own `upstream_credentials:` replaces the all-pools default outright. `own` (the default) sends the configured provider credential upstream; `passthrough` forwards the caller's own. This is where the retired `auth.upstream_credentials` went: whose credential reaches the provider is a ROUTING property. |
+| `pools.upstream_credentials` | SCALAR (`own` \| `passthrough`) | **OVERRIDE**: a pool's own `upstream_credentials:` replaces the all-pools default outright. `own` (the default) sends the configured provider credential upstream; `passthrough` forwards the caller's own. Under an auth chain that verifies the caller's identity through an auth plugin (OIDC, LDAP, a trusted header), that is the caller's identity token: passthrough sends it to the upstream, and `--validate` warns. This is where the retired `auth.upstream_credentials` went: whose credential reaches the provider is a ROUTING property. |
 
 **Semantics:**
 
@@ -2112,6 +2112,7 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 |---|
 | `chain` admits `anonymous` and `role_bindings.anonymous` names no group: an open relay with no rate, concurrency or budget limit |
 | `pools.upstream_credentials: passthrough` (or a pool override) with a provider whose credential reference resolves non-empty (credential-leak risk) |
+| `upstream_credentials: passthrough` on a member while `auth.chain` names an identity-verifying provider (anything but `keys` or `anonymous`): the caller's identity token will be sent to that upstream |
 | Heterogeneous pool (members span more than one backend protocol, cross-protocol translation applies) |
 | `allowed_pools` on a virtual key (admin API) names a pool not currently configured |
 | The ephemeral `memory` store with minted keys: keys, usage, and the revocation denylist reset on restart (choose a durable `store.module` for persistence) |
