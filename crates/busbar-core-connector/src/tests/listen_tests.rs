@@ -96,7 +96,7 @@ fn an_unset_cap_is_derived_from_the_open_files_limit() {
     }
     let soft = usize::try_from(limit.rlim_cur).unwrap_or(usize::MAX);
     assert!(
-        cap >= 1 && cap <= soft / 2,
+        (1..=soft / 2).contains(&cap),
         "cap {cap} is at most half of the soft open-files limit {soft}"
     );
     assert!(
