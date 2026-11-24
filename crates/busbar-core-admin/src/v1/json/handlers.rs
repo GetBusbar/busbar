@@ -5914,6 +5914,7 @@ pub(crate) async fn openapi(State(handle): State<Arc<AppHandle>>) -> Response {
 }
 
 /// The core document alone (no seat), built the way the handler builds its document.
+#[cfg(test)]
 pub(super) async fn render_openapi() -> Response {
     render_openapi_with(openapi_json).await
 }

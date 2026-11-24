@@ -60,13 +60,24 @@ mod plaintext_loopback_tests;
 #[path = "native_conns/native_egress_guard_tests.rs"]
 mod native_egress_guard;
 
+/// One carrier's client head lines, each a (name, value), shared.
+pub(crate) type ClientLines = Arc<[(Vec<u8>, Vec<u8>)]>;
+
+/// What `Connector::anchors_for` answers: the anchors, the authority (handed back), and the
+/// registration they are the registration's own under.
+pub(crate) type HeldAnchors = (
+    Option<Arc<crate::tls::client::Sealed>>,
+    String,
+    Option<Arc<str>>,
+);
+
 /// The carriers the root assigned at boot and the account every native dial's framer session is charged to.
 pub(crate) struct Natives {
     /// The instance that serves each carrier number, looked up by that number.
     pub(crate) carriers: std::collections::BTreeMap<u32, NativeCarrier>,
     /// Each carrier's client head lines (its transport's `ROLE_CLIENT` defaults), as a head's
     /// defaults: keyed like `carriers`, made once when the carriers are set.
-    pub(crate) client_lines: std::collections::BTreeMap<u32, Arc<[(Vec<u8>, Vec<u8>)]>>,
+    pub(crate) client_lines: std::collections::BTreeMap<u32, ClientLines>,
     pub(crate) storage: StorageSource,
 }
 
@@ -77,7 +88,7 @@ impl Natives {
     }
 
     /// The client head lines of the instance that carries `carrier`, shared.
-    pub(crate) fn client_lines(&self, carrier: u32) -> Option<&Arc<[(Vec<u8>, Vec<u8>)]>> {
+    pub(crate) fn client_lines(&self, carrier: u32) -> Option<&ClientLines> {
         self.client_lines.get(&carrier)
     }
 }
@@ -170,33 +181,6 @@ fn credential_in_clear_audited(
         busbar_kernel::audit_ring::OUTCOME_DEGRADED,
         "system",
     );
-}
-
-/// What [`credential_in_clear_audited`] wrote, as the tests read it back (the admin audit lands only in the
-/// store-backed log, which a connector test has none of).
-#[cfg(test)]
-pub(crate) mod audited {
-    use std::sync::Mutex;
-
-    static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-    pub(crate) fn record(resource: &str) {
-        RECORDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(resource.to_owned());
-    }
-
-    /// The records written so far whose resource names `addr`.
-    pub(crate) fn naming(addr: &str) -> Vec<String> {
-        RECORDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|resource| resource.contains(addr))
-            .cloned()
-            .collect()
-    }
 }
 
 /// THE DIAL'S ONE BOUND (`PendingDial::open_timeout`, from the open's one clock reading): the judgement's wait, the
@@ -1166,14 +1150,7 @@ impl super::Connector {
             bool,
             Option<&busbar_contract::transport::trust::EgressTrust>,
         ),
-    ) -> Result<
-        (
-            Option<Arc<crate::tls::client::Sealed>>,
-            String,
-            Option<Arc<str>>,
-        ),
-        ConnError,
-    > {
+    ) -> Result<HeldAnchors, ConnError> {
         let own = (!member.is_empty())
             .then(|| {
                 self.member_anchored
@@ -1682,5 +1659,32 @@ impl super::Connector {
             Err(Some(conn)) => conn.close(),
             Err(None) => {}
         }
+    }
+}
+
+/// What [`credential_in_clear_audited`] wrote, as the tests read it back (the admin audit lands only in the
+/// store-backed log, which a connector test has none of).
+#[cfg(test)]
+pub(crate) mod audited {
+    use std::sync::Mutex;
+
+    static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub(crate) fn record(resource: &str) {
+        RECORDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(resource.to_owned());
+    }
+
+    /// The records written so far whose resource names `addr`.
+    pub(crate) fn naming(addr: &str) -> Vec<String> {
+        RECORDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|resource| resource.contains(addr))
+            .cloned()
+            .collect()
     }
 }

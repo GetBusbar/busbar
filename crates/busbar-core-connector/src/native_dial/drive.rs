@@ -307,7 +307,7 @@ impl NativeConnection {
             Step::Connecting | Step::Handshaking | Step::Open if self.dialling.wraps() => {
                 let mut inner = SecureVec::new();
                 self.dialling
-                    .from_socket(bytes, &mut self.out, &mut inner)
+                    .read_socket(bytes, &mut self.out, &mut inner)
                     .map_err(proxy_failure)?;
                 Ok(Some(inner))
             }
@@ -1021,7 +1021,7 @@ mod tests {
         /// `conn` connected, `framer` in place of the session, and the head sent: its stream.
         pub(super) async fn exchanging(
             conn: &mut NativeConnection,
-            framer: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>)),
+            framer: crate::need::net::Framer,
         ) -> u64 {
             until(|cx| conn.poll_flushed(cx))
                 .await

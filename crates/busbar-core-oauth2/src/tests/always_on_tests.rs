@@ -521,7 +521,7 @@ async fn generated_key_is_store_kept_and_never_read_back() {
     carried
         .store()
         .submit(crate::shared::Shared::candidate(
-            &crate::shared::atomic_schema("key"),
+            crate::shared::atomic_schema("key"),
             "signing",
             None,
             plain.clone().into_bytes(),
