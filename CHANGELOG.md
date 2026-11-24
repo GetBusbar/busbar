@@ -95,6 +95,12 @@ All notable changes to Busbar are documented here. The format is based on
 
 ### Upgrade notes
 
+- **A core audit flusher that ends unexpectedly refuses record-creating requests at once.** If the
+  flusher ends before its stop (a panic in a flush, or its task is lost), requests that need a
+  record are refused with 503 `durability_unavailable` from that moment until the process is
+  restarted, with a `DURABILITY_STALLED` error logged; before, the node kept admitting paid work it
+  would never record. A graceful stop is unchanged.
+
 - **Pool-scoped keys reach only their pools on every path (security, #462).** A key restricted to
   some pools now reaches only those pools on every plane path, native and legacy. Before, a plane
   seat with no declared scope kind let it walk every pool and reach every command registration. A

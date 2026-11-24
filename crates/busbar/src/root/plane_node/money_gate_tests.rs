@@ -90,3 +90,49 @@ async fn unit_open_is_refused_once_journal_staging_is_closed() {
 fn a_node_with_no_journal_bound_admits_as_the_old_path_did() {
     assert!(Node::new().money_gate().is_ok());
 }
+
+/// MAIN-RUNTIME designer binding 1 (12:47): the node must not go on serving billable work with no
+/// flusher. The core flusher panics (the control thread's task dies; tokio catches the panic per
+/// task, so the thread itself lives on): billable opens are refused from that moment, well inside
+/// the stall limit, and stay refused (no flusher is left to clear it).
+#[tokio::test]
+async fn a_core_flusher_that_panics_refuses_billable_opens_at_once() {
+    let (journal, node) = fixture(882).await;
+    assert!(node.money_gate().is_ok(), "a healthy journal admits");
+    let flusher = tokio::spawn(Arc::clone(&node).watched(async {
+        panic!("the core flusher panicked");
+    }));
+    assert!(flusher.await.expect_err("the flusher died").is_panic());
+    assert!(
+        journal.refuses_money().is_some(),
+        "a dead flusher is the stall: the journal refuses money"
+    );
+    let refusal = node
+        .money_gate()
+        .expect_err("no billable unit opens with no flusher");
+    assert_eq!(refusal.status, 503);
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    assert!(node.money_gate().is_err(), "and nothing lifts it");
+}
+
+/// Binding 1, the other way a flusher ends early: its task is dropped (aborted, or never polled)
+/// before its stop. The same refusal.
+#[tokio::test]
+async fn a_core_flusher_dropped_before_its_stop_refuses_billable_opens() {
+    let (journal, node) = fixture(883).await;
+    let flusher = tokio::spawn(Arc::clone(&node).watched(std::future::pending()));
+    flusher.abort();
+    assert!(flusher.await.expect_err("aborted").is_cancelled());
+    assert!(journal.refuses_money().is_some());
+    assert!(node.money_gate().is_err());
+}
+
+/// Binding 1 refuses only a flusher that ended early: a flusher that returns from its stop (the
+/// graceful drain) leaves the gate as the journal has it.
+#[tokio::test]
+async fn a_core_flusher_that_stops_leaves_billable_opens_admitted() {
+    let (journal, node) = fixture(884).await;
+    Arc::clone(&node).watched(async {}).await;
+    assert!(journal.refuses_money().is_none());
+    assert!(node.money_gate().is_ok());
+}

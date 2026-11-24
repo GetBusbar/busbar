@@ -13,7 +13,9 @@ use super::Node;
 use busbar_contract::caps::ReasonCode;
 use busbar_kernel::persistence::journal::runtime::RuntimeJournal;
 use busbar_kernel::refusal::ClientRefusal;
+use std::future::Future;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 #[cfg(test)]
 #[path = "money_gate_tests.rs"]
@@ -72,5 +74,61 @@ impl Node {
     #[must_use]
     pub(crate) fn money_refusals(&self) -> u64 {
         self.money_refusals.load(Ordering::Relaxed)
+    }
+}
+
+impl Node {
+    /// The core flusher as the control runtime runs it, watched ([`Self::watched`]).
+    pub(crate) fn run_watched_core_flusher(self: Arc<Self>) -> impl Future<Output = ()> + Send {
+        let flusher = Arc::clone(&self).run_core_flusher();
+        self.watched(flusher)
+    }
+
+    /// `flusher`, watched from the moment it is made: if it ends any way but its own stop return
+    /// (a panic in a flush, its task dropped or never polled), the journal is marked stalled at
+    /// once, so no billable unit opens on a node left with no flusher (MAIN-RUNTIME designer
+    /// binding 1: the stall rule, without waiting out the stall limit). Only a flusher clears that
+    /// mark, and none is left: the node refuses billable work until it is restarted.
+    pub(crate) fn watched<F>(self: Arc<Self>, flusher: F) -> impl Future<Output = ()> + Send
+    where
+        F: Future<Output = ()> + Send,
+    {
+        let watch = FlusherWatch {
+            node: self,
+            armed: true,
+        };
+        async move {
+            flusher.await;
+            watch.disarm();
+        }
+    }
+}
+
+/// Armed while the core flusher runs; dropped armed, it marks the journal stalled.
+struct FlusherWatch {
+    node: Arc<Node>,
+    armed: bool,
+}
+
+impl FlusherWatch {
+    /// The flusher returned from its stop.
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for FlusherWatch {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Some(journal) = self.node.lane.get() {
+            journal.set_flusher_stalled(true);
+        }
+        busbar_kernel::diag_error!(
+            busbar_kernel::diagnostics::DURABILITY_STALLED,
+            "the audit flusher ended before its stop; requests that need a record are refused \
+             until the process is restarted"
+        );
     }
 }
