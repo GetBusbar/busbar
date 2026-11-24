@@ -188,7 +188,7 @@ impl DtlsAssociation {
         if digest_len(peer.alg) != Some(peer.digest.len()) {
             return Err(DIGEST_REFUSED);
         }
-        let provider = crypto::dtls::dtls_provider().map_err(|_| DTLS_UNAVAILABLE)?;
+        let provider = engine_provider()?;
         let config = dimpl::Config::builder()
             .with_crypto_provider(provider)
             // The far end must present a certificate: it is what the stated digest is checked against.
@@ -300,6 +300,19 @@ impl DtlsAssociation {
             }
         }
         self.record = record;
+    }
+}
+
+/// The facade's DTLS provider as the engine's own type. With the facade's `dtls` feature (the root crates turn it
+/// on) `crypto::dtls::DtlsProvider` IS `dimpl::crypto::CryptoProvider` and the answer passes through; a graph
+/// without it (`-p busbar-core-connector`) has an uninhabited provider type and `dtls_provider` always answers
+/// unavailable, so this answers [`DTLS_UNAVAILABLE`]. The whole answer is compared by type, never a provider
+/// value, so the connector type-checks in both graphs with no feature or `cfg` of its own.
+fn engine_provider() -> Result<dimpl::crypto::CryptoProvider, &'static str> {
+    let answer: Box<dyn std::any::Any> = Box::new(crypto::dtls::dtls_provider());
+    match answer.downcast::<Result<dimpl::crypto::CryptoProvider, crypto::Error>>() {
+        Ok(answer) => (*answer).map_err(|_| DTLS_UNAVAILABLE),
+        Err(_) => Err(DTLS_UNAVAILABLE),
     }
 }
 

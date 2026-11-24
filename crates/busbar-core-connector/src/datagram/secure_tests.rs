@@ -434,3 +434,10 @@ fn nothing_seals_before_the_handshake_finished() {
     assert!(keyed(&t.c_seen).is_some());
     let _ = (&t.c_host, &t.s_host);
 }
+
+/// With the facade's `dtls` feature (on in this test graph) the facade's provider passes through as the
+/// engine's type: a type split (two dimpl copies) would answer unavailable for every association.
+#[test]
+fn the_facade_provider_is_the_engine_provider_when_the_facade_has_dtls() {
+    assert!(engine_provider().is_ok());
+}
