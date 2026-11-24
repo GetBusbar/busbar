@@ -40,7 +40,7 @@ All notable changes to Busbar are documented here. The format is based on
   creates the state and nonce and checks the state before the plugin is called; the plugin checks the
   nonce against the identity provider's answer. Busbar accepts each sign-in once, sends the browser
   only to the origin of the authorization endpoint the provider's settings name (`authorize_base`,
-  `authorization_endpoint`, `authorize_url` or `issuer`; no other setting qualifies), limits redirect sign-in begins per source, and
+  `authorization_endpoint` or `authorize_url`; no other setting qualifies, an OIDC `issuer` included), limits redirect sign-in begins per source, and
   returns the browser to `<public_url>/auth/token`. LDAP signs in through Busbar's username and
   password form under the login attempt limits. Hosted sign-in needs top-level `public_url` set to
   an absolute `https` URL (`http` only for a loopback host) and `auth.signing_key`; boot and reload
