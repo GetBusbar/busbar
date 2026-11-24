@@ -475,6 +475,8 @@ struct Book {
     observed: Mutex<Vec<(DestinationId, Outcome)>>,
     next_probe: Mutex<Option<u64>>,
     observed_probes: Mutex<Vec<Option<u64>>>,
+    /// The reason each recorded attempt stated, in the order recorded.
+    observed_reasons: Mutex<Vec<Option<String>>>,
     /// Every health probe's answer, as the far end told it; a success ends a cooldown.
     probed: Mutex<Vec<(DestinationId, Outcome)>>,
     cooldown: Mutex<HashMap<DestinationId, u64>>,
@@ -562,6 +564,10 @@ impl Breaker for Book {
             .lock()
             .unwrap()
             .push(attempt.probe_epoch);
+        self.observed_reasons
+            .lock()
+            .unwrap()
+            .push(attempt.reason.map(str::to_owned));
         self.observe(pool, destination, attempt.outcome, now, token)
     }
     fn suppressed_since(&self, d: DestinationId, _: u64) -> Option<u64> {
@@ -3898,6 +3904,40 @@ async fn a_401_the_plane_reads_hard_records_hard_down() {
     assert_eq!(
         *r.book.observed.lock().unwrap(),
         vec![(DestinationId::new(1), Outcome::HardDown)]
+    );
+}
+
+/// K4B: the plane's hard-down reason is carried BY VALUE from its classification to the breaker
+/// record. Classified, then settled before the plane's judgement reaches the far end (the walk
+/// ended first), the attempt still records the plane's verdict with the plane's reason.
+#[tokio::test]
+async fn a_hard_down_the_plane_classified_keeps_its_reason_when_the_attempt_settles_first() {
+    let r = rig(
+        &[("a.test", Script::Answer(401, None, vec![b"refused"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(far.send(&t, request()).await);
+    let p = far.next(&t).await.expect("a piece");
+    assert!(!p.fail_over, "{p:?}");
+    far.classified(&t, FAULT_HARD, None, Some("auth rejected (HTTP 401)"));
+    assert!(
+        r.book.observed.lock().unwrap().is_empty(),
+        "classifying holds the verdict; it records nothing"
+    );
+    drop(far);
+    assert_eq!(
+        *r.book.observed.lock().unwrap(),
+        vec![(DestinationId::new(1), Outcome::HardDown)],
+        "the settled attempt records the plane's hard-down"
+    );
+    assert_eq!(
+        *r.book.observed_reasons.lock().unwrap(),
+        vec![Some("auth rejected (HTTP 401)".to_owned())],
+        "the plane's reason reaches the breaker record"
     );
 }
 
