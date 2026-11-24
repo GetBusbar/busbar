@@ -11,7 +11,7 @@
 //! exposes no serving store and no host service: ordinary admission begins only after the final
 //! publication, by a fresh reinspection.
 //!
-//! The conversion itself is the migration library's (`busbar_migrate::records::evolve_with`), driven
+//! The conversion itself is the migration library's (`busbar_migrate::records::evolve`), driven
 //! by the composition root; the kernel owns authority and custody and never names that library.
 
 use std::sync::Arc;
