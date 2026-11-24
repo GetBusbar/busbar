@@ -5,6 +5,7 @@
 //! condition (a latch re-armed only by recovery).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use busbar_contract::services::codes::{
     DISK_APPEND_FAILED, DISK_OPEN_FAILED, DISK_RENAME_FAILED, DISK_RETENTION_FAILED,
@@ -64,6 +65,9 @@ impl DiskFault {
 pub(crate) struct DiskFaults {
     latched: [AtomicBool; 5],
     counts: [AtomicU64; 5],
+    /// Per fault, the `busbar_export_disk_faults_total{instance, fault}` handle, kept once the process
+    /// recorder is installed so a repeating fault neither allocates its label nor looks up the recorder.
+    counters: [OnceLock<metrics::Counter>; 5],
 }
 
 impl DiskFaults {
@@ -116,7 +120,7 @@ impl DiskFaults {
         code: &impl Fn(u16) -> Option<PluginCode>,
     ) {
         self.counts[fault.slot()].fetch_add(1, Ordering::Relaxed);
-        metrics::counter!(EXPORT_DISK_FAULTS_TOTAL, "instance" => instance.to_owned(), "fault" => fault.word()).increment(1);
+        self.counter(fault, instance).increment(1);
         if !self.latched[fault.slot()].swap(true, Ordering::AcqRel) {
             crate::diagnostics::export_disk_fault(
                 code(fault.number()),
@@ -128,6 +132,20 @@ impl DiskFaults {
                 report.error,
             );
         }
+    }
+
+    /// The fault's counter handle: the kept one, or a fresh registration (kept only once the process recorder
+    /// is installed; a handle taken before that would count into the no-op recorder for good).
+    fn counter(&self, fault: DiskFault, instance: &str) -> metrics::Counter {
+        let kept = &self.counters[fault.slot()];
+        if let Some(counter) = kept.get() {
+            return counter.clone();
+        }
+        let counter = metrics::counter!(EXPORT_DISK_FAULTS_TOTAL, "instance" => instance.to_owned(), "fault" => fault.word());
+        if crate::snapshot::recorder_installed() {
+            let _ = kept.set(counter.clone());
+        }
+        counter
     }
 
     fn clear(&self, fault: DiskFault) {
