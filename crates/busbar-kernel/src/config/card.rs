@@ -250,7 +250,7 @@ impl CardFields {
         let lanes = composed
             .iter()
             .flatten()
-            .map(|(lane, e)| (lane.clone(), e.class_rates()))
+            .map(|(lane, e)| (lane.clone(), e.class_rates_on(lane)))
             .collect();
         for (kind, instances) in &self.plugin_rate_cards {
             for (namespace, classes) in instances {
