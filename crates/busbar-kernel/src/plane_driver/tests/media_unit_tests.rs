@@ -379,9 +379,12 @@ impl Rig {
     }
 
     /// One whole session on [`ROUTE`], served as `principal` (`None` = no verified principal).
+    /// The resolver writes its media rows on the session's books, as the port driver's does.
     async fn run(&self, books: &Slot, principal: Option<&str>) -> Result<Ran, SessionError> {
         let session = self.carrier.session();
-        let resolver = Resolver::new(&self.host, None).with_route(ROUTE);
+        let resolver = Resolver::new(&self.host, None)
+            .with_route(ROUTE)
+            .with_books(books);
         let resolver = match principal {
             Some(subject) => resolver.with_principal(subject, &[]),
             None => resolver,
@@ -510,9 +513,13 @@ fn the_plane_ceiling_closes_the_leg_and_ends_the_unit_with_its_reason() {
     );
     assert!(books.settled.load(Ordering::SeqCst), "the unit settled");
     let rows = books.rows();
-    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        rows[0], "media_session_opened route=7 exchange=4",
+        "{rows:?}"
+    );
     assert!(
-        rows[0].starts_with("media_session_closed route=7 reason=ceiling duration_s="),
+        rows[1].starts_with("media_session_closed route=7 reason=ceiling duration_s="),
         "{rows:?}"
     );
 }
@@ -532,7 +539,10 @@ fn the_closed_audit_row_carries_route_reason_and_duration_and_no_description() {
         .expect("a hung-up session ends well");
     assert_eq!(
         books.rows(),
-        ["media_session_closed route=7 reason=closed duration_s=0"]
+        [
+            "media_session_opened route=7 exchange=4",
+            "media_session_closed route=7 reason=closed duration_s=0"
+        ]
     );
     assert!(books
         .rows()
@@ -569,6 +579,11 @@ fn an_anonymous_caller_never_reaches_the_carrier() {
                     && exchange == EXCHANGE
                     && flags & P_RV_FAILED != 0),
             "{principal:?}: the offer is refused"
+        );
+        assert_eq!(
+            books.rows(),
+            ["media_session_refused route=7 why=the caller is not a verified principal"],
+            "{principal:?}: the refusal is on the audit chain, and nothing opened or closed"
         );
         assert!(ran.is_ok(), "{principal:?}: nothing was held");
     }

@@ -19,6 +19,14 @@ use busbar_plugin_abi::plane::{
 
 use super::DatagramBridge;
 
+/// The audit action of a media session core opened (an accepted offer, a dialled leg), on the session's books
+/// (`Books::audit` of the plane driver, the kernel's audit chain) like its end.
+pub const MEDIA_SESSION_OPENED: &str = "media_session_opened";
+
+/// The audit action of a media session core refused before any carrier opened it (an undeclared route, a caller
+/// that may not cause one, a dial its checks refused), on the session's books like its end.
+pub const MEDIA_SESSION_REFUSED: &str = "media_session_refused";
+
 /// The audit action of a media session's end, on the kernel's audit chain beside `media_session_opened` and
 /// `media_session_refused`.
 pub const MEDIA_SESSION_CLOSED: &str = "media_session_closed";
@@ -95,6 +103,22 @@ pub fn closed_resource(route: u32, end: MediaEnd, lasted: Duration) -> String {
     )
 }
 
+/// The resource text of one `media_session_opened` row: the route, and the exchange the session is held under.
+/// Nothing of either side's description is ever written.
+#[cold]
+#[must_use]
+pub fn opened_resource(route: u32, exchange: u32) -> String {
+    format!("route={route} exchange={exchange}")
+}
+
+/// The resource text of one `media_session_refused` row: the route and core's static why (never a value of the
+/// request or of either side's description).
+#[cold]
+#[must_use]
+pub fn refused_resource(route: u32, why: &'static str) -> String {
+    format!("route={route} why={why}")
+}
+
 /// When a media session opened at `opened` ends at the latest: `ceiling_s` (the plane's stated session ceiling,
 /// `0` = it states none) after it opened, unless `held_max` after `held_from` comes first. The end is the cause
 /// that bound comes from.
@@ -140,6 +164,15 @@ mod tests {
         assert_eq!(
             closed_resource(7, MediaEnd::Ceiling, Duration::from_millis(61_900)),
             "route=7 reason=ceiling duration_s=61"
+        );
+    }
+
+    #[test]
+    fn the_opened_and_refused_rows_name_the_route_and_static_words_only() {
+        assert_eq!(opened_resource(7, 4), "route=7 exchange=4");
+        assert_eq!(
+            refused_resource(7, "the route holds no media declaration"),
+            "route=7 why=the route holds no media declaration"
         );
     }
 
