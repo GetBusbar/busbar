@@ -16,6 +16,15 @@ use crate::cost::CostBasis;
 use crate::governance::units::{install_unit_sums, UnitSum};
 use crate::governance::{GovState, VirtualKey};
 
+/// One unit bucket's row: bucket id, unit, used, remaining, remaining micros.
+type UnitRow<'a> = (
+    &'a str,
+    Option<&'a str>,
+    Option<Count>,
+    Option<Count>,
+    Option<i64>,
+);
+
 /// The plane that declares the fixture sum: a name no other test uses.
 const PLANE: &str = "blive-remaining-own";
 /// A plane that ledgers a class of the same name but declares no sum.
@@ -263,13 +272,7 @@ async fn each_bucket_states_each_unit_once_with_its_tightest_budget() {
         NOW,
     );
     let states = g.budget_state(&cm, &k, NOW);
-    let units: Vec<(
-        &str,
-        Option<&str>,
-        Option<Count>,
-        Option<Count>,
-        Option<i64>,
-    )> = states
+    let units: Vec<UnitRow<'_>> = states
         .iter()
         .filter(|s| s.unit.is_some())
         .map(|s| {
