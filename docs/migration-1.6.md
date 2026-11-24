@@ -874,12 +874,15 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   it. `POST /api/v1/admin/keys/{id}/rotate` rotates the bearer credential of a minted virtual key.
 - **`keys` is still core's.** Busbar mints virtual keys through `POST /api/v1/admin/keys` for an
   authorized administrator or through `POST /auth/token` for an eligible IdP identity.
-- **Native auth providers require `browser_login` to be absent.** When preparing the 1.6
-  configuration, carry any `client_id` or `client_secret` required by the provider into its
-  `settings`, then remove `browser_login`, including empty blocks. The kernel refuses boot or
-  reload with the block, even for a plugin that declares `M_LOGIN`. For inbound identity and
-  self-serve exchange, use a plugin that verifies IdP bearer tokens and include its provider
-  name in `auth.chain`. [Token exchange](token-exchange.md)
+- **Hosted sign-in runs through native auth plugins that declare login.** When preparing the
+  1.6 configuration, carry any `client_id` or `client_secret` required by the provider into its
+  `settings` (the upgrade does this). Keep `browser_login` for a provider whose plugin declares
+  login (GitHub and OIDC redirect, LDAP credential form): it serves hosted sign-in at
+  `/auth/token`. Hosted sign-in needs top-level `public_url` set to an `https` URL (`http` only
+  for a loopback host); boot and reload are refused otherwise, and for a provider whose plugin
+  declares no login while it has `browser_login`. For inbound identity and self-serve exchange,
+  use a plugin that verifies IdP bearer tokens and include its provider name in `auth.chain`.
+  [Token exchange](token-exchange.md)
 - **Operator plugins are first-party only.** `plugins.trust.operator` is reserved; a
   configuration that sets it is refused with a named error.
 - **A node with a measured clock skew above 5 seconds refuses virtual-key and stateless-ticket

@@ -11,9 +11,11 @@ Obtain a token from your IdP for the audience configured in Busbar. Send it to
 auth chain, maps the verified roles to a team and allowed resources, and issues a key
 from that identity.
 
-The `GET /auth/token` browser page offers no sign-in methods for native auth plugins, and
-credential-form submissions are unavailable for them. Omit `browser_login` even when
-the plugin declares `M_LOGIN`.
+A developer without a token can sign in on the `GET /auth/token` browser page instead. It shows
+a button for each provider with a `browser_login` block whose native auth plugin declares login:
+a redirect sign-in (GitHub, OIDC) or a username and password form (LDAP). The page then issues
+the key the same way. Hosted sign-in needs `public_url` set to an `https` URL (`http` only for a
+loopback host). [Login-capable auth plugins](plugins.md#login-capable-auth-plugins)
 
 ```bash
 curl -X POST https://busbar.example.com/auth/token \
@@ -36,7 +38,7 @@ time. To rotate its credential, use the admin API. [Key operations](admin-api.md
 1. Install a native auth plugin that verifies bearer tokens (`M_VERIFY`), such as `oidc`.
    [Auth plugins](plugins.md#auth-plugins-kind-auth)
 2. Define the provider under `identity-providers:` with the plugin's verification settings and
-   add its name to `auth.chain`. Leave `browser_login` unset.
+   add its name to `auth.chain`. Add a `browser_login` block only to also serve hosted sign-in.
 3. Configure a Store and `auth.signing_key` for minting. Include `keys` in the chain so Busbar
    accepts the issued keys. Busbar requires an admin mint credential when `auth.chain` includes
    `keys`. The example uses the `admin-tokens` plugin, included in the default distribution.
