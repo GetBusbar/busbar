@@ -41,6 +41,8 @@ impl std::error::Error for CapacityDenied {}
 #[derive(Debug)]
 struct Counts {
     total: Arc<Semaphore>,
+    #[cfg(any(test, feature = "test-support"))]
+    total_limit: usize,
     data: Arc<Semaphore>,
     data_limit: usize,
 }
@@ -87,6 +89,8 @@ impl ProcessAdmission {
             let data_limit = max_requests - reserved;
             Counts {
                 total: Arc::new(Semaphore::new(max_requests)),
+                #[cfg(any(test, feature = "test-support"))]
+                total_limit: max_requests,
                 data: Arc::new(Semaphore::new(data_limit)),
                 data_limit,
             }
@@ -112,6 +116,15 @@ impl ProcessAdmission {
     pub fn used(&self) -> (usize, usize) {
         let (total, data) = unpack(self.bytes.load(Ordering::Relaxed));
         (total as usize, data as usize)
+    }
+
+    /// Places (count permits, of either class) held now: one per request in flight.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn places_in_use(&self) -> usize {
+        self.counts.as_ref().map_or(0, |counts| {
+            counts.total_limit - counts.total.available_permits()
+        })
     }
 
     /// Immediate admission for network listeners. Never wait behind another request.
