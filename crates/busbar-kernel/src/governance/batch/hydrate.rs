@@ -129,6 +129,9 @@ pub enum DeficitAt {
     },
     /// A counter of one metering identity, as its per-node row's cell (the UTC day included).
     Meter(MeterCell),
+    /// A segment of the bucket-window's cell as the cold read merges it (one per node-row cell:
+    /// requests, a fee era, a unit on a lane in an era), clamped once there ([`others_of`]).
+    Segment(Segment),
 }
 
 /// Each total that read below zero, with its deficit (> 0): what a signed repair row must add and
@@ -217,7 +220,11 @@ async fn observation_store(store: &Arc<CoreStore>) -> RecordStoreResult<Option<O
 }
 
 /// One read of a bucket-window: the frozen shared rows and every node's rows, not yet summed.
-/// The two are separate reads: after the switch the base is never written, so they are coherent.
+/// The node rows are ONE generation-pinned scan; the base is a separate read in another
+/// namespace, so it is PROVEN unchanged across that scan (read before and after, equal) rather
+/// than assumed frozen. A base that moved (a writer of the shared rows still live, or a commit
+/// that moved usage between the base and the node rows) is read again; it never mixes two
+/// generations into one total.
 struct BucketRead {
     plain: UsageLedger,
     dated: UsageLedger,
@@ -226,12 +233,26 @@ struct BucketRead {
 
 impl BucketRead {
     async fn of(store: &CoreStore, bucket: &str, window: u64) -> RecordStoreResult<Self> {
-        let (plain, dated) = store
+        let dated_bucket = era_bucket(bucket);
+        let mut base = store
             .ledger()
-            .get_usage_pair(bucket, &era_bucket(bucket), window)
+            .get_usage_pair(bucket, &dated_bucket, window)
             .await?;
-        let rows = node_cells::read_bucket(store, bucket, window).await?;
-        Ok(Self { plain, dated, rows })
+        for _ in 0..=store.limits().conflict_retries {
+            let rows = node_cells::read_bucket(store, bucket, window).await?;
+            let after = store
+                .ledger()
+                .get_usage_pair(bucket, &dated_bucket, window)
+                .await?;
+            if after == base {
+                let (plain, dated) = base;
+                return Ok(Self { plain, dated, rows });
+            }
+            base = after;
+        }
+        Err(RecordStoreError::fixed(
+            "the shared base of a bucket kept changing while its node rows were read",
+        ))
     }
 
     /// The base with `sums` (node rows already summed across the nodes wanted) added.
@@ -854,9 +875,12 @@ fn segment_of(cell: &UsageCell) -> RecordStoreResult<Segment> {
     })
 }
 
-/// One cold read of a bucket-window: the OTHERS' spend (the bucket-window's checked total less
-/// `node`'s own committed rows: signed, since a node's own row may be negative) and the TOTAL,
-/// each as a cell's segments, and the totals that read below zero (read as 0) with their deficits.
+/// One cold read of a bucket-window, per SEGMENT of the cell (designer 1 CHANGE 3): the frozen
+/// base's segments plus every OTHER node's rows are the OTHERS (this node's own rows are
+/// subtracted first: they are never in that sum); the TOTAL is others plus this node's own rows,
+/// clamped ONCE, per segment, at zero (its deficit noted under [`DeficitAt::Segment`]); and the
+/// others the cell takes are that total less the own rows, so own + others is always the total
+/// and no merge ever shifts a segment below zero.
 async fn others_of(
     store: &CoreStore,
     bucket: &str,
@@ -864,15 +888,43 @@ async fn others_of(
     node: u64,
 ) -> RecordStoreResult<(BTreeMap<Segment, i128>, BTreeMap<Segment, i128>, Deficits)> {
     let read = BucketRead::of(store, bucket, window).await?;
-    let mut deficits = Deficits::new();
-    let (plain, dated) = read.with(&read.rows.node_sums()?, &mut deficits)?;
-    let total = segments(&durable_cell(bucket, plain, dated, window)?, false)?;
-    let mut others = total.clone();
-    for (cell, count) in read.rows.own(node) {
-        let slot = others.entry(segment_of(&cell)?).or_default();
-        *slot = slot.checked_sub(count).ok_or_else(overflow)?;
+    let base = segments(
+        &durable_cell(bucket, read.plain.clone(), read.dated.clone(), window)?,
+        false,
+    )?;
+    let mut raw = base;
+    for (cell, count) in read.rows.others(node)? {
+        let slot = raw.entry(segment_of(&cell)?).or_default();
+        *slot = slot.checked_add(count).ok_or_else(overflow)?;
     }
-    others.retain(|_, count| *count != 0);
+    let own: BTreeMap<Segment, i128> = read
+        .rows
+        .own(node)
+        .into_iter()
+        .map(|(cell, count)| Ok((segment_of(&cell)?, count)))
+        .collect::<RecordStoreResult<_>>()?;
+    for (segment, count) in &own {
+        let slot = raw.entry(segment.clone()).or_default();
+        *slot = slot.checked_add(*count).ok_or_else(overflow)?;
+    }
+    let mut deficits = Deficits::new();
+    let mut total = BTreeMap::new();
+    let mut others = BTreeMap::new();
+    for (segment, sum) in raw {
+        let value = note(
+            &mut deficits,
+            DeficitAt::Segment(segment.clone()),
+            checked_total(&[sum])?,
+        )?;
+        let mine = own.get(&segment).copied().unwrap_or(0);
+        let theirs = value.checked_sub(mine).ok_or_else(overflow)?;
+        if value != 0 {
+            total.insert(segment.clone(), value);
+        }
+        if theirs != 0 {
+            others.insert(segment, theirs);
+        }
+    }
     Ok((others, total, deficits))
 }
 
