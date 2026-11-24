@@ -703,15 +703,28 @@ fn native_mut(
 }
 
 impl Node {
+    /// The terminal book's lock, as a retirement pass takes it (counted under test: T-A2).
+    fn retire_lock(&self) -> std::sync::MutexGuard<'_, Option<super::terminal_book::TerminalBook>> {
+        #[cfg(test)]
+        self.retire_locks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.lost
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// ONE RETIREMENT PASS of the control runtime's upkeep (`LeaseTick`): a sweep of the book.
+    pub(crate) async fn drive_retire(&self) -> usize {
+        let mut cursor = None;
+        self.drive_native_sweep(&mut cursor).await
+    }
+
     /// One bounded native pulse driven by the retained process upkeep. It examines at most the
     /// adopted 64 candidates, resuming from `cursor` across pulses; no retry queue or timer.
     pub(crate) async fn drive_native(&self, cursor: &mut Option<u64>) -> usize {
         let mut candidates = [None; NATIVE_PULSE_CANDIDATES];
         {
-            let guard = self
-                .lost
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = self.retire_lock();
             let Some(book) = guard.as_ref() else {
                 return 0;
             };
@@ -882,10 +895,7 @@ impl Node {
         key: UnitKey,
         call: CallId,
     ) -> bool {
-        let mut guard = self
-            .lost
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.retire_lock();
         let Some(native) = native_mut(&mut guard, class, key, call) else {
             return false;
         };
@@ -896,10 +906,7 @@ impl Node {
     /// custody; it is rejoined by class, key and original call after each unlocked step.
     async fn advance_native(&self, class: AdmissionClass, key: UnitKey, call: CallId) -> bool {
         let unconfirmed = {
-            let mut guard = self
-                .lost
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.retire_lock();
             let Some(native) = native_mut(&mut guard, class, key, call) else {
                 return false;
             };
@@ -911,13 +918,13 @@ impl Node {
         };
         // Drive only the retained original journal run, outside every lock.
         if let Some(staged) = unconfirmed {
+            #[cfg(test)]
+            self.retire_awaits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if staged.confirm_journal().await.is_err() {
                 return false;
             }
-            let mut guard = self
-                .lost
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.retire_lock();
             let Some(native) = native_mut(&mut guard, class, key, call) else {
                 return false;
             };
@@ -941,10 +948,7 @@ impl Node {
         });
         // Transferred fee obligations resolve against their exact pinned owners, outside locks.
         let money_owner = {
-            let mut guard = self
-                .lost
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.retire_lock();
             let Some(native) = native_mut(&mut guard, class, key, call) else {
                 return false;
             };
@@ -968,13 +972,13 @@ impl Node {
             }
             (native.ordinary.clone(), native.billing.clone())
         };
+        #[cfg(test)]
+        self.retire_awaits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         money_owner.1.resolve_fee_transfers(&money_owner.0).await;
         // Every original join, then the single retirement of this exact entry.
         let removed = {
-            let mut guard = self
-                .lost
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.retire_lock();
             let Some(native) = native_mut(&mut guard, class, key, call) else {
                 return false;
             };
