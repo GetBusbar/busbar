@@ -58,7 +58,7 @@ pub(crate) fn selected_billing(
                     return Err("projected dispatch changed identity".into());
                 }
                 let kind = match attempt.kind {
-                    raw::TargetKind::Model => audit::TargetKind::Model,
+                    raw::TargetKind::Lane => audit::TargetKind::Lane,
                     raw::TargetKind::Registration => audit::TargetKind::Registration,
                 };
                 (

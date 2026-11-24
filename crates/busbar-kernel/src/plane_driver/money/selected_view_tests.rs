@@ -8,7 +8,7 @@ fn checkpoint() -> UnitCheckpoint {
     let attempt = |preparation, subject: &str, amount: u64| AttemptPartition {
         preparation,
         dispatch: Some(preparation),
-        kind: TargetKind::Model,
+        kind: TargetKind::Lane,
         instance: "plane".into(),
         selected_set: "plane\u{1f}route".into(),
         resource: Some(subject.into()),

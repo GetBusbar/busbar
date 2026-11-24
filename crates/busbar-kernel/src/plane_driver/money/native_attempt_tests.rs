@@ -37,7 +37,7 @@ fn attempt() -> AttemptPartition {
     AttemptPartition {
         preparation: 3,
         dispatch: Some(2),
-        kind: TargetKind::Model,
+        kind: TargetKind::Lane,
         instance: "models".into(),
         selected_set: "models\u{1f}fallback".into(),
         resource: Some("provider-model".into()),

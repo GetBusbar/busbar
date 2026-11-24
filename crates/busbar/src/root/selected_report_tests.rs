@@ -52,7 +52,7 @@ pub(super) fn terminal() -> UnitCheckpoint {
             attempts: vec![raw::AttemptPartition {
                 preparation: 1,
                 dispatch: None,
-                kind: raw::TargetKind::Model,
+                kind: raw::TargetKind::Lane,
                 instance: "seat".into(),
                 selected_set: "seat\u{1f}q".into(),
                 resource: Some("resource".into()),

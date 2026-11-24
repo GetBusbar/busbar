@@ -45,7 +45,7 @@ fn facts(attempts: u32) -> BillingFacts {
                     preparation,
                     dispatch: Some(preparation),
                 },
-                kind: TargetKind::Model,
+                kind: TargetKind::Lane,
                 instance: "p".into(),
                 lane: "p\u{1f}model".into(),
                 provider: Some("configured".into()),

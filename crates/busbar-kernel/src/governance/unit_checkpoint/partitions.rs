@@ -39,7 +39,6 @@ fn invalid(message: &'static str) -> RecordStoreError {
 #[serde(deny_unknown_fields)]
 pub struct PartitionedUsageV1 {
     pub version: u8,
-    /// Stored under the record's unchanged wire key.
     pub request_set: Text,
     pub routing_generation: u64,
     pub attempt_limit: u32,
@@ -100,7 +99,7 @@ pub struct AttemptPartition {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetKind {
-    Model,
+    Lane,
     Registration,
 }
 

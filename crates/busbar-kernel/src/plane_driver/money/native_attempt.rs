@@ -202,7 +202,7 @@ impl NativeRequestMoney {
             dispatch: None,
             // A catalogued upstream is a member; every other target is a declared registration.
             kind: if matches!(selected.target().identity, TargetIdentity::Catalog { .. }) {
-                TargetKind::Model
+                TargetKind::Lane
             } else {
                 TargetKind::Registration
             },

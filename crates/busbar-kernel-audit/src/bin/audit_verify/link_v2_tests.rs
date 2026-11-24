@@ -72,7 +72,7 @@ fn facts(attempts: u32) -> BillingFacts {
                 preparation,
                 dispatch: Some(preparation),
             },
-            kind: TargetKind::Model,
+            kind: TargetKind::Lane,
             instance: "p".into(),
             lane: "p\u{1f}model".into(),
             provider: Some("configured".into()),
@@ -299,7 +299,7 @@ fn a_link_v2_line_is_bound_by_its_billing_tables() {
         ("revision", |b| {
             b["records"][0]["billing_revision"] = json::json!("10")
         }),
-        ("pool", |b| {
+        ("set", |b| {
             b["records"][0]["billing_request_set"] = json::json!("p\u{1f}other")
         }),
         ("resource", |b| {
@@ -415,7 +415,7 @@ fn link_v2_grammar_refuses_lines_the_node_could_never_seal() {
         ("lane", |l| {
             l["billing_partitions"][1]["lane"] = json::json!("q\u{1f}model")
         }),
-        ("pool", |l| {
+        ("set", |l| {
             l["billing_partitions"][1]["selected_set_present"] = json::json!("0")
         }),
         ("class name", |l| {
