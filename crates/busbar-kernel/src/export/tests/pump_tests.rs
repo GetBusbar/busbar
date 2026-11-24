@@ -2006,3 +2006,143 @@ fn blocked_rotation_raises_7077_and_keeps_the_line() {
     assert!(no_drops(&observer));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Every event recorded while `body` ran on this thread: its target and each field as (name, rendered value).
+fn captured_fields(body: impl FnOnce()) -> Vec<(String, Vec<(String, String)>)> {
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+
+    type Seen = Vec<(String, Vec<(String, String)>)>;
+
+    #[derive(Clone, Default)]
+    struct Events(Arc<Mutex<Seen>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            struct Fields(Vec<(String, String)>);
+            impl tracing::field::Visit for Fields {
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    self.0.push((field.name().to_owned(), value.to_owned()));
+                }
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0.push((field.name().to_owned(), format!("{value:?}")));
+                }
+            }
+            let mut fields = Fields(Vec::new());
+            event.record(&mut fields);
+            self.0
+                .lock()
+                .unwrap()
+                .push((event.metadata().target().to_owned(), fields.0));
+        }
+    }
+
+    let events = Events::default();
+    let subscriber = tracing_subscriber::registry().with(events.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        body();
+    });
+    let seen = events.0.lock().unwrap();
+    seen.clone()
+}
+
+/// Design review binding condition (FINISH-g8-export-file): the operator path and OS words are logged, and no
+/// request byte, header or record content can reach a disk-fault line. Both the lane's own batch (the record
+/// lines) and plugin-rendered APPEND bytes carry a marker; every disk-fault event is on the export-excluded
+/// target, has exactly the bounded field set, and no field carries the marker.
+#[test]
+fn disk_fault_lines_carry_no_record_header_or_request_bytes() {
+    const MARKER: &str = "g8-record-secret-7c1e";
+    let record = format!("authorization: Bearer {MARKER} body={MARKER}");
+    let marked = |n: usize| -> Vec<super::Line> {
+        (0..n)
+            .map(|_| super::Line {
+                stream: x::STREAM_LOGS as u8,
+                bytes: SecureVec::from(record.clone().into_bytes()),
+                _hold: Box::new(()),
+            })
+            .collect()
+    };
+    let allowed = [
+        "message", "diag", "instance", "path", "fault", "number", "error",
+    ];
+    let check = |seen: &[(String, Vec<(String, String)>)], number: &str| {
+        let faults: Vec<_> = seen
+            .iter()
+            .filter(|(_, fields)| fields.iter().any(|(name, _)| name == "fault"))
+            .collect();
+        assert!(
+            faults
+                .iter()
+                .any(|(_, fields)| fields.iter().any(|(n, v)| n == "number" && v == number)),
+            "fault {number} was raised: {seen:?}"
+        );
+        for (target, fields) in faults {
+            assert_eq!(target, crate::diagnostics::EXPORT_LOSS_TARGET, "{fields:?}");
+            for (name, value) in fields {
+                assert!(
+                    allowed.contains(&name.as_str()),
+                    "unexpected field {name}={value}"
+                );
+                assert!(
+                    !value.contains(MARKER),
+                    "record content reached field {name}: {value}"
+                );
+            }
+        }
+        for (_, fields) in seen {
+            for (name, value) in fields {
+                assert!(
+                    !value.contains(MARKER),
+                    "record content reached a log line: {name}={value}"
+                );
+            }
+        }
+    };
+
+    // Open fault: the lane's batch of record lines is never written.
+    let dir = fault_dir("no-bytes-open");
+    let file = dir.join("missing").join("log");
+    let (port, _calls) = Double::new(&[x::STREAM_LOGS]);
+    for _ in 0..super::DELIVER_ATTEMPTS {
+        port.answer(Ok(Delivered::Append {
+            dest: 0,
+            bytes: None,
+            accepted: 1,
+        }));
+    }
+    let disk = Disk::bound_to(0, &file, 64, 2);
+    let (door, _observer) = observed(port, disk.bound());
+    let seen = captured_fields(|| {
+        door.shared.deliver_set(x::STREAM_LOGS as u8, &marked(1));
+    });
+    check(seen.as_slice(), "7074");
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // Rotation fault: the plugin-rendered bytes land in the live file, never in the line.
+    let dir = fault_dir("no-bytes-rotate");
+    let file = dir.join("log");
+    let path = file.to_str().unwrap().to_owned();
+    std::fs::write(&file, vec![b'x'; 1024 * 1024]).unwrap();
+    std::fs::write(format!("{path}.1"), b"previous\n").unwrap();
+    let blocked = std::path::PathBuf::from(format!("{path}.2"));
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("sentinel"), b"retained").unwrap();
+    let (port, _calls) = Double::new(&[x::STREAM_LOGS]);
+    port.answer(Ok(Delivered::Append {
+        dest: 0,
+        bytes: Some(format!("{record}\n").into_bytes()),
+        accepted: 1,
+    }));
+    let disk = Disk::bound_to(0, &file, 1, 2);
+    let (door, _observer) = observed(port, disk.bound());
+    let seen = captured_fields(|| {
+        door.shared.deliver_set(x::STREAM_LOGS as u8, &marked(1));
+    });
+    check(seen.as_slice(), "7077");
+    std::fs::remove_dir_all(dir).unwrap();
+}
