@@ -2595,8 +2595,10 @@ sslmode are refused (encryption required); valkey
 
 Every refused dial writes one rate-limited BUSBAR-5051 line and one `egress.dial_refused` audit
 record; every TLS verification failure writes one BUSBAR-5047 line and one
-`egress.tls_verification_failed` record naming the host, the matching entries and the anchor
-fingerprints in force (never certificate bodies).
+`egress.tls_verification_failed` record naming the host, the trigger, the matching entries and the
+anchor fingerprints in force (never certificate bodies). Both are written at most once a minute per
+host and reason; every repeat held in between is counted and stated on the next record as
+`suppressed=<n>`.
 
 ### `providers_file`
 

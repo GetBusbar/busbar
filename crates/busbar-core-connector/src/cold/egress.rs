@@ -57,19 +57,22 @@ static LAST: Mutex<Option<HashMap<(String, String), Held>>> = Mutex::new(None);
 
 /// Whether the limiter lets a line for `(host, why)` through now: judged by the op's one clock
 /// reading, `now` (the op's memo: the clock is read here only if the op has not read it yet).
-#[cold]
+/// Only the limiter's own tests ask it bare; every writer takes its count ([`admit`]).
+#[cfg(test)]
 pub(crate) fn due(host: &str, why: &str, now: &mut Option<Instant>) -> bool {
     admit(host, why, now).is_some()
 }
 
 /// THE LIMITER, COUNTING: `Some(n)` when a line and a record for `(host, why)` are due now, `n` the
 /// repeats it held for that key since the previous one; `None` when this one is held (and counted).
-/// Keys forgotten to stay within [`REMEMBERED`] while still holding a TLS count are reported in one
-/// summary record as they go, so no held repeat is lost silently.
+/// Keys forgotten to stay within [`REMEMBERED`] while still holding a count are reported in one
+/// summary record per action as they go (BUSBAR-5047 and BUSBAR-5051 alike), so no held repeat is
+/// lost silently.
 #[cold]
 fn admit(host: &str, why: &str, now: &mut Option<Instant>) -> Option<u64> {
     let now = crate::clock::memo(now);
-    let mut forgotten: u64 = 0;
+    // The held repeats of forgotten keys: (TLS verification failures, refused dials).
+    let mut forgotten: (u64, u64) = (0, 0);
     let suppressed = {
         let mut last = LAST
             .lock()
@@ -87,7 +90,9 @@ fn admit(host: &str, why: &str, now: &mut Option<Instant>) -> Option<u64> {
         if map.len() >= REMEMBERED {
             let mut tally = |(_, reason): &(String, String), held: &Held| {
                 if reason == TLS {
-                    forgotten = forgotten.saturating_add(held.suppressed);
+                    forgotten.0 = forgotten.0.saturating_add(held.suppressed);
+                } else {
+                    forgotten.1 = forgotten.1.saturating_add(held.suppressed);
                 }
             };
             map.retain(|key, held| {
@@ -113,10 +118,21 @@ fn admit(host: &str, why: &str, now: &mut Option<Instant>) -> Option<u64> {
         );
         own
     };
-    if forgotten > 0 {
+    if forgotten.0 > 0 {
         busbar_kernel::audit_ring::AUDIT.record_by(
             AUDIT_TLS_FAILED,
-            &format!("dest:*:trigger=-:matched=-:anchors=-:suppressed={forgotten}"),
+            &format!(
+                "dest:*:trigger=-:matched=-:anchors=-:suppressed={}",
+                forgotten.0
+            ),
+            busbar_kernel::audit_ring::OUTCOME_REJECTED,
+            "system",
+        );
+    }
+    if forgotten.1 > 0 {
+        busbar_kernel::audit_ring::AUDIT.record_by(
+            AUDIT_DIAL_REFUSED,
+            &format!("dest:*:-:suppressed={}", forgotten.1),
             busbar_kernel::audit_ring::OUTCOME_REJECTED,
             "system",
         );
@@ -125,7 +141,9 @@ fn admit(host: &str, why: &str, now: &mut Option<Instant>) -> Option<u64> {
 }
 
 /// A REFUSED DIAL of `host` (as a record may name it): one BUSBAR-5051 line and one audit record,
-/// rate-limited per host and reason by the op's clock memo `now`.
+/// rate-limited per host and reason by the op's clock memo `now` through the same counting limiter
+/// as BUSBAR-5047: the record (`dest:<host>:<reason>:suppressed=<n>`) and the line state the repeats
+/// held since the previous one.
 #[cold]
 pub(crate) fn dial_refused(
     host: &str,
@@ -134,9 +152,9 @@ pub(crate) fn dial_refused(
     owner: Option<(u64, u32)>,
     now: &mut Option<Instant>,
 ) {
-    if !due(host, why, now) {
+    let Some(suppressed) = admit(host, why, now) else {
         return;
-    }
+    };
     let owner_text =
         owner.map_or_else(|| "-".to_owned(), |(i, n)| format!("instance {i} need {n}"));
     tracing::warn!(
@@ -145,11 +163,12 @@ pub(crate) fn dial_refused(
         reason = why,
         class = class.map_or(-1, i64::from),
         owner = %owner_text,
+        suppressed = suppressed,
         "outbound dial to {host} refused: {why}"
     );
     busbar_kernel::audit_ring::AUDIT.record_by(
         AUDIT_DIAL_REFUSED,
-        &format!("dest:{host}:{why}"),
+        &format!("dest:{host}:{why}:suppressed={suppressed}"),
         busbar_kernel::audit_ring::OUTCOME_REJECTED,
         "system",
     );
@@ -159,7 +178,7 @@ pub(crate) fn dial_refused(
 /// BUSBAR-5047 line and the ONE durable `egress.tls_verification_failed` record, naming `trigger`,
 /// the matched `advanced.tls.destinations` entries, the operator anchors in force and the repeats
 /// the limiter held since the previous record for `host`, rate-limited by the op's clock memo `now`.
-/// The handshake's words `why` go on the line only, bounded ([`crate::egress_audit::bounded`]).
+/// The handshake's words `why` go on the line only, bounded (`busbar_kernel::diagnostics::bounded_words`).
 #[cold]
 pub(crate) fn tls_failed(
     host: &str,
@@ -184,7 +203,7 @@ pub(crate) fn tls_failed(
     } else {
         anchors.join(",")
     };
-    let why = crate::egress_audit::bounded(why);
+    let why = busbar_kernel::diagnostics::bounded_words(why);
     busbar_kernel::diag_warn!(
         diag::EGRESS_TLS_VERIFICATION_FAILED,
         host = %host,
