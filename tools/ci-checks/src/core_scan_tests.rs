@@ -816,3 +816,32 @@ fn core_scan_s2_exempts_only_the_migrator_crate() {
         );
     }
 }
+
+/// G13 (boundary plan; recommended YES by the security doctor): a `RETIRED_VALUES` table declaration keeps
+/// each retired value's old name (D9, E01), so S2 does not read it through its `;`, in a kind's value list
+/// or a `const`, as it does not read a retired `diagnostics!` row. A live value beside it and a use of the
+/// table are still read.
+#[test]
+fn core_scan_s2_skips_only_a_retired_values_table() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let rel = "crates/busbar-plugin-abi/src/kinds/hook.rs";
+    let text = "kind_values! {\n\
+                \x20   /// Values this kind once named.\n\
+                \x20   RETIRED_VALUES: &[(&str, u32)] = &[(\"W_MODEL\", 0x100), (\"UNIT_TOKENS\", 2)];\n\
+                \x20   W_MODEL_LIVE: u32 = 0x101;\n\
+                }\n\
+                pub const RETIRED_VALUES: &[(&str, u32)] = &[\n\
+                \x20   (\"S_STAGE_MODEL\", 0x115),\n\
+                ];\n\
+                pub fn count() -> usize {\n\
+                \x20   plane::RETIRED_VALUES.len() + MODEL_COUNT\n\
+                }\n";
+    let found = core_file_findings(rel, text, &vocab, &BTreeSet::new());
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [format!("{rel}:4"), format!("{rel}:10")],
+        "{found:#?}"
+    );
+}
