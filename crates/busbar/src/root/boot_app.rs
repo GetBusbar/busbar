@@ -965,6 +965,7 @@ mod awaiting_restart_tests {
 /// refused with BUSBAR-9029 and its two ways out. `Err(_)` (a store failure, or a StaleScan after
 /// the scan's bounded retries): refused too, as a scan that could not complete, never read as
 /// "none found". The caller's boot refusal codes it (BUSBAR-9007 at `main::die`).
+#[cfg_attr(not(test), expect(dead_code, reason = "wired by THE FLIP part B"))]
 pub(crate) fn refuse_leftover_custody(
     scanned: Result<
         Option<busbar_kernel::governance::persistence::custody_leftover::CustodyLeftover>,
