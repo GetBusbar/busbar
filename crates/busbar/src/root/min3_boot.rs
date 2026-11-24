@@ -216,8 +216,8 @@ mod entitle;
 /// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. CONNECTIONS is the
 /// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them. SIGN and RENDEZVOUS have no
 /// production owner at boot yet (no host signing key or media carrier is built here), so each answers its
-/// fail-closed value. POOL_HEALTH is the serving kernel's reader of the published App's lanes
-/// ([`KernelServices::plane_sets`]); `None` answers `R_UNSUPPORTED` to every POOL_HEALTH.
+/// fail-closed value. The member-set health reader is the serving kernel's reader of the published App's lanes
+/// ([`KernelServices::plane_sets`]); `None` answers `R_UNSUPPORTED` to every member-set health ask.
 fn plane_services(
     observations: &ObsCustody,
     tickets: Arc<dyn Tickets>,
@@ -2055,7 +2055,7 @@ impl Steps<'_> {
         )
         .with_work(Arc::new(DurableDecider::new(work, recovers)))
         .with_retain_max(driver.retain_max())
-        // POOL_HEALTH is answered only on the instance's operator admin routes.
+        // The member-set health intent is answered only on the instance's operator admin routes.
         .with_admin_routes(
             driver
                 .routes()
