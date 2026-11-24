@@ -34,17 +34,6 @@ pub fn validate(cfg: &RootCfg) -> Result<(), Vec<String>> {
     validate_with_unset(cfg, &[])
 }
 
-/// Boot gate. Silent when the config passes; when it refuses, narrates the advisories first.
-pub fn judge_quietly(cfg: &RootCfg) -> Result<(), Vec<String>> {
-    let silent = tracing::subscriber::NoSubscriber::default();
-    tracing::subscriber::with_default(silent, || validate(cfg)).or_else(|_| validate(cfg))
-}
-
-/// Emit the semantic pass's advisories once (the boot narration). The verdict was judged already.
-pub fn advise(cfg: &RootCfg) {
-    let _ = validate(cfg);
-}
-
 tokio::task_local! {
     static BOOT_ADVISED: ();
 }

@@ -4513,27 +4513,6 @@ fn boot_narration_is_once_and_admission_outside_boot_still_narrates() {
         outside.err(),
         "the boot scope mutes narration, never the verdict"
     );
-
-    // (a'') the boot gate judges quietly when the config passes.
-    let (judged, lines) = heterogeneous_warnings(|| judge_quietly(&cfg));
-    assert_eq!(judged, Ok(()), "a passing config passes the quiet judge");
-    assert_eq!(lines, 0, "a passing gate prints nothing");
-
-    // ... and narrates once when it refuses, so the refusal keeps its advisories. The refusal is
-    // core's own (no `auth:` block): a member naming no model of the block no longer resolves.
-    let mut refused_cfg = heterogeneous_pool_cfg();
-    refused_cfg.auth = None;
-    let (judged, lines) = heterogeneous_warnings(|| judge_quietly(&refused_cfg));
-    let errors = judged.expect_err("a config with no `auth:` block is refused");
-    assert!(
-        errors.iter().any(|e| e.contains("no `auth:` block")),
-        "the refusal is returned as data: {errors:?}"
-    );
-    assert_eq!(lines, 1, "a refusing gate advises exactly once");
-
-    // (a''') the one boot narration advises once.
-    let ((), lines) = heterogeneous_warnings(|| advise(&cfg));
-    assert_eq!(lines, 1, "the boot narration advises once");
 }
 
 /// The explicit plaintext acceptance the root-listener fixtures write (#359 SEC-L1).
