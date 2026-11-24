@@ -262,7 +262,7 @@ async fn serve(
     request: &Request,
     binder: Option<Arc<Bindings>>,
 ) -> Result<Ran, SessionError> {
-    serve_keeping(plane, request, binder, None).await
+    Box::pin(serve_keeping(plane, request, binder, None)).await
 }
 
 /// [`serve`], with the custody a refusal's hook records are handed to (`records`), as the
@@ -273,7 +273,14 @@ async fn serve_keeping(
     binder: Option<Arc<Bindings>>,
     records: Option<Arc<HookRecords>>,
 ) -> Result<Ran, SessionError> {
-    serve_declaring(plane, request, binder, records, Arc::default()).await
+    Box::pin(serve_declaring(
+        plane,
+        request,
+        binder,
+        records,
+        Arc::default(),
+    ))
+    .await
 }
 
 /// [`serve_keeping`], on a seat whose plane declared the usage classes `classes`.
@@ -309,7 +316,13 @@ async fn serve_declaring(
         books: &request.pending,
         carrier: None,
     };
-    crate::plane_driver::port_serve::run_session(plane, &req(), b"{}", drive).await
+    Box::pin(crate::plane_driver::port_serve::run_session(
+        plane,
+        &req(),
+        b"{}",
+        drive,
+    ))
+    .await
 }
 
 /// [`serve`] on a route whose hooks are `selected`.
@@ -318,7 +331,12 @@ async fn serve_hooked(
     request: &Request,
     selected: &Selected,
 ) -> Result<Ran, SessionError> {
-    serve(plane, request, Some(bindings(selected, gov_state().await))).await
+    Box::pin(serve(
+        plane,
+        request,
+        Some(bindings(selected, gov_state().await)),
+    ))
+    .await
 }
 
 fn ordered(order: &Order) -> Vec<String> {
@@ -347,11 +365,11 @@ async fn a_refusing_hook_refuses_at_its_own_status_and_nothing_is_charged() {
         &order,
         Ok(verdict(abi::VERB_REJECT, Some(409))),
     ));
-    let result = serve_hooked(
+    let result = Box::pin(serve_hooked(
         &answering_locally(),
         &request,
         &selecting(Vec::new(), vec![refusing], Vec::new()),
-    )
+    ))
     .await;
     match result {
         Err(SessionError::HookRefused(refusal)) => {
@@ -380,11 +398,11 @@ async fn a_hook_that_allows_is_heard_before_the_money_and_the_money_is_asked_onc
         &order,
         Ok(verdict(abi::VERB_ABSTAIN, None)),
     ));
-    let result = serve_hooked(
+    let result = Box::pin(serve_hooked(
         &answering_locally(),
         &request,
         &selecting(Vec::new(), vec![allowing], Vec::new()),
-    )
+    ))
     .await;
     match result {
         Err(SessionError::AdmissionRefused(refusal)) => assert_eq!(refusal.status, 402),
@@ -414,11 +432,11 @@ async fn a_hook_that_rewrites_changes_the_planes_request_before_the_money() {
             UserAccess::No,
         );
         let plane = answering_locally();
-        let result = serve_hooked(
+        let result = Box::pin(serve_hooked(
             &plane,
             &request,
             &selecting(vec![rewriting], Vec::new(), Vec::new()),
-        )
+        ))
         .await;
         assert!(
             matches!(result, Err(SessionError::AdmissionRefused(_))),
@@ -467,11 +485,11 @@ async fn a_hook_that_fails_or_times_out_follows_the_operators_on_error_before_th
         Duration::from_secs(1),
     );
     unavailable(
-        serve_hooked(
+        Box::pin(serve_hooked(
             &answering_locally(),
             &request_down,
             &selecting(Vec::new(), vec![down], Vec::new()),
-        )
+        ))
         .await,
     );
     assert_eq!(ordered(&order), ["gate"], "nothing was charged");
@@ -488,11 +506,11 @@ async fn a_hook_that_fails_or_times_out_follows_the_operators_on_error_before_th
         Duration::from_millis(20),
     );
     unavailable(
-        serve_hooked(
+        Box::pin(serve_hooked(
             &answering_locally(),
             &request_slow,
             &selecting(Vec::new(), vec![slow], Vec::new()),
-        )
+        ))
         .await,
     );
     // (The abandoned call may not even have started yet: only the money is asserted.)
@@ -506,11 +524,11 @@ async fn a_hook_that_fails_or_times_out_follows_the_operators_on_error_before_th
     let order = Order::default();
     let request_advisory = request(&order);
     let advisory = gate(Hook::answering("gate", &order, Err(())));
-    let result = serve_hooked(
+    let result = Box::pin(serve_hooked(
         &answering_locally(),
         &request_advisory,
         &selecting(Vec::new(), vec![advisory], Vec::new()),
-    )
+    ))
     .await;
     assert!(
         matches!(result, Err(SessionError::AdmissionRefused(_))),
@@ -533,11 +551,11 @@ async fn a_hook_that_fails_or_times_out_follows_the_operators_on_error_before_th
             &order,
             Ok(verdict(abi::VERB_REJECT, Some(451))),
         )));
-    let result = serve_hooked(
+    let result = Box::pin(serve_hooked(
         &answering_locally(),
         &request_fallback,
         &selecting(Vec::new(), vec![primary], Vec::new()),
-    )
+    ))
     .await;
     match result {
         Err(SessionError::HookRefused(refusal)) => assert_eq!(refusal.status, 451),
@@ -582,11 +600,11 @@ async fn the_response_stage_tells_its_hook_how_a_request_ended_before_or_at_its_
             shown: Some(shown),
             ..Hook::answering("tap", &order, Ok(verdict(abi::VERB_ABSTAIN, None)))
         });
-        let result = serve_hooked(
+        let result = Box::pin(serve_hooked(
             &answering_locally(),
             &request,
             &selecting(Vec::new(), vec![deciding], vec![listening]),
-        )
+        ))
         .await;
         assert!(result.is_err(), "{result:?}");
         assert_eq!(ordered(&order), asked);
@@ -613,7 +631,7 @@ async fn the_response_stage_tells_its_hook_how_a_request_ended_before_or_at_its_
 async fn a_route_with_no_hook_asks_its_money_once_and_calls_no_hook() {
     let order = Order::default();
     let request_plain = request(&order);
-    let result = serve(&answering_locally(), &request_plain, None).await;
+    let result = Box::pin(serve(&answering_locally(), &request_plain, None)).await;
     match result {
         Err(SessionError::AdmissionRefused(refusal)) => assert_eq!(refusal.status, 402),
         other => panic!("{other:?}"),
@@ -633,7 +651,12 @@ async fn a_route_with_no_hook_asks_its_money_once_and_calls_no_hook() {
         &selecting(Vec::new(), vec![elsewhere], Vec::new()),
         gov_state().await,
     ));
-    let result = serve(&answering_locally(), &request_elsewhere, Some(binder)).await;
+    let result = Box::pin(serve(
+        &answering_locally(),
+        &request_elsewhere,
+        Some(binder),
+    ))
+    .await;
     assert!(
         matches!(result, Err(SessionError::AdmissionRefused(_))),
         "{result:?}"
@@ -669,7 +692,7 @@ async fn a_session_is_refused_while_its_money_is_unstated() {
         request: vec![It::Respond(200), It::End],
         ..Plane::default()
     };
-    match serve(&plane, &request, None).await {
+    match Box::pin(serve(&plane, &request, None)).await {
         Err(SessionError::AdmissionRefused(refusal)) => assert_eq!(refusal, unstated()),
         other => panic!("the unstated money refuses the session: {other:?}"),
     }
@@ -760,7 +783,13 @@ async fn a_native_record_write_waits_for_the_money_and_is_never_made_without_it(
         books: &request.pending,
         carrier: None,
     };
-    let result = crate::plane_driver::port_serve::run_session(&plane, &req(), b"{}", drive).await;
+    let result = Box::pin(crate::plane_driver::port_serve::run_session(
+        &plane,
+        &req(),
+        b"{}",
+        drive,
+    ))
+    .await;
     assert!(
         matches!(&result, Err(SessionError::AdmissionRefused(refusal)) if refusal.status == 402),
         "{result:?}"
@@ -804,7 +833,7 @@ async fn a_hook_refusal_before_the_money_hands_its_records_to_the_refusal() {
     ));
     let records = Arc::new(HookRecords::default());
     // A rewrite is asked before the gates: `first` runs, then `gate` refuses.
-    let result = serve_keeping(
+    let result = Box::pin(serve_keeping(
         &answering_locally(),
         &request,
         Some(bindings(
@@ -812,7 +841,7 @@ async fn a_hook_refusal_before_the_money_hands_its_records_to_the_refusal() {
             gov_state().await,
         )),
         Some(Arc::clone(&records)),
-    )
+    ))
     .await;
     assert!(
         matches!(&result, Err(SessionError::HookRefused(refusal)) if refusal.status == 409),
@@ -855,7 +884,7 @@ async fn a_money_refusal_after_the_hooks_keeps_the_records_of_the_hooks_that_ran
         Ok(verdict(abi::VERB_ABSTAIN, None)),
     ));
     let records = Arc::new(HookRecords::default());
-    let result = serve_keeping(
+    let result = Box::pin(serve_keeping(
         &answering_locally(),
         &request,
         Some(bindings(
@@ -863,7 +892,7 @@ async fn a_money_refusal_after_the_hooks_keeps_the_records_of_the_hooks_that_ran
             gov_state().await,
         )),
         Some(Arc::clone(&records)),
-    )
+    ))
     .await;
     assert!(
         matches!(&result, Err(SessionError::AdmissionRefused(refusal)) if refusal.status == 402),
@@ -990,7 +1019,13 @@ async fn serve_unbilled(
         books: &NoBooks,
         carrier: None,
     };
-    crate::plane_driver::port_serve::run_session(plane, &req(), b"{}", drive).await
+    Box::pin(crate::plane_driver::port_serve::run_session(
+        plane,
+        &req(),
+        b"{}",
+        drive,
+    ))
+    .await
 }
 
 /// RED before a route that opens no unit ran its hooks: such a route with a hook bound was
@@ -1023,14 +1058,14 @@ async fn a_refusing_hook_on_a_route_that_opens_no_unit_refuses_and_nothing_runs_
         &order,
         Ok(verdict(abi::VERB_ABSTAIN, None)),
     ));
-    let result = serve_unbilled(
+    let result = Box::pin(serve_unbilled(
         &answering_locally(),
         Some(&request),
         Some(bindings(
             &selecting(vec![refusing], vec![after], Vec::new()),
             gov_state().await,
         )),
-    )
+    ))
     .await;
     match result {
         Err(SessionError::HookRefused(refusal)) => {
@@ -1074,14 +1109,14 @@ async fn a_route_that_opens_no_unit_hears_its_hooks_in_the_billed_order_and_is_s
         &order,
         Ok(verdict(abi::VERB_ABSTAIN, None)),
     ));
-    let result = serve_unbilled(
+    let result = Box::pin(serve_unbilled(
         &answering_locally(),
         Some(&request),
         Some(bindings(
             &selecting(vec![rewrite], vec![allowing], Vec::new()),
             gov_state().await,
         )),
-    )
+    ))
     .await;
     assert!(result.is_ok(), "{:?}", result.err());
     assert_eq!(ordered(&order), ["rewrite", "gate"]);
@@ -1134,7 +1169,7 @@ async fn a_request_that_opens_no_unit_can_never_be_charged() {
 /// the same holds on a seat whose hooks are bound to another route.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_route_that_opens_no_unit_and_has_no_hook_pays_nothing() {
-    let result = serve_unbilled(&answering_locally(), None, None).await;
+    let result = Box::pin(serve_unbilled(&answering_locally(), None, None)).await;
     assert!(result.is_ok(), "{:?}", result.err());
 
     let order = Order::default();
@@ -1150,7 +1185,12 @@ async fn a_route_that_opens_no_unit_and_has_no_hook_pays_nothing() {
         gov_state().await,
     ));
     let request = unbilled_request(54);
-    let result = serve_unbilled(&answering_locally(), Some(&request), Some(binder)).await;
+    let result = Box::pin(serve_unbilled(
+        &answering_locally(),
+        Some(&request),
+        Some(binder),
+    ))
+    .await;
     assert!(result.is_ok(), "{:?}", result.err());
     assert!(
         ordered(&order).is_empty(),
@@ -1218,12 +1258,12 @@ async fn serve_recorded(
         gov_state().await,
     );
     binder.amendments = Arc::new(journal);
-    let result = serve_keeping(
+    let result = Box::pin(serve_keeping(
         plane,
         request,
         Some(Arc::new(binder)),
         Some(Arc::clone(&records)),
-    )
+    ))
     .await;
     (result, records)
 }
@@ -1252,12 +1292,12 @@ async fn a_rewrite_the_plane_cannot_apply_refuses_the_request_under_on_error_rej
     let order = Order::default();
     let request = request(&order);
     let plane = projecting(b"card 4111-1111", true);
-    let (result, records) = serve_recorded(
+    let (result, records) = Box::pin(serve_recorded(
         &plane,
         &request,
         vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Reject)],
         Vec::new(),
-    )
+    ))
     .await;
     match result {
         Err(SessionError::HookRefused(refusal)) => {
@@ -1296,12 +1336,12 @@ async fn a_rewrite_is_recorded_as_a_modification_only_once_the_plane_applied_it(
     let order = Order::default();
     let kept_original = request(&order);
     let plane = projecting(b"card 4111-1111", true);
-    let (result, records) = serve_recorded(
+    let (result, records) = Box::pin(serve_recorded(
         &plane,
         &kept_original,
         vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Weighted)],
         Vec::new(),
-    )
+    ))
     .await;
     assert!(
         matches!(result, Err(SessionError::AdmissionRefused(_))),
@@ -1322,12 +1362,12 @@ async fn a_rewrite_is_recorded_as_a_modification_only_once_the_plane_applied_it(
     let order = Order::default();
     let applied = request(&order);
     let plane = projecting(b"card 4111-1111", false);
-    let (result, records) = serve_recorded(
+    let (result, records) = Box::pin(serve_recorded(
         &plane,
         &applied,
         vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Weighted)],
         Vec::new(),
-    )
+    ))
     .await;
     assert!(
         matches!(result, Err(SessionError::AdmissionRefused(_))),
@@ -1379,12 +1419,12 @@ fn screen(needle: &'static [u8]) -> Arc<Call> {
 async fn gates_screen_the_rewritten_conversation() {
     let order = Order::default();
     let redacted = request(&order);
-    let (result, _) = serve_recorded(
+    let (result, _) = Box::pin(serve_recorded(
         &projecting(b"card 4111-1111", false),
         &redacted,
         vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Reject)],
         vec![screen(b"4111")],
-    )
+    ))
     .await;
     assert!(
         matches!(result, Err(SessionError::AdmissionRefused(_))),
@@ -1393,12 +1433,12 @@ async fn gates_screen_the_rewritten_conversation() {
 
     let order = Order::default();
     let screened = request(&order);
-    let (result, _) = serve_recorded(
+    let (result, _) = Box::pin(serve_recorded(
         &projecting(b"card 4111-1111", false),
         &screened,
         vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Reject)],
         vec![screen(b"REDACTED")],
-    )
+    ))
     .await;
     match result {
         Err(SessionError::HookRefused(refusal)) => assert_eq!(refusal.status, 451),
@@ -1478,13 +1518,13 @@ async fn a_hook_is_shown_the_unit_of_works_estimates_and_its_planes_sums_by_name
     );
     Arc::get_mut(&mut gate).unwrap().name = Arc::from("gate");
     let selected = selecting(Vec::new(), vec![gate], Vec::new());
-    let result = serve_declaring(
+    let result = Box::pin(serve_declaring(
         &plane,
         &request,
         Some(bindings(&selected, gov_state().await)),
         None,
         classes,
-    )
+    ))
     .await;
     match result {
         Err(SessionError::AdmissionRefused(refusal)) => assert_eq!(refusal.status, 402),

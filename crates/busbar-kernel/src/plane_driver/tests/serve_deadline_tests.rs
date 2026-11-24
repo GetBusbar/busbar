@@ -227,7 +227,7 @@ impl PortUpstream for Walk {
                     .resolve(&intents, &lent, &mut held, &mut reads)
                     .await,
             );
-            run.alone().await
+            Box::pin(run.alone()).await
         })
     }
 }

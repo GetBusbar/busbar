@@ -1814,7 +1814,7 @@ async fn request_once(
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, caller_rig::POOL);
     let walk = EgressWalk::new(&make, &token, &targets, &verify);
     let mut task = begin(plane);
-    super::run_attempts(
+    Box::pin(super::run_attempts(
         &mut task,
         &Wants::default(),
         "chat",
@@ -1823,7 +1823,7 @@ async fn request_once(
         &mut walk.sender(),
         &Resolver::new(&NoIntents, None),
         &Quiet,
-    )
+    ))
     .await
 }
 
@@ -1889,7 +1889,7 @@ async fn a_caller_owned_auth_hard_never_benches_the_member() {
         let rig = ProbeEgress::answering(401);
         let egress = caller_rig::egress(&rig, caller_owned);
         let first = refusing();
-        let _ = request_once(&egress, &first).await;
+        let _ = Box::pin(request_once(&egress, &first)).await;
         assert_eq!(
             first
                 .targets
@@ -1901,7 +1901,7 @@ async fn a_caller_owned_auth_hard_never_benches_the_member() {
             "caller_owned={caller_owned}: the first request reached m0"
         );
         let next = refusing();
-        let _ = request_once(&egress, &next).await;
+        let _ = Box::pin(request_once(&egress, &next)).await;
         let reached: Vec<String> = next
             .targets
             .lock()
