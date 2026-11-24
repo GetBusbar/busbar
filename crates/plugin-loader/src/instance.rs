@@ -3058,6 +3058,12 @@ pub(crate) fn settle_probe(slot: u32, epoch: u32, probed: Probed) {
     }
 }
 
+/// The process's open instances of `kind`: their remaining cooldown ([`SlotTable::open_cooldown`]). The root
+/// installs it as the auth door's `Retry-After` source. Cold.
+pub fn open_cooldown_remaining(kind: KindCode) -> Option<u64> {
+    ACTIVE.get()?.open_cooldown(kind, unix_now())
+}
+
 /// The core flusher's tick (`advanced.usage_flush_interval_ms`): start the background `clock` probe of every
 /// open store instance whose cooldown has passed, each as its own task on the current runtime, so the flusher
 /// never waits on a store that may not answer (the probe call's own deadline bounds it). A store is never

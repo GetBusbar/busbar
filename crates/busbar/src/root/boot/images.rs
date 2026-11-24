@@ -750,8 +750,15 @@ pub(crate) fn process() -> Result<Arc<ProcessResources>, String> {
         std::sync::OnceLock::new();
     PROCESS
         .get_or_init(|| {
-            // Before any instance exists, so every quarantine is audited.
+            // Before any instance exists, so every breaker transition is audited.
             busbar_plugin_loader::instance::set_health_sink(plugin_health_row);
+            // PLUGIN-FAULT-POLICY v3: the admin door's no-verdict 503 states an open auth provider's
+            // remaining cooldown as its Retry-After.
+            busbar_kernel::auth::set_open_auth_cooldown(|| {
+                busbar_plugin_loader::instance::open_cooldown_remaining(
+                    busbar_contract::kinds::codes::KindCode::Auth,
+                )
+            });
             ProcessResources::new().map(Arc::new)
         })
         .clone()
