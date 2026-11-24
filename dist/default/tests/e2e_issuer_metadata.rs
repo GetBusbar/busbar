@@ -28,7 +28,7 @@ const MCP_ROUTE: u32 = 2;
 /// `canonical_uri` word), and the issuer's settings block as written.
 fn issuing(block: &str) -> Deployment {
     let audience = "http://127.0.0.1:{data_port}/mcp";
-    let tools = format!("tools:\n  canonical_uri: \"{audience}\"\n");
+    let tools = format!("tools:\n  format: 2\n  canonical_uri: \"{audience}\"\n");
     let route = format!("  routes:\n    \"{MCP_ROUTE}\": {{ audience: \"{audience}\" }}\n");
     Deployment::new("issuer-metadata").section(&format!("{tools}{route}issuer: {block}\n"))
 }

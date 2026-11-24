@@ -1516,16 +1516,18 @@ fn validate_refuses_a_publish_as_collision_with_a_namespaced_default() {
     write_tools_only_configs(
         &dir,
         r#"tools:
-  foo:
-    url: "https://foo.internal/rpc"
-    pin: { mechanism: unpinned }
-    tools_allow: { bar: {} }
-  other:
-    url: "https://other.internal/rpc"
-    pin: { mechanism: unpinned }
-    tools_allow:
-      anything:
-        publish_as: foo_bar
+  format: 2
+  servers:
+    foo:
+      url: "https://foo.internal/rpc"
+      pin: { mechanism: unpinned }
+      tools_allow: { bar: {} }
+    other:
+      url: "https://other.internal/rpc"
+      pin: { mechanism: unpinned }
+      tools_allow:
+        anything:
+          publish_as: foo_bar
 "#,
     );
     let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
@@ -1542,16 +1544,18 @@ fn validate_refuses_a_publish_as_collision_with_a_namespaced_default() {
     write_tools_only_configs(
         &dir,
         r#"tools:
-  foo:
-    url: "https://foo.internal/rpc"
-    pin: { mechanism: unpinned }
-    tools_allow: { bar: {} }
-  other:
-    url: "https://other.internal/rpc"
-    pin: { mechanism: unpinned }
-    tools_allow:
-      anything:
-        publish_as: greet
+  format: 2
+  servers:
+    foo:
+      url: "https://foo.internal/rpc"
+      pin: { mechanism: unpinned }
+      tools_allow: { bar: {} }
+    other:
+      url: "https://other.internal/rpc"
+      pin: { mechanism: unpinned }
+      tools_allow:
+        anything:
+          publish_as: greet
 "#,
     );
     let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
