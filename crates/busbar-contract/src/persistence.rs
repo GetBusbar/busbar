@@ -12,7 +12,6 @@ use std::pin::Pin;
 
 use crate::redacted::{Kernel, Secret};
 
-pub mod archive;
 pub mod axis;
 pub mod cells;
 mod commit_key;
@@ -20,8 +19,6 @@ mod commit_key;
 pub mod conformance;
 pub mod control;
 pub mod legacy_row;
-pub mod lifecycle;
-pub mod source_fence;
 
 pub use commit_key::{
     witness, CommitKey, NotSelfFenced, SelfFenced, WitnessKind, MAX_SLOTS, SLOT_SELF_FENCED,
