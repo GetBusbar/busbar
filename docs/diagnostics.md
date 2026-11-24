@@ -3621,6 +3621,17 @@ RETIRED. Nothing emits this code: the restore quarantine and its --restore-quara
 
 **What to do:** Wait for boot to finish. If it persists, read the boot log for the step that did not complete.
 
+<a id="store-prerelease-custody"></a>
+### BUSBAR-9029 — Store holds unsettled spend from a pre-release 1.6.0 build (boot refuses to start)
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `store-prerelease-custody`
+
+At boot the store holds per-unit custody records that only a pre-release 1.6.0 build writes: unit checkpoints of governed requests whose spend was never settled (busbar.unitcp.v1), or recovery records of usage, metering or an admin correction whose ledger write was never decided (busbar.recover1). This release commits spend in the audit log's group commit and cannot read or settle those records, and dropping them would lose billed counts, so the boot REFUSES to start. A 1.5.5 store holds none of them, and pre-release stores are not supported. Settled history does not trip this check: a removed checkpoint, a recovery record whose ledger receipt is present, and the ledger's receipts themselves.
+
+**What to do:** Start this release on a fresh store. To keep the store's spend instead, start the pre-release build that wrote it, let it settle its units (resolving any operation it reports as awaiting a verdict) and stop it gracefully, then start this release. This is a deliberate boot refusal, not a crash.
+
 <a id="cli-unrecognized-argument"></a>
 ### BUSBAR-9101 — The command line names an argument busbar does not know
 
