@@ -462,6 +462,20 @@ impl WorkOutcome<'_> {
 /// A rendezvous accept answer: the local session description and the bridge the session holds.
 pub type RendezvousAnswer = (Box<str>, Box<dyn Held>);
 
+/// A datagram leg's dial on the services' media rendezvous (`Services::media`): the local offer and the dialled
+/// bridge held as a [`MediaHeld`]. No media service = `Unavailable`, and nothing is dialled.
+pub fn dial_on<'a>(
+    media: Option<&'a crate::media::Rendezvous<dyn crate::media::DatagramCarrier>>,
+    route: u32,
+    opening: &'a [u8],
+) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
+    Box::pin(async move {
+        let media = media.ok_or(RecordsDenied::Unavailable)?;
+        let (offer, bridge) = media.dial(route, opening).await?;
+        Ok((offer, Box::new(MediaHeld::new(bridge)) as Box<dyn Held>))
+    })
+}
+
 /// What resolving an intent needs from core. A call that reaches the store, the push queue or a kernel service is
 /// awaited on the session's task (`BoxFut`: the host is a trait object the seat holds, so its future is boxed, one
 /// allocation per intent the plane states; a session that states none pays none). The pure reads stay synchronous.
@@ -604,6 +618,15 @@ pub trait IntentHost: Send + Sync {
         &'a self,
         _route: u32,
         _offer: &'a str,
+    ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    /// A datagram leg's dial on `route` with `opening` (an upstream exchange on CARRIER_DATAGRAM, §12.13): the
+    /// local offer and the dialled bridge the session holds under the exchange. The default is unavailable.
+    fn rendezvous_dial<'a>(
+        &'a self,
+        _route: u32,
+        _opening: &'a [u8],
     ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
         Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
     }
@@ -1388,6 +1411,79 @@ impl<'h> Resolver<'h> {
             },
             _ => Some(rv_failed(exchange, &RecordsDenied::Invalid, None)),
         }
+    }
+
+    /// The datagram leg of upstream exchange `exchange` (opened on CARRIER_DATAGRAM, §12.13 round 27), its PAIR*
+    /// (`pairs`) the opening: `piece(FROM_CORE, exchange, P_RENDEZVOUS)` with the local offer, the dialled
+    /// bridge now held under `exchange` (a leg held there before is let go), or P_RV_FAILED in core's fixed
+    /// text, nothing dialled. Runs only where an exchange is sent: after the unit's admission.
+    pub async fn dial<'i>(
+        &self,
+        held: &mut Channels,
+        exchange: u32,
+        pairs: &[(Vec<u8>, Vec<u8>)],
+    ) -> Piece<'i> {
+        match self.dial_leg(held, exchange, pairs).await {
+            Ok((offer, bridge)) => {
+                tracing::info!(
+                    audit = "media_session_opened",
+                    route = self.route,
+                    exchange,
+                    "a datagram leg was dialled"
+                );
+                held.insert(exchange, bridge);
+                Piece {
+                    exchange,
+                    flags: P_RENDEZVOUS,
+                    bytes: PieceBytes::Owned(offer.into_boxed_bytes()),
+                }
+            }
+            Err(denied) => {
+                tracing::warn!(
+                    audit = "media_session_refused",
+                    route = self.route,
+                    exchange,
+                    ?denied,
+                    "a datagram leg was not dialled"
+                );
+                rv_failed(exchange, &denied, None)
+            }
+        }
+    }
+
+    /// [`Self::dial`]'s checks, in order, then the dial: the opening resolves (`mirror` alone, or lines), the
+    /// route declares this leg (row k1's `recheck_media_dial`: D_ROUTE_MEDIA, MS_MIRROR_ONLY refuses lines); a
+    /// `mirror` names another exchange of this session holding an accepted media bridge, whose caller lines
+    /// have settled into a non-empty opening. Only then the media service is asked.
+    async fn dial_leg(
+        &self,
+        held: &mut Channels,
+        exchange: u32,
+        pairs: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<RendezvousAnswer, RecordsDenied> {
+        let mut named: smallvec::SmallVec<[(&str, &[u8]); 4]> = smallvec::SmallVec::new();
+        for (name, value) in pairs {
+            let name = core::str::from_utf8(name).map_err(|_| RecordsDenied::Invalid)?;
+            named.push((name, value.as_slice()));
+        }
+        let stated = crate::media::resolve(named)?;
+        // Row k1's re-check (D_ROUTE_MEDIA, MS_MIRROR_ONLY, no anonymous dial), before anything is opened: the
+        // route itself must declare this leg, whatever the session gate let through.
+        self.recheck_media_dial(&stated)?;
+        let opening = match stated {
+            crate::media::DialOpening::Mirror(of) => {
+                let of = u32::try_from(of).map_err(|_| RecordsDenied::Invalid)?;
+                if of == exchange {
+                    return Err(RecordsDenied::Invalid);
+                }
+                let accepted = held.get_mut(&of).ok_or(RecordsDenied::Invalid)?;
+                accepted.opening().await?
+            }
+            crate::media::DialOpening::Lines(lines) => lines.write()?,
+        };
+        // A leg an earlier attempt dialled on this exchange is let go before the next is dialled.
+        held.remove(&exchange);
+        self.host.rendezvous_dial(self.route, &opening).await
     }
 
     /// The OBS_SCOPE_ANS and OBS_RECEIPT of the answer's OBS_SCOPE and OBSERVE, in intent order; `None` when it
@@ -2647,6 +2743,14 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             let (local, bridge) = media.accept(route, offer).await?;
             Ok((local, Box::new(MediaHeld::new(bridge)) as Box<dyn Held>))
         })
+    }
+
+    fn rendezvous_dial<'a>(
+        &'a self,
+        route: u32,
+        opening: &'a [u8],
+    ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
+        dial_on(self.services.media.as_deref(), route, opening)
     }
 
     fn obs_scope<'a>(
