@@ -30,6 +30,10 @@ const CHILD: &str = "BUSBAR_ADMISSION_RELOAD_RACE_CHILD";
 const WITNESS: &str = "admission reload race fixture completed";
 /// Generations published after the first.
 const GENERATIONS: u64 = 64;
+/// Set in the fixture's child to run it with the admission gate removed.
+const GATE_REMOVED: &str = "BUSBAR_ADMISSION_GATE_REMOVED";
+/// Generations published when the gate is removed.
+const REMOVED_GENERATIONS: u64 = 1024;
 /// Threads admitting requests while they are published.
 const READERS: u64 = 6;
 
@@ -125,11 +129,22 @@ fn every_admission_during_reloads_is_judged_under_one_generation_and_never_a_rep
         return;
     }
 
+    // Run with the gate removed (only by `the_reload_race_fixture_fails_with_the_gate_removed`):
+    // more publications, so a tear the gate would have prevented is all but certain to be seen.
+    let removed = std::env::var_os(GATE_REMOVED).is_some();
+    if removed {
+        crate::state::admission_gate::REMOVED.store(true, Ordering::SeqCst);
+    }
+    let generations = if removed {
+        REMOVED_GENERATIONS
+    } else {
+        GENERATIONS
+    };
     let base = crate::inbound::native::tests::app();
     let first = generation(&base, 0);
     assert_eq!(first.config_generation.load(Ordering::Acquire), 0);
     first.publish_limits();
-    let next: Vec<Arc<App>> = (1..=GENERATIONS)
+    let next: Vec<Arc<App>> = (1..=generations)
         .map(|tag| generation(&base, tag))
         .collect();
     let live = AppHandle::new(first);
@@ -182,7 +197,7 @@ fn every_admission_during_reloads_is_judged_under_one_generation_and_never_a_rep
             .expect("the publisher's runtime");
         runtime.block_on(async {
             let mut id = 900_000_000_000;
-            for (tag, next) in (1..=GENERATIONS).zip(next) {
+            for (tag, next) in (1..=generations).zip(next) {
                 let replaced = live.load();
                 publish(&live, next, tag).await;
                 published.store(tag, Ordering::Release);
@@ -440,4 +455,48 @@ fn a_publication_panicking_between_the_generation_cell_and_the_store_leaves_admi
         .unwrap_or_else(|_| panic!("admitted under the generation published after the half one"));
     assert_eq!(tag_of(lease.generation()), 3);
     println!("{TORN_WITNESS}");
+}
+
+/// Condition 7: the reload race fixture proves something only if it fails without the gate. This
+/// runs it, in one CI run beside the gated one, with the gate REMOVED
+/// (`admission_gate::REMOVED`: admissions and publications no longer exclude each other) and
+/// requires it to FAIL on one of its race assertions: a decision that saw a publication land inside
+/// it or another generation's cell, limits or key (`a torn admission`), an admission judged under
+/// a replaced generation, or one refused while its generation still served (the half-publication
+/// refusal seen from outside the gate).
+#[test]
+fn the_reload_race_fixture_fails_with_the_gate_removed() {
+    const RACE: &str =
+        "every_admission_during_reloads_is_judged_under_one_generation_and_never_a_replaced_one";
+    const CAUGHT: [&str; 3] = [
+        "a torn admission",
+        "after generation",
+        "refused as stale while its generation still serves",
+    ];
+    let module = module_path!()
+        .split_once("::")
+        .map_or(module_path!(), |(_, path)| path);
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", &format!("{module}::{RACE}"), "--nocapture"])
+        .env(CHILD, "1")
+        .env(GATE_REMOVED, "1")
+        .output()
+        .expect("run the reload race with the gate removed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.contains("running 1 test"),
+        "the race fixture was not the test run: {stdout}"
+    );
+    assert!(
+        !output.status.success() && !stdout.contains(WITNESS),
+        "the reload race fixture PASSED with the admission gate removed, so it proves nothing \
+         about the gate:\n{stdout}\n{stderr}"
+    );
+    assert!(
+        CAUGHT
+            .iter()
+            .any(|caught| stdout.contains(caught) || stderr.contains(caught)),
+        "the fixture failed without the gate, but not on a race assertion:\n{stdout}\n{stderr}"
+    );
 }
