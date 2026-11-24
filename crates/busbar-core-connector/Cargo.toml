@@ -50,6 +50,10 @@ tracing = { workspace = true }
 # For plugin repos' dev-dependencies only (test certificates through the crypto facade).
 test-support = ["busbar-contract/test-support"]
 
+[target.'cfg(unix)'.dependencies]
+# The open-files limit an unset connection cap derives from, without `unsafe` (UNSAFE-MIN r3.1).
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
 
