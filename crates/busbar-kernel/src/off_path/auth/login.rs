@@ -87,7 +87,7 @@ pub(crate) fn checked_public_url<'u>(
 const AUTHORIZATION_KEYS: [&str; 3] = ["authorize_base", "authorization_endpoint", "authorize_url"];
 
 /// The only origins a redirect login of a provider may send the browser to: those of its
-/// authorization endpoint, the absolute `https` URLs (`http` only on a loopback IP) with no user
+/// authorization endpoint, the absolute `https` URLs (`http` only on a loopback host, [`crate::auth::login::loopback_http_host`]) with no user
 /// info among the top-level text settings of [`AUTHORIZATION_KEYS`], deduplicated in settings
 /// order. No other setting is read, nor is any nested value. A redirect login whose settings give
 /// none is refused at bind.
@@ -122,8 +122,9 @@ pub(crate) fn declared_origins(
         }
         let allowed = match (parsed.scheme(), parsed.host()) {
             ("https", Some(_)) => true,
-            ("http", Some(url::Host::Ipv4(ip))) => ip.is_loopback(),
-            ("http", Some(url::Host::Ipv6(ip))) => ip.is_loopback(),
+            ("http", Some(_)) => parsed
+                .host_str()
+                .is_some_and(crate::auth::login::loopback_http_host),
             _ => false,
         };
         if !allowed {

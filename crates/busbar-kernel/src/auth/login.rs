@@ -60,9 +60,10 @@ pub(crate) struct LoginMethod {
     /// The only origins (`scheme://host[:port]`, as [`url::Origin::ascii_serialization`] spells
     /// them) a redirect login of this method may send the browser to: the origins of the
     /// authorization endpoint the provider's own settings name (`authorize_base`,
-    /// `authorization_endpoint`, `authorize_url` or `issuer`; `https`, `http` only on a loopback
-    /// host). No other setting qualifies. A redirect login whose settings name no authorization
-    /// endpoint is refused at bind; an authorization URL on any other origin is refused at BEGIN.
+    /// `authorization_endpoint` or `authorize_url`; `https`, `http` only on a loopback host:
+    /// 127.0.0.0/8, `::1`, `localhost`). No other setting qualifies, an OIDC `issuer` included. A
+    /// redirect login whose settings name no authorization endpoint is refused at bind; an
+    /// authorization URL on any other origin is refused at BEGIN.
     pub(crate) authorize_origins: Arc<[Box<str>]>,
 }
 

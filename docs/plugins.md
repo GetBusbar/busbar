@@ -313,7 +313,7 @@ button for each such provider:
   state before the plugin is called; the plugin checks the nonce against the identity provider's
   answer. Busbar accepts each sign-in once and sends the browser only to the origin of the authorization
   endpoint the provider's settings name: `authorize_base`, `authorization_endpoint` or `authorize_url`
-  (`http` only on a loopback IP); no other setting qualifies, an OIDC issuer included, so an OIDC
+  (`http` only on a loopback host: 127.0.0.0/8, `::1`, `localhost`); no other setting qualifies, an OIDC issuer included, so an OIDC
   provider names its `authorization_endpoint`. An authorization URL the
   plugin answers on any other origin is refused (502) and audited. A redirect provider whose
   settings name no authorization endpoint is refused at boot. Redirect sign-in starts draw from the
