@@ -4,7 +4,7 @@
 use crate::v1::contract::taxonomy::Cond;
 use crate::v1::contract::AdminError;
 
-pub use busbar_kernel::admin_verbs::{registered, PlaneTrust, PlaneVerbError};
+pub use busbar_kernel::admin_verbs::{registered, PlaneVerbError};
 
 pub fn audit(
     plane: &'static str,
