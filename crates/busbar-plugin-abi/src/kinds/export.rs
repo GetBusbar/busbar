@@ -191,8 +191,10 @@ crate::kind! {
         /// `streams:` projection: `audit: { to: <instance> }` routes it). A `deliver` on it carries AUDIT_BATCH then
         /// the lines, `delivery` 0 and `attempt` 0 (the batch is named by (node, first) and a retry is the same
         /// bytes); its answer is AUDIT_ACK, APPEND then AUDIT_ACK, AUDIT_GAP or AUDIT_NOT_DURABLE (one of them).
-        /// Core sends a node's next batch only after this one is acknowledged (one in flight per node).
-            STREAM_AUDIT: u32 = 10;
+        /// Core sends a node's next batch only after this one is acknowledged (one in flight per node). W1 (designer
+        /// 2A 15:27): 0x100, outside the dense D_STREAMS id space (ids 0..STREAM_COUNT, one `u8` each, the bit
+        /// `1 << id` of the stream mask), so that space can grow and no projection stream ever collides with it.
+            STREAM_AUDIT: u32 = 0x100;
         /// Row 21: the most AUDIT_HEAD records an open answer may carry.
             AUDIT_HEADS_MAX: u32 = 4096;
         /// Round 33, custody levels, ascending (core compares a reported level with the required one; each plugin
@@ -344,3 +346,8 @@ crate::kind! {
         }
     }
 }
+
+// Row 21 W1: the audit stream is never a dense STREAM_* id (D_STREAMS, the `u8` pump id, the `[_; STREAM_COUNT]`
+// counters); STREAM_COUNT may grow up to it, never onto it.
+const _: () = assert!(export::STREAM_COUNT < export::STREAM_AUDIT);
+const _: () = assert!(export::STREAM_AUDIT > u8::MAX as u32);
