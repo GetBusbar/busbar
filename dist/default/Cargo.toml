@@ -79,6 +79,8 @@ busbar-ports = { path = "../../crates/busbar-ports" }
 # provisioning have somewhere to live that is not a unit and not a plane.
 busbar-kernel = { path = "../../crates/busbar-kernel", default-features = false }
 busbar-contract = { path = "../../crates/busbar-contract" }
+# Named only to turn on the facade's `dtls` feature from this crate's default features (DATAGRAM-CARRIER design section 9).
+busbar-crypto = { path = "../../crates/busbar-crypto" }
 # The seven kernel workflow crates (#36).
 busbar-kernel-identity = { path = "../../crates/busbar-kernel-identity" }
 busbar-kernel-ledger = { path = "../../crates/busbar-kernel-ledger" }
@@ -200,6 +202,10 @@ close_fds = { workspace = true }
 tikv-jemallocator = { workspace = true, features = ["disable_initial_exec_tls"] }
 
 [features]
+# DTLS (busbar-crypto `dtls`): the root crates turn it on, never a library crate. A private backend
+# without DTLS items builds with `--no-default-features`.
+default = ["dtls"]
+dtls = ["busbar-crypto/dtls"]
 # The harness build (never shipped): HARNESS-SIGN's first-party key hook and `--store-kit`.
 test-harness = ["busbar-kernel/store-kit"]
 openapi-schema = ["busbar-kernel/openapi-schema", "busbar-core-admin/openapi-schema"]
@@ -1001,6 +1007,11 @@ sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef
 str0m = { git = "https://github.com/MattJackson/str0m", rev = "36833da71bb86b5dfc9a88e3f56afa3353bb70db" }
 str0m-proto = { git = "https://github.com/MattJackson/str0m", rev = "36833da71bb86b5dfc9a88e3f56afa3353bb70db" }
 is = { git = "https://github.com/MattJackson/str0m", rev = "36833da71bb86b5dfc9a88e3f56afa3353bb70db" }
+# DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.7.6 as published plus one change, every random byte (handshake
+# Random, cookie secret, GCM explicit nonce, timer jitter, certificate serial) drawn through the crypto provider's
+# SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. Carried in-tree until it moves to
+# a fork under the owner's account; it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
+dimpl = { path = "../../third_party/dimpl" }
 
 [profile.dev]
 # The assembled distribution links every first-party plugin into one `busbar` test executable.

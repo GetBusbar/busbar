@@ -43,7 +43,7 @@ impl ExponentialBackoff {
 
     // A value between -0.25s and 0.25s
     fn jitter(rng: &mut SeededRng) -> f32 {
-        rng.random::<f32>() * JITTER_RANGE - (JITTER_RANGE / 2.0)
+        rng.jitter_unit_f32() * JITTER_RANGE - (JITTER_RANGE / 2.0)
     }
 
     pub fn attempt(&mut self, rng: &mut SeededRng) {
@@ -66,10 +66,24 @@ impl ExponentialBackoff {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::CryptoError;
+    use crate::crypto::SecureRandom;
+
+    /// A fixed source: the jitter it gives is the same on every attempt.
+    #[derive(Debug)]
+    struct Fixed;
+
+    impl SecureRandom for Fixed {
+        fn fill(&self, buf: &mut [u8]) -> Result<(), CryptoError> {
+            buf.fill(0x5A);
+            Ok(())
+        }
+    }
 
     #[test]
     fn attempts() {
-        let mut rng = SeededRng::new(Some(42));
+        static SRC: Fixed = Fixed;
+        let mut rng = SeededRng::new(Some(42), &SRC);
         let mut exp = ExponentialBackoff::new(Duration::from_secs(1), 5, &mut rng);
 
         let n1 = dbg!(exp.rto().as_millis());
