@@ -408,3 +408,104 @@ async fn a_fetch_whose_scheme_no_handed_over_transport_carries_is_refused_before
     let accepted = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
     assert!(accepted.is_err(), "nothing was dialled");
 }
+
+/// C5-TLS-5047 (PT1-NO-DEFER gap 3): a carried FETCH's refused handshake (`carried`, the native dial of
+/// `need/exchange.rs`) writes its one `egress.tls_verification_failed` row naming the store that judged
+/// the dial, the need network's own: its `outbound.tls.destinations` entry for the host and that entry's
+/// anchor, never the process-wide store's.
+#[tokio::test]
+async fn a_carried_fetch_refused_at_its_handshake_names_the_need_networks_own_store() {
+    use busbar_contract::crypto::testing::rcgen::{
+        BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair,
+    };
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    crate::conns::egress_audit::capture::ring().await;
+    let ca = |n: u32| {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(Vec::new()).unwrap();
+        params.distinguished_name.push(
+            busbar_contract::crypto::testing::rcgen::DnType::CommonName,
+            format!("carried 5047 root {n}"),
+        );
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let cert = params.self_signed(&key).unwrap();
+        (cert, params, key)
+    };
+    // The operator's anchor for the host, and another root that signs what the far end serves.
+    let (anchor, _, _) = ca(1);
+    let (_, other_params, other_key) = ca(2);
+    let issuer = Issuer::from_params(&other_params, other_key);
+    let leaf_key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec!["carried-5047.test".to_owned()])
+        .unwrap()
+        .signed_by(&leaf_key, &issuer)
+        .unwrap();
+    let server = busbar_contract::crypto::tls::server_config(|b| {
+        b.with_no_client_auth().with_single_cert(
+            vec![CertificateDer::from(leaf.der().to_vec())],
+            PrivateKeyDer::from_pem_slice(leaf_key.serialize_pem().as_bytes()).unwrap(),
+        )
+    })
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((s, _)) = listener.accept().await {
+            let _ = acceptor.accept(s).await;
+        }
+    });
+
+    let cfg = busbar_contract::yaml::from_str(&format!(
+        "destinations:\n  - match: carried-5047.test\n    trust_anchors: [{:?}]\n",
+        anchor.pem()
+    ))
+    .expect("outbound.tls parses");
+    let trust = Arc::new(
+        crate::tls::store::TrustStore::build(&cfg, std::time::SystemTime::now(), &|_| None)
+            .expect("the operator's store"),
+    );
+    let io = super::super::network::BootstrapConnector::new(super::super::network::NetworkInputs {
+        runtime: tokio::runtime::Handle::current(),
+        guard: crate::guard::Guard::default().freeze(),
+        resolver: Arc::new(crate::guard::SystemResolver),
+        trust,
+        proxy: None,
+        resolution: busbar_kernel::config::tls::ProxyResolution::Local,
+        observations: Arc::default(),
+    })
+    .io();
+    io.carry_framed(vec![carrier(core_carrier::HTTP)], storage(), framer);
+    let judge = Fixed1 {
+        addrs: vec![addr],
+        asked: Mutex::default(),
+    };
+    let url = format!("https://carried-5047.test:{}/a/b?x=1", addr.port());
+    let mut got = Got::default();
+    let out = fetch(&io, req(&url, &[]), &judge, &mut got).await;
+    assert_eq!(
+        out,
+        Err(NeedErr::Tls),
+        "another root's certificate is refused"
+    );
+
+    let host = format!("carried-5047.test:{}", addr.port());
+    let fingerprint = format!(
+        "sha256:{}",
+        busbar_contract::crypto::sha256(anchor.der().as_ref())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    let rows = crate::conns::egress_audit::capture::rows(&host).await;
+    assert_eq!(rows.len(), 1, "one durable row for {host}: {rows:?}");
+    assert_eq!(
+        rows[0].resource,
+        format!(
+            "dest:{host}:trigger=other:matched=carried-5047.test:anchors={fingerprint}:suppressed=0"
+        ),
+        "the row names the store that judged the dial"
+    );
+}
