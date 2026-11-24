@@ -74,7 +74,7 @@ fn request_on(order: &Order, refusal: fn() -> ClientRefusal, instance: &str) -> 
         ))),
     );
     let caller = busbar_contract::services::Caller::for_test(
-        Arc::from("seat"),
+        Arc::from(instance),
         busbar_contract::kinds::codes::KindCode::Plane,
     );
     let admission = core.admit_native_invocation(&caller).unwrap();
