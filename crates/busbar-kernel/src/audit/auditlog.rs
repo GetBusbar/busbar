@@ -455,6 +455,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "media_session_closed",
     "media_session_opened",
     "media_session_refused",
+    "media_session_walk_failed",
     "migrate.insecure_transport_accepted",
     "migrate.metadata_carve_out_removed",
     "migrate.ungoverned_binding_added",
