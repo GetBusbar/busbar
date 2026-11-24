@@ -601,3 +601,44 @@ fn core_scan_s3_a_table_of_the_repository_roots_is_paths_not_words() {
         2
     );
 }
+
+/// A fresh scratch tree under the system temp directory, removed first if a previous run left it.
+fn scan_scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("busbar-core-scan-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch tree");
+    dir
+}
+
+fn scan_put(root: &std::path::Path, path: &str, text: &str) {
+    let file = root.join(path);
+    std::fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+    std::fs::write(file, text).expect("file");
+}
+
+#[test]
+fn core_scan_skips_vendored_third_party_but_still_reads_crates() {
+    // A vendored upstream crate (third_party/, e.g. the DTLS crate) is not Busbar core: the scan never reads it.
+    // The same vocabulary word under crates/ is still a finding.
+    let word = "pub fn llm_pick() {}\n";
+    let root = scan_scratch("third-party");
+    scan_put(&root, "crates/ok/src/lib.rs", "pub fn pick() {}\n");
+    scan_put(&root, "third_party/vendored/src/lib.rs", word);
+    let found = scan_core(&root, &vocab()).expect("the tree scans");
+    assert!(
+        found.iter().all(|f| !f.starts_with("third_party/")),
+        "a vendored crate is not core: {found:#?}"
+    );
+
+    scan_put(&root, "crates/bad/src/lib.rs", word);
+    let found = scan_core(&root, &vocab()).expect("the tree scans");
+    assert!(
+        found.iter().any(|f| f.starts_with("crates/bad/src/lib.rs")),
+        "the same word under crates/ is still reported: {found:#?}"
+    );
+    assert!(
+        found.iter().all(|f| !f.starts_with("third_party/")),
+        "{found:#?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
