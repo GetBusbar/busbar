@@ -1274,7 +1274,14 @@ impl GovState {
         }
 
         let changed = selection_changed || epoch != self.recovery_selection_epoch();
-        let deferred = remaining.take_negatives(if changed { None } else { Some(&capacity) });
+        // Every admission charges its fee under a dated era, but old hosts and recovery children
+        // carry only undated totals: a dated negative still unheld by its own day is held by
+        // remaining undated capacity of the same kind before it may be released.
+        let deferred = if changed {
+            remaining.take_negatives(None)
+        } else {
+            remaining.take_negatives_with_undated_cover(&capacity)
+        };
         let (deferred_plain, deferred_dated) = deferred.deltas();
         let (plain, dated) = remaining.deltas();
         Ok(DurableUsageFlight {
