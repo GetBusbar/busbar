@@ -2667,16 +2667,25 @@ fn work_find_answers_the_state_the_reference_and_the_target_and_passes_a_refusal
         (out.status, out.state, &*out.reference, &*out.target),
         (0, WORK_SETTLED, "ref-1", "/poll?id=1")
     );
-    // Another principal's row, or an unknown one.
+    // Another principal's row, or an unknown one: both answer not-found, so FIND is no existence oracle.
     for code in [R_DENIED, R_NOT_FOUND] {
         let ledger = Arc::new(Ledger {
             refuse: Some(code),
             ..Ledger::default()
         });
         let out = decide(ledger, WORK_FIND, None, Some("ref-1"));
-        assert_eq!((out.status, out.state), (code, 0));
+        assert_eq!((out.status, out.state), (R_NOT_FOUND, 0), "refused {code}");
         assert!(out.reference.is_empty() && out.target.is_empty());
     }
+    // Any other refusal passes through.
+    let ledger = Arc::new(Ledger {
+        refuse: Some(R_UNSUPPORTED),
+        ..Ledger::default()
+    });
+    assert_eq!(
+        decide(ledger, WORK_FIND, None, Some("ref-1")).status,
+        R_UNSUPPORTED
+    );
 }
 
 #[test]

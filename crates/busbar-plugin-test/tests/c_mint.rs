@@ -270,3 +270,22 @@ fn a_mint_under_a_prefix_the_instance_did_not_declare_is_refused() {
     let own = mint_under(&rt, &host, "").expect("the instance's own prefix mints");
     assert!(own.starts_with(TICKET_MARKER), "{own}");
 }
+
+/// An instance with a declared prefix mints under it (asked by name, or left to core), and under no other.
+#[test]
+fn a_mint_takes_the_instances_declared_prefix_and_no_other() {
+    let rt = runtime();
+    let deployment = rt.block_on(Deployment::new());
+    let host = host(&deployment).with_ticket_prefix("own_");
+    for asked in ["own_", ""] {
+        let ticket = mint_under(&rt, &host, asked).expect("the instance's own prefix mints");
+        assert!(
+            ticket.starts_with(&format!("own_{TICKET_MARKER}")),
+            "{asked:?}: {ticket}"
+        );
+    }
+    assert_eq!(
+        mint_under(&rt, &host, "ek_"),
+        Err(busbar_plugin_abi::fail::refused::R_INVALID)
+    );
+}
