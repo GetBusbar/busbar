@@ -74,3 +74,11 @@ upstream_connects = 0
 # the connection no reuse key and every request dials its own. NET-REUSE (branch
 # speed-net/n2-reuse-clear) ratchets this to 0.
 upstream_connects = 1
+
+# [reuse_https]: the production shape of [reuse_key]: the far end is https from a private CA the
+# operator trusts (outbound.tls trust_anchors, no insecure_transport) and the provider carries an
+# api key from a file. After the counted runs the key file is rotated, and 3 more requests must dial
+# nothing (asserted in the test, not budgeted here). NET-REUSE ratchets the section to 0.
+
+[reuse_https]
+upstream_connects = 0
