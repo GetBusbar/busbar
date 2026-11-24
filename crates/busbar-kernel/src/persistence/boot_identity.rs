@@ -725,6 +725,14 @@ impl BootIdentity {
         })
     }
 
+    /// Declare this boot's stable node identity before its node is taken (NODE-IDENTITY-STABLE).
+    pub fn declare_stable(
+        &self,
+        _stable: super::node_identity::StableNodeId,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Compare the Store with this node's restore witness, once per identity (the caller holds the
     /// records gate). A Store behind the witness was restored to an older backup: the dataset's
     /// restore epoch is bumped (or another node's bump adopted), the witness mark advances in the
@@ -1234,6 +1242,7 @@ impl BootIdentity {
                 assignment.id,
                 NodeRow {
                     node_id: format!("node_{:016x}", assignment.id),
+                    stable_id: None,
                     started_at: started_ms / 1_000,
                     last_seen_at: last_seen_ms.max(started_ms) / 1_000,
                     state,
@@ -1255,6 +1264,8 @@ impl BootIdentity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeRow {
     pub node_id: String,
+    /// The stable node identity this incarnation booted as, `None` for a node that recorded none.
+    pub stable_id: Option<String>,
     pub started_at: u64,
     pub last_seen_at: u64,
     pub state: &'static str,

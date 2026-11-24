@@ -29,7 +29,9 @@ pub mod first_start;
 pub mod format_migration;
 pub mod import_target;
 pub mod journal;
+// The stable node identity beside the per-boot incarnation (NODE-IDENTITY-STABLE).
 pub(crate) mod keys;
+pub mod node_identity;
 pub mod observations;
 pub(crate) mod partition;
 pub mod record_ops;
