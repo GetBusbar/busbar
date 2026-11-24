@@ -147,25 +147,43 @@ pub const fn added_of(kind: KindCode) -> &'static [Added] {
     }
 }
 
+/// `kind`'s BASE tags (`<kind>::tag::LIST`), in declaration order: every image of the fingerprint knows
+/// them.
+pub const fn base_of(kind: KindCode) -> &'static [u16] {
+    match kind {
+        KindCode::Store => crate::kinds::store::store::tag::LIST,
+        KindCode::Secret => crate::secret::tag::LIST,
+        KindCode::Auth => crate::auth::tag::LIST,
+        KindCode::Hook => crate::hook::tag::LIST,
+        KindCode::Export => crate::export::tag::LIST,
+        KindCode::Plane => crate::plane::tag::LIST,
+        KindCode::Transport => crate::transport::tag::LIST,
+    }
+}
+
 /// The ADDED items one admitted image may receive (row 24 C), assembled once at load from its kind's
-/// table and the revision its stamp states; consulted where the instance is assembled, never per
-/// request. Copy, no allocation.
+/// BASE tags, its ADDED table and the revision its stamp states; consulted where the instance is
+/// assembled, never per request. Copy, no allocation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Additions {
+    /// The kind's BASE tags: known to every image of the fingerprint.
+    base: &'static [u16],
     items: &'static [Added],
     /// Bit i: `items[i]` arrived at or below the image's revision.
     mask: u64,
 }
 
 impl Additions {
-    /// The set of an image of a kind with no ADDED item.
+    /// The empty set: no BASE tag and no ADDED item, so it knows no tag.
     pub const NONE: Additions = Additions {
+        base: &[],
         items: &[],
         mask: 0,
     };
 
-    /// The items of `items` an image built at `revision` knows.
-    pub const fn for_image(items: &'static [Added], revision: u32) -> Self {
+    /// The set of an image of a kind whose BASE tags are `base` and whose ADDED table is `items`, built
+    /// at `revision`: every BASE tag, and the items of `items` at or below `revision`.
+    pub const fn for_image(base: &'static [u16], items: &'static [Added], revision: u32) -> Self {
         assert!(items.len() <= MAX_ADDED, "a kind has at most 64 ADDED tags");
         let mut mask = 0u64;
         let mut i = 0;
@@ -175,12 +193,13 @@ impl Additions {
             }
             i += 1;
         }
-        Additions { items, mask }
+        Additions { base, items, mask }
     }
 
-    /// Whether the image knows `tag`: a tag that is not one of its kind's ADDED items is BASE, which every
-    /// image of the fingerprint knows; an ADDED one only when it arrived at or below the image's
-    /// revision. Core never sends an unknown one, and an unknown tag in an answer stays a grammar fault.
+    /// Whether the image knows `tag`: a BASE tag of its kind, which every image of the fingerprint knows,
+    /// or an ADDED one that arrived at or below the image's revision. Any other tag (another kind's, or a
+    /// number the kind never declared) is not known (d2A R2). Core never sends an unknown one, and an
+    /// unknown tag in an answer stays a grammar fault.
     pub const fn knows(&self, tag: u16) -> bool {
         let mut i = 0;
         while i < self.items.len() {
@@ -189,7 +208,14 @@ impl Additions {
             }
             i += 1;
         }
-        true
+        let mut i = 0;
+        while i < self.base.len() {
+            if self.base[i] == tag {
+                return true;
+            }
+            i += 1;
+        }
+        false
     }
 
     /// How `tag` reads when this image does not state it: its declared reading for an ADDED tag (an
@@ -239,7 +265,7 @@ impl Additions {
 
 /// The set an image of `kind` built at `revision` receives.
 pub const fn additions_of(kind: KindCode, revision: u32) -> Additions {
-    Additions::for_image(added_of(kind), revision)
+    Additions::for_image(base_of(kind), added_of(kind), revision)
 }
 
 /// The revision half of admission (row 24 B), beside `Contract::agree`'s equal fingerprint: an image built
@@ -597,6 +623,7 @@ mod tests {
     /// one assembly applies strictly. A plain addition absent is only "not stated".
     #[test]
     fn an_absent_authority_item_reads_strict_never_permissive() {
+        const BASE: &[u16] = &[0x0100];
         const TABLE: &[Added] = &[
             Added {
                 tag: 0x0310,
@@ -609,7 +636,7 @@ mod tests {
                 absent: Absent::Strict,
             },
         ];
-        let older = Additions::for_image(TABLE, 1);
+        let older = Additions::for_image(BASE, TABLE, 1);
         assert!(!older.knows(0x0311));
         assert_eq!(older.when_absent(0x0311), Absent::Strict);
         assert_eq!(older.when_absent(0x0310), Absent::NotStated);
@@ -618,7 +645,7 @@ mod tests {
             [TABLE[1]],
             "the authority item this image cannot state is applied strictly"
         );
-        let current = Additions::for_image(TABLE, 2);
+        let current = Additions::for_image(BASE, TABLE, 2);
         assert!(current.knows(0x0311));
         assert_eq!(
             current.when_absent(0x0311),
@@ -634,6 +661,7 @@ mod tests {
     /// table) is known to every image of the fingerprint.
     #[test]
     fn an_image_built_before_an_added_item_is_never_sent_it() {
+        const BASE: &[u16] = &[0x0100];
         const TABLE: &[Added] = &[
             Added {
                 tag: 0x0300,
@@ -646,15 +674,19 @@ mod tests {
                 absent: Absent::NotStated,
             },
         ];
-        let at_1 = Additions::for_image(TABLE, 1);
+        let at_1 = Additions::for_image(BASE, TABLE, 1);
         assert!(at_1.is_empty());
         assert!(!at_1.knows(0x0300) && !at_1.knows(0x0301));
         assert!(at_1.knows(0x0100), "a BASE tag is known to every image");
-        let at_2 = Additions::for_image(TABLE, 2);
+        assert!(
+            !at_1.knows(0x0102),
+            "a tag neither BASE nor ADDED is not known"
+        );
+        let at_2 = Additions::for_image(BASE, TABLE, 2);
         assert_eq!(at_2.len(), 1);
         assert!(at_2.knows(0x0300) && !at_2.knows(0x0301));
         assert_eq!(at_2.iter().collect::<Vec<_>>(), [TABLE[0]]);
-        let at_3 = Additions::for_image(TABLE, 3);
+        let at_3 = Additions::for_image(BASE, TABLE, 3);
         assert!(at_3.knows(0x0300) && at_3.knows(0x0301));
         // Today every kind is at revision 1 and every item is BASE: no image is sent an addition.
         for kind in [
@@ -669,6 +701,35 @@ mod tests {
             assert_eq!(revision_of(kind), 1, "{}", kind.word());
             assert!(added_of(kind).is_empty(), "{}", kind.word());
             assert!(additions_of(kind, revision_of(kind)).is_empty());
+        }
+    }
+
+    /// d2A R2 (15:28): `knows` answers true only for a BASE tag of the image's own kind. A tag the kind
+    /// never declared (another kind's, or a number no one holds) is neither BASE nor ADDED for it: the
+    /// image does not know it, so core never sends it.
+    #[test]
+    fn knows_answers_true_only_for_the_kinds_base_tags() {
+        for (kind, base) in [
+            (KindCode::Store, crate::kinds::store::store::tag::LIST),
+            (KindCode::Secret, crate::secret::tag::LIST),
+            (KindCode::Auth, crate::auth::tag::LIST),
+            (KindCode::Hook, crate::hook::tag::LIST),
+            (KindCode::Export, crate::export::tag::LIST),
+            (KindCode::Plane, crate::plane::tag::LIST),
+            (KindCode::Transport, crate::transport::tag::LIST),
+        ] {
+            let set = additions_of(kind, revision_of(kind));
+            for &tag in base {
+                assert!(set.knows(tag), "{}: BASE tag {tag:#06x}", kind.word());
+            }
+            let never = (0x0100u16..=0x4FFF)
+                .find(|t| !base.contains(t) && !added_of(kind).iter().any(|a| a.tag == *t))
+                .expect("a kind declares fewer tags than its ranges hold");
+            assert!(
+                !set.knows(never),
+                "{}: tag {never:#06x} is not the kind's: it is not known",
+                kind.word()
+            );
         }
     }
 }
