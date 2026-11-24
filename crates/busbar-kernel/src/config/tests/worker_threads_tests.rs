@@ -82,9 +82,10 @@ fn the_key_is_written_back_and_not_named_as_removed() {
 /// (which never had the key) refused it as an unknown field.
 #[test]
 fn a_settings_patch_naming_the_key_is_refused_as_1_5_5_refused_it() {
-    let error = busbar_contract::json::parse_str::<crate::config::patch::AdvancedPatch>(
-        r#"{"worker_threads": 4}"#,
-    )
-    .expect_err("refused");
+    // The admin doors decode bodies with serde_json, whose refusal names the key;
+    // the `busbar_contract::json` facade keeps its reasons input-free and would not.
+    let error =
+        serde_json::from_str::<crate::config::patch::AdvancedPatch>(r#"{"worker_threads": 4}"#)
+            .expect_err("refused");
     assert!(error.to_string().contains("worker_threads"), "{error}");
 }
