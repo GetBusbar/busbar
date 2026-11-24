@@ -150,14 +150,20 @@ macro_rules! metering {
             pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
                 // Validate the declared scale even if the row has no class quantities.
                 Count::from_stored(0, self.scale)?;
-                let mut row = self.clone();
-                if let Some(pricing) = &row.pricing {
+                if let Some(pricing) = &self.pricing {
                     pricing.validate_counts(
-                        row.requests,
-                        row.billable_requests,
-                        row.usage_units.values().any(|n| *n != 0),
+                        self.requests,
+                        self.billable_requests,
+                        self.usage_units.values().any(|n| *n != 0),
                     )?;
                 }
+                if self.scale == COUNT_SCALE {
+                    return self
+                        .usage_units
+                        .values()
+                        .try_for_each(|value| nonnegative(*value, COUNT_SCALE).map(|_| ()));
+                }
+                let mut row = self.clone();
                 for value in row.usage_units.values_mut() {
                     *value = nonnegative(*value, row.scale)?;
                 }

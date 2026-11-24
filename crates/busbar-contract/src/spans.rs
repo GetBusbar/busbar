@@ -361,7 +361,13 @@ fn render(b: &[u8], mut cuts: Vec<Cut<'_>>) -> Option<Vec<u8>> {
         return None;
     }
     cuts.sort_by_key(|c| (c.0, c.1));
-    let mut out = Vec::with_capacity(b.len() + 64);
+    let mut retained = b.len();
+    let mut inserted = 0usize;
+    for (start, end, with) in &cuts {
+        retained = retained.checked_sub(end.checked_sub(*start)?)?;
+        inserted = inserted.checked_add(with.len())?;
+    }
+    let mut out = Vec::with_capacity(retained.checked_add(inserted)?);
     let mut at = 0;
     for (start, end, with) in &cuts {
         out.extend_from_slice(b.get(at..*start)?);

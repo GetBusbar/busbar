@@ -114,13 +114,14 @@ fn counted_in_then_released_by_the_gate(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_store_backed_server_holds_the_storage_contract() {
-    let violations = oauth_as::storage_conformance::StorageConformance::new(|| async {
+    let conformance = oauth_as::storage_conformance::StorageConformance::new(|| async {
         SharedStorage::new(shared(crate::testkit::memory_store().await))
     })
     .racers(RACERS)
-    .with_spawn(counted_in_then_released_by_the_gate(RACERS))
-    .run()
-    .await;
+    .with_spawn(counted_in_then_released_by_the_gate(RACERS));
+    let violations = tokio::time::timeout(std::time::Duration::from_secs(30), conformance.run())
+        .await
+        .expect("the storage conformance fixture must finish its races");
     assert!(violations.is_empty(), "{violations:#?}");
 }
 

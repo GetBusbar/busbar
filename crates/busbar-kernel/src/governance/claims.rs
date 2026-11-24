@@ -1,28 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::{Condvar, Mutex};
 
 pub struct ClaimSet<K> {
-    held: Mutex<BTreeMap<K, std::thread::ThreadId>>,
+    held: Mutex<BTreeSet<K>>,
     freed: Condvar,
 }
 
 impl<K: Ord + Clone> ClaimSet<K> {
     pub const fn new() -> Self {
         Self {
-            held: Mutex::new(BTreeMap::new()),
+            held: Mutex::new(BTreeSet::new()),
             freed: Condvar::new(),
         }
     }
 
     pub fn claim(&self, key: K) -> Claim<'_, K> {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        while held.contains_key(&key) {
+        while held.contains(&key) {
             held = self.freed.wait(held).unwrap_or_else(|e| e.into_inner());
         }
-        held.insert(key.clone(), std::thread::current().id());
+        held.insert(key.clone());
         Claim { set: self, key }
     }
 }
@@ -50,14 +50,14 @@ impl<K: Ord> Drop for Claim<'_, K> {
 /// Keyed ownership for futures. Only held keys occupy shared memory; suspended callers
 /// retain their own key and never hold a synchronous mutex or a thread identity.
 pub struct AsyncClaimSet<K> {
-    held: Mutex<std::collections::BTreeSet<K>>,
+    held: Mutex<BTreeSet<K>>,
     freed: tokio::sync::Notify,
 }
 
 impl<K: Ord + Clone> AsyncClaimSet<K> {
     pub const fn new() -> Self {
         Self {
-            held: Mutex::new(std::collections::BTreeSet::new()),
+            held: Mutex::new(BTreeSet::new()),
             freed: tokio::sync::Notify::const_new(),
         }
     }

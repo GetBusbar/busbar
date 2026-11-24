@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::member_sets::{
-    read_members, read_sets, MemberCfg, MemberRef, MemberSetCfg, MemberSetDecl, SchemaKeys,
+    read_members, read_sets_folded, MemberCfg, MemberRef, MemberSetCfg, MemberSetDecl, SchemaKeys,
     UPSTREAM_NAME_ROLE,
 };
 use crate::config::providers::{CORE_PROVIDER_KEYS, LIBRARY_CORE_KEYS};
@@ -173,7 +173,7 @@ fn omit_optional_nulls(value: &mut Value, schema: &Value) {
 
 /// One plane's own provider-backed members and member sets (ROOT-TERM-CUT G4): the entries at its
 /// declared member paths and the member sets at its declared set paths, each read by the one reader
-/// ([`read_members`], [`read_sets`]), and its block's
+/// ([`read_members`], [`read_sets_folded`]), and its block's
 /// all-set `upstream_credentials` default. They are served by that plane alone.
 #[derive(Default)]
 struct Own {
@@ -205,15 +205,6 @@ fn section_key<'a>(deploy: &'a DeployCfg, plane: &'a ProviderPlane) -> &'a str {
         .map_or(plane.instance.as_str(), |grammar| {
             grammar.section_key_of(&plane.instance)
         })
-}
-
-/// A group's own knobs folded into its members, as core's group grammar defines them: the
-/// group's `weights` give a member written without its own weight its weight, and its `tier` and
-/// `attempt_timeout_ms` reach every member that states none. A group's `hooks` that the block's
-/// section `hooks` already attach are dropped from it, so each fires once (first at the section).
-fn fold_group(group: &mut MemberSetCfg, section_hooks: &[String]) {
-    group.gates = crate::config::entity_only_hook_refs(section_hooks, &group.gates);
-    group.fold_members();
 }
 
 /// The member keys `plane`'s own settings schema states on a member of one of its member sets:
@@ -335,10 +326,11 @@ fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<Str
     }
     let set_members = set_member_keys(plane);
     let owns = |member_key: &str| set_members.owns(member_key);
-    match read_sets(block, &decl, &owns) {
+    match read_sets_folded(block, &decl, &owns) {
         Ok(groups) => {
             for (name, mut group) in groups {
-                fold_group(&mut group, &section_hooks);
+                // Each hook fires once, first at the section.
+                group.gates = crate::config::entity_only_hook_refs(&section_hooks, &group.gates);
                 own.groups.insert(name, group);
             }
         }

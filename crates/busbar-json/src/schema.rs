@@ -11,7 +11,7 @@ use jsonschema::{ValidationError, Validator};
 
 use keyword::IntegerToken;
 
-use super::{parse_foreign, parse_value, Error, JsonValueTrait};
+use super::{parse_foreign, Error};
 
 /// The settings-profile keyword's name and the one profile busbar defines.
 const PROFILE: &str = "x-busbar-settings-profile";
@@ -45,14 +45,14 @@ impl SchemaCheck {
     /// other than `integer` (or `integer`/`null`), a keyword value other than `signed` or
     /// `unsigned`, or a schema that is not a valid JSON Schema.
     pub fn with_settings_profile(schema: &[u8]) -> Result<Self, Error> {
-        // Read from a facade parse of the same bytes: the foreign tree's type is not named here, so
-        // no method can be called on it before the validator infers it.
-        let profile = match parse_value(schema)?.get(PROFILE) {
+        let document = parse_foreign(schema)?;
+        // Inspect the same decoded document that will be handed to the validator.
+        let root: <jsonschema::json::SerdeJson as jsonschema::json::Json>::Node<'_> = &document;
+        let profile = match root.get(PROFILE) {
             None => false,
             Some(value) if value.as_str() == Some(INTEGER_TOKEN_V1) => true,
             Some(_) => return Err(Error::refused("unknown Busbar settings profile")),
         };
-        let document = parse_foreign(schema)?;
         jsonschema::options()
             .with_keyword(INTEGER_TOKEN, move |parent, value, _| {
                 if !profile {

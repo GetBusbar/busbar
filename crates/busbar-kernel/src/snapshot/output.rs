@@ -75,7 +75,7 @@ pub(super) fn series(scope: &mut CaptureScope, key: &Key, lines: usize) -> Resul
     )
 }
 
-pub(super) fn series_labels<'a>(
+pub(crate) fn series_labels<'a>(
     scope: &mut CaptureScope,
     name: &str,
     labels: impl Iterator<Item = (&'a str, &'a str)>,
