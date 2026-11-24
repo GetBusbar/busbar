@@ -997,11 +997,14 @@ granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
 # The webrtc image's media stack random source (IF §8.7 round 18, §15.4 rule 4): str0m-proto gains `set_fill`, which
 # the plugin points at the host in `open`, so every ICE credential is Host-random. One fork of the str0m workspace at
-# its 0.24.1 tag plus that commit (not yet proposed upstream to algesten/str0m); the same three rows and revision the
+# its 0.24.1 tag plus that commit and the busbar/sctp-fill branch (not yet proposed upstream to algesten/str0m); the same three rows and revision the
 # webrtc repository's own manifest carries. A patch applies only at the consuming workspace root.
-str0m = { git = "https://github.com/MattJackson/str0m", rev = "36833da71bb86b5dfc9a88e3f56afa3353bb70db" }
-str0m-proto = { git = "https://github.com/MattJackson/str0m", rev = "36833da71bb86b5dfc9a88e3f56afa3353bb70db" }
-is = { git = "https://github.com/MattJackson/str0m", rev = "36833da71bb86b5dfc9a88e3f56afa3353bb70db" }
+str0m = { git = "https://github.com/MattJackson/str0m", rev = "245700604d971660eaa591a4e7ef5154aefc9801" }
+str0m-proto = { git = "https://github.com/MattJackson/str0m", rev = "245700604d971660eaa591a4e7ef5154aefc9801" }
+is = { git = "https://github.com/MattJackson/str0m", rev = "245700604d971660eaa591a4e7ef5154aefc9801" }
+# The data channel stack's random source (busbar-transport-webrtc#9): sctp-proto without its default `rand`, the
+# revision the webrtc repository's own manifest carries (crates.io 0.10.8 has no host fill: `set_fill`).
+sctp-proto = { git = "https://github.com/MattJackson/sctp-proto", rev = "660c47ff8244567b0ea215feffe7a80b9b657987" }
 
 [profile.dev]
 # The assembled distribution links every first-party plugin into one `busbar` test executable.
