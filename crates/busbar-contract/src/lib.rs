@@ -6,9 +6,9 @@
 //! THE SEAM SURFACE: every module below states its side. `PLUGIN INTERFACE` modules (with `abi/`)
 //! are the seam a plugin builds against. `HOST-SIDE` modules (`auth`, `auth_calls`, `conn`,
 //! `host_records`, `observation`, `services`) are core's own: a plugin-facing module never names
-//! one, so their types may change without touching the seam. `HOST-SIDE RE-EXPORTS` modules
-//! (`observe`, `rendering`) are core's names for another crate's definitions and hold none of
-//! their own. The source rule `seam_surface` holds this.
+//! one, so their types may change without touching the seam. The `HOST-SIDE RE-EXPORTS` module
+//! (`rendering`) is core's name for another crate's definitions and holds none of its
+//! own. The source rule `seam_surface` holds this.
 
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
@@ -25,8 +25,6 @@ pub mod extensions;
 pub mod measurement;
 /// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod observation;
-/// HOST-SIDE RE-EXPORTS: core's names for another crate's definitions; holds no definition of its own.
-pub mod observe;
 /// HOST-SIDE RE-EXPORTS: core's names for another crate's definitions; holds no definition of its own.
 pub mod rendering;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
