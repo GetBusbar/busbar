@@ -554,22 +554,22 @@ fn collect(
     refs: &[Vec<String>],
     out: &mut Vec<(Host, Option<u16>)>,
 ) {
-    plain_strings(node, at, opaque, refs, &mut |_, raw| {
-        if let Some(found) = written_authority(raw) {
+    plain_scalars(node, at, opaque, refs, &mut |_, node| {
+        if let Some(found) = node.as_str().and_then(written_authority) {
             out.push(found);
         }
         true
     });
 }
 
-/// Every plain string of `node` with its position, skipping the opaque positions and references at `refs`
-/// positions. `visit` answering false stops the walk; so does this answering false.
-fn plain_strings(
+/// Every plain scalar of `node` (a string or a number) with its position, skipping the opaque positions and
+/// references at `refs` positions. `visit` answering false stops the walk; so does this answering false.
+fn plain_scalars(
     node: &Value,
     at: &mut Vec<String>,
     opaque: &[Vec<String>],
     refs: &[Vec<String>],
-    visit: &mut dyn FnMut(&[String], &str) -> bool,
+    visit: &mut dyn FnMut(&[String], &Value) -> bool,
 ) -> bool {
     if opaque.iter().any(|p| names(p, at)) {
         return true;
@@ -582,7 +582,7 @@ fn plain_strings(
             if let Some(map) = node.as_object() {
                 for (key, child) in map.iter() {
                     at.push(key.to_owned());
-                    let more = plain_strings(child, at, opaque, refs, visit);
+                    let more = plain_scalars(child, at, opaque, refs, visit);
                     at.pop();
                     if !more {
                         return false;
@@ -594,7 +594,7 @@ fn plain_strings(
             if let Some(items) = node.as_array() {
                 for (i, child) in items.iter().enumerate() {
                     at.push(i.to_string());
-                    let more = plain_strings(child, at, opaque, refs, visit);
+                    let more = plain_scalars(child, at, opaque, refs, visit);
                     at.pop();
                     if !more {
                         return false;
@@ -602,25 +602,37 @@ fn plain_strings(
                 }
             }
         }
-        JsonType::String => {
-            if let Some(raw) = node.as_str() {
-                return visit(at, raw);
-            }
-        }
+        JsonType::String | JsonType::Number => return visit(at, node),
         _ => {}
     }
     true
 }
 
+/// A whole port scalar: a JSON integer 1-65535 or a string of decimal digits naming one.
+fn port_scalar(node: &Value) -> Option<u16> {
+    let port = match node.as_str() {
+        Some(text)
+            if !text.is_empty() && text.len() <= 5 && text.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            text.parse::<u16>().ok()?
+        }
+        Some(_) => return None,
+        None => u16::try_from(node.as_u64()?).ok()?,
+    };
+    (port != 0).then_some(port)
+}
+
 /// R1-CHECK-ENDPOINTS 3a: an open's settled CONFIG answer is written back to config.yaml and read as the
-/// operator's bag on the next boot, so it may name no host the operator's own bag did not write (the thing
-/// checked must not write its own allow-list). The first pointer of `settled` whose plain string names a host
-/// ([`written_authority`], at the opaque and reference positions [`Registry::judge_operator_reach`] skips) that
-/// `operator` writes nowhere, neither in a string naming it ([`collect`]) nor as a whole plain string
-/// ([`host_of`]): a conversion may join the operator's host and port into one URL, never introduce a host. The
-/// port is not compared here; the CHECK judges it against the bag the next boot reads. None: every host
-/// `settled` names is the operator's. `operator` None (not JSON) writes no host. `opaque` are the D_SECRET_PATH
-/// and D_TRUST_PATH pointers, `refs` the D_REF_PATH pointers.
+/// operator's bag on the next boot, where it decides private reach, so it may name no (host, port) the
+/// operator's own bag did not write (the thing checked must not write its own allow-list). The first pointer of
+/// `settled` whose plain string names an authority ([`written_authority`], at the opaque and reference
+/// positions [`Registry::judge_operator_reach`] skips) the operator did not write. A settled `(host, port)`
+/// passes when `operator` names that host at that port (an explicit port or its scheme's default, or a bare IP
+/// literal, which names any port: [`strike_one`]'s rule), or when the operator wrote the host as a whole plain
+/// string ([`host_of`]) and the port is a whole port scalar of his bag ([`port_scalar`]): the host + port join.
+/// A settled bare IP literal (any port) passes only when the operator wrote that bare IP literal. None: every
+/// authority `settled` names is the operator's. `operator` None (not JSON) writes nothing. `opaque` are the
+/// D_SECRET_PATH and D_TRUST_PATH pointers, `refs` the D_REF_PATH pointers.
 pub(crate) fn introduced_host(
     operator: Option<&Value>,
     settled: &Value,
@@ -629,26 +641,38 @@ pub(crate) fn introduced_host(
 ) -> Option<String> {
     let opaque: Vec<Vec<String>> = opaque.iter().filter_map(|p| tokens(p)).collect();
     let refs: Vec<Vec<String>> = refs.iter().filter_map(|p| tokens(p)).collect();
-    let mut written: Vec<Host> = Vec::new();
+    let mut named: Vec<(Host, Option<u16>)> = Vec::new();
+    let mut bare: Vec<Host> = Vec::new();
+    let mut ports: Vec<u16> = Vec::new();
     if let Some(operator) = operator {
-        plain_strings(operator, &mut Vec::new(), &opaque, &refs, &mut |_, raw| {
-            if let Some(host) = written_authority(raw)
-                .map(|(host, _)| host)
-                .or_else(|| host_of(raw.trim()))
-            {
-                written.push(host);
+        plain_scalars(operator, &mut Vec::new(), &opaque, &refs, &mut |_, node| {
+            if let Some(port) = port_scalar(node) {
+                ports.push(port);
+            }
+            if let Some(raw) = node.as_str() {
+                if let Some(found) = written_authority(raw) {
+                    named.push(found);
+                } else if let Some(host) = host_of(raw.trim()) {
+                    bare.push(host);
+                }
             }
             true
         });
     }
+    let written = |host: &Host, port: Option<u16>| -> bool {
+        named
+            .iter()
+            .any(|(h, p)| h == host && (p.is_none() || *p == port))
+            || port.is_some_and(|port| bare.contains(host) && ports.contains(&port))
+    };
     let mut introduced = None;
-    plain_strings(
+    plain_scalars(
         settled,
         &mut Vec::new(),
         &opaque,
         &refs,
-        &mut |at, raw| match written_authority(raw) {
-            Some((host, _)) if !written.contains(&host) => {
+        &mut |at, node| match node.as_str().and_then(written_authority) {
+            Some((host, port)) if !written(&host, port) => {
                 introduced = Some(pointer_of(at));
                 false
             }
