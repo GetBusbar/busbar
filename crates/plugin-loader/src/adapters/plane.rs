@@ -1137,6 +1137,9 @@ pub enum Call {
 #[derive(Default)]
 struct Seen {
     forward: bool,
+    /// A RENDEZVOUS RV_ACCEPT stood in a `request` or `piece(FROM_CORE)` answer: the W_* wants of the walk the
+    /// session will forward after its answer may follow it (MEDIA-ANSWER-FIRST, INTERFACE-MOVE row 25).
+    accepted: bool,
     expect: bool,
     intent: bool,
     client: bool,
@@ -1739,7 +1742,12 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         | t::UP_MSG => s.up = true,
         t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => s.intent = true,
-        t::WORK | t::CHANNEL | t::RENDEZVOUS | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
+        t::RENDEZVOUS => {
+            s.intent = true;
+            s.accepted |= matches!(call, Call::Request | Call::Piece(p::FROM_CORE))
+                && rec.pod_tail::<p::RendezvousRec>().map_err(fault)?.0.flags == p::RV_ACCEPT;
+        }
+        t::WORK | t::CHANNEL | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
         t::I_ISSUE_FOR_RESOURCE | t::MEMBER_SET_HEALTH | t::CREDENTIAL => s.intent = true,
         t::ATTEMPT => {
             let a: p::AttemptRec = rec.pod_tail::<p::AttemptRec>().map_err(fault)?.0;
@@ -1754,10 +1762,11 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::FACT | g::FACT_TEXT => {
             let key = rec.pod_tail::<FactTextRec>().map_err(fault)?.0.key;
             if is_want(key) {
-                // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT"). The one want a
-                // `piece(FROM_UPSTREAM)` answer may state without it is W_NEEDS, the raised need of a failure
-                // that continues the walk (checked once the whole answer is read).
-                if !s.forward {
+                // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT"), or an RV_ACCEPT of a
+                // `request` or `piece(FROM_CORE)` answer: the walk the session will forward after its answer
+                // (row 25). The one want a `piece(FROM_UPSTREAM)` answer may state without either is W_NEEDS,
+                // the raised need of a failure that continues the walk (checked once the whole answer is read).
+                if !s.forward && !s.accepted {
                     if key != p::W_NEEDS || call != Call::Piece(p::FROM_UPSTREAM) {
                         return bad;
                     }
