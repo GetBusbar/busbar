@@ -135,21 +135,6 @@ pub const DISTRUST_CHANGED: u64 = 5;
 /// The item was never sighted at this counterparty: an unknown item (a 404's case).
 pub const DISTRUST_UNKNOWN_ITEM: u64 = 6;
 
-/// `trust.decide`'s verdict: the key serves.
-pub const TRUST_DECIDED_SERVING: u64 = 1;
-/// `trust.decide`'s verdict: the key is not approved (new, or revoked): refused.
-pub const TRUST_DECIDED_PENDING: u64 = 2;
-/// `trust.decide`'s verdict: the key's sighting moved from its approval: refused until re-approved.
-pub const TRUST_DECIDED_QUARANTINED: u64 = 3;
-/// `trust.decide` refused: the key was never sighted at anything to approve.
-pub const UNDECIDED_UNPINNED: u64 = 4;
-/// `trust.decide` refused: the fingerprint the caller expects is not the key's current sighting.
-pub const UNDECIDED_STALE: u64 = 5;
-/// `trust.decide` refused: the calling instance has no such key.
-pub const UNDECIDED_UNKNOWN: u64 = 6;
-/// `trust.decide` refused: the counterparty declares no authenticity root; nothing at it is
-pub const UNDECIDED_ROOTLESS: u64 = 7;
-
 /// `trust.state`'s value: sighted (or declared) and never approved, or revoked: refused.
 pub const KEY_NEW: u64 = 1;
 /// `trust.state`'s value: approved, and its last sighting is what was approved.
@@ -179,9 +164,6 @@ pub const SIGNED_MALFORMED_SIGNATURE: u64 = 6;
 pub const SIGNED_NOT_BY_ROOT: u64 = 7;
 /// `trust.verify` verdict: the declared root key is not a key this verifier reads.
 pub const SIGNED_MALFORMED_ROOT: u64 = 8;
-
-/// The most bytes one `random.fill` answers.
-pub const MAX_RANDOM_FILL: u64 = 1024;
 
 /// Failed snapshot reads with this value mean the recorder is not installed yet.
 /// Other Failed outcomes retain their failure meaning.
@@ -242,20 +224,9 @@ impl UnitRef {
 /// [`HeadView::scheme`]: not declared. Refused off the peer point; never read as plain.
 pub const SCHEME_UNDECLARED: u8 = 0;
 
-/// [`AuthAnswer::flow`]: the transport carries on with the request.
-pub const FLOW_CONTINUE: u32 = 0;
-/// [`AuthAnswer::flow`]: the transport stops the request and asks `unit.refuse` for the answer.
-pub const FLOW_STOP: u32 = 1;
-
-/// [`UnitRefuseIn::cause`]: the request matched no line.
-pub const REFUSE_NO_ROUTE: u32 = 1;
-/// [`UnitRefuseIn::cause`]: a line's path and fields matched and no line admits the method.
-pub const REFUSE_METHOD_MISS: u32 = 2;
-/// [`UnitRefuseIn::cause`]: the body passed the line's `body_limit`, before any verdict.
-pub const REFUSE_OVER_GATE: u32 = 3;
-/// [`UnitRefuseIn::cause`]: an auth call answered [`FLOW_STOP`].
+/// [`UnitRefuseIn::cause`]: an auth call answered stop.
 pub const REFUSE_STOPPED: u32 = 4;
-/// [`UnitRefuseIn::cause`]: `unit.hand_in` answered [`FLOW_STOP`].
+/// [`UnitRefuseIn::cause`]: `unit.hand_in` answered stop.
 pub const REFUSE_CHECK_FAILED: u32 = 5;
 
 /// `ticket.take`: the unit was admitted by a key, not a ticket; nothing is written.
