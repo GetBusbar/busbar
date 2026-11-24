@@ -441,7 +441,7 @@ explains it itself, under `info.x-busbar-marks`):
   the `kinds` reads, `GET /whoami`, `GET /records`, `GET /config/tree`, `GET /operations/{key}` and
   `PUT|DELETE /hooks/{name}/attachments/{target}`.
 
-The 1.6.0 kernel verbs (each is served; every mutation is audited and spends the CRUD rate budget):
+The 1.6.0 kernel verbs (each is served, `store_restore` only to refuse it; every mutation, applied or refused, is audited and spends the CRUD rate budget unless the table says otherwise):
 
 | Operation | Path | Scope | Does |
 | --- | --- | --- | --- |
@@ -457,7 +457,7 @@ The 1.6.0 kernel verbs (each is served; every mutation is audited and spends the
 | `amend_rate_history` | `POST /api/v1/admin/ledger/amend-rate-history` | `full` | Append an attributed, back-dated correction to the dated rate-card history (below) |
 | `commit_upgrade` | `POST /api/v1/admin/commit-upgrade` | `full` | Commit the fleet to the release this node runs; a release this node does not run is refused. Honors `Idempotency-Key` |
 | `chain_break` | `POST /api/v1/admin/chain-break` | `full` | Deliberately break the journal chain (disaster recovery). `204` |
-| `store_restore` | `POST /api/v1/admin/store-restore` | `full` | Always refused: the configured store has no restore operation (a body without `backup_ref` is `400`; an admitted call is `503 unavailable`). Restore off-node with the store's own tooling |
+| `store_restore` | `POST /api/v1/admin/store-restore` | `full` | Always refused: the configured store has no restore operation, so nothing is restored or changed (a body without `backup_ref` is `400`; an admitted call spends one unit of the CRUD budget and is `503 unavailable`, and the node logs one error line naming the verb). The documented `204` is never answered. Either refusal is audited: one `store_restore` row with outcome `rejected`. Restore off-node with the store's own tooling |
 | `get_trust` | `GET /api/v1/admin/trust` | `read-only` | Every trust key in the kernel's trust book and its state: what it is approved at and what it was last sighted at. Paged like every list (`{items, next_cursor}`, `cursor`, `limit`; see Pagination) |
 | `trust_approve` | `POST /api/v1/admin/trust/approve` | `full` | Approve one trust key at what it was last sighted at. Durable across restart; idempotent with the optional `Idempotency-Key` header (1..128 of `A-Z a-z 0-9 . _ : -`, declared on the operation in the OpenAPI document) |
 | `trust_revoke` | `POST /api/v1/admin/trust/revoke` | `full` | Revoke one trust key: refused until approved again. Durable across restart; idempotent with the optional `Idempotency-Key` header (as approve) |
