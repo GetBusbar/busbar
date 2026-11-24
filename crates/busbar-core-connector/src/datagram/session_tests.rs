@@ -1467,4 +1467,158 @@ fn a_denied_then_heard_address_is_audited_once_per_session() {
         vec![String::from("denied_then_heard 7 192.0.2.9:40000")],
         "one denied-then-heard row per address per session"
     );
+// Row S5 "setup without end": a session that never finishes setting up still ends.
+
+/// The handshake timeout of the stalled security below (the DTLS engine's own default whole-handshake limit).
+const HANDSHAKE: Duration = Duration::from_secs(40);
+
+/// A host certificate whose security never completes: it takes every record and answers nothing, and fails
+/// (`DTLS_FAILED`) once its own handshake deadline passed.
+struct StallCert;
+
+impl HostCertificate for StallCert {
+    fn fingerprint_text(&self) -> &str {
+        FP
+    }
+    fn secure(
+        &self,
+        _role: SecureRole,
+        _peer: PeerDigest,
+        now: Instant,
+    ) -> Result<Box<dyn PathSecurity>, &'static str> {
+        Ok(Box::new(Stall {
+            due: now + HANDSHAKE,
+        }))
+    }
+}
+
+struct Stall {
+    due: Instant,
+}
+
+impl PathSecurity for Stall {
+    fn input(&mut self, _bytes: &[u8], _now: Instant, _out: &mut Vec<SecureStep>) {}
+    fn seal(&mut self, _plain: &[u8], _out: &mut Vec<SecureStep>) -> Result<(), &'static str> {
+        Err(crate::datagram::secure::NOT_SECURED)
+    }
+    fn timeout(&mut self, now: Instant, out: &mut Vec<SecureStep>) {
+        if now >= self.due {
+            out.push(SecureStep::Failed(crate::datagram::secure::DTLS_FAILED));
+        }
+    }
+    fn deadline(&self) -> Option<Instant> {
+        Some(self.due)
+    }
+}
+
+/// The rig with the production silence clock (`liveness::new_silence`) in place of the test one.
+fn live_rig(setup: Setup) -> Rig {
+    let mut r = rig(setup);
+    r.s.silence = crate::datagram::liveness::new_silence(r.t0);
+    r
+}
+
+#[test]
+fn s5_a_session_that_never_binds_a_path_ends_at_the_silence_limit_from_its_creation() {
+    let mut r = live_rig(Setup {
+        // Path 1 is heard and verified but never bound.
+        replies: vec![(When::Datagram, vec![Out::Proven(1)])],
+        ..Setup::default()
+    });
+    assert_eq!(r.s.deadline(), Some(r.t0 + SILENCE_LIMIT));
+    // Datagrams from paths that are not bound never wind the clock on.
+    r.hear(far(1), b"a", 5);
+    r.hear(far(1), b"b", 20);
+    r.hear(far(2), b"c", 29);
+    assert_eq!(r.told(wire::PATH_VERIFIED).len(), 1);
+    assert!(r.told(wire::PATH_BOUND).is_empty());
+    assert_eq!(r.s.deadline(), Some(r.t0 + SILENCE_LIMIT));
+    r.timer(29);
+    assert!(!r.s.is_closed());
+    r.timer(30);
+    assert!(r.s.is_closed(), "ends at SILENCE_LIMIT from its creation");
+    assert_eq!(r.closed(), vec!["liveness"]);
+    assert_eq!(r.audited(), vec![String::from("session_ended 7 liveness")]);
+    assert_eq!(r.s.deadline(), None);
+}
+
+#[test]
+fn s5_a_session_whose_bound_path_is_gone_and_never_rebinds_ends_30_s_later() {
+    let mut r = live_rig(Setup {
+        replies: vec![(When::Datagram, vec![Out::Proven(1), Out::Bind(1, None)])],
+        ..Setup::default()
+    });
+    r.hear(far(1), b"a", 0);
+    assert_eq!(r.told(wire::PATH_BOUND), vec![(1, far(1).to_string())]);
+    r.hear(far(1), b"b", 10);
+    assert_eq!(r.s.deadline(), Some(r.at(10) + SILENCE_LIMIT));
+
+    // PATH_GONE for the bound path at 10 s: it is unbound and nothing rebinds.
+    r.s.paths.remove(1);
+    assert!(r.s.paths.bound().is_none());
+    // The old address keeps sending: it is a new path that is not bound and never winds the clock on.
+    r.hear(far(1), b"c", 15);
+    r.hear(far(1), b"d", 39);
+    assert_eq!(r.told(wire::PATH_NEW).len(), 2, "path 1, then the new path");
+    assert_eq!(r.s.deadline(), Some(r.at(40)));
+    r.timer(39);
+    assert!(!r.s.is_closed());
+    r.timer(40);
+    assert!(
+        r.s.is_closed(),
+        "ends 30 s after the bound path was last heard"
+    );
+    assert_eq!(r.closed(), vec!["liveness"]);
+}
+
+#[test]
+fn s5_secure_that_never_completes_ends_at_its_own_deadline_and_the_session_by_liveness() {
+    let mut r = live_rig(Setup {
+        replies: vec![(
+            When::Datagram,
+            vec![
+                Out::Proven(1),
+                Out::Bind(1, None),
+                Out::Secure {
+                    path: 1,
+                    role: wire::DTLS_CLIENT,
+                },
+            ],
+        )],
+        ..Setup::default()
+    });
+    r.s.rules.cert = Arc::new(StallCert) as Arc<dyn HostCertificate>;
+    r.hear(far(1), b"a", 0);
+    assert_eq!(r.told(wire::PATH_BOUND), vec![(1, far(1).to_string())]);
+    assert_eq!(r.s.security.len(), 1, "SECURE runs on the bound path");
+
+    // The far side keeps the handshake going with records that never complete it.
+    for at in [10, 20, 30, 39] {
+        r.hear(far(1), b"\x16hello", at);
+    }
+    assert!(!r.s.is_closed());
+    assert_eq!(
+        r.s.deadline(),
+        Some(r.t0 + HANDSHAKE),
+        "the security's own deadline is owed"
+    );
+
+    // At its deadline the security fails: the path is closed with PATH_REJECTED.
+    r.timer(40);
+    assert_eq!(r.told(wire::PATH_REJECTED), vec![(1, far(1).to_string())]);
+    assert!(r.s.security.is_empty());
+    assert!(!r.seen().iter().any(|s| matches!(s, Seen::Keying { .. })));
+    assert!(!r.s.is_closed());
+
+    // It was the only path: whatever the far side still sends, the session ends by liveness 30 s after the
+    // closed path was last heard as the bound one.
+    for at in [45, 55, 65] {
+        r.hear(far(1), b"\x16hello", at);
+    }
+    r.timer(68);
+    assert!(!r.s.is_closed());
+    r.timer(69);
+    assert!(r.s.is_closed(), "the session still ends by liveness");
+    assert_eq!(r.closed(), vec!["liveness"]);
+    assert_eq!(r.audited(), vec![String::from("session_ended 7 liveness")]);
 }
