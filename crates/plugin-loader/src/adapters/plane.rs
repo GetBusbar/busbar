@@ -1843,8 +1843,11 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::USAGE | t::EXPECT => {
             let (u, tail) = rec.pod_tail::<p::UsageRec>()?;
             let class = class_text(tail)?;
-            check(u.scale <= 9 && (p::SRC_REPORTED..=p::SRC_FLOOR).contains(&u.source))?;
+            check(u.scale <= 9)?;
+            // INTERFACE-MOVE row 20: usage is reported (SRC_REPORTED) or marked unread (USAGE_UNREAD); the
+            // retired sources 2 and 3 are refused (BUSBAR-7115). EXPECT's source is reserved: 0.
             if rec.tag == t::USAGE {
+                check(u.source == p::SRC_REPORTED)?;
                 PlaneOut::Usage {
                     class,
                     amount: u.amount,
@@ -1852,7 +1855,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                     source: u.source,
                 }
             } else {
-                check(u.source == p::SRC_ESTIMATED)?;
+                check(u.source == 0)?;
                 PlaneOut::Expect {
                     class,
                     amount: u.amount,
@@ -4348,7 +4351,7 @@ mod tests {
             &p::UsageRec {
                 amount: 10,
                 scale: 0,
-                source: p::SRC_ESTIMATED,
+                source: 0,
             },
             b"tokens",
         )

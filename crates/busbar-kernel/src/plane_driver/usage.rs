@@ -14,7 +14,7 @@ use busbar_contract::caps::{QuantitySource, ReasonCode, UsageLine};
 use busbar_contract::{Count, MeterClassId};
 use std::sync::Arc;
 
-use busbar_plugin_abi::plane::{UsageRec, SRC_ESTIMATED, SRC_FLOOR, SRC_REPORTED};
+use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED};
 use busbar_ports::plane::UsageClass;
 
 /// The four pinned 1.5.5 cancel rules, as core's own text (IF §12.4). Byte-equal to the headings of
@@ -39,10 +39,11 @@ pub const fn cancel_bills_reported_units(streamed: bool) -> bool {
     streamed
 }
 
-/// Whether a USAGE source bills on a cancel (rule 2): SRC_REPORTED and SRC_FLOOR do, SRC_ESTIMATED never.
+/// Whether a USAGE source bills on a cancel (rule 2): SRC_REPORTED, the one source a plane states (the retired
+/// sources 2 and 3 never reach a session, INTERFACE-MOVE row 20).
 #[must_use]
 pub const fn source_bills(source: u32) -> bool {
-    matches!(source, SRC_REPORTED | SRC_FLOOR)
+    source == SRC_REPORTED
 }
 
 /// A USAGE the session may not keep.
@@ -54,7 +55,7 @@ pub enum UsageInvalid {
     Class,
     /// `scale` > 9.
     Scale,
-    /// `source` is not SRC_REPORTED, SRC_ESTIMATED or SRC_FLOOR.
+    /// `source` is not SRC_REPORTED.
     Source,
 }
 
@@ -68,7 +69,7 @@ pub struct Reported {
 }
 
 /// The USAGE sources a session keeps one value of per class (§8.6).
-const SOURCES: [u32; 3] = [SRC_REPORTED, SRC_ESTIMATED, SRC_FLOOR];
+const SOURCES: [u32; 1] = [SRC_REPORTED];
 
 /// The last value per (class, source) a session answered (IF §12.4, §8.6 `UsageRec` round 11).
 ///
@@ -425,8 +426,7 @@ impl DeclaredClasses {
 
     /// Map each billed value to one `UsageLine`: class = the declared class, quantity =
     /// [`scaled`], source = the figure the plane reported (`QuantitySource::Count`, as the teller writes
-    /// a plane's figure), `estimated` for SRC_ESTIMATED and SRC_FLOOR (the node's floor, not a figure the
-    /// far end reported).
+    /// a plane's figure), never `estimated` (a plane states reported usage only, INTERFACE-MOVE row 20).
     #[must_use]
     pub fn map<'r>(&self, billed: impl IntoIterator<Item = &'r Reported>) -> Mapped {
         let mut mapped = Mapped::default();
@@ -447,7 +447,7 @@ impl DeclaredClasses {
                 class: declared.class,
                 quantity,
                 source: QuantitySource::Count,
-                estimated: r.source != SRC_REPORTED,
+                estimated: false,
             });
         }
         mapped
