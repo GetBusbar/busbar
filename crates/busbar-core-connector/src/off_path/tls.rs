@@ -71,38 +71,70 @@ fn load_cert_chain(
     Ok(certs)
 }
 
-/// Parse the PEM private key, accepting PKCS#8, PKCS#1 (RSA), or SEC1 (EC) encodings. NEVER logs key
-/// material.
-fn load_private_key(
-    resolver: &dyn busbar_contract::secret::SecretResolve,
-    secret: &SecretRef,
-) -> Result<PrivateKeyDer<'static>, String> {
-    let src = secret.describe();
-    let bytes = read_pem(resolver, secret, "key")?;
-    let seal = busbar_kernel::seal::lend();
-    let bytes = bytes.expose(&seal);
-
+/// Why a resolved TLS key does not parse, naming its source. NEVER carries key material.
+fn key_refusal(src: &str, e: rustls::pki_types::pem::Error) -> String {
     use rustls::pki_types::pem::Error as PemError;
-    let key = PrivateKeyDer::from_pem_slice(bytes).map_err(|e| match e {
+    match e {
         PemError::NoItemsFound => {
             format!("TLS key ({src}) contains no private key (expected PKCS#8 / PKCS#1 / SEC1 PEM)")
         }
         other => format!("cannot parse TLS key ({src}): {other}"),
-    })?;
-    Ok(key)
+    }
 }
 
-/// Busbar's client identity for one destination, from its two secret references.
+/// Parse the PEM private key, accepting PKCS#8, PKCS#1 (RSA), or SEC1 (EC) encodings, into WIPING
+/// storage: `PrivateKeyDer` offers `Zeroize` but does not wipe itself on drop, so the parse goes
+/// straight into a [`Secret`](busbar_contract::Secret), wiped on every exit. NEVER logs key
+/// material.
+fn load_private_key(
+    resolver: &dyn busbar_contract::secret::SecretResolve,
+    secret: &SecretRef,
+) -> Result<busbar_contract::Secret<PrivateKeyDer<'static>>, String> {
+    let src = secret.describe();
+    let bytes = read_pem(resolver, secret, "key")?;
+    let seal = busbar_kernel::seal::lend();
+    let bytes = bytes.expose(&seal);
+    let key = PrivateKeyDer::from_pem_slice(bytes).map_err(|e| key_refusal(&src, e))?;
+    Ok(busbar_contract::Secret::new(key))
+}
+
+/// The DER of the first private key in `pem` (PKCS#8, PKCS#1 or SEC1), as `PrivateKeyDer` would
+/// parse it, MOVED into wiping storage: the decoded buffer itself, never a copy of it. Every other
+/// section decoded on the way is wiped as it drops.
+fn private_key_der(
+    pem: &[u8],
+) -> Result<busbar_contract::Secret<Vec<u8>>, rustls::pki_types::pem::Error> {
+    use rustls::pki_types::pem::SectionKind;
+    type Section = (SectionKind, Vec<u8>);
+    for section in <Section as rustls::pki_types::pem::PemObject>::pem_slice_iter(pem) {
+        let (kind, der) = section?;
+        let der = busbar_contract::Secret::new(der);
+        if matches!(
+            kind,
+            SectionKind::PrivateKey | SectionKind::RsaPrivateKey | SectionKind::EcPrivateKey
+        ) {
+            return Ok(der);
+        }
+    }
+    Err(rustls::pki_types::pem::Error::NoItemsFound)
+}
+
+/// Busbar's client identity for one destination, from its two secret references. The key's DER is
+/// parsed once, straight into the identity's wiping holder: no `PrivateKeyDer` left unwiped, no
+/// second copy.
 pub(crate) fn client_identity(
     resolver: &dyn busbar_contract::secret::SecretResolve,
     cert: &SecretRef,
     key: &SecretRef,
 ) -> Result<busbar_contract::transport::trust::ClientIdentity, String> {
     let chain = load_cert_chain(resolver, cert)?;
-    let key = load_private_key(resolver, key)?;
+    let src = key.describe();
+    let pem = read_pem(resolver, key, "key")?;
+    let private_key = private_key_der(pem.expose(&busbar_kernel::seal::lend()))
+        .map_err(|e| key_refusal(&src, e))?;
     let identity = busbar_contract::transport::trust::ClientIdentity {
         cert_chain: chain.into_iter().map(|c| c.as_ref().to_vec()).collect(),
-        private_key: key.secret_der().to_vec().into(),
+        private_key,
     };
     Ok(identity)
 }
@@ -167,7 +199,12 @@ pub(crate) fn build_server_config_for_alpn(
             Some(verifier) => builder.with_client_cert_verifier(verifier),
             None => builder.with_no_client_auth(),
         };
-        let mut config = builder.with_single_cert(certs, key)?;
+        // The held key stays in its wiping holder, wiped on every exit; rustls takes this one copy
+        // and the provider loads the signer from a `Zeroizing` wrap of it, so it is wiped too
+        // (rustls fork rev 2530617, rustls/src/crypto/aws_lc_rs/mod.rs:90, reached through
+        // `CertifiedKey::from_der`, rustls/src/crypto/signer.rs:166).
+        let mut config = builder
+            .with_single_cert(certs, key.expose(&busbar_kernel::seal::lend()).clone_key())?;
         config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
         select_server_output(config)
     })
@@ -782,7 +819,9 @@ impl TrustStore {
             };
             match identity {
                 None => Ok(wants.with_no_client_auth()),
-                // rustls loads the signer from this copy through the provider, which wipes it.
+                // rustls takes this one copy and the provider loads the signer from a `Zeroizing`
+                // wrap of it, so it is wiped (rustls fork rev 2530617,
+                // rustls/src/crypto/aws_lc_rs/mod.rs:90, through `CertifiedKey::from_der`).
                 Some((chain, key)) => {
                     wants.with_client_auth_cert(chain.clone(), key.expose(&seal).clone_key())
                 }
