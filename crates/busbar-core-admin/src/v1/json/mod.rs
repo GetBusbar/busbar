@@ -15,7 +15,6 @@ use super::service::{
     build_with_group, build_with_hook, build_with_registry, build_without_group,
     build_without_hook, AdminService,
 };
-use crate::transport::AdminTransport;
 use crate::v1::contract::taxonomy::Cond;
 use crate::v1::contract::{
     AdminError, PATH_ADMIN_AUTH, PATH_CONFIG_VALIDATE, PATH_GROUPS, PATH_HOOKS,
@@ -37,20 +36,20 @@ pub(crate) struct JsonV1;
 /// (a stream is no operation), the root serves them on the admin listener ([`live`]).
 pub(crate) const UNVERBED_PATHS: [&str; 2] = [live::AUDIT_STREAM, live::RECORDS_STREAM];
 
-impl AdminTransport for JsonV1 {
-    fn name(&self) -> &'static str {
+impl JsonV1 {
+    pub(crate) fn name(&self) -> &'static str {
         "json/v1"
     }
 
-    fn version(&self) -> &'static str {
+    pub(crate) fn version(&self) -> &'static str {
         "v1"
     }
 
-    fn area(&self) -> &'static str {
+    pub(crate) fn area(&self) -> &'static str {
         "admin"
     }
 
-    fn router(&self) -> Router<Arc<AppHandle>> {
+    pub(crate) fn router(&self) -> Router<Arc<AppHandle>> {
         #[cfg_attr(not(test), allow(clippy::let_and_return))]
         let router = Router::new()
             .route("/info", get(info))
