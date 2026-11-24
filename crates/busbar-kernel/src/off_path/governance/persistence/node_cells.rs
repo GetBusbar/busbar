@@ -402,25 +402,48 @@ pub fn node_cell_puts<'a, K: NodeCell + 'a>(
     Ok(NodeCellWrite { mutations, totals })
 }
 
-/// The coded error of a negative ledger total ([`checked_total`]).
+/// The detail of a negative ledger total's BUSBAR-8033 report ([`negative_total_report`]).
 pub const NEGATIVE_TOTAL: &str =
     "a ledger total (frozen base plus every node's rows) is below zero";
 
-/// THE ONE PLACE a negative ledger total is refused (JOIN2b ruling). A reader's total of one cell
-/// (per bucket, window, lane, unit and era; per metering identity and counter) is the sum of its
-/// ADDENDS: the frozen shared base, the signed sum of every node's rows ([`NodeRows::node_sums`]),
-/// and any later addend of its own kind (correction rows). Only that total may not be negative;
-/// an addend may be (node rows alone may sum negative). A total that leaves i128 is an error,
-/// never a wrap or a clamp.
-pub fn checked_total(addends: &[i128]) -> RecordStoreResult<i128> {
+/// The BUSBAR-8033 (`LEDGER_TOTAL_BELOW_ZERO`) report text of a total that read below zero by
+/// `deficit`. A report, never a refusal (ruling M10-REFUND-AFTER-CORRECTION): the writer of the
+/// repair row emits it once per cell and window.
+pub fn negative_total_report(deficit: i128) -> String {
+    crate::diagnostics::coded(
+        &crate::diagnostics::LEDGER_TOTAL_BELOW_ZERO,
+        format_args!("{NEGATIVE_TOTAL} by {deficit}"),
+    )
+}
+
+/// A reader's total of one cell ([`checked_total`]): never below zero. `deficit` is how far its
+/// addends summed below zero (0 when they did not): the amount a signed repair row must add.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Total {
+    pub value: i128,
+    pub deficit: i128,
+}
+
+/// THE ONE READER FUNCTION of a ledger total. A reader's total of one cell (per bucket, window,
+/// lane, unit and era; per metering identity and counter) is the sum of its ADDENDS: the frozen
+/// shared base, the signed sum of every node's rows ([`NodeRows::node_sums`]), and any later
+/// addend of its own kind (correction rows). An addend may be negative. A sum below zero is NOT
+/// refused (ruling M10-REFUND-AFTER-CORRECTION): it reads as 0 with the deficit returned, so boot
+/// hydrate opens and the cold tick can repair it. A sum that leaves i128 is an error, never a wrap
+/// or a clamp.
+pub fn checked_total(addends: &[i128]) -> RecordStoreResult<Total> {
     let mut total = 0i128;
     for addend in addends {
         total = total.checked_add(*addend).ok_or_else(overflow)?;
     }
     if total < 0 {
-        return Err(RecordStoreError::fixed(NEGATIVE_TOTAL));
+        let deficit = total.checked_neg().ok_or_else(overflow)?;
+        return Ok(Total { value: 0, deficit });
     }
-    Ok(total)
+    Ok(Total {
+        value: total,
+        deficit: 0,
+    })
 }
 
 /// Every node's row of every cell one read covers: cell -> node -> that node's total.
@@ -430,13 +453,25 @@ pub struct NodeRows<K> {
 }
 impl<K: NodeCell> NodeRows<K> {
     /// The fleet total per cell when every node's rows are its ONLY addend (no frozen base): the
-    /// sum over every node, checked by [`checked_total`]. One node's row may be negative (signed
-    /// rows); the total may not. A reader with a frozen base takes [`Self::node_sums`] instead.
+    /// sum over every node, read by [`checked_total`]: one node's row may be negative (signed
+    /// rows); a total below zero reads as 0 (its deficit in [`Self::deficits`]). A reader with a
+    /// frozen base takes [`Self::node_sums`] instead.
     pub fn sum(&self) -> RecordStoreResult<BTreeMap<K, i128>> {
         self.node_sums()?
             .into_iter()
-            .map(|(cell, sum)| Ok((cell, checked_total(&[sum])?)))
+            .map(|(cell, sum)| Ok((cell, checked_total(&[sum])?.value)))
             .collect()
+    }
+    /// The cells whose [`Self::sum`] read below zero, with each deficit (> 0).
+    pub fn deficits(&self) -> RecordStoreResult<BTreeMap<K, i128>> {
+        let mut out = BTreeMap::new();
+        for (cell, sum) in self.node_sums()? {
+            let total = checked_total(&[sum])?;
+            if total.deficit != 0 {
+                out.insert(cell, total.deficit);
+            }
+        }
+        Ok(out)
     }
     /// The signed sum per cell over every node: ONE addend of a reader's total, unchecked for
     /// sign (it may be negative); the total is checked once all its addends are known
