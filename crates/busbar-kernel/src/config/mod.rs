@@ -520,6 +520,9 @@ pub struct RootCfg {
     /// The MIN-3 keys (`upstreams`, `routes`, per-instance `limits` and `insecure_transport`, `provisioning`;
     /// ABI-MIN3-INTERFACE §12), parsed in [`resolve`] through [`min3::parse_min3`].
     pub min3: min3::Min3Config,
+    /// Every plugin instance's breaker cell configuration, resolved in [`resolve`] from
+    /// `plugins.breakers` over each kind's default: what an instance's cell is built from.
+    pub plugin_breakers: PluginBreakers,
 }
 
 impl RootCfg {
@@ -740,10 +743,10 @@ pub use busbar_kernel::config::sets::{
     default_max_hops, default_min_requests, default_threshold, default_trip_mode, default_weight,
     default_window_secs, is_strategy_name, parse_strategy, AffinityCfg, AffinityMode, BreakerCfg,
     BreakerTripConfig, BreakerTripMode, FailoverCfg, MemberSetPolicy, OnExhausted, OnExhaustedCfg,
-    DEFAULT_BREAKER_BASE_COOLDOWN_SECS, DEFAULT_BREAKER_CONSECUTIVE_N,
-    DEFAULT_BREAKER_MAX_COOLDOWN_SECS, DEFAULT_BREAKER_MIN_REQUESTS, DEFAULT_BREAKER_THRESHOLD,
-    DEFAULT_BREAKER_WINDOW_SECS, STRATEGY_CHEAPEST, STRATEGY_FASTEST, STRATEGY_LEAST_BUSY,
-    STRATEGY_USAGE,
+    PluginBreakerCfg, PluginBreakerTripCfg, PluginBreakers, DEFAULT_BREAKER_BASE_COOLDOWN_SECS,
+    DEFAULT_BREAKER_CONSECUTIVE_N, DEFAULT_BREAKER_MAX_COOLDOWN_SECS, DEFAULT_BREAKER_MIN_REQUESTS,
+    DEFAULT_BREAKER_THRESHOLD, DEFAULT_BREAKER_WINDOW_SECS, STRATEGY_CHEAPEST, STRATEGY_FASTEST,
+    STRATEGY_LEAST_BUSY, STRATEGY_USAGE,
 };
 
 pub use busbar_kernel::config::sets::{
@@ -1352,6 +1355,13 @@ pub struct PluginsCfg {
     /// Signature verification remains the trust gate; sha256 is integrity/cache only. Default empty.
     #[serde(default)]
     pub fetch: Vec<PluginFetch>,
+    /// Each plugin instance's breaker (`plugins.breakers.<instance>`): the ONE place an operator
+    /// tunes the breaker cell of a configured plugin instance of any kind, keyed by its instance
+    /// name. Each block is a partial overlay on the kind's default (an omitted key keeps it); an
+    /// instance no section configures, or a key the block does not take, is refused. Default empty:
+    /// every instance takes its kind's default.
+    #[serde(default)]
+    pub breakers: std::collections::BTreeMap<String, PluginBreakerCfg>,
 }
 
 /// One `plugins.fetch:` entry — an UNTAGGED enum discriminated by which key is present. `release` is a
@@ -1531,6 +1541,7 @@ impl Default for PluginsCfg {
             min_versions: std::collections::BTreeMap::new(),
             first_party_floors: std::collections::BTreeMap::new(),
             fetch: Vec::new(),
+            breakers: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -2489,6 +2500,23 @@ fn resolve_advised(
         }
     };
 
+    // PLUGIN-FAULT-POLICY N3: each `plugins.breakers.<instance>` block names a configured plugin
+    // instance and is judged, then resolved, here, merged over its kind's default: the one form an
+    // instance's breaker cell is built from, at boot, on every apply and at `--validate` alike.
+    let plugin_instances = configured_plugin_instances(
+        deploy,
+        core_sections
+            .iter()
+            .filter(|(_, value)| !value.is_null())
+            .map(|(&instance, _)| instance),
+    );
+    crate::config_validate::check_plugin_breakers(
+        &deploy.plugins.breakers,
+        &plugin_instances,
+        &mut errors,
+    );
+    let plugin_breakers = PluginBreakers::resolve(&deploy.plugins.breakers, &plugin_instances);
+
     if errors.is_empty() {
         // SEC-01: a passthrough member of a plane that relays it, under a chain that verifies the
         // caller's identity, sends that identity token upstream. Said once, never refused.
@@ -2565,11 +2593,60 @@ fn resolve_advised(
                     .clone()
                     .with_provider_catalogs(retained_catalogs),
                 min3,
+                plugin_breakers,
             },
         })
     } else {
         Err(errors)
     }
+}
+
+/// Every plugin instance this configuration names, by instance name, with its kind: what a
+/// `plugins.breakers.<instance>` block may name. The instance names are the loader's: an entry's
+/// key for `identity-providers`, `export`, `hooks` and `secrets` (and each secret shorthand the
+/// read binds), the kind's root key for the one store, the instance name of each written plane
+/// section (`planes`), and the identity of each linked transport image.
+fn configured_plugin_instances<'a>(
+    deploy: &'a DeployCfg,
+    planes: impl Iterator<Item = &'a str>,
+) -> std::collections::BTreeMap<&'a str, busbar_contract::plugin::Kind> {
+    use busbar_contract::plugin::Kind;
+    let mut instances = std::collections::BTreeMap::new();
+    let mut name = |instance: &'a str, kind: Kind| {
+        instances.entry(instance).or_insert(kind);
+    };
+    for instance in deploy.identity_providers.keys() {
+        name(instance.as_str(), Kind::Auth);
+    }
+    for instance in deploy.export.keys() {
+        name(instance.as_str(), Kind::Export);
+    }
+    for instance in deploy.hooks.keys() {
+        name(instance.as_str(), Kind::Hook);
+    }
+    for instance in deploy.secrets.keys() {
+        name(instance.as_str(), Kind::Secret);
+    }
+    if let Ok(grammar) = deploy.grammar.get() {
+        for instance in grammar.secret_instances.keys() {
+            name(instance.as_str(), Kind::Secret);
+        }
+    }
+    if deploy.store.is_some() {
+        name(Kind::Store.root(), Kind::Store);
+    }
+    for instance in planes {
+        name(instance, Kind::Plane);
+    }
+    let transport = Kind::Transport.to_string();
+    for image in crate::preflight::root_rows()
+        .linked_images
+        .iter()
+        .filter(|image| image.kind == transport)
+    {
+        name(image.identity.as_str(), Kind::Transport);
+    }
+    instances
 }
 
 /// SEC-01: the one warning line for a configuration that `relays` the caller's credential
