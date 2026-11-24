@@ -6,9 +6,9 @@
 //! THE SEAM SURFACE: every module below states its side. `PLUGIN INTERFACE` modules (with `abi/`)
 //! are the seam a plugin builds against. `HOST-SIDE` modules (`auth`, `auth_calls`, `conn`,
 //! `host_records`, `observation`, `services`) are core's own: a plugin-facing module never names
-//! one, so their types may change without touching the seam. `HOST-SIDE RE-EXPORTS` modules
-//! (`observe`, `rendering`) are core's names for another crate's definitions and hold none of
-//! their own. The source rule `seam_surface` holds this.
+//! one, so their types may change without touching the seam. The `HOST-SIDE RE-EXPORTS` module
+//! (`rendering`) is core's name for another crate's definitions and holds none of its
+//! own. The source rule `seam_surface` holds this.
 
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
@@ -26,13 +26,9 @@ pub mod measurement;
 /// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod observation;
 /// HOST-SIDE RE-EXPORTS: core's names for another crate's definitions; holds no definition of its own.
-pub mod observe;
-/// HOST-SIDE RE-EXPORTS: core's names for another crate's definitions; holds no definition of its own.
 pub mod rendering;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod route;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod versions;
 /// The one crypto API (CRYPTO-SEAM): every hash, MAC, key, signature, random draw and TLS config.
 pub use busbar_crypto as crypto;
 /// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
@@ -218,8 +214,6 @@ pub mod upstream;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod vocab;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod wire;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod work_count;
 /// YAML: serde-saphyr pinned to 1.5.5's meaning, with ciborium's ordered `Value` as the tree.
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
@@ -231,40 +225,10 @@ pub use http;
 /// Milliseconds on the kernel's monotonic clock.
 pub type Millis = u64;
 
-pub use bounded::{
-    BoundedVec, FactValue, Facts, FactsExhausted, Labels, Overflow, PlaneAlloc, PlaneAllocBudget,
-    ScratchBytes, SlabBytes, Span, MAX_CURSOR_BYTES, MAX_KEYS, MAX_LEGS, MAX_LEG_REPLIES,
-    MAX_NEEDMORE_FRAMES, MAX_RECORD_BYTES, MAX_SESSION_UPSTREAMS, MAX_USAGE_LINES,
-    SCRATCH_BASE_BYTES,
-};
-pub use count::{
-    read_count, read_count_bytes, Count, CountError, COUNT_SCALE, MAX_ACROSS_A_64_BIT_COLUMN,
-    MIN_ACROSS_A_64_BIT_COLUMN, SCALE_MICRO_UNITS, SCALE_WHOLE_UNITS,
-};
-pub use dest::{
-    ClientMode, DestinationFacts, DestinationId, Leg, RoutePlan, SecretOnce, SecretSlot,
-    TransportKeyHandle, UpstreamAddress, VerifiedDestination,
-};
-
-pub use grammar::{
-    ArrivalLocation, Claim, Idempotency, Location, MaskKind, PathSeg, ReplayMatch, Selector,
-    SelectorFamily, SelectorForm, SignedOver,
-};
-pub use ids::{
-    AdminVerbId, BucketRef, BucketScope, ClaimKey, ClassDirection, ClassEstimate, Estimate, LaneId,
-    MeterClassId, OpClassId, PrincipalId, RecordSchemaId, SchemeAlt, SchemeKey, SessionId,
-    StreamId, TransportId, UnitKey, UpstreamIdx,
-};
-pub use kinds::{Challenge, ChallengeState, Head, RecordBytes, SecretRef, StoreError};
-pub use plugin::{AbiVersion, Kind, KindMarker, Plugin};
-pub use redacted::{constant_time_eq, sha256_hex, OwnerSeal, Secret, SharedSecret};
-pub use signal::{Signal, SignalBag, SignalValue};
-pub use unit::{AuditFacts, FinishClass, RefusalReason, ResourceLocator, ScopeFacts};
-pub use wire::{
-    ArrivalRecord, CertFacts, CloseReason, Conn, ConnHandle, Decode, Direction, DiscardCode,
-    Encode, Frame, FrameCursor, FrameMeta, Framing, Handoff, RawStream, StatusAt, TransportError,
-    Unit0Trigger, WireFault, WireStatus, WireStatusClass,
-};
+pub use bounded::SlabBytes;
+pub use count::{Count, CountError};
+pub use ids::UnitKey;
+pub use redacted::{sha256_hex, Secret};
 
 /// The default admin-scope CEILING for an identity provider that names none (`read-only`). Relocated
 pub const DEFAULT_MAX_ADMIN_SCOPE: &str = "read-only";

@@ -286,3 +286,87 @@ async fn native_prepare_freezes_an_encodable_line_and_stages_those_exact_facts()
     assert_eq!(record.unit.records.user.as_deref(), Some("user"));
     assert_eq!(record.unit.billing.as_ref(), Some(&source.billing));
 }
+
+/// Where a native unit's seal is killed (HOT-1 condition 4): after its line is frozen in the
+/// entry, after it is staged in the journal, after the group commit that holds it applied but its
+/// acknowledgement was lost, or after it is committed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kill {
+    Frozen,
+    Staged,
+    AckLost,
+    Committed,
+}
+
+/// HOT-1 #1 (SEAL-OUTBOX) condition 4, AUDIT + DURABILITY: the process is killed at every step of
+/// every unit's seal (freeze, stage, commit with its acknowledgement lost, commit) and a new
+/// process opens the same store. What it reads is a prefix of the units in their seal order, each
+/// line once, on one chain that verifies from its genesis: at least every line whose commit
+/// applied, at most every line that was staged. Moving the seal to the cold side must keep this.
+#[tokio::test]
+async fn a_kill_at_any_step_of_a_units_seal_leaves_a_prefix_and_nothing_twice() {
+    const UNITS: u64 = 3;
+    for killed in 1..=UNITS {
+        for kill in [Kill::Frozen, Kill::Staged, Kill::AckLost, Kill::Committed] {
+            let fixture = NativeFixture::new(7).await;
+            let book = Arc::new(Mutex::new(fixture.book().await));
+            let mut staged = 0;
+            let mut applied = 0;
+            let mut held = Vec::new();
+            for unit in 1..=UNITS {
+                let (frozen, ()) =
+                    FrozenNativeAudit::prepare((), &book, &audit_pass(), |_: &()| {
+                        Ok::<_, std::convert::Infallible>(inputs(unit))
+                    })
+                    .unwrap();
+                if unit == killed && kill == Kill::Frozen {
+                    break;
+                }
+                let mut slot = None;
+                Durability::stage_native(&book, &frozen, &audit_pass(), &token(), &mut slot)
+                    .unwrap();
+                staged = unit;
+                let line = slot.unwrap();
+                if unit == killed && kill == Kill::Staged {
+                    held.push(line);
+                    break;
+                }
+                if unit == killed && kill == Kill::AckLost {
+                    fixture.faults.lose_acks.store(true, Ordering::Release);
+                    assert!(line.confirm_journal().await.is_err());
+                    fixture.faults.lose_acks.store(false, Ordering::Release);
+                    applied = unit;
+                    held.push(line);
+                    break;
+                }
+                line.confirm_journal().await.unwrap();
+                applied = unit;
+                held.push(line);
+                if unit == killed && kill == Kill::Committed {
+                    break;
+                }
+            }
+            // The kill: nothing of this process runs again; a new one opens the same store.
+            let restarted = fixture.reopen().await;
+            let survived: Vec<u64> = restarted
+                .audit_records()
+                .iter()
+                .map(|record| record.what.unit_key.get())
+                .collect();
+            let count = survived.len() as u64;
+            assert_eq!(
+                survived,
+                (1..=count).collect::<Vec<_>>(),
+                "killed at {kill:?} of unit {killed}: a prefix, each line once"
+            );
+            assert!(
+                (applied..=staged).contains(&count),
+                "killed at {kill:?} of unit {killed}: {count} lines survive; every applied \
+                 line ({applied}) and no unstaged one ({staged})"
+            );
+            busbar_kernel_audit::AuditChain::verify_chain(restarted.audit_records())
+                .expect("what survives is one chain from its genesis");
+            drop(held);
+        }
+    }
+}

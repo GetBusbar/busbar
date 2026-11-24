@@ -33,30 +33,30 @@ upstream_connects = 1   # this section's far end closes every socket (`connectio
 # digest_bytes, digest_bytes_before_answer and store_round_trips_before_answer are not budgeted until
 # CI prints them.
 allocations = 7176
-plugin_crossings = 285
-store_round_trips = 271
+plugin_crossings = 201
+store_round_trips = 187
 connector_clock_reads = 18
 crossings_auth = 0
 crossings_export = 0
 crossings_hook = 0
 crossings_plane = 7
 crossings_secret = 0
-crossings_store = 271
+crossings_store = 187
 crossings_transport = 9
 crossings_unknown = 0
 
 [streamed]
 upstream_connects = 1   # same: the far end closes every socket
 allocations = 7148
-plugin_crossings = 285
-store_round_trips = 271
+plugin_crossings = 201
+store_round_trips = 187
 connector_clock_reads = 18
 crossings_auth = 0
 crossings_export = 0
 crossings_hook = 0
 crossings_plane = 7
 crossings_secret = 0
-crossings_store = 271
+crossings_store = 187
 crossings_transport = 9
 crossings_unknown = 0
 
@@ -74,3 +74,22 @@ upstream_connects = 0
 # the connection no reuse key and every request dials its own. NET-REUSE (branch
 # speed-net/n2-reuse-clear) ratchets this to 0.
 upstream_connects = 1
+
+# [reuse_https]: the production shape of [reuse_key]: the far end is https from a private CA the
+# operator trusts (outbound.tls trust_anchors, no insecure_transport) and the provider carries an
+# api key from a file. After the counted runs the key file is rotated, and 3 more requests must dial
+# nothing (asserted in the test, not budgeted here). NET-REUSE ratchets the section to 0.
+
+[reuse_https]
+upstream_connects = 0
+
+[records]
+# Store clock reads per plugin-records operation (RECORDS-CLOCK, designer 2026-11-24 12:50 binding 3),
+# on the kernel's in-memory test store; read by work_budget::plugin_records_operations_stay_within_
+# their_clock_read_budget. A lookup and a refused claim judge on the clock their own read answered;
+# a winning claim reads one (its stamp, or a deferred claim's late check). Exact counts, no headroom.
+lookup_clock_reads = 0
+refused_claim_clock_reads = 0
+refused_claim_until_clock_reads = 0
+winning_claim_clock_reads = 1
+winning_claim_until_clock_reads = 1

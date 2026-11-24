@@ -13,7 +13,7 @@ use foldhash::HashMap;
 use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
 
 /// Which member of the verified set a call is about.
-pub use busbar_contract::DestinationId;
+pub use busbar_contract::dest::DestinationId;
 
 /// The one boxed future this crate's ports return.
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -152,14 +152,14 @@ pub trait Breaker: Send + Sync {
     /// Record an organic attempt with its admission's probe epoch.
     fn observe_attempt(
         &self,
-        pool: &str,
+        member_set: &str,
         destination: DestinationId,
         attempt: AttemptOutcome<'_>,
         now: u64,
         token: &Pass<Route>,
     ) -> bool {
         self.observe_stated(
-            pool,
+            member_set,
             destination,
             attempt.outcome,
             attempt.reason,
@@ -206,9 +206,25 @@ pub trait Breaker: Send + Sync {
     fn reported_hard_down(&self, _set: &str, destination: DestinationId) -> ReportedHardDown {
         let reported = self.hard_down_reason(destination).is_some();
         ReportedHardDown {
-            pool: reported,
+            member_set: reported,
             destination: reported,
         }
+    }
+
+    /// THE NOT-TRUSTED HOLD (PM decision on OWNER RULING 6): a member's far end was refused at its
+    /// handshake as not the destination configured, dialled for member set `set` at `now`. The member is
+    /// held out of `set` under its own reason for the breaker's cooldown, never as a fault, and the hold
+    /// closes itself (one re-dial per cooldown; one that serves lifts it). Cold: only a refusal calls it.
+    /// A breaker that keeps no hold places none.
+    fn hold_untrusted(&self, set: &str, destination: DestinationId, now: u64) {
+        let _ = (set, destination, now);
+    }
+
+    /// Side-effect-free: whether `destination` is held out of member set `set` as not trusted
+    /// ([`Self::hold_untrusted`]). A breaker that keeps no hold holds none.
+    fn held_untrusted(&self, set: &str, destination: DestinationId) -> bool {
+        let _ = (set, destination);
+        false
     }
 
     /// A health probe's answer, already classified, recorded on every cell of the destination.
@@ -557,6 +573,10 @@ pub mod net {
     /// The operator's egress proxy failed or refused the tunnel: the member was never reached and is not
     /// charged.
     pub const PROXY: &str = "proxy";
+    /// The far end was not the destination configured (its key moved from its pin, its certificate does
+    /// not name the host, or it chains to no root the destination trusts): a possible interception, never an outage. The member is not charged; the unit,
+    /// once no member serves it, is refused not trusted.
+    pub const UNTRUSTED: &str = "untrusted";
 }
 
 #[cfg(test)]

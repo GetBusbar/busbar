@@ -665,6 +665,7 @@ dependencies = [
  "jsonschema",
  "memchr",
  "serde",
+ "serde_path_to_error",
  "sonic-rs",
 ]
 
@@ -919,6 +920,7 @@ dependencies = [
  "hex",
  "libc",
  "libloading",
+ "metrics",
  "rustix",
  "serde",
  "serde_json",

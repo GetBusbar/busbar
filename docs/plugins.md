@@ -416,9 +416,8 @@ or place the annotation on an integer alternative. The keyword accepts null only
 opaque settings are unaffected. The profile does not replace lifecycle checks for relationships
 between fields or deployment-wide constraints.
 
-The tooling's canonical implementation is its `template/settings/integer_token.rs`, rendered
-byte-for-byte to `crates/plugin-loader/src/integer_token.rs`. Its validator compiles the declared
-profile. Tests pair the profile with the real lifecycle parser using original JSON bytes, before
+The canonical implementation is `crates/plugin-loader/src/integer_token.rs`. Its validator
+compiles the declared profile. Tests pair the profile with the real lifecycle parser using original JSON bytes, before
 any normalization.
 
 Editors must emit canonical integer tokens and preserve their exact values. JavaScript clients

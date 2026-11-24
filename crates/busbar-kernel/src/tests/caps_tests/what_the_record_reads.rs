@@ -128,7 +128,7 @@ fn every_token_names_itself_as_the_contract_seal_it_satisfies() {
 
 #[test]
 fn a_secret_slot_says_where_the_substitution_happens_and_nothing_about_the_secret() {
-    let slot = busbar_contract::SecretSlot {
+    let slot = busbar_contract::dest::SecretSlot {
         target: "header:authorization",
         len: 32,
     };
@@ -136,7 +136,7 @@ fn a_secret_slot_says_where_the_substitution_happens_and_nothing_about_the_secre
     assert!(printed.contains("SecretSlot"), "{printed}");
     assert!(printed.contains("header:authorization"), "{printed}");
 
-    let other = busbar_contract::SecretSlot {
+    let other = busbar_contract::dest::SecretSlot {
         target: "body:/auth/token",
         len: 32,
     };

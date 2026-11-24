@@ -15,7 +15,7 @@ const ST_CLOSED: u64 = 0;
 const ST_OPEN: u64 = 1;
 const ST_HALF_OPEN: u64 = 2;
 
-/// Active probe dispatches share an ordering across cells, including pools created mid-probe.
+/// Active probe dispatches share an ordering across cells, including member sets created mid-probe.
 /// A suppression stamps the latest dispatch while holding the cell transition lock.
 static LAST_PROBE: AtomicU64 = AtomicU64::new(0);
 
@@ -194,6 +194,14 @@ pub struct BreakerCell {
     suppressed_since: AtomicU64,
     /// The current suppression includes a stated hard-down. Serialized with FSM transitions.
     reported_hard_down: AtomicBool,
+    /// The current suppression is a NOT-TRUSTED HOLD ([`Self::hold_untrusted`]): the far end was refused at
+    /// its handshake as not the destination configured. Set and cleared only on transitions, under
+    /// `transition_lock`; never read on an admission or an answer.
+    held_untrusted: AtomicBool,
+    /// The hold's OWN count: how many not-trusted holds in a row the current hold is (its cooldown
+    /// escalates on this). Never the fault `streak`: the trip rule never reads it, so a hold is never
+    /// charged as a fault. Zeroed wherever the hold's name is cleared, under `transition_lock`.
+    holds: AtomicU32,
     last_suppression: AtomicU64,
     probe_in_flight: AtomicBool,
     /// Monotonic single-flight probe generation, bumped each time a probe is WON (an Open→HalfOpen
@@ -225,6 +233,8 @@ impl BreakerCell {
             cooldown_until: AtomicU64::new(0),
             suppressed_since: AtomicU64::new(0),
             reported_hard_down: AtomicBool::new(false),
+            held_untrusted: AtomicBool::new(false),
+            holds: AtomicU32::new(0),
             last_suppression: AtomicU64::new(0),
             probe_in_flight: AtomicBool::new(false),
             probe_epoch: AtomicU64::new(0),
@@ -322,8 +332,8 @@ impl BreakerCell {
         self.reported_hard_down.load(Ordering::Acquire)
     }
 
-    /// Carry a live default cell's state, suppression start and active diagnostic into a new pool.
-    /// The new pool starts with zero lifetime counts.
+    /// Carry a live default cell's state, suppression start and active diagnostic into a new member set.
+    /// The new member set starts with zero lifetime counts.
     pub fn inherit_health(&self, default: &BreakerCell) {
         let (snapshot, reported, suppression, since) = {
             let _tx = lock_recover(&default.transition_lock);
@@ -389,6 +399,8 @@ impl BreakerCell {
         };
         self.published_closed_deadline
             .store(u64::MAX, Ordering::Release);
+        self.held_untrusted.store(false, Ordering::Release);
+        self.holds.store(0, Ordering::Relaxed);
         self.reported_hard_down.store(reported, Ordering::Release);
         self.cooldown_until
             .store(snap.cooldown_until, Ordering::Release);
@@ -638,8 +650,25 @@ impl BreakerCell {
         retry_after: Option<u64>,
         max_honored_retry_after_secs: u64,
     ) -> u64 {
-        let streak = self.streak.load(Ordering::Relaxed);
+        self.cooldown_for(
+            self.streak.load(Ordering::Relaxed),
+            now_time,
+            cfg,
+            retry_after,
+            max_honored_retry_after_secs,
+        )
+    }
 
+    /// The escalating cooldown for `streak` suppressions in a row: the fault streak on a fault, the
+    /// hold's own count on a not-trusted hold.
+    fn cooldown_for(
+        &self,
+        streak: u32,
+        now_time: u64,
+        cfg: &BreakerCfg,
+        retry_after: Option<u64>,
+        max_honored_retry_after_secs: u64,
+    ) -> u64 {
         let mut duration = if streak == 0 {
             cfg.base_cooldown_secs
         } else {
@@ -696,6 +725,8 @@ impl BreakerCell {
         // K3 standing ruling: a trip or a failed recovery probe makes this suppression transient,
         // so the active diagnostic no longer reports the stated hard-down.
         self.reported_hard_down.store(false, Ordering::Release);
+        self.held_untrusted.store(false, Ordering::Release);
+        self.holds.store(0, Ordering::Relaxed);
         self.suppress_locked(now_time);
         self.cooldown_until
             .fetch_max(now_time.saturating_add(duration), Ordering::Release);
@@ -725,6 +756,8 @@ impl BreakerCell {
         self.published_closed_deadline
             .store(u64::MAX, Ordering::Release);
         self.reported_hard_down.store(false, Ordering::Release);
+        self.held_untrusted.store(false, Ordering::Release);
+        self.holds.store(0, Ordering::Relaxed);
         self.streak.store(0, Ordering::Release);
 
         lock_recover(&self.outcome_window).clear();
@@ -949,6 +982,8 @@ impl BreakerCell {
         if reported {
             self.reported_hard_down.store(true, Ordering::Release);
         }
+        self.held_untrusted.store(false, Ordering::Release);
+        self.holds.store(0, Ordering::Relaxed);
         let was_closed = self.breaker_state.load(Ordering::Acquire) == ST_CLOSED;
         self.suppress_locked(now_time);
         self.cooldown_until.fetch_max(
@@ -958,5 +993,65 @@ impl BreakerCell {
         self.breaker_state.store(ST_OPEN, Ordering::Release);
         self.probe_in_flight.store(false, Ordering::Release);
         was_closed
+    }
+
+    /// THE NOT-TRUSTED HOLD (PM decision on OWNER RULING 6): the far end was refused at its handshake
+    /// as not the destination configured, at `now_time`. The cell opens for the breaker's own escalating
+    /// cooldown (`cfg`'s base and cap, doubling on the hold's OWN count of holds in a row, never the fault
+    /// streak the trip reads, and jitter; no requested wait), and its
+    /// suppression is named a hold. It is NO FAULT: no error is counted, nothing enters the outcome
+    /// window. It closes itself: once the cooldown ends, one request wins the single-flight probe and
+    /// re-dials; a re-dial that serves recovers the cell as any probe does ([`Self::record_success`],
+    /// [`Self::release_probe_served`]); one refused again holds it again, longer. `true` when this
+    /// placed a fresh hold (the cell was not already held).
+    pub fn hold_untrusted(
+        &self,
+        now_time: u64,
+        cfg: &BreakerCfg,
+        max_honored_retry_after_secs: u64,
+    ) -> bool {
+        let _tx = lock_recover(&self.transition_lock);
+        let fresh = !self.held_untrusted.load(Ordering::Acquire);
+        // The hold escalates on its OWN count, never the fault streak the trip reads (designer 2A L1).
+        let holds = self.holds.load(Ordering::Relaxed);
+        let duration = self.cooldown_for(holds, now_time, cfg, None, max_honored_retry_after_secs);
+        self.holds.store(holds.saturating_add(1), Ordering::Relaxed);
+        self.reported_hard_down.store(false, Ordering::Release);
+        self.suppress_locked(now_time);
+        self.cooldown_until
+            .fetch_max(now_time.saturating_add(duration), Ordering::Release);
+        self.breaker_state.store(ST_OPEN, Ordering::Release);
+        self.probe_in_flight.store(false, Ordering::Release);
+        self.held_untrusted.store(true, Ordering::Release);
+        fresh
+    }
+
+    /// Whether the cell's suppression is a not-trusted hold ([`Self::hold_untrusted`]). Read off the
+    /// request path only: a walk's exhaustion and the admin read.
+    pub fn held_untrusted(&self) -> bool {
+        self.held_untrusted.load(Ordering::Acquire)
+    }
+
+    /// The probe `owned_epoch` won on a cell no breaker policy grades, whose attempt SERVED: a held cell
+    /// is lifted (its far end verified, so the hold closes); any other is released as
+    /// [`Self::release_probe_owned`] releases it.
+    pub fn release_probe_served(&self, owned_epoch: u64) {
+        let _tx = lock_recover(&self.transition_lock);
+        if self.probe_epoch.load(Ordering::Acquire) != owned_epoch {
+            return;
+        }
+        if self.held_untrusted.load(Ordering::Acquire)
+            && self.breaker_state.load(Ordering::Acquire) == ST_HALF_OPEN
+        {
+            self.recover_locked(0);
+            return;
+        }
+        let _ = self.breaker_state.compare_exchange(
+            ST_HALF_OPEN,
+            ST_OPEN,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        self.probe_in_flight.store(false, Ordering::Release);
     }
 }

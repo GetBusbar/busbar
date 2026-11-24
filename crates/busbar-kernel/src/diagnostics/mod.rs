@@ -253,7 +253,7 @@ diagnostics! {
         "Fix or remove the named `plugins.first_party_floors` entry so the floor is a bare MAJOR.MINOR.PATCH version. Until then that first-party plugin is refused on every boot.";
 
     /// A member set mixes upstream protocols; cross-protocol failover translates via the IR and may lose features.
-    CONFIG_MEMBER_SET_HETEROGENEOUS = 3010, Config, Actionable, "config-pool-heterogeneous", "1.6.0", false,
+    CONFIG_MEMBER_SET_HETEROGENEOUS = 3010, Config, Actionable, "config-member-set-heterogeneous", "1.6.0", false,
         "Heterogeneous member set (cross-protocol failover may not preserve all features)",
         "A member set's members span more than one upstream protocol, so cross-protocol failover within the set translates requests and replies via busbar's internal representation (IR) and may not preserve every provider-specific feature. Advisory: the set is valid and serves, but mixed protocols carry a fidelity caveat.",
         "None required if intentional. If a feature is being lost across failover, split the set so each member set is single-protocol, keeping cross-protocol members in a fallback tier rather than the same failover set.";
@@ -1265,6 +1265,7 @@ diagnostics! {
         "Nothing emits this code.";
 
     PLUGIN_ERROR_NUMBER_UNDECLARED in busbar_contract::diagnostic;
+    PLUGIN_SETTLED_HOST_REFUSED in busbar_contract::diagnostic;
 
     /// A group `/usage` read could not derive a bucket's usage from the governance store. Read-path fault.
     GROUP_USAGE_READ_FAILED = 8018, Governance, Actionable, "group-usage-read-failed", "1.6.0", false,
@@ -1411,7 +1412,7 @@ diagnostics! {
         example "<root term>:\n  <members key>:\n    fast: { provider: example-provider }\n  fast: { members: [fast] }",
         detail "<set noun> name 'fast' conflicts with <member noun> name 'fast'; <set nouns> and <member nouns> must have distinct names";
 
-    CONFIG_MEMBER_SET_MEMBERS_INVALID = 3105, Config, Fatal, "config-pool-members-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_MEMBERS_INVALID = 3105, Config, Fatal, "config-member-set-members-invalid", "1.6.0", false,
         "A member set's member list is invalid",
         "A member set has no members, a member written as a mapping names no entry (it writes neither `name` nor the plane's own word for one member), a member's `weight` is 0, a member's `attempt_timeout_ms` is 0 or above the 30-year ceiling, or a member names a registration that is not defined (or whose provider is not). A member set with no routable member answers every request with a misleading 503.",
         "Fix the member the message names under `<root term>.<set>.members:`: name a member registered at the plane's declared member path, use a weight of at least 1 and a positive timeout, or remove the set."
@@ -1419,7 +1420,7 @@ diagnostics! {
         example "<root term>:\n  default:\n    members: [first, secnod]   # typo",
         detail "<set noun> 'default' references unknown <member noun> 'secnod'";
 
-    CONFIG_MEMBER_SET_FAILOVER_INVALID = 3106, Config, Fatal, "config-pool-failover-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_FAILOVER_INVALID = 3106, Config, Fatal, "config-member-set-failover-invalid", "1.6.0", false,
         "A member set's failover block is invalid",
         "`failover.timeout_secs` is 0 (every request would 503 before its first attempt) or above 24 hours, or `failover.exclusions` names something that is not a member of the set (so it benches nothing).",
         "Set `failover.timeout_secs` between 1 and 86400 and list only the set's own members under `failover.exclusions`."
@@ -1427,7 +1428,7 @@ diagnostics! {
         example "<root term>:\n  default:\n    members: [first]\n    failover: { timeout_secs: 0 }",
         detail "<set noun> 'default' failover.timeout_secs must be >= 1; a 0 budget rejects the primary attempt before it runs (every request 503s)";
 
-    CONFIG_MEMBER_SET_ON_EXHAUSTED_INVALID = 3107, Config, Fatal, "config-pool-on-exhausted-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_ON_EXHAUSTED_INVALID = 3107, Config, Fatal, "config-member-set-on-exhausted-invalid", "1.6.0", false,
         "A member set's on_exhausted block is invalid",
         "`on_exhausted` names a fallback member set that does not exist or the set itself, or its `queue.max_ms` is 0 or longer than the set's whole failover budget. Such a setting never engages: the set 503s exactly as if it had no fallback.",
         "Point the `on_exhausted` fallback at a different, defined member set, and keep `queue.max_ms` above 0 and at or below the failover budget (or raise `failover.timeout_secs`)."
@@ -1435,7 +1436,7 @@ diagnostics! {
         example "<root term>:\n  primary:\n    members: [first]\n    on_exhausted: { fallback_<set noun>: backup }   # no such set",
         detail "<set noun> 'primary' on_exhausted references unknown fallback <set noun> 'backup'";
 
-    CONFIG_MEMBER_SET_AFFINITY_INVALID = 3108, Config, Fatal, "config-pool-affinity-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_AFFINITY_INVALID = 3108, Config, Fatal, "config-member-set-affinity-invalid", "1.6.0", false,
         "A member set's affinity header name is invalid",
         "`affinity.header_name` must be a valid, non-empty, ASCII HTTP field-name of at most 64 characters; anything else would silently disable session affinity.",
         "Set `affinity.header_name` to a plain header name such as `x-session-id`, or remove the affinity block."
@@ -1443,7 +1444,7 @@ diagnostics! {
         example "<root term>:\n  default:\n    members: [first]\n    affinity: { mode: header, header_name: \"\" }",
         detail "<set noun> 'default' affinity.header_name must not be empty (an empty HTTP header field-name silently disables session affinity)";
 
-    CONFIG_MEMBER_SET_FALLBACK_CYCLE = 3109, Config, Fatal, "config-pool-fallback-cycle", "1.6.0", false,
+    CONFIG_MEMBER_SET_FALLBACK_CYCLE = 3109, Config, Fatal, "config-member-set-fallback-cycle", "1.6.0", false,
         "Member sets' on_exhausted fallbacks form a cycle",
         "Following the `on_exhausted` fallback from member set to member set leads back to a set already visited. The runtime loop guard would cut the ring on re-entry, so every set in it 503s instead of degrading.",
         "Break the cycle the message prints: point one member set at a set outside the ring, or remove its `on_exhausted`."
@@ -1451,7 +1452,7 @@ diagnostics! {
         example "<root term>:\n  a: { members: [m1], on_exhausted: { fallback_<set noun>: b } }\n  b: { members: [m2], on_exhausted: { fallback_<set noun>: a } }",
         detail "fallback_<set noun> cycle detected: a -> b -> a; on_exhausted fallback chains must not loop — the runtime loop guard terminates a cycle on re-entry, so every <set noun> in the ring 503s instead of degrading. Break the cycle (point one <set noun> at a non-looping <set noun> or remove its on_exhausted)";
 
-    CONFIG_MEMBER_SET_BREAKER_INVALID = 3110, Config, Fatal, "config-pool-breaker-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_BREAKER_INVALID = 3110, Config, Fatal, "config-member-set-breaker-invalid", "1.6.0", false,
         "A member set's circuit-breaker settings are invalid",
         "A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0].",
         "Fix the field the message names under `<root term>.<set>.breaker:`; docs/circuit-breaker.md gives every default."
@@ -1459,7 +1460,7 @@ diagnostics! {
         example "<root term>:\n  default:\n    members: [first]\n    breaker: { base_cooldown_secs: 0 }",
         detail "<set noun> 'default' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off";
 
-    CONFIG_MEMBER_SET_HOOKS_INVALID = 3111, Config, Fatal, "config-pool-hooks-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_HOOKS_INVALID = 3111, Config, Fatal, "config-member-set-hooks-invalid", "1.6.0", false,
         "A member set's hook list is invalid",
         "A member set's `hooks:` list names a hook that is not defined under top-level `hooks:`, names a tap (only a gate can influence routing), or names a built-in ordering strategy this binary was built without.",
         "Define the hook under top-level `hooks:`, use a gate, or name a strategy this build carries (`busbar --help` lists the build's features)."
@@ -1585,7 +1586,7 @@ diagnostics! {
         example "providers:\n  example-provider:\n    protocol: alpah",
         detail "provider 'example-provider' has unknown protocol 'alpah': must be one of: alpha, beta";
 
-    CONFIG_PLANE_MEMBER_SET_INVALID = 3127, Config, Fatal, "config-plane-pool-invalid", "1.6.0", false,
+    CONFIG_PLANE_MEMBER_SET_INVALID = 3127, Config, Fatal, "config-plane-member-set-invalid", "1.6.0", false,
         "A plane section's member set is invalid",
         "A member set in a plane section (at a set path the plane declares) is not one its walk can be built from: under a set key the plane declared, the key holds no map of named sets, a set is no map, writes no `members:` list, has a `member_granted` that is neither true nor false, or a `breaker:` block with a field the breaker does not have; a member's `tier` is neither a word nor an unsigned integer that fits u32; one set name is held by two of the plane's set paths; a set writes a key core does not read and the plane's schema does not state; a set writes `hooks:`, which no section set honours; or a set shares its name with a registration of the section, or a member is another plane's registration or no registration of the section.",
         "Fix the member set the message names: write it under the set path the plane declares as `<name>: { members: [..] }`, name only members registered in the same plane section, give the set its own name, and attach ordering and gating hooks through the section's `hooks:`."
@@ -2034,7 +2035,7 @@ diagnostics! {
     /// An outbound dial was refused (destination guard, plaintext rule or trust store).
     EGRESS_DIAL_REFUSED = 5051, Proxy, BenignRecurring, "egress-dial-refused", "1.6.0", false,
         "An outbound dial was refused",
-        "busbar refused an outbound connection: the destination guard refused the host or an address it answered, plaintext was not admitted to it (verdict `plaintext`: not covered by the instance's `insecure_transport: { accept: plaintext }`, even on loopback), or no trust anchor applies (BUSBAR-3140). The line carries the verdict, the class, the host, the owning plugin and need; it is rate-limited per host and reason, and each refusal writes one `egress.dial_refused` audit record.",
+        "busbar refused an outbound connection: the destination guard refused the host or an address it answered, plaintext was not admitted to it (verdict `plaintext`: not covered by the instance's `insecure_transport: { accept: plaintext }`, even on loopback), or no trust anchor applies (BUSBAR-3140). The line carries the verdict, the class, the host, the owning plugin and need; the line and its `egress.dial_refused` audit record (`dest:<host>:<reason>:suppressed=<n>`) are written at most once a minute per host and reason, within one budget of 1024 BUSBAR-5047 and BUSBAR-5051 records a minute; every repeat held in between is counted and stated on the next as `suppressed=<n>`, and what no host's own record states (the count a host holds once its minute is over, or at shutdown, and the records the budget refused) is written in one `dest:*` summary record with `suppressed=<n>` and `over_budget=<n>`.",
         "For a private registration target, set allow_private on that declared registration. Configured provider reach applies only to its own selected base/token origins. Use TLS and configure its CA under outbound.tls when needed; metadata and strict OPEN_WEB checks remain enforced.";
 
     /// The host's own outbound framer could not render the request before any answer.
@@ -2058,7 +2059,7 @@ diagnostics! {
     /// An outbound TLS handshake failed certificate or key-pin verification.
     EGRESS_TLS_VERIFICATION_FAILED = 5047, Proxy, Actionable, "egress-tls-verification-failed", "1.6.0", false,
         "An outbound TLS connection failed verification",
-        "The far end's certificate did not verify: unknown issuer, wrong host name, expired, or a key that is not the pinned one. The line and the `egress.tls_verification_failed` audit record carry the dialled host, the `outbound.tls.destinations` entries that matched, the fingerprints of the operator anchors in force, and the reason; never the certificate body. Certificate verification is required by default. An instance may explicitly accept `unverified_tls` through a valid `insecure_transport` block (BUSBAR-3162 and BUSBAR-3163); that acceptance applies only to its own connections.",
+        "The far end's certificate or key did not verify: unknown issuer, wrong host name, expired, or a key that is not the pinned one. Each refused handshake writes this line and exactly one durable `egress.tls_verification_failed` audit record, whose resource is `dest:<host:port>:trigger=<word>:matched=<entries>:anchors=<fingerprints>:suppressed=<n>`: the dialled host, the trigger (`pin_mismatch`, `name_mismatch`, `unknown_issuer` or `other`), the `outbound.tls.destinations` entries that matched (`-` for none), the fingerprints of the operator anchors in force (`roots` for none), and the repeats held since the previous record. The line carries the same fields and the reason (at most 256 characters, control and bidi characters escaped). Both are limited to one a minute per host and trigger, and every BUSBAR-5047 and BUSBAR-5051 record together to one budget of 1024 a minute; every repeat held is counted and stated on its host's next record as `suppressed=<n>`, and what no host's own record states (the count a host holds once its minute is over, or at shutdown, and the records the budget refused) is written in one `dest:*` summary record with `suppressed=<n>` and `over_budget=<n>`. Neither carries the certificate body, the peer's key or any part of the caller's request. A protocol fault, a dropped connection or an alert from the far end writes neither. Certificate verification is required by default. An instance may explicitly accept `unverified_tls` through a valid `insecure_transport` block (BUSBAR-3162 and BUSBAR-3163); that acceptance applies only to its own connections.",
         "List the CA that issued the server's certificate under `outbound.tls.destinations` for that host (or `trust_anchors` for a corporate root), fix the server's certificate, or update the pin.";
 
     /// A process that owned an unpublished first start could not retire its writer on exit; the next start waits the stall window.
@@ -2112,11 +2113,11 @@ diagnostics! {
     /// The store still holds per-unit custody a pre-release 1.6.0 build left unsettled; the boot refuses.
     STORE_PRERELEASE_CUSTODY = 9029, Boot, Fatal, "store-prerelease-custody", "1.6.0", false,
         "Store holds unsettled spend from a pre-release 1.6.0 build (boot refuses to start)",
-        "At boot the store holds per-unit custody records that only a pre-release 1.6.0 build writes: unit checkpoints of governed requests whose spend was never settled (busbar.unitcp.v1), or recovery records of usage, metering or an admin correction whose ledger write was never decided (busbar.recover1). This release commits spend in the audit log's group commit and cannot read or settle those records, and dropping them would lose billed counts, so the boot REFUSES to start. A 1.5.5 store holds none of them, and pre-release stores are not supported. Settled history does not trip this check: a removed checkpoint, a recovery record whose ledger receipt is present, and the ledger's receipts themselves.",
+        "At boot the store holds per-unit custody records that only a pre-release 1.6.0 build writes: unit checkpoints of governed requests whose spend was never settled (busbar.unitcp.v1), recovery records of usage, metering or an admin correction whose ledger write was never decided (busbar.recover1), or fleet cap records (busbar.fleetcap1). A pre-release fleet cap record (stored before record version 3) refuses boot the same way. This release commits spend in the audit log's group commit and cannot read or settle those records, and dropping them would lose billed counts, so the boot REFUSES to start. A 1.5.5 store holds none of them, and pre-release stores are not supported. Settled history does not trip this check: a removed checkpoint, a recovery record whose ledger receipt is present, and the ledger's receipts themselves.",
         "Start this release on a fresh store. To keep the store's spend instead, start the pre-release build that wrote it, let it settle its units (resolving any operation it reports as awaiting a verdict) and stop it gracefully, then start this release. This is a deliberate boot refusal, not a crash."
-        => store_prerelease_custody(count, namespace) "this store was written by a pre-release 1.6.0 build and holds {count} unsettled units in {namespace}; pre-release stores are not supported: start from a fresh store, or start the build that wrote it, let it settle and stop it gracefully, then start this release",
+        => store_prerelease_custody(count, namespace) "this store was written by a pre-release 1.6.0 build and holds {count} unsettled records in {namespace}; pre-release stores are not supported: start from a fresh store, or start the build that wrote it, let it settle and stop it gracefully, then start this release",
         example "busbar --config /etc/busbar/config.yaml",
-        detail "this store was written by a pre-release 1.6.0 build and holds 3 unsettled units in busbar.unitcp.v1; pre-release stores are not supported: start from a fresh store, or start the build that wrote it, let it settle and stop it gracefully, then start this release";
+        detail "this store was written by a pre-release 1.6.0 build and holds 3 unsettled records in busbar.unitcp.v1; pre-release stores are not supported: start from a fresh store, or start the build that wrote it, let it settle and stop it gracefully, then start this release";
 
     /// Readiness reason: governance is configured but no durability journal serves it.
     READINESS_DURABILITY_ABSENT = 1015, Durability, Actionable, "readiness-durability-absent", "1.6.0", false,
@@ -2148,6 +2149,25 @@ diagnostics! {
         "A unit checkpoint flush batch was refused whole; smaller batches were used",
         "The settlement flusher writes finished and running governed units, and the recovery records that settle them, to the store in batches, one write per batch. The store refused a whole batch with no effect (for example a candidate above its size limit) while this writer still held its authority, so the flusher halved the batch size for the rest of that batch of up to 128 items and retried each half. Nothing is lost or written twice. The b field is the batch size it ended with. Logged at most once per batch.",
         "None if it is rare. If it repeats on every flush, the store's per-write limit is below the flusher's batch of 128 items: raise the store's candidate size limit, or expect settlement to take more round trips.";
+
+    /// A fleet cap bucket refuses admissions until the window ends: its stored record is pre-release, or its unit
+    /// list is invalid (a unit named twice or an impossible unit name).
+    FLEET_CAP_BUCKET_REFUSED = 8032, Governance, Actionable, "fleet-cap-bucket-refused", "1.6.0", false,
+        "A fleet cap bucket is refused for this window (pre-release record or invalid unit list)",
+        "Admissions on this fleet cap bucket are REFUSED until the window ends; the cap is never skipped. Either its stored record was written by a pre-release 1.6.0 build and this release cannot read it (the same pre-release store BUSBAR-9029 describes), or the cap's unit list is invalid: it names a unit twice or names an impossible unit name (Error::UnitList). The refusal is reported once per bucket and window; no spend is dropped and none is charged twice.",
+        "For a pre-release record, follow the remedy of BUSBAR-9029: start this release on a fresh store, or start the pre-release build that wrote the store, let it settle its units and stop it gracefully, then start this release. For an invalid unit list, correct the fleet cap's unit list in the configuration (list each unit once, using real unit names) and reload; admissions on the bucket resume when the window ends or the cap is corrected.";
+
+    /// A ledger total read below zero: treated as zero and repaired once by a signed correction row.
+    LEDGER_TOTAL_BELOW_ZERO = 8033, Governance, Actionable, "ledger-total-below-zero", "1.6.0", false,
+        "A ledger total read below zero",
+        "A ledger total, the frozen base plus every node's signed rows plus the corrections, was read below zero. The reading is treated as zero, and the total is repaired ONCE by a signed correction row (reason \"below-zero repair\") written on the cold tick. It is reported once per cell and window with the bucket and the deficit (b is the bucket, d the amount below zero).",
+        "Nothing to do: the repair is already made. The audit row of the below-zero repair correction records the bucket, the window and the deficit; read it there. If it repeats for the same bucket after a restart, keep the store and the log lines as evidence.";
+
+    /// A money step at a unit's end answered an error; its money was not carried and the step is retried.
+    MONEY_RESULT_REFUSED = 8034, Governance, Actionable, "money-result-refused", "1.6.0", false,
+        "A money step at a unit's end was refused and its money was not carried",
+        "A money step at the end of a governed unit (a native ordinary terminal transfer, a startup-cancel refund or a boot flush) answered an error. Its money was NOT carried: nothing was charged or refunded by that step, the unit stays installed and the step is retried. Every refusal is counted in busbar_money_results_refused_total{site}, labelled by the site that made the step, and the log line names the site and the unit.",
+        "The log line names the site and the unit. A single refusal is retried and needs no action. A sustained rate of busbar_money_results_refused_total means the store or the ledger refuses the write: see the store's own diagnostics.";
 
     /// A writer that never retired was closed, but its shutdown.drain_incomplete record could not be queued.
     SHUTDOWN_DRAIN_INCOMPLETE_UNRECORDED = 9021, Boot, Actionable, "shutdown-drain-incomplete-unrecorded", "1.6.0", false,
@@ -2185,11 +2205,11 @@ diagnostics! {
         "RETIRED. Nothing emits this code: the restore quarantine and its --restore-quarantine flag were removed.",
         "Nothing emits this code.";
 
-    /// A retired 1.5.x launch environment variable is set; 1.6 ignores it.
+    /// A retired 1.5.x launch environment variable is set; 1.6 converts it, as the line says.
     RETIRED_ENV_VAR_IGNORED = 3029, Config, Actionable, "retired-env-var-ignored", "1.6.0", false,
         "A retired launch environment variable is set (converted or ignored)",
-        "busbar 1.6 retired the launch variables BUSBAR_PROVIDERS, BUSBAR_WORKER_THREADS, TOKIO_WORKER_THREADS, BUSBAR_UPSTREAM_HTTP1_ONLY and BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE. None refuses a start: each one set is said once, never echoing its value. BUSBAR_PROVIDERS is read as the providers catalog path, as 1.5.5 read it, unless --providers names one; the two upstream variables are applied over their configuration keys, as 1.5.5 applied them; the two worker variables are ignored: the data-plane worker count is `advanced.worker_threads` when the configuration states it, else one per CPU core the process may use. Emitted pre-tracing, to stderr, at boot and by --validate.",
-        "Move the value into config.yaml where a key exists (`providers_file:`, the upstream keys), validate, then remove the variable from the launcher.";
+        "busbar 1.6 retired the launch variables BUSBAR_PROVIDERS, BUSBAR_WORKER_THREADS, TOKIO_WORKER_THREADS, BUSBAR_UPSTREAM_HTTP1_ONLY and BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE. None refuses a start: each one set is said once, never echoing its value. BUSBAR_PROVIDERS is read as the providers catalog path, as 1.5.5 read it, unless --providers names one; the two upstream variables are applied over their configuration keys, as 1.5.5 applied them; the two worker variables choose the data-plane worker count around `advanced.worker_threads`, as 1.5.5 ordered them (BUSBAR_WORKER_THREADS wins over the key, TOKIO_WORKER_THREADS stands in for an unset key), and one that is not a positive integer is not read. Emitted pre-tracing, to stderr, at boot and by --validate.",
+        "Move the value into config.yaml where a key exists (`providers_file:`, the upstream keys, `advanced.worker_threads`), validate, then remove the variable from the launcher.";
 }
 
 /// The page text (template + example) of every templated code the host knows: the catalog's own
@@ -2320,6 +2340,52 @@ pub const ERROR_DOCS_BASE: &str = "https://getbusbar.com/docs/1.6/errors/";
 pub fn coded(diag: &Diagnostic, detail: impl std::fmt::Display) -> String {
     let banner = diag.banner();
     format!("{banner}: {detail}. See {ERROR_DOCS_BASE}{banner}")
+}
+
+/// THE ONE BOUNDING of words a far end can shape (a refused handshake's rustls words echo the names
+/// its certificate presents) before a line, a record or `/stats` carries them: at most 256
+/// characters, every control character (a newline, a carriage return, an escape) and every bidi or
+/// other invisible format character or line break (U+061C, U+200B to U+200F, U+2028 and U+2029 the line
+/// and paragraph separators, U+202A to U+202E, U+2060 to U+2069, U+FEFF: a certificate name could
+/// reorder, hide or break an operator's log line) written escaped
+/// (`\n`, `\u{1b}`, `\u{202e}`), never raw. An escape that would cross the bound is left out whole. Used by the
+/// connector's BUSBAR-5047 line and the kernel's `upstream_untrusted` line and `/stats` reason alike.
+#[cold]
+#[must_use]
+pub fn bounded_words(words: &str) -> String {
+    const MOST: usize = 256;
+    let mut out = String::with_capacity(words.len().min(MOST));
+    let mut count = 0;
+    for c in words.chars() {
+        if c.is_control() || format_char(c) {
+            let escaped: String = c.escape_default().collect();
+            let n = escaped.chars().count();
+            if count + n > MOST {
+                break;
+            }
+            out.push_str(&escaped);
+            count += n;
+        } else {
+            if count >= MOST {
+                break;
+            }
+            out.push(c);
+            count += 1;
+        }
+    }
+    out
+}
+
+/// A bidi control, an invisible format character or a Unicode line or paragraph separator ([`bounded_words`] writes it escaped).
+const fn format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+    )
 }
 
 /// `warn!` carrying the `diag = "BUSBAR-NNNN"` field. First arg is the [`Diagnostic`] const.

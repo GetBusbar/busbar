@@ -38,7 +38,6 @@ const ENTRIES: &[(&str, usize, usize, usize, &str)] = &[
     ("crates/busbar-kernel/src/store", 0, 2, 0, "0/<=3/0"),
     ("crates/busbar-kernel/src/ratelimit.rs", 0, 2, 0, "0/<=2/0"),
     ("crates/busbar-kernel/src/hooks", 0, 1, 0, "0/0/0"),
-    ("crates/busbar-kernel/src/timing", 0, 10, 0, "0/<=2/0"),
     // Auth, governance, audit: 1.5.5 had no per-request hop (one spawn_blocking only for an
     // auth plugin), governance maps sharded, no audit line on the data path.
     ("crates/busbar-kernel/src/auth", 1, 19, 12, "<=1/<=5/<=2"),

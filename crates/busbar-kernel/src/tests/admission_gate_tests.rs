@@ -2,99 +2,135 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The admission gate's stated policy ([`super::AdmissionGate`]), checked step by step rather than
-//! by timing: admissions share it, and once a publication is waiting no new admission enters
-//! before the publication has had it.
+//! by timing: admissions never wait on each other, a publication never waits for an admission, a
+//! decision a publication overlapped is not taken as it stands, and none begins while a
+//! publication's section is open.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::AdmissionGate;
 
 #[test]
-fn admissions_hold_the_gate_side_by_side() {
+fn admissions_decide_side_by_side() {
     let gate = AdmissionGate::default();
-    let held = gate.shared();
+    let at = gate.begin();
     std::thread::scope(|scope| {
         scope
-            .spawn(|| drop(gate.shared()))
+            .spawn(|| {
+                let other = gate.begin();
+                assert!(gate.unchanged(other));
+            })
             .join()
-            .expect("a second admission enters while the first is deciding");
+            .expect("a second admission decides while the first is deciding");
     });
-    drop(held);
+    assert!(gate.unchanged(at), "an admission does not disturb another");
 }
 
 #[test]
-fn a_waiting_publication_enters_before_any_admission_that_arrives_after_it() {
+fn a_publication_never_waits_for_an_admission_and_the_overlapped_decision_does_not_stand() {
     let gate = AdmissionGate::default();
-    // The order each party entered the gate in, from 1.
-    let order = AtomicU64::new(0);
-    let publication_at = AtomicU64::new(0);
-    let late_admission_at = AtomicU64::new(0);
-
-    let inside = gate.shared();
+    let deciding = gate.begin();
+    // The publication's section opens and ends while the admission is still deciding.
     std::thread::scope(|scope| {
-        let (gate, order) = (&gate, &order);
-        let (publication_at, late_admission_at) = (&publication_at, &late_admission_at);
-        let publication = scope.spawn(move || {
-            let held = gate.exclusive();
-            publication_at.store(order.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-            drop(held);
-        });
-        // The publication is waiting once it has raised `waiting` (it holds `turn` and is asking
-        // for the gate the admission above still holds).
-        while !gate.waiting.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
-        let late = scope.spawn(move || {
-            let held = gate.shared();
-            late_admission_at.store(order.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-            drop(held);
-        });
-        // However long the late admission is given, it does not get in ahead of the publication.
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(
-            late_admission_at.load(Ordering::SeqCst),
-            0,
-            "an admission arriving after a waiting publication entered before it"
-        );
-        assert_eq!(publication_at.load(Ordering::SeqCst), 0);
-        // The admission already deciding finishes; the publication enters, then the late one.
-        drop(inside);
-        publication.join().expect("the publication completes");
-        late.join().expect("the late admission completes");
+        scope
+            .spawn(|| drop(gate.publishing()))
+            .join()
+            .expect("the publication completes while an admission decides");
     });
-    assert_eq!(publication_at.load(Ordering::SeqCst), 1);
-    assert_eq!(late_admission_at.load(Ordering::SeqCst), 2);
-    assert!(!gate.waiting.load(Ordering::SeqCst), "nothing waits after");
+    assert!(
+        !gate.unchanged(deciding),
+        "a decision a publication overlapped stands as it was taken"
+    );
+    let after = gate.begin();
+    assert!(
+        gate.unchanged(after),
+        "a decision after the publication stands"
+    );
 }
 
 #[test]
-fn a_panic_inside_a_publication_leaves_the_gate_usable() {
+fn no_admission_begins_while_a_publication_section_is_open() {
     let gate = AdmissionGate::default();
+    let began = AtomicBool::new(false);
+    let section = gate.publishing();
+    assert!(gate.open());
+    std::thread::scope(|scope| {
+        let (gate, began) = (&gate, &began);
+        let late = scope.spawn(move || {
+            let at = gate.begin();
+            began.store(true, Ordering::SeqCst);
+            at
+        });
+        // However long the late admission is given, it does not begin inside the section.
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !began.load(Ordering::SeqCst),
+            "an admission began inside a publication's section"
+        );
+        drop(section);
+        let at = late
+            .join()
+            .expect("the late admission begins once the section ends");
+        assert!(
+            gate.unchanged(at),
+            "it decides under the published generation"
+        );
+    });
+    assert!(!gate.open(), "nothing is open after");
+}
+
+#[test]
+fn a_panic_inside_a_publication_ends_its_section() {
+    let gate = AdmissionGate::default();
+    let before = gate.begin();
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _held = gate.exclusive();
+        let _held = gate.publishing();
         panic!("injected inside the exclusive section");
     }));
     assert!(panicked.is_err());
-    assert!(!gate.waiting.load(Ordering::SeqCst));
-    drop(gate.shared());
-    drop(gate.exclusive());
+    assert!(!gate.open());
+    assert!(
+        !gate.unchanged(before),
+        "a decision the panicked section overlapped does not stand"
+    );
+    let at = gate.begin();
+    assert!(gate.unchanged(at));
+    drop(gate.publishing());
 }
 
-/// The exclusive section holds every admission on every core, so it calls no plugin and waits for
-/// no store: a plugin crossing or a store round trip tallied inside it panics in a test build,
-/// naming the section, and is recorded. The same work outside it, or beside an admission's shared
-/// hold, is not refused. (The served test drives a full config publish and a revocation publish
-/// under the same guard: `admin_authority_changes`.)
+/// A writer section that is not a publication (the selected-policy rate reservation and commit)
+/// excludes publications only: an admission neither waits for it nor is judged again for it.
+#[test]
+fn a_rate_reservation_section_neither_delays_nor_invalidates_an_admission() {
+    let gate = AdmissionGate::default();
+    let before = gate.begin();
+    let held = gate.exclusive();
+    assert!(!gate.open(), "a reservation opens no publication section");
+    let during = gate.begin();
+    assert!(gate.unchanged(before) && gate.unchanged(during));
+    drop(held);
+    assert!(gate.unchanged(before));
+}
+
+/// The exclusive section delays every admission arriving on every core, so it calls no plugin and
+/// waits for no store: a plugin crossing or a store round trip tallied inside it panics in a test
+/// build, naming the section, and is recorded. The same work outside it, or during an admission's
+/// decision, is not refused. (The served test drives a full config publish and a revocation
+/// publish under the same guard: `admin_authority_changes`.)
 #[test]
 fn a_plugin_call_or_a_store_round_trip_inside_the_exclusive_section_panics() {
     use busbar_contract::work_count::{quiet_breaches, tally, Work};
     let gate = AdmissionGate::default();
     let work = [Work::Crossing, Work::CrossingOf(1), Work::StoreRoundTrip];
     let before = quiet_breaches().len();
-    for each in work {
+    for (publication, each) in [false, true].into_iter().flat_map(|p| work.map(|w| (p, w))) {
         let breached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _held = gate.exclusive();
+            let _held = if publication {
+                gate.publishing()
+            } else {
+                gate.exclusive()
+            };
             tally(each);
         }))
         .expect_err("a plugin crossing or store round trip inside the exclusive section panics");
@@ -103,28 +139,33 @@ fn a_plugin_call_or_a_store_round_trip_inside_the_exclusive_section_panics() {
             .map(String::as_str)
             .unwrap_or_default();
         assert!(
-            message.contains(super::PUBLICATION_SECTION),
-            "the panic names the section: {message}"
+            message.contains(if publication {
+                super::PUBLICATION_SECTION
+            } else {
+                super::RESERVATION_SECTION
+            }),
+            "the panic names its section: {message}"
         );
-        assert!(!gate.waiting.load(Ordering::SeqCst), "the gate is released");
+        assert!(!gate.open(), "the section is ended");
     }
     assert_eq!(
         quiet_breaches().len() - before,
-        work.len(),
+        2 * work.len(),
         "each breach is recorded"
     );
     for each in work {
         tally(each);
-        let _admitting = gate.shared();
+        let at = gate.begin();
         tally(each);
+        assert!(gate.unchanged(at));
     }
     drop(gate.exclusive());
 }
 
-/// Every function that holds the gate exclusively (`AdmissionGate::exclusive`, reachable only from
-/// `state.rs` and `state/`) is synchronous, and between taking the hold and dropping it awaits
-/// nothing, starts no async block and blocks on no future or channel: a later `await` in a
-/// publication's exclusive section fails here, not in production as every admission stalling.
+/// Every function that holds the gate exclusively (`AdmissionGate::exclusive` or `publishing`,
+/// reachable only from `state.rs` and `state/`) is synchronous, and between taking the hold and
+/// dropping it awaits nothing, starts no async block and blocks on no future or channel: a later
+/// `await` in a writer's exclusive section fails here, not in production as admissions stalling.
 #[test]
 fn every_exclusive_hold_is_synchronous_and_awaits_or_blocks_on_nothing() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -231,12 +272,13 @@ impl<'ast> syn::visit::Visit<'ast> for ExclusiveHolds<'_> {
     }
 }
 
-/// Whether `stmt` calls `.exclusive()` (the admission gate's only exclusive entry).
+/// Whether `stmt` calls `.exclusive()` or `.publishing()` (the admission gate's exclusive entries).
 fn takes_exclusive(stmt: &syn::Stmt) -> bool {
     struct Find(bool);
     impl<'ast> syn::visit::Visit<'ast> for Find {
         fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
-            self.0 |= node.method == "exclusive" && node.args.is_empty();
+            self.0 |=
+                (node.method == "exclusive" || node.method == "publishing") && node.args.is_empty();
             syn::visit::visit_expr_method_call(self, node);
         }
     }
@@ -294,5 +336,255 @@ impl<'ast> syn::visit::Visit<'ast> for Forbidden {
             }
         }
         syn::visit::visit_expr_call(self, node);
+    }
+}
+
+const NO_SHARED_LOCK_CHILD: &str = "BUSBAR_ADMISSION_NO_SHARED_LOCK_CHILD";
+const NO_SHARED_LOCK_WITNESS: &str = "admission shared-lock count fixture completed";
+/// Admissions measured.
+const MEASURED: u64 = 1_000;
+
+/// The admission gate (`AppHandle::admit_current`, once per request on every route class) takes
+/// no lock another core takes: around a decision that reads nothing shared, the shared-lock count
+/// (`Work::SharedLock`) it adds per request is 0, admitted or refused stale. (A real decision
+// adds what it reads: see the role-binding key table test below.) The counters are
+/// process-wide, so the count runs alone in its own child.
+#[test]
+fn an_admission_takes_no_shared_lock() {
+    use busbar_contract::work_count::Tally;
+    use std::sync::Arc;
+    if std::env::var_os(NO_SHARED_LOCK_CHILD).is_none() {
+        let current = std::thread::current();
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", current.name().expect("test name"), "--nocapture"])
+            .env(NO_SHARED_LOCK_CHILD, "1")
+            .output()
+            .expect("run the shared-lock count in its own process");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains(NO_SHARED_LOCK_WITNESS),
+            "shared-lock count fixture failed: {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+    let app = crate::inbound::native::tests::app();
+    let live = crate::state::AppHandle::new(Arc::clone(&app));
+    let replaced = Arc::new((*app).clone());
+    let before = Tally::now();
+    for id in 1..=MEASURED {
+        let invocation = crate::state::InvocationId::from_request_id(
+            std::num::NonZeroU64::new(id).expect("ids start at 1"),
+        );
+        live.admit_current(&app, invocation, |_| Ok::<(), ()>(()))
+            .unwrap_or_else(|_| panic!("admitted under the serving generation"));
+        assert!(
+            live.admit_current(&replaced, invocation, |_| Ok::<(), ()>(()))
+                .is_err(),
+            "a generation that never served is refused"
+        );
+    }
+    let took = Tally::now().since(before).shared_locks;
+    println!(
+        "WORK-COUNT section=admission shared_locks_per_request={}",
+        took / MEASURED
+    );
+    assert_eq!(
+        took, 0,
+        "{took} shared-lock takes over {MEASURED} admitted and {MEASURED} stale admissions: the \
+         admission takes a lock another core holds"
+    );
+    println!("{NO_SHARED_LOCK_WITNESS}");
+}
+
+const OVERLAP_CHILD: &str = "BUSBAR_ADMISSION_OVERLAPPED_DECISION_CHILD";
+const OVERLAP_WITNESS: &str = "admission overlapped decision fixture completed";
+
+/// A decision a publication overlaps is not taken as it stands: here the publication lands from
+/// inside `authorize` itself (with a lock gate this deadlocks; with the sequence it completes), so
+/// `authorize` answered from the generation being replaced. The admission is judged again and,
+/// holding the replaced generation, refused stale, never admitted on what it read; the next
+/// admission under the published generation is admitted.
+#[test]
+fn a_decision_a_publication_overlaps_is_judged_again_and_refused_stale() {
+    use crate::state::{AdmissionRefusal, AppHandle, InvocationId};
+    use std::sync::Arc;
+    if std::env::var_os(OVERLAP_CHILD).is_none() {
+        let current = std::thread::current();
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", current.name().expect("test name"), "--nocapture"])
+            .env(OVERLAP_CHILD, "1")
+            .output()
+            .expect("run the overlapped decision in its own process");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains(OVERLAP_WITNESS),
+            "overlapped decision fixture failed: {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+    let invocation =
+        |id| InvocationId::from_request_id(std::num::NonZeroU64::new(id).expect("ids start at 1"));
+    let first = crate::inbound::native::tests::app();
+    let live = AppHandle::new(Arc::clone(&first));
+    let next = Arc::new((*first).clone());
+    let mut decisions = 0;
+    let mut publish = Some(Arc::clone(&next));
+    let overlapped = live.admit_current(&first, invocation(1), |_| {
+        decisions += 1;
+        if let Some(next) = publish.take() {
+            live.swap_with_commit(next, None, Some(1), || Ok(None), &mut false)
+                .unwrap_or_else(|why| panic!("the overlapping publication lands: {why}"));
+        }
+        Ok::<(), ()>(())
+    });
+    assert!(
+        matches!(overlapped, Err(AdmissionRefusal::StaleGeneration)),
+        "a decision a publication overlapped was admitted on the replaced generation"
+    );
+    assert_eq!(
+        decisions, 1,
+        "judged again from the generation check, which refuses it"
+    );
+    assert!(Arc::ptr_eq(&live.load(), &next));
+    live.admit_current(&next, invocation(2), |_| Ok::<(), ()>(()))
+        .unwrap_or_else(|_| panic!("admitted under the published generation"));
+    println!("{OVERLAP_WITNESS}");
+}
+
+/// Run the calling test alone in its own child process (the work counters are process-wide):
+/// `true` in the child, which runs the body and prints `witness`; in the parent, runs the child,
+/// requires it to pass and print `witness`, and answers `false`.
+fn in_own_process(child: &str, witness: &str) -> bool {
+    if std::env::var_os(child).is_some() {
+        return true;
+    }
+    let current = std::thread::current();
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", current.name().expect("test name"), "--nocapture"])
+        .env(child, "1")
+        .output()
+        .expect("run the fixture in its own process");
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains(witness),
+        "fixture failed: {}\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    false
+}
+
+/// The shared-lock takes of one admission with a real decision: the role-binding key the
+/// principal is admitted as (`App::bound_key`, what `governed_key` asks for every principal a
+/// role binding grants). Today the generation's key table takes its read lock once per call
+/// (`state/bound_keys.rs`): 1 per admission, so the admission is not yet "a lock no other core
+/// holds". ONCE row: "bound_keys read lock per admission: 1 shared RMW -> 0" (the next target;
+/// this bound only goes down, to 0 when the table is read without a lock).
+#[test]
+fn an_admission_with_a_role_binding_key_takes_at_most_the_key_table_read() {
+    use busbar_contract::work_count::Tally;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    const CHILD: &str = "BUSBAR_ADMISSION_KEY_TABLE_LOCK_CHILD";
+    const WITNESS: &str = "admission key table lock fixture completed";
+    if !in_own_process(CHILD, WITNESS) {
+        return;
+    }
+    let mut app = (*crate::inbound::native::tests::app()).clone();
+    app.rebind(BTreeMap::from([(
+        crate::auth::native_chain::ANONYMOUS.into(),
+        BTreeMap::from([(
+            crate::config::auth::UNGOVERNED_ROLE.into(),
+            crate::config::RoleBindingCfg {
+                group: Some("g".into()),
+                admin_scope: None,
+                verbs: None,
+                plane_grants: BTreeMap::new(),
+            },
+        )]),
+    )]));
+    let app = Arc::new(app);
+    let live = crate::state::AppHandle::new(Arc::clone(&app));
+    let decide = |app: &crate::state::App| {
+        app.bound_key(
+            crate::auth::native_chain::ANONYMOUS,
+            "anonymous",
+            std::iter::empty::<&str>,
+        )
+        .map(|_| ())
+        .ok_or("the generation's bindings bind the anonymous principal")
+    };
+    let invocation = |id| {
+        crate::state::InvocationId::from_request_id(
+            std::num::NonZeroU64::new(id).expect("ids start at 1"),
+        )
+    };
+    // The first sight binds the key (the table's write lock, once per principal per generation).
+    live.admit_current(&app, invocation(1), decide)
+        .unwrap_or_else(|_| panic!("admitted under the serving generation"));
+    let before = Tally::now();
+    for id in 2..=MEASURED + 1 {
+        live.admit_current(&app, invocation(id), decide)
+            .unwrap_or_else(|_| panic!("admitted under the serving generation"));
+    }
+    let took = Tally::now().since(before).shared_locks;
+    println!(
+        "WORK-COUNT section=admission bound_key_shared_locks_per_request={}",
+        took / MEASURED
+    );
+    assert!(
+        took <= MEASURED,
+        "{took} shared-lock takes over {MEASURED} admissions with a role-binding key: more than \
+         the key table's one read each"
+    );
+    println!("{WITNESS}");
+}
+
+/// ADMIT-SNAPSHOT binding 2: a decision pass may be discarded and run again, so `authorize`
+/// only reads. A test build enforces it as it does for the publication section: `authorize` runs
+/// inside a quiet section (`busbar_contract::work_count::quiet`), so a plugin crossing or a store
+/// round trip inside it panics, naming the admission's decision, and the same work outside it does
+/// not.
+#[test]
+fn a_plugin_call_or_a_store_round_trip_inside_authorize_panics() {
+    use busbar_contract::work_count::{tally, Work};
+    use std::sync::Arc;
+    let app = crate::inbound::native::tests::app();
+    let live = crate::state::AppHandle::new(Arc::clone(&app));
+    let work = [Work::Crossing, Work::CrossingOf(1), Work::StoreRoundTrip];
+    for (id, each) in (1..).zip(work) {
+        let invocation = crate::state::InvocationId::from_request_id(
+            std::num::NonZeroU64::new(id).expect("ids start at 1"),
+        );
+        let breached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = live.admit_current(&app, invocation, |_| {
+                tally(each);
+                Ok::<(), ()>(())
+            });
+        }))
+        .expect_err("a plugin crossing or store round trip inside authorize panics");
+        let message = breached
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .unwrap_or_default();
+        assert!(
+            message.contains("admit_current"),
+            "the panic names the admission's decision: {message}"
+        );
+    }
+    for (id, each) in (10..).zip(work) {
+        tally(each);
+        let invocation = crate::state::InvocationId::from_request_id(
+            std::num::NonZeroU64::new(id).expect("ids start at 1"),
+        );
+        live.admit_current(&app, invocation, |_| Ok::<(), ()>(()))
+            .unwrap_or_else(|_| panic!("admitted under the serving generation"));
+        tally(each);
     }
 }

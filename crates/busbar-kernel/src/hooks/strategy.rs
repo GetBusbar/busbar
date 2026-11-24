@@ -24,10 +24,10 @@ pub enum StrategyRefused<'w> {
     Several(&'w str),
 }
 
-/// The operator noun for a member set's ordering strategy in the refusal words. Frozen 1.5.5 customer text the
-/// shadow-oracle golden pins byte-for-byte; the one place it is spelled, pending its move to frozen-text data
-/// (PM R2).
-const FROZEN_STRATEGY_NOUN: &str = "ranking strategy";
+// `FROZEN_STRATEGY_NOUN`: the operator noun for a member set's ordering strategy in the refusal words,
+// frozen 1.5.5 customer text the shadow-oracle golden pins byte for byte. Spelled once, in the kernel's
+// frozen-text home (G10, PM R2); config validation's on_error refusals read it from here.
+include!("../frozen_customer_text.rs");
 
 impl StrategyRefused<'_> {
     /// The refusal words with `noun` naming the member set's ordering strategy.

@@ -33,12 +33,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use busbar_contract::{
+    count::COUNT_SCALE,
     persistence::{
         Address, Candidate, Decision, ExpectedValue, Failure, Mutation, NamespaceId, Predicate,
         PreparedCandidate, CANDIDATE_VERSION,
     },
     records::{correction, LaneTokens, RecordStoreError, RecordStoreResult, UsageLedger},
-    Secret, COUNT_SCALE,
+    Secret,
 };
 
 use crate::persistence::{commit::SubmitResult, facade::CoreStore, keys, partition};

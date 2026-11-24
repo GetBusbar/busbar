@@ -230,46 +230,117 @@ async fn far_end(reply: String) -> (String, tokio::task::JoinHandle<()>) {
 /// close`). The sections that count connects use it, so a request that can reuse a live connection
 /// is seen to.
 async fn far_end_keep_alive(reply: String) -> (String, tokio::task::JoinHandle<()>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (url, task, _) = far_end_keep_alive_over(reply, None).await;
+    (url, task)
+}
+
+/// [`far_end_keep_alive`], over TLS when `acceptor` is given (the url is then `https://`). Also
+/// returns the `authorization` header of the latest request it served, so a test can see which
+/// credential reached the upstream.
+async fn far_end_keep_alive_over(
+    reply: String,
+    acceptor: Option<tokio_rustls::TlsAcceptor>,
+) -> (
+    String,
+    tokio::task::JoinHandle<()>,
+    Arc<std::sync::Mutex<String>>,
+) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind the loopback far end");
-    let url = format!("http://{}", listener.local_addr().expect("its address"));
+    let scheme = if acceptor.is_some() { "https" } else { "http" };
+    let url = format!("{scheme}://{}", listener.local_addr().expect("its address"));
     let reply: Arc<str> = reply.into();
+    let seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let latest = Arc::clone(&seen);
     let task = tokio::spawn(async move {
         loop {
-            let Ok((mut conn, _)) = listener.accept().await else {
+            let Ok((conn, _)) = listener.accept().await else {
                 return;
             };
             let reply = Arc::clone(&reply);
+            let seen = Arc::clone(&seen);
+            let acceptor = acceptor.clone();
             tokio::spawn(async move {
-                loop {
-                    let mut head = Vec::new();
-                    let mut byte = [0u8; 1];
-                    while !head.ends_with(b"\r\n\r\n") {
-                        if conn.read(&mut byte).await.unwrap_or(0) == 0 {
-                            return;
-                        }
-                        head.push(byte[0]);
-                    }
-                    let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
-                    let length = text
-                        .lines()
-                        .find_map(|line| line.strip_prefix("content-length:"))
-                        .and_then(|value| value.trim().parse::<usize>().ok())
-                        .unwrap_or(0);
-                    let mut body = vec![0u8; length];
-                    if conn.read_exact(&mut body).await.is_err() {
-                        return;
-                    }
-                    if conn.write_all(reply.as_bytes()).await.is_err() {
-                        return;
-                    }
+                match acceptor {
+                    Some(acceptor) => match acceptor.accept(conn).await {
+                        Ok(conn) => keep_alive_loop(conn, reply, seen).await,
+                        Err(_) => {}
+                    },
+                    None => keep_alive_loop(conn, reply, seen).await,
                 }
             });
         }
     });
-    (url, task)
+    (url, task, latest)
+}
+
+/// Answer requests on one connection until the client closes it.
+async fn keep_alive_loop<S>(mut conn: S, reply: Arc<str>, seen: Arc<std::sync::Mutex<String>>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    loop {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if conn.read(&mut byte).await.unwrap_or(0) == 0 {
+                return;
+            }
+            head.push(byte[0]);
+        }
+        let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+        let length = text
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        if let Some(auth) = text
+            .lines()
+            .find_map(|line| line.strip_prefix("authorization:"))
+        {
+            *seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = auth.trim().to_owned();
+        }
+        let mut body = vec![0u8; length];
+        if conn.read_exact(&mut body).await.is_err() {
+            return;
+        }
+        if conn.write_all(reply.as_bytes()).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// A far end serving TLS from a private CA the operator trusts: the CA's PEM, and the acceptor for
+/// a leaf the CA signed for `127.0.0.1`. (A self-signed leaf is not a valid trust anchor: the
+/// product wants the CA that issued the server certificate.)
+fn https_identity() -> (String, tokio_rustls::TlsAcceptor) {
+    use busbar_contract::crypto::testing::rcgen::{
+        BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair,
+    };
+    let ca_key = KeyPair::generate().expect("a CA key");
+    let mut ca_params = CertificateParams::new(Vec::new()).expect("CA parameters");
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = ca_params.self_signed(&ca_key).expect("a self-signed CA");
+    let issuer = Issuer::from_params(&ca_params, ca_key);
+    let leaf_key = KeyPair::generate().expect("a leaf key");
+    let leaf = CertificateParams::new(vec!["127.0.0.1".to_owned()])
+        .expect("leaf parameters")
+        .signed_by(&leaf_key, &issuer)
+        .expect("a leaf signed by the CA");
+    let config = busbar_contract::crypto::tls::server_config(|b| {
+        b.with_no_client_auth().with_single_cert(
+            vec![leaf.der().clone()],
+            rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(
+                leaf_key.serialize_der(),
+            )),
+        )
+    })
+    .expect("the https far end's certificate and key");
+    (ca.pem(), tokio_rustls::TlsAcceptor::from(config))
 }
 
 fn item(counts: Counts, name: &str) -> u64 {
@@ -425,7 +496,12 @@ fn one_walk_per_plane_answer(shape: Fixture, work: Tally) {
 }
 
 /// Lowest count of each kind over [`RUNS`] requests, after [`WARM`] warm-up requests.
-async fn measure(fixture: &NativeFixture, shape: Fixture, warm: usize) -> Counts {
+async fn measure(
+    fixture: &NativeFixture,
+    shape: Fixture,
+    warm: usize,
+    rotation: Option<&Rotation<'_>>,
+) -> Counts {
     busbar_contract::work_count::count_allocations_through(|| {
         let stats = crate::GLOBAL.stats();
         stats.allocations as u64 + stats.reallocations as u64
@@ -479,6 +555,9 @@ async fn measure(fixture: &NativeFixture, shape: Fixture, warm: usize) -> Counts
         low.digest_calls = low.digest_calls.min(work.digest_calls);
         low.digest_bytes = low.digest_bytes.min(work.digest_bytes);
         low.upstream_connects = low.upstream_connects.min(work.upstream_connects);
+    }
+    if let Some(rotation) = rotation {
+        rotated_key_keeps_connections(fixture, &client, addr, &key, shape, rotation).await;
     }
     shutdown_tx.send(()).expect("signal the listener to stop");
     tokio::time::timeout(Duration::from_secs(2), serving)
@@ -573,7 +652,7 @@ async fn run(
         }
     };
     with_native_fixture_serving_keyed(card(), MODEL, &url, upstream_key, |fixture| async move {
-        let measured = measure(&fixture, shape, warm).await;
+        let measured = measure(&fixture, shape, warm, None).await;
         gate(section, shape, measured);
     })
     .await;
@@ -609,4 +688,187 @@ async fn a_buffered_openai_request_with_an_upstream_key_to_a_keep_alive_upstream
         Some("sk-work-budget"),
     )
     .await;
+}
+
+/// How the upstream api key is rotated mid-test, as an operator does: its `{ file: }` secret is
+/// rewritten, and the product re-reads it on its own poll (every 30 seconds, no reload).
+struct Rotation<'a> {
+    /// The secret file the provider's `api_key` names.
+    file: &'a std::path::Path,
+    /// The key the file is rewritten to.
+    new_key: &'static str,
+    /// The `authorization` header of the latest request the far end served.
+    seen: &'a std::sync::Mutex<String>,
+}
+
+/// How long the product may take to pick up a rotated key (its poll is 30 seconds).
+const ROTATION_PICKUP: Duration = Duration::from_secs(150);
+
+/// After the counted runs: rotate the upstream key, send requests until the far end sees the new
+/// key (so the rotation is proved to have reached the wire), then count three more requests. A
+/// rotation must not cost a new connection: none of the three dials.
+async fn rotated_key_keeps_connections(
+    fixture: &NativeFixture,
+    client: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    key: &str,
+    shape: Fixture,
+    rotation: &Rotation<'_>,
+) {
+    let seen = || {
+        rotation
+            .seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    };
+    println!(
+        "WORK-COUNT reuse_https before rotation the far end saw {:?}",
+        seen()
+    );
+    std::fs::write(rotation.file, rotation.new_key).expect("rotate the upstream key's file");
+    let wanted = format!("bearer {}", rotation.new_key);
+    let began = std::time::Instant::now();
+    while seen() != wanted {
+        assert!(
+            began.elapsed() < ROTATION_PICKUP,
+            "the rotated upstream key never reached the far end within {ROTATION_PICKUP:?}: it saw {:?}",
+            seen()
+        );
+        let _ = counted(fixture, client, addr, key, shape).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    println!(
+        "WORK-COUNT reuse_https rotated key reached the far end after {:?}",
+        began.elapsed()
+    );
+    let mut connects = Vec::new();
+    for _ in 0..RUNS {
+        let counts = counted(fixture, client, addr, key, shape).await;
+        connects.push(counts.total.upstream_connects);
+    }
+    println!("WORK-COUNT reuse_https after_rotation upstream_connects={connects:?}");
+    assert!(
+        connects.iter().all(|dials| *dials == 0),
+        "after the upstream key was rotated, requests dialled {connects:?} new connections; a \
+         rotation must reuse the live connections (0 each)"
+    );
+}
+
+/// The https production shape: the upstream is TLS from a private CA the operator trusts
+/// (`outbound.tls`), with no `insecure_transport`, and carries an api key from a file. Live
+/// connections are reused, and stay reused when the key is rotated.
+async fn run_https(section: &'static str, shape: Fixture) {
+    let (ca_pem, acceptor) = https_identity();
+    let (url, far_end_task, seen) =
+        far_end_keep_alive_over(shape.reply(true), Some(acceptor)).await;
+    crate::native_listener_fixture::with_native_fixture_serving_https(
+        card(),
+        MODEL,
+        &url,
+        &ca_pem,
+        "sk-work-budget-1",
+        |fixture, key_file| async move {
+            let rotation = Rotation {
+                file: &key_file,
+                new_key: "sk-work-budget-2",
+                seen: &seen,
+            };
+            let measured = measure(&fixture, shape, WARM_KEEP_ALIVE, Some(&rotation)).await;
+            gate(section, shape, measured);
+        },
+    )
+    .await;
+    far_end_task.abort();
+}
+
+/// The same buffered request to an https upstream (a private CA the operator trusts) carrying an
+/// api key: a live connection is reused, and stays reused after the key is rotated.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_buffered_openai_request_to_a_keep_alive_https_upstream_stays_within_its_work_budget() {
+    run_https("reuse_https", Fixture::BufferedOk).await;
+}
+
+/// The store clock reads of each plugin-records operation, against `[records]` in
+/// perf/work-budget.toml (RECORDS-CLOCK, designer binding 3): a lookup and a refused claim judge on
+/// the clock their own read answered and read none of their own; a winning claim reads one, for
+/// its stamp (relative TTL) or its late check (deferred window). Counted on the kernel's in-memory
+/// test store, whose `clock()` counts its calls; the store's clock answers ride every read.
+#[tokio::test]
+async fn plugin_records_operations_stay_within_their_clock_read_budget() {
+    use busbar_kernel::persistence::test_backend::{attach, Backend};
+    use busbar_kernel::plugin_records::{PluginRecords, Scope, StoreRecords};
+    use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
+    use std::sync::atomic::Ordering;
+
+    const STORE_S: u64 = 1_000_000_000;
+    let backend = std::sync::Arc::new(Backend::default());
+    backend.now.store(STORE_S, Ordering::SeqCst);
+    let node = StoreRecords::new(std::sync::Arc::new(
+        attach(std::sync::Arc::clone(&backend)).await,
+    ));
+    let who = Caller {
+        plugin: "auth-webhook-signature",
+        kind: busbar_plugin_abi::types::KindCode::Plane,
+        name: "hooks",
+        instance: 7,
+        slot: 0,
+        chain: 1,
+        deadline: std::time::Instant::now(),
+        stack: CallStack::default(),
+        out_of_process: false,
+        mono_ns: 0,
+        limits: InstanceLimits::default(),
+    };
+    let s = Scope::default();
+    node.put(&who, s, b"ix/1", b"v", 30).await.expect("put");
+    let reads = || backend.clock_reads.swap(0, Ordering::SeqCst);
+    reads();
+
+    let mut counts = Vec::new();
+    let found = node
+        .get(&who, s, b"ix/1", &mut |_: &[u8]| {})
+        .await
+        .expect("get");
+    assert!(found);
+    let missing = node
+        .get(&who, s, b"ix/none", &mut |_: &[u8]| {})
+        .await
+        .expect("get");
+    assert!(!missing);
+    counts.push(("lookup_clock_reads", reads() / 2));
+    assert!(node.claim(&who, s, b"r/1", b"1", 30).await.expect("claim"));
+    counts.push(("winning_claim_clock_reads", reads()));
+    assert!(!node.claim(&who, s, b"r/1", b"1", 30).await.expect("claim"));
+    counts.push(("refused_claim_clock_reads", reads()));
+    assert!(node
+        .claim_until(&who, s, b"j/1", b"1", STORE_S + 60)
+        .await
+        .expect("claim_until"));
+    counts.push(("winning_claim_until_clock_reads", reads()));
+    assert!(!node
+        .claim_until(&who, s, b"j/1", b"1", STORE_S + 60)
+        .await
+        .expect("claim_until"));
+    counts.push(("refused_claim_until_clock_reads", reads()));
+
+    let mut over = Vec::new();
+    for (name, got) in counts {
+        println!("WORK-COUNT section=records {name}={got}");
+        let max = kind_budget("records", name)
+            .unwrap_or_else(|| panic!("perf/work-budget.toml: [records] has no `{name}` line"));
+        if got > max {
+            over.push(format!("{name} = {got} (budget {max})"));
+        } else if got < max {
+            println!(
+                "work-budget [records]: {name} = {got} fell below its budget {max}; lower \
+                 perf/work-budget.toml to it in this change (budgets only ratchet down)"
+            );
+        }
+    }
+    assert!(
+        over.is_empty(),
+        "[records]: a plugin-records operation reads the store clock more often; remove the read, \
+         never raise perf/work-budget.toml: {over:?}"
+    );
 }

@@ -412,6 +412,18 @@ async fn signal(notify: &Notify) {
         .expect("the operation must finish after its blocked store is released");
 }
 
+/// The custody child's end, after its last assertion: stop the served deployment and join its
+/// listeners BEFORE the completion witness is printed and the test's runtime shuts down. A
+/// deployment merely dropped here leaves its admin listener draining a connection when the
+/// runtime ends; the runtime's cancellation of that connection task ends the child through the
+/// listener's `die` (BUSBAR-9007 `task N was cancelled`, exit 1) after every assertion passed
+/// (FLAKE-CUSTODY-9007). The witness therefore means: every assertion held AND the deployment
+/// stopped cleanly.
+async fn completed(served: crate::distribution::rig::native_admin::ServedAdmin) {
+    served.stop().await;
+    println!("custody assertions completed");
+}
+
 fn audit_rows(actor: &str, action: &str, outcome: &str) -> usize {
     busbar_kernel::audit::auditlog::AUDIT_LOG
         .list_filtered(
@@ -433,7 +445,7 @@ async fn abandoned_mint_finishes_replay_and_durable_settlement() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _served) = app().await;
+    let (store, _handle, router, served) = app().await;
     store.pause_write.store(true, Ordering::SeqCst);
     let release = ReleaseOnDrop(store.write.clone());
     let caller = tokio::spawn(mint(router.clone(), "custody:mint", "mint"));
@@ -486,7 +498,7 @@ async fn abandoned_mint_finishes_replay_and_durable_settlement() {
         .await,
         Err(busbar_core_admin::idempotency::durable::Refused::Applied(_))
     ));
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -495,7 +507,7 @@ async fn abandoned_mint_queued_behind_config_write_still_settles() {
         return;
     }
     use busbar_kernel::config::transaction::{config_transaction, Outcome};
-    let (store, handle, router, _served) = app().await;
+    let (store, handle, router, served) = app().await;
     let pause = Arc::new(Pause::default());
     let release = ReleaseOnDrop(pause.clone());
     let transaction_handle = handle.clone();
@@ -544,7 +556,7 @@ async fn abandoned_mint_queued_behind_config_write_still_settles() {
     .expect("the queued mint audit settles within its bound")
     .expect("the queued mint audit is durably accepted");
     assert_eq!(audit_rows("custody:queued", "key.create", "applied"), 1);
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -552,7 +564,7 @@ async fn abandoned_rotate_finishes_replay_without_a_second_generation() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _served) = app().await;
+    let (store, _handle, router, served) = app().await;
     let seeded = body(mint(router.clone(), "custody:rotate-seed", "seed").await).await;
     signal(&store.settled).await;
     let id = seeded["id"].as_str().unwrap().to_string();
@@ -606,7 +618,7 @@ async fn abandoned_rotate_finishes_replay_without_a_second_generation() {
         generation
     );
     assert_eq!(audit_rows("custody:rotate", "key.rotate", "applied"), 1);
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -614,7 +626,7 @@ async fn key_mutation_store_failures_each_record_a_refusal() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _served) = app().await;
+    let (store, _handle, router, served) = app().await;
     let seeded = body(mint(router.clone(), "custody:errors-seed", "seed").await).await;
     let id = seeded["id"].as_str().unwrap().to_string();
     store.fail_read.store(true, Ordering::SeqCst);
@@ -664,7 +676,7 @@ async fn key_mutation_store_failures_each_record_a_refusal() {
         assert_eq!(audit_rows(actor, action, "rejected"), 1);
         assert_eq!(audit_rows(actor, action, "applied"), 0);
     }
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -672,7 +684,7 @@ async fn failed_delete_records_the_revocation_that_already_applied() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _served) = app().await;
+    let (store, _handle, router, served) = app().await;
     let seeded = body(mint(router.clone(), "custody:delete-seed", "seed").await).await;
     let id = seeded["id"].as_str().unwrap().to_string();
     store.fail_delete.store(true, Ordering::SeqCst);
@@ -718,7 +730,7 @@ async fn failed_delete_records_the_revocation_that_already_applied() {
         audit_rows("custody:partial-delete", "key.delete", "applied"),
         0
     );
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -726,7 +738,7 @@ async fn lost_mint_reply_does_not_release_a_committed_claim() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _served) = app().await;
+    let (store, _handle, router, served) = app().await;
     store.lose_write_reply.store(true, Ordering::SeqCst);
     let first = mint(router.clone(), "custody:lost-mint", "lost").await;
     assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -779,7 +791,7 @@ async fn lost_mint_reply_does_not_release_a_committed_claim() {
             .len(),
         1
     );
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -787,7 +799,7 @@ async fn lost_rotate_reply_does_not_release_a_committed_claim() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _served) = app().await;
+    let (store, _handle, router, served) = app().await;
     let seeded = body(mint(router.clone(), "custody:lost-rotate-seed", "seed").await).await;
     let id = seeded["id"].as_str().unwrap().to_string();
     store.lose_write_reply.store(true, Ordering::SeqCst);
@@ -857,7 +869,7 @@ async fn lost_rotate_reply_does_not_release_a_committed_claim() {
             .generation_hash,
         generation
     );
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -941,7 +953,7 @@ async fn committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mi
             .len(),
         1
     );
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -949,7 +961,7 @@ async fn a_store_error_cannot_spoof_the_typed_committed_mint_outcome() {
     if isolated() {
         return;
     }
-    let (store, _handle, router, _served) = app().await;
+    let (store, _handle, router, served) = app().await;
     store.refuse_write.store(true, Ordering::SeqCst);
     let response = mint(router.clone(), "custody:spoofed-applied", "spoofed-applied").await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -983,7 +995,7 @@ async fn a_store_error_cannot_spoof_the_typed_committed_mint_outcome() {
         .await,
         Err(busbar_core_admin::idempotency::durable::Refused::InFlight)
     ));
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -993,7 +1005,7 @@ async fn unknown_effect_receipt_refusal_prevents_handler_dispatch() {
     }
     use tower::ServiceExt as _;
 
-    let (store, handle, _router, _served) = app().await;
+    let (store, handle, _router, served) = app().await;
     store.refuse_replay.store(true, Ordering::SeqCst);
     let effects = Arc::new(AtomicUsize::new(0));
     let handler_effects = effects.clone();
@@ -1023,7 +1035,7 @@ async fn unknown_effect_receipt_refusal_prevents_handler_dispatch() {
     let retry = router.oneshot(request()).await.unwrap();
     assert_eq!(retry.status(), StatusCode::CONFLICT);
     assert_eq!(effects.load(Ordering::SeqCst), 0);
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1033,7 +1045,7 @@ async fn held_history_cursor_bounds_reads_without_a_lifetime_reuse_cap() {
     }
     use busbar_core_admin::idempotency::durable::{self, Settled};
 
-    let (store, handle, _router, _served) = app().await;
+    let (store, handle, _router, served) = app().await;
     let scoped = durable::scoped_store(
         handle
             .load()
@@ -1123,7 +1135,7 @@ async fn held_history_cursor_bounds_reads_without_a_lifetime_reuse_cap() {
         Err(durable::Refused::Unavailable(_))
     ));
     assert!(durable::lookup(&scoped, &key, now).await.is_err());
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1133,7 +1145,7 @@ async fn cursor_persistence_refusal_cannot_admit_a_successor() {
     }
     use busbar_core_admin::idempotency::durable::{self, Refused, Settled};
 
-    let (store, handle, _router, _served) = app().await;
+    let (store, handle, _router, served) = app().await;
     let scoped = durable::scoped_store(
         handle
             .load()
@@ -1158,7 +1170,7 @@ async fn cursor_persistence_refusal_cannot_admit_a_successor() {
         ),
         "an unconfirmed cursor publication must not return an effect capability"
     );
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1167,7 +1179,7 @@ async fn uncertain_cursor_write_cannot_grant_until_its_state_is_observed() {
         return;
     }
     use busbar_core_admin::idempotency::durable::{self, Refused, Settled};
-    let (store, handle, _router, _served) = app().await;
+    let (store, handle, _router, served) = app().await;
     let scoped = durable::scoped_store(
         handle
             .load()
@@ -1199,7 +1211,7 @@ async fn uncertain_cursor_write_cannot_grant_until_its_state_is_observed() {
         durable::claim_held(&scoped, &key, now).await,
         Err(Refused::InFlight)
     );
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1208,7 +1220,7 @@ async fn concurrent_cursor_advances_still_grant_exactly_one_claim() {
         return;
     }
     use busbar_core_admin::idempotency::durable::{self, Refused, Settled};
-    let (_store, handle, _router, _served) = app().await;
+    let (_store, handle, _router, served) = app().await;
     let scoped = Arc::new(
         durable::scoped_store(
             handle
@@ -1250,7 +1262,7 @@ async fn concurrent_cursor_advances_still_grant_exactly_one_claim() {
         grants, 1,
         "cursor publication does not itself grant an effect capability"
     );
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1259,7 +1271,7 @@ async fn failed_answer_persistence_keeps_the_acknowledged_intent() {
         return;
     }
     use tower::ServiceExt as _;
-    let (store, handle, _router, _served) = app().await;
+    let (store, handle, _router, served) = app().await;
     let effects = Arc::new(AtomicUsize::new(0));
     let handler_effects = effects.clone();
     let handler_store = store.clone();
@@ -1292,7 +1304,7 @@ async fn failed_answer_persistence_keeps_the_acknowledged_intent() {
     let retry = router.oneshot(request()).await.unwrap();
     assert_eq!(retry.status(), StatusCode::CONFLICT);
     assert_eq!(effects.load(Ordering::SeqCst), 1);
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 fn precondition_request(if_match: &str) -> axum::http::Request<axum::body::Body> {
@@ -1324,7 +1336,7 @@ async fn stale_precondition_failed_release_never_dispatches_or_grants_retry() {
         return;
     }
     use tower::ServiceExt as _;
-    let (store, handle, _router, _served) = app().await;
+    let (store, handle, _router, served) = app().await;
     let effects = Arc::new(AtomicUsize::new(0));
     let router = busbar_core_admin::test_support::with_idempotency(
         counted_settings(effects.clone()),
@@ -1346,7 +1358,7 @@ async fn stale_precondition_failed_release_never_dispatches_or_grants_retry() {
         "idempotency_in_flight"
     );
     assert_eq!(effects.load(Ordering::SeqCst), 0);
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1355,7 +1367,7 @@ async fn cancelled_stale_precondition_keeps_exclusion_while_release_is_unknown()
         return;
     }
     use tower::ServiceExt as _;
-    let (store, handle, _router, _served) = app().await;
+    let (store, handle, _router, served) = app().await;
     let effects = Arc::new(AtomicUsize::new(0));
     let router = busbar_core_admin::test_support::with_idempotency(
         counted_settings(effects.clone()),
@@ -1386,7 +1398,7 @@ async fn cancelled_stale_precondition_keeps_exclusion_while_release_is_unknown()
     );
     assert_eq!(effects.load(Ordering::SeqCst), 0);
     store.replay_write.release();
-    println!("custody assertions completed");
+    completed(served).await;
 }
 
 fn identity_key(address: &Address) -> bool {

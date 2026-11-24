@@ -431,7 +431,7 @@ pub struct RootCfg {
     pub providers: ResolvedProviders,
     /// The RUNTIME hook registry, LOWERED by `resolve` from the top-level `hooks:` NAMED-DEFINITION
     /// map (1.5.3: [`DeployCfg::hooks`] — a hook is DEFINED once and REFERENCED by bare name from
-    /// `pools.hooks:` / `pools.<p>.hooks:`). Admin-registered hooks land here too.
+    /// `<plane>.hooks:` / `<plane>.<set>.hooks:`). Admin-registered hooks land here too.
     pub hooks: HashMap<String, HookCfg>,
     /// The ADMIN auth chain module names (from `auth.admin_auth:`, in order) gating
     /// `/api/v1/admin/*`. Default: the operator credential (`default_admin_auth_names`). `[]` = OPEN
@@ -808,7 +808,7 @@ pub type PlaneInsecureTransport = std::collections::BTreeMap<String, busbar_cont
 pub type PlaneRoutes = std::collections::BTreeMap<String, busbar_contract::yaml::Value>;
 
 /// Each plane section's top-level core words as written, by instance name: its `hooks`,
-/// `upstream_credentials`, `usage_observations`, `pools` and `work`
+/// `upstream_credentials`, `usage_observations` and `work`
 /// ([`prepass::PLANE_SECTION_CORE_WORDS`]), each a mapping of the words the section wrote. Lifted off
 /// the section by the pre-pass so the plane never sees them (ARCH-PLAN D1); core reads them through
 /// `DeployCfg::core_sections`.
@@ -897,7 +897,7 @@ pub struct DeployCfg {
     pub config: ConfigMgmtCfg,
     /// Optional pointer to the providers CATALOG file (`providers_file:`, 1.5.3). Relative paths
     /// resolve against the config.yaml directory. Absent ⇒ `providers.yaml` next to the resolved
-    /// config.yaml. The `--providers <path>` CLI flag overrides this (1.6.0). The two-file model is
+    /// config.yaml. The `--providers <path>` CLI flag overrides this (1.6.0). The two-file arrangement is
     /// preserved: this names the vetted, shippable catalog that config.yaml's `providers:` map
     /// references.
     #[serde(default)]
@@ -1302,7 +1302,7 @@ pub use busbar_kernel::config::sections::{RecordsCfg, RecordsUser, RECORDS_LABEL
 
 /// The top-level `plugins:` block — the ONLY configuration surface of the dynamic plugin subsystem.
 /// A plugin is a plugin: store, auth, and hook plugins share this one block (one directory, one
-/// trust model, one master switch); the manifest `kind` inside each signed tarball selects which
+/// trust policy, one master switch); the manifest `kind` inside each signed tarball selects which
 /// engine subsystem consumes it.
 #[cfg_attr(
     feature = "openapi-schema",
@@ -1375,11 +1375,11 @@ pub enum PluginFetch {
     Env(EnvFetch),
 }
 
-/// The `{ release, sha256? }` fetch shape: a release ref `org/repo@tag` of a plugin pack. The key's 1.5.5
-/// spelling is still read as a documented alias (a second optional key, so 1.5.5 and 1.6 configs load
-/// unchanged); exactly one of the two must be written. `deny_unknown_fields` on each variant struct is
-/// what gives the untagged enum real typo rejection: an entry with a stray key matches NO variant and
-/// errors, rather than being silently reinterpreted.
+/// The `{ release, sha256? }` fetch shape: a release ref `org/repo@tag` of a plugin pack. `release` is
+/// optional to the parse so an entry naming no source reads, and `ReleaseFetch::spec` refuses it in its
+/// own words. `deny_unknown_fields` on each variant struct is what gives the untagged enum real typo
+/// rejection: an entry with a stray key matches NO variant and errors, rather than being silently
+/// reinterpreted.
 #[cfg_attr(
     feature = "openapi-schema",
     derive(schemars::JsonSchema, serde::Serialize)
@@ -1390,28 +1390,19 @@ pub struct ReleaseFetch {
     #[serde(default)]
     pub release: Option<String>,
     #[serde(default)]
-    pub github: Option<String>,
-    #[serde(default)]
     pub sha256: Option<String>,
 }
 
 impl ReleaseFetch {
-    /// The release ref as written, under either spelling of the key.
+    /// The release ref as written.
     ///
     /// # Errors
-    /// Neither spelling, or both, written.
+    /// No `release` written.
     pub fn spec(&self) -> Result<&str, String> {
-        match (self.release.as_deref(), self.github.as_deref()) {
-            (Some(spec), None) | (None, Some(spec)) => Ok(spec),
-            (None, None) => Err(
-                "plugins.fetch entry has no source: write `release: org/repo@tag`, `url:` or `env:`"
-                    .to_string(),
-            ),
-            (Some(_), Some(_)) => Err(
-                "plugins.fetch entry writes `release` twice (the key and its 1.5.5 spelling): keep `release`"
-                    .to_string(),
-            ),
-        }
+        self.release.as_deref().ok_or_else(|| {
+            "plugins.fetch entry has no source: write `release: org/repo@tag`, `url:` or `env:`"
+                .to_string()
+        })
     }
 }
 
@@ -1993,6 +1984,9 @@ fn resolve_advised(
         let line = line.clone();
         advisories.raise(move || tracing::warn!("{line}"));
     }
+    if !deploy.outbound.block_private_addresses && deploy.plugins.enabled {
+        advisories.warn_line("outbound.block_private_addresses is false while plugins are enabled: a dropped-in plugin can choose runtime hosts, and private addresses are reachable to them in egress classes 0, 1 and 3".into());
+    }
     for name in deploy.plane_rate_cards.keys().chain(
         deploy
             .plane_rate_cards
@@ -2047,7 +2041,7 @@ fn resolve_advised(
         if is_reserved_hook_name(name) {
             errors.push(
                 coded::config_hook_invalid(format!(
-                "hooks.{name}: '{name}' is a reserved name (an on_error terminal, built-in ranking \
+                "hooks.{name}: '{name}' is a reserved name (an on_error terminal, built-in ordering \
                  strategy, or built-in auth module) and cannot name a hook definition"
             ))
                 .into(),
@@ -2448,7 +2442,7 @@ fn resolve_advised(
             }
         }
     }
-    // A provider a model reaches names a protocol some admitted plane declares (step E7). Judged
+    // A provider a member reaches names a protocol some admitted plane declares (step E7). Judged
     // here, against the planes this read admitted, because this is the one place every serving
     // configuration is resolved with them; core keeps no list of its own.
     let supported = supported_provider_protocols(planes);
@@ -2657,12 +2651,12 @@ fn supported_provider_protocols(
     planes: &[crate::plane_driver::provider_catalog::ProviderPlane],
 ) -> Vec<&str> {
     let mut supported: Vec<&str> = crate::plane_driver::dispatch::provider_protocols();
-    for dialect in planes
+    for word in planes
         .iter()
         .flat_map(|plane| plane.protocols.iter().map(String::as_str))
     {
-        if !supported.contains(&dialect) {
-            supported.push(dialect);
+        if !supported.contains(&word) {
+            supported.push(word);
         }
     }
     supported
@@ -2728,6 +2722,10 @@ mod upstream_protocol_tests;
 #[cfg(test)]
 #[path = "tests/config_backcompat_corpus.rs"]
 mod config_backcompat_corpus;
+
+#[cfg(test)]
+#[path = "tests/yaml_goldens.rs"]
+mod yaml_goldens;
 
 #[cfg(test)]
 #[path = "tests/provider_refusal_pins.rs"]

@@ -717,3 +717,288 @@ async fn a_page_examines_its_own_lines_not_the_retained_book() {
         NEW + 64
     );
 }
+
+/// THE GOLDEN'S WORKLOAD (HOT-1 condition 3, MONEY-PIPELINE-RULING test 14): four fixed units, one
+/// core, in arrival order. Their `mono` readings are ascending (`inputs` sets `mono` = unit).
+const GOLDEN_UNITS: std::ops::RangeInclusive<u64> = 1..=4;
+
+/// A chain as the golden pins it. Every byte of every line is the writer's, except the one reading
+/// no test can fix: the link clock (`chained_ms`, the wall read under the book's lock), which is
+/// pinned to the line's own arrival (`wall` x 1000, the kernel's own `Audit::seal` date), and what
+/// follows from it (position, predecessor and hash, recomputed link by link; the test-build
+/// per-line signature, which production lines never carry). The boot incarnation is checked
+/// against the book that sealed the line, then pinned to 0. Before pinning, the real chain must
+/// already verify link by link and every real hash must recompute from its own fields.
+fn pinned_chain(
+    records: &[busbar_kernel_audit::AuditRecord],
+    incarnation: u64,
+) -> Vec<busbar_kernel_audit::AuditRecord> {
+    use busbar_kernel_audit::AuditChain;
+    AuditChain::verify_chain(records).expect("the writer's own chain verifies link by link");
+    let mut previous = String::new();
+    records
+        .iter()
+        .enumerate()
+        .map(|(at, record)| {
+            assert_eq!(
+                AuditChain::digest_of(record),
+                record.hash,
+                "a real hash recomputes"
+            );
+            assert_eq!(
+                record.what.incarnation, incarnation,
+                "the line names the incarnation of the book that sealed it"
+            );
+            let mut line = record.clone();
+            line.what.incarnation = 0;
+            line.chained_ms = line.wall.saturating_mul(1_000);
+            line.seq = at as u64 + 1;
+            line.prev_hash.clone_from(&previous);
+            line.signature = None;
+            line.key_id = None;
+            line.hash = AuditChain::digest_of(&line);
+            previous.clone_from(&line.hash);
+            line
+        })
+        .collect()
+}
+
+/// The pinned chain's bytes: every line's journal body (what the store holds), then the range
+/// body the audit API serves for the whole chain.
+fn chain_bytes(pinned: &[busbar_kernel_audit::AuditRecord]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for line in pinned {
+        bytes.extend(busbar_kernel_audit::journal_body(line).expect("the line encodes"));
+    }
+    let to = pinned.last().map_or(0, |line| line.seq);
+    bytes.extend(busbar_kernel_audit::expose::range_body(pinned, 1, to).into_bytes());
+    bytes
+}
+
+/// The pinned chain's one notary page: a live stamp over the whole chain to its tip, signed by the
+/// fixed test key, as the journal holds it.
+fn page_bytes(notary: &Notary, pinned: &[busbar_kernel_audit::AuditRecord]) -> Vec<u8> {
+    let tip = pinned.last().expect("the golden seals lines");
+    let stamp = notary
+        .sign_stamp(Stamp {
+            node: 7,
+            from: 1,
+            to: tip.seq,
+            fingerprint: Fingerprint::from_hex(&tip.hash).expect("a hex fingerprint"),
+            kind: StampKind::Live,
+            sealer: 7,
+            host: "golden".into(),
+            every: 10,
+            stamped_ms: tip.chained_ms,
+            down_from_ms: 0,
+            down_to_ms: 0,
+            crypto: String::new(),
+            sig_alg: String::new(),
+            key_id: String::new(),
+            key_cert: 0,
+            signature: Vec::new(),
+        })
+        .unwrap();
+    busbar_kernel_audit::stamp_body(&stamp).unwrap()
+}
+
+/// The real page the notary would take over a writer's whole chain: from line 1 to the head the
+/// writer published, its fingerprint the tip line's. Its stamp verifies against the original chain.
+fn assert_real_page(
+    feed: &crate::root::durability::notary::HeadFeed,
+    notary: &Notary,
+    records: &[busbar_kernel_audit::AuditRecord],
+) -> OriginalPageTarget {
+    let tip = records.last().expect("the writer sealed lines");
+    let target = feed
+        .original
+        .page(1, feed.head())
+        .expect("a page over the writer's chain");
+    assert_eq!(
+        (target.from_seq(), target.to_seq()),
+        (1, tip.seq),
+        "the page covers the whole chain"
+    );
+    assert_eq!(
+        Some(target.head().fp),
+        Fingerprint::from_hex(&tip.hash).map(|fp| fp.0),
+        "the page signs the tip line's fingerprint"
+    );
+    assert!(feed.original.verify(&target, &signed(notary, &target)));
+    target
+}
+
+/// HOT-1 #1 (SEAL-OUTBOX) condition 3, MONEY-PIPELINE-RULING test 14, AUDIT: the bytes of the
+/// chain and of its notary page, for a fixed single-core workload, are the same whichever writer
+/// seals it: the native unit's (FrozenNativeAudit::prepare + stage_native, what `stage_terminal`
+/// runs on the worker today), the per-line writer (`Durability::seal_unit`), and the kernel's
+/// clock-free reference chain (`Audit::seal`). Moving the seal off the worker must keep all three
+/// equal. The pinned bytes' digests are printed as `SEAL-OUTBOX-GOLDEN` for the committed golden.
+#[tokio::test]
+async fn the_chain_and_notary_pages_are_byte_identical_to_the_per_line_writer() {
+    use busbar_kernel_audit::{Audit, AuditChain};
+    let (notary, public) = signing();
+
+    // The native writer, as the worker's seal runs it.
+    let native = NativeFixture::new(7).await;
+    let native_book = Arc::new(Mutex::new(native.book().await));
+    let native_feed = native_book.lock().unwrap().head.clone();
+    native_feed
+        .bind_original(native.journal.clone(), public.clone())
+        .unwrap();
+    let mut staged = Vec::new();
+    for unit in GOLDEN_UNITS {
+        let (frozen, ()) = FrozenNativeAudit::prepare((), &native_book, &audit_pass(), |_: &()| {
+            Ok::<_, std::convert::Infallible>(inputs(unit))
+        })
+        .unwrap();
+        let mut slot = None;
+        Durability::stage_native(&native_book, &frozen, &audit_pass(), &token(), &mut slot)
+            .unwrap();
+        let line = slot.unwrap();
+        line.confirm_journal().await.unwrap();
+        staged.push(line);
+    }
+    let (native_records, native_incarnation) = {
+        let held = native_book.lock().unwrap();
+        (held.audit_records().to_vec(), held.incarnation)
+    };
+    let native_page = assert_real_page(&native_feed, &notary, &native_records);
+    assert!(
+        staged.iter().all(|line| native_page.covers(line)),
+        "the page covers every staged native line"
+    );
+
+    // The per-line writer.
+    let per_line = NativeFixture::new(7).await;
+    let per_line_book = Arc::new(Mutex::new(per_line.book().await));
+    let per_line_feed = per_line_book.lock().unwrap().head.clone();
+    per_line_feed
+        .bind_original(per_line.journal.clone(), public)
+        .unwrap();
+    for unit in GOLDEN_UNITS {
+        Durability::seal_unit(&per_line_book, inputs(unit), audit_pass(), &token())
+            .await
+            .unwrap();
+    }
+    let (per_line_records, per_line_incarnation) = {
+        let held = per_line_book.lock().unwrap();
+        (held.audit_records().to_vec(), held.incarnation)
+    };
+    assert_real_page(&per_line_feed, &notary, &per_line_records);
+
+    // The kernel's reference chain: no clock, no book.
+    let mut reference = AuditChain::new().sealing_as(7);
+    let reference: Vec<_> = GOLDEN_UNITS
+        .map(|unit| reference.seal(inputs(unit), &audit_pass()))
+        .collect();
+
+    let units = |records: &[busbar_kernel_audit::AuditRecord]| {
+        records
+            .iter()
+            .map(|record| record.what.unit_key.get())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(units(&native_records), GOLDEN_UNITS.collect::<Vec<_>>());
+    assert_eq!(units(&per_line_records), GOLDEN_UNITS.collect::<Vec<_>>());
+
+    let native_pinned = pinned_chain(&native_records, native_incarnation);
+    let per_line_pinned = pinned_chain(&per_line_records, per_line_incarnation);
+    let reference_pinned = pinned_chain(&reference, 0);
+    assert_eq!(
+        native_pinned, per_line_pinned,
+        "the native writer seals the per-line writer's lines"
+    );
+    assert_eq!(
+        per_line_pinned, reference_pinned,
+        "the per-line writer seals the reference chain's lines"
+    );
+    let chain = chain_bytes(&native_pinned);
+    assert_eq!(
+        chain,
+        chain_bytes(&per_line_pinned),
+        "chain bytes identical"
+    );
+    assert_eq!(
+        chain,
+        chain_bytes(&reference_pinned),
+        "chain bytes identical"
+    );
+    let page = page_bytes(&notary, &native_pinned);
+    assert_eq!(
+        page,
+        page_bytes(&notary, &per_line_pinned),
+        "page bytes identical"
+    );
+    assert_eq!(
+        page,
+        page_bytes(&notary, &reference_pinned),
+        "page bytes identical"
+    );
+    println!(
+        "SEAL-OUTBOX-GOLDEN chain_sha256={} page_sha256={}",
+        busbar_kernel_audit::digest::sha256_hex(&chain),
+        busbar_kernel_audit::digest::sha256_hex(&page)
+    );
+}
+
+/// HOT-1 #1 condition 3, AUDIT, two cores: the golden's units handed to TWO cores' outboxes, in
+/// two different interleavings, and sealed by the node's flush (the cold side's one stager): the
+/// chain is the same set, each unit once, in one deterministic order (the node's monotonic order,
+/// each core's own order kept), and its bytes and page are the single-core golden's.
+#[tokio::test]
+async fn a_two_core_workload_seals_the_golden_chain_in_one_deterministic_order() {
+    use busbar_kernel_audit::{Audit, AuditChain};
+    let (notary, public) = signing();
+    let mut reference = AuditChain::new().sealing_as(7);
+    let reference: Vec<_> = GOLDEN_UNITS
+        .map(|unit| reference.seal(inputs(unit), &audit_pass()))
+        .collect();
+    let golden = pinned_chain(&reference, 0);
+
+    // (core, unit) in the order each run appends: core 0 holds units 1 and 3, core 1 units 2 and 4.
+    let interleavings: [[(usize, u64); 4]; 2] = [
+        [(1, 2), (0, 1), (1, 4), (0, 3)],
+        [(0, 1), (0, 3), (1, 2), (1, 4)],
+    ];
+    let mut runs = Vec::new();
+    for appends in interleavings {
+        let fixture = NativeFixture::new(7).await;
+        let book = Arc::new(Mutex::new(fixture.book().await));
+        let feed = book.lock().unwrap().head.clone();
+        feed.bind_original(fixture.journal.clone(), public.clone())
+            .unwrap();
+        let node = Arc::new(crate::root::plane_node::Node::new());
+        node.bind_book(Arc::clone(&book));
+        let cores = [node.core_audit(), node.core_audit()];
+        let tickets: Vec<_> = appends
+            .iter()
+            .map(|(core, unit)| cores[*core].records().append(inputs(*unit)))
+            .collect();
+        node.flush_cores().await.expect("the flush commits");
+        for ((core, _), ticket) in appends.iter().zip(&tickets) {
+            assert!(cores[*core].records().is_committed(*ticket));
+        }
+        let (records, incarnation) = {
+            let held = book.lock().unwrap();
+            (held.audit_records().to_vec(), held.incarnation)
+        };
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| record.what.unit_key.get())
+                .collect::<Vec<_>>(),
+            GOLDEN_UNITS.collect::<Vec<_>>(),
+            "every unit once, in the node's monotonic order"
+        );
+        assert_real_page(&feed, &notary, &records);
+        runs.push(pinned_chain(&records, incarnation));
+    }
+    assert_eq!(
+        runs[0], runs[1],
+        "the order does not depend on the interleaving"
+    );
+    assert_eq!(runs[0], golden, "two cores seal the single-core golden");
+    assert_eq!(chain_bytes(&runs[0]), chain_bytes(&golden));
+    assert_eq!(page_bytes(&notary, &runs[0]), page_bytes(&notary, &golden));
+}

@@ -63,6 +63,12 @@ fn scope_is_rust_and_the_migration_corpus() {
     ));
     assert!(!in_scope("providers.yaml"));
     assert!(!in_scope("docs/a.md"));
+    // The vendored dimpl crate (MIT OR Apache-2.0, own LICENSE-MIT.txt and LICENSE-APACHE.txt) keeps its upstream
+    // files unstamped; the exemption is that one tree, not third_party/ in general.
+    assert!(!in_scope("third_party/dimpl/src/lib.rs"));
+    assert!(!in_scope("third_party/dimpl/tests/auto/main.rs"));
+    assert!(in_scope("third_party/other/src/lib.rs"));
+    assert!(in_scope("crates/third_party/dimpl/src/lib.rs"));
 }
 
 #[test]

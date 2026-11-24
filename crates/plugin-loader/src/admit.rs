@@ -86,6 +86,13 @@ impl Signer {
         matches!(self, Signer::Linked)
     }
 
+    /// Whether an image this signer vouched for may state `D_RESOLVES_OFFLINE`: only an image the signed shipped
+    /// binary carries itself (the arrival answer stays in this file; the registry asks the question, not the arrival).
+    #[must_use]
+    pub fn may_resolve_offline(&self) -> bool {
+        self.compiled_in()
+    }
+
     /// Who vouched for the image, as an audit row names it: `linked` for an image this build compiles in,
     /// else the verdict's publisher (`Trusted`) or its reason (`Allowed`).
     #[must_use]

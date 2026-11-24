@@ -1043,12 +1043,7 @@ pub(crate) fn project_routes(cfg: &ExportCfg, boot_sinks: &[PluginSink]) -> Vec<
         };
         let (routes, dispatch): (Vec<Route>, Arc<dyn PluginHttpDispatch>) = match opened {
             Some(s) => {
-                let served: Arc<dyn PluginHttpDispatch> = Arc::new(Served(s.sink.clone()));
-                let dispatch: Arc<dyn PluginHttpDispatch> = if p.scrape {
-                    Arc::new(crate::export::scrape::Granted(served))
-                } else {
-                    served
-                };
+                let dispatch: Arc<dyn PluginHttpDispatch> = Arc::new(Served(s.sink.clone()));
                 (s.sink.routes().to_vec(), dispatch)
             }
             None if p.scrape => {

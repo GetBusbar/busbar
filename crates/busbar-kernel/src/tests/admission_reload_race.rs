@@ -16,6 +16,9 @@
 //!   returned (its `current.store` and the release of the admission gate both happened before
 //!   the call, ordered here through `published`). Such a call is either judged under that
 //!   generation or a later one, or, holding an older one, refused as `StaleGeneration`.
+//! - no decision panics while generations are published continuously: a pass may read a mixed
+//!   state before it is discarded, so nothing in an `authorize` closure may assume two shared fields
+//!   agree; any panic in a reader thread fails the fixture (the scope re-raises it).
 //!
 //! The publications and the installed limits are process-wide, so the fixture runs alone in its
 //! own child process.
@@ -245,9 +248,9 @@ const PUBLICATIONS: u64 = 16;
 const PUBLICATION_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Condition 3: a publication (a reload, a revocation's config apply) is never starved by
-/// admissions. 32 threads admit continuously, each decision holding the gate shared for a while,
-/// so that some admission is inside the gate at every instant: a gate that lets a new admission in
-/// past a waiting publication would keep the publication out for as long as admissions arrive.
+/// admissions. 32 threads admit continuously, each decision lasting a while, so
+/// that some admission is deciding at every instant: a gate that made a publication wait for the
+/// admissions deciding (or let new ones in past it) would keep it out for as long as they arrive.
 /// Each of the 16 publications must complete within [`PUBLICATION_BOUND`]. The test is the same on
 /// every target: the preference must be the gate's own, not the platform lock's.
 #[test]

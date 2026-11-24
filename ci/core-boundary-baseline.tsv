@@ -1,6 +1,4 @@
 # core-boundary findings: <rule>\t<path>\t<count> (ci/scripts/boundary.sh); commit as ci/core-boundary-baseline.tsv
-S11:one-arrival	crates/busbar-core-admin/src/v1/json/handlers.rs	3
-S11:one-arrival	crates/busbar-core-admin/src/v1/service_operations.rs	3
 S11:one-arrival	crates/busbar-kernel/src/config_validate/secret_refs.rs	2
 S11:one-arrival	crates/busbar/src/root/min3_boot.rs	2
 S2:concept-words	crates/busbar-contract/src/config/outbound_styles.rs	4
@@ -12,23 +10,20 @@ S2:concept-words	crates/busbar-contract/src/records.rs	30
 S2:concept-words	crates/busbar-contract/src/section.rs	13
 S2:concept-words	crates/busbar-core-admin/src/keys.rs	14
 S2:concept-words	crates/busbar-core-admin/src/v1/json/kinds.rs	1
-S2:concept-words	crates/busbar-kernel-ledger/src/cost/history.rs	1
 S2:concept-words	crates/busbar-kernel/src/auth/native_data.rs	1
 S2:concept-words	crates/busbar-kernel/src/config/auth.rs	4
-S2:concept-words	crates/busbar-kernel/src/config/mod.rs	4
+S2:concept-words	crates/busbar-kernel/src/config/mod.rs	2
 S2:concept-words	crates/busbar-kernel/src/config/prepass.rs	2
 S2:concept-words	crates/busbar-kernel/src/config/readback.rs	1
 S2:concept-words	crates/busbar-kernel/src/config_validate/deal.rs	1
-S2:concept-words	crates/busbar-kernel/src/config_validate/mod.rs	6
+S2:concept-words	crates/busbar-kernel/src/config_validate/mod.rs	4
 S2:concept-words	crates/busbar-kernel/src/config_validate/schemes.rs	4
 S2:concept-words	crates/busbar-kernel/src/diagnostics/mod.rs	3
 S2:concept-words	crates/busbar-kernel/src/export/mod.rs	1
 S2:concept-words	crates/busbar-kernel/src/export/projection.rs	1
 S2:concept-words	crates/busbar-kernel/src/governance/mod.rs	1
 S2:concept-words	crates/busbar-kernel/src/governance/state.rs	1
-S2:concept-words	crates/busbar-kernel/src/hooks/strategy.rs	1
 S2:concept-words	crates/busbar-kernel/src/off_path/governance/runtime.rs	1
-S2:concept-words	crates/busbar-kernel/src/off_path/governance/state.rs	1
 S2:concept-words	crates/busbar-kernel/src/off_path/plane_provider_catalog.rs	1
 S2:concept-words	crates/busbar-kernel/src/off_path/plane_request_admission.rs	1
 S2:concept-words	crates/busbar-kernel/src/persistence/journal/head_cell.rs	2
@@ -62,10 +57,8 @@ S2:concept-words	crates/busbar-ports/src/codec/plane.rs	4
 S2:concept-words	crates/busbar-ports/src/hook.rs	1
 S2:concept-words	crates/busbar-ports/src/plane.rs	8
 S2:concept-words	crates/busbar-ports/src/transport.rs	2
-S2:concept-words	crates/busbar/src/linked_gen.rs	2
 S2:concept-words	crates/busbar/src/root/kernel.rs	2
 S2:concept-words	crates/busbar/src/root/migrate.rs	1
-S2:concept-words	crates/busbar/src/root/min3_framers.rs	10
 S2:concept-words	crates/busbar/src/root/plane_seats.rs	5
 S2:concept-words	crates/busbar/src/root/units_admin/admin_mount.rs	1
 S2:concept-words	crates/plugin-loader/src/adapters/export.rs	4
@@ -76,7 +69,5 @@ S3:no-plane-string-branch	crates/busbar-contract/src/conn/codes.rs	1
 S3:no-plane-string-branch	crates/busbar-contract/src/records.rs	1
 S3:no-plane-string-branch	crates/busbar-kernel/src/plane_driver/port.rs	1
 S3:no-plane-string-branch	crates/busbar-kernel/src/plane_grants/grant.rs	2
-S3:no-plane-string-branch	crates/busbar/src/linked_gen.rs	2
-S3:no-plane-string-branch	crates/busbar/src/root/min3_framers.rs	5
 S5:abi-kind-neutral	crates/busbar-contract/src/plane/codes.rs	1
 S5:abi-kind-neutral	crates/busbar-plugin-abi/src/kinds/plane.rs	5

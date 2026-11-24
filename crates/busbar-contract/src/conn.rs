@@ -68,7 +68,8 @@ pub struct OpenDesc<'a> {
     /// The REGISTRATION this open reaches, by its name in its plane's declaring section, where the
     /// opener names one (a member route's walk; a plane's own stream that names it,
     /// `EstablishIn::member`); empty = none. What the host sealed for that registration alone (its
-    /// private reach, [`PollConns::seal_reach`]) applies to this open and to no other.
+    /// private reach, sealed with its anchors by [`PollConns::anchor`]) applies to this open and
+    /// to no other.
     pub member: &'a str,
     /// The UNIT this open serves, by its kernel-minted unit key, where the opener runs one (a
     /// unit's walk, `UnitRoute::unit`); `0` = none. What the host registered for that unit alone
@@ -335,6 +336,40 @@ pub struct ConnCause {
     /// rendered for the far end), never an ingest of the far end's bytes, a resume or a socket
     /// read. Such a fault is the host's own: no member can cure it and none is to blame for it.
     pub outbound: bool,
+    /// HOST-ONLY, never lowered to the ABI: raised only with `CAUSE_SECURITY`, when the far end's
+    /// handshake was refused because it is not the destination the operator configured, or is one no trust
+    /// the destination holds vouches for ([`Untrusted`]).
+    /// A possible interception, never an outage: the walk refuses the unit as not trusted and
+    /// charges no breaker for it. `None` for every other failure.
+    pub untrusted: Option<Untrusted>,
+}
+
+/// THE NOT-TRUSTED CLASS of a refused handshake: the far end answered, but it is not the
+/// destination the operator configured. Never a transient failure: dialling it again meets the
+/// same far end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Untrusted {
+    /// The far end's key is not the one the destination is pinned to (`tls.pin_spki`, or an
+    /// `outbound.tls.destinations` pin): its key moved from its pin.
+    PinMismatch,
+    /// The far end's certificate does not name the host it was dialled at.
+    NameMismatch,
+    /// The far end's certificate chains to no root the destination trusts (none configured for it, nor the
+    /// bundled public roots): an issuer the dial does not know, a chain whose intermediate is unknown, or a
+    /// TLS-intercepting proxy presenting its own CA (PM-DECIDES-1124 (6): an unknown issuer is not trusted).
+    UnknownIssuer,
+}
+
+impl Untrusted {
+    /// The trigger as the audit event, the metric's `trigger` label and `/stats` spell it.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::PinMismatch => "pin_mismatch",
+            Self::NameMismatch => "name_mismatch",
+            Self::UnknownIssuer => "unknown_issuer",
+        }
+    }
 }
 
 /// WHY A NEED OR A CONNECTION FAILED BEFORE A LINE EXISTED, as the host's own table knows it
@@ -476,18 +511,6 @@ pub trait DeclaredConns: Conns {
     /// Whether a loaded transport serves `transport` (a need's scheme). THE BOOT'S SCHEME MATCH
     fn serves_scheme(&self, transport: &str) -> bool;
 
-    /// Record that `owner` declared `need` (as [`DeclaredConns::declare`]), its target a PROGRAM
-    fn declare_program(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        spec: &ReadNeed,
-        program: &Program,
-    ) -> Result<(), ConnError> {
-        let _ = (owner, need, spec, program);
-        Err(ConnError::Refused)
-    }
-
     /// Why `owner`'s connection `conn` failed, once it has: where (a `CAUSE_*` stage) and the
     fn cause(&self, owner: InstanceId, conn: ConnId) -> Option<ConnCause> {
         let _ = (owner, conn);
@@ -528,31 +551,6 @@ pub trait DeclaredConns: Conns {
     ) -> Result<HeadDefaults, ConnError> {
         let _ = (owner, need, target, timeout_ms);
         Ok(HeadDefaults::default())
-    }
-
-    /// Record that `owner` declared `need` (as [`DeclaredConns::declare`]), its `target_from` the
-    fn declare_member_programs(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        spec: &ReadNeed,
-        programs: &[(String, Program)],
-    ) -> Result<(), ConnError> {
-        let _ = (owner, need, spec, programs);
-        Err(ConnError::Refused)
-    }
-
-    /// Declare member programs for a successor of the same loaded instance's CURRENT published
-    fn declare_member_programs_from(
-        &self,
-        predecessor: InstanceId,
-        owner: InstanceId,
-        need: NeedId,
-        spec: &ReadNeed,
-        programs: &[(String, Program)],
-    ) -> Result<(), ConnError> {
-        let _ = predecessor;
-        self.declare_member_programs(owner, need, spec, programs)
     }
 
     /// THE INSTANCE IS GONE (closed, replaced by a reload, or quarantined): it never crosses
@@ -1160,23 +1158,6 @@ pub trait PollConns: Conns {
         timeout_ms: u64,
     ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError> {
         Ok((self.head_defaults(owner, need, target, timeout_ms)?, None))
-    }
-
-    /// SEAL ONE REGISTRATION'S PRIVATE REACH (`abi::plane::TRUST_PRIVATE_REACH`, SEAM-4k: keyed
-    fn seal_reach(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        member: &str,
-        target: &str,
-        reach: bool,
-    ) -> Result<(), ConnError> {
-        let _ = (owner, need, member, target);
-        if reach {
-            Err(ConnError::Refused)
-        } else {
-            Ok(())
-        }
     }
 }
 

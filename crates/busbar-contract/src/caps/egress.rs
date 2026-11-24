@@ -30,4 +30,4 @@ impl VerifiedDestination {
 }
 
 /// The handle that stands for resolved transport key material.
-pub use crate::TransportKeyHandle;
+pub use crate::dest::TransportKeyHandle;
