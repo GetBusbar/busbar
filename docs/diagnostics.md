@@ -1299,6 +1299,28 @@ A plane route has a media listen address (`<plane>.routes.<id>.media.listen`), s
 
 **What to do:** Serve media sessions on a plane instance no hook reaches: remove the route's `media.listen`, or remove the hooks that reach that plane instance (its section `hooks`, the global hooks, and the gates and ordering strategy of the member sets it walks).
 
+<a id="config-path-claim-overlap"></a>
+### BUSBAR-3175 — Two plugin instances claim one route path
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-path-claim-overlap`
+
+Every plugin route (an export instance's scope or route, a hook's route) is judged when the configuration is assembled, before any listener mounts it. Two declarations overlap when they name one method on one path, the path compared with parameter names dropped (`{id}` and `{name}` are one parameter) and letter case ignored. The plugin route table is one table that both listeners read, so an operator route and a data route on one path and method overlap too. Two owners of one route would leave one of them silently unserved or make the mount fail, so the configuration is refused and nothing is mounted.
+
+**What to do:** Keep one of the two instances the message names, or move one of the routes to another path. A hook's routes sit under `/hooks/<instance>/` and an export's under `/exports/<instance>/`; only the scrape sink claims a free path such as `/metrics`.
+
+<a id="config-path-unclaimable"></a>
+### BUSBAR-3176 — A plugin route is declared at a path it may not claim
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-path-unclaimable`
+
+Every plugin route's path is judged when the configuration is assembled, before any listener mounts it. It is refused when it is not a canonical path (it starts with `/`; it has no empty, `.` or `..` segment and no trailing `/`; it holds no percent-encoding, backslash, `?`, `#`, space or control character; a parameter is a whole `{name}` segment and a catch-all a whole `{*name}` segment, the last one), when it is one of core's own paths (the admin API surface, the health probes, `/stats`, the token and connect paths, the delegated-credential surface and every path the installed issuer mounts, compared without letter case), or when it lies outside the prefix its instance owns alone. A hook owns `/hooks/<instance>/` and an export `/exports/<instance>/`; a parameter or catch-all may sit only there, so no route can shadow core or another instance. The scrape sink alone may also claim a literal path outside `/hooks` and `/exports`.
+
+**What to do:** Declare the route under the instance's own prefix, or at a literal path core does not serve. A plugin you did not write is refused as installed: report the message to its publisher.
+
 <a id="migrate-path-missing"></a>
 ### BUSBAR-3401 — The retired migration command was given no file to migrate — RETIRED *(retired)*
 
