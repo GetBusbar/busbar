@@ -1124,3 +1124,182 @@ async fn a_seats_delivery_worker_reads_no_held_targets() {
         "the delivery worker read no held target"
     );
 }
+
+/// A destination judge that counts what it is asked and answers `verdict`.
+struct Counting {
+    verdict: u32,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Counting {
+    fn answering(verdict: u32) -> Self {
+        Self {
+            verdict,
+            asked: Mutex::default(),
+        }
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl held::Judge for &Counting {
+    fn judge<'a>(&'a self, url: &'a str) -> BoxFut<'a, u32> {
+        self.asked.lock().unwrap().push(url.to_owned());
+        Box::pin(std::future::ready(self.verdict))
+    }
+}
+
+/// Designer 2A B3 (and the owed "judge wired into SET"): the destination judge is asked only once the setter
+/// stands and the address is one core delivers to. No verified caller, a subject that no longer stands and a
+/// plaintext address cost no resolution; a standing setter's address is judged once and the judge's refusal
+/// is the SET's.
+#[tokio::test]
+async fn a_set_by_a_caller_who_cannot_set_costs_no_resolution() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-judge-order", 1);
+    let status = |r: Result<Box<str>, Refusal>| r.map(|_| ()).map_err(Refusal::status);
+    let judge = Counting::answering(DEST_ALLOWED);
+    assert_eq!(
+        status(q.set_target(&who, None, 600, &set(HOOK, "t"), &judge).await),
+        Err(R_AUTH_REQUIRED)
+    );
+    revoked.store(true, Ordering::SeqCst);
+    assert_eq!(
+        status(
+            q.set_target(&who, Some(&alice()), 600, &set(HOOK, "t"), &judge)
+                .await
+        ),
+        Err(R_AUTH_REQUIRED)
+    );
+    revoked.store(false, Ordering::SeqCst);
+    assert_eq!(
+        status(
+            q.set_target(
+                &who,
+                Some(&alice()),
+                600,
+                &set("http://hook.example/cb", "t"),
+                &judge
+            )
+            .await
+        ),
+        Err(R_DENIED)
+    );
+    assert!(
+        judge.asked().is_empty(),
+        "no resolution for a caller who cannot SET: {:?}",
+        judge.asked()
+    );
+    let refusing = Counting::answering(DEST_INTERNAL);
+    assert_eq!(
+        status(
+            q.set_target(&who, Some(&alice()), 600, &set(HOOK, "t"), &refusing)
+                .await
+        ),
+        Err(R_DENIED),
+        "the judge's refusal is the SET's"
+    );
+    assert_eq!(refusing.asked(), [HOOK], "the set address, judged once");
+    assert_eq!(q.held_table(&who).live(), 0);
+    assert!(q
+        .set_target(&who, Some(&alice()), 600, &set(HOOK, "t"), &judge)
+        .await
+        .is_ok());
+    assert_eq!(judge.asked().len(), 1);
+}
+
+/// Designer 2A B4: the held-target refresh is its own task (assembled by root only where the plane declares held
+/// push): it loads what another node set, and a held PUSH on it then delivers.
+#[tokio::test]
+async fn the_held_target_refresh_task_learns_another_nodes_targets() {
+    let store = crate::real_store::core().await;
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let setter = queue_on(Arc::clone(&store), &revoked, &rows).await;
+    let seat = Arc::new(queue_on(store, &revoked, &rows).await);
+    let who = caller("p", "held-declared", 1);
+    let reference = setter
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-r"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let refresh = tokio::spawn(super::worker::refresh(
+        Arc::clone(&seat),
+        crate::plane_driver::port_intents::Namespace {
+            plugin: Arc::from("p"),
+            name: Arc::from("held-declared"),
+            instance: 1,
+            slot: 0,
+        },
+    ));
+    let table = seat.held_table(&who);
+    for _ in 0..50 {
+        if table.live() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    refresh.abort();
+    assert_eq!(table.live(), 1, "the refresh task loaded the target");
+    assert_eq!(table.admit(&held_push(&reference, "task-r", b"{}")), Ok(()));
+    let hook = Hook::answering(200);
+    assert_eq!(
+        seat.deliver_due(&who, &hook.sink())
+            .await
+            .unwrap()
+            .delivered,
+        1
+    );
+}
+
+/// Designer 2A (owed test, design point 6): the per-instance cap of live targets holds across subjects.
+#[tokio::test]
+async fn a_set_past_the_per_instance_cap_is_refused() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-instance-cap", 1);
+    let subjects = held::PER_INSTANCE.div_ceil(held::PER_SUBJECT);
+    let names: Vec<(String, String)> = (0..=subjects)
+        .map(|n| (format!("subject-{n}"), format!("key-{n}")))
+        .collect();
+    let mut set_count = 0;
+    'fill: for (subject, key_id) in &names {
+        let setter = Setter { subject, key_id };
+        for n in 0..held::PER_SUBJECT {
+            if set_count == held::PER_INSTANCE {
+                break 'fill;
+            }
+            q.set_target(
+                &who,
+                Some(&setter),
+                600,
+                &set(HOOK, &format!("{subject}-{n}")),
+                DEST_ALLOWED,
+            )
+            .await
+            .unwrap();
+            set_count += 1;
+        }
+    }
+    assert_eq!(q.held_table(&who).live(), held::PER_INSTANCE);
+    let (subject, key_id) = names.last().unwrap();
+    let fresh = Setter { subject, key_id };
+    assert_eq!(
+        q.set_target(&who, Some(&fresh), 600, &set(HOOK, "over"), DEST_ALLOWED)
+            .await
+            .map(|_| ())
+            .map_err(Refusal::status),
+        Err(R_RATE_LIMITED),
+        "past the per-instance cap, whoever sets it"
+    );
+}

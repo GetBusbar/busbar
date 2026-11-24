@@ -5,8 +5,7 @@
 //!
 //! The worker runs a [`StorePushQueue::deliver_due`] round at start (rows a previous process left), then sleeps
 //! until the queue's next due row ([`StorePushQueue::next_due`]) or until an enqueue for its name wakes it
-//! ([`StorePushQueue::waker`]); with nothing queued it waits on the wake (or the next reload of its instance's held push targets, every 30 s:
-//! the cold path that keeps the DATA path's in-memory table current). No delivery is polled for. A push is queued on
+//! ([`StorePushQueue::waker`]); with nothing queued it waits on the wake alone. Nothing polls. A push is queued on
 //! the request's own task and only wakes the worker, so the data path never waits on a delivery.
 //!
 //! A store that cannot be read is asked again on `RetryPolicy(StoreScan)`'s schedule; once that answers Stop the
@@ -24,7 +23,7 @@ use crate::plane_driver::port_intents::Namespace;
 use crate::plugin_records::RecordsDenied;
 use crate::retry::{PortError, Retry, RetryPolicy, RetrySite};
 
-/// How often the worker reloads its instance's held push targets from the store.
+/// How often [`refresh`] reloads its instance's held push targets from the store.
 const REFRESH: Duration = Duration::from_secs(30);
 
 /// Deliver `who`'s queued pushes through `sink` until the task is dropped. Every push that leaves the queue is
@@ -38,16 +37,7 @@ pub async fn run(
 ) {
     let wake = queue.waker(&who.caller());
     let mut failed_reads = 0;
-    // The held push targets are loaded now and kept current from here (the cold path): another node's SET
-    // reaches this node within one refresh, and a DATA unit never reads the store for one.
-    let mut refreshed: Option<tokio::time::Instant> = None;
     loop {
-        if refreshed.is_none_or(|at| at.elapsed() >= REFRESH) {
-            refreshed = Some(tokio::time::Instant::now());
-            if let Err(denied) = queue.refresh_targets(&who.caller()).await {
-                tracing::warn!(instance = %who.name, ?denied, "the held push targets could not be read");
-            }
-        }
         let wait = match once(&queue, &who, &sink, async |round| {
             report(&who, round);
             for finished in &round.finished {
@@ -82,17 +72,25 @@ pub async fn run(
             Some(wait) => {
                 tokio::select! {
                     () = wake.notified() => {}
-                    () = tokio::time::sleep(wait.min(REFRESH)) => {}
+                    () = tokio::time::sleep(wait) => {}
                 }
             }
-            // Nothing queued: the wake, or the next refresh of the held targets.
-            None => {
-                tokio::select! {
-                    () = wake.notified() => {}
-                    () = tokio::time::sleep(REFRESH) => {}
-                }
-            }
+            None => wake.notified().await,
         }
+    }
+}
+
+/// The held push targets of `who`, loaded now and kept current every [`REFRESH`] until the task is dropped (the
+/// cold path behind a DATA unit's held PUSH: another node's SET reaches this node within one refresh, a subject
+/// that no longer stands loses its targets, and the request never reads the store). Root assembles it ONLY for
+/// an instance whose plane declares held push (D_HELD_PUSH, designer 2A B4): any other seat has no such task,
+/// no timer and no scan.
+pub async fn refresh(queue: Arc<StorePushQueue>, who: Namespace) {
+    loop {
+        if let Err(denied) = queue.refresh_targets(&who.caller()).await {
+            tracing::warn!(instance = %who.name, ?denied, "the held push targets could not be read");
+        }
+        tokio::time::sleep(REFRESH).await;
     }
 }
 
