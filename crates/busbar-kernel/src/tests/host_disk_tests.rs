@@ -349,3 +349,21 @@ fn a_landed_append_after_a_failed_rotation_reports_no_error() {
     assert_eq!(report.stored().error, "");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Designer 2 (g8): the OS words any disk-lane fault line carries are bounded in length (cut on a char
+/// boundary) and escaped, so one fault is one log line.
+#[test]
+fn os_words_are_bounded_and_escaped() {
+    let long = format!("{}é{}", "a".repeat(255), "b".repeat(300));
+    let words = os_words(&std::io::Error::other(long));
+    assert!(words.len() <= MAX_WORDS_BYTES, "bounded: {}", words.len());
+    assert!(words.starts_with("aaaa"), "{words}");
+
+    let multiline = std::io::Error::other("bad\nline\r\x1b[31mred\u{0}");
+    let words = os_words(&multiline);
+    assert!(
+        !words.chars().any(char::is_control),
+        "no control characters survive: {words:?}"
+    );
+    assert!(words.contains("bad\\nline\\r"), "{words}");
+}
