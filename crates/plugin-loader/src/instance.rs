@@ -2423,7 +2423,9 @@ mod breaker;
 #[cfg(test)]
 use breaker::integrity;
 pub(crate) use breaker::unix_now;
-pub use breaker::{BreakerCfgs, BreakerView, ProbeFuture, Probed, Reopen, StoreProber};
+pub use breaker::{
+    BreakerCfgs, BreakerView, ProbeFuture, Probed, Reopen, StoreProber, UnknownKind,
+};
 
 const PAGE: usize = 64;
 const FAN: usize = 512;
@@ -3069,6 +3071,13 @@ pub fn breaker_views() -> Vec<BreakerView> {
             .filter(|view| view.since != 0 || view.state != "closed")
             .collect()
     })
+}
+
+/// PLUGIN-FAULT-POLICY v3 N10: the operator's reopen of a STOPPED instance of this process, by kind word and
+/// configured name ([`SlotTable::reopen_named`]); None before the process's plugin resources exist. The admin
+/// verb calls it; a restart needs no reopen (a start opens every instance fresh).
+pub fn reopen_instance(kind: &str, name: &str) -> Option<Result<Reopen, UnknownKind>> {
+    Some(ACTIVE.get()?.reopen_named(kind, name))
 }
 
 /// The process's open instances of `kind`: their remaining cooldown ([`SlotTable::open_cooldown`]). The root
