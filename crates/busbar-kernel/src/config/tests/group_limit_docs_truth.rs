@@ -39,6 +39,18 @@ fn says_removed(sentence: &str) -> bool {
         .any(|w| s.contains(w))
 }
 
+/// The 1.5.5 export field names that begin with `tokens_` and are no group-limit name, each with
+/// the 1.6.0 name it moved to (CHANGELOG "export field names are kind-generic"). Such a name passes
+/// only in a sentence that also names its 1.6.0 replacement, i.e. a sentence stating the rename.
+const RENAMED_EXPORT_FIELDS: [(&str, &str); 2] =
+    [("tokens_in", "units_in"), ("tokens_out", "units_out")];
+
+fn states_export_rename(word: &str, sentence: &str) -> bool {
+    RENAMED_EXPORT_FIELDS
+        .iter()
+        .any(|(old, new)| *old == word && sentence.contains(&format!("`{new}`")))
+}
+
 fn check(file: &str, text: &str) {
     let removed: Vec<&str> = REMOVED_METRICS
         .iter()
@@ -47,7 +59,7 @@ fn check(file: &str, text: &str) {
         .collect();
     for (word, sentence) in backticked_with_sentence(text) {
         let known = LIMIT_KEYS.contains(&word.as_str()) || LimitMetric::from_key(&word).is_some();
-        if known {
+        if known || states_export_rename(&word, &sentence) {
             continue;
         }
         let is_removed = removed.contains(&word.as_str());
