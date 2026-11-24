@@ -406,6 +406,219 @@ fn a_restored_late_fork_below_a_served_cursor_is_never_skipped_by_store_paging()
     );
 }
 
+/// The node_a line `m` (seq 1) <- seq 2 and node_b seq 1, as the ring holds them: every row a
+/// reader taking a cursor now has read.
+fn line_log() -> PlaneAuditLog {
+    let log = PlaneAuditLog::new();
+    let mut first = row("node_a", 1, 1000, "a.middle");
+    first.hash = "m".into();
+    let mut next = row("node_a", 2, 1500, "a.next");
+    next.prev_hash = "m".into();
+    for entry in [first, next, row("node_b", 1, 2000, "b.first")] {
+        push(&log, entry);
+    }
+    log
+}
+
+fn fork_of_seq_1(hash: &str, at_ms: u64, action: &str) -> AuditEntry {
+    let mut entry = row("node_a", 1, at_ms, action);
+    entry.hash = hash.into();
+    entry
+}
+
+/// Reads `query` from `after` until a page comes back empty: every page in order. Panics if the
+/// reader does not finish within `max_pages`.
+fn read_to_end(
+    mut read: impl FnMut(Option<AuditPosition>) -> crate::audit_ring::AuditPage,
+    after: Option<AuditPosition>,
+    max_pages: usize,
+) -> Vec<crate::audit_ring::AuditPage> {
+    let mut cursor = after;
+    let mut pages = Vec::new();
+    loop {
+        assert!(
+            pages.len() < max_pages,
+            "the reader did not reach the end in {max_pages} pages"
+        );
+        let page = read(cursor.clone());
+        if page.items.is_empty() {
+            return pages;
+        }
+        cursor = page.last_position.clone();
+        assert!(cursor.is_some(), "a page with rows names where to resume");
+        pages.push(page);
+    }
+}
+
+/// Every row in `want` is in the union of `pages`, and a row served twice is served identically.
+fn assert_union_holds(pages: &[crate::audit_ring::AuditPage], want: &[AuditEntry]) {
+    let mut seen: std::collections::HashMap<(String, u64, String), String> =
+        std::collections::HashMap::new();
+    for item in pages.iter().flat_map(|page| &page.items) {
+        let key = (item.chain.clone(), item.seq, item.hash.clone());
+        let bytes = format!("{item:?}");
+        if let Some(first) = seen.insert(key.clone(), bytes.clone()) {
+            assert_eq!(first, bytes, "a repeated row is byte-identical: {key:?}");
+        }
+    }
+    let absent: Vec<_> = want
+        .iter()
+        .filter(|row| !seen.contains_key(&(row.chain.clone(), row.seq, row.hash.clone())))
+        .map(|row| row.action.clone())
+        .collect();
+    assert!(absent.is_empty(), "rows absent from every page: {absent:?}");
+}
+
+/// Designer ruling (M6-audit-late-fork, digest form): a fork that arrives behind a cursor already
+/// handed out is delivered on the reader's next page, through the shipped ring read path, in both
+/// views; reading on from that page's cursor serves nothing more (the chain view exactly once).
+#[test]
+fn a_fork_arriving_behind_a_ring_cursor_is_delivered_on_the_next_page() {
+    let log = line_log();
+    let all = AuditQuery {
+        limit: 10,
+        ..Default::default()
+    };
+    let scoped = AuditQuery {
+        chain: Some("node_a"),
+        after: None,
+        ..all
+    };
+    let fleet_cursor = log.list_after(&all).unwrap().last_position.unwrap();
+    let chain_cursor = log.list_after(&scoped).unwrap().last_position.unwrap();
+    assert_eq!(fleet_cursor.chain, "node_b");
+    assert_eq!(chain_cursor.seq, 2);
+
+    log.push_entry(
+        fork_of_seq_1("a", 500, "a.earlier"),
+        "node_a",
+        Vec::new(),
+        true,
+    );
+
+    for (query, cursor) in [(&all, fleet_cursor), (&scoped, chain_cursor)] {
+        let view = if query.chain.is_some() {
+            "chain"
+        } else {
+            "fleet"
+        };
+        let next = log
+            .list_after(&AuditQuery {
+                after: Some(cursor),
+                ..*query
+            })
+            .unwrap();
+        assert_eq!(
+            actions(&next),
+            ["a.earlier"],
+            "{view}: the late fork is the next page"
+        );
+        let after = log
+            .list_after(&AuditQuery {
+                after: next.last_position.clone(),
+                ..*query
+            })
+            .unwrap();
+        assert!(
+            after.items.is_empty(),
+            "{view}: the late fork is served once: {:?}",
+            actions(&after)
+        );
+    }
+}
+
+/// The fleet cursor never skips a late arrival of any kind: a lagging node's next row and a whole
+/// chain stamped below the cursor reach the reader holding it.
+#[test]
+fn late_rows_and_a_late_chain_behind_a_fleet_cursor_are_delivered() {
+    let log = line_log();
+    let all = AuditQuery {
+        limit: 10,
+        ..Default::default()
+    };
+    let cursor = log.list_after(&all).unwrap().last_position.unwrap();
+    push(&log, row("node_a", 3, 100, "a.3"));
+    push(&log, row("node_c", 1, 100, "c.1"));
+    push(&log, row("node_c", 2, 200, "c.2"));
+    let next = log
+        .list_after(&AuditQuery {
+            after: Some(cursor),
+            ..all
+        })
+        .unwrap();
+    assert_eq!(actions(&next), ["a.3", "c.1", "c.2"]);
+    let after = log
+        .list_after(&AuditQuery {
+            after: next.last_position.clone(),
+            ..all
+        })
+        .unwrap();
+    assert!(after.items.is_empty(), "{:?}", actions(&after));
+}
+
+/// No cap ends a read in Expired: a reader holding a cursor from before 33 (ring) or 1000 (Store)
+/// forks of one seq arrived still reaches the end, every fork is in the union of its pages, and a
+/// repeated row is byte-identical.
+#[test]
+fn a_reader_always_finishes_past_many_late_forks() {
+    // The ring, 33 forks, both views.
+    let log = line_log();
+    let all = AuditQuery {
+        limit: 10,
+        ..Default::default()
+    };
+    let scoped = AuditQuery {
+        chain: Some("node_a"),
+        after: None,
+        ..all
+    };
+    let fleet_cursor = log.list_after(&all).unwrap().last_position;
+    let chain_cursor = log.list_after(&scoped).unwrap().last_position;
+    let forks: Vec<AuditEntry> = (0..33)
+        .map(|i| fork_of_seq_1(&format!("f{i:04}"), 500, "a.fork"))
+        .collect();
+    for fork in &forks {
+        log.push_entry(fork.clone(), "node_a", Vec::new(), true);
+    }
+    for (query, cursor) in [(&all, fleet_cursor), (&scoped, chain_cursor)] {
+        let pages = read_to_end(
+            |after| log.list_after(&AuditQuery { after, ..*query }).unwrap(),
+            cursor,
+            50,
+        );
+        assert_union_holds(&pages, &forks);
+    }
+
+    // The Store, 1000 forks, both views.
+    let first = fork_of_seq_1("m", 1000, "a.middle");
+    let mut next = row("node_a", 2, 1500, "a.next");
+    next.prev_hash = "m".into();
+    let mut rows = vec![first, next, row("node_b", 1, 2000, "b.first")];
+    let all = AuditQuery {
+        limit: 100,
+        ..Default::default()
+    };
+    let scoped = AuditQuery {
+        chain: Some("node_a"),
+        after: None,
+        ..all
+    };
+    let fleet_cursor = store_page(&rows, &all).last_position;
+    let chain_cursor = store_page(&rows, &scoped).last_position;
+    let forks: Vec<AuditEntry> = (0..1000)
+        .map(|i| fork_of_seq_1(&format!("f{i:04}"), 500, "a.fork"))
+        .collect();
+    rows.extend(forks.iter().cloned());
+    for (query, cursor) in [(&all, fleet_cursor), (&scoped, chain_cursor)] {
+        let pages = read_to_end(
+            |after| store_page(&rows, &AuditQuery { after, ..*query }),
+            cursor,
+            50,
+        );
+        assert_union_holds(&pages, &forks);
+    }
+}
+
 #[test]
 fn stored_page_uses_the_scoped_position_from_a_ring_restart() {
     let rows = vec![
