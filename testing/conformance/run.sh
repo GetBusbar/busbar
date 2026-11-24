@@ -301,7 +301,9 @@ selftest() (
     if [ "$got" != "$want" ]; then echo "selftest FAILED: $name (exit $got, wanted $want)"; ok=1; else echo "  ok: $name"; fi
   }
   expect 0 "an armed pass is published" '{"suite":"s1","status":"pass","armed":true}' 0
-  expect 0 "optional certificate metadata is preserved" '{"suite":"s1","status":"pass","armed":true,"cert_id":"cert","issuer":"body","expires":"2030-01-01"}' 0
+  expect 0 "a verdict with certificate metadata is accepted" '{"suite":"s1","status":"pass","armed":true,"cert_id":"cert","issuer":"body","expires":"2030-01-01"}' 0
+  python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); assert (v.get("cert_id"), v.get("issuer"), v.get("expires")) == ("cert", "body", "2030-01-01")' "$t/out.json" \
+    || { echo "selftest FAILED: published certificate metadata"; ok=1; }
   expect 1 "a non-string optional field is red" '{"suite":"s1","status":"pass","armed":true,"standard":null}' 0
   expect 1 "no verdict file is red" - 0
   expect 1 "a verdict that is not JSON is red" 'nope' 0
