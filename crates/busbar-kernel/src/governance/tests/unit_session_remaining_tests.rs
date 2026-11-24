@@ -176,7 +176,7 @@ async fn the_money_rows_carry_no_unit_facts_and_serialize_byte_identically() {
     assert!(!states.is_empty());
     // The money rows come first, one per bucket; the state of each budget of a unit follows them.
     let mut buckets: Vec<&str> = states.iter().map(|s| s.bucket_id.as_str()).collect();
-    buckets.sort_unstable();
+    buckets.sort();
     buckets.dedup();
     let (money_rows, unit_rows) = states.split_at(buckets.len());
     assert!(
