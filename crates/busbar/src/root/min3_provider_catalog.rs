@@ -233,10 +233,9 @@ pub(crate) fn prepare(
             .ok_or("catalog provider is absent from its candidate")?;
         // A credential in the URL is not carried (P094: 1.5.5's `user:pass@` is not restored). The
         // refusal names the setting and where the credential goes, and repeats none of the URL.
-        if busbar_contract::net::url_authority(&provider.base_url)
-            .userinfo
-            .is_some()
-        {
+        if busbar_contract::net::with_url_authority(&provider.base_url, |parts| {
+            parts.userinfo.is_some()
+        }) {
             return Err(format!(
                 "`providers.{name}.base_url` carries userinfo; a provider's credential goes in its auth \
                  binding (`providers.{name}.api_key`, a secret reference, with the `auth:` style its \

@@ -24,7 +24,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use busbar_contract::secure::SecureString;
+use busbar_contract::secure::{SecureString, SecureVec};
 use busbar_contract::yaml::{self, MappingExt, Pairs, Value};
 use zeroize::Zeroize;
 
@@ -85,7 +85,7 @@ pub enum BagPlacement {
 /// A planned 0600 secret file: a lifted literal. The bytes are wiped on drop and never printed.
 pub struct SecretFile {
     path: PathBuf,
-    bytes: Vec<u8>,
+    bytes: SecureVec,
 }
 
 impl SecretFile {
@@ -93,16 +93,19 @@ impl SecretFile {
     /// directory [`apply_settled`] lifts into, named as it names a lift).
     ///
     /// # Errors
-    /// CONFIG when that path is not UTF-8 (it could not be referenced).
+    /// CONFIG when that path is not UTF-8. On error the caller retains the guarded bytes.
     pub(crate) fn lifted(
         config: &Path,
         instance: &[String],
         pointer: &str,
-        bytes: Vec<u8>,
+        bytes: &mut SecureVec,
     ) -> Result<Self, Refusal> {
         let dir = lift_dir(config);
         let path = secret_path(&dir, instance, pointer)?;
-        Ok(Self { path, bytes })
+        Ok(Self {
+            path,
+            bytes: std::mem::take(bytes),
+        })
     }
 
     /// Where the file is written.
@@ -124,12 +127,6 @@ impl fmt::Debug for SecretFile {
             .field("path", &self.path)
             .field("len", &self.bytes.len())
             .finish()
-    }
-}
-
-impl Drop for SecretFile {
-    fn drop(&mut self) {
-        self.bytes.zeroize();
     }
 }
 
@@ -425,7 +422,7 @@ fn settle_block(
                 ));
                 secrets.push(SecretFile {
                     path: file,
-                    bytes: literal.into_bytes(),
+                    bytes: SecureVec::from(literal.into_bytes()),
                 });
             }
             _ => {}
@@ -462,7 +459,7 @@ fn settle_block(
         ));
         secrets.push(SecretFile {
             path: file,
-            bytes: literal.into_bytes(),
+            bytes: SecureVec::from(literal.into_bytes()),
         });
     }
     // #441: a known 1.5.5 secret value may not remain in plaintext anywhere else in the bag (the
@@ -910,7 +907,7 @@ pub fn write_secrets(secrets: &[SecretFile]) -> Result<(), Refusal> {
         let shown = secret.path.display();
         match std::fs::read(&secret.path) {
             Ok(mut held) => {
-                let same = held == secret.bytes;
+                let same = held.as_slice() == secret.bytes();
                 held.zeroize();
                 if same {
                     continue;
