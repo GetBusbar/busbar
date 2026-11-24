@@ -2071,7 +2071,9 @@ fn every_refused_begin_writes_one_audit_row_through_the_gate() {
         ),
         (
             "an outage at begin",
-            Begun::Refused(FailReason::Outage),
+            Begun::Outage {
+                retry_after_secs: None,
+            },
             Some(FailReason::Outage),
         ),
         (
@@ -2106,12 +2108,76 @@ fn every_refused_begin_writes_one_audit_row_through_the_gate() {
             .into_iter()
             .collect();
         assert_eq!(rows.into_inner().unwrap(), expected, "{what}");
-        if expected.is_empty() {
-            assert_eq!(resp.status(), StatusCode::FOUND, "{what}");
-        } else {
-            assert_eq!(resp.status(), StatusCode::BAD_GATEWAY, "{what}");
+        match expected.as_slice() {
+            [] => assert_eq!(resp.status(), StatusCode::FOUND, "{what}"),
+            [LoginAudit::Failed {
+                reason: FailReason::Outage,
+                ..
+            }] => assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{what}"),
+            _ => assert_eq!(resp.status(), StatusCode::BAD_GATEWAY, "{what}"),
         }
     }
+}
+
+/// Review 2B point 2: a BEGIN that never ran (no login permit inside its wait, a plugin fault or
+/// panic, core's deadline) or whose plugin answered an outage is audited `outage` and answered as
+/// the callback answers an outage: 503 "Couldn't reach your provider" with the stated Retry-After
+/// (clamped; the default when none is stated), and no login cookie. Never a 502 decline.
+#[test]
+fn a_begin_that_never_ran_is_audited_and_answered_as_an_outage() {
+    for (stated, sent) in [(None, PROVIDER_RETRY_AFTER_SECS), (Some(9), 9)] {
+        let rows = std::sync::Mutex::new(Vec::new());
+        let resp = begin_answer(
+            &seal(),
+            "idp",
+            None,
+            "https://busbar.example.com",
+            "state".into(),
+            "nonce".into(),
+            false,
+            Begun::Outage {
+                retry_after_secs: stated,
+            },
+            &|row| rows.lock().unwrap().push(row.clone()),
+        );
+        assert_eq!(
+            rows.into_inner().unwrap(),
+            [LoginAudit::Failed {
+                method: "idp".into(),
+                reason: FailReason::Outage,
+            }],
+            "{stated:?}: audited as an outage, not declined"
+        );
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{stated:?}");
+        assert_eq!(
+            resp.headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some(sent.to_string().as_str()),
+            "{stated:?}"
+        );
+        assert!(
+            resp.headers().get(header::SET_COOKIE).is_none(),
+            "{stated:?}"
+        );
+        assert_branded_error_page(&body_of(resp), "Couldn't reach your provider");
+    }
+    assert!(matches!(
+        refused_begin(LoginOutcome::Outage {
+            retry_after_secs: Some(9)
+        }),
+        Begun::Outage {
+            retry_after_secs: Some(9)
+        }
+    ));
+    assert!(matches!(
+        refused_begin(LoginOutcome::SecurityCheckFailed),
+        Begun::Refused(FailReason::SecurityCheck)
+    ));
+    assert!(matches!(
+        refused_begin(LoginOutcome::Reject),
+        Begun::Refused(FailReason::Declined)
+    ));
 }
 
 /// Every early refusal of a credential form submission past its cookie writes one
