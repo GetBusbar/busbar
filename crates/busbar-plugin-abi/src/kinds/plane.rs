@@ -213,6 +213,8 @@ crate::kind! {
         /// far; a later USAGE for the same (class, source) in any answer of the same session replaces it,
         /// never adds. Core posts only the last value per (class, source), once, when the session ends
         /// (`end`, or core's cancel rule of §12.4), so a plane may repeat it on every `piece`.
+        /// A running report is cumulative and NEVER LOWER than the previous report of the same (class, source):
+        /// usage that went down is not a report a plane may state.
         pub struct UsageRec {
             pub amount: u64,
             pub scale: u32,
@@ -867,9 +869,15 @@ crate::kind! {
             /// the opaque core address where the caller consents to the upstream connection. The plane renders it.
             RF_CONNECT_URL = 0x015A;
             /// 1.6 growth, `request` answer under RQ_PROJECT: pair shape, a D_PROJECT_KEY name → TEXT value
-            /// (≤ 1,024 bytes).
+            /// (≤ 1,024 bytes). Each declared name at most once per answer (at most 64 names, so at most 64 KiB);
+            /// a name stated twice, or one not declared, is a plane fault (`busbar_hook_project_over_cap_total`).
             PROJECT_FIELD = 0x015B;
-            /// 1.6 growth, `request` answer under RQ_PROJECT: the content document (≤ 4 MiB) of D_CONTENT_TYPE.
+            /// 1.6 growth, `request` answer under RQ_PROJECT: the content document (≤ 4 MiB) of D_CONTENT_TYPE. ONE
+            /// document per answer: one CONTENT or one CONVERSATION, never both, never twice; past that, or over
+            /// 4 MiB, the answer is a plane fault. A request body may be 32 MiB: a plane whose document would pass
+            /// the cap cuts it and states PJ_TEXT_COMPLETE = 0 (`request_text_complete` false), so a hook that
+            /// needs the whole text can refuse; it never faults on a legitimate request. A hook REWRITE of a
+            /// CONTENT is held to the same 4 MiB.
             CONTENT = 0x015C;
             /// OUTPUT-GATE, request or `piece` answer of a unit whose request carried RQ_OUTPUT: the output document
             /// (≤ 4 MiB) of D_OUTPUT_CONTENT_TYPE, at most once per answer, stating the facts of the client
@@ -1114,8 +1122,9 @@ crate::kind! {
         /// credential (upstream credentials in passthrough, or an outbound binding in caller mode).
             TGT_CALLER_OWNED: u32 = 2;
             FWD_STREAM: u32 = 1;
-        /// PlaneReq.flags: RQ_PROJECT = add PJ_* facts and one CONVERSATION to the request answer (core sets
-        /// it only when a hook on this route needs them). Round 10: RQ_RECOVERY = core originated this request
+        /// PlaneReq.flags: RQ_PROJECT = add PJ_* facts (each id at most once) and ONE document (a CONVERSATION,
+        /// or a CONTENT of D_CONTENT_TYPE, never both) to the request answer (core sets it only when a hook on
+        /// this route needs them). Round 10: RQ_RECOVERY = core originated this request
         /// to recover durable work (§12.24): `work` names it, identity is the restored principal, no client.
         /// Round 13: RQ_AFFINITY = this route's member set has `affinity` configured and core found no key in the
         /// configured `affinity.header_name` header: state W_AFFINITY with FORWARD if the protocol gives one.
