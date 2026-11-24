@@ -38,7 +38,7 @@ async fn serve(
     tag: &str,
     provider: &str,
     max_admin_scope: &str,
-    settings: busbar_contract::json::Map,
+    settings: serde_json::Map<String, serde_json::Value>,
     role_bindings: serde_json::Value,
 ) -> native_admin::ServedAdmin {
     serve_staged(
@@ -57,7 +57,7 @@ async fn serve_staged(
     tag: &str,
     provider: &str,
     max_admin_scope: &str,
-    settings: busbar_contract::json::Map,
+    settings: serde_json::Map<String, serde_json::Value>,
     role_bindings: serde_json::Value,
     stage: fn(&Path) -> String,
 ) -> native_admin::ServedAdmin {
