@@ -20,12 +20,17 @@
 pub mod build;
 pub mod final_flush;
 pub mod fold;
+pub mod hydrate;
 pub mod item;
 pub mod seam;
 pub mod tail;
 
 pub use build::{admitted, fee_count, metered, unit_counts, SessionCursor};
 pub use fold::{fold, CellSum, FoldError, MoneyBatch};
+pub use hydrate::{
+    bucket_totals, metering_totals, BucketTotals, ColdReadPolicy, ColdReads, ColdTick,
+    HydrateRefusal,
+};
 pub use item::{decode_range, range_tails, OutboxItem, TailBytes};
 pub use seam::{Built, TailEvent};
 pub use tail::{
