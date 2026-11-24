@@ -158,3 +158,22 @@ fn the_pages_state_who_checks_what_and_the_hosted_login_refusals() {
         "docs/configuration.md's login limits still describe a separate begin limit: {limits}"
     );
 }
+
+/// FINISH-g4-plugin-login R4: a GitHub provider whose settings leave `authorize_base` to the
+/// plugin's default declares no authorization origin, and boot refuses it naming the key, so the
+/// identity-provider plugins section tells operators to set it explicitly.
+#[test]
+fn configuration_says_to_set_authorize_base_for_github_hosted_login() {
+    let plugins = flat(section(CONFIGURATION_MD, "#### identity-provider plugins"));
+    for needed in [
+        "For GitHub hosted login, set `authorize_base`",
+        "explicitly, even to its default `https://github.com`",
+        "refused without it, naming `authorize_base`",
+    ] {
+        assert!(
+            plugins.contains(needed),
+            "docs/configuration.md's identity-provider plugins section does not say {needed:?}: \
+             {plugins}"
+        );
+    }
+}
