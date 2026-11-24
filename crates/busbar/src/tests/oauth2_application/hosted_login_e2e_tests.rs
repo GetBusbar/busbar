@@ -570,3 +570,67 @@ async fn credential_login_signs_in_declines_and_throttles_without_a_plugin_call(
     served.stop().await;
     println!("{WITNESS}");
 }
+
+/// Design-review condition (5): every anonymous redirect BEGIN calls the plugin under one of the
+/// node's few offload permits, so one source may begin at most
+/// `auth.login_limits.per_source.max_submissions_per_minute` sign-ins a minute; the next is 429
+/// with Retry-After, sends the browser nowhere and sets no login cookie. The source is the socket
+/// peer the data listener recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flood_of_redirect_begins_from_one_source_is_throttled_before_the_plugin() {
+    const CHILD: &str = "BUSBAR_HOSTED_LOGIN_E2E_BEGIN_FLOOD_CHILD_C3A8";
+    const WITNESS: &str = "actual root case \
+                           a_flood_of_redirect_begins_from_one_source_is_throttled_before_the_plugin \
+                           completed";
+    isolated!(CHILD, WITNESS);
+    let scratch = plugins::scratch("hosted-login-e2e-begin-flood");
+    let fx_calls = dir(&scratch, "fx");
+    let (base, served) = serve(
+        "hosted-login-e2e-begin-flood",
+        "BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB",
+        &[(
+            FX,
+            serde_json::json!({
+                "subject": "alice", "group": "eng", "capture_to": fx_calls,
+                "authorize_url": AUTHORIZE,
+            }),
+        )],
+        |document| {
+            document["auth"]["login_limits"] =
+                json::json!({ "per_source": { "max_submissions_per_minute": 2 } });
+        },
+    )
+    .await;
+    let client = browser();
+    for _ in 0..2 {
+        begin_redirect(&client, &base, FX).await;
+    }
+    let response = client
+        .get(format!("{base}/auth/token?method={FX}"))
+        .send()
+        .await
+        .expect("GET /auth/token?method");
+    assert_eq!(
+        response.status(),
+        429,
+        "the third begin in the minute is throttled"
+    );
+    assert!(
+        response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.parse::<u64>().is_ok_and(|s| s > 0)),
+        "a throttled begin states Retry-After in seconds"
+    );
+    assert!(
+        response.headers().get(header::LOCATION).is_none(),
+        "a throttled begin sends the browser nowhere"
+    );
+    assert!(
+        login_cookie(&response).is_none(),
+        "a throttled begin sets no login cookie"
+    );
+    served.stop().await;
+    println!("{WITNESS}");
+}
