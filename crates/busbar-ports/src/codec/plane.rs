@@ -395,7 +395,7 @@ mod tests {
     use busbar_plugin_abi::types::{Bytes, Str};
 
     use super::*;
-    use crate::plane::TrustItem;
+    use crate::plane::{RunUsage, TrustItem};
 
     fn recs(bytes: &[u8]) -> Vec<Rec<'_>> {
         Records::new(bytes)
@@ -1047,5 +1047,69 @@ mod tests {
             (refused_ans.check, refused_ans.status, tail.len()),
             (5, refused::R_UNSUPPORTED, 0)
         );
+    }
+
+    /// One RUN_USAGE body: its nested records, in the order given.
+    fn run_usage_body(records: &[(u16, &[u8])]) -> Reply {
+        let mut w = Reply::new();
+        for (tag, body) in records {
+            w.put(*tag, body).expect("fits");
+        }
+        w
+    }
+
+    #[test]
+    fn run_usage_reads_the_run_id_then_its_evidence_digest() {
+        let w = run_usage_body(&[(tag::RUN_ID, b"wk-1"), (tag::RUN_EVIDENCE, &[7; 32])]);
+        let run = decode_run_usage(w.as_bytes()).expect("a well-formed RUN_USAGE");
+        assert_eq!(
+            run,
+            RunUsage {
+                run: "wk-1",
+                evidence: [7; 32],
+            }
+        );
+        let longest = "w".repeat(MAX_RUN_ID);
+        let w = run_usage_body(&[
+            (tag::RUN_ID, longest.as_bytes()),
+            (tag::RUN_EVIDENCE, &[0; 32]),
+        ]);
+        assert_eq!(
+            decode_run_usage(w.as_bytes())
+                .expect("a run id of the WK_REF bound")
+                .run,
+            longest
+        );
+    }
+
+    #[test]
+    fn run_usage_that_names_no_run_or_no_whole_digest_is_refused() {
+        let too_long = "w".repeat(MAX_RUN_ID + 1);
+        let broken: [&[(u16, &[u8])]; 8] = [
+            &[],
+            &[(tag::RUN_ID, b"wk-1")],
+            &[(tag::RUN_EVIDENCE, &[7; 32])],
+            &[(tag::RUN_ID, b""), (tag::RUN_EVIDENCE, &[7; 32])],
+            &[
+                (tag::RUN_ID, too_long.as_bytes()),
+                (tag::RUN_EVIDENCE, &[7; 32]),
+            ],
+            &[(tag::RUN_ID, b"wk-1"), (tag::RUN_EVIDENCE, &[7; 31])],
+            &[(tag::RUN_EVIDENCE, &[7; 32]), (tag::RUN_ID, b"wk-1")],
+            &[
+                (tag::RUN_ID, b"wk-1"),
+                (tag::RUN_EVIDENCE, &[7; 32]),
+                (tag::RUN_ID, b"wk-2"),
+            ],
+        ];
+        for records in broken {
+            let w = run_usage_body(records);
+            assert!(
+                decode_run_usage(w.as_bytes()).is_err(),
+                "refused: {records:?}"
+            );
+        }
+        let w = run_usage_body(&[(tag::RUN_ID, &[0xff, 0xfe]), (tag::RUN_EVIDENCE, &[7; 32])]);
+        assert!(decode_run_usage(w.as_bytes()).is_err(), "a run id is text");
     }
 }

@@ -2979,3 +2979,136 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
 #[cfg(test)]
 #[path = "tests/port_intents_tests.rs"]
 mod tests;
+
+/// RUN-ONCE (IX-B): the USAGE rows of an answer that states RUN_USAGE are the run's, never the stating unit's.
+#[cfg(test)]
+mod run_usage_tests {
+    use busbar_plugin_abi::plane::{SRC_ESTIMATED, SRC_FLOOR, SRC_REPORTED};
+
+    use super::super::port_session::{Answer, UsageItem, Violation};
+    use super::super::usage::UsageInvalid;
+    use super::{route_run_usage, Intent};
+
+    fn usage(class: &str, amount: u64, source: u32) -> UsageItem {
+        UsageItem {
+            class: class.into(),
+            amount,
+            scale: 0,
+            source,
+        }
+    }
+
+    /// An answer with `rows` as its USAGE and one RUN_USAGE per run id in `runs`.
+    fn stating(rows: Vec<UsageItem>, runs: &[&str]) -> Answer {
+        let mut answer = Answer::default();
+        answer.usage = rows;
+        for run in runs {
+            let run = answer.lent.put(run.as_bytes());
+            answer.intents.push(Intent::RunUsage {
+                run,
+                evidence: [3; 32],
+                rows: Vec::new(),
+            });
+        }
+        answer
+    }
+
+    #[test]
+    fn the_usage_of_a_run_usage_answer_leaves_the_stating_unit_for_the_run() {
+        let rows = vec![
+            usage("widgets", 18, SRC_REPORTED),
+            usage("gadgets", 8, SRC_REPORTED),
+        ];
+        let mut answer = stating(rows.clone(), &["wk-1"]);
+        route_run_usage(&mut answer).expect("one RUN_USAGE with reported rows");
+        assert!(
+            answer.usage.is_empty(),
+            "the stating unit bills none of the run's usage"
+        );
+        let [Intent::RunUsage {
+            run,
+            evidence,
+            rows: stated,
+        }] = answer.intents.as_slice()
+        else {
+            panic!(
+                "the RUN_USAGE intent stays, carrying the rows: {:?}",
+                answer.intents
+            );
+        };
+        assert_eq!(answer.lent.text(*run), "wk-1");
+        assert_eq!(*evidence, [3; 32]);
+        assert_eq!(*stated, rows);
+    }
+
+    #[test]
+    fn usage_without_run_usage_stays_on_the_stating_unit() {
+        let rows = vec![usage("widgets", 18, SRC_REPORTED)];
+        let mut answer = stating(rows.clone(), &[]);
+        route_run_usage(&mut answer).expect("no RUN_USAGE");
+        assert_eq!(answer.usage, rows);
+        assert!(answer.intents.is_empty());
+    }
+
+    #[test]
+    fn a_second_run_usage_in_one_answer_is_refused() {
+        let mut answer = stating(vec![usage("widgets", 18, SRC_REPORTED)], &["wk-1", "wk-2"]);
+        assert_eq!(
+            route_run_usage(&mut answer),
+            Err(Violation::BadRecords),
+            "at most one RUN_USAGE per answer"
+        );
+    }
+
+    #[test]
+    fn a_run_final_states_reported_usage_only() {
+        for source in [SRC_ESTIMATED, SRC_FLOOR] {
+            let mut answer = stating(
+                vec![
+                    usage("widgets", 18, SRC_REPORTED),
+                    usage("gadgets", 8, source),
+                ],
+                &["wk-1"],
+            );
+            assert_eq!(
+                route_run_usage(&mut answer),
+                Err(Violation::Usage(UsageInvalid::Source)),
+                "no estimate or floor in a run's final usage (source {source})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_class_stated_twice_in_a_run_final_keeps_its_last_running_total() {
+        let mut answer = stating(
+            vec![
+                usage("widgets", 10, SRC_REPORTED),
+                usage("gadgets", 8, SRC_REPORTED),
+                usage("widgets", 18, SRC_REPORTED),
+            ],
+            &["wk-1"],
+        );
+        route_run_usage(&mut answer).expect("one RUN_USAGE");
+        let [Intent::RunUsage { rows, .. }] = answer.intents.as_slice() else {
+            panic!("one RUN_USAGE intent");
+        };
+        assert_eq!(
+            *rows,
+            vec![
+                usage("gadgets", 8, SRC_REPORTED),
+                usage("widgets", 18, SRC_REPORTED),
+            ],
+            "one row per class, its last running total, in class order"
+        );
+    }
+
+    #[test]
+    fn a_run_final_with_no_usage_rows_is_a_zero_final() {
+        let mut answer = stating(Vec::new(), &["wk-1"]);
+        route_run_usage(&mut answer).expect("a terminal run that used nothing");
+        let [Intent::RunUsage { rows, .. }] = answer.intents.as_slice() else {
+            panic!("one RUN_USAGE intent");
+        };
+        assert!(rows.is_empty());
+    }
+}
