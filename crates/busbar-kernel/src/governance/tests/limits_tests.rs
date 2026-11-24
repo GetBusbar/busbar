@@ -1523,10 +1523,12 @@ async fn q64_read(
             .unwrap()
             .spend_cents;
         let gauge = g.bucket_lane_tokens_async(&id, "day", now).await.unwrap();
-        (
-            spend,
-            gauge[0].1[busbar_contract::test_units::UNIT_INPUT].whole_for_test(),
-        )
+        // A bucket with no lane row (never charged, or corrected to nothing) reads zero tokens:
+        // every assertion on a read stays exact, and an empty gauge no longer panics here.
+        let tokens = gauge.first().map_or(0, |(_, units)| {
+            units[busbar_contract::test_units::UNIT_INPUT].whole_for_test()
+        });
+        (spend, tokens)
     };
     [
         (key.spend_cents, key.unit_count("tokens").whole_for_test()),
@@ -2439,11 +2441,18 @@ async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_limit_its_accr
     g.record_usage(&cm, &k, &qualified, "m", &toks(1_000_000, 0), now);
     g.record_usage(&cm, &k, "pool-b", "m", &toks(1_000_000, 0), now);
     metered(&g, &k.id, "m", 2_000_000, now).await;
+    // Each read is [key, group-wide, pool-a, pool-b] as (spend cents, input tokens). An empty lane
+    // gauge reads 0 tokens, and every message prints all four reads, so a red shows which is empty.
     let before = read().await;
     assert_eq!(
         before[2],
         (250, 1_000_000),
-        "the earlier accrual on the qualified set charged pool-a"
+        "before: the earlier accrual on the qualified set charged pool-a; reads {before:?}"
+    );
+    assert_eq!(
+        before[3],
+        (250, 1_000_000),
+        "before: the unqualified accrual charged pool-b; reads {before:?}"
     );
 
     // The unit: accrued on the qualified set, then corrected by exactly what it accrued.
@@ -2453,9 +2462,12 @@ async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_limit_its_accr
     assert_eq!(
         accrued[2],
         (300, 1_200_000),
-        "the unit on the qualified set charged pool-a"
+        "accrued: the unit on the qualified set charged pool-a; reads {accrued:?}"
     );
-    assert_eq!(accrued[3], before[3], "and not pool-b");
+    assert_eq!(
+        accrued[3], before[3],
+        "accrued: and not pool-b; reads {accrued:?}"
+    );
 
     let correct = async |input: i64| {
         let delta = BTreeMap::from([(UNIT_INPUT.to_string(), input)]);
@@ -2478,9 +2490,16 @@ async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_limit_its_accr
     let corrected = read().await;
     assert_eq!(
         corrected[2], before[2],
-        "the correction returned pool-a to its pre-accrual value"
+        "corrected: the correction returned pool-a to its pre-accrual value; reads {corrected:?}"
     );
-    assert_eq!(corrected[3], before[3], "pool-b is untouched");
+    assert_eq!(
+        corrected[3], before[3],
+        "corrected: pool-b is untouched; reads {corrected:?}"
+    );
+    assert_eq!(
+        corrected[1], before[1],
+        "corrected: the group-wide bucket returned to its pre-accrual value; reads {corrected:?}"
+    );
 
     // Corrections down to nothing: pool-a reaches zero and never goes below it.
     correct(-1_000_000).await;
@@ -2490,7 +2509,19 @@ async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_limit_its_accr
         .unwrap()
         .spend_cents;
     assert_eq!(spent, 0, "pool-a corrected to nothing reads zero");
-    // A correction past what was accrued (applied or refused) never takes pool-a below zero.
+    let zeroed = read().await;
+    assert_eq!(
+        zeroed[2],
+        (0, 0),
+        "zeroed: pool-a corrected to nothing reads zero spend and tokens; reads {zeroed:?}"
+    );
+    assert_eq!(
+        zeroed[3], before[3],
+        "zeroed: pool-b is untouched; reads {zeroed:?}"
+    );
+    // A correction past what pool-a holds never takes it below zero, and the clamped remainder is
+    // reported, never silently dropped: the engine refuses it whole (`Exceeds`, or `Unplaced` when
+    // the corrected-to-nothing row is gone) and moves nothing.
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -200_000i64)]);
     let past = super::Adjustment {
         key_id: &k.id,
@@ -2502,13 +2533,32 @@ async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_limit_its_accr
         delta: &delta,
         now,
     };
-    let _ = g.adjust_usage_async(&cm, &past).await;
+    match g
+        .adjust_usage_async(&cm, &past)
+        .await
+        .expect("the store reads")
+    {
+        Err(super::AdjustRefused::Exceeds { .. } | super::AdjustRefused::Unplaced { .. }) => {}
+        other => panic!(
+            "clamped: a correction past what pool-a holds is refused (Exceeds or Unplaced), got \
+             {other:?}"
+        ),
+    }
     let spent = g
         .derived_bucket_usage_async(&cm, "group:q64c@day#pool:pool-a", "day", true, now)
         .await
         .unwrap()
         .spend_cents;
     assert!(spent >= 0, "pool-a never goes below zero: {spent}");
-    let pool_b = read().await[3];
-    assert_eq!(pool_b, before[3], "pool-b is still untouched");
+    let clamped = read().await;
+    assert_eq!(
+        clamped, zeroed,
+        "clamped: the refused correction moved nothing; reads {clamped:?}"
+    );
+    assert_eq!(
+        clamped[3], before[3],
+        "clamped: pool-b is still untouched; reads {clamped:?}"
+    );
+    // Not covered here: a correction made before an upgrade is not replayed. No cheap fixture in
+    // this file drives one store across an upgrade.
 }

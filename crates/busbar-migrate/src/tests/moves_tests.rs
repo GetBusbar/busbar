@@ -141,6 +141,11 @@ fn the_card_moves_by_the_declared_map_with_every_class_explicit_and_exact() {
 /// UPG-FIX-2: a plane's legacy map names its 1.5.5 fee (`per_request_fee`) as its fee class, as
 /// a plane declares it. The fee is priced by `fees`, never by a card lane: the moved card holds no
 /// fee class (a card naming one is refused BUSBAR-3118 at boot), and the fee figure moves exactly.
+/// Lane `m` omits its write rate: the retired rule "an omitted write rate defaults to the input
+/// rate" was replaced by ruling UNITS-CACHE-WRITE-RATE (c), exact per protocol, so the move writes
+/// the field's own class at 0; the full upgrade refuses this shape under C1 before the move runs
+/// (`an_omitted_rate_the_plane_qualifies_by_no_protocol_refuses_the_upgrade`, and
+/// `the_full_upgrade_refuses_the_fee_fixture_under_c1_before_the_move` for this fixture).
 #[test]
 fn the_moved_card_prices_no_fee_class_and_the_fee_moves_exactly() {
     let mut plane = legacy();
@@ -182,8 +187,9 @@ fn the_moved_card_prices_no_fee_class_and_the_fee_moves_exactly() {
     assert_eq!(
         m.get("w").cloned(),
         Some(Value::from(0)),
-        "an omitted write rate is 0 here: the move converts by the map alone and defaults no field \
-         from another (a protocol-qualified conversion is the 1d pass's, before the move)"
+        "an omitted write rate is its own class at 0 (ruling UNITS-CACHE-WRITE-RATE (c), exact per \
+         protocol, retired the input-rate default); the full upgrade refuses this shape under C1 \
+         before the move runs"
     );
     assert_eq!(m.get("b").cloned(), Some(Value::from(0)));
     let n = at(&after, &["xyz", "rate_card", "n", "units"]).expect("n");
@@ -192,6 +198,74 @@ fn the_moved_card_prices_no_fee_class_and_the_fee_moves_exactly() {
     assert_eq!(
         at(&after, &["xyz", "fees", "per_request"]).and_then(ValueExt::as_u64),
         Some(7)
+    );
+}
+
+/// CONDITION C1, through the full plan entry (the order the move step's own 0 above relies on): the
+/// fee test's plane and card, as a whole 1.5.5 config, REFUSE the upgrade before the move runs. The
+/// plane maps `cache_write_utok` to its class `w` and states no protocol-qualified row for it, and
+/// lane `m` omits it, so the 1d pass (`convert_by_protocol`, run before `moves::run` in steps)
+/// refuses naming the lane and the field, and nothing is written: the move's `w: 0` is never
+/// reached by an upgrade (ruling UNITS-CACHE-WRITE-RATE (c), exact per protocol).
+#[test]
+fn the_full_upgrade_refuses_the_fee_fixture_under_c1_before_the_move() {
+    let mut plane = legacy();
+    plane.classes.extend([
+        (
+            "per_request_fee".to_owned(),
+            busbar_contract::plane::PER_REQUEST.to_owned(),
+        ),
+        (
+            "per_session_fee".to_owned(),
+            busbar_contract::plane::PER_SESSION.to_owned(),
+        ),
+    ]);
+    let mut facts = crate::scratch::facts();
+    facts.moves = Moves {
+        legacy: Some(plane),
+        reach: Some(crate::LegacyReach {
+            term: "xyz".to_owned(),
+            kind: "pool".to_owned(),
+            routed: vec![vec!["models".to_owned()]],
+        }),
+        ..Moves::default()
+    };
+    let scratch = crate::scratch::Scratch::new();
+    scratch.file(
+        "providers.yaml",
+        "mock:\n  protocol: anthropic\n  base_url: \"https://mock.example\"\n",
+    );
+    let source = "listen: \"127.0.0.1:0\"\nstore: { module: memory }\nproviders:\n  mock:\n    \
+                  api_key: { env: MOCK_KEY }\nmodels:\n  m:\n    provider: mock\n  n:\n    \
+                  provider: mock\nrate_card:\n  m: {a_utok: 3, input_utok: 2}\n  n: {b_utok: 4}\n\
+                  per_request_fee: 7\n";
+    let path = scratch.config(source);
+    let before = scratch.names();
+    let accept = |_: &str, _: Option<&str>| -> Result<(), String> { Ok(()) };
+    let refusal = match crate::plan(&crate::Inputs::new(&path, &facts, &accept)) {
+        Ok(planned) => panic!(
+            "an omitted write rate the plane qualifies by no protocol must refuse the upgrade, \
+             never move at 0:\n{}",
+            planned.planned()
+        ),
+        Err(refusal) => refusal,
+    };
+    let text = refusal.to_string();
+    assert_eq!(refusal.word(), "CONFIG", "{text}");
+    assert!(
+        text.contains("`rate_card.m.cache_write_utok`")
+            && text.contains("states for no 1.5.5 protocol"),
+        "the C1 refusal names the lane and the field: {text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        source,
+        "the refused upgrade writes nothing"
+    );
+    assert_eq!(
+        scratch.names(),
+        before,
+        "the refused upgrade leaves no file"
     );
 }
 

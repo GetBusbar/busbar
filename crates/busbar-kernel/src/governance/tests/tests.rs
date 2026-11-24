@@ -2644,12 +2644,39 @@ async fn delayed_settlement_and_refunds_keep_the_arrival_day_in_the_active_walle
         .filter(|row| row.lane.as_ref() == "lane")
         .map(|row| (row.cohort(), row.cur["work"]))
         .collect::<BTreeMap<_, _>>();
+    // The active wallet holds only the midnight-day work: the late request's work belongs to its
+    // ARRIVAL window and is posted to that window's rolled debt (R4, ruling A).
     assert_eq!(
         work,
-        BTreeMap::from([
-            (BudgetEra::at(raw, midnight - 1), Count::ONE),
-            (BudgetEra::at(raw, midnight), Count::ONE),
-        ])
+        BTreeMap::from([(BudgetEra::at(raw, midnight), Count::ONE)])
+    );
+    let arrival_window = midnight - SECS_PER_DAY;
+    let rolled = cell
+        .rolled
+        .iter()
+        .filter(|(at, _)| *at == arrival_window)
+        .flat_map(|(_, debt)| debt.lanes())
+        .map(|row| (row.lane().to_owned(), row.usage_units["work"]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rolled,
+        [("lane".to_owned(), Count::ONE.micros())],
+        "the late work is rolled debt of its arrival window"
+    );
+    let rolled_dated = cell
+        .rolled_eras
+        .iter()
+        .filter(|(at, _)| *at == arrival_window)
+        .flat_map(|(_, debt)| debt.lanes())
+        .map(|row| (row.lane().to_owned(), row.usage_units["work"]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rolled_dated,
+        [(
+            crate::governance::cohort_lane(BudgetEra::at(raw, midnight - 1), "lane"),
+            Count::ONE.micros()
+        )],
+        "the late work keeps its arrival day's dated lane cohort"
     );
 }
 

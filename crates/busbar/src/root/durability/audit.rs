@@ -132,7 +132,16 @@ impl NativeStagedAudit {
             return;
         }
         if let Some(line) = self.run.carried().next() {
-            gov.note_unit_audit(unit.get(), line.seq, line.hash).ok();
+            if gov
+                .note_unit_audit(unit.get(), line.seq, line.hash)
+                .is_err()
+            {
+                tracing::debug!(
+                    unit = unit.get(),
+                    seq = line.seq,
+                    "unit audit hint missed; removal uses the cold journal lookup"
+                );
+            }
         }
     }
 

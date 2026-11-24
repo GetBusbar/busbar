@@ -302,6 +302,10 @@ pub const EXPORT_CAPTURE_REFUSALS_TOTAL: &str = "busbar_export_capture_refusals_
 pub const EXPORT_INTEGRITY_FAILURES_TOTAL: &str = "busbar_export_audit_integrity_failures_total";
 pub const EXPORT_HELD_LINES: &str = "busbar_export_held_lines";
 
+/// `note_unit_audit` calls that matched zero or several live checkpoint entries; the removal used its
+/// cold journal lookup.
+pub const UNIT_AUDIT_MISSES_TOTAL: &str = "busbar_unit_audit_misses_total";
+
 /// Finished governed units whose spend still awaits settlement in the store (the admission gate's
 /// terminal backlog, SHUTDOWN-HANG F4a); `governance::drain::MAX_PENDING_CHECKPOINTS` caps it.
 pub const UNIT_CHECKPOINTS_TERMINAL: &str = "busbar_unit_checkpoints_terminal";
