@@ -21,7 +21,8 @@
 //! - Each attempt is `POST /deliver` on the truck. The truck's status is the verdict: 200 serves (the client gets
 //!   200 and the serving truck's name as the body), 503 is ATT_RETRY, 500 is ATT_HARD, any other status is handed
 //!   to the client as it came. A reply carrying `x-witness-axles: <n>` is ATT_RETRY with the raised need
-//!   `W_NEEDS axles=<n>`, whatever its status.
+//!   `W_NEEDS axles=<n>`, whatever its status. A request carrying `x-witness-axles: <n>` states that need with
+//!   its FORWARD (W_NEEDS), so the capacity walk is made before anything is sent.
 //! - It states FB_TRIP_ONLY, so a failure below the trip threshold never benches a truck and the breaker alone
 //!   decides when one is skipped.
 //!
@@ -232,6 +233,9 @@ impl Plane for WitnessPlane {
         }
         if let Some(key) = header(req, STICKY_HEADER).filter(|key| key.len() <= STICKY_MAX) {
             out.put_fact_text(p::W_STICKY, key)?;
+        }
+        if let Some(axles) = header(req, AXLES_HEADER).and_then(|v| v.trim().parse::<u64>().ok()) {
+            out.put_fact_text(p::W_NEEDS, &format!("{WANT_KEY}={axles}"))?;
         }
         Ok(Haul::default())
     }
