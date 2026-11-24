@@ -65,6 +65,9 @@ struct Faults {
     /// The store layer's own attempt timeout (the plugin adapter's call deadline): a commit
     /// parked longer answers `Failure::Unknown` and applies nothing.
     attempt_timeout: Mutex<Option<Duration>>,
+    /// Apply the next commit and answer a condition conflict (a store that retried its own write
+    /// internally and saw it): the batch IS in the Store, the answer says it is not.
+    conflict_after_apply: AtomicBool,
 }
 
 impl Faults {
@@ -82,6 +85,7 @@ impl Faults {
             paused: AtomicBool::new(false),
             released: tokio::sync::Notify::new(),
             attempt_timeout: Mutex::new(None),
+            conflict_after_apply: AtomicBool::new(false),
         })
     }
     fn commits(&self) -> usize {
@@ -165,6 +169,9 @@ impl PersistenceBackend for Faults {
             }
             self.ready().await;
             let decision = self.inner.commit(prepared, key).await;
+            if self.conflict_after_apply.swap(false, Ordering::SeqCst) {
+                return decision.map(|_| Decision::ConditionConflict);
+            }
             if self.lose_reply.swap(false, Ordering::SeqCst) {
                 return Err(Failure::Unknown);
             }
@@ -1277,4 +1284,337 @@ async fn an_attempt_timeout_while_parked_resends_the_identical_attempt_and_appli
         "applied exactly once"
     );
     assert_eq!(watermark_of(&store, 201).await.map(|w| w.seq), Some(1));
+}
+
+/// A correction rider family's rows (a stand-in for C2X's NODE_CORRECTION rows).
+const CORRECTION: [u8; 16] = *b"test.correct.v1\0";
+
+/// Everything a test's log capture saw (designer 1A MW CHANGE 5: the refused tail's line).
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Logs {
+    fn lines_with(&self, needle: &str) -> Vec<String> {
+        String::from_utf8(self.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(needle))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// Capture this thread's log lines until the guard drops (a current-thread tokio test).
+fn capture() -> (Logs, tracing::subscriber::DefaultGuard) {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    (logs, guard)
+}
+
+/// A row written behind the writer's back (a correction's judged row).
+async fn put_row(store: &CoreStore, address: &Address, value: &[u8]) {
+    let candidate = PreparedCandidate::new(Candidate {
+        id: store.next_id().unwrap(),
+        codec: CANDIDATE_VERSION,
+        predicates: Vec::new(),
+        mutations: vec![Mutation::Put {
+            address: address.clone(),
+            value: Secret::new(value.to_vec()),
+        }],
+        time: None,
+        result: Secret::new(Vec::new()),
+    })
+    .unwrap();
+    store.submit(candidate).await.unwrap();
+}
+
+/// Designer 1A MW CHANGE 1 (rider poison): two receipts with ONE operation id ridden before the
+/// first commits. The second's address is already carried by the open candidate, so it is deferred
+/// to the next chunk, where it meets the first's receipt and leaves for its owner's judgement (same
+/// digest = done). The money applies once and the writer LIVES (never terminal).
+#[tokio::test]
+async fn two_riders_with_one_operation_id_apply_once_and_the_writer_lives() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 211).await;
+    let receipt = Address {
+        namespace: RECEIPT,
+        key: b"operation-1".to_vec(),
+    };
+    let rider = |id: u64| Rider {
+        id: RiderId(id),
+        kind: RiderKind::Receipt,
+        predicates: vec![(receipt.clone(), Expect::Absent)],
+        puts: vec![(receipt.clone(), Secret::new(b"receipt of op 1".to_vec()))],
+        money: Some(only("run-widgets", 40)),
+    };
+    money.ride(rider(1));
+    money.ride(rider(2));
+    let first = vec![unit(1)];
+    let tagged = ids(&first);
+    let outcome = money.tick(tagged.clone()).await;
+    assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
+    assert!(!outcome.terminal());
+    assert_eq!(
+        outcome.riders,
+        vec![
+            RiderEnd::Committed(RiderId(1)),
+            RiderEnd::Conflicted {
+                id: RiderId(2),
+                seen: vec![Some(b"receipt of op 1".to_vec())],
+            },
+        ],
+        "the second meets the first's receipt"
+    );
+    assert_eq!(outcome.committed, vec![tagged[0].0]);
+    assert_eq!(outcome.chunks, 1, "the deferred rider applied nothing");
+    let run_money = vec![only("run-widgets", 40)];
+    assert_eq!(
+        stored(&store).await,
+        expected(first.iter().chain(&run_money)),
+        "the operation's money applies once"
+    );
+    let later = vec![unit(2)];
+    let lives = money.tick(ids(&later)).await;
+    assert_eq!(lives.end, TickEnd::Applied, "the writer lives: {lives:?}");
+    assert_eq!(lives.chunks, 1);
+    assert_eq!(
+        stored(&store).await,
+        expected(first.iter().chain(&later).chain(&run_money))
+    );
+}
+
+/// Designer 1A MW CHANGE 1: two corrections that judged the SAME row ride one tick. The second
+/// is deferred to the next chunk (one address per candidate); the row did not move, so both commit,
+/// in two chunks, and the writer lives.
+#[tokio::test]
+async fn two_corrections_on_one_row_commit_in_two_chunks() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 221).await;
+    let judged = Address {
+        namespace: CORRECTION,
+        key: b"judged-total".to_vec(),
+    };
+    put_row(&store, &judged, b"total 7").await;
+    let correction = |id: u64| {
+        let own = Address {
+            namespace: CORRECTION,
+            key: format!("correction-{id}").into_bytes(),
+        };
+        Rider {
+            id: RiderId(id),
+            kind: RiderKind::Correction,
+            predicates: vec![
+                (own.clone(), Expect::Absent),
+                (judged.clone(), Expect::Exact(b"total 7".to_vec())),
+            ],
+            puts: vec![(own, Secret::new(format!("delta {id}").into_bytes()))],
+            money: None,
+        }
+    };
+    money.ride(correction(1));
+    money.ride(correction(2));
+    let from = faults.commits();
+    let outcome = money.tick(Vec::new()).await;
+    assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
+    assert_eq!(
+        outcome.riders,
+        vec![
+            RiderEnd::Committed(RiderId(1)),
+            RiderEnd::Committed(RiderId(2))
+        ]
+    );
+    assert_eq!(outcome.chunks, 2, "one chunk per correction of the row");
+    assert_eq!(faults.commits() - from, 2);
+    let rows = read_rows(
+        &store,
+        vec![
+            Address {
+                namespace: CORRECTION,
+                key: b"correction-1".to_vec(),
+            },
+            Address {
+                namespace: CORRECTION,
+                key: b"correction-2".to_vec(),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![Some(b"delta 1".to_vec()), Some(b"delta 2".to_vec())]
+    );
+    assert_eq!(watermark_of(&store, 221).await.map(|w| w.seq), Some(2));
+}
+
+/// Designer 1A MW CHANGE 1: a rider whose rows are not a valid commit (Prepare::Invalid: here a
+/// repeated predicate of its own) is ejected ALONE, refused and reported; never the node. The
+/// tail beside it commits and the writer lives.
+#[tokio::test]
+async fn a_rider_that_is_not_a_valid_commit_is_refused_alone_and_the_writer_lives() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 231).await;
+    let receipt = Address {
+        namespace: RECEIPT,
+        key: b"twice".to_vec(),
+    };
+    money.ride(Rider {
+        id: RiderId(1),
+        kind: RiderKind::Receipt,
+        predicates: vec![
+            (receipt.clone(), Expect::Absent),
+            (receipt.clone(), Expect::Absent),
+        ],
+        puts: vec![(receipt, Secret::new(b"never".to_vec()))],
+        money: Some(only("run-widgets", 40)),
+    });
+    let held = vec![unit(5)];
+    let tagged = ids(&held);
+    let outcome = money.tick(tagged.clone()).await;
+    assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
+    assert!(!outcome.terminal());
+    assert_eq!(outcome.riders.len(), 1, "{outcome:?}");
+    assert!(
+        matches!(outcome.riders[0], RiderEnd::Refused { id: RiderId(1), .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome.committed, vec![tagged[0].0]);
+    assert_eq!(money.stats().refused_riders, 1);
+    assert_eq!(
+        stored(&store).await,
+        expected(held.iter()),
+        "the refused rider's money is not written"
+    );
+    assert_eq!(money.tick(ids(&[unit(6)])).await.end, TickEnd::Applied);
+}
+
+/// Designer 1A MW CHANGE 2 (liveness): with NO declared bound the encoding proves nothing, and the
+/// store accepts less than one tail needs. A ONE-item chunk the store refuses for size with no
+/// effect, W read unchanged, is proven too large BY THE STORE: refused alone, counted; the rest
+/// commit and the writer never stalls on it.
+#[tokio::test]
+async fn a_single_tail_the_store_refuses_for_size_is_refused_alone_and_the_rest_commit() {
+    let faults = Faults::new(None);
+    faults.accept.store(16 * 1024, Ordering::SeqCst);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 241).await;
+    let huge = spread_with(1, 100, 1_000);
+    let small = vec![unit(3), unit(4)];
+    let tagged = ids(&[huge, small[0].clone(), small[1].clone()]);
+    let outcomes = settle(&mut money, tagged.clone()).await;
+    let refused: Vec<(TailId, Refusal)> = outcomes
+        .iter()
+        .flat_map(|outcome| outcome.refused.iter().cloned())
+        .collect();
+    assert_eq!(refused, vec![(tagged[0].0, Refusal::TooLarge)]);
+    let mut all = committed(&outcomes);
+    all.sort();
+    assert_eq!(all, vec![tagged[1].0, tagged[2].0]);
+    assert_eq!(money.stats().refused_tails, 1);
+    assert_eq!(stored(&store).await, expected(small.iter()));
+}
+
+/// Designer 1A MW CHANGE 5: a tail refused alone is a bill LOST for a request already served. Its
+/// one line is CODED (BUSBAR-8036) and carries what an operator needs to correct it: the unit, every
+/// cell with its delta, every metering row with its pricing version. Counted as before.
+#[tokio::test]
+async fn a_tail_refused_alone_is_coded_with_its_unit_cells_deltas_and_pricing_version() {
+    let (logs, _guard) = capture();
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 251).await;
+    let near = only("widgets", i128::MAX - 10);
+    let mut over = only("widgets", 100);
+    over.add_meter(
+        MeterIdentity {
+            common: (
+                "key-widget-1".into(),
+                19_675,
+                LANE.into(),
+                "widget-provider".into(),
+                0,
+                "group:widgets".into(),
+                "widget-card-v3".into(),
+            ),
+            role: None,
+        },
+        MeterDelta {
+            pricing: None,
+            requests: 1,
+            usage_units: BTreeMap::new(),
+        },
+    )
+    .unwrap();
+    let tagged = ids(&[near.clone(), over]);
+    let outcome = money.tick(tagged.clone()).await;
+    assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
+    assert_eq!(outcome.refused.len(), 1);
+    assert_eq!(money.stats().refused_tails, 1);
+    let lines = logs.lines_with("BUSBAR-8036");
+    assert_eq!(lines.len(), 1, "one coded line per refused tail: {lines:?}");
+    let line = &lines[0];
+    for needle in [
+        format!("unit={}", tagged[1].0 .0),
+        "widgets".to_owned(),
+        "delta=100".to_owned(),
+        "key-widget-1".to_owned(),
+        "pricing_version=widget-card-v3".to_owned(),
+        "requests=1".to_owned(),
+    ] {
+        assert!(line.contains(&needle), "{needle} in {line}");
+    }
+    assert_eq!(stored(&store).await, expected([near].iter()));
+}
+
+/// Designer 1A MW CHANGE 6 (put back from the deleted three-writers test): a decided refusal whose
+/// watermark read shows THIS batch's own target counts as APPLIED (adopted once, reported
+/// committed), never refused; the writer goes on. Green on arrival: a pin of commit.rs's decided
+/// path.
+#[tokio::test]
+async fn a_conflict_where_the_watermark_reads_this_batchs_own_target_counts_as_applied() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 261).await;
+    let held = vec![unit(17), unit(18)];
+    let tagged = ids(&held);
+    faults.conflict_after_apply.store(true, Ordering::SeqCst);
+    let from = faults.commits();
+    let outcome = money.tick(tagged.clone()).await;
+    assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
+    assert!(!outcome.terminal());
+    assert_eq!(outcome.chunks, 1);
+    assert_eq!(
+        outcome.committed,
+        tagged.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+    );
+    assert_eq!(money.stats().conflicts, 1);
+    assert_eq!(money.stats().watermark_reads, 1);
+    assert_eq!(faults.commits() - from, 1, "never re-sent");
+    assert_eq!(watermark_of(&store, 261).await, Some(money.watermark()));
+    assert_eq!(money.watermark().seq, 1);
+    assert_eq!(stored(&store).await, expected(held.iter()), "applied once");
+    let later = vec![unit(19)];
+    assert_eq!(money.tick(ids(&later)).await.end, TickEnd::Applied);
+    assert_eq!(stored(&store).await, expected(held.iter().chain(&later)));
 }
