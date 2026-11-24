@@ -126,9 +126,11 @@ fn judge_owner(
     for key in keys {
         let lane = split_plane_lane(key).1;
         let entry = rate_card.get(key);
+        // A sum the lane's plane declared prices each of its members (`priced_on`).
+        let priced = entry.map(|entry| entry.priced_on(key)).unwrap_or_default();
         let missing: Vec<&str> = plane
             .priced_classes()
-            .filter(|class| !entry.is_some_and(|entry| entry.units.contains_key(*class)))
+            .filter(|class| !priced.iter().any(|(priced, _)| priced == class))
             .collect();
         if missing.is_empty() {
             continue;
