@@ -771,6 +771,7 @@ dependencies = [
  "libc",
  "libloading",
  "log",
+ "metrics",
  "rustix",
  "serde",
  "serde_json",
