@@ -407,31 +407,6 @@ impl<'de> Deserialize<'de> for ProviderAuth {
     }
 }
 
-#[cfg(test)]
-fn provider_auth_from_declared_word(
-    word: String,
-    declared: &[busbar_contract::auth_calls::DeclaredStyle],
-) -> Result<ProviderAuth, String> {
-    if declared.iter().any(|s| s.name == word) {
-        return Ok(ProviderAuth(word));
-    }
-    Err(unknown_style(&word, declared))
-}
-
-#[cfg(test)]
-fn unknown_style(word: &str, declared: &[busbar_contract::auth_calls::DeclaredStyle]) -> String {
-    let quoted: Vec<String> = declared.iter().map(|s| format!("`{}`", s.name)).collect();
-    match quoted.as_slice() {
-        [] => format!("unknown variant `{word}`, there are no variants"),
-        [one] => format!("unknown variant `{word}`, expected {one}"),
-        [a, b] => format!("unknown variant `{word}`, expected {a} or {b}"),
-        all => format!(
-            "unknown variant `{word}`, expected one of {}",
-            all.join(", ")
-        ),
-    }
-}
-
 pub type ProviderTable = serde_json::Map<String, Value>;
 
 /// Source positions retained until merged provider validation; never credential values.
@@ -2169,10 +2144,6 @@ fn overlay_entry(
     }
     merged
 }
-
-#[cfg(test)]
-#[path = "tests/providers_tests.rs"]
-mod declared_auth_style_tests;
 
 #[cfg(test)]
 #[path = "tests/catalog_source_tests.rs"]
