@@ -827,7 +827,7 @@ fn budget_session(door: BudgetDoor) {
     }));
     let url = format!("ws://127.0.0.1:{}", far.port);
     let rates = format!(
-        "  rate_card:\n    {}:\n      units: {{ text_tokens_in: 1000, text_tokens_out: 1000, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0 }}\n",
+        "  rate_card:\n    {}:\n      units: {{ text_tokens_in: 1000, text_tokens_out: 1000, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session_ms: 0 }}\n",
         door.model()
     );
     let settings = format!("{PLAINTEXT}{rates}");
@@ -967,17 +967,24 @@ fn budget_session(door: BudgetDoor) {
         std::thread::sleep(Duration::from_millis(50));
     };
     let classes = e2e_support::xdialect::classes(&record);
-    for (class, expected) in [
-        ("text_tokens_in", "9"),
-        ("text_tokens_out", "3"),
-        ("per_session", "1"),
-    ] {
+    for (class, expected) in [("text_tokens_in", "9"), ("text_tokens_out", "3")] {
         assert_eq!(
             classes.get(class).map(String::as_str),
             Some(expected),
             "{record}"
         );
     }
+    // The session fee unit is core's `per_session` (busbar_contract::plane::PER_SESSION): a fee
+    // unit is the fee charged at admission, counted in `fee_count`, never a usage class
+    // (e2e_websocket_upgrade::revoked_session_ends holds the same for a live session).
+    assert_eq!(
+        record["usage"]["fee_count"], 1,
+        "the session fee is billed once: {record}"
+    );
+    assert!(
+        !classes.contains_key("per_session"),
+        "a fee unit is never billed as a usage class too: {record}"
+    );
     // The usage ledger flushes independently of the sealed record.
     let until = std::time::Instant::now() + WAIT;
     loop {
