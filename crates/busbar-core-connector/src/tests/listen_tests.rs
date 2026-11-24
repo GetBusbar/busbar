@@ -178,6 +178,62 @@ fn a_dropped_listener_stops_accepting_at_once() {
     });
 }
 
+/// A dropped listener refuses at once even while its stop is still held (the root keeps every data core's stop for
+/// the whole process: the core watch and the connection balancer). The stop's second descriptor of the socket is
+/// closed with the listener, so the port leaves LISTEN: a new connection is refused, never queued unaccepted in a
+/// backlog nobody drains (a drained node's data port black-holing callers until the process exits). The held stop
+/// reads the dropped listener as out of service, and a stop or resume on it is a no-op.
+#[test]
+fn a_dropped_listener_refuses_while_its_stop_is_held() {
+    worker().block_on(async {
+        let l = stream(AcceptLimits::default());
+        let addr = l.local_addr();
+        let stop = l.stopper().expect("the stop is retained");
+        drop(l);
+        let after = tokio::time::timeout(Duration::from_secs(2), Client::connect(addr)).await;
+        assert!(
+            matches!(after, Ok(Err(_))),
+            "a dropped listener's address refuses at once while its stop is held: {after:?}"
+        );
+        assert!(
+            stop.is_stopped(),
+            "a held stop reads its dropped listener as out of service"
+        );
+        stop.stop();
+        stop.resume();
+        let again = tokio::time::timeout(Duration::from_secs(2), Client::connect(addr)).await;
+        assert!(
+            matches!(again, Ok(Err(_))),
+            "a stop or resume on a dropped listener opens nothing: {again:?}"
+        );
+    });
+}
+
+/// A connection queued on a listener that never accepted it is reset when the listener is dropped, even while its
+/// stop is held: its caller learns at once, instead of waiting in a dead backlog for its own timeout.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dropped_listener_resets_its_queue_while_its_stop_is_held() {
+    use std::io::Read;
+    worker().block_on(async {
+        let l = stream(AcceptLimits::default());
+        let addr = l.local_addr();
+        let stop = l.stopper().expect("the stop is retained");
+        let mut queued = std::net::TcpStream::connect(addr).expect("queued on the live listener");
+        drop(l);
+        queued
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let read = queued.read(&mut [0_u8; 1]);
+        assert!(
+            matches!(&read, Ok(0))
+                || matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset),
+            "a connection queued on a dropped listener is reset, not left hanging: {read:?}"
+        );
+        drop(stop);
+    });
+}
+
 /// The whole accept-backoff sequence, at the resolution tokio's timer sleeps (whole milliseconds,
 /// rounded up): 5 ms doubling to the 250 ms cap, no jitter, no retry limit.
 #[test]
