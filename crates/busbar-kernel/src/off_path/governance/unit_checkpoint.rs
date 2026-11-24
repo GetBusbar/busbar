@@ -150,16 +150,25 @@ impl GovState {
         #[cfg(any(test, feature = "test-support"))]
         let diag_t = crate::test_hooks::diag_settle::Span::start("T");
         let mut intents: Vec<(usize, RecoveryEvent)> = Vec::new();
-        for (at, item) in items.iter_mut().enumerate() {
-            let start = intents.len();
-            match self
-                .unselected_unit_terminal(&item.snapshot, at, &mut intents)
-                .await
-            {
-                Ok(()) => {}
-                Err(why) => {
-                    intents.truncate(start);
-                    item.failed = Some(why);
+        {
+            // R0: one receipt-restore snapshot for the batch, under the flushing lock (this
+            // function's only caller holds it), dropped at the end of this block, before the
+            // batch's first keep (see `UnitReceiptSnapshot`).
+            let mut receipts = crate::governance::recovery::UnitReceiptSnapshot::default();
+            for (at, item) in items.iter_mut().enumerate() {
+                let start = intents.len();
+                // A recovered unit, or one whose terminal this process did not seal, takes the
+                // full per-operation restore (R0 condition 5).
+                let batch_receipts = (!item.recovered && item.sealed_here).then_some(&mut receipts);
+                match self
+                    .unselected_unit_terminal(&item.snapshot, at, &mut intents, batch_receipts)
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(why) => {
+                        intents.truncate(start);
+                        item.failed = Some(why);
+                    }
                 }
             }
         }
@@ -174,9 +183,17 @@ impl GovState {
                 .map(|(at, _)| items[*at].sealed_here)
                 .collect();
             let results = self.keep_recovery_events(&events, &sent_here).await;
-            for ((at, _), result) in intents.iter().zip(results) {
+            for ((at, event), result) in intents.iter().zip(results) {
                 if let Err(why) = result {
                     items[*at].failed.get_or_insert(why);
+                    // R0 condition 3: the keep's own predicate refused (or could not decide) what
+                    // the batch snapshot suggested, so the snapshot is not trusted for this
+                    // operation again: it takes the full per-operation read now. The unit stays
+                    // failed for this pass either way; a read that fails changes nothing.
+                    if let Err(reread) = self.restore_unit_terminal_receipt(event).await {
+                        tracing::debug!(error = %reread,
+                            "terminal operation re-read after a refused keep did not restore");
+                    }
                 }
             }
         }
@@ -348,10 +365,17 @@ impl GovState {
         snapshot: &UnitCheckpoint,
         at: usize,
         intents: &mut Vec<(usize, RecoveryEvent)>,
+        mut receipts: Option<&mut crate::governance::recovery::UnitReceiptSnapshot>,
     ) -> RecordStoreResult<()> {
         self.validate_selected_terminal(snapshot)?;
         for initial in snapshot.terminal.iter().flatten() {
-            self.restore_unit_terminal_receipt(initial).await?;
+            match receipts.as_deref_mut() {
+                Some(receipts) => {
+                    self.restore_unit_terminal_receipt_from(initial, receipts)
+                        .await?;
+                }
+                None => self.restore_unit_terminal_receipt(initial).await?,
+            }
             if self.recovery_event(initial.operation_id).is_none() {
                 intents.push((at, initial.clone()));
             } else if self.recovery_initial_event(initial.operation_id).as_ref() != Some(initial) {
