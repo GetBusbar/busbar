@@ -38,6 +38,7 @@ use busbar_ports::binder::ConfigBinder;
 use busbar_ports::export::{Delivered, ExportPort};
 use busbar_ports::{CallCx, PortError};
 
+use crate::export::delivery::{Admit, ExportBreaker, Outcome};
 use crate::host_disk::DiskLane;
 
 /// Lines one instance holds queued before the kernel's next line is shed (the old door's bound).
@@ -268,12 +269,20 @@ struct Shared {
     delivered: AtomicU64,
     /// `export_custody_total{instance, stream, level}`, indexed `[stream][level]`.
     custody: [[AtomicU64; 4]; x::STREAM_COUNT as usize],
+    /// The instance's one breaker cell (IF §8.5 round 33, §49): asked before every send, fed every answer.
+    breaker: ExportBreaker,
 }
 
 impl Shared {
     /// The host clock's present moment as an `Instant`: its one reading, converted, never an OS read here.
     fn now(&self) -> Instant {
         self.clock.instant(Deadline::at(self.clock.now().mono_ns))
+    }
+
+    /// The breaker's seconds: the host clock's monotonic reading, so a wall-clock step neither opens nor
+    /// closes the cell (it only compares its own readings).
+    fn breaker_now(&self) -> u64 {
+        self.clock.now().mono_ns / 1_000_000_000
     }
 
     fn lifecycle(&self) -> MutexGuard<'_, Lifecycle> {
@@ -493,11 +502,43 @@ impl Shared {
                 self.drop_lines(lines.len() - start, ExportDropReason::AttemptsExhausted);
                 return;
             }
+            // The breaker is asked before every send. While it is held open the set is not offered: it is
+            // dropped and counted as AttemptsExhausted, the existing reason for lines lost to a sink that keeps
+            // failing; its attempts are spent across sets (five consecutive FAILED answers opened the cell). A
+            // distinct reason would be a new contract-facing variant, outside this change.
+            let probe = match self.breaker.admit(self.breaker_now()) {
+                Admit::Ready => None,
+                Admit::Probe(epoch) => Some(epoch),
+                Admit::Held { .. } => {
+                    self.drop_lines(lines.len() - start, ExportDropReason::AttemptsExhausted);
+                    return;
+                }
+            };
             let views = &views[start..];
             // Per attempt: an attempt already running on the old binding completes there; every later one
             // goes to whatever the cell holds then (DES-454 §4.3).
             let binding = self.binding.load_full();
-            let Some(answer) = self.call(&*binding.port, stream, delivery, attempt, views) else {
+            let answer = self.call(&*binding.port, stream, delivery, attempt, views);
+            // The answer as a fact about the backend: a FAILED counts (the cell excludes F_BUSY), an ACK or
+            // APPEND is a delivery, and a refusal, fault, call error or no answer is no health fact.
+            let outcome = match &answer {
+                Some(Ok(_)) => Outcome::Delivered,
+                Some(Err(PortError::Failed {
+                    code,
+                    retry_after_s,
+                    ..
+                })) => Outcome::Failed {
+                    code: *code,
+                    retry_after_s: *retry_after_s,
+                },
+                Some(Err(_)) | None => Outcome::NotHealth,
+            };
+            let now = self.breaker_now();
+            match probe {
+                Some(epoch) => self.breaker.probe_done(epoch, now, outcome),
+                None => self.breaker.record(now, outcome),
+            }
+            let Some(answer) = answer else {
                 self.drop_lines(lines.len() - start, ExportDropReason::Stopped);
                 return;
             };
@@ -737,6 +778,7 @@ impl PortDoor {
             shed: AtomicU64::new(0),
             delivered: AtomicU64::new(0),
             custody: Default::default(),
+            breaker: ExportBreaker::new(),
         });
         Arc::new(Self {
             shared,
