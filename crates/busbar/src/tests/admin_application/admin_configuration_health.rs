@@ -542,13 +542,16 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
         .await
         .unwrap();
     let after = busbar_contract::json::parse_value(&after).unwrap();
+    // `/info` carries the durable `config_generation`, not the per-process `config_version`
+    // (docs/admin-api.md "The two config counters"; deleted from /info in 64e0e89dd0). Only a
+    // successful publication moves the generation `/info` reports.
     assert_eq!(
-        before["config_version"]
+        before["config_generation"]
             .as_u64()
-            .expect("/info reports the configuration version before reload"),
-        after["config_version"]
+            .expect("/info reports the configuration generation before reload"),
+        after["config_generation"]
             .as_u64()
-            .expect("/info reports the configuration version after reload"),
+            .expect("/info reports the configuration generation after reload"),
         "a rejected reload changes nothing"
     );
 

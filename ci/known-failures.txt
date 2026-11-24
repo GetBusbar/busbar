@@ -7,7 +7,6 @@ busbar-default::bin/busbar::distribution::admin_application_admin_hook_attachmen
 busbar-default::bin/busbar::distribution::admin_application_admin_named_map_scope::test_admin_v1_named_map_rejects_an_under_scoped_caller
 busbar-default::bin/busbar::distribution::admin_application_admin_openapi_route_parity::test_admin_v1_openapi_paths_all_resolve
 busbar-default::bin/busbar::distribution::admin_configuration_health::test_admin_v1_config_apply_body_swaps_and_carries_health
-busbar-default::bin/busbar::distribution::admin_configuration_health::test_admin_v1_config_reload_swaps_disk_truth_and_carries_health
 busbar-default::bin/busbar::distribution::admin_effect_authority::actual_store_queued_effect_rechecks_revoked_provider_and_preserves_committed_receipt
 busbar-default::bin/busbar::distribution::admin_response_consistency::admin_responses_are_private_and_snapshot_consistent
 busbar-default::bin/busbar::distribution::config_document_patch::document_patch_is_durable_conditional_and_preserves_hidden_base_configuration
