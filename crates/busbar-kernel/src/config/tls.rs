@@ -90,9 +90,11 @@ impl TlsRoots {
 ///
 /// The same source names a client identity's private key, so inline text is held as a wiping
 /// [`Secret`](busbar_contract::Secret) (wiped when it and every clone drop; compared in constant
-/// time) and `Debug` prints `Inline(<redacted>)`. Serializing writes the source as it was read: a
-/// CA or a certificate chain is public material. The private key is redacted where it sits,
-/// [`TlsClientIdentityCfg::key`], which serializes an inline key as [`REDACTED_INLINE`].
+/// time). `Debug` and `Serialize` are written by hand and redact KEY MATERIAL only: inline text that
+/// holds a PEM private key (a certificate pasted with its key, a key misplaced among the anchors)
+/// shows and serializes as [`REDACTED_INLINE`]; a CA or a certificate chain is public material and
+/// is shown and written as it was read. A client identity's key is redacted where it sits,
+/// [`TlsClientIdentityCfg::key`], whatever its inline text holds.
 #[derive(Clone, PartialEq, Eq)]
 pub enum TlsSource {
     /// `{ file: <path> }`: read at boot (and digested by the hourly sweep).
@@ -107,39 +109,68 @@ pub enum TlsSource {
 /// source, it is refused at boot naming the cause: the private key must be supplied again.
 pub const REDACTED_INLINE: &str = "<redacted>";
 
+/// The mark of a PEM private key (`-----BEGIN [RSA |EC |ENCRYPTED |OPENSSH ]PRIVATE KEY-----`): the
+/// same mark the trust store refuses in an anchor.
+const PRIVATE_KEY_MARK: &str = "PRIVATE KEY-----";
+
+impl TlsSource {
+    /// The inline text when it is public material, `None` when it holds a private key (or the
+    /// source is not inline): the one judgement `Debug` and `Serialize` share.
+    fn public_inline(&self) -> Option<&str> {
+        match self {
+            Self::Inline(pem) => {
+                let text = pem.expose(&crate::seal::lend()).as_str();
+                (!text.contains(PRIVATE_KEY_MARK)).then_some(text)
+            }
+            Self::File(_) | Self::Env(_) => None,
+        }
+    }
+}
+
 impl std::fmt::Debug for TlsSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::File(p) => f.debug_tuple("File").field(p).finish(),
-            Self::Env(n) => f.debug_tuple("Env").field(n).finish(),
-            Self::Inline(_) => write!(f, "Inline({REDACTED_INLINE})"),
+        match (self, self.public_inline()) {
+            (Self::File(p), _) => f.debug_tuple("File").field(p).finish(),
+            (Self::Env(n), _) => f.debug_tuple("Env").field(n).finish(),
+            (Self::Inline(_), Some(text)) => f.debug_tuple("Inline").field(&text).finish(),
+            (Self::Inline(_), None) => write!(f, "Inline({REDACTED_INLINE})"),
         }
     }
 }
 
-/// The derived shape, the source as it was read (inline text included: a CA or a chain is public
-/// material). A client identity's key never comes through here: [`TlsClientIdentityCfg`] writes it
-/// through `redacted_key`.
+/// The derived shape, the source as it was read, except inline key material, which writes
+/// [`REDACTED_INLINE`]. A client identity's key is written through `redacted_key`.
 impl Serialize for TlsSource {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::File(p) => s.serialize_newtype_variant("TlsSource", 0, "File", p),
-            Self::Env(n) => s.serialize_newtype_variant("TlsSource", 1, "Env", n),
-            Self::Inline(pem) => s.serialize_newtype_variant(
-                "TlsSource",
-                2,
-                "Inline",
-                pem.expose(&crate::seal::lend()).as_str(),
-            ),
+        match (self, self.public_inline()) {
+            (Self::File(p), _) => s.serialize_newtype_variant("TlsSource", 0, "File", p),
+            (Self::Env(n), _) => s.serialize_newtype_variant("TlsSource", 1, "Env", n),
+            (Self::Inline(_), Some(text)) => {
+                s.serialize_newtype_variant("TlsSource", 2, "Inline", text)
+            }
+            (Self::Inline(_), None) => {
+                s.serialize_newtype_variant("TlsSource", 2, "Inline", REDACTED_INLINE)
+            }
         }
     }
 }
 
-/// A private key source serialized: a file or an environment variable as written (a path or a name,
-/// no key material), an inline key as [`REDACTED_INLINE`], never its text. Serializing is not how a
-/// change is detected: the restart comparison (`config::restart`) compares sources with
-/// [`PartialEq`], which reads the inline text itself (in constant time), so a rotated inline key
-/// reads as changed although it serializes the same.
+/// A private key source, shown and serialized: a file or an environment variable as written (a path
+/// or a name, no key material), an inline key as [`REDACTED_INLINE`] whatever its text holds.
+struct KeySource<'a>(&'a TlsSource);
+
+impl std::fmt::Debug for KeySource<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            TlsSource::Inline(_) => write!(f, "Inline({REDACTED_INLINE})"),
+            written => std::fmt::Debug::fmt(written, f),
+        }
+    }
+}
+
+/// Serializing is not how a change is detected: the restart comparison (`config::restart`) compares
+/// sources with [`PartialEq`], which reads the inline text itself (in constant time), so a rotated
+/// inline key reads as changed although it serializes the same.
 fn redacted_key<S: serde::Serializer>(key: &TlsSource, s: S) -> Result<S::Ok, S::Error> {
     match key {
         TlsSource::Inline(_) => {
@@ -311,7 +342,8 @@ fn plaintext_refused<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::
 }
 
 /// A client identity: the certificate chain (leaf first) and its private key, each a PEM source.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+/// `Debug` is written by hand: the key shows as a path or a variable name, never inline text.
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TlsClientIdentityCfg {
     /// The certificate chain, PEM, leaf first.
@@ -320,6 +352,15 @@ pub struct TlsClientIdentityCfg {
     /// plugin. Serialized as a path or a variable name as written; inline, as [`REDACTED_INLINE`].
     #[serde(serialize_with = "redacted_key")]
     pub key: TlsSource,
+}
+
+impl std::fmt::Debug for TlsClientIdentityCfg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TlsClientIdentityCfg")
+            .field("cert", &self.cert)
+            .field("key", &KeySource(&self.key))
+            .finish()
+    }
 }
 
 fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
