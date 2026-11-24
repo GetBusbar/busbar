@@ -167,28 +167,49 @@ pub struct AuditPosition {
     /// Fleet expiry acknowledged by a scoped restart cursor. Row positions omit it.
     pub fleet_resume: Option<Box<AuditPosition>>,
     /// What an ascending page's cursor knows of the rows behind it, so a row arriving there later
-    /// is served, never skipped (see `audit::cursor`). Row positions, restart positions and keys
-    /// from before v4 carry none and keep plain keyset behaviour.
+    /// is served, never skipped (see `audit::cursor`). A position built inside a read (a row's, a
+    /// restart's) carries none and pages by plain keyset; minted, it says nothing is behind it, so
+    /// every cursor that comes back carries evidence.
     pub evidence: Option<Box<crate::audit::cursor::CursorEvidence>>,
 }
 
 impl AuditPosition {
-    /// The cursor key: `<at_ms>.<chain>.<seq>`, the numbers zero-padded to 20 digits; `v2:` with a
-    /// fork hash, `v3:` with a fleet restart, and `v4:` (`audit::cursor`) wrapping one of those
-    /// with the evidence of an ascending page's cursor.
+    /// The cursor key the server hands out for this position, tagged for the reader `scope` (the
+    /// operation and the filters of the read that mints it): `v4:` (`audit::cursor`) over the
+    /// position (`<at_ms>.<chain>.<seq>`, the numbers zero-padded to 20 digits; with a fork hash or
+    /// a fleet restart inside) and its evidence (none behind it when the position carries none).
+    /// There is one format: every key minted is v4, and [`Self::parse_in`] reads v4 only.
+    #[must_use]
+    pub fn mint(&self, scope: &str) -> Option<String> {
+        let none = crate::audit::cursor::CursorEvidence::default();
+        let evidence = self.evidence.as_deref().unwrap_or(&none);
+        Some(format!(
+            "v4:{}",
+            crate::audit::cursor::encode(&self.plain_key(), evidence, scope)
+        ))
+    }
+
+    /// [`Self::mint`] for a test that knows it fits.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn key_in(&self, scope: &str) -> String {
+        self.mint(scope).expect("a cursor within its cap")
+    }
+
+    /// [`Self::key_in`] unscoped.
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn key(&self) -> String {
         self.key_in("")
     }
 
-    /// [`Self::key`], its v4 form tagged for the reader `scope` (the operation and the filters of
-    /// the read that mints it): [`Self::parse_in`] under another scope refuses it.
+    /// Where a walk starts: before every row, with nothing behind it. A reader whose cursor is
+    /// refused as one from before v4 restarts from here.
     #[must_use]
-    pub fn key_in(&self, scope: &str) -> String {
-        let key = self.plain_key();
-        match &self.evidence {
-            Some(evidence) => format!("v4:{}", crate::audit::cursor::encode(&key, evidence, scope)),
-            None => key,
+    pub fn walk_start() -> Self {
+        Self {
+            evidence: Some(Box::default()),
+            ..Self::default()
         }
     }
 
@@ -208,22 +229,29 @@ impl AuditPosition {
         }
     }
 
-    /// The position a [`Self::key`] names; `None` for anything else.
+    /// [`Self::parse_in`] unscoped.
     #[must_use]
     pub fn parse(key: &str) -> Option<Self> {
         Self::parse_in(key, "")
     }
 
-    /// The position a [`Self::key_in`] for `scope` names; `None` for anything else.
+    /// The position a [`Self::mint`] for `scope` names; `None` for anything else: a key edited,
+    /// minted for another scope or under a key this node no longer holds, and every key of a form
+    /// from before v4 (untagged: never accepted, see [`Self::is_legacy_key`]).
     #[must_use]
     pub fn parse_in(key: &str, scope: &str) -> Option<Self> {
-        if let Some(wrapped) = key.strip_prefix("v4:") {
-            let (base, evidence) = crate::audit::cursor::decode(wrapped, scope)?;
-            let mut position = Self::parse_plain(&base)?;
-            position.evidence = Some(Box::new(evidence));
-            return Some(position);
-        }
-        Self::parse_plain(key)
+        let wrapped = key.strip_prefix("v4:")?;
+        let (base, evidence) = crate::audit::cursor::decode(wrapped, scope)?;
+        let mut position = Self::parse_plain(&base)?;
+        position.evidence = Some(Box::new(evidence));
+        Some(position)
+    }
+
+    /// Whether `key` is a well-formed key of a form from before v4 (refused by
+    /// [`Self::parse_in`]): its reader is told to restart the walk, not that it sent garbage.
+    #[must_use]
+    pub fn is_legacy_key(key: &str) -> bool {
+        !key.starts_with("v4:") && Self::parse_plain(key).is_some()
     }
 
     fn parse_plain(key: &str) -> Option<Self> {
@@ -482,7 +510,9 @@ pub struct AuditPage {
     #[serde(skip)]
     pub last_position: Option<AuditPosition>,
     /// The position of each returned row, in `items` order: what a live stream names each row's
-    /// event by, so a reader resumes strictly after the last row it read.
+    /// event by, so a reader resumes strictly after the last row it read. An ascending page of one
+    /// chain (what a stream reads) gives each the full cursor after its row, evidence included; a
+    /// fleet page's carry none but the last.
     #[serde(skip)]
     pub positions: Vec<AuditPosition>,
     /// The newest position of the unfiltered view in its order: an ascending feed with no matching

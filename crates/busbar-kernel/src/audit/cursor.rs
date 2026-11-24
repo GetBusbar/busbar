@@ -24,8 +24,11 @@
 //! holding more than [`FORK_BOUND`] off-line rows is served complete (its line too) in `(seq, hash)`
 //! order, flagged `overflow`. There is no cap that ends a read in Expired.
 //!
-//! A cursor without evidence (keys from before v4, row positions, restart positions) keeps the
-//! keyset behaviour it always had; the next page it reads mints a v4 cursor.
+//! There is one cursor format (Designer 2 CHANGE 13:28): every cursor the server mints is v4 (a
+//! restart position and every live-stream event id too; a position with no evidence is minted
+//! saying nothing is behind it), and a key of a form from before v4 is refused: it carries no tag,
+//! so accepting it would let a client forge or downgrade a cursor to skip late rows. Its reader is
+//! told to restart the walk.
 //!
 //! The v4 key is `v4:` and base64url (no padding) of: the position's earlier key text
 //! (length-prefixed), then per chain in ascending chain order its name, flags, head, counts and

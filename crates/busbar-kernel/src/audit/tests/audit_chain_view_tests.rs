@@ -695,8 +695,9 @@ fn a_fork_arriving_below_a_running_reread_is_served_by_one_more_pass() {
     );
 }
 
-/// A v4 key round-trips its evidence exactly, keys from before v4 still parse (with none), and an
-/// edited v4 key is refused, never interpreted.
+/// A v4 key round-trips its evidence exactly, a position without evidence is minted saying nothing
+/// is behind it (keys from before v4 are refused: Designer 2 CHANGE 13:28), and an edited v4 key is
+/// refused, never interpreted.
 #[test]
 fn a_v4_cursor_round_trips_and_an_edited_one_is_refused() {
     use crate::audit::cursor::{ChainEvidence, CursorEvidence, ForkPass};
@@ -741,7 +742,13 @@ fn a_v4_cursor_round_trips_and_an_edited_one_is_refused() {
         evidence: None,
         ..position.clone()
     };
-    assert_eq!(AuditPosition::parse(&plain.key()), Some(plain));
+    assert_eq!(
+        AuditPosition::parse(&plain.key()),
+        Some(AuditPosition {
+            evidence: Some(Box::default()),
+            ..plain
+        })
+    );
     let mut edited = key.clone().into_bytes();
     let last = edited.len() - 5;
     edited[last] = if edited[last] == b'A' { b'B' } else { b'A' };
@@ -964,7 +971,14 @@ fn stored_page_uses_the_scoped_position_from_a_ring_restart() {
     let mut restart = placed[0].position().before();
     restart.fleet_resume = Some(Box::new(placed[2].position()));
     let resumed = AuditPosition::parse(&restart.key()).unwrap();
-    assert_eq!(resumed, restart);
+    // Minted, a restart position says nothing is behind it (one cursor format, v4).
+    assert_eq!(
+        resumed,
+        AuditPosition {
+            evidence: Some(Box::default()),
+            ..restart
+        }
+    );
     assert_eq!(purged_past(&placed, &resumed, Some("node_a")), None);
     let page = page_of(
         placed,
@@ -1047,7 +1061,13 @@ fn tied_positions_page_in_both_directions_and_legacy_cursors_skip_the_sequence()
                 seen.push(page.items[0].action.clone());
                 let next = page.last_position.unwrap();
                 cursor = AuditPosition::parse(&next.key());
-                assert_eq!(cursor.as_ref(), Some(&next));
+                // Every cursor is minted v4: one without evidence (a descending page's) comes
+                // back saying nothing is behind it.
+                let minted = AuditPosition {
+                    evidence: Some(next.evidence.clone().unwrap_or_default()),
+                    ..next.clone()
+                };
+                assert_eq!(cursor.as_ref(), Some(&minted));
                 assert!(seen.len() <= rows.len());
             }
             let mut expected = vec!["fork.a", "fork.b", "next"];
@@ -1056,7 +1076,18 @@ fn tied_positions_page_in_both_directions_and_legacy_cursors_skip_the_sequence()
             }
             assert_eq!(seen, expected);
         }
-        let old = AuditPosition::parse("00000000000000001200.node.a.00000000000000000001").unwrap();
+        // A key of the form from before v4 is refused (Designer 2 CHANGE 13:28: one cursor
+        // format); a position without a fork hash, built inside a read, still skips the sequence.
+        assert_eq!(
+            AuditPosition::parse("00000000000000001200.node.a.00000000000000000001"),
+            None
+        );
+        let old = AuditPosition {
+            at_ms: 1200,
+            chain: "node.a".into(),
+            seq: 1,
+            ..AuditPosition::default()
+        };
         let page = page_of(
             place(&rows),
             &AuditQuery {
