@@ -216,7 +216,12 @@ impl DataSettlement {
         {
             Some(sealed) => Ok(sealed),
             None => {
-                let _ = self.billing.drive_ordinary_terminal(&self.ordinary);
+                crate::root::money_result::money_result(
+                    &crate::root::money_result::SITE_LISTENER_FINISH,
+                    request.unit(),
+                    self.ordinary.money_refusals_logged(),
+                    &self.billing.drive_ordinary_terminal(&self.ordinary),
+                );
                 Ok(None)
             }
         }
@@ -1293,7 +1298,12 @@ pub(super) async fn prepare_for(
                 // Transferred and sealed together: the checkpoint never waits on its line. A refused
                 // stage leaves the reached entry its custody (this path fails below either way).
                 if matches!(native_node.seal_ended(), Ok(false)) {
-                    let _ = billing.drive_ordinary_terminal(&ordinary);
+                    crate::root::money_result::money_result(
+                        &crate::root::money_result::SITE_LISTENER_NO_HEAD,
+                        admitted.request.unit(),
+                        ordinary.money_refusals_logged(),
+                        &billing.drive_ordinary_terminal(&ordinary),
+                    );
                 }
             }
             return Err(InputError::Invalid);

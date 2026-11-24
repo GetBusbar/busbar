@@ -227,6 +227,7 @@ operator-chosen and not listed.
 | `busbar_login_throttled_total` | counter | `method`, `limiter` | none | Throttled credential submissions, by login method and limiter |
 | `busbar_member_set_queued` | gauge | `pool` | count | Per-pool requests currently parked in the on_exhausted queue bounded wait (scrape-time) |
 | `busbar_metering_pending_coalesced_total` | counter | none | none | Metering cells coalesced into a per-bucket overflow sentinel because the write-behind accumulator was at its cap (sustained store outage); totals preserved, per-key attribution collapsed |
+| `busbar_money_results_refused_total` | counter | `site` | none | Money steps at a unit's end that answered an error, so their money was not carried and the step is retried (BUSBAR-8034), by site |
 | `busbar_passthrough_refused_total` | counter | `lock` | none | Attempts refused before dialling because they would relay the caller's credential (upstream_credentials: passthrough), by lock: plane (the plane does not admit passthrough) or credential (the credential is Busbar's own, or was not judged foreign) |
 | `busbar_plane_channel_slot_full_total` | counter | none | none | Plane channel messages dropped because the receiving slot's queue was full |
 | `busbar_plane_channel_unattributed_total` | counter | none | none | Plane channel messages dropped because no ask was open and there was no fallback to write them to |
