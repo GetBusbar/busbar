@@ -161,7 +161,11 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
             .await
             .unwrap();
         assert_eq!(key_read, group_read);
-        (key_read.tokens, key_read.requests, key_read.spend_cents)
+        (
+            key_read.unit_count("tokens"),
+            key_read.requests,
+            key_read.spend_cents,
+        )
     };
     assert_eq!(
         reads(&gov).await,
@@ -471,7 +475,11 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
         .unwrap()
         .unwrap();
     assert_eq!(
-        (usage.tokens, usage.requests, usage.spend_cents),
+        (
+            usage.unit_count("tokens"),
+            usage.requests,
+            usage.spend_cents
+        ),
         (busbar_contract::Count::from(4 * RAW_COUNT), 4, 81)
     );
     gov.flush_budgets_final().await;
@@ -612,7 +620,7 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
             .await
             .unwrap();
         assert_eq!(
-            (read.tokens, read.requests, read.spend_cents),
+            (read.unit_count("tokens"), read.requests, read.spend_cents),
             if other {
                 (busbar_contract::Count::ZERO, 0, 0)
             } else {
@@ -640,7 +648,11 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
         .unwrap()
         .unwrap();
     assert_eq!(
-        (usage.tokens, usage.requests, usage.spend_cents),
+        (
+            usage.unit_count("tokens"),
+            usage.requests,
+            usage.spend_cents
+        ),
         (busbar_contract::Count::from(CORRECTED_COUNT), 1, 9)
     );
 }

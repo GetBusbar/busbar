@@ -1485,7 +1485,7 @@ async fn test_record_usage_derives_spend_and_reprices_on_read() {
         .unwrap()
         .unwrap();
     assert_eq!(u.spend_cents, 100, "2000 x 500 micro = 100 cents derived");
-    assert_eq!(u.tokens.whole_for_test(), 2000);
+    assert_eq!(u.unit_count("tokens").whole_for_test(), 2000);
 
     let corrected = card_cost("gpt-5", 250.0);
     let u = gov
@@ -1498,7 +1498,7 @@ async fn test_record_usage_derives_spend_and_reprices_on_read() {
         "historical derived spend halves on the next read under the corrected rate"
     );
     assert_eq!(
-        u.tokens.whole_for_test(),
+        u.unit_count("tokens").whole_for_test(),
         2000,
         "tokens never changed - they are the truth"
     );
@@ -1525,7 +1525,7 @@ async fn test_sub_cent_precision_via_ledger_no_carry() {
         .unwrap();
     assert_eq!(u1.spend_cents, 0, "0.5 cents derives to 0 whole cents");
     assert_eq!(
-        u1.tokens.whole_for_test(),
+        u1.unit_count("tokens").whole_for_test(),
         500,
         "but every token is recorded - nothing truncated"
     );
@@ -1540,7 +1540,7 @@ async fn test_sub_cent_precision_via_ledger_no_carry() {
         u2.spend_cents, 1,
         "two 0.5-cent requests derive a whole cent from the raw ledger - no carry needed"
     );
-    assert_eq!(u2.tokens.whole_for_test(), 1000);
+    assert_eq!(u2.unit_count("tokens").whole_for_test(), 1000);
 }
 
 #[tokio::test]
@@ -2519,7 +2519,10 @@ async fn test_boundary_straddle_charge_never_rewinds_the_live_cell() {
         .await
         .unwrap();
     assert_eq!(
-        (before.tokens.whole_for_test(), before.requests),
+        (
+            before.unit_count("tokens").whole_for_test(),
+            before.requests
+        ),
         (10_000, 1)
     );
 
@@ -2530,7 +2533,7 @@ async fn test_boundary_straddle_charge_never_rewinds_the_live_cell() {
         .await
         .unwrap();
     assert_eq!(
-        (after.tokens.whole_for_test(), after.requests),
+        (after.unit_count("tokens").whole_for_test(), after.requests),
         (10_000, 2),
         "the live window's ledger survives a straddling charge (no rewind); the straddler's \
          request lands in the live cell"
@@ -2581,7 +2584,7 @@ async fn test_new_window_admission_rolls_the_stale_cell_fresh() {
         .await
         .unwrap();
     assert_eq!(
-        (after.tokens.whole_for_test(), after.requests),
+        (after.unit_count("tokens").whole_for_test(), after.requests),
         (0, 1),
         "the rolled cell must carry ONLY the new window's charge, not day 0's leftover spend"
     );
@@ -5809,7 +5812,11 @@ async fn a_planes_request_fee_charges_its_requests_and_the_pools_fee_charges_the
         u.requests, 5,
         "every admission still counts toward a requests cap"
     );
-    assert_eq!(u.tokens.whole_for_test(), 0, "a fee unit is not a token");
+    assert_eq!(
+        u.unit_count("tokens").whole_for_test(),
+        0,
+        "a fee unit is not a token"
+    );
 
     gov.flush_budgets().await;
     let ledger = store.ledger().get_usage("k1", 0).await.unwrap();
