@@ -21,7 +21,7 @@ use busbar_contract::persistence::cells::{self, table, Cell};
 use busbar_contract::records::{scope_kinds, ScopeRef, VirtualKey};
 
 use super::units::LegacyColumns;
-use super::{scale6, Metering, Native, Refusal, SelfId, Units, UsageCell, MAX_WHOLE_UNITS};
+use super::{scale6, Metering, Native, Refusal, SelfKeys, Units, UsageCell, MAX_WHOLE_UNITS};
 
 /// One legacy table's head (`R0_HEAD`): the 1.5.5 role its records held, how many key cells follow
 /// the table id in each of its rows' keys, and the reference name of each value cell, in order.
@@ -374,7 +374,7 @@ pub(super) fn read(
     value: &[u8],
     heads: &BTreeMap<String, Head>,
     legacy: Option<&LegacyColumns<'_>>,
-    self_id: Option<SelfId<'_>>,
+    self_id: Option<SelfKeys<'_>>,
 ) -> Result<Read, Refusal> {
     let (id, pk) = keyed(key)?;
     let Some(head) = heads.get(id) else {
@@ -694,7 +694,7 @@ impl Totals {
 /// scope convention, never a kind of core's.
 fn named_key(
     named: &Named<'_>,
-    self_id: Option<SelfId<'_>>,
+    self_id: Option<SelfKeys<'_>>,
 ) -> Result<(VirtualKey, bool), Refusal> {
     let mut grants = named
         .cells

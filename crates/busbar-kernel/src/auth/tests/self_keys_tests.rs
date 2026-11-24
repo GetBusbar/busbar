@@ -1556,6 +1556,135 @@ async fn a_hosted_sign_in_never_adopts_a_provider_less_binding_of_the_same_subje
     );
 }
 
+/// A log sink for [`a_legacy_binding_adoption_is_audited_and_warned_naming_provider_and_subject`].
+#[derive(Clone, Default)]
+struct Said(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Said {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Said {
+    fn lines_with(&self, needle: &str) -> Vec<String> {
+        String::from_utf8(self.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(needle))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// DOCTOR RULING (2): a 1.5.5 upgrade whose configuration named several self-minting providers
+/// leaves the bindings provider-less, and the first token exchange of the subject adopts one. That
+/// adoption is audited (one `self_serve.adopt` / applied row naming the provider and the subject,
+/// never the key) and logged once at WARN with BUSBAR-4072. A later login through the adopting
+/// provider adopts nothing, so it writes no second row and no second line.
+#[tokio::test]
+async fn a_legacy_binding_adoption_is_audited_and_warned_naming_provider_and_subject() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let said = Said::default();
+    let sink = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || sink.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let _logs = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+
+    let gov = gov().await;
+    let mint_now = busbar_kernel::store::now();
+    let sub = format!("alpha:adopted-{}", busbar_kernel::door::op_id().counter());
+    let who = principal(&sub, &["eng"]);
+    let exp = mint_now.saturating_add(3600);
+    let issued = mint_provisioned_self_key(
+        gov.clone(),
+        SelfMintOp::Issue,
+        &who,
+        "corp",
+        None,
+        exp,
+        mint_now,
+    )
+    .await
+    .expect("issues");
+    let mut legacy = row(&gov, &issued.key_id).await;
+    legacy.idp_provider = None;
+    gov.core_store()
+        .unwrap()
+        .identity()
+        .put_key(&legacy)
+        .await
+        .unwrap();
+    gov.refresh_async().await.unwrap();
+    assert!(
+        said.lines_with("BUSBAR-4072").is_empty(),
+        "a mint that adopts nothing logs no adoption"
+    );
+
+    for _ in 0..2 {
+        let adopted = mint_provisioned_self_key(
+            gov.clone(),
+            SelfMintOp::Issue,
+            &who,
+            "partner",
+            None,
+            exp,
+            mint_now,
+        )
+        .await
+        .expect("the first provider to exchange adopts the legacy binding, then keeps it");
+        assert_eq!(adopted.key_id, issued.key_id);
+    }
+
+    crate::audit::auditlog::flush_pending()
+        .await
+        .expect("the adoption's audit record is confirmed");
+    let rows: Vec<_> = crate::audit::auditlog::AUDIT_LOG
+        .list_filtered(0, usize::MAX, Some("self_serve.adopt"), None)
+        .into_iter()
+        .filter(|entry| entry.principal == sub)
+        .collect();
+    assert_eq!(rows.len(), 1, "one admin-log record per adoption: {rows:?}");
+    assert_eq!(rows[0].outcome, "applied");
+    assert_eq!(
+        rows[0].resource,
+        format!("subject:{sub}#provider:partner"),
+        "the row names the subject and the adopting provider"
+    );
+    let shown = format!("{rows:?}");
+    assert!(
+        !shown.contains(&issued.key_id),
+        "the adoption row never names the key: {shown}"
+    );
+    assert!(
+        !shown.contains(issued.secret.expose(&crate::seal::lend()).as_str()),
+        "the adoption row never carries the token"
+    );
+
+    let warned = said.lines_with("BUSBAR-4072");
+    assert_eq!(warned.len(), 1, "logged once: {warned:?}");
+    assert!(warned[0].contains("WARN"), "at WARN: {}", warned[0]);
+    assert!(
+        warned[0].contains("partner") && warned[0].contains(&sub),
+        "the line names the provider and the subject: {}",
+        warned[0]
+    );
+    assert!(
+        !warned[0].contains(&issued.key_id),
+        "the line never names the key: {}",
+        warned[0]
+    );
+}
+
 #[tokio::test]
 async fn issued_key_debug_never_leaks_the_live_token() {
     let rb = bindings("test-idp-double", "eng", Some("team"));
