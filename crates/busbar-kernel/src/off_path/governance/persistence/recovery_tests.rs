@@ -1356,6 +1356,65 @@ async fn a_held_operation_is_on_the_held_gauge_until_an_operator_resolves_it() {
     );
 }
 
+/// RESOLVE-EVIDENCE (iv): an operator who resolves `landed` because not_landed was refused only
+/// because the cells could not prove the operation never applied (receipt absent, every cell it
+/// writes holds a row) may be leaving its chunk unbilled. The resolve's admin audit row must say
+/// so: the operation and its counts by class, as its body states them, under
+/// `possibly_unbilled`, so finance can see it.
+///
+/// At the base the resolve noted nothing on its request, so the applied row's data was `{}` and
+/// the first assertion fails.
+#[tokio::test]
+async fn a_landed_resolve_over_unprovable_cells_audits_the_possibly_unbilled_counts() {
+    use busbar_contract::json::JsonValueTrait as _;
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    let backend = Arc::new(Backend::default());
+    let initial = retired_owner_operation(&backend, true).await;
+    let (_store, gov) = retired_owner_adopter(&backend).await;
+    let held = gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.operation_id == initial.operation_id)
+        .unwrap();
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &Default::default());
+    let request = Arc::new(crate::audit::auditlog::AuditRequest::default());
+    let row = crate::audit::auditlog::scope_request(Some(request), async {
+        gov.recovery()
+            .resolve(&cost, operator_verdict(&held, RecoveryVerdict::Landed))
+            .await
+            .unwrap();
+        // The row the admin route's audit layer writes for this request.
+        let mut row = crate::audit::auditlog::AuditRowInput {
+            action: "recovery_resolve".into(),
+            outcome: busbar_contract::vocab::OUTCOME_APPLIED.into(),
+            ..Default::default()
+        };
+        crate::audit::auditlog::stamp_request_context(&mut row);
+        row
+    })
+    .await;
+    assert!(
+        row.data.as_str().contains("possibly_unbilled"),
+        "the applied resolve row carries the possibly-unbilled counts: {}",
+        row.data.as_str()
+    );
+    let data = busbar_contract::json::parse_value(row.data.as_str().as_bytes()).unwrap();
+    let unbilled = &data["possibly_unbilled"];
+    assert_eq!(
+        unbilled["operation_id"].as_str(),
+        Some(hex::encode(initial.operation_id).as_str())
+    );
+    assert_eq!(unbilled["kind"].as_str(), Some("usage"));
+    let cell = &unbilled["usage"][0];
+    assert_eq!(cell["bucket"].as_str(), Some("retired-owner"));
+    assert_eq!(cell["window"].as_u64(), Some(0));
+    assert_eq!(cell["delta"]["requests"].as_u64(), Some(3));
+    assert_eq!(cell["delta"]["billable_requests"].as_u64(), Some(3));
+}
+
 #[tokio::test]
 async fn dev_import_disposition_row_is_refused_before_native_adoption() {
     let backend = Arc::new(Backend::default());
