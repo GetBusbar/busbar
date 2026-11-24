@@ -42,13 +42,6 @@ fn entry(root_key: Option<String>, root: bool) -> TrustEntry {
     }
 }
 
-fn caller(instance: &str) -> Caller {
-    Caller::for_test(
-        Arc::from(instance),
-        busbar_contract::kinds::codes::KindCode::Plane,
-    )
-}
-
 fn host() -> KernelServices {
     let s = KernelServices::new();
     ready(s.admit(
@@ -260,29 +253,35 @@ fn a_root_key_that_is_not_a_key_is_malformed_before_anything_else() {
     assert_eq!(verdict(&st), (abi_plane::SIGNED_MALFORMED_ROOT, &b""[..]));
 }
 
+/// Only a declared root key verifies (IF §8.6, TRUST_VERIFY): a counterparty that declares no root key, a
+/// counterparty the instance does not declare and an instance that was never admitted all answer
+/// SIGNED_MALFORMED_ROOT (audited `trust_root_missing`), and a signatures document that is not JSON answers
+/// SIGNED_MALFORMED_SIGNATURE: the same root signature verifies under none of them, and does under the root.
 #[test]
 fn only_a_declared_root_key_verifies() {
     let s = host();
     let sigs = json!([signature(&key(1), &eddsa(), PAYLOAD)]).to_string();
-    let refused = |inst: &str, cp: &str, sigs: &[u8]| {
-        let st = s.trust_verify(&caller(inst), cp, PAYLOAD, sigs);
-        (st.outcome, st.error)
-    };
+    let verdict_of =
+        |inst: &str, cp: &str, sigs: &[u8]| verify_as(&s, inst, cp, PAYLOAD, sigs).value;
     assert_eq!(
-        refused("inst", "no-root", sigs.as_bytes()),
-        (Outcome::Refused, NO_ROOT_KEY)
+        verdict_of("inst", "no-root", sigs.as_bytes()),
+        abi_plane::SIGNED_MALFORMED_ROOT
     );
     assert_eq!(
-        refused("inst", "nobody", sigs.as_bytes()),
-        (Outcome::Refused, NOT_A_COUNTERPARTY)
+        verdict_of("inst", "nobody", sigs.as_bytes()),
+        abi_plane::SIGNED_MALFORMED_ROOT
     );
     assert_eq!(
-        refused("stranger", "issuer", sigs.as_bytes()),
-        (Outcome::Refused, NOT_ADMITTED)
+        verdict_of("stranger", "issuer", sigs.as_bytes()),
+        abi_plane::SIGNED_MALFORMED_ROOT
     );
     assert_eq!(
-        refused("inst", "issuer", b"[{"),
-        (Outcome::Refused, SIGNATURES_NOT_JSON)
+        verdict_of("inst", "issuer", b"[{"),
+        abi_plane::SIGNED_MALFORMED_SIGNATURE
+    );
+    assert_eq!(
+        verdict_of("inst", "issuer", sigs.as_bytes()),
+        abi_plane::SIGNED_VERIFIED
     );
 }
 
