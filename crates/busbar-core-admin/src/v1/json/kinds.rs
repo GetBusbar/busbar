@@ -899,6 +899,46 @@ pub(crate) fn plane_facts(decl: &busbar_kernel::plane_driver::registry::PlaneDec
                 .collect::<Vec<_>>(),
         ),
     );
+    // The sums this plane instance declared over its own classes (D_UNIT_SUM), in declared order:
+    // each `{name, classes}`. A sum belongs to the row of the instance that declared it.
+    let sums = busbar_kernel::governance::units::declared_sums()
+        .iter()
+        .filter(|sum| *sum.plane == *decl.key);
+    facts.insert(
+        "unit_sums",
+        Value::from(
+            sums.clone()
+                .map(|sum| {
+                    let mut row = Map::new();
+                    row.insert("name", Value::from(&*sum.name));
+                    row.insert(
+                        "classes",
+                        Value::from(
+                            sum.classes
+                                .iter()
+                                .map(|class| Value::from(&**class))
+                                .collect::<Vec<_>>(),
+                        ),
+                    );
+                    Value::from(row)
+                })
+                .collect::<Vec<_>>(),
+        ),
+    );
+    // Every name the rate card, a limit and a budget accept for this plane, in one list: its
+    // classes that are not fee units, then its sums.
+    facts.insert(
+        "units",
+        Value::from(
+            decl.billable_classes
+                .iter()
+                .map(|c| c.class)
+                .filter(|class| !decl.fee_units.contains(class))
+                .chain(sums.map(|sum| &*sum.name))
+                .map(Value::from)
+                .collect::<Vec<_>>(),
+        ),
+    );
     facts.insert("fee_units", words(decl.fee_units));
     facts.insert(
         "metric_families",
@@ -1766,6 +1806,11 @@ pub(crate) mod doc {
                     "type": "object", "required": ["class", "family"],
                     "properties": {"class": {"type": "string"}, "family": {"type": "string"}}
                 }},
+                "unit_sums": {"type": "array", "description": "The sums it declared over its own classes, in declared order: each a unit named by `name`, counting its member `classes` together", "items": {
+                    "type": "object", "required": ["name", "classes"],
+                    "properties": {"name": {"type": "string"}, "classes": words.clone()}
+                }},
+                "units": {"type": "array", "items": {"type": "string"}, "description": "Every name a rate card, a limit and a budget accept for it: its classes that are not fee units, then its sums"},
                 "fee_units": words.clone(),
                 "metric_families": {"type": "array", "items": {
                     "type": "object", "required": ["name", "kind", "label_keys"],
