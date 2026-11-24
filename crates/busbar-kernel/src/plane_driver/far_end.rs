@@ -164,7 +164,7 @@ impl MemberRoute {
         if need == self.need || self.rides.contains_key(&need) {
             return false;
         }
-        let Some(spelled) = crate::config_validate::schemes::websocket_spelling(&self.base_url)
+        let Some(spelled) = crate::config_validate::schemes::message_spelling(&self.base_url)
         else {
             return false;
         };
@@ -184,8 +184,9 @@ impl MemberRoute {
     pub fn message_ride(&self) -> Option<u32> {
         fn message_transport(url: &str) -> bool {
             crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| {
-                scheme.carrier(busbar_plugin_abi::plane::CARRIER_DEFAULT)
-                    == Ok(busbar_ports::plane::core_carrier::WEBSOCKET)
+                crate::config_validate::schemes::message_carrier().is_some_and(|message| {
+                    scheme.carrier(busbar_plugin_abi::plane::CARRIER_DEFAULT) == Ok(message)
+                })
             })
         }
         // [`Self::ride_messages`] keeps the need it bound with a framed spelling.

@@ -343,7 +343,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             let resources = data.selected().ok_or(SessionError::NotDriven)?;
             target.with_target(attempt, protocol, wire_name, |input| {
                 resources
-                    .forward_for_target(target, input.dialect, input.model)
+                    .forward_for_target(target, input.protocol, input.member)
                     .map_err(|_| SessionError::NotDriven)?
                     .write_admission(&mut admission)
                     .map_err(|_| SessionError::Encode)
@@ -434,8 +434,8 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         let estimates = answer.preparation.take_estimates();
         let (protocol, wire_name) = target.with_target(attempt, protocol, wire_name, |input| {
             (
-                Box::<str>::from(input.dialect),
-                Box::<str>::from(input.model),
+                Box::<str>::from(input.protocol),
+                Box::<str>::from(input.member),
             )
         });
         let prepared = PreparedExchange {

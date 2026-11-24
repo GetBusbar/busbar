@@ -14,7 +14,7 @@ use busbar_plugin_loader::adapters::plane::{decode_describe, DescribeInvalid};
 use super::{DescribedPlane, ProtocolWords};
 
 /// A stub plane image admitted as `instance`, declaring `dialects` and nothing else.
-fn stub<'a>(instance: &'a str, dialects: &'a [&'a str]) -> DescribedPlane<'a> {
+fn stub<'a>(instance: &'a str, protocols: &'a [&'a str]) -> DescribedPlane<'a> {
     DescribedPlane {
         instance,
         section: instance,
@@ -27,7 +27,7 @@ fn stub<'a>(instance: &'a str, dialects: &'a [&'a str]) -> DescribedPlane<'a> {
         member_paths: &[],
         set_paths: &[],
         want_keys: &[],
-        protocols: dialects,
+        protocols,
     }
 }
 

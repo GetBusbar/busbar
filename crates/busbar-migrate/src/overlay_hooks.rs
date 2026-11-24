@@ -188,7 +188,10 @@ fn read<'a>(name: &str, value: &'a json::Value, o: &str) -> Result<Hook<'a>, Ref
 }
 
 /// The signals a 1.5.5 overlay may still name that hook 2.0 retired; the check is `Signal::retired`.
-const RETIRED_SIGNALS: [Signal; 2] = [Signal::CandidateErrorRate, Signal::ResponseTokensOut];
+const RETIRED_SIGNALS: [Signal; 2] = [Signal::CandidateErrorRate, Signal::ResponseUnitsOut];
+
+/// The value-moves path of a hook's `signals` list.
+const SIGNALS_PATH: &str = "hooks.*.signals";
 
 fn key(name: &str) -> Value {
     Value::Text(name.to_owned())
@@ -238,24 +241,36 @@ fn definition(hook: &Hook<'_>, o: &str, report: &mut Vec<String>) -> Result<Valu
     out.push((key("prompt"), key(&hook.prompt)));
     out.push((key("user"), key(&hook.user)));
     out.push((key("priority"), Value::from(hook.priority)));
-    let live: Vec<String> = hook
-        .signals
-        .iter()
-        .filter(|name| {
-            let retired = RETIRED_SIGNALS
-                .iter()
-                .find(|s| s.retired() && s.name() == name.as_str());
-            if let Some(signal) = retired {
+    // A 1.5.5 overlay names its signals as 1.5.5 spelled them: read each as its 1.6.0 word (the
+    // value-moves data) before the retired check, which compares by the 1.6.0 name.
+    let moves =
+        crate::value_moves::shipped().map_err(|text| crate::value_moves::malformed(&text))?;
+    let mut live: Vec<String> = Vec::new();
+    for name in &hook.signals {
+        let name = match crate::value_moves::lookup(moves, SIGNALS_PATH, name) {
+            crate::value_moves::Moved::Same => name.as_str(),
+            crate::value_moves::Moved::To(new) => new,
+            crate::value_moves::Moved::Dropped(note) => {
                 report.push(format!(
-                    "overlay `{o}`: hook `{}`: {}",
-                    hook.name,
-                    retired_warning(*signal)
+                    "overlay `{o}`: hook `{}`: signal `{name}` removed ({note})",
+                    hook.name
                 ));
+                continue;
             }
-            retired.is_none()
-        })
-        .cloned()
-        .collect();
+        };
+        let retired = RETIRED_SIGNALS
+            .iter()
+            .find(|s| s.retired() && s.name() == name);
+        if let Some(signal) = retired {
+            report.push(format!(
+                "overlay `{o}`: hook `{}`: {}",
+                hook.name,
+                retired_warning(*signal)
+            ));
+        } else {
+            live.push(name.to_owned());
+        }
+    }
     if !live.is_empty() {
         out.push((key("signals"), strings(&live, "signals")?));
     }

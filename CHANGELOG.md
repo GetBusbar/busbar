@@ -7,6 +7,9 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **Hook signal, export stream and export field names are kind-generic.**
+  1.6.0 Changed: core names kinds, never a plugin, so the names that carried a plugin word moved: signals `requested_model` to `requested_member` and `response_tokens_out` to `response_units_out`; streams `decisions` to `routing`, `prompts` to `request_content`, `completions` to `response_content`; fields `pool` to `member_set`, `model` to `member`, `model_requested` and `model_served` to `member_requested` and `member_served`, `tokens_in` and `tokens_out` to `units_in` and `units_out`, `messages` to `request_items`, `finish_reason` to `end_reason`. Stream numbers and field bits are unchanged. 1.6.0 Removed: the `request_tool_count` hook signal, the `REQUEST_HAS_TOOLS` request flag and the `PJ_TOOL_COUNT` projection fact (a plane states such a count as its own projection field); hook signal bits after it move down by one. Hook and export plugins rebuild; the full 1.5.5 to 1.6.0 table is in [the upgrade guide](docs/migration-1.6.md#hook-signal-export-stream-and-export-field-names) and [the plugin SDK guide](docs/plugin-sdk-migration-1.6.md#hook-signal-export-stream-and-export-field-names).
+
 - The [1.6 plane guide](docs/whats-new-1.6.md) covers connections for all five planes, scoped delegates, nested route isolation, response screening and deploy-time session closure.
 
 - **A budget is a hard ceiling for a live session or stream; `on_exhaustion: finish` opts a limit out.**

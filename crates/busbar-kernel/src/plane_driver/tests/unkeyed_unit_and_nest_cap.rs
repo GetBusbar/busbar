@@ -91,7 +91,7 @@ impl PlanePort for CredentialClaim {
     ) -> Result<Vec<u8>, PortError> {
         Err(refused())
     }
-    fn dialects(&self) -> &[Box<str>] {
+    fn protocols(&self) -> &[Box<str>] {
         &[]
     }
     fn usage_classes(&self) -> &[UsageClass] {

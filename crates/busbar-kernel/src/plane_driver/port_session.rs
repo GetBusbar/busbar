@@ -222,7 +222,7 @@ impl<'p> Calls for dyn PlanePort + 'p {
     }
 
     fn protocols(&self) -> &[Box<str>] {
-        PlanePort::dialects(self)
+        PlanePort::protocols(self)
     }
 
     fn ending(&self) -> bool {
@@ -1749,10 +1749,12 @@ impl Answer {
             }),
             // The loader holds it to `request` and `piece` answers and a 1..=128-byte name; a DATA unit's answer
             // may not state it (it is no read a DATA unit is allowed, below).
-            PlaneOut::PoolHealth { check, pool } => self.intents.push(Intent::PoolHealth {
-                check,
-                set: self.lent.put(pool.as_bytes()),
-            }),
+            PlaneOut::MemberSetHealth { check, set } => {
+                self.intents.push(Intent::MemberSetHealth {
+                    check,
+                    set: self.lent.put(set.as_bytes()),
+                })
+            }
             PlaneOut::Lookup { flags, limit, key } => self.intents.push(Intent::Lookup {
                 flags,
                 limit,
@@ -2212,8 +2214,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let target = TargetIn {
             attempt: 0,
             flags: 0,
-            dialect: protocol,
-            model: "",
+            protocol,
+            member: "",
             base_path: "",
             upstream: &definition.name,
             provider: "{}",
@@ -2696,7 +2698,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // messages: the caller's messages become the body's bytes. Anywhere else it is a broken answer.
         if answer.exchanges.iter().any(|exchange| {
             exchange.open
-                && (!messages || exchange.carrier == busbar_ports::plane::core_carrier::WEBSOCKET)
+                && (!messages
+                    || exchange.carrier == busbar_ports::plane::core_carrier::FRAMED_DUPLEX)
         }) {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));

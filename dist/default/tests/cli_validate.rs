@@ -2085,10 +2085,10 @@ fn door_dialect() -> String {
         .nth(1)
         .and_then(|rest| rest.split(". ").next())
         .unwrap_or_else(|| panic!("the refusal names the dialects the plane speaks: {stderr}"));
-    let mut dialects: Vec<&str> = spoken.split(',').map(str::trim).collect();
-    dialects.sort();
+    let mut protocols: Vec<&str> = spoken.split(',').map(str::trim).collect();
+    protocols.sort();
     assert_eq!(
-        dialects,
+        protocols,
         ["gemini-decisions", "jev", "nanojev", "openai-decisions"],
         "the plane's four dialects: {stderr}"
     );

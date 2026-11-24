@@ -165,6 +165,16 @@ pub struct PlaneDescribe {
     /// at most once (`unit_sum::read`). Empty: the plane declares none (a describe written before the
     /// item).
     pub unit_sums: Vec<UnitSumInfo>,
+    /// D_HEAD_READ*: the client head field names the plane reads, in describe order (lowercase exact names, or
+    /// a name ending in one `*` as a prefix; at most 64, none twice). Empty: the plane states none, and core
+    /// lends it no client head field (fail closed).
+    pub head_read: Vec<Box<str>>,
+    /// D_ROUTE_ISSUES*: the declared data routes (caller class CALLER_HOLDER) whose units issue a credential,
+    /// each once. Empty: no route of the plane issues, and core refuses an issue on any of them.
+    pub issue_routes: Vec<u32>,
+    /// D_UPSTREAM_CARRIER*: the head fields the plane's upstream protocol carries a credential in, in describe
+    /// order (lowercase exact names, at most 16, none twice). Core unions them into its declared carrier set.
+    pub upstream_carriers: Vec<Box<str>>,
 }
 
 /// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
@@ -388,6 +398,7 @@ pub fn decode_describe(
                 let e = u.expected_units;
                 if u._r != 0
                     || !(p::UNIT_COUNT..=p::UNIT_CHARACTERS).contains(&u.unit)
+                    || p::RETIRED_VALUES.contains(&("UNIT_TOKENS", u.unit))
                     || !(e.is_nan() || (e.is_finite() && e >= 0.0))
                     || usage_classes.iter().any(|x| *x.class == *class)
                 {
@@ -611,6 +622,36 @@ pub fn decode_describe(
             }
             t::D_ROUTE_CHARGES => charges.push(rec.body),
             t::D_UNIT_SUM => sums.push(rec.body),
+            t::D_ROUTE_ISSUES => {
+                let bad = DescribeInvalid("describe.route_issues");
+                let fact = rec.pod::<U32Rec>().map_err(|_| bad)?;
+                if fact._r != 0 || d.issue_routes.contains(&fact.value) {
+                    return Err(bad);
+                }
+                d.issue_routes.push(fact.value);
+            }
+            t::D_UPSTREAM_CARRIER => {
+                let bad = DescribeInvalid("describe.upstream_carrier");
+                let name = rec.text().map_err(|_| bad)?;
+                if !p::upstream_carrier_ok(name)
+                    || d.upstream_carriers.len() == 16
+                    || d.upstream_carriers.iter().any(|have| &**have == name)
+                {
+                    return Err(bad);
+                }
+                d.upstream_carriers.push(name.into());
+            }
+            t::D_HEAD_READ => {
+                let bad = DescribeInvalid("describe.head_read");
+                let name = rec.text().map_err(|_| bad)?;
+                if !p::head_read_ok(name)
+                    || d.head_read.len() == 64
+                    || d.head_read.iter().any(|have| &**have == name)
+                {
+                    return Err(bad);
+                }
+                d.head_read.push(name.into());
+            }
             t::D_MOUNT => {
                 let bad = DescribeInvalid("describe.mount");
                 let mount = rec.text().map_err(|_| bad)?;
@@ -707,7 +748,7 @@ pub fn decode_describe(
             }
             // D9: a retired number is a fault for ever, never read as what it once meant.
             tag if p::RETIRED_TAGS.contains(&tag) => {
-                return Err(DescribeInvalid("describe.retired"))
+                return Err(DescribeInvalid("describe.retired"));
             }
             tag if tag < 0x0100 => {}
             _ => return Err(DescribeInvalid("describe")),
@@ -833,6 +874,18 @@ pub fn decode_describe(
             .any(|a| a.route == *route && a.scope & route1::SCOPE_WALK != 0)
     }) {
         return Err(DescribeInvalid("describe.route_empty_walk"));
+    }
+    // An issuing route is a declared data route whose callers are credential holders: only a holder can issue
+    // as itself. Judged after the walk, so the items may stand in any order.
+    if !d.issue_routes.iter().all(|route| {
+        d.routes
+            .iter()
+            .any(|r| r.route == *route && r.flags & route1::ROUTE_ALL == 0)
+            && d.route_callers
+                .iter()
+                .any(|&(r, class)| r == *route && class == p::CALLER_HOLDER)
+    }) {
+        return Err(DescribeInvalid("describe.route_issues"));
     }
     Ok(d)
 }
@@ -1285,7 +1338,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => flow,
         t::WORK | t::RENDEZVOUS | t::OBS_SCOPE | t::CH_READY | t::I_ISSUE_FOR_RESOURCE => flow,
-        t::POOL_HEALTH | t::CREDENTIAL => flow,
+        t::MEMBER_SET_HEALTH | t::CREDENTIAL => flow,
         t::DEMUX => call == Call::Demux && !core::mem::replace(&mut s.demux, true),
         _ => return Err(FaultReason::UnknownTag(tag)),
     };
@@ -1351,7 +1404,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => s.intent = true,
         t::WORK | t::CHANNEL | t::RENDEZVOUS | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
-        t::I_ISSUE_FOR_RESOURCE | t::POOL_HEALTH | t::CREDENTIAL => s.intent = true,
+        t::I_ISSUE_FOR_RESOURCE | t::MEMBER_SET_HEALTH | t::CREDENTIAL => s.intent = true,
         t::ATTEMPT => {
             let a: p::AttemptRec = rec.pod_tail::<p::AttemptRec>().map_err(fault)?.0;
             let decline = a.verdict == p::ATT_DECLINE;
@@ -1690,14 +1743,14 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 argument,
             }
         }
-        t::POOL_HEALTH => {
+        t::MEMBER_SET_HEALTH => {
             // The member-set name: 1..=128 bytes of UTF-8 (the bound of the IF's other key texts). Core checks the
             // member set is one of this instance's when it answers.
-            let (pr, set) = rec.pod_tail::<p::PoolRec>()?;
+            let (pr, set) = rec.pod_tail::<p::MemberSetRec>()?;
             check(pr._r == 0 && (1..=128).contains(&set.len()))?;
-            PlaneOut::PoolHealth {
+            PlaneOut::MemberSetHealth {
                 check: pr.check,
-                pool: utf8(set)?,
+                set: utf8(set)?,
             }
         }
 
@@ -2394,8 +2447,8 @@ fn target<'a>(x: &'a TargetIn<'a>) -> Target<'a> {
     Target {
         attempt: x.attempt,
         flags: x.flags,
-        dialect: Str::new(x.dialect),
-        model: Str::new(x.model),
+        protocol: Str::new(x.protocol),
+        member: Str::new(x.member),
         base_path: Str::new(x.base_path),
         upstream: Str::new(x.upstream),
         provider: Str::new(x.provider),
@@ -2466,6 +2519,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         self.describe.empty_walk_routes.contains(&route)
     }
 
+    fn route_issues(&self, route: u32) -> bool {
+        self.describe.issue_routes.contains(&route)
+    }
+
     fn route_charges(&self, route: u32) -> Option<&[Box<str>]> {
         self.describe
             .route_charges
@@ -2474,7 +2531,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             .map(|(_, names)| &names[..])
     }
 
-    fn dialects(&self) -> &[Box<str>] {
+    fn protocols(&self) -> &[Box<str>] {
         &self.describe.protocols
     }
 
@@ -2523,6 +2580,14 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn mount(&self) -> Option<&str> {
         self.describe.mount.as_deref()
+    }
+
+    fn head_read(&self) -> &[Box<str>] {
+        &self.describe.head_read
+    }
+
+    fn upstream_carriers(&self) -> &[Box<str>] {
+        &self.describe.upstream_carriers
     }
 
     fn ending(&self) -> bool {
@@ -3512,7 +3577,7 @@ mod tests {
         );
         r.put_text(t::D_PROVIDER_PROTOCOL, "word-a").unwrap();
         let class = p::UsageClassRec {
-            unit: p::UNIT_TOKENS,
+            unit: p::UNIT_COUNT,
             _r: 0,
             expected_units: f64::NAN,
         };
@@ -3531,6 +3596,34 @@ mod tests {
         assert_eq!(d.usage_classes[0].expected_units, None);
         assert_eq!(d.tick_s, Some(30));
         assert_eq!(d.admin_openapi, None);
+    }
+
+    /// GENERIC-UNITS: unit 2 was `UNIT_TOKENS`, retired and never reused. A class stating it (or a unit past
+    /// the last) refuses the describe; the same class stated as `UNIT_COUNT` loads.
+    #[test]
+    fn a_usage_class_stating_the_retired_token_unit_refuses_the_describe() {
+        let state = |unit: u32| {
+            let mut r = Reply::new();
+            route(&mut r, 1, POST, 0, p::CALLER_HOLDER, "/v1/chat");
+            let class = p::UsageClassRec {
+                unit,
+                _r: 0,
+                expected_units: f64::NAN,
+            };
+            r.put_pod_tail(t::D_USAGE_CLASS, &class, b"tokens.in")
+                .unwrap();
+            describe(&r, p::ALL, 0)
+        };
+        let retired = p::RETIRED_VALUES
+            .iter()
+            .find(|(name, _)| *name == "UNIT_TOKENS")
+            .map(|(_, number)| *number)
+            .expect("UNIT_TOKENS is on the plane retired list");
+        assert_eq!(
+            state(retired).unwrap_err(),
+            DescribeInvalid("describe.usage_class")
+        );
+        assert!(state(p::UNIT_COUNT).is_ok());
     }
 
     /// Plane 2.0: the plane-only path items (0x4000-0x4002) load; the two core-written positions are
@@ -3804,7 +3897,7 @@ mod tests {
     fn forward_comes_with_wants_and_never_beside_an_intent_or_from_the_client() {
         let mut r = Reply::new();
         forward(&mut r);
-        r.put_fact(p::W_MODEL, 1).unwrap();
+        r.put_fact(p::W_MEMBER, 1).unwrap();
         r.put_pod_tail(
             t::EXPECT,
             &p::UsageRec {
@@ -3817,7 +3910,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             run(Call::Request, &r).unwrap(),
-            ["forward false", "want 0x100", "expect tokens 10"]
+            ["forward false", "want 0x106", "expect tokens 10"]
         );
         assert!(run(Call::Piece(p::FROM_CORE), &r).is_ok());
         assert_eq!(run(Call::Piece(p::FROM_CLIENT), &r), Err(bad(t::FORWARD)));
@@ -3827,7 +3920,7 @@ mod tests {
             .unwrap();
         assert_eq!(run(Call::Request, &r2), Err(bad(t::FORWARD)));
         let mut r3 = Reply::new();
-        r3.put_fact(p::W_MODEL, 1).unwrap();
+        r3.put_fact(p::W_MEMBER, 1).unwrap();
         assert_eq!(run(Call::Request, &r3), Err(bad(g::FACT)));
     }
 
@@ -3883,7 +3976,7 @@ mod tests {
         assert!(run(Call::Request, &r).is_err());
     }
 
-    /// The pools POOL_HEALTH named, decoded from `call`'s answer `r`.
+    /// The member sets MEMBER_SET_HEALTH named, decoded from `call`'s answer `r`.
     fn set_health(call: Call, r: &Reply) -> Result<Vec<(u32, String)>, FaultReason> {
         let mut pools = Vec::new();
         decode_answer(
@@ -3894,8 +3987,8 @@ mod tests {
             None,
             Records::new(r.as_bytes()),
             &mut |o: PlaneOut<'_>| {
-                if let PlaneOut::PoolHealth { check, pool } = o {
-                    pools.push((check, pool.to_owned()));
+                if let PlaneOut::MemberSetHealth { check, set } = o {
+                    pools.push((check, set.to_owned()));
                 }
             },
         )?;
@@ -3905,19 +3998,34 @@ mod tests {
     #[test]
     fn pool_health_decodes_in_request_and_piece_answers_only() {
         let mut r = Reply::new();
-        r.put_pod_tail(t::POOL_HEALTH, &p::PoolRec { check: 4, _r: 0 }, b"fast")
-            .unwrap();
-        r.put_pod_tail(t::POOL_HEALTH, &p::PoolRec { check: 5, _r: 0 }, b"slow")
-            .unwrap();
+        r.put_pod_tail(
+            t::MEMBER_SET_HEALTH,
+            &p::MemberSetRec { check: 4, _r: 0 },
+            b"fast",
+        )
+        .unwrap();
+        r.put_pod_tail(
+            t::MEMBER_SET_HEALTH,
+            &p::MemberSetRec { check: 5, _r: 0 },
+            b"slow",
+        )
+        .unwrap();
         let want = vec![(4, "fast".to_owned()), (5, "slow".to_owned())];
         assert_eq!(set_health(Call::Request, &r), Ok(want.clone()));
         assert_eq!(set_health(Call::Piece(p::FROM_CORE), &r), Ok(want));
-        assert_eq!(set_health(Call::End, &r), Err(bad(t::POOL_HEALTH)));
-        assert_eq!(set_health(Call::Upstream, &r), Err(bad(t::POOL_HEALTH)));
+        assert_eq!(set_health(Call::End, &r), Err(bad(t::MEMBER_SET_HEALTH)));
+        assert_eq!(
+            set_health(Call::Upstream, &r),
+            Err(bad(t::MEMBER_SET_HEALTH))
+        );
         for name in [&b""[..], &[b'p'; 129][..], &[0xFF][..]] {
             let mut r = Reply::new();
-            r.put_pod_tail(t::POOL_HEALTH, &p::PoolRec { check: 6, _r: 0 }, name)
-                .unwrap();
+            r.put_pod_tail(
+                t::MEMBER_SET_HEALTH,
+                &p::MemberSetRec { check: 6, _r: 0 },
+                name,
+            )
+            .unwrap();
             assert!(
                 set_health(Call::Request, &r).is_err(),
                 "a pool name of {} bytes or not UTF-8 is the plane's fault",
@@ -3925,8 +4033,12 @@ mod tests {
             );
         }
         let mut r = Reply::new();
-        r.put_pod_tail(t::POOL_HEALTH, &p::PoolRec { check: 7, _r: 1 }, b"fast")
-            .unwrap();
+        r.put_pod_tail(
+            t::MEMBER_SET_HEALTH,
+            &p::MemberSetRec { check: 7, _r: 1 },
+            b"fast",
+        )
+        .unwrap();
         assert!(
             set_health(Call::Request, &r).is_err(),
             "a reserved word that is not 0 is the plane's fault"
@@ -3950,7 +4062,7 @@ mod tests {
             Err(bad(t::EMIT))
         );
         let mut r = Reply::new();
-        r.put_fact(p::F_MODEL, 1).unwrap();
+        r.put_fact(p::F_MEMBER, 1).unwrap();
         assert_eq!(
             admin_answer(p::ADMIN_TICK, declaration, Records::new(r.as_bytes())),
             Err(bad(g::FACT))
@@ -4061,8 +4173,8 @@ mod tests {
         // 1.6.0: the retired carrier numbers are refused from a plane, the old held-request one included.
         for retired in [
             core_carrier::HTTP,
-            core_carrier::GRPC,
-            core_carrier::WEBSOCKET,
+            core_carrier::FRAMED_MESSAGES,
+            core_carrier::FRAMED_DUPLEX,
         ] {
             assert!(decoded(retired).is_err(), "carrier {retired}");
         }

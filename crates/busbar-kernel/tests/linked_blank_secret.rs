@@ -43,6 +43,9 @@ impl SecretAxis for BlankAxis {
     fn linked(&self, module: &str) -> bool {
         module == MODULE
     }
+    fn resolves_offline(&self, module: &str) -> bool {
+        module == MODULE
+    }
     fn shared(&self, _module: &str) -> Result<Arc<dyn SecretCalls>, String> {
         Ok(Arc::new(Answers))
     }
