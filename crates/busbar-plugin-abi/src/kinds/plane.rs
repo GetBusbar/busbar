@@ -1192,7 +1192,6 @@ crate::kind! {
         /// Round 13: W_AFFINITY (FACT_TEXT, ≤ 256 bytes) = the sticky-routing key the plane derived from the
         /// request body in its dialect (e.g. chat's `system`), stated only when the request has RQ_AFFINITY.
         /// Core's walk prefers one stable member per key (the kept far_end.rs:260 rule, §8.6 affinity below).
-            W_MODEL: u32 = 0x100;
             W_STREAM: u32 = 0x101;
             W_CAPABILITY: u32 = 0x102;
             W_MAX_TOKENS: u32 = 0x103;

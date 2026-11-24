@@ -31,7 +31,6 @@ fn registration(key: &'static str, section: &'static str) -> PlaneRegistration {
         audit_kind: "fleet_member",
         signing: Some(("fleet/signing/v1", "fleet-")),
         dialects: vec!["first", "second"],
-        dialect_flags: vec![0, 0],
         scope_kinds: vec!["member"],
         billable_classes: vec![("bytes", "byte")],
         class_parents: vec![],
@@ -254,7 +253,6 @@ fn two_folds_under_one_key_are_two_rows_each_reading_its_own_door() {
     let first = fold(registration("door-fold-twice", NAMED)).expect("folds");
     let second = fold(PlaneRegistration {
         dialects: vec!["third"],
-        dialect_flags: vec![busbar_contract::plane::codes::DIALECT_PROVIDER],
         ..registration("door-fold-twice", NAMED)
     })
     .expect("folds");
@@ -265,7 +263,7 @@ fn two_folds_under_one_key_are_two_rows_each_reading_its_own_door() {
     );
     assert!(!std::ptr::eq(a, b), "each row carries its own door");
     assert_eq!((first.wire_format_names)(first), &["first", "second"]);
-    assert!((first.provider_dialects)(first).is_empty());
+    assert_eq!((first.provider_dialects)(first), &["first", "second"]);
     assert_eq!((second.wire_format_names)(second), &["third"]);
     assert_eq!((second.provider_dialects)(second), &["third"]);
     for decl in [first, second] {
