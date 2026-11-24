@@ -166,12 +166,54 @@ pub struct AuditPosition {
     pub fork_hash: Option<String>,
     /// Fleet expiry acknowledged by a scoped restart cursor. Row positions omit it.
     pub fleet_resume: Option<Box<AuditPosition>>,
+    /// What an ascending page's cursor knows of the rows behind it, so a row arriving there later
+    /// is served, never skipped (see `audit::cursor`). A position built inside a read (a row's, a
+    /// restart's) carries none and pages by plain keyset; minted, it says nothing is behind it, so
+    /// every cursor that comes back carries evidence.
+    pub evidence: Option<Box<crate::audit::cursor::CursorEvidence>>,
 }
 
 impl AuditPosition {
-    /// The cursor key: `<at_ms>.<chain>.<seq>`, the numbers zero-padded to 20 digits.
+    /// The cursor key the server hands out for this position, tagged for the reader `scope` (the
+    /// operation and the filters of the read that mints it): `v4:` (`audit::cursor`) over the
+    /// position (`<at_ms>.<chain>.<seq>`, the numbers zero-padded to 20 digits; with a fork hash or
+    /// a fleet restart inside) and its evidence (none behind it when the position carries none).
+    /// There is one format: every key minted is v4, and [`Self::parse_in`] reads v4 only. `None`
+    /// when the key would pass its cap (`audit::cursor::KEY_MAX`): the server mints nothing rather
+    /// than a cursor it would refuse.
+    #[must_use]
+    pub fn mint(&self, scope: &str) -> Option<String> {
+        let none = crate::audit::cursor::CursorEvidence::default();
+        let evidence = self.evidence.as_deref().unwrap_or(&none);
+        crate::audit::cursor::encode(&self.plain_key(), evidence, scope)
+            .map(|key| format!("v4:{key}"))
+    }
+
+    /// [`Self::mint`] for a test that knows it fits.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn key_in(&self, scope: &str) -> String {
+        self.mint(scope).expect("a cursor within its cap")
+    }
+
+    /// [`Self::key_in`] unscoped.
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn key(&self) -> String {
+        self.key_in("")
+    }
+
+    /// Where a walk starts: before every row, with nothing behind it. A reader whose cursor is
+    /// refused as one from before v4 restarts from here.
+    #[must_use]
+    pub fn walk_start() -> Self {
+        Self {
+            evidence: Some(Box::default()),
+            ..Self::default()
+        }
+    }
+
+    fn plain_key(&self) -> String {
         let key = self.row_key();
         match &self.fleet_resume {
             Some(fleet) => format!("v3:{}:{}", hex::encode(key), hex::encode(fleet.row_key())),
@@ -187,9 +229,43 @@ impl AuditPosition {
         }
     }
 
-    /// The position a [`Self::key`] names; `None` for anything else.
+    /// [`Self::parse_in`] unscoped.
     #[must_use]
     pub fn parse(key: &str) -> Option<Self> {
+        Self::parse_in(key, "")
+    }
+
+    /// The position a [`Self::mint`] for `scope` names; `None` for anything else: a key edited,
+    /// minted for another scope or under a key this node no longer holds, and every key of a form
+    /// from before v4 (untagged: never accepted, see [`Self::is_legacy_key`]).
+    #[must_use]
+    pub fn parse_in(key: &str, scope: &str) -> Option<Self> {
+        let wrapped = key.strip_prefix("v4:")?;
+        let (base, evidence) = crate::audit::cursor::decode(wrapped, scope)?;
+        let mut position = Self::parse_plain(&base)?;
+        position.evidence = Some(Box::new(evidence));
+        Some(position)
+    }
+
+    /// Count and audit (rate-limited, subject `principal`) a `key` [`Self::parse_in`] refused when its
+    /// tag failed for `scope`; any other refusal (malformed, a form from before v4) is not recorded.
+    pub fn note_refused(key: &str, scope: &str, principal: &str) {
+        if key
+            .strip_prefix("v4:")
+            .is_some_and(|wrapped| crate::audit::cursor::bad_signature(wrapped, scope))
+        {
+            crate::audit::cursor::refuse_bad_signature(principal);
+        }
+    }
+
+    /// Whether `key` is a well-formed key of a form from before v4 (refused by
+    /// [`Self::parse_in`]): its reader is told to restart the walk, not that it sent garbage.
+    #[must_use]
+    pub fn is_legacy_key(key: &str) -> bool {
+        !key.starts_with("v4:") && Self::parse_plain(key).is_some()
+    }
+
+    fn parse_plain(key: &str) -> Option<Self> {
         if let Some(compound) = key.strip_prefix("v3:") {
             let (scoped, fleet) = compound.split_once(':')?;
             let scoped = String::from_utf8(hex::decode(scoped).ok()?).ok()?;
@@ -221,6 +297,7 @@ impl AuditPosition {
             seq: seq.parse().ok()?,
             fork_hash,
             fleet_resume: None,
+            evidence: None,
         })
     }
 
@@ -232,6 +309,7 @@ impl AuditPosition {
             seq: self.seq.saturating_sub(1),
             fork_hash: None,
             fleet_resume: None,
+            evidence: None,
             ..self.clone()
         }
     }
@@ -443,7 +521,9 @@ pub struct AuditPage {
     #[serde(skip)]
     pub last_position: Option<AuditPosition>,
     /// The position of each returned row, in `items` order: what a live stream names each row's
-    /// event by, so a reader resumes strictly after the last row it read.
+    /// event by, so a reader resumes strictly after the last row it read. An ascending page of one
+    /// chain (what a stream reads) gives each the full cursor after its row, evidence included; a
+    /// fleet page's carry none but the last.
     #[serde(skip)]
     pub positions: Vec<AuditPosition>,
     /// The newest position of the unfiltered view in its order: an ascending feed with no matching
@@ -457,6 +537,17 @@ pub struct AuditPage {
     pub semantics: String,
     /// Always false: this live filtered inventory does not prove complete audit coverage.
     pub complete: bool,
+    /// The page serves rows that arrived behind the cursor after it was handed out (a fork of a
+    /// `seq` already read, a node's row stamped below the cursor, a chain new to the reader): they
+    /// are the first `late_rows` items, before any row past the cursor, in chain then `(seq, hash)`
+    /// order, so out of time order. The chain they belong to is re-read: rows the reader already
+    /// holds may repeat, byte-identical; none is skipped.
+    pub late: bool,
+    /// How many of `items`, from the first, are such late rows, as a decimal string.
+    pub late_rows: String,
+    /// A re-read chain holds more forks than a reader is re-read past one by one (32): it is
+    /// served complete, its line too, in `(seq, hash)` order, so the reader can rebuild it whole.
+    pub overflow: bool,
     /// More matching rows existed in this observation.
     pub truncated: bool,
 }

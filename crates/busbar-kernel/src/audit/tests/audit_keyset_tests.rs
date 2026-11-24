@@ -33,6 +33,7 @@ fn at(seq: u64) -> AuditPosition {
         chain: "admin".into(),
         fork_hash: None,
         fleet_resume: None,
+        evidence: None,
         seq,
     }
 }
@@ -253,7 +254,14 @@ fn ordinary_cursor_chain_text_cannot_become_compound_provenance() {
     for fork_hash in [None, Some("fork".to_owned())] {
         ordinary.fork_hash = fork_hash;
         let parsed = AuditPosition::parse(&ordinary.key()).unwrap();
-        assert_eq!(parsed, ordinary);
+        // Minted v4 (one cursor format), it comes back saying nothing is behind it.
+        assert_eq!(
+            parsed,
+            AuditPosition {
+                evidence: Some(Box::default()),
+                ..ordinary.clone()
+            }
+        );
         assert!(parsed.fleet_resume.is_none());
     }
 }

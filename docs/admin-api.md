@@ -193,6 +193,70 @@ means rows are missing inside the range. In the fleet view `returned_*` and
 `retained_*` are the `seq` of the first and last row in their own chains. `chain`, `chains` and
 `chain=` arrived at revision 10.
 
+**Rows that arrive behind a cursor are served, never skipped** (revision 24). A row can arrive
+behind a cursor already handed out: a fork of a `seq` the reader read (evidence of split brain, a
+restored node or tampering), a lagging node's row stamped below the cursor, a row its node
+committed out of order (filling a gap in what the reader passed, or below it), or a whole chain
+whose clock is behind. An ascending cursor therefore carries, for every chain with rows behind it,
+the runs of that chain's `prev_hash` line it passed (at most 8 per chain, each its newest row and
+the lowest `seq` it reaches) and a fixed-size count and digest of the chain's other rows behind it.
+A row arriving later lies off every run (a run never reaches below its lowest `seq`), so it
+changes that count and digest. When a read finds them changed, it re-reads that chain: every row
+of it behind the cursor off the runs, in `(seq, hash)` order, first on the page, before any row
+past the cursor. The page then says `late: true`, and `late_rows` (a decimal string) counts those
+first items, which are out of time order. A row that fills a gap is served once. Rows the reader
+already holds may repeat, byte-identical (the other forks of a re-read chain, and the rows of a
+chain with more than 8 gaps below its eighth run); none is skipped: the fleet view is
+at-least-once, the chain view (`chain=`) delivers each `(seq, hash)` once except on such a
+re-read. A re-read resumes where its page ended, so a reader always finishes it; a row arriving
+during it is served by it or by exactly one more re-read. A chain holding more than 32 such rows is
+served complete, its line too, in `(seq, hash)` order, with `overflow: true`, so the reader can
+rebuild it whole. No re-read ends in `410 cursor_expired`. Each re-read logs one WARN naming the
+chain, and every row served this way counts in `busbar_audit_late_rows_served_total{view}`
+(`fleet` or `chain`): alert on any increase.
+
+**The feed cursor.** Every `/audit` `next_cursor` is `k2.audit.<filter-digest>.<base64url>`:
+opaque binary, encoded once, tagged (HMAC-SHA256) with a key derived from `auth.signing_key`, for
+the read and filters it was issued under. It is signed, not encrypted: a client can read the chain
+names, counts and row hashes in it. Every node with the same signing key accepts it; no cursor
+state is kept on a server. An edited cursor, or one sent with other filters, is `400
+invalid_request` (`malformed_cursor` or `cursor_mismatch`), never interpreted. After a signing-key
+rotation the cursors of the last 16 keys stay accepted; removing `auth.signing_key` drops its keys
+(their cursors are `400 malformed_cursor`). A node without a signing key tags with one random key
+per process: its cursors do not survive a restart (`400 malformed_cursor`: restart the walk), and
+no other node can verify them, so where more than one node is `live` (the `core/process` view
+`nodes`; a process that crashed stays `live` until its lease lapses, at most 9 s) and no
+`auth.signing_key` is configured, every `/audit` read and `/audit/stream` is `409 conflict` with
+`error.reason: cursor_key_unshared`: configure the same `auth.signing_key` on every node.
+
+The cursor names the chains that can still produce rows. A chain whose node is retired from the
+roster (`stopped` in `nodes`: it released its lease, or its lease was closed) and that the reader has
+read to its end (every row of it behind the cursor) leaves the cursor: its rows are folded into one
+fixed-size digest, so the cursor grows with the LIVE chains behind it, not with every node a
+deployment ever ran. A row that later arrives on such a chain (a fork restored on it), or a whole
+ended chain whose rows arrive behind the cursor, still moves that digest: the ended chains are then
+re-read once (flagged `late`, rows repeat, none is skipped). A node that crashed is `lost`, not
+`stopped`, and stays in the cursor until its lease row is closed. Each live chain costs about 57
+bytes of cursor (more with gaps or forks behind the cursor, up to about 500). `?cursor=` carries
+at most 2048 bytes; a longer cursor is sent in the `X-Busbar-Cursor` request header instead (any
+cursor may be), never in both (`400 malformed_cursor`); the header carries at most 11.5 KiB and the server never
+mints a cursor past 11 KiB, which the admin listener carries with room for the request's other
+headers (its HTTP/2 header list is 16 KiB). **The bound**: where the cursor a fleet page would
+carry does not fit (about 190 live chains behind it with no gaps or forks, fewer with them), no
+cursor is minted and nothing is served: the read is `409 conflict` with `error.reason:
+cursor_capacity`. That is the bound on LIVE chains in one fleet read, never reached by ended chains;
+read each chain with `chain=` (one chain's cursor always fits), as `/audit/stream` does.
+
+There is one cursor format: a `k1` cursor on `/audit` (every cursor from before revision 24) is
+never read: ascending, it is `410 cursor_expired` with
+`details.oldest_available`, a `k2` cursor that restarts the walk from the oldest retained row;
+descending, it is `400 malformed_cursor` (restart the walk without `cursor`). The
+`oldest_available` of every `410` is a `k2` cursor too. On the `/audit/stream` event stream every
+event id is such a full cursor after its event (tagged for that chain's stream), so a reconnect
+after any event resumes exactly after it; an id from before revision 24 is answered `410
+cursor_expired` with an `oldest_available` that restarts the stream.
+
+
 `GET /audit/range?from=F&to=T` reads the **separate sealed unit audit chain**, in
 ascending audit position. Keep the original inclusive `from` and `to` unchanged
 and round-trip each `next_cursor` as `cursor` until it is null, even if `records`

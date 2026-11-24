@@ -257,9 +257,19 @@ fn refused(status: u16, reason: Option<&str>, message: &str, details: &Value) ->
     )
 }
 
+/// The `Last-Event-ID` sent, capped at the longest id a stream hands out (an audit event id is a
+/// full cursor, at most `KEY_MAX`): a longer one is refused unread, as a malformed id.
 fn last_event_id(headers: &HeaderMap) -> Result<Option<String>, Box<Response>> {
     match headers.get(LAST_EVENT_ID) {
         None => Ok(None),
+        Some(value) if value.len() > busbar_kernel::audit::cursor::KEY_MAX => {
+            Err(Box::new(refused(
+                400,
+                Some("malformed_cursor"),
+                "the `Last-Event-ID` is not an event id of this stream",
+                &json::json!({}),
+            )))
+        }
         Some(value) => value.to_str().map(|id| Some(id.to_owned())).map_err(|_| {
             Box::new(refused(
                 400,
@@ -451,6 +461,43 @@ pub(crate) async fn records_stream(
 // GET /audit/stream
 // ------------------------------------------------------------------------------------------------
 
+/// The reader scope an audit event id is tagged for: the stream, its chain and its filters. An id
+/// minted for one chain's stream, or under other `action`, `resource`, `severity`, `kind` or
+/// `instance` filters, is refused by another's (Designer 2A 14:22): its evidence speaks of the rows
+/// those filters read.
+fn stream_scope(
+    chain: &str,
+    actions: &[String],
+    resource: Option<&str>,
+    severity: Option<&str>,
+    kind: Option<&str>,
+    instance: Option<&str>,
+) -> String {
+    let filters = json::json!([actions, resource, severity, kind, instance]);
+    format!("audit-stream.{chain}\n{filters}")
+}
+
+/// `410 cursor_expired`: resume the stream of `scope` from `restart`, named by a tagged v4 id like
+/// every other id this stream hands out.
+fn audit_restart(restart: &AuditPosition, scope: &str) -> Response {
+    let Some(id) = restart.mint(scope) else {
+        return busbar_kernel::admin::gate::admin_error_envelope_with(
+            503,
+            "unavailable",
+            None,
+            "the audit stream is unavailable",
+            &json::json!({}),
+        );
+    };
+    busbar_kernel::admin::gate::admin_error_envelope_with(
+        410,
+        "invalid_request",
+        Some("cursor_expired"),
+        "the `Last-Event-ID` is older than the rows still held; resume from `oldest_available`",
+        &json::json!({ "oldest_available": id }),
+    )
+}
+
 /// The audit feed: `GET /audit`'s ascending keyset read of one chain, after the last row served.
 pub(crate) struct AuditFeed {
     chain: String,
@@ -465,6 +512,18 @@ pub(crate) struct AuditFeed {
 }
 
 impl AuditFeed {
+    /// The reader scope this stream's event ids are tagged for ([`stream_scope`]).
+    fn scope(&self) -> String {
+        stream_scope(
+            &self.chain,
+            &self.actions,
+            self.resource.as_deref(),
+            self.severity.as_deref(),
+            self.kind.as_deref(),
+            self.instance.as_deref(),
+        )
+    }
+
     /// One read strictly after the feed's position: its events, or `None` when nothing matched.
     async fn read(&mut self) -> Result<Option<Vec<Event>>, AuditReadError> {
         let actions: Vec<&str> = self.actions.iter().map(String::as_str).collect();
@@ -487,18 +546,20 @@ impl AuditFeed {
             }
             return Ok(None);
         }
-        let events = page
-            .items
-            .iter()
-            .zip(&page.positions)
-            .filter_map(|(entry, at)| {
-                Some(Event {
-                    id: at.key(),
+        let scope = self.scope();
+        let mut events = Vec::with_capacity(page.items.len());
+        for (entry, at) in page.items.iter().zip(&page.positions) {
+            // Every event id is a tagged v4 cursor; one that cannot be minted ends the stream
+            // (Unavailable) rather than name an event by something a reconnect would refuse.
+            let id = at.mint(&scope).ok_or(AuditReadError::Unavailable)?;
+            if let Ok(data) = json::to_vec(entry) {
+                events.push(Event {
+                    id,
                     name: "audit",
-                    data: json::to_vec(entry).ok()?,
-                })
-            })
-            .collect();
+                    data,
+                });
+            }
+        }
         if let Some(last) = page.positions.last() {
             self.after = Some(last.clone());
         }
@@ -520,7 +581,7 @@ impl Feed for AuditFeed {
             let _ = notified.as_mut().enable();
             if let Some(events) = self.read().await.map_err(|error| match error {
                 AuditReadError::Expired(_) => End::Expired,
-                AuditReadError::Unavailable => End::Unavailable,
+                AuditReadError::Unavailable | AuditReadError::Unshared => End::Unavailable,
             })? {
                 return Ok(events);
             }
@@ -594,8 +655,41 @@ pub(crate) async fn audit_stream(
         Ok(last) => last,
         Err(refusal) => return *refusal,
     };
-    let after = match last.as_deref().map(AuditPosition::parse) {
+    let mut feed = AuditFeed {
+        chain,
+        actions: given
+            .remove("action")
+            .map(|csv| {
+                csv.split(',')
+                    .map(str::trim)
+                    .filter(|action| !action.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        resource: given.remove("resource"),
+        severity,
+        kind: given.remove("kind"),
+        instance: given.remove("instance"),
+        limit,
+        after: None,
+        opened: Vec::new(),
+    };
+    let scope = feed.scope();
+    let chain = feed.chain.clone();
+    feed.after = match last
+        .as_deref()
+        .map(|key| AuditPosition::parse_in(key, &scope))
+    {
         None => None,
+        // One cursor format: an id of a form from before v4 is never read; the stream restarts.
+        Some(None) if last.as_deref().is_some_and(AuditPosition::is_legacy_key) => {
+            let start = AuditPosition {
+                chain: chain.clone(),
+                ..AuditPosition::walk_start()
+            };
+            return audit_restart(&start, &scope);
+        }
         Some(None) => {
             return refused(
                 400,
@@ -614,39 +708,20 @@ pub(crate) async fn audit_stream(
         }
         Some(Some(at)) => Some(at),
     };
-    let mut feed = AuditFeed {
-        chain,
-        actions: given
-            .remove("action")
-            .map(|csv| {
-                csv.split(',')
-                    .map(str::trim)
-                    .filter(|action| !action.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default(),
-        resource: given.remove("resource"),
-        severity,
-        kind: given.remove("kind"),
-        instance: given.remove("instance"),
-        limit,
-        after,
-        opened: Vec::new(),
-    };
     match feed.read().await {
         Err(AuditReadError::Unavailable) => {
             return stream_answer(Ended(Some(End::Unavailable)), limit, stall, drain)
         }
-        Err(AuditReadError::Expired(restart)) => {
+        Err(AuditReadError::Expired(restart)) => return audit_restart(&restart, &scope),
+        // No key every node shares: no event id this stream hands out would verify on another node.
+        Err(AuditReadError::Unshared) => {
             return busbar_kernel::admin::gate::admin_error_envelope_with(
-                410,
-                "invalid_request",
-                Some("cursor_expired"),
-                "the `Last-Event-ID` is older than the rows still held; resume from \
-                 `oldest_available`",
-                &json::json!({"oldest_available": restart.key()}),
-            );
+                409,
+                "conflict",
+                Some("cursor_key_unshared"),
+                "more than one node serves and no `auth.signing_key` is configured, so an audit event id minted on one node is refused by the others; configure the same `auth.signing_key` on every node",
+                &json::json!({}),
+            )
         }
         Ok(events) => feed.opened = events.unwrap_or_default(),
     }
