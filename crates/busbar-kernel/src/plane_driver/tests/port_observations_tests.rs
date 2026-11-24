@@ -769,3 +769,246 @@ async fn concurrent_submissions_preserve_the_first_pending_operation() {
     let receipt: Receipt = busbar_contract::json::parse(&duplicate.1).unwrap();
     assert!(receipt.duplicate);
 }
+
+fn admitted(
+    money: &PlaneMoney,
+    gov: &GovState,
+    cost: Arc<CostBasis>,
+    key: Arc<VirtualKey>,
+    unit: u64,
+) {
+    let grant = Arc::new(gov.try_admit(&cost, &key, "", 100).unwrap());
+    money.open_admitted(
+        UnitKey::new(unit),
+        UnitMoney {
+            key,
+            cost,
+            member_set: String::new(),
+            lane: "serving".into(),
+            classes: Arc::from(vec!["work_units".into(), "other_units".into()]),
+            arrived: 100,
+            fee: FeeRefund::CallerStatus,
+            charge: grant.charge().clone(),
+        },
+        grant,
+    );
+}
+
+fn active(money: &Arc<PlaneMoney>, unit: u64, policy: &ObservationPolicy) -> ActiveUnit {
+    ActiveUnit {
+        money: money.clone(),
+        unit: UnitKey::new(unit),
+        policy: Arc::new(policy.clone()),
+        classes: Arc::from(vec!["work_units".to_owned(), "other_units".to_owned()]),
+    }
+}
+
+/// Ported from `host_observations_tests.rs` (the retired host-service exchange): the same custody, tariff,
+/// settlement and reattachment properties, driven through the OBS_SCOPE and OBSERVE service the plane's port
+/// intents call ([`UsageObservations`] over [`ObsCustody`]), with the same inputs and the same expected values.
+#[tokio::test]
+async fn neutral_runtime_custody_reserves_settles_and_reattaches_original_tariff() {
+    use crate::persistence::observations::ObservationStore;
+    use crate::plane_driver::{Checkpoint, MoneySeam};
+    let core = Arc::new(attach(Arc::new(Backend::default())).await);
+    let gov = Arc::new(
+        GovState::new_with_core(core.clone(), None, None)
+            .await
+            .unwrap(),
+    );
+    let money = Arc::new(PlaneMoney::new(gov.clone(), Arc::new(Post)));
+    let key = Arc::new(VirtualKey {
+        id: "owner".into(),
+        enabled: true,
+        group: Some("group".into()),
+        ..Default::default()
+    });
+    let original_cost = cost(1);
+    admitted(&money, &gov, original_cost.clone(), key.clone(), 1);
+    let custody = ObsCustody::new(Arc::new(crate::store::now_ms));
+    let (instance, subject): (Arc<str>, Arc<str>) = (Arc::from("fixture"), Arc::from("owner"));
+    let who = who();
+    let caller = who.caller();
+    let owner = subject_identity("owner");
+    let policy = policy();
+    // No custody before the unit is registered.
+    assert_eq!(
+        custody
+            .scope(&caller, &owner, OBS_CREATE, None, &["work_units"])
+            .await,
+        (OBS_REFUSED, None)
+    );
+    let first = custody
+        .register(&instance, &subject, active(&money, 1, &policy))
+        .unwrap();
+    // The registered unit is the call's.
+    assert!(custody.resolve("fixture", &owner, None).is_some());
+    // Another principal of the instance does not reach it.
+    assert!(custody
+        .resolve("fixture", &subject_identity("forged"), None)
+        .is_none());
+    assert_eq!(
+        custody
+            .scope(
+                &caller,
+                &owner,
+                OBS_CREATE,
+                None,
+                &["work_units", "other_units"]
+            )
+            .await,
+        (OBS_REFUSED, None)
+    );
+    assert!(money.observation_scope(UnitKey::new(1)).is_none());
+    assert!(gov
+        .check_observation_admission(&original_cost, &key, "", 100)
+        .await
+        .is_ok());
+    let (status, id) = custody
+        .scope(&caller, &owner, OBS_CREATE, None, &["work_units"])
+        .await;
+    assert_eq!(status, OBS_READY);
+    let id = id.unwrap();
+    assert_eq!(money.observation_scope(UnitKey::new(1)), Some(id));
+    assert!(gov
+        .check_observation_admission(&original_cost, &key, "", 100)
+        .await
+        .is_err());
+    let counts = [("work_units", 20, 0)];
+    let submitted = ObservationIn {
+        scope: id,
+        event: b"event",
+        component: b"part",
+        revision: Some((&[1u8][..], 1)),
+        state: OBS_FINAL,
+        counts: &counts,
+        rated_subject: 0,
+        evidence: b"",
+    };
+    let (status, receipt) = custody.observe(&caller, &owner, &submitted).await;
+    assert_eq!(status, OBS_ACCEPTED);
+    assert!(
+        !busbar_contract::json::parse::<Receipt>(&receipt)
+            .unwrap()
+            .duplicate
+    );
+    let (status, receipt) = custody.observe(&caller, &owner, &submitted).await;
+    assert_eq!(status, OBS_ACCEPTED);
+    assert!(
+        busbar_contract::json::parse::<Receipt>(&receipt)
+            .unwrap()
+            .duplicate
+    );
+    let ctx = crate::teller::UnitCtx {
+        call: busbar_contract::caps::CallId::UNBOUND,
+        key: UnitKey::new(1),
+        origin: busbar_contract::caps::OriginKind::Client,
+        session: None,
+        generation: crate::registry::Generation::FIRST,
+        admin_listener: false,
+        kernel_verb_only: false,
+    };
+    assert_eq!(
+        money.checkpoint(
+            &ctx,
+            &[busbar_contract::abi::plane::UnitCount {
+                class: 0,
+                source: busbar_contract::measurement::UNITS_REPORTED,
+                amount: 20,
+            }]
+        ),
+        Checkpoint::Unpriced
+    );
+    assert_eq!(
+        custody
+            .scope(&caller, &owner, OBS_CLOSE, Some(id), &[])
+            .await,
+        (OBS_CLOSED, Some(id))
+    );
+    assert!(gov
+        .check_observation_admission(&original_cost, &key, "", 100)
+        .await
+        .is_ok());
+    let store = ObservationStore::open(core).unwrap();
+    let bound = store
+        .bind_scope(
+            id,
+            crate::persistence::observations::PrincipalBinding {
+                principal: key.id.as_str().into(),
+                instance: policy.instance.clone(),
+                destination: policy.destination.clone(),
+                accounting_namespace: policy.accounting_namespace.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.dated_total(&bound, 0).await.unwrap().spent_nanos,
+        20_000
+    );
+    // The first request ended: its registration goes with it, so the scope's next call reaches the new unit.
+    drop(first);
+    admitted(&money, &gov, cost(90), key.clone(), 2);
+    let reattached = ObservationPolicy {
+        classes: vec![0, 1],
+        ..policy
+    };
+    let second = custody
+        .register(&instance, &subject, active(&money, 2, &reattached))
+        .unwrap();
+    // Current policy and current rates cover class 1, but original custody did not.
+    assert_eq!(
+        custody
+            .scope(
+                &caller,
+                &owner,
+                OBS_ATTACH,
+                Some(id),
+                &["work_units", "other_units"]
+            )
+            .await,
+        (OBS_REFUSED, None)
+    );
+    assert_eq!(
+        custody
+            .scope(&caller, &owner, OBS_ATTACH, Some(id), &["work_units"])
+            .await,
+        (OBS_READY, Some(id))
+    );
+    let counts = [("work_units", 12, 0)];
+    let corrected = ObservationIn {
+        scope: id,
+        event: b"event",
+        component: b"part",
+        revision: Some((&[2u8][..], 2)),
+        state: OBS_FINAL,
+        counts: &counts,
+        rated_subject: 0,
+        evidence: b"",
+    };
+    assert_eq!(
+        custody.observe(&caller, &owner, &corrected).await.0,
+        OBS_ACCEPTED
+    );
+    assert_eq!(
+        store.dated_total(&bound, 0).await.unwrap().spent_nanos,
+        12_000
+    );
+    assert_eq!(store.binding(&bound).await.unwrap().rate_time, 100);
+    assert!(money
+        .attach_observation_scope(
+            UnitKey::new(2),
+            &ObservationPolicy {
+                accounting_namespace: "other".into(),
+                ..reattached.clone()
+            },
+            id
+        )
+        .await
+        .is_err());
+    let registered = || custody.book.lock().unwrap().len;
+    let before = registered();
+    drop(second);
+    assert_eq!(registered(), before - 1);
+    assert!(custody.resolve("fixture", &owner, Some(id)).is_none());
+}
