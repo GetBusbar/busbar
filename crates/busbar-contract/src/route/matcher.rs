@@ -48,7 +48,7 @@ pub const FIELD_PRESENT: u32 = 1;
 pub const FIELD_VALUE_PREFIX: u32 = 2;
 
 /// A route read into Rust: what the kernel orders and matches, and what
-/// [`crate::abi::transport::check::check_route_view`] judges.
+/// [`crate::route::check_route_view`] judges.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteView<'a> {
     /// `METHOD_*` bits.

@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-use busbar_contract::abi::transport::{FAULT_CALLER, FAULT_HEALTHY};
 use busbar_contract::auth_calls::{AuthField, Fielding, Fields, FieldsRequest, OutboundAuth};
 use busbar_contract::caps::{Pass, Route};
 use busbar_contract::conn::codes::{CAUSE_FRAMER, CAUSE_PROXY};
@@ -14,6 +13,7 @@ use busbar_contract::conn::{
     ConnCause, ConnError, ConnId, HeadDefaults, InstanceId, NeedId, OpenDesc, Piece, PieceKind,
 };
 use busbar_contract::ids::StreamId;
+use busbar_contract::transport::codes::{FAULT_CALLER, FAULT_HEALTHY};
 use busbar_contract::transport::codes::{FAULT_HARD, FAULT_NONE, FAULT_TRANSIENT};
 use busbar_contract::transport::wire::{WireFault, WireStatusClass};
 use busbar_kernel_egress::{
@@ -5087,7 +5087,7 @@ async fn delegated_users_dispatch_with_their_own_auth_and_no_shared_fallback() {
                 delegated_ask(OUTBOUND_PUBLISH, credential, 0)
             )
             .outcome,
-            busbar_contract::abi::mechanism::call::Outcome::Ready
+            busbar_contract::kinds::codes::Outcome::Ready
         );
         assert_eq!(
             delegated_service(
@@ -5097,7 +5097,7 @@ async fn delegated_users_dispatch_with_their_own_auth_and_no_shared_fallback() {
                 delegated_ask(OUTBOUND_BIND, &[], 1)
             )
             .outcome,
-            busbar_contract::abi::mechanism::call::Outcome::Ready
+            busbar_contract::kinds::codes::Outcome::Ready
         );
         let far = r.egress.unit(UnitRoute {
             unit: busbar_contract::UnitKey::new(unit),
@@ -5167,7 +5167,7 @@ async fn delegated_prepared_exchange_is_secure_exact_once_and_has_no_shared_auth
     );
     assert_eq!(
         result.outcome,
-        busbar_contract::abi::mechanism::call::Outcome::Ready
+        busbar_contract::kinds::codes::Outcome::Ready
     );
     assert!(result.bytes.is_empty());
     let t = token();
@@ -5243,7 +5243,7 @@ async fn delegated_stored_body_is_reusable_but_fenced_before_each_dispatch() {
     );
     assert_eq!(
         published.outcome,
-        busbar_contract::abi::mechanism::call::Outcome::Ready
+        busbar_contract::kinds::codes::Outcome::Ready
     );
     assert!(published.bytes.is_empty());
     delegated_service(&services, &caller, 1, delegated_ask(OUTBOUND_BIND, &[], 1));

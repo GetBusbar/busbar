@@ -5,17 +5,19 @@
 //!
 //! These names are core's own. The span, destination-verdict, work, signed-document, snapshot,
 //! disk, unit, refusal and outbound numbers and shapes are defined here, moved out of the old
-//! plugin interface folder `abi/` (`abi::host::service`); the legacy service codes still defined
-//! there are named through [`service`]. Nothing here is part of the plugin interface.
+//! plugin interface folder `abi/` (`abi::host::service`); the legacy service codes, moved with
+//! them into the private `legacy` file, are named through [`service`]. Nothing here is part of the plugin interface.
 //!
 //! The inspection shapes ([`InspectionQuery`], [`InspectionObservation`] and their kin) moved here
 //! from `abi::sdk::inspection_wire` (and its alias `abi::mechanism::inspection`): opt-in, read-only
 //! host facts through the existing main-call extensions. These are Rust
 
-use crate::abi::mechanism::call::Span;
+use crate::records::size_limits::Span;
+
+mod legacy;
 
 /// One named range of a result's bytes: a key and a value, each a [`Span`] into the bytes
-/// written, or absent (`offset` = [`SPAN_ABSENT`](crate::abi::mechanism::check::SPAN_ABSENT), `len` = `0`).
+/// written, or absent (`offset` = [`SPAN_ABSENT`](crate::records::size_limits::SPAN_ABSENT), `len` = `0`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemSpan {
@@ -173,8 +175,9 @@ impl Ticket {
 }
 
 /// The host-service numbers under their old module name: the ones defined above and the legacy
-/// service codes still defined in `abi::host::service`, as one path for the host's callers.
+/// service codes moved out of `abi::host::service` (`legacy`), as one path for the host's callers.
 pub mod service {
+    pub use super::legacy::*;
     pub use super::{
         ItemSpan, DEST_ALLOWED, DEST_EXPLAIN, DEST_INTERNAL, DEST_METADATA, DEST_NO_ADDRESSES,
         DEST_NO_HOST, DEST_OBFUSCATED, DEST_PLAINTEXT, DEST_PLAINTEXT_INTENT, DEST_REFUSE_PRIVATE,
@@ -187,7 +190,6 @@ pub mod service {
         SNAPSHOT_SCOPE_WHOLE, WORK_LIVE, WORK_SETTLED, WORK_STATUS_ABSENT, WORK_STATUS_LIVE,
         WORK_STATUS_SETTLED, WORK_STATUS_SETTLING,
     };
-    pub use crate::abi::host::service::*;
 }
 
 /// An inspection refusal or an invalid local/wire exchange. Unknown is never unlimited.

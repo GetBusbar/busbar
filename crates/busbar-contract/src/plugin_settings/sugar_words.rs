@@ -8,7 +8,7 @@
 //! re-exports them until `abi/` is deleted. Nothing here is part of the plugin interface. The
 //! statement-sections check ([`check_statement_sections`]) lives here over plain `(name, flags)` rows.
 
-pub use crate::abi::mechanism::kind;
+pub use crate::kinds::codes::kind;
 
 use crate::records::size_limits::{fault, Fault, Rule};
 

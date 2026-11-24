@@ -13,11 +13,11 @@ use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::codes::{DIRECTION_OUTBOUND, EGRESS_DEFAULT, KEEP_NAMED};
 use busbar_contract::conn::{
     ConnError, Conns, DeclaredConns, InstanceId, NeedId, NeedRefusal, OpenDesc,
 };
+use busbar_contract::rendering::{ReadBlob, ReadNeed};
 use busbar_ports::plane::core_carrier;
 use busbar_ports::transport::{
     ConnIn, EmitParts, TransportEvent, TransportOut, TransportPort, TransportSession,

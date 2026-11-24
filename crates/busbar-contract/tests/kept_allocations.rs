@@ -4,9 +4,9 @@
 //! THE KEPT BLOCKS ALLOCATE NOTHING after warm-up (GROUP-records K0): counted with the one audited
 //! test allocator (busbar-ffi `test_watch::Watch`, through busbar-plugin-test), on this thread, while armed.
 
-use busbar_plugin_test::Watch;
 use busbar_contract::kept::off_path::{book, text, window};
 use busbar_contract::kept::{set_bytes, set_text, Kept, Slots, Text, TextList};
+use busbar_plugin_test::Watch;
 
 #[global_allocator]
 static A: Watch = Watch::new();

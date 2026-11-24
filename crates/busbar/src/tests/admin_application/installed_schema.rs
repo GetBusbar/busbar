@@ -140,7 +140,7 @@ fn declaration_candidate(
         if schema.is_empty() {
             0
         } else {
-            busbar_contract::abi::mechanism::call::BLOB_JSON
+            busbar_contract::kinds::codes::BLOB_JSON
         },
     );
     word(&mut rendering, 0); // blob flags

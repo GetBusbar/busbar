@@ -7,10 +7,8 @@
 //! are the seam a plugin builds against. `HOST-SIDE` modules (`auth`, `auth_calls`, `conn`,
 //! `host_records`, `observation`, `services`) are core's own: a plugin-facing module never names
 //! one, so their types may change without touching the seam. `HOST-SIDE RE-EXPORTS` modules
-//! (`extensions`, `measurement`, `observe`, `rendering`) are core's names for definitions in
-//! `abi/` and hold none of their own. `HOST-SIDE HOME` modules (`digest`, `route`) are core's
-//! names whose definitions have moved out of `abi/` into them; `abi/` re-exports them at the old
-//! path until it is deleted. The source rule `seam_surface` holds this.
+//! (`observe`, `rendering`) are core's names for another crate's definitions and hold none of
+//! their own. The source rule `seam_surface` holds this.
 
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
@@ -19,19 +17,19 @@
 #[allow(missing_docs)]
 /// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod auth;
-/// HOST-SIDE HOME: core's own, moved out of `abi/`; not part of the plugin interface.
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod digest;
-/// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod extensions;
-/// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod measurement;
 /// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod observation;
-/// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
+/// HOST-SIDE RE-EXPORTS: core's names for another crate's definitions; holds no definition of its own.
 pub mod observe;
-/// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
+/// HOST-SIDE RE-EXPORTS: core's names for another crate's definitions; holds no definition of its own.
 pub mod rendering;
-/// HOST-SIDE HOME: core's own, moved out of `abi/`; not part of the plugin interface.
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod route;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod versions;

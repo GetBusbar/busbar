@@ -178,7 +178,7 @@ fn a_1_5_5_key_file_over_the_secret_file_bound_is_refused_after_the_restart() {
     let big = dir.join("big.json");
     std::fs::File::create(&big)
         .unwrap()
-        .set_len(busbar_contract::abi::mechanism::check::HARD_MAX_BYTES + 1)
+        .set_len(busbar_contract::records::size_limits::HARD_MAX_BYTES + 1)
         .unwrap();
     let mut gateway = boot_1_5_5(&dir, &big);
     let log = gateway

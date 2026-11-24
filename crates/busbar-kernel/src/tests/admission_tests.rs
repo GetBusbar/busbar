@@ -5,11 +5,11 @@
 //! (its rule and its field), in the order the check reports them, and the `valid` verdict
 //! `ConfigurationDeclaration::from_statement` derives from it.
 
-use busbar_contract::abi::mechanism::check::{Fault, Rule};
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::plugin_settings::sugar_words::{
     SECTION_CONSUMED, SECTION_DECLARING, SECTION_REQUIRED, SECTION_SELECTS,
 };
+use busbar_contract::records::size_limits::{Fault, Rule};
 use busbar_contract::rendering::{Read, ReadBlob};
 
 use crate::admission::ConfigurationDeclaration;

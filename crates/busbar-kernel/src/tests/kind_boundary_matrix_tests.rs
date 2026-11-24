@@ -9,12 +9,10 @@ use crate::{
     persistence::facade::{CoreStore, Limits, WriterAuthority},
 };
 use busbar_contract::{
-    abi::{
-        mechanism::KindCode,
-        plane::{CollectionMode, RecordCollection},
-    },
     ids::RecordSchemaId,
+    kinds::codes::KindCode,
     persistence::PersistenceBackend,
+    plane::codes::{CollectionMode, RecordCollection},
     records::{
         LaneTokensDelta, OpId, PlaneDisposition, PlaneRecord, PlaneSelector, UsageDelta,
         UsageLedger,

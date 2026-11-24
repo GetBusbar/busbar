@@ -25,18 +25,19 @@ const HOST_SIDE: &[&str] = &[
     "services",
 ];
 
-/// Core's names for definitions that still live in `abi/`: re-exports only.
-const HOST_REEXPORTS: &[&str] = &["extensions", "measurement", "observe", "rendering"];
+/// Core's names for another crate's definitions: re-exports only.
+const HOST_REEXPORTS: &[&str] = &["observe", "rendering"];
 
-/// Core's names whose definitions moved out of `abi/` into them; `abi/` re-exports them at the
-/// old path until it is deleted. A plugin-facing module may name one, as it may a re-export module.
-const HOST_HOMES: &[&str] = &["digest", "route"];
+/// Host-side homes of definitions moved out of `abi/`: none. The abi exit gave every moved
+/// definition a plugin-facing home (designer ruling, round 2: a module is sided by use), so the list
+/// is empty and a module may join it only with that ruling's proof.
+const HOST_HOMES: &[&str] = &[];
 
 const PLUGIN_MARK: &str = " PLUGIN INTERFACE: part of the seam a plugin builds against.";
 const HOST_MARK: &str =
     " HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.";
 const REEXPORT_MARK: &str =
-    " HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.";
+    " HOST-SIDE RE-EXPORTS: core's names for another crate's definitions; holds no definition of its own.";
 const HOME_MARK: &str =
     " HOST-SIDE HOME: core's own, moved out of `abi/`; not part of the plugin interface.";
 

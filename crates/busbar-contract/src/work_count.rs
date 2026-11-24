@@ -68,8 +68,7 @@ pub fn tally(work: Work) {
         let counter = match work {
             Work::Crossing => &CROSSINGS,
             Work::CrossingOf(code) => {
-                let slot =
-                    crate::abi::mechanism::KindCode::from_raw(code).map_or(0, |k| k as usize);
+                let slot = crate::kinds::codes::KindCode::from_raw(code).map_or(0, |k| k as usize);
                 &CROSSINGS_OF[slot]
             }
             Work::StoreRoundTrip => &STORE_ROUND_TRIPS,

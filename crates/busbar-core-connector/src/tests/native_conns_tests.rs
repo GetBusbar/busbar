@@ -11,11 +11,11 @@ use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::codes::{DIRECTION_OUTBOUND, EGRESS_DEFAULT};
 use busbar_contract::conn::{
     ConnError, Conns, DeclaredConns, InstanceId, NeedId, NeedRefusal, OpenDesc, PollConns,
 };
+use busbar_contract::rendering::{ReadBlob, ReadNeed};
 use busbar_ports::plane::core_carrier::{
     FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX, HTTP as CARRIER_HTTP,
 };

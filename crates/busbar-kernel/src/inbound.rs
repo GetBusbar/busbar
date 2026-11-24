@@ -119,7 +119,7 @@ pub struct RefusedUnit {
     pub unit: Option<u64>,
     /// The listener's owner.
     pub owner: u64,
-    /// The line; [`LINE_NONE`](busbar_contract::abi::host::service::LINE_NONE) for no route.
+    /// The line; [`LINE_NONE`](busbar_contract::services::codes::service::LINE_NONE) for no route.
     pub line: u32,
     /// `REFUSE_*`.
     pub cause: u32,

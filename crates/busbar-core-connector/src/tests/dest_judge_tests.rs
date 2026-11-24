@@ -240,7 +240,7 @@ fn an_egress_class_the_guard_does_not_know_is_refused() {
     // Refused before the guard is asked (fails closed, BUSBAR-6014): no verdict, no address.
     assert_eq!(
         got.outcome,
-        busbar_contract::abi::mechanism::call::Outcome::Refused,
+        busbar_contract::kinds::codes::Outcome::Refused,
         "{got:?}"
     );
     assert!(got.error.starts_with("BUSBAR-6014: "), "{}", got.error);

@@ -4,8 +4,8 @@
 //! THE PLANE CLAIM READERS: the raw-affix match and the claim grammar's selector of one claim.
 
 use super::{CLAIM_EXACT, CLAIM_PATTERN};
-use crate::abi::mechanism::check::{fault, Fault, Rule};
 use crate::grammar::{PathSeg, Selector};
+use crate::records::size_limits::{fault, Fault, Rule};
 
 /// THE PATTERN GRAMMAR, once: the target starts with `/`, and each `/`-separated segment is a
 fn pattern_shape(target: &str) -> Result<(), Fault> {

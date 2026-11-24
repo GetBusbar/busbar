@@ -11,7 +11,7 @@
 //! A scope is host-issued custody, never an upstream object identifier. These counts
 //! must not also be emitted as ordinary billable counts for the same economic event.
 
-use crate::{abi::mechanism::extensions, Count};
+use crate::{extensions, Count};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
@@ -93,7 +93,7 @@ impl ScopeRequest {
     /// Bounded owned wire encoding.
     pub fn encode(&self) -> Result<Vec<u8>, InvalidObservation> {
         self.validate()?;
-        let bytes = serde_json::to_vec(self).map_err(|_| InvalidObservation)?;
+        let bytes = crate::json::to_vec(self).map_err(|_| InvalidObservation)?;
         if bytes.len() > 1024 {
             return Err(InvalidObservation);
         }
@@ -121,7 +121,7 @@ impl Receipt {
         if bytes.len() > 256 {
             return Err(InvalidObservation);
         }
-        serde_json::from_slice(bytes).map_err(|_| InvalidObservation)
+        crate::json::parse(bytes).map_err(|_| InvalidObservation)
     }
 }
 /// Completed host exchange. Absence of RESULT means no completion is available yet.
@@ -186,7 +186,7 @@ pub fn result(bytes: &[u8]) -> Result<Option<ObservationResult>, InvalidObservat
         scope: ScopeId,
         closed: bool,
     }
-    if let Ok(ready) = serde_json::from_slice::<ScopeReady>(bytes) {
+    if let Ok(ready) = crate::json::parse::<ScopeReady>(bytes) {
         if ready.scope == [0; 32] {
             return Err(InvalidObservation);
         }
@@ -195,7 +195,7 @@ pub fn result(bytes: &[u8]) -> Result<Option<ObservationResult>, InvalidObservat
             closed: ready.closed,
         }));
     }
-    let failure: Failure = serde_json::from_slice(bytes).map_err(|_| InvalidObservation)?;
+    let failure: Failure = crate::json::parse(bytes).map_err(|_| InvalidObservation)?;
     match failure.error.as_str() {
         "refused" => Ok(Some(ObservationResult::Refused)),
         "pending" => Ok(Some(ObservationResult::PendingReconciliation)),
@@ -354,7 +354,7 @@ impl<'a> Observation<'a> {
     /// Encode this intent as bounded bytes, retaining the source for exact retry.
     pub fn encode(&self) -> Result<Vec<u8>, InvalidObservation> {
         self.validate()?;
-        let bytes = serde_json::to_vec(self).map_err(|_| InvalidObservation)?;
+        let bytes = crate::json::to_vec(self).map_err(|_| InvalidObservation)?;
         if bytes.len() > MAX_BYTES {
             return Err(InvalidObservation);
         }
@@ -413,7 +413,7 @@ mod tests {
             .unwrap()
             .final_totals();
         assert!(value.extension().is_ok());
-        assert_eq!(std::mem::size_of::<crate::abi::plane::UnitCount>(), 16);
+        assert_eq!(std::mem::size_of::<crate::measurement::UnitCount>(), 16);
     }
     #[test]
     fn scope_lifecycle_and_unknown_outcomes_remain_distinct() {
