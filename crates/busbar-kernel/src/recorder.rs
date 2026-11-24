@@ -391,8 +391,8 @@ mod tests {
         let families = export_families(&r, Scope::Hooks, |_| true);
         assert_eq!(families.len(), 1);
         assert_eq!(
-            families[0].kind,
-            busbar_contract::export_calls::codes::SCRAPE_KIND_UNTYPED
+            busbar_contract::export_calls::type_word(families[0].kind),
+            Some("untyped")
         );
         assert_eq!(families[0].samples.len(), 2);
         assert_eq!(
