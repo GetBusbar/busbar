@@ -112,11 +112,17 @@ All notable changes to Busbar are documented here. The format is based on
   v1.6.0-dev.1 to dev.3 may hold A2A task rows that still count against the active-task limit;
   re-initialise their A2A task records. No 1.5.5 store is affected (A2A tasks are new in 1.6.0).
 
-- A plane's `request` answer is held to the host's projection caps: a CONVERSATION stated twice
-  (its size is held by the request body limit), a CONTENT over 4 MiB or stated twice, a
-  PROJECT_FIELD key stated twice, or a projection fact id stated twice is refused as a plane fault
-  and counted by `busbar_hook_project_over_cap_total{part}` (`conversation`, `content`, `fields`,
-  `facts`).
+- A plane's `request` answer is held to the host's projection caps: ONE document per answer (a
+  CONVERSATION or a CONTENT, never both, never twice; a CONVERSATION's size is held by the request
+  body limit), a CONTENT of at most 4 MiB, each declared PROJECT_FIELD key at most once (a plane
+  declares at most 64, each value at most 1,024 bytes) and each projection fact id at most once.
+  Past a cap the answer is refused as a plane fault and counted by
+  `busbar_hook_project_over_cap_total{part}` (`conversation`, `content`, `fields`, `facts`); the
+  warning names the plane instance, the record tag and its size, never its bytes, and is
+  rate-limited (the 1st, 2nd, 4th, 8th... refusal of an instance). A hook's REWRITE is held to the
+  cap of the document it replaces (4 MiB for a CONTENT, the plane's whole-answer limit for a
+  CONVERSATION). The hook stage takes a plane's document by move, so a request holds at most two
+  copies of it (the plugin's answer buffer, wiped at its release, and the stage's wiping buffer).
 - Every hook call is counted and timed: `busbar_hook_calls_total{hook,point}`,
   `busbar_hook_call_failures_total{hook,point,reason}` and
   `busbar_hook_call_duration_seconds{hook,point}`, by the hook's configured name and its call point
