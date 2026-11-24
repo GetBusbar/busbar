@@ -108,17 +108,45 @@ impl StoreRecords {
         &self.store
     }
 
+    /// A commit of one bare deferred write (no predicate), through the same [`Self::run`] as
+    /// `claim_until`: the one path whose clock is a read of its own, not a predicate read's.
+    #[cfg(test)]
+    pub(super) async fn put_until_bare_for_tests(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        expires_at_s: u64,
+    ) -> Result<CommitOutcome, RecordsDenied> {
+        let ops = [Op {
+            kind: Kind::PutUntil(value, expires_at_s),
+            key: scoped_key(scope, key),
+        }];
+        self.run(who, &ops).await
+    }
+
     /// How many times a write is judged again after a concurrent writer changed what it judged: CoreStore's
     /// configured `conflict_retries`, the bound every host owner of the store keeps.
     pub(super) fn retries(&self) -> usize {
         self.store.limits().conflict_retries
     }
 
-    /// UNIX seconds on the clock every TTL of this namespace is stamped and judged with.
+    /// UNIX seconds on the clock every TTL of this namespace is stamped and judged with, read on its own:
+    /// only where no record read answers it ([`Self::judged`]).
     pub(super) async fn now(&self) -> Result<u64, RecordsDenied> {
         match self.clock {
             Some(clock) => Ok(clock()),
             None => scoped::store_now(&self.store).await.map_err(denied),
+        }
+    }
+
+    /// The same clock, as `observed` (the store's clock answered by the read the judgement is over, in that
+    /// read, DES-345 §1): no round trip of its own. A stated clock (a single-clock rig) is its own answer.
+    pub(super) fn judged(&self, observed: u64) -> u64 {
+        match self.clock {
+            Some(clock) => clock(),
+            None => observed,
         }
     }
 
@@ -185,16 +213,24 @@ impl StoreRecords {
         let writes = ops.iter().any(|op| !op.kind.is_predicate());
         let records = self.scoped(who)?;
         for _ in 0..=self.retries() {
-            let observed = if seen.is_empty() {
-                Vec::new()
+            // The predicates' read answers the store's clock with their values; only a commit of
+            // bare mutations reads it on its own.
+            let (observed, now) = if seen.is_empty() {
+                (Vec::new(), self.now().await?)
             } else {
                 let read: Vec<(&str, &[u8])> = seen.iter().map(|k| (RECORDS, *k)).collect();
-                records.read(&read).await.map_err(denied)?
+                let (observed, at) = records.read_at(&read).await.map_err(denied)?;
+                (observed, self.judged(at))
             };
             if observed.len() != seen.len() {
                 return Err(RecordsDenied::Unavailable);
             }
-            let now = self.now().await?;
+            // A deferred window is bounded on the same clock (`claim_until`).
+            if ops.iter().any(|op| {
+                matches!(op.kind, Kind::PutUntil(_, until) if until.saturating_sub(now) > MAX_TTL_S)
+            }) {
+                return Err(RecordsDenied::Invalid);
+            }
             if let Some(failed) = ops
                 .iter()
                 .position(|op| matches!(op.kind, Kind::PutUntil(_, until) if now >= until))
@@ -226,6 +262,20 @@ impl StoreRecords {
                 if !writes {
                     return Ok(CommitOutcome::Applied);
                 }
+                // A relative TTL is stamped from a store clock read taken after the judgement, not
+                // from the predicate read's clock, which is older by a round trip and by whatever
+                // the commit waited: a replay claim must not expire that much early. The commit
+                // path carries no clock guard of its own, so this keeps dev's stamp age exactly
+                // (RECORDS-CLOCK binding 1); a bare commit's clock already is such a read.
+                let stamp = if !seen.is_empty()
+                    && ops
+                        .iter()
+                        .any(|op| matches!(op.kind, Kind::Put(_, ttl_s) if ttl_s != 0))
+                {
+                    self.now().await?
+                } else {
+                    now
+                };
                 Request {
                     op: self.operation().await?,
                     predicates: seen
@@ -243,7 +293,7 @@ impl StoreRecords {
                             Kind::Put(value, ttl_s) => Some(Mutation::Put {
                                 schema: RECORDS.to_string(),
                                 key: op.key.clone(),
-                                value: envelope(expiry(now, ttl_s), value),
+                                value: envelope(expiry(stamp, ttl_s), value),
                             }),
                             Kind::PutUntil(value, until) => Some(Mutation::Put {
                                 schema: RECORDS.to_string(),
@@ -291,11 +341,11 @@ impl StoreRecords {
     ) -> Result<bool, RecordsDenied> {
         sized(key, &[])?;
         let records = self.scoped(who)?;
-        let found = records
-            .get(RECORDS, &scoped_key(scope, key))
+        let (found, at) = records
+            .get_at(RECORDS, &scoped_key(scope, key))
             .await
             .map_err(denied)?;
-        let now = self.now().await?;
+        let now = self.judged(at);
         let seal = crate::seal::lend();
         match live_value(found.as_ref().map(|raw| raw.expose(&seal).as_slice()), now)? {
             Some(value) => {
@@ -360,9 +410,7 @@ impl StoreRecords {
         expires_at_s: u64,
     ) -> Result<bool, RecordsDenied> {
         sized(key, value)?;
-        if expires_at_s.saturating_sub(self.now().await?) > MAX_TTL_S {
-            return Err(RecordsDenied::Invalid);
-        }
+        // Its window is bounded against the store clock its predicate read observes ([`Self::run`]).
         self.collect_one().await;
         let at = scoped_key(scope, key);
         let ops = [
