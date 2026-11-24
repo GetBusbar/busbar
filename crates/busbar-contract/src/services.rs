@@ -7,8 +7,8 @@ pub mod codes;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::abi::mechanism::call::Outcome;
 use crate::kinds::codes::KindCode;
+use crate::kinds::codes::Outcome;
 use crate::services::codes::ItemSpan;
 
 /// A reading of the kernel's one clock: defined in [`crate::clock`], named here for the services
@@ -193,7 +193,7 @@ impl Snapshot {
             Self::NotReady => {
                 let mut stored = Stored::refused("the snapshot is not ready");
                 stored.outcome = Outcome::Failed;
-                stored.value = crate::abi::host::service::SNAPSHOT_NOT_READY_VALUE;
+                stored.value = crate::services::codes::service::SNAPSHOT_NOT_READY_VALUE;
                 stored
             }
             Self::Refused(why) => Stored::refused(why),
@@ -392,13 +392,13 @@ impl Stored {
     }
 
     /// REFUSED for `why`, read as UNSERVED
-    /// ([`REFUSED_UNSERVED`](crate::abi::host::service::REFUSED_UNSERVED)): the host backs this
+    /// ([`REFUSED_UNSERVED`](crate::services::codes::service::REFUSED_UNSERVED)): the host backs this
     /// service for no caller here. Answer it only after the caller's own standing is judged, so a
     /// misconfigured caller is refused, never unserved.
     #[must_use]
     pub fn unserved(why: &'static str) -> Self {
         Self {
-            value: crate::abi::host::service::REFUSED_UNSERVED,
+            value: crate::services::codes::service::REFUSED_UNSERVED,
             bytes: Vec::new(),
             spans: Vec::new(),
             ..Self::refused(why)

@@ -430,10 +430,10 @@ fn a_route_on_a_reserved_issuer_path_refuses_the_plane_naming_route_and_path() {
 #[test]
 fn a_route_on_the_delegate_surface_refuses_the_plane_naming_route_and_path() {
     let mut post = route(1, 0, route_who::PRINCIPAL, "/auth/delegate");
-    post.methods = busbar_contract::abi::transport::route::METHOD_POST;
+    post.methods = busbar_contract::route::METHOD_POST;
     let get = route(2, 0, route_who::PRINCIPAL, "/auth/delegate");
     let mut delete = route(3, 0, route_who::PRINCIPAL, "/auth/delegate/{id}");
-    delete.methods = busbar_contract::abi::transport::route::METHOD_DELETE;
+    delete.methods = busbar_contract::route::METHOD_DELETE;
     let under = route(4, 0, route_who::PRINCIPAL, "/auth/delegate/{*rest}");
     let upgrade = route(5, ROUTE_UPGRADE, route_who::PRINCIPAL, "/auth/delegate");
     for (claim, id, path) in [

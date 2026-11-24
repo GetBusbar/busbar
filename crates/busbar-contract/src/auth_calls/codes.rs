@@ -13,7 +13,7 @@ pub const STYLE_ENDPOINT_TOKEN_URL: u32 = 32;
 /// An outbound style's flags: the style takes its token endpoint from the credential itself.
 pub const STYLE_ENDPOINT_FROM_CREDENTIAL: u32 = 64;
 
-/// `fields`' EXTENSIONS KEY ([`crate::abi::mechanism::extensions`], carried in
+/// `fields`' EXTENSIONS KEY ([`crate::extensions`], carried in
 pub const EXT_SCOPE: &str = "scope";
 
 /// THE REQUEST FIELD BY WHICH A PLUGIN STATES ITS PER-CALL SCOPE to the host: a field of this name
@@ -37,7 +37,5 @@ pub fn is_no_member_auth_field(name: &[u8]) -> bool {
 /// The extensions blob a request's stated `scope` is lent to its auth call in: one [`EXT_SCOPE`]
 #[must_use]
 pub fn scope_extensions(scope: Option<&[u8]>) -> Vec<u8> {
-    scope.map_or_else(Vec::new, |s| {
-        crate::abi::mechanism::extensions::encode(&[(EXT_SCOPE, s)])
-    })
+    scope.map_or_else(Vec::new, |s| crate::extensions::encode(&[(EXT_SCOPE, s)]))
 }

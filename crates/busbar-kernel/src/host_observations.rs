@@ -5,10 +5,10 @@
 //! custody; the plugin supplies only opaque scope IDs and declared raw counts.
 use super::*;
 use crate::plane_driver::{ObservationPolicy, PlaneMoney};
-use busbar_contract::abi::mechanism::{extensions, KindCode};
 use busbar_contract::observation::{self as wire, Observation, ScopeRequest};
 use busbar_contract::services::codes::Ticket;
 use busbar_contract::UnitKey;
+use busbar_contract::{extensions, kinds::codes::KindCode};
 
 const REFUSED: &str = "usage observation refused";
 const MAX_UNITS: usize = 4096;

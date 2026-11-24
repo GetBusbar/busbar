@@ -9,8 +9,6 @@
 # check, so the converting MR deletes its line. Never add a line: move the code to busbar_contract::json.
 
 # W3-D-CONTRACT: the old ABI, its settings, services and lifecycle codecs, and their old-ABI users.
-crates/busbar-contract/src/abi/                                                            # W3-D-CONTRACT
-crates/busbar-contract/src/observation.rs                                                  # W3-D-CONTRACT
 crates/busbar-contract/src/plane_calls.rs                                                  # W3-D-CONTRACT
 crates/busbar-contract/src/plugin_settings.rs                                              # W3-D-CONTRACT
 crates/busbar-contract/src/plugin_settings/owned.rs                                        # W3-D-CONTRACT

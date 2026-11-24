@@ -28,12 +28,12 @@ use std::hash::BuildHasher;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use busbar_contract::abi::transport::{
-    FAULT_CALLER, FAULT_HARD, FAULT_NONE, FAULT_RATE_LIMIT, FAULT_TRANSIENT,
-};
 use busbar_contract::caps::{Pass, Route};
 use busbar_contract::conn::NeedId;
 use busbar_contract::kept::Text;
+use busbar_contract::transport::codes::{
+    FAULT_CALLER, FAULT_HARD, FAULT_NONE, FAULT_RATE_LIMIT, FAULT_TRANSIENT,
+};
 use busbar_kernel_egress::ports::{
     Breaker, DestinationId, Outcome, ProbeDispatch, ReportedHardDown,
 };

@@ -73,11 +73,11 @@ impl WireFault {
     #[must_use]
     pub const fn from_code(code: u8) -> Option<Self> {
         match code {
-            crate::abi::transport::FAULT_CALLER => Some(Self::Caller),
+            crate::transport::codes::FAULT_CALLER => Some(Self::Caller),
             crate::transport::codes::FAULT_TRANSIENT => Some(Self::Transient),
             crate::transport::codes::FAULT_RATE_LIMIT => Some(Self::RateLimit),
             crate::transport::codes::FAULT_HARD => Some(Self::Hard),
-            crate::abi::transport::FAULT_HEALTHY => Some(Self::Healthy),
+            crate::transport::codes::FAULT_HEALTHY => Some(Self::Healthy),
             _ => None,
         }
     }
@@ -133,7 +133,7 @@ pub enum Framing {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct WireStatus {
     /// The numbering that spelled this status, as the reporting transport declares it in its
-    /// claim row ([`crate::abi::transport::Claim::status_namespace`]).
+    /// claim row (`Claim::status_namespace`).
     ///
     /// Owned by the validated declaration snapshot; unknown namespace keys remain opaque.
     #[serde(serialize_with = "serialize_namespace")]

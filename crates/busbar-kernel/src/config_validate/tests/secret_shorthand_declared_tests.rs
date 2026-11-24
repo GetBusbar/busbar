@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 fn probe() -> busbar_contract::secret_ref::Sugars {
-    use busbar_contract::abi::mechanism::door::{REWRITE_SUGAR, REWRITE_SUGAR_NAMES};
+    use busbar_contract::plugin_settings::sugar_words::{REWRITE_SUGAR, REWRITE_SUGAR_NAMES};
     let mut sugars = busbar_contract::secret_ref::Sugars::default();
     sugars
         .declare(

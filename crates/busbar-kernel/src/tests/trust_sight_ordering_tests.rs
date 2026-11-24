@@ -6,10 +6,7 @@ use crate::{
     host_services::{TrustRefused, WORKERS_REFUSED},
     trust::book::{Distrust, Ruling},
 };
-use busbar_contract::{
-    abi::{host::service as svc, mechanism::call::Outcome},
-    services::Ran,
-};
+use busbar_contract::{kinds::codes::Outcome, services::codes::service as svc, services::Ran};
 use std::sync::{atomic::Ordering, Arc};
 
 #[tokio::test]

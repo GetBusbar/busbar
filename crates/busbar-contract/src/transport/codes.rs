@@ -33,3 +33,7 @@ pub const FAULT_RATE_LIMIT: u8 = 5;
 
 /// Maximum UTF-8 byte length of a numbering key.
 pub const MAX_NAMESPACE_BYTES: usize = 128;
+
+/// THE OFFERED-POINTS RECORD: the key under which a transport's Statement `extensions` states
+/// the auth points it offers (moved out of `abi::transport`).
+pub const EXT_OFFERED_POINTS: &str = "offered-points";

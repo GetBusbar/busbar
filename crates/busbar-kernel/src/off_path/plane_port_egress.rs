@@ -151,7 +151,7 @@ impl SeatMemberSet {
             .transpose()?;
         let key_pin = match def.tls.pin_spki.as_slice() {
             [] => None,
-            [one] => Some(busbar_contract::abi::sdk::digest::tagged(one)),
+            [one] => Some(busbar_contract::digest::tagged(one)),
             _ => {
                 return Err(format!(
                     "`{at}.tls.pin_spki` names more than one key, and plane `{instance}` can hold \

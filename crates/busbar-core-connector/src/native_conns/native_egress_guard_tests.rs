@@ -14,11 +14,11 @@ use std::sync::Arc;
 use std::task::Waker;
 use std::time::{Duration, Instant};
 
-use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::codes::{DIRECTION_OUTBOUND, EGRESS_LOOPBACK_ALLOWED, KEEP_NAMED};
 use busbar_contract::conn::{
     ConnError, ConnId, Conns, DeclaredConns, InstanceId, NeedId, OpenDesc, NO_TICKET,
 };
+use busbar_contract::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::services::codes::DEST_METADATA;
 use busbar_kernel::config::Destinations;
 use busbar_kernel::host_services::DestJudge;

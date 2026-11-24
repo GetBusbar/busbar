@@ -1327,7 +1327,7 @@ mod native_route_plan {
         fn checkpoint(
             &self,
             _: &busbar_kernel::teller::UnitCtx,
-            _: &[busbar_contract::abi::plane::UnitCount],
+            _: &[busbar_contract::measurement::UnitCount],
         ) -> busbar_kernel::plane_driver::Checkpoint {
             busbar_kernel::plane_driver::Checkpoint::Continue
         }

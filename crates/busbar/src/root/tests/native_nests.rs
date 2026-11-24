@@ -1619,7 +1619,7 @@ mod nest_custody {
             money.served(&ctx, "m", "acme");
             let checkpoint = money.checkpoint(
                 &ctx,
-                &[busbar_contract::abi::plane::UnitCount {
+                &[busbar_contract::measurement::UnitCount {
                     class: 0,
                     source: busbar_contract::measurement::UNITS_REPORTED,
                     amount: self.units,

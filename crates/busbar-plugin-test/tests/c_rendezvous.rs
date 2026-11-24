@@ -17,7 +17,7 @@
 #[path = "fixtures/ref_plane.rs"]
 mod ref_plane;
 
-use busbar_contract::abi::transport::route::METHOD_POST;
+use busbar_contract::route::METHOD_POST;
 use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::plane as p;
 use busbar_plugin_abi::records::Reply;

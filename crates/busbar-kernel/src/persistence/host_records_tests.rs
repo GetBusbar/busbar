@@ -509,9 +509,9 @@ async fn native_chain_queue_appends_and_drops_atomically_with_legacy_framing() {
     use crate::audit::ChainedRecord;
     use crate::host_records::{Owed, PendingRecords, Write, WriteBehind};
     use busbar_contract::{
-        abi::plane::{RecordChain, CHAIN_PIPE_SEPARATED},
         ids::RecordSchemaId,
         kinds::RecordBytes,
+        plane::codes::{RecordChain, CHAIN_PIPE_SEPARATED},
     };
     let backend = Arc::new(Backend::default());
     let store = Arc::new(attach(backend.clone()).await);
@@ -608,9 +608,10 @@ async fn native_chain_queue_appends_and_drops_atomically_with_legacy_framing() {
 async fn native_host_callbacks_write_and_read_without_legacy_rows_or_blocking_pool_work() {
     use crate::host_services::{InstanceFacts, KernelServices, OffloadWorkers};
     use busbar_contract::{
-        abi::{host::service, mechanism::KindCode},
         ids::RecordSchemaId,
+        kinds::codes::KindCode,
         kinds::RecordBytes,
+        services::codes::service,
         services::{Caller, Ran},
     };
     let backend = Arc::new(Backend::default());
@@ -666,9 +667,9 @@ async fn native_host_callbacks_write_and_read_without_legacy_rows_or_blocking_po
 async fn native_ordinary_chain_continues_beyond_occupied_unreadable_tail() {
     use crate::host_records::{Owed, PendingRecords, Write, WriteBehind};
     use busbar_contract::{
-        abi::plane::{RecordChain, CHAIN_PIPE_SEPARATED},
         ids::RecordSchemaId,
         kinds::RecordBytes,
+        plane::codes::{RecordChain, CHAIN_PIPE_SEPARATED},
     };
     let backend = Arc::new(Backend::default());
     let store = Arc::new(attach(backend).await);

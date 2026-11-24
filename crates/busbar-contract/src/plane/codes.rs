@@ -37,7 +37,7 @@ pub use collections::{CollectionMode, RecordCollection};
 
 use crate::caps::ReasonCode;
 
-/// [`crate::abi::mechanism::lifecycle::CancelOut::disposition`]: the unit was cut after the far end
+/// `CancelOut::disposition`: the unit was cut after the far end
 pub const CANCEL_OK_PARTIAL: u32 = 1;
 /// The unit failed; nothing is billed.
 pub const CANCEL_FAILED: u32 = 2;

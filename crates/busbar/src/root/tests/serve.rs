@@ -153,7 +153,7 @@ async fn approve_peer(
 /// grant no signing authority to the services built before them.
 #[tokio::test(flavor = "multi_thread")]
 async fn constructed_services_sign_and_write_trust_changes_down() {
-    use busbar_contract::abi::mechanism::call::Outcome;
+    use busbar_contract::kinds::codes::Outcome;
     use busbar_contract::services::codes::service as svc;
     use busbar_kernel::host_services::{TrustRefused, NO_KEY, NO_WORKERS};
 

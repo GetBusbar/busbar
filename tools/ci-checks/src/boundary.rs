@@ -89,7 +89,7 @@ const KINDS_DIR: &str = "crates/busbar-plugin-abi/src/kinds";
 /// S5's subject: the plane kind's ABI items.
 const PLANE_ABI: [&str; 2] = [
     "crates/busbar-plugin-abi/src/kinds/plane",
-    "crates/busbar-contract/src/abi/plane",
+    "crates/busbar-contract/src/plane/codes",
 ];
 /// Authn words (core's own vocabulary): S5 refuses them in the plane kind's ABI.
 const AUTHN_WORDS: [&str; 7] = [

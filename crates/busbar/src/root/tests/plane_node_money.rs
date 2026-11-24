@@ -41,7 +41,7 @@ fn node_and_post(book: &crate::root::durability::NodeBook) -> (Arc<Node>, NodeEn
 
 #[test]
 fn concurrent_unit_ends_land_their_money_while_the_book_is_held() {
-    use busbar_contract::abi::plane::UnitCount;
+    use busbar_contract::measurement::UnitCount;
     use busbar_contract::measurement::UNITS_REPORTED;
     use busbar_kernel::plane_driver::{FeeRefund, MoneySeam, PlaneMoney, UnitMoney};
     const UNITS: u64 = 8;

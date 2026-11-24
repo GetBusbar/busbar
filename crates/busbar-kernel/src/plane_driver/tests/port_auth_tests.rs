@@ -633,10 +633,10 @@ mod carriers {
     use std::num::NonZeroU64;
     use std::sync::{Arc, Mutex};
 
-    use busbar_contract::abi::mechanism::KindCode;
-    use busbar_contract::abi::plane::UnitCount;
     use busbar_contract::caps::{CallId, OriginKind};
     use busbar_contract::config::UpstreamCreds;
+    use busbar_contract::kinds::codes::KindCode;
+    use busbar_contract::measurement::UnitCount;
     use busbar_contract::services::Caller;
     use busbar_contract::UnitKey;
     use busbar_plugin_abi::fail::FaultReason;

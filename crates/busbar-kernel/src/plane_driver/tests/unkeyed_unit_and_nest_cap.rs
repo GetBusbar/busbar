@@ -16,7 +16,7 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::abi::mechanism::KindCode;
+use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::records::VirtualKey;
 use busbar_contract::services::{Caller, NestAsk};
 use busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED;

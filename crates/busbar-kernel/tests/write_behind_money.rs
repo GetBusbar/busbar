@@ -16,8 +16,8 @@ mod write_behind {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use busbar_contract::abi::mechanism::KindCode;
     use busbar_contract::ids::RecordSchemaId;
+    use busbar_contract::kinds::codes::KindCode;
     use busbar_contract::kinds::RecordBytes;
     use busbar_contract::persistence::{
         BackendInfo, Call, ClockObservation, CommitKey, DatasetId, Decision, Page,

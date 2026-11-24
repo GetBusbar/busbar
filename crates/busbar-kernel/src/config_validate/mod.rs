@@ -11,7 +11,7 @@ use crate::diagnostics::{
     CONFIG_RATE_CARD_ALL_ZERO, CONFIG_RATE_CARD_MISSING,
 };
 use crate::plane_driver::registry::plane_decl_for;
-use busbar_contract::abi::export::CheckPhase;
+use busbar_contract::export_calls::codes::CheckPhase;
 use busbar_kernel_ledger::cost::{
     flat_rate_card_present, split_plane_lane, PER_REQUEST, PER_SESSION,
 };
@@ -1815,7 +1815,7 @@ fn judge_operator(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advi
 }
 
 fn example_reference(sugars: &busbar_contract::secret_ref::Sugars, var: &str) -> String {
-    match sugars.with_role(busbar_contract::abi::mechanism::door::SUGAR_ROLE_FILL) {
+    match sugars.with_role(busbar_contract::plugin_settings::sugar_words::SUGAR_ROLE_FILL) {
         Some(s) => format!("{{ {}: {var} }}", s.word),
         None => "{ module: <secret-module>, settings: {…} }".to_string(),
     }

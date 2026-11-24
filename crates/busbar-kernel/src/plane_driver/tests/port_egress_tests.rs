@@ -9,9 +9,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use busbar_contract::abi::transport::FAULT_CALLER;
 use busbar_contract::auth_calls::codes::{NO_MEMBER_AUTH_FIELD, SCOPE_REQUEST_FIELD};
 use busbar_contract::caps::{Pass, Route};
+use busbar_contract::transport::codes::FAULT_CALLER;
 use busbar_contract::transport::codes::{
     FAULT_HARD, FAULT_NONE, FAULT_RATE_LIMIT, FAULT_TRANSIENT,
 };

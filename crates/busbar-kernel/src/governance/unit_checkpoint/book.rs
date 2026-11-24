@@ -10,7 +10,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
-use busbar_contract::abi::sdk::expiry::Counted;
+use busbar_contract::work_count::Counted;
 
 use super::{RecoveryEvent, UnitCheckpoint, UnitTarget};
 use crate::persistence::journal::runtime::Carried;

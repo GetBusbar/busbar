@@ -16,8 +16,8 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use busbar_contract::abi::plane::UnitCount;
 use busbar_contract::caps::{PrincipalId, ReasonCode};
+use busbar_contract::measurement::UnitCount;
 use busbar_contract::measurement::{UNITS_ESTIMATED, UNITS_FLOOR, UNITS_REPORTED};
 use busbar_contract::plane::codes::{CANCEL_ABORTED, CANCEL_OK_PARTIAL};
 use busbar_contract::vocab::{OUTCOME_APPLIED, OUTCOME_DEGRADED, OUTCOME_REJECTED};

@@ -8,7 +8,7 @@
 //! caller-owned `String`. It sorts nothing and allocates nothing per sample or per label: names and
 //! label values are written through, sanitised or escaped a character at a time.
 
-use busbar_contract::abi::export as kinds;
+use busbar_contract::export_calls::codes as kinds;
 use busbar_contract::export_calls::{Family, Sample};
 use std::fmt::{self, Write};
 

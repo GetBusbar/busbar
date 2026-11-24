@@ -15,7 +15,7 @@
 //! [`Canary::new`] answers [`std::io::ErrorKind::Unsupported`].
 //!
 //! ```ignore
-//! use busbar_contract::abi::sdk::test_support::canary::Canary;
+//! use busbar_contract::canary_scan::Canary;
 //!
 //! let mut c = Canary::new()?;
 //! let key = SecureVec::from(c.plant());   // the type's own constructor takes the only copy

@@ -5,14 +5,13 @@
 
 use super::{AuthPoints, POINT_HEAD, POINT_HEAD_BODY, POINT_PEER};
 use super::{FIELD_PRESENT, METHOD_ANY, PATH_CONTAINS, PATH_EXACT};
-use crate::abi::mechanism::check::{bits, code, fault, Fault, Rule};
+use crate::records::size_limits::{bits, code, fault, Fault, Rule};
 
 /// The auth points a transport offers, read from its Statement's `extensions`
 pub fn check_offered_points(extensions: &[u8]) -> Result<AuthPoints, Fault> {
-    let Some(value) = crate::abi::mechanism::extensions::get(
-        extensions,
-        crate::abi::transport::EXT_OFFERED_POINTS,
-    ) else {
+    let Some(value) =
+        crate::extensions::get(extensions, crate::transport::codes::EXT_OFFERED_POINTS)
+    else {
         return Ok(AuthPoints(POINT_HEAD | POINT_HEAD_BODY));
     };
     let bits = <[u8; 4]>::try_from(value)

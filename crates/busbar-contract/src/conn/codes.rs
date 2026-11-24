@@ -3,16 +3,27 @@
 
 //! Connection and egress numbers and field predicates.
 //!
-//! These names are core's own. The direction, keep-mode, dial-pin and failure-cause numbers and
-//! the response-field predicates are defined here, moved out of the old plugin interface folder
-//! `abi/` (`abi::host::conn::connector`); the egress classes are still defined there and named
-//! here. Nothing here is part of the plugin interface.
+//! These names are core's own. The egress classes, direction, keep-mode, dial-pin and failure-cause
+//! numbers and the response-field predicates are defined here, moved out of the old plugin
+//! interface folder `abi/` (`abi::host::conn::connector`). Nothing here is part of the plugin
+//! interface.
 
-pub use crate::abi::host::conn::connector;
-pub use crate::abi::host::conn::connector::{
-    EGRESS_DEFAULT, EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE,
-    EGRESS_PROVIDER,
-};
+/// A need's `egress_class`: the connector's default class.
+pub const EGRESS_DEFAULT: u32 = 0;
+/// A need's `egress_class` `provider`: upstreams a plane reaches — the allow-list, and cloud
+pub const EGRESS_PROVIDER: u32 = 1;
+/// A need's `egress_class` `operator-infrastructure`: databases, secret services, directories —
+///
+/// The class is a property of a CONFIG-DECLARED target, never a plugin's choice: `dest.judge`
+/// refuses it (BUSBAR-6014), and a need over a FRAMED transport in this class must
+/// name its target from config (`target_from`) or it is refused at declaration (BUSBAR-6017). A
+/// CARRIER need (`tcp`, `unix`) in this class without `target_from` is DEPRECATED: honoured in
+/// 1.6.x, refused from 1.7.0.
+pub const EGRESS_OPERATOR_INFRASTRUCTURE: u32 = 2;
+/// A need's `egress_class` `open-web`: public destinations over a secure connection only.
+pub const EGRESS_OPEN_WEB: u32 = 3;
+/// A need's `egress_class` `loopback-allowed`: a secure connection, or plaintext to loopback; the
+pub const EGRESS_LOOPBACK_ALLOWED: u32 = 4;
 
 /// A need's `direction`: the plugin is reached (it listens).
 pub const DIRECTION_INBOUND: u32 = 1;
@@ -44,7 +55,7 @@ pub fn keeps_response_field_of<'a>(
         }
         _ => false,
     };
-    allowed && !crate::abi::transport::fields::hop_by_hop(name, nominated)
+    allowed && !crate::transport::fields::hop_by_hop(name, nominated)
 }
 
 /// The response head fields no `KEEP_NAMED` keep list may name: hop-by-hop fields (the connection's, not the

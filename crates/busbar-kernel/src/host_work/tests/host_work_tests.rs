@@ -21,8 +21,8 @@ impl ReadyAdmission for crate::host_services::KernelServices {
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::abi::mechanism::call::Outcome;
 use busbar_contract::ids::RecordSchemaId;
+use busbar_contract::kinds::codes::Outcome;
 use busbar_contract::records::VirtualKey;
 use busbar_contract::services::codes::service::{
     self as svc, MAX_WORK_RECORD, WORK_LIVE, WORK_SETTLED,

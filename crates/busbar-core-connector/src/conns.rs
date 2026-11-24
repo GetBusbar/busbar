@@ -72,7 +72,7 @@ pub type Judged = Box<dyn FnOnce(Result<SocketAddr, Verdict>) + Send>;
 /// on the pinned address's port, handed over as the resolver's own list (none with a refusal).
 pub type JudgedAll = Box<dyn FnOnce(Result<SocketAddr, Verdict>, Vec<std::net::IpAddr>) + Send>;
 
-/// A need's `egress_class` `0`: the connector's default class (`busbar_contract::abi::host::conn::
+/// A need's `egress_class` `0`: the connector's default class (`busbar_contract::conn::codes::EGRESS_DEFAULT`).
 pub const DEFAULT_CLASS: u32 = 0;
 
 /// THE KERNEL'S DESTINATION JUDGE, as a dial reaches it (`dest.judge`, R-K): every authority the
