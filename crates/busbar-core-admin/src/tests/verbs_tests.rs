@@ -147,7 +147,7 @@ async fn every_formerly_irreducible_verb_is_admitted_by_its_grant_alone() {
     v.chain_break(&admin, "alice", VerbScope::Full, 0)
         .await
         .expect("chain_break is admitted by its grant");
-    v.store_restore(&admin, "alice", VerbScope::Full, 0, "backup-1")
+    v.store_restore(&admin, "alice", VerbScope::Full, 0, Some("backup-1"))
         .await
         .expect("store_restore is admitted by its grant");
     assert_eq!(
@@ -179,7 +179,7 @@ async fn every_formerly_irreducible_verb_is_refused_to_a_grant_that_does_not_cov
         v.chain_break(&admin, "alice", VerbScope::ReadOnly, 0)
             .await
             .unwrap_err(),
-        v.store_restore(&admin, "alice", VerbScope::ReadOnly, 0, "backup-1")
+        v.store_restore(&admin, "alice", VerbScope::ReadOnly, 0, Some("backup-1"))
             .await
             .unwrap_err(),
     ] {
@@ -761,7 +761,7 @@ async fn the_recovery_verbs_are_gated_before_anything_reaches_the_store() {
         v.chain_break(&admin, "alice", VerbScope::ReadOnly, 0)
             .await
             .unwrap_err(),
-        v.store_restore(&admin, "alice", VerbScope::ReadOnly, 0, "backup-1")
+        v.store_restore(&admin, "alice", VerbScope::ReadOnly, 0, Some("backup-1"))
             .await
             .unwrap_err(),
     ] {
@@ -773,7 +773,7 @@ async fn the_recovery_verbs_are_gated_before_anything_reaches_the_store() {
     v.chain_break(&admin, "alice", VerbScope::Full, 0)
         .await
         .expect("admitted");
-    v.store_restore(&admin, "alice", VerbScope::Full, 0, "backup-1")
+    v.store_restore(&admin, "alice", VerbScope::Full, 0, Some("backup-1"))
         .await
         .expect("admitted");
     assert_eq!(
@@ -789,7 +789,7 @@ async fn an_admitted_recovery_verb_on_a_node_with_no_store_is_a_store_failure() 
         Verbs::new(FakeGovernance::new(), None, node_limiter());
     let refused = [
         v.chain_break(&admin, "alice", VerbScope::Full, 0).await,
-        v.store_restore(&admin, "alice", VerbScope::Full, 0, "backup-1")
+        v.store_restore(&admin, "alice", VerbScope::Full, 0, Some("backup-1"))
             .await,
     ];
     for r in refused {
