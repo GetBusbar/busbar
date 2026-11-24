@@ -1265,6 +1265,7 @@ diagnostics! {
         "Nothing emits this code.";
 
     PLUGIN_ERROR_NUMBER_UNDECLARED in busbar_contract::diagnostic;
+    PLUGIN_SETTLED_HOST_REFUSED in busbar_contract::diagnostic;
 
     /// A group `/usage` read could not derive a bucket's usage from the governance store. Read-path fault.
     GROUP_USAGE_READ_FAILED = 8018, Governance, Actionable, "group-usage-read-failed", "1.6.0", false,

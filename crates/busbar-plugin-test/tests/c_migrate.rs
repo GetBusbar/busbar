@@ -780,6 +780,7 @@ fn a_settled_answer_naming_a_host_the_operator_did_not_write_is_refused() {
     use busbar_plugin_test::suites::harness::OpenError;
 
     let harness = reach_harness();
+    let refused_before = harness.registry().settled_hosts_refused();
     let result = harness.open_converting("inventing", br#"{"mode":"invent"}"#);
     let Err(OpenError::Config { code, text, .. }) = result else {
         panic!("a settled answer that introduces a host must refuse CONFIG");
@@ -804,6 +805,10 @@ fn a_settled_answer_naming_a_host_the_operator_did_not_write_is_refused() {
     assert!(
         harness.settled("inventing").is_none(),
         "nothing is kept for the write-back"
+    );
+    assert!(
+        harness.registry().settled_hosts_refused() > refused_before,
+        "the refusal is counted"
     );
 }
 
