@@ -391,6 +391,92 @@ fn a_plain_setting_that_names_the_host_resolves_nothing() {
     assert_eq!(plain.resolves, 0, "nothing to resolve");
 }
 
+/// `--validate` (`Registry::check`, which never opens a secret source) over the bag
+/// `{"url": <url>, "declare": <declare>}` of `identity`.
+fn validate(identity: &str, url: &str, declare: &str) -> Result<(), OpenError> {
+    let custody = Arc::new(Custody {
+        frozen: Mutex::new(Vec::new()),
+    });
+    let registry = registry(&custody);
+    let config = format!(r#"{{"url":{url},"declare":"{declare}"}}"#).into_bytes();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime")
+        .block_on(registry.check(&spec(identity, &config)))
+}
+
+/// The live open of `identity` over the same bag, custody answering `value`; the open's refusal text, or None
+/// when it opened.
+fn open(identity: &str, url: &str, declare: &str, value: Option<&'static str>) -> Option<String> {
+    let custody = Arc::new(Custody {
+        frozen: Mutex::new(Vec::new()),
+    });
+    let registry = registry(&custody);
+    let refs: Arc<dyn RefSource> = Arc::new(Source {
+        value,
+        calls: AtomicUsize::new(0),
+    });
+    let config = format!(r#"{{"url":{url},"declare":"{declare}"}}"#).into_bytes();
+    let needs = Arc::new(crate::chains::DeniedNeeds);
+    let opened = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime")
+        .block_on(registry.open_auth(&spec(identity, &config), &needs, &refs));
+    match opened {
+        Ok(_) => None,
+        Err(OpenError::Config { code, text, .. }) => {
+            assert_eq!(code, R_CONFIG, "{text}");
+            Some(text)
+        }
+        Err(other) => panic!("refused, but not as CONFIG: {other:?}"),
+    }
+}
+
+#[test]
+fn validate_defers_a_secret_reference_it_cannot_resolve_and_open_judges_it() {
+    // --validate never resolves a secret: a host only a secret-position reference names is deferred, admit and
+    // refuse cases alike.
+    for declare in ["named", "other"] {
+        validate(AT_SECRET, REFERENCE, declare)
+            .unwrap_or_else(|e| panic!("{declare}: --validate defers the comparison: {e:?}"));
+    }
+    // The open judges it before any dial.
+    assert_eq!(
+        open(AT_SECRET, REFERENCE, "named", Some(VALUE)),
+        None,
+        "the resolved URL names db.internal:5432"
+    );
+    let text =
+        open(AT_SECRET, REFERENCE, "other", Some(VALUE)).expect("10.0.0.9 is refused at open");
+    assert!(
+        text.starts_with("auth.reach (module reach-secret-position) declares"),
+        "the private-reach refusal: {text}"
+    );
+    assert_no_value(&text, "the refusal");
+    assert_eq!(
+        open(AT_SECRET, REFERENCE, "named", None).as_deref(),
+        Some("auth.reach: /url: the secret reference at /url could not be resolved"),
+        "an open whose reference does not resolve refuses"
+    );
+}
+
+#[test]
+fn validate_still_refuses_a_plain_setting_that_does_not_name_the_host() {
+    match validate(AT_REF, r#""db.internal:5432""#, "other") {
+        Err(OpenError::Config { code, text, .. }) => {
+            assert_eq!(code, R_CONFIG, "{text}");
+            assert!(
+                text.starts_with("auth.reach (module reach-ref-position) declares"),
+                "{text}"
+            );
+        }
+        other => panic!("a plain mismatch refuses at --validate: {other:?}"),
+    }
+    validate(AT_REF, r#""db.internal:5432""#, "named").expect("a plain match passes --validate");
+}
+
 struct Capture(Arc<Mutex<Vec<String>>>);
 
 struct Fields<'a>(&'a mut Vec<String>);
