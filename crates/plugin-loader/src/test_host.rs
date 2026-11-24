@@ -13,11 +13,35 @@ use std::sync::Arc;
 const DROPPED_IN_PLUGINS_SKIP: &str = "skipped: this platform does not load dropped-in plugins \
      (busbar_plugin_loader::admit::LOADS_DROPPED_IN_PLUGINS is false)";
 
+/// The one exit a test that ends early leaves through, handed in by the composition root
+/// (`root::exit::exit`, which hands an unpublished first start over). The loader has no exit of its own.
+static EXIT: std::sync::OnceLock<fn(i32) -> !> = std::sync::OnceLock::new();
+
+/// Hand the loader's test host the process's one exit; the first hand-in stands.
+pub fn hand_in_exit(exit: fn(i32) -> !) {
+    let _ = EXIT.set(exit);
+}
+
+/// Print `line` straight to the stream, past libtest's capture, so a parent reading this child's stdout
+/// sees it, then leave through the handed-in `exit` with code 0. With none handed in the process cannot end
+/// early, so this panics with the same line and the test fails.
+pub(crate) fn end_early(line: &str, exit: Option<fn(i32) -> !>) -> ! {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+    drop(out);
+    match exit {
+        Some(exit) => exit(0),
+        None => panic!("{line}; no exit was handed in (test_host::hand_in_exit), so this test cannot end early"),
+    }
+}
+
 /// The first step of a test that needs the dropped-in plugin library `needs` names (a `scripts/test-libs.sh`
 /// variable or a built example). Where the platform loads dropped-in plugins
 /// ([`crate::admit::LOADS_DROPPED_IN_PLUGINS`]) it does nothing, so an unset variable still fails the test naming
 /// it. Elsewhere the test ends here and passes: it prints one line naming the capability and `needs`, and its
-/// process exits 0. That is only sound when the process runs this one test, as cargo-nextest and a parent test
+/// process exits 0 through the exit root handed in ([`hand_in_exit`]). That is only sound when the process runs this one test, as cargo-nextest and a parent test
 /// that re-runs itself in a child start it (`--exact`); a process running several tests cannot end one of them
 /// early, so there the test fails with the same line.
 ///
@@ -32,13 +56,7 @@ pub fn needs_dropped_in_plugins(needs: &str) {
         std::env::args_os().any(|arg| arg.as_os_str() == "--exact"),
         "{line}; run it alone (cargo nextest, or `-- --exact <test>`) to skip it"
     );
-    // Straight to the stream, past libtest's capture, so a parent reading this child's stdout sees it.
-    use std::io::Write as _;
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{line}");
-    let _ = out.flush();
-    drop(out);
-    std::process::exit(0);
+    end_early(&line, EXIT.get().copied())
 }
 
 /// Whether a child test process whose stdout is `output` ended early in [`needs_dropped_in_plugins`]: a parent
