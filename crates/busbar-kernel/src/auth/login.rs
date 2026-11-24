@@ -314,6 +314,27 @@ pub(crate) fn credential_form_served(app: &App) -> bool {
     })
 }
 
+/// What `/auth/token` mounts for one generation, read ONCE from its bound methods when its router
+/// is assembled. The composition root binds a generation's methods ([`bind_native_logins`])
+/// before it builds that generation's routers, so the router carries the answer and no request
+/// asks the methods again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LoginRoutes {
+    /// A bound credential (form) login ([`credential_form_served`]): `POST /auth/token` enters
+    /// the credential-form seam in front of the headless exchange. Otherwise the exchange alone
+    /// is mounted and no POST does credential work (no cookie read, no form body read).
+    pub(crate) credential_form: bool,
+}
+
+impl LoginRoutes {
+    /// The routes `app`'s bound methods ask for, as they stand when its router is assembled.
+    pub(crate) fn of(app: &App) -> Self {
+        Self {
+            credential_form: credential_form_served(app),
+        }
+    }
+}
+
 /// THE LOOPBACK RULE of hosted login, the one host a plaintext `http` URL may name: a loopback IP
 /// (127.0.0.0/8, `::1`; `host` may keep an IPv6 address's brackets) or `localhost` (any case).
 /// `localhost` is kept because 1.5.5 shipped it for a `browser_login`'s `public_url`. The

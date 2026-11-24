@@ -20,6 +20,7 @@ pub(crate) fn base_data_router_scoped(
     >,
     doors: Vec<busbar_kernel::plane_routes::PlaneRouteSpec>,
     root_surface: bool,
+    logins: crate::auth::login::LoginRoutes,
 ) -> crate::core_routes::CoreRouter {
     use busbar_contract::route::{RouteAuth, RouteMethod};
 
@@ -45,19 +46,31 @@ pub(crate) fn base_data_router_scoped(
                 endpoints::readyz_route,
             );
 
-        router
-            .route(
+        let router = router.route(
+            crate::auth::exchange::AUTH_TOKEN_PATH,
+            RouteMethod::Get,
+            RouteAuth::None,
+            crate::auth::login::seam::browser,
+        );
+        // ASSEMBLED, not judged per request: the generation's bound methods were read once
+        // (`LoginRoutes::of`, after the bind), and only a generation with a bound credential login
+        // puts the credential-form seam in front of the headless exchange.
+        let router = if logins.credential_form {
+            router.route(
                 crate::auth::exchange::AUTH_TOKEN_PATH,
-                RouteMethod::Get,
+                RouteMethod::Post,
                 RouteAuth::None,
-                crate::auth::login::seam::browser,
+                crate::auth::exchange::exchange_or_credential_form,
             )
-            .route(
+        } else {
+            router.route(
                 crate::auth::exchange::AUTH_TOKEN_PATH,
                 RouteMethod::Post,
                 RouteAuth::None,
                 crate::auth::exchange::exchange,
             )
+        };
+        router
             .route(
                 crate::auth::delegate::AUTH_DELEGATE_PATH,
                 RouteMethod::Post,
@@ -205,6 +218,7 @@ impl PreparedListener {
                 },
                 doors,
                 root_surface,
+                crate::auth::login::LoginRoutes::of(app),
             )
             .into_parts()
         }))

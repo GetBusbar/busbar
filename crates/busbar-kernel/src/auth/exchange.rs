@@ -21,22 +21,28 @@ pub(crate) const AUTH_TOKEN_PATH: &str = "/auth/token";
 /// The path a headless self mint's audit row names: the token exchange at [`AUTH_TOKEN_PATH`].
 const TOKEN_EXCHANGE_THROUGH: &str = "token-exchange POST /auth/token";
 
+/// `POST /auth/token` of a generation that serves a hosted credential (form) login, as its router
+/// was assembled ([`crate::auth::login::LoginRoutes::credential_form`]): the credential-form seam
+/// answers a submission it owns; any other POST is the headless [`exchange`]'s.
+pub(crate) async fn exchange_or_credential_form(
+    State(handle): State<Arc<crate::state::AppHandle>>,
+    req: Request<Body>,
+) -> Response {
+    match crate::auth::login::seam::credential_form(handle.clone(), req).await {
+        Ok(answered) => answered,
+        Err(req) => exchange(State(handle), *req).await,
+    }
+}
+
+/// `POST /auth/token`, the headless token exchange. Mounted alone for a generation with no bound
+/// credential login, so such a POST does no credential work; with one, behind
+/// [`exchange_or_credential_form`].
 pub(crate) async fn exchange(
     State(handle): State<Arc<crate::state::AppHandle>>,
     req: Request<Body>,
 ) -> Response {
     let app = handle.load();
 
-    // The hosted credential form shares this path; it is entered only when the generation serves
-    // a credential login (never while CREDENTIAL_LOGIN_OFFERED is false).
-    let req = if crate::auth::login::credential_form_served(&app) {
-        match crate::auth::login::seam::credential_form(handle.clone(), req).await {
-            Ok(answered) => return answered,
-            Err(req) => *req,
-        }
-    } else {
-        req
-    };
     // Whether the head carries a credential the data chain reads: it changes only the challenge of
     // the one unverified answer (RFC 6750 §3.1 `invalid_token`), never its status or bytes.
     let presented = presented(app.native_data.as_deref(), req.headers());
