@@ -319,8 +319,13 @@ pub(super) async fn apply(
                     )));
                 }
             }
+            // The resolve refusals name the place and the remedy (as every other apply answers them):
+            // the operator is told why, not only that it failed.
             let mut cfg = busbar_kernel::config::resolve(&loaded.deploy, &loaded.defs)
-                .map_err(|_| AdminError::Validation("patched configuration failed resolution".into()))?;
+                .map_err(|errors| AdminError::Validation(format!(
+                    "patched configuration failed resolution:\n  - {}",
+                    errors.join("\n  - ")
+                )))?;
             let base_hook_names = loaded.resource_ownership.hook_names().clone();
             let base_group_names = loaded.resource_ownership.group_names().clone();
             busbar_kernel::config::overlay::merge_into(&mut cfg, doc.clone());
