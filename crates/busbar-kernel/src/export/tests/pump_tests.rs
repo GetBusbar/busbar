@@ -1822,3 +1822,25 @@ fn the_pump_releases_the_predecessor_once_its_attempt_ends() {
     }
     assert_eq!(Arc::strong_count(&predecessor), 1);
 }
+
+/// PLUGIN-FAULT-POLICY v3 N7, export: while the export instance is OPEN its port answers `Quarantined` before the
+/// plugin runs. The batch is counted lost through the existing loss accounting, never resent into the open
+/// instance and never counted delivered.
+#[test]
+fn an_open_export_instance_counts_its_batch_lost() {
+    let (port, rx) = Double::new(&[x::STREAM_LOGS]);
+    port.answer(Err(PortError::Call(
+        busbar_plugin_abi::fail::CallError::Quarantined,
+    )));
+    let door = open(port, Disk::at(0).bound());
+    let lines = [super::Line {
+        stream: x::STREAM_LOGS as u8,
+        bytes: busbar_contract::secure::SecureVec::from(b"open-line".to_vec()),
+        _hold: Box::new(()),
+    }];
+    door.shared.deliver_set(x::STREAM_LOGS as u8, &lines);
+    assert_eq!(next(&rx).attempt, 1);
+    assert!(rx.try_recv().is_err(), "an open instance is not resent to");
+    assert_eq!(door.dropped(), 1, "the batch is counted lost");
+    assert_eq!(door.delivered(), 0);
+}
