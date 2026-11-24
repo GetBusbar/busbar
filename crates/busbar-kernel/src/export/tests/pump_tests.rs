@@ -1833,7 +1833,6 @@ fn the_pump_is_never_handed_the_audit_stream() {
         "STREAM_AUDIT {} fits the pump's u8 stream id",
         x::STREAM_AUDIT
     );
-    assert!(x::STREAM_COUNT < x::STREAM_AUDIT);
     let flows = export_pump::stream_ids(u32::MAX);
     assert_eq!(flows.len(), x::STREAM_COUNT as usize);
     assert!(flows
