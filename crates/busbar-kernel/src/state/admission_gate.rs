@@ -57,8 +57,13 @@ mod test_sync {
     };
 }
 
-/// The name of the publication's exclusive section, as a breach of it is reported.
-const PUBLICATION_SECTION: &str = "the publication's exclusive section (AdmissionGate::exclusive)";
+/// The name of the publication's exclusive section, as a breach of it is reported and as a test
+/// counts the sections opened by name (`work_count::quiet_sections_named`).
+pub const PUBLICATION_SECTION: &str =
+    "the publication's exclusive section (AdmissionGate::publishing)";
+
+/// The name of a selected-rate reservation's or commit's exclusive section.
+const RESERVATION_SECTION: &str = "a selected-rate exclusive section (AdmissionGate::exclusive)";
 
 /// Spins on an open publication section before an arriving admission waits on `turn` (one under
 /// the loom model, which explores each spin).
@@ -155,17 +160,22 @@ impl AdmissionGate {
     /// Open a writer's exclusive section (the selected-policy rate reservation and commit): one
     /// writer at a time, so no publication lands inside it. Admissions do not wait for it.
     pub(super) fn exclusive(&self) -> Exclusive<'_> {
+        self.writer(RESERVATION_SECTION)
+    }
+
+    /// A writer's section named `section`: `turn` held, its quiet guard open.
+    fn writer(&self, section: &'static str) -> Exclusive<'_> {
         Exclusive {
             published: None,
             _turn: self.turn.lock().unwrap_or_else(PoisonError::into_inner),
-            _quiet: busbar_contract::work_count::quiet(PUBLICATION_SECTION),
+            _quiet: busbar_contract::work_count::quiet(section),
         }
     }
 
     /// Open a publication's exclusive section: one writer at a time; every decision overlapping
     /// it is judged again, and none begins until it ends. It never waits for an admission.
     pub(super) fn publishing(&self) -> Exclusive<'_> {
-        let mut section = self.exclusive();
+        let mut section = self.writer(PUBLICATION_SECTION);
         // `turn` is held: the previous section ended (even) before it was released.
         let opened = self.sequence.load(Ordering::SeqCst) | 1;
         self.sequence.store(opened, Ordering::SeqCst);

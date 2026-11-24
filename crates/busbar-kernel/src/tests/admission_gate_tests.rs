@@ -139,8 +139,12 @@ fn a_plugin_call_or_a_store_round_trip_inside_the_exclusive_section_panics() {
             .map(String::as_str)
             .unwrap_or_default();
         assert!(
-            message.contains(super::PUBLICATION_SECTION),
-            "the panic names the section: {message}"
+            message.contains(if publication {
+                super::PUBLICATION_SECTION
+            } else {
+                super::RESERVATION_SECTION
+            }),
+            "the panic names its section: {message}"
         );
         assert!(!gate.open(), "the section is ended");
     }
