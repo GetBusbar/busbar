@@ -1283,13 +1283,15 @@ fn air_gap_boots_serves_every_plane_and_stops_clean() {
 #[test]
 fn no_unasked_dial_through_boot_sixty_requests_and_an_idle_minute() {
     private_tmp();
+    // The idle window reads BUSBAR_LOOP_WINDOW_S (unset = the full 60 s).
+    let window = common::loop_window_s();
     let far = Far::start();
     let catch_all = CatchAll::start();
     let report = scenario(
         "dial",
         &Options {
             per_plane: 12,
-            idle: Duration::from_secs(60),
+            idle: Duration::from_secs(window),
             sample: true,
             point_at_catch_all: RED_PROOF,
         },
@@ -1298,8 +1300,8 @@ fn no_unasked_dial_through_boot_sixty_requests_and_an_idle_minute() {
     );
     assert_every_plane_served(&report, 12);
     assert!(
-        report.samples > 500,
-        "the engine's sockets were sampled throughout: {}",
+        report.samples as u64 > (500 * window / 60).max(1),
+        "the engine's sockets were sampled throughout: {} (more than 500 per 60 s of window)",
         report.samples
     );
     let unasked: Vec<&String> = report
