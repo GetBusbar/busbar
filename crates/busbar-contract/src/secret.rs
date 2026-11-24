@@ -151,6 +151,24 @@ pub struct SecretRefused {
     pub text: String,
 }
 
+impl SecretRefused {
+    /// The FIXED core text for a refusal class (`error_kind`): what an error may state of a source's refusal
+    /// in place of the source's own free text (SA-14).
+    #[must_use]
+    pub fn class_text(error_kind: u32) -> &'static str {
+        use crate::secret::codes::{
+            ERROR_KIND_DENIED, ERROR_KIND_INTERNAL, ERROR_KIND_INVALID, ERROR_KIND_NOT_FOUND,
+        };
+        match error_kind {
+            ERROR_KIND_NOT_FOUND => "not found (the source cannot resolve it)",
+            ERROR_KIND_DENIED => "not entitled",
+            ERROR_KIND_INVALID => "invalid settings or value",
+            ERROR_KIND_INTERNAL => "internal fault in the source",
+            _ => "refused with an unclassified error kind",
+        }
+    }
+}
+
 /// ONE OPENED SECRET PLUGIN INSTANCE'S CALLS, as the kernel's secret resolver makes them (every
 pub trait SecretCalls: Send + Sync {
     /// `resolve` one reference's `settings` object (JSON bytes) to the secret's material, which the
