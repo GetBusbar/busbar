@@ -48,6 +48,7 @@ impl CoreWatch {
     }
 
     /// Enrol the calling data core: its listener's stop, on its own runtime.
+    #[cfg(any(unix, test))]
     pub(crate) fn enrol(&self, stop: ListenStop) {
         self.cores
             .lock()

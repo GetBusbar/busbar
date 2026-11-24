@@ -143,6 +143,8 @@ impl Admits for SocketAdmits {
 
 const REBALANCE_MARGIN: u32 = 2;
 
+// Only the unix thread-per-core data plane (main.rs serve_cores) and the tests use these.
+#[cfg(any(unix, test))]
 pub(crate) const HANDOFF_CHANNEL_DEPTH: usize = 16;
 
 #[repr(align(64))]
@@ -160,6 +162,7 @@ pub struct ConnBalancer {
 
 impl ConnBalancer {
     /// Consult the same stop that controls this worker's listener, including its rejoin.
+    #[cfg(any(unix, test))]
     pub(crate) fn watch_listener(&self, stop: busbar_core_connector::listen::ListenStop) {
         let _ = self.counts[self.me].1.set(stop);
     }
