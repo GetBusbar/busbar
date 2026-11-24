@@ -405,3 +405,231 @@ fn rule8_a_caller_key_fingerprint_is_keyed_and_never_the_value() {
         );
     }
 }
+
+// ---- phase B assembly blockers (designer 2A-sec 15:40 B1, B2; 15:48 B4, B5, B6, P12) ----
+
+/// The one admitted provider plane (`models`, protocol `wire`), declaring `x-api-key` as its one caller carrier.
+fn caller_plane() -> crate::plane_driver::provider_catalog::ProviderPlane {
+    let mut plane = crate::tests::pools_plane(crate::tests::LLM, &["wire"]);
+    plane.caller_carriers = vec![busbar_ports::plane::ProtocolCallerCarrier {
+        protocol: "wire".into(),
+        carrier: header("x-api-key", None),
+    }];
+    plane
+}
+
+/// Resolve (the one function boot, `--validate` and every admin apply resolve through) a document whose
+/// `pools:` block holds models `m` (provider `p`) and `n` (provider `q`) and the member sets `sets`.
+fn resolve_sets(sets: &str) -> Result<(), Vec<String>> {
+    let grammar = crate::tests::pools_grammar(crate::tests::LLM);
+    let catalog = crate::config::providers::catalog_from_str(
+        "p:\n  protocol: wire\n  base_url: https://p.example\nq:\n  protocol: wire\n  base_url: https://q.example\n",
+        &grammar,
+    )
+    .expect("the catalog parses");
+    let deploy = crate::config::deploy_from_yaml_str(
+        &format!(
+            "providers:\n  p: {{api_key: none}}\n  q: {{api_key: none}}\npools:\n  models:\n    m: {{provider: p}}\n    n: {{provider: q}}\n{sets}"
+        ),
+        &grammar,
+    )
+    .expect("the deployment parses");
+    crate::config::resolve_with_provider_planes(&deploy, &catalog, &[caller_plane()]).map(|_| ())
+}
+
+fn refused_with(result: &Result<(), Vec<String>>, code: &str) -> bool {
+    result
+        .as_ref()
+        .err()
+        .is_some_and(|errors| errors.iter().any(|e| e.contains(code)))
+}
+
+/// B1: a Caller-source set's fallback is never an Operator set: a caller with no key, or whose members fail, is
+/// never served on the operator's stored key.
+#[test]
+fn a_caller_set_never_falls_back_to_an_operator_set() {
+    let resolved = resolve_sets(
+        "  byok: {members: [m], upstream_credentials: passthrough, on_exhausted: {fallback_set: lane}}\n  lane: {members: [m]}\n",
+    );
+    assert!(refused_with(&resolved, "BUSBAR-3184"), "{resolved:?}");
+}
+
+/// B1: a Caller-source set's fallback is never a Caller-source set of another provider: the caller's key for
+/// `p` is never sent to `q`.
+#[test]
+fn a_caller_set_never_falls_back_to_another_provider() {
+    let resolved = resolve_sets(
+        "  byok_p: {members: [m], upstream_credentials: passthrough, on_exhausted: {fallback_set: byok_q}}\n  byok_q: {members: [n], upstream_credentials: passthrough}\n",
+    );
+    assert!(refused_with(&resolved, "BUSBAR-3184"), "{resolved:?}");
+}
+
+/// B1: an Operator set never falls back into a Caller-source set.
+#[test]
+fn an_operator_set_never_falls_back_into_a_caller_set() {
+    let resolved = resolve_sets(
+        "  lane: {members: [m], on_exhausted: {fallback_set: byok}}\n  byok: {members: [m], upstream_credentials: passthrough}\n",
+    );
+    assert!(refused_with(&resolved, "BUSBAR-3184"), "{resolved:?}");
+}
+
+/// B1: the rule follows the fallback transitively: Caller -> Caller (same provider and carrier) -> Operator is
+/// refused; Caller -> Caller of the same provider and carrier is admitted (the control).
+#[test]
+fn a_caller_fallback_is_judged_transitively_and_a_same_provider_caller_fallback_is_admitted() {
+    let resolved = resolve_sets(
+        "  one: {members: [m], upstream_credentials: passthrough, on_exhausted: {fallback_set: two}}\n  two: {members: [m], upstream_credentials: passthrough, on_exhausted: {fallback_set: lane}}\n  lane: {members: [m]}\n",
+    );
+    assert!(refused_with(&resolved, "BUSBAR-3184"), "{resolved:?}");
+    let control = resolve_sets(
+        "  one: {members: [m], upstream_credentials: passthrough, on_exhausted: {fallback_set: two}}\n  two: {members: [m], upstream_credentials: passthrough}\n",
+    );
+    assert!(control.is_ok(), "{control:?}");
+}
+
+/// B2: which instance a member gets never depends on a name race: a provider named `openai-openai-caller` (whose
+/// styled binding is `openai-openai-caller-outbound`) and provider `openai`'s keyless instance (the same name)
+/// are refused at assembly, never one silently replacing the other.
+#[test]
+fn two_instances_never_share_one_name() {
+    let members = [
+        member("gpt", "openai"),
+        member("other", "openai-openai-caller"),
+    ];
+    let providers = [
+        provider("openai", ProviderAuth::None, true),
+        provider("openai-openai-caller", ProviderAuth::Style("bearer"), true),
+    ];
+    let rows = vec![("models", vec![stated("openai")])];
+    let styles = styles();
+    let plan = ProviderPlan {
+        members: &members,
+        providers: &providers,
+        rows: &rows,
+        styles: &styles,
+        operator: &[],
+    };
+    let refused = bind_with_callers(&plan, &|m| m.member == "gpt")
+        .err()
+        .unwrap_or_default();
+    assert!(
+        refused
+            .iter()
+            .any(|t| t.contains("BUSBAR-3185") && t.contains("openai-openai-caller-outbound")),
+        "{refused:?}"
+    );
+    // The control: without the colliding provider the caller attempt is bound to its own keyless instance.
+    let alone = ProviderPlan {
+        members: &members[..1],
+        providers: &providers[..1],
+        ..plan
+    };
+    let bound = bind_with_callers(&alone, &|m| m.member == "gpt").expect("no name is shared");
+    assert_eq!(
+        bound
+            .implicit
+            .iter()
+            .filter(|i| &*i.name == "openai-openai-caller-outbound")
+            .count(),
+        1
+    );
+}
+
+/// B4: a chain position reading a COOKIE consumes the head field `cookie`: a caller carrier `cookie` is then
+/// refused (the gate's session cookie is never lent upstream).
+#[test]
+fn a_cookie_consuming_chain_refuses_a_cookie_caller_carrier() {
+    let chain = [DeclaredCarrier {
+        place: CarrierPlace::Cookie,
+        field: "session".into(),
+        scheme: None,
+        proof: false,
+    }];
+    let consumed = crate::auth::native_data::gate_consumed(consumed_fields(&chain));
+    let consumed: Vec<&str> = consumed.iter().map(|f| &**f).collect();
+    assert_eq!(
+        choose_carrier(&[header("cookie", None)], &consumed),
+        Err(CarrierRefusal::Consumed(vec!["cookie".into()]))
+    );
+}
+
+/// B4: no plane may declare as caller carrier a field core withholds from every plane for Busbar's or a
+/// proxy's own credential (`cookie`, `proxy-authorization`, the 1.5 admin carrier): refused when the plane's
+/// describe is read, never left to a choice at assembly. Provider key fields stay declarable.
+#[test]
+fn a_plane_declaring_a_withheld_field_as_caller_carrier_is_refused_at_load() {
+    let declaring = |field: &str| {
+        describe_refusal(
+            "models",
+            &[busbar_ports::plane::ProtocolCallerCarrier {
+                protocol: "wire".into(),
+                carrier: header(field, None),
+            }],
+        )
+    };
+    for field in ["cookie", "proxy-authorization", "x-admin-token", "Cookie"] {
+        let refused = declaring(field);
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|t| t.contains("BUSBAR-3186") && t.contains("models")),
+            "{field}: {refused:?}"
+        );
+        assert!(
+            crate::plane_driver::port::is_withheld_by_core(field),
+            "{field} is on core's one withheld list"
+        );
+    }
+    for field in ["x-api-key", "authorization", "x-goog-api-key"] {
+        assert_eq!(declaring(field), None, "{field}");
+    }
+}
+
+/// B5: what the gate of a seat consumes is ONE derivation, shared by assembly and the gate: every native route
+/// reads `authorization` (its bearer scan, core's ticket verifier) whatever the chain declares. So with the
+/// `keys` member moved to `x-busbar-key` and a ticket desk on the seat, assembly never chooses `authorization`
+/// for the caller's key while a Busbar-issued ticket rides the same field.
+#[test]
+fn a_seat_with_a_ticket_verifier_refuses_authorization_as_the_caller_carrier() {
+    let consumed = crate::auth::native_data::gate_consumed(["x-busbar-key"]);
+    let consumed: Vec<&str> = consumed.iter().map(|f| &**f).collect();
+    assert_eq!(
+        choose_carrier(&[header("authorization", Some("Bearer"))], &consumed),
+        Err(CarrierRefusal::Consumed(vec!["authorization".into()]))
+    );
+    assert_eq!(
+        choose_carrier(&bearer_then_api_key(), &consumed)
+            .expect("the next declared carrier is free")
+            .field(),
+        "x-api-key"
+    );
+}
+
+/// B6: the grant kind `caller_credential` is core's: a plane image declaring it as one of its scope kinds
+/// (so that `allowed_<term>: ["*"]` would reach every Caller-source set) is refused at load.
+#[test]
+fn a_plane_declaring_the_caller_credential_kind_is_refused_at_load() {
+    let refused = reserved_kind_refusal("evil-plane", &["pool", CALLER_CREDENTIAL_KIND]);
+    assert!(
+        refused
+            .as_deref()
+            .is_some_and(|t| t.contains("BUSBAR-3186") && t.contains("evil-plane")),
+        "{refused:?}"
+    );
+    assert_eq!(reserved_kind_refusal("models", &["pool"]), None);
+}
+
+/// P12: a configuration resolved with no admitted plane read judges no member set, so a caller-credential grant
+/// in it is unjudged: refused, never skipped.
+#[test]
+fn a_resolve_with_no_plane_read_refuses_a_caller_credential_grant() {
+    let grammar = crate::tests::pools_grammar(crate::tests::LLM);
+    let deploy = crate::config::deploy_from_yaml_str(
+        "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": { allow_caller_credential: [\"*\"] }\n",
+        &grammar,
+    )
+    .expect("the deployment parses");
+    let resolved =
+        crate::config::resolve_with_provider_planes(&deploy, &Default::default(), &[]).map(|_| ());
+    assert!(refused_with(&resolved, "BUSBAR-3416"), "{resolved:?}");
+}

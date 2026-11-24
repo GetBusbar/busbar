@@ -50,6 +50,20 @@ pub(crate) fn instance_challenge(
 /// completion (released with its slot); every request on the route withholds exactly these from the
 /// plane. Off the request path in the kernel: every kernel caller is a route bind. The listener's
 /// unrouted and core-key refusals (`busbar::root`) also read it, on a refusal only.
+/// What the gate of a native seat consumes, lowercase and once each. (Red stub: the fields given.)
+pub fn gate_consumed<'a>(read: impl IntoIterator<Item = &'a str>) -> Arc<[Box<str>]> {
+    let mut carriers: Vec<Box<str>> = Vec::new();
+    for name in read {
+        if !carriers
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(name))
+        {
+            carriers.push(name.to_ascii_lowercase().into_boxed_str());
+        }
+    }
+    carriers.into()
+}
+
 pub fn withheld_carriers(chain: &NativeChain) -> Arc<[Box<str>]> {
     let mut carriers: Vec<Box<str>> = Vec::new();
     for name in std::iter::once("authorization")

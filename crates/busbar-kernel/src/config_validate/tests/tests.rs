@@ -2396,6 +2396,41 @@ fn grant_scope_a_wildcard_is_the_sole_entry_or_refused() {
     }
 }
 
+/// BYOK-MODEL P10 (designer 2A-sec 15:48): `allow_caller_credential` is judged by the one grant-list rule
+/// as every grant list is: `["*"]` is every Caller-source set only as the list's sole entry; `["*", x]`
+/// or a wildcard inside a name is refused, never silently inert.
+#[test]
+fn a_caller_credential_wildcard_is_the_sole_entry_or_refused() {
+    let judged = |binding: &str| {
+        let yaml = format!(
+            "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {binding}\n"
+        );
+        let mut cfg = make_root_cfg(HashMap::new());
+        cfg.auth = Some(parse_auth(&yaml));
+        validate(&cfg)
+    };
+    let wildcard_refused = |binding: &str| {
+        judged(binding).err().into_iter().flatten().any(|e| {
+            e.contains("role_bindings.anonymous.*.allow_caller_credential")
+                && e.contains("must be the list's only entry")
+        })
+    };
+    for mixed in [
+        "{ allow_caller_credential: [\"*\", byok] }",
+        "{ allow_caller_credential: [byok, \"*\"] }",
+        "{ allow_caller_credential: [\"byok*\"] }",
+    ] {
+        assert!(wildcard_refused(mixed), "{mixed}: {:?}", judged(mixed));
+    }
+    for fine in [
+        "{ allow_caller_credential: [\"*\"] }",
+        "{ allow_caller_credential: [byok] }",
+        "{ allow_caller_credential: [] }",
+    ] {
+        assert!(!wildcard_refused(fine), "{fine}: {:?}", judged(fine));
+    }
+}
+
 fn delegated(block: config::DelegatedMintCfg) -> Vec<String> {
     policy_errors(&root_with_auth_policy(config::AuthPolicyCfg {
         delegated_mint: block,

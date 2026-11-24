@@ -24,7 +24,7 @@ use crate::inbound::native::{
     PhysicalExecutionOwner, RequestBinding, RouteBinding, RouteTarget,
 };
 pub(crate) use crate::off_path::auth::native_data::instance_challenge;
-pub use crate::off_path::auth::native_data::withheld_carriers;
+pub use crate::off_path::auth::native_data::{gate_consumed, withheld_carriers};
 use crate::plane_driver::port::PortSeat;
 use crate::plane_driver::port_admission::{AdmittedUnit, Pending};
 use crate::plane_driver::port_routes::Mounted;
