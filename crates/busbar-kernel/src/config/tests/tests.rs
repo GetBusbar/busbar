@@ -1454,15 +1454,15 @@ fn test_on_exhausted_parses_keywords_and_fallback_pool() {
     assert_eq!(l, OnExhaustedCfg::LeastBad);
     assert_eq!(l.to_runtime(), OnExhausted::LeastBad);
 
-    let f: OnExhaustedCfg = busbar_contract::yaml::from_str("fallback_pool: drain")
-        .expect("structured fallback parses");
+    let f: OnExhaustedCfg =
+        busbar_contract::yaml::from_str("fallback_set: drain").expect("structured fallback parses");
     assert_eq!(f, OnExhaustedCfg::FallbackMemberSet("drain".to_string()));
     assert_eq!(
         f.to_runtime(),
         OnExhausted::FallbackMemberSet("drain".to_string())
     );
 
-    let pool = crate::tests::read_pool("members: []\non_exhausted: { fallback_pool: cold }\n")
+    let pool = crate::tests::read_pool("members: []\non_exhausted: { fallback_set: cold }\n")
         .expect("pool with structured on_exhausted parses");
     assert_eq!(
         pool.on_exhausted,
@@ -1489,7 +1489,7 @@ fn test_on_exhausted_rejects_unknown_and_legacy_string_form() {
         "{err}"
     );
 
-    let err = busbar_contract::yaml::from_str::<OnExhaustedCfg>("fallback_pool: \"\"")
+    let err = busbar_contract::yaml::from_str::<OnExhaustedCfg>("fallback_set: \"\"")
         .expect_err("an empty fallback pool name must error");
     assert!(err.to_string().contains("non-empty"), "{err}");
 
@@ -3308,12 +3308,12 @@ fn the_deploy_keys_are_the_typed_grammars() {
 #[test]
 fn an_on_exhausted_naming_both_a_fallback_and_a_queue_is_refused() {
     let err = busbar_contract::yaml::from_str::<OnExhaustedCfg>(
-        "{ fallback_pool: cold, queue: { max_ms: 250 } }",
+        "{ fallback_set: cold, queue: { max_ms: 250 } }",
     )
     .expect_err("both keys present is an error");
     assert!(
         err.to_string().contains("exactly one of"),
-        "must reject both fallback_pool and queue; got: {err}"
+        "must reject both fallback_set and queue; got: {err}"
     );
 }
 
