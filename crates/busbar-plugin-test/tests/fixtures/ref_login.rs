@@ -9,7 +9,8 @@
 //! never in a release build. They prove core's login custody, never a vendor's protocol.
 //!
 //! - [`RefLoginRedirect`] (M_LOGIN + FB_LOGIN_REDIRECT). BEGIN answers REDIRECT
-//!   `https://idp.test/authorize?state=<L_STATE_KEY>&nonce=<L_NONCE>` and STATE `fx1:<L_STATE_KEY>`. COMPLETE
+//!   `<authorize_url>?state=<L_STATE_KEY>&nonce=<L_NONCE>` (`authorize_url` defaults to `https://idp.test/authorize`;
+//!   a configured `answer_url` is answered instead, as a faulty or compromised plugin would) and STATE `fx1:<L_STATE_KEY>`. COMPLETE
 //!   is REFUSED SECURITY_CHECK unless L_STATE is `fx1:` + the callback query's `state` and the query's `code` is
 //!   `ok.` + L_NONCE; otherwise it answers the configured subject (and group). So a host that forwards a
 //!   foreign state, drops or swaps the sealed STATE, or loses the nonce fails the login.
@@ -33,7 +34,7 @@ use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{tag as record, Records, Reply, Writer};
 use busbar_plugin_abi::Auth;
 
-/// Where the redirect image sends the browser at BEGIN.
+/// Where the redirect image sends the browser at BEGIN unless `authorize_url` says otherwise.
 pub const AUTHORIZE_URL: &str = "https://idp.test/authorize";
 /// The prefix of the STATE the redirect image answers at BEGIN and expects back at COMPLETE.
 pub const STATE_PREFIX: &str = "fx1:";
@@ -47,7 +48,7 @@ pub const GROUP: &str = "eng";
 pub const COMPLETE_CALLS: &str = "complete.calls";
 pub const CREDENTIAL_CALLS: &str = "credential.calls";
 
-const REDIRECT_SCHEMA: &str = r#"{"type":"object","required":["subject","capture_to"],"additionalProperties":false,"properties":{"subject":{"type":"string","minLength":1},"group":{"type":"string","minLength":1},"capture_to":{"type":"string","minLength":1}}}"#;
+const REDIRECT_SCHEMA: &str = r#"{"type":"object","required":["subject","capture_to"],"additionalProperties":false,"properties":{"subject":{"type":"string","minLength":1},"group":{"type":"string","minLength":1},"capture_to":{"type":"string","minLength":1},"authorize_url":{"type":"string","minLength":1},"answer_url":{"type":"string","minLength":1}}}"#;
 const CREDENTIAL_SCHEMA: &str = r#"{"type":"object","required":["capture_to"],"additionalProperties":false,"properties":{"capture_to":{"type":"string","minLength":1}}}"#;
 
 /// The settings as a flat text map; any other shape is refused R_CONFIG with `rule`.
@@ -140,10 +141,11 @@ pub struct RefLoginRedirect {
     subject: String,
     group: Option<String>,
     capture_to: PathBuf,
+    /// The authorization URL BEGIN answers: `answer_url` when set, else `authorize_url`.
+    answer: String,
 }
 
-const REDIRECT_RULE: &str =
-    "config must be {\"subject\": text, \"group\"?: text, \"capture_to\": absolute directory}";
+const REDIRECT_RULE: &str = "config must be {\"subject\": text, \"group\"?: text, \"capture_to\": absolute directory, \"authorize_url\"?: text, \"answer_url\"?: text}";
 
 fn read_redirect(config: &[u8]) -> Result<RefLoginRedirect, Fail> {
     let mut bag = bag(config, REDIRECT_RULE)?;
@@ -154,19 +156,24 @@ fn read_redirect(config: &[u8]) -> Result<RefLoginRedirect, Fail> {
     ) else {
         return Err(Fail::refused_because(R_CONFIG, REDIRECT_RULE));
     };
-    if subject.is_empty() || group.as_deref() == Some("") || !bag.is_empty() {
+    let authorize_url = bag
+        .remove("authorize_url")
+        .unwrap_or_else(|| AUTHORIZE_URL.to_owned());
+    let answer = bag.remove("answer_url").unwrap_or(authorize_url);
+    if subject.is_empty() || group.as_deref() == Some("") || answer.is_empty() || !bag.is_empty() {
         return Err(Fail::refused_because(R_CONFIG, REDIRECT_RULE));
     }
     Ok(RefLoginRedirect {
         subject,
         group,
         capture_to: capture_dir(capture_to, REDIRECT_RULE)?,
+        answer,
     })
 }
 
 impl RefLoginRedirect {
     /// BEGIN: the authorize URL carrying core's state key and nonce, and the STATE bound to that state key.
-    fn begin(inputs: &Inputs<'_>) -> Result<Reply, Fail> {
+    fn begin(&self, inputs: &Inputs<'_>) -> Result<Reply, Fail> {
         let (Some(state_key), Some(nonce)) = (inputs.state_key, inputs.nonce) else {
             return Err(Fail::refused_because(
                 R_INVALID,
@@ -182,7 +189,7 @@ impl RefLoginRedirect {
         let mut reply = Reply::new();
         reply.put_text(
             auth_tag::REDIRECT,
-            &format!("{AUTHORIZE_URL}?state={state_key}&nonce={nonce}"),
+            &format!("{}?state={state_key}&nonce={nonce}", self.answer),
         )?;
         reply.put(
             auth_tag::STATE,
@@ -255,7 +262,7 @@ impl Auth for RefLoginRedirect {
                 return Err(Fail::unsupported());
             }
             match step {
-                auth::LOGIN_BEGIN => Self::begin(&inputs),
+                auth::LOGIN_BEGIN => self.begin(&inputs),
                 auth::LOGIN_COMPLETE => self.complete(&inputs),
                 _ => Err(Fail::unsupported()),
             }
