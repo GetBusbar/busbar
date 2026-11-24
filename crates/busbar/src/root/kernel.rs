@@ -490,13 +490,25 @@ impl RootHistory {
         } else {
             None
         };
+        // A cell naming no unit of its lane is refused before anything is sealed.
+        if let Some(cell) = current
+            .current()
+            .sole_entry_over(correction.effective_from, correction.effective_until)
+            .and_then(|base| unknown_unit(base.rate_card(), &correction.cells))
+        {
+            return Err(AmendRefused::UnknownUnit {
+                lane: cell.lane.clone(),
+                class: cell.class.clone(),
+            });
+        }
         // The sealed draft expands a sum the correction names through the members the stored
-        // entry recorded (the members `cells_onto` splits it by), so the card sealed is the card
-        // the history prices; with no store, through the installed sums.
-        let members = match &store_base {
-            Some(original) => sum_members_of(&original.card),
-            None => installed_sum_members(&correction.cells),
-        };
+        // entry recorded, or the installed sums for one it does not price (the members
+        // `cells_onto` applies), so the card sealed is the card the history prices; with no store,
+        // through the installed sums.
+        let members = amendment_members(
+            store_base.as_ref().map(|original| &original.card),
+            &correction.cells,
+        );
         let (base, draft) = correction
             .draft_through(current.current(), &members)
             .ok_or(AmendRefused::NoSolePriceTable)?;
@@ -553,6 +565,23 @@ impl RootHistory {
         let seq = next.append(draft);
         self.history.store(Some(Arc::new(next)));
         Ok(seq)
+    }
+
+    /// The members the amendment entry `key` expanded each sum `cells` name through when it was
+    /// applied ([`amendment_members`]): its base entry's, the stored card it amended; with no store
+    /// (or an entry that names no base), the installed sums, as a store-less amendment expands
+    /// them. Judging whether a correction is already applied by these is judging it by the rule
+    /// the amendment applied.
+    #[must_use]
+    pub(crate) fn applied_members(
+        &self,
+        key: busbar_kernel_ledger::cost::EntryKey,
+        cells: &[(busbar_kernel_ledger::cost::LaneClass, u64)],
+    ) -> busbar_kernel::config::card::SumMembers {
+        let base = self
+            .rate_card_store()
+            .and_then(|store| store.entry(&store.entry(&key)?.base?));
+        amendment_members(base.as_ref().map(|base| &base.card), cells)
     }
 
     #[must_use]
@@ -945,6 +974,73 @@ pub(crate) fn installed_sum_members(
         .collect()
 }
 
+/// The members an amendment of `card` with `cells` expands each sum it meets through, by rate card
+/// key, then by sum: the card's own ([`sum_members_of`]: recorded, else the installed expansion of
+/// the units it prices), and, for a cell naming a sum the plane declares that the lane's entry does
+/// not price, the members the installed sums give it now ([`installed_sum_members`]), exactly as a
+/// configured card pricing that sum is recorded. A unit the entry already prices keeps the meaning
+/// the entry gave it (a recorded sum's members, or a class priced as written). `None`: a
+/// store-less history's card, priced in classes, so only the installed expansion applies.
+pub(crate) fn amendment_members(
+    card: Option<&busbar_kernel::config::card::RateCardFields>,
+    cells: &[(busbar_kernel_ledger::cost::LaneClass, u64)],
+) -> busbar_kernel::config::card::SumMembers {
+    let mut members = card.map(sum_members_of).unwrap_or_default();
+    let composed = card.and_then(busbar_kernel::config::card::RateCardFields::composed);
+    for (lane, sums) in installed_sum_members(cells) {
+        let entry = composed.as_ref().and_then(|lanes| lanes.get(&lane));
+        for (sum, classes) in sums {
+            if entry.is_some_and(|entry| entry.units.contains_key(&sum)) {
+                continue;
+            }
+            members
+                .entry(lane.clone())
+                .or_default()
+                .entry(sum)
+                .or_insert(classes);
+        }
+    }
+    members
+}
+
+/// The first cell of `cells` naming a unit that is no unit of its lane over `base` (the rate card
+/// in force over the correction's window): neither a class `base` names on that lane (priced, or
+/// configured at a rate it cannot hold), nor a billable class the lane's plane declares, nor a sum
+/// the lane's plane declares. A configured rate card naming such a unit is refused (config
+/// validation: "configures unit(s) ... not declared by this plane"); a correction writing one would
+/// price a name no usage is ledgered under. A measurement lane's classes are open (only an
+/// amendment sets them), so it is never judged here.
+pub(crate) fn unknown_unit<'c>(
+    base: &busbar_kernel_ledger::cost::RateCard,
+    cells: &'c [(busbar_kernel_ledger::cost::LaneClass, u64)],
+) -> Option<&'c busbar_kernel_ledger::cost::LaneClass> {
+    use busbar_kernel_ledger::cost::{split_measurement_lane, split_plane_lane, ClassPrice};
+    cells.iter().map(|(cell, _)| cell).find(|cell| {
+        if split_measurement_lane(&cell.lane).is_some() {
+            return false;
+        }
+        let named = !matches!(
+            base.lane_pricing(&cell.lane).class_price(&cell.class),
+            ClassPrice::Unpriced
+        ) || {
+            let (card, lane) = base.plane_lane(&cell.lane);
+            card.refused_cells()
+                .iter()
+                .any(|refused| refused.lane == lane && refused.class == cell.class)
+        };
+        let (plane, _) = split_plane_lane(&cell.lane);
+        let declared = busbar_kernel::plane_driver::registry::plane_decls()
+            .iter()
+            .map(|decl| &decl.declaration)
+            .filter(|d| d.key == plane || (d.fallback && plane.is_empty()))
+            .any(|d| d.billable_classes.iter().any(|c| c.class == cell.class));
+        let sum = busbar_kernel::governance::units::declared_sums()
+            .iter()
+            .any(|sum| *sum.name == *cell.class && sum.owns(&cell.lane));
+        !(named || declared || sum)
+    })
+}
+
 /// A correction's cells as cells of a card priced in classes (the history's in-memory card): a
 /// cell naming a sum of `members` sets each of the sum's member classes to its rate, except a
 /// member the correction also names on that lane, whose explicit rate wins; every other cell is
@@ -983,7 +1079,7 @@ pub(crate) fn class_cells(
 /// rate in its lane's entry (or its measurement's rates), so the lane's other units keep their
 /// stored prices.
 ///
-/// A cell naming ONE MEMBER CLASS of a sum the lane's entry prices ([`sum_members_of`]: the
+/// A cell naming ONE MEMBER CLASS of a sum the lane's entry prices ([`amendment_members`]: the
 /// entry's recorded members, or the installed expansion for a card that records none) corrects
 /// that class alone: the sum key leaves the entry (and the card's recorded members for that lane),
 /// every other member is written under its own key at the sum's rate, and the amended class at
@@ -991,7 +1087,15 @@ pub(crate) fn class_cells(
 /// later. A cell naming the sum itself sets the sum's rate. A correction naming both a sum and
 /// one of its members is applied sum cells first, whatever its order: the member's explicit rate
 /// wins for that member and the sum's (new) rate applies to every other member, each under its
-/// own key. [`class_cells`] is the same rule over a card priced in classes.
+/// own key.
+///
+/// A cell naming a sum the lane's plane declares that the entry does NOT price
+/// ([`amendment_members`]) prices the sum: the entry writes the sum key, recorded with the
+/// members the installed sums give it now, as a configured card pricing the sum is recorded. If
+/// the entry prices one of its members explicitly, the sum key would price that member twice,
+/// so the sum is written through its members instead, every member at the sum's rate (the
+/// amendment is the newer statement), a member the same correction names at its own.
+/// [`class_cells`] is the same rule over a card priced in classes.
 pub(crate) fn cells_onto(
     card: &mut busbar_kernel::config::card::RateCardFields,
     cells: &[(busbar_kernel_ledger::cost::LaneClass, u64)],
@@ -999,7 +1103,7 @@ pub(crate) fn cells_onto(
     use busbar_kernel_ledger::cost::{split_measurement_lane, split_plane_lane, UnitRate};
     use std::collections::BTreeMap;
 
-    let members = sum_members_of(card);
+    let members = amendment_members(Some(card), cells);
     let names_sum = |cell: &busbar_kernel_ledger::cost::LaneClass| {
         members
             .get(&cell.lane)
@@ -1010,6 +1114,7 @@ pub(crate) fn cells_onto(
         .filter(|(cell, _)| names_sum(cell))
         .chain(cells.iter().filter(|(cell, _)| !names_sum(cell)));
     let mut split: Vec<(String, String)> = Vec::new();
+    let mut priced: Vec<(String, String, Vec<String>)> = Vec::new();
     for (cell, nanos) in ordered {
         if let Some((kind, namespace)) = split_measurement_lane(&cell.lane) {
             card.plugin_rate_cards
@@ -1027,6 +1132,35 @@ pub(crate) fn cells_onto(
             card.plane_rate_cards.entry(plane.to_string()).or_default()
         };
         let entry = target.entry(lane.to_string()).or_default();
+        let rate = UnitRate::from_nanos(*nanos);
+        if let Some(classes) = members
+            .get(&cell.lane)
+            .and_then(|sums| sums.get(&cell.class))
+        {
+            // A cell naming a sum. When the entry prices it, the cell sets the sum's rate (below).
+            let unpriced = !entry.units.contains_key(&cell.class);
+            if unpriced && classes.iter().any(|class| entry.units.contains_key(class)) {
+                // A declared sum the entry does not price, over an entry pricing one of its members
+                // explicitly. The sum key beside that member would price the member twice, the
+                // card configuration validation refuses ("price a sum or its member classes,
+                // never both"), so the sum is written through its members. The amendment is the
+                // newer statement about the sum: every member takes its rate, an explicitly priced
+                // one included (as any amended cell replaces the rate the entry held); a member
+                // this correction also names takes its own after (member cells apply last).
+                for class in classes {
+                    entry.units.insert(class.clone(), rate);
+                }
+                continue;
+            }
+            if unpriced {
+                // A declared sum the entry does not price, and none of its members: the entry
+                // prices the sum, recorded with the members the installed sums give it now, as a
+                // configured card pricing the sum is recorded.
+                priced.push((cell.lane.clone(), cell.class.clone(), classes.clone()));
+            }
+            entry.units.insert(cell.class.clone(), rate);
+            continue;
+        }
         if let Some(sums) = members.get(&cell.lane) {
             for (sum, classes) in sums {
                 if *sum == cell.class || !classes.contains(&cell.class) {
@@ -1042,14 +1176,17 @@ pub(crate) fn cells_onto(
                 split.push((cell.lane.clone(), sum.clone()));
             }
         }
-        entry
-            .units
-            .insert(cell.class.clone(), UnitRate::from_nanos(*nanos));
+        entry.units.insert(cell.class.clone(), rate);
     }
-    // A split sum is no longer priced on its lane, so the entry records no members for it. A card
-    // that recorded sums keeps its record (possibly empty: "recorded, none"), so a sum installed
-    // later under one of its unit names never re-prices the amended entry.
+    // A sum the amendment newly prices is recorded with its members (a card that records nothing
+    // records every sum it prices as it enters the history, `with_sums_recorded`, these members
+    // included). A split sum is no longer priced on its lane, so the entry records no members for
+    // it. A card that recorded sums keeps its record (possibly empty: "recorded, none"), so a sum
+    // installed later under one of its unit names never re-prices the amended entry.
     if let Some(recorded) = card.sums.as_mut() {
+        for (lane, sum, classes) in priced {
+            recorded.entry(lane).or_default().insert(sum, classes);
+        }
         for (lane, sum) in split {
             if let Some(sums) = recorded.get_mut(&lane) {
                 sums.remove(&sum);
@@ -1270,7 +1407,7 @@ impl Correction {
         &self,
         view: busbar_kernel_ledger::cost::HistoryView<'_>,
     ) -> Option<(CorrectionBase, busbar_kernel_ledger::cost::PriceEntryDraft)> {
-        self.draft_through(view, &installed_sum_members(&self.cells))
+        self.draft_through(view, &amendment_members(None, &self.cells))
     }
 
     /// This correction's entry over the sole rate card of its window, a card priced in classes: a
@@ -1519,6 +1656,14 @@ pub enum AmendRefused<E> {
     /// The store-kept history refused the entry (a pending entry, a far-future head, an open-ended
     /// amend, or the store's first-attempt refusal).
     Store(String),
+    /// A cell names a unit that is no unit of its lane ([`unknown_unit`]): neither a class the
+    /// rate card over the window names there, nor a class or sum the lane's plane declares.
+    UnknownUnit {
+        /// The cell's rate card key.
+        lane: String,
+        /// The unit it names.
+        class: String,
+    },
 }
 
 #[cfg(test)]
