@@ -273,8 +273,6 @@ pub const PLUGIN_INSPECT_CAP_REFUSALS_TOTAL: &str = "busbar_plugin_inspect_cap_r
 /// How long the one plugin inspection slot has been held, in seconds (0 when free; DES-443 r3).
 pub const PLUGIN_INSPECT_SLOT_HELD_SECONDS: &str = "busbar_plugin_inspect_slot_held_seconds";
 
-pub const JOURNAL_QUARANTINED_TOTAL: &str = "busbar_journal_quarantined_total";
-
 /// Usage or metering operations of a permanently retired writer that boot adoption held for an
 /// operator instead of posting: the ledger receipt is absent and every ledger cell the operation
 /// writes already holds a row (RESOLVE-EVIDENCE; no labels).
