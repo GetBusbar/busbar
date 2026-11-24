@@ -56,15 +56,17 @@ impl PortDriver {
         let mounted = route_index(&routes);
         let spans = bind_spans(&*port, &mounted);
         let declared = Arc::from(port.usage_classes());
+        let audit: Arc<dyn crate::plane_driver::AuditSink> = Arc::new(CoreAudit);
         let stated = Arc::new(crate::plane_driver::stated_audit::StatedAudits::new(
             Arc::clone(caller.namespace()),
+            Arc::clone(&audit),
         ));
         Ok(Self {
             port,
             services,
             caller,
             refusals,
-            audit: Arc::new(CoreAudit),
+            audit,
             stated,
             routes,
             mounted,
