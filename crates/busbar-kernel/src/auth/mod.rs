@@ -2743,6 +2743,10 @@ pub(crate) mod signed_instance;
 mod tests;
 
 #[cfg(test)]
+#[path = "tests/open_provider_tests.rs"]
+mod open_provider_tests;
+
+#[cfg(test)]
 #[path = "tests/plugin_chain_tests.rs"]
 mod plugin_chain_tests;
 
