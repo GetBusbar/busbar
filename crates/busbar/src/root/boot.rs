@@ -1668,6 +1668,11 @@ impl BookPreparation {
     ) -> Result<super::durability::NodeBook, String> {
         use busbar_kernel::persistence::journal::{BufferBudget, RuntimeJournal};
         let host = super::durability::host_identity();
+        // NODE-IDENTITY-STABLE: the stable node identity is decided before the incarnation is
+        // taken, so an identity file that does not read refuses the boot before any node row is
+        // written, and the incarnation's commit records and claims it.
+        let (stable, stable_source) = busbar_kernel::persistence::node_identity::at_boot()?;
+        self.identity.declare_stable(stable.clone())?;
         self.taken = Some(super::durability::take_node(&self.identity, &host).await?);
         self.node_lease = self.taken.as_mut().unwrap().lease.take().map(Arc::new);
         if self.lease_watch.is_some() && self.node_lease.is_none() {
@@ -1689,7 +1694,11 @@ impl BookPreparation {
         let deployment_id = self.identity.keep_deployment_id().await?;
         busbar_kernel::persistence::boot_identity::publish_live(
             self.identity.clone(),
-            node,
+            busbar_kernel::persistence::node_identity::NodeIdentity {
+                stable,
+                source: stable_source,
+                incarnation: node,
+            },
             deployment_id,
         );
         // ADMIN-API-1.6 17: the node announces itself in the audit feed, naming the explicit open

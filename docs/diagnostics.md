@@ -184,6 +184,28 @@ The durability journal refuses to stage spend (the store's in-flight queue is ex
 
 **What to do:** Check the store's latency and availability; readiness returns once the journal stages again.
 
+<a id="node-identity-unreadable"></a>
+### BUSBAR-1017 — The node's persisted identity does not read (boot refuses to start)
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `node-identity-unreadable`
+
+The node keeps its stable identity in the file `node-identity` in its data directory (`BUSBAR_DATA_DIR`), written at its first boot and read at every later one; the audit chain follows that identity across restarts. The file exists but is not one this build wrote (wrong size, wrong header or a failed check), cannot be read, or could not be written at the first boot. Minting a new identity in its place would start a second chain for the same node and hide where the first one ended, so the boot REFUSES to start. The file is left as found.
+
+**What to do:** Restore the file from the node's backup and restart. If the node's identity is truly lost, delete the file to start this node as a new node: its earlier audit chain then ends where it ended and is not continued. A file that could not be written points at the data directory's permissions or disk. This is a deliberate boot refusal, not a crash.
+
+<a id="node-identity-forked"></a>
+### BUSBAR-1018 — Another live process already runs as this node (boot refuses to start)
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `node-identity-forked`
+
+At boot each process claims its stable node identity in the Store, in the same commit that allocates its incarnation. The claim is held by another incarnation of the same identity that has not stopped and whose lease is unexpired: two processes are running as one node, which would fork its audit chain, so this boot REFUSES to start. The usual cause is a copied data directory (`BUSBAR_DATA_DIR`), such as a cloned volume or image that carries the `node-identity` file. A process of this node that crashed holds its claim until its lease runs out (9 seconds).
+
+**What to do:** Give every node its own data directory: on a cloned volume, delete the copied `node-identity` file so this node mints its own identity. If the previous process of this node has just crashed, restart after its lease runs out. This is a deliberate boot refusal, not a crash.
+
 ## 2xxx — Audit chain
 
 <a id="audit-chain-verify-failed"></a>
