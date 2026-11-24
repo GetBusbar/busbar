@@ -610,6 +610,9 @@ fn output_gate_items() {
 #[test]
 fn the_request_cap_numbers_are_retired_and_never_reused() {
     assert!(plane::RETIRED_VALUES.contains(&("W_MAX_TOKENS", 0x103)));
+    // 0x100 was W_MODEL (the member a request names is W_MEMBER 0x106): reserved, never reused.
+    assert!(plane::RETIRED_VALUES.contains(&("W_MODEL", 0x100)));
+    assert_ne!(plane::W_MEMBER, 0x100);
     assert!(crate::fail::fact::RETIRED_VALUES.contains(&("PJ_MAX_TOKENS", 0x16)));
     for live in [
         plane::W_STREAM,
