@@ -352,3 +352,76 @@ fn a_full_gate_counts_new_subjects_in_one_bucket_never_unlimited() {
         "the other forty-nine are counted in it"
     );
 }
+
+/// CODES-C4 (designer 2A, 14:55 point 1): a spent budget counts a key's refusal WITHOUT moving
+/// that key's latch into the current window, so a flood of other subjects cannot buy a delay of
+/// the row about the key under attack: once the budget returns, the key's next refusal writes its
+/// row, carrying the count.
+#[test]
+fn an_attacked_keys_row_is_not_delayed_by_a_flood_of_other_subjects() {
+    let mut g = AuditGate::default();
+    let window = 900;
+    let start = T0 - T0 % window + window;
+    assert!(
+        g.admit("auth.login_throttled", "fp:b", window, start - 60)
+            .record,
+        "the key's row in the window before"
+    );
+    for n in 0..60 {
+        assert!(
+            g.admit(
+                "auth.login_throttled",
+                &format!("fp:flood-{n}"),
+                window,
+                start
+            )
+            .record
+        );
+    }
+    assert!(
+        !g.admit("auth.login_throttled", "fp:b", window, start)
+            .record,
+        "the budget is spent: counted, no row"
+    );
+    let next = g.admit("auth.login_throttled", "fp:b", window, start + 60);
+    assert!(next.record, "the budget returned: the key's row is written");
+    assert_eq!(next.carried, 1, "carrying the refusal the budget held back");
+}
+
+/// CODES-C4 (designer 2A, 14:55 point 2): a latch never owns an unbounded subject. A subject longer
+/// than 256 bytes is counted on its action's subject-less latch (never truncated into a key), so
+/// 65,536 long subjects hold bounded bytes.
+#[test]
+fn long_subjects_hold_bounded_bytes() {
+    let mut g = AuditGate::default();
+    let window = 1 << 40;
+    let start = T0 - T0 % 60;
+    let long = "x".repeat(1_000);
+    for n in 0..MAX_TRACKED as u64 {
+        g.admit(
+            "auth.login_failed",
+            &format!("{long}{n}"),
+            window,
+            start + n * 60,
+        );
+    }
+    assert_eq!(
+        g.latched, 1,
+        "every long subject shares the subject-less latch"
+    );
+    assert!(
+        g.latches
+            .values()
+            .flat_map(|subjects| subjects.keys())
+            .all(|subject| subject.len() <= 256),
+        "no latch owns a subject past 256 bytes"
+    );
+    assert!(
+        g.take_owed(u64::MAX).keys.contains(&(
+            "auth.login_failed".to_string(),
+            String::new(),
+            MAX_TRACKED as u64 - 1
+        )),
+        "the other long subjects are counted, never dropped"
+    );
+}
