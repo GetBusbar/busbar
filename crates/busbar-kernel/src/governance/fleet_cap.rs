@@ -321,7 +321,9 @@ impl GovState {
 
     /// Carry the existing claim lock through the synchronous admission. Dropping the guard
     /// after admission (or cancellation) lets the next request prepare against the new usage.
-    pub(crate) async fn prepare_fleet_admission(
+    /// Public for the stdio line admission (root `serve_lines`), which admits outside a
+    /// `RequestAllocation` and must hold the same lock through its own `try_admit`.
+    pub async fn prepare_fleet_admission(
         &self,
         cost: &crate::cost::CostBasis,
         key: &busbar_contract::records::VirtualKey,
