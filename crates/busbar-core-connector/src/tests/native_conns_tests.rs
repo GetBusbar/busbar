@@ -1204,6 +1204,101 @@ mod pool_posture_and_joins {
         c.close(OWNER, follower).unwrap();
         c.close(OWNER, leader).unwrap();
     }
+
+    /// `f` run while every lock a cold-path writer of the need registry takes is held: what a declaration, an
+    /// owner's authority or plaintext grant, a retirement or a reuse-posture change holds while another core opens
+    /// (the declarations, the native needs, the owners' grants and the posture). The table's own need set, private to
+    /// the contract's slab, is not reachable from here: its insert is the table's work, not the registry's.
+    fn with_the_need_registry_held<R>(c: &Connector, f: impl FnOnce() -> R) -> R {
+        let declared = c.declared.lock().unwrap();
+        let native = c.native_needs.lock().unwrap();
+        let plaintext = c.plaintext_owners.lock().unwrap();
+        let posture = c.reuse_sets.posture.write().unwrap();
+        let answer = f();
+        drop((declared, native, plaintext, posture));
+        answer
+    }
+
+    /// HOT PATH, NO SHARED LOCK (GROWTH-CORE-CONNECTOR rank 2; the shipped promise "nothing on the request takes a
+    /// lock another core holds"): an open reads its need's declaration, its timeout, the owner's authority and
+    /// plaintext grants and the reuse posture from one snapshot, and a close parks its line under that posture, so a
+    /// cold-path writer of the need registry on another core holding every lock it takes holds neither up. The open is
+    /// still judged as before: lent the line its key kept (on the core that kept it), by the owner's own plaintext
+    /// grant.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_and_its_close_wait_on_no_lock_the_need_registrys_writer_holds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let c = Arc::new(pooled(POSTURE, &[OWNER]));
+        DeclaredConns::accept_plaintext(&*c, OWNER);
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let on_one_core = Arc::clone(&c);
+        // One thread (one core's shard) opens, lands and answers the first exchange, then closes it and opens again:
+        // the kept line is lent only on the core that kept it.
+        let job = tokio::task::spawn_blocking(move || {
+            let c = on_one_core;
+            let target = format!("http://{addr}/v1");
+            let first = c.open(OWNER, NEED, &desc(&target)).expect("opens");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match DeclaredConns::landed(&*c, OWNER, first, NO_TICKET) {
+                    Err(ConnError::Pending) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    landed => {
+                        landed.expect("the dial lands");
+                        break;
+                    }
+                }
+            }
+            {
+                let (_, held) = c.slab.get(OWNER, first).expect("held");
+                let native = held.native.as_ref().expect("a native entry");
+                let mut exchange = native.begin(Waker::noop()).expect("the exchange is in");
+                exchange.ended = true;
+                native.end(exchange);
+            }
+            ready_tx.send(()).expect("ready");
+            go_rx.recv().expect("go");
+            let closed = c.close(OWNER, first);
+            // Plaintext by the owner's grant alone: the opener states none.
+            let next = c.open(
+                OWNER,
+                NEED,
+                &OpenDesc {
+                    plaintext_accepted: false,
+                    ..desc(&target)
+                },
+            );
+            let kept = next.as_ref().ok().map(|next| lent(&c, OWNER, *next));
+            let _ = done_tx.send((closed, next, kept));
+        });
+        ready_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the first exchange is answered");
+        let (_far, _) = listener.accept().unwrap();
+
+        let answered = with_the_need_registry_held(&c, || {
+            go_tx.send(()).expect("go");
+            done_rx.recv_timeout(Duration::from_secs(10))
+        });
+        let (closed, next, kept) = answered.expect(
+            "the close and the open answer while the need registry's writer holds its locks: they take none of them",
+        );
+        job.await.expect("the job ends");
+        closed.expect("the answered line is closed into the idle set");
+        let next = next.expect("the open is admitted by the snapshot as by the registry");
+        assert_eq!(kept, Some(true), "the next open is lent the kept line");
+        assert_eq!(
+            accepted(&listener, Duration::from_millis(200)),
+            0,
+            "nothing new was dialled"
+        );
+        c.close(OWNER, next).unwrap();
+    }
 }
 
 /// A need whose declaration is refused is not served: a re-declaration refused (here: a target carrying a userinfo)

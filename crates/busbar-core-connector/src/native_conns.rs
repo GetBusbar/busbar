@@ -1206,6 +1206,8 @@ impl super::Connector {
         owner: super::InstanceId,
         need: super::NeedId,
     ) -> Option<Arc<NativeNeed>> {
+        // A lock every core contends for: counted as shared work.
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         self.native_needs
             .lock()
             .expect("native needs")
@@ -1236,6 +1238,8 @@ impl super::Connector {
     ) -> Result<HeldAnchors, ConnError> {
         let own = (!member.is_empty())
             .then(|| {
+                // The anchor books are process-wide locks (GROWTH rank 3 folds them): each take is counted.
+                busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
                 self.member_anchored
                     .lock()
                     .expect("anchors")
@@ -1255,8 +1259,10 @@ impl super::Connector {
             Some(sealed) => (sealed, authority),
             None => {
                 let at = (caller, need, authority);
+                busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
                 let anchored = self.anchored.lock().expect("anchors");
                 let own = anchored.get(&at);
+                busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
                 let anchors = match self.registered.lock().expect("anchors").get(&at) {
                     Some(registered) => registered.held(own)?,
                     None => own.cloned(),
@@ -1382,6 +1388,10 @@ impl super::Connector {
             return Err(ConnError::Refused);
         }
         let reach = !desc.member.is_empty()
+            && {
+                busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
+                true
+            }
             && self
                 .reaching
                 .lock()

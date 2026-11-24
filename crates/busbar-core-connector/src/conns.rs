@@ -955,6 +955,8 @@ impl Connector {
     /// Whether the host registered `owner`'s core-held plaintext acceptance
     /// ([`DeclaredConns::accept_plaintext`]).
     fn owner_accepts_plaintext(&self, owner: InstanceId) -> bool {
+        // A lock every core contends for: counted as shared work.
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         self.plaintext_owners
             .lock()
             .expect("plaintext owners")
@@ -1408,6 +1410,7 @@ impl DeclaredConns for Connector {
     }
 
     fn declared(&self, owner: InstanceId, need: NeedId) -> Option<Result<(), ConnError>> {
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         let declared = self.declared.lock().expect("declared needs");
         declared.get(&(owner, need)).map(|(_, answer, _)| *answer)
     }
@@ -1451,6 +1454,7 @@ impl DeclaredConns for Connector {
     }
 
     fn refusal(&self, owner: InstanceId, need: NeedId) -> Option<NeedRefusal> {
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         let declared = self.declared.lock().expect("declared needs");
         declared
             .get(&(owner, need))
@@ -1478,6 +1482,7 @@ impl Connector {
     ) -> Result<ConnId, ConnError> {
         let mut why = None;
         let opened = self.open_timed_reasoned(caller, need, desc, how, head, &mut why);
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         if let Some(held) = self
             .declared
             .lock()
@@ -1500,6 +1505,7 @@ impl Connector {
     ) -> Result<ConnId, ConnError> {
         let started = crate::clock::now();
         self.slab.check_need(caller, need)?;
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         let declared_timeout_ms = self
             .declared
             .lock()
@@ -1818,3 +1824,7 @@ pub(crate) mod support;
 #[cfg(test)]
 #[path = "tests/waiter_order_tests.rs"]
 mod waiter_order_tests;
+
+#[cfg(test)]
+#[path = "tests/need_book_tests.rs"]
+mod need_book_tests;

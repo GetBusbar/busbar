@@ -236,6 +236,8 @@ impl ReuseSets {
 
     /// The applied posture, copied before any connection or plugin is driven.
     pub(crate) fn posture(&self) -> ReusePosture {
+        // A lock every core contends for: counted as shared work.
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         *self.posture.read().expect("reuse posture")
     }
     /// The calling thread's shard: assigned on its first use and kept (1.5.5's `get`).
