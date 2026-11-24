@@ -942,3 +942,368 @@ async fn a_terminal_durable_before_the_crash_is_never_sealed_here_after_replay()
     );
     assert_not_sealed_here("after another pass");
 }
+
+// R0 (SETTLE-THROUGHPUT, designer ruling 2026-11-24): phase T restores a terminal operation's
+// receipt from ONE selection replay per flush batch, taken under the flushing lock before the
+// batch's first keep, instead of one full replay per operation. The tests below count
+// `replay_selections` on the test recovery sink and model the keep's head predicate there.
+
+/// Finish one metered, lane-less unit per id: one terminal metering operation each.
+fn r0_finish(
+    gov: &GovState,
+    cm: &CostBasis,
+    key: &VirtualKey,
+    now: u64,
+    ids: std::ops::RangeInclusive<u8>,
+    provider: &str,
+) {
+    for id in ids {
+        let grant = gov.try_admit(cm, key, "", now).expect("admitted");
+        let mut unit = laneless_unit(cm, key, now, id);
+        unit.metered = true;
+        unit.provider = Some(provider.into());
+        assert!(gov.finish_unit_checkpoint(unit));
+        drop(grant);
+    }
+}
+
+fn r0_replays(journal: &Journal) -> usize {
+    journal.replays.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The operations this sink was asked to keep, in order, with every revision asked for.
+fn r0_asked(journal: &Journal) -> Vec<([u8; 16], u64)> {
+    journal.persisted_ops.lock().unwrap().clone()
+}
+
+/// The operations whose Intent (revision 0) this sink was asked to keep, in first-asked order.
+fn r0_operations(journal: &Journal) -> Vec<[u8; 16]> {
+    let mut out = Vec::new();
+    for (operation, revision) in r0_asked(journal) {
+        if revision == 0 && !out.contains(&operation) {
+            out.push(operation);
+        }
+    }
+    out
+}
+
+/// Each operation's selected revisions in this sink (the recovery book's durable side).
+fn r0_selected_revisions(journal: &Journal, operation: [u8; 16]) -> Vec<u64> {
+    let mut revisions: Vec<u64> = journal
+        .selected
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|event| event.operation_id == operation)
+        .map(|event| event.revision)
+        .collect();
+    revisions.sort_unstable();
+    revisions
+}
+
+/// WHO: one flush batch of fresh terminal operations, over a recovery sink that already holds
+/// H settled chains.
+/// DOES: (R0 test 1) phase T reads the sink's selections exactly once per batch, whatever the
+/// number of fresh operations B and of existing heads H: 4 fresh over 0 heads, then 8 fresh over
+/// 4 heads, each one replay. Every unit still settles and is removed.
+/// WHY: one full replay per operation (every head walked and verified, three head scans) made a
+/// batch cost B x O(H) store round trips; settlement fell behind arrival and the custody cap
+/// tripped (SETTLE-THROUGHPUT).
+#[tokio::test]
+async fn r0_a_flush_batch_replays_the_recovery_selections_once_whatever_the_heads() {
+    let store = crate::real_store::core().await;
+    let journal = Arc::new(Journal::default());
+    let sink = crate::governance::unit_checkpoint_store::fixture::sink().await;
+    let cm = grouped_cost();
+    let key = key("vk_r0_once", Some("g"));
+    store.identity().put_key(&key).await.unwrap();
+    let now = crate::store::now();
+    let gov = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    attach(&gov, &journal, &sink).await;
+
+    let before = r0_replays(&journal);
+    r0_finish(&gov, &cm, &key, now, 0x81..=0x84, "r0-once");
+    gov.flush_unit_checkpoints().await.unwrap();
+    assert!(
+        sink.replay().await.unwrap().is_empty(),
+        "every unit is settled and removed"
+    );
+    assert_eq!(
+        r0_replays(&journal) - before,
+        1,
+        "B = 4 fresh operations over H = 0 heads: one selection replay for the batch"
+    );
+
+    // The first batch's settled chains stay in this sink: H = 4.
+    let before = r0_replays(&journal);
+    r0_finish(&gov, &cm, &key, now, 0x85..=0x8c, "r0-once");
+    gov.flush_unit_checkpoints().await.unwrap();
+    assert!(
+        sink.replay().await.unwrap().is_empty(),
+        "every unit is settled and removed"
+    );
+    assert_eq!(
+        r0_replays(&journal) - before,
+        1,
+        "B = 8 fresh operations over H = 4 heads: still one selection replay (cost per operation \
+         does not grow with H)"
+    );
+}
+
+/// WHO: a batch whose snapshot said "no selection" for an operation, and a second writer that
+/// selects a rival Intent of that operation after the snapshot and before the keep.
+/// DOES: (R0 test 2) the keep carries the head-Absent predicate and ends in ConditionConflict;
+/// the operation is never applied (no Applied or Settled is ever asked for), its unit stays in
+/// custody, and the operation then takes its own full per-operation read (a second replay).
+/// WHY: a stale batch snapshot must fail closed: the keep's predicate, not the snapshot, decides.
+#[tokio::test]
+async fn r0_a_head_moved_after_the_snapshot_conflicts_and_rereads_never_applies() {
+    let store = crate::real_store::core().await;
+    let journal = Arc::new(Journal::default());
+    let sink = crate::governance::unit_checkpoint_store::fixture::sink().await;
+    let cm = grouped_cost();
+    let key = key("vk_r0_rival", Some("g"));
+    store.identity().put_key(&key).await.unwrap();
+    let now = crate::store::now();
+    let gov = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    attach(&gov, &journal, &sink).await;
+    journal
+        .head_predicates
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    r0_finish(&gov, &cm, &key, now, 0x91..=0x91, "r0-rival");
+    journal
+        .rival_before_keep
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let before = r0_replays(&journal);
+    assert!(
+        gov.flush_unit_checkpoints().await.is_err(),
+        "the unit does not settle"
+    );
+    let operations = r0_operations(&journal);
+    assert_eq!(operations.len(), 1, "one terminal operation");
+    let operation = operations[0];
+    assert!(
+        r0_asked(&journal)
+            .iter()
+            .all(|(asked, revision)| *asked != operation || *revision == 0),
+        "the conflicted operation is never applied: no Applied or Settled is asked for"
+    );
+    assert_eq!(
+        sink.replay().await.unwrap().len(),
+        1,
+        "the unit stays in custody"
+    );
+    assert_eq!(
+        r0_replays(&journal) - before,
+        2,
+        "the batch snapshot, then the conflicted operation's own full read"
+    );
+}
+
+/// WHO: the budget flusher's tick pass and a drain pass started together over the same book.
+/// DOES: (R0 test 3) both passes return Ok, every unit is settled and removed, and each
+/// operation's Intent, Applied and Settled are each asked for exactly once: billed once.
+/// WHY: the batch snapshot lives inside one pass under the flushing lock; it is never shared
+/// across passes or flushers, so a second pass cannot drive an operation from the first one's
+/// snapshot.
+#[tokio::test]
+async fn r0_tick_and_drain_passes_in_parallel_bill_each_operation_once() {
+    let store = crate::real_store::core().await;
+    let journal = Arc::new(Journal::default());
+    let sink = crate::governance::unit_checkpoint_store::fixture::sink().await;
+    let cm = grouped_cost();
+    let key = key("vk_r0_parallel", Some("g"));
+    store.identity().put_key(&key).await.unwrap();
+    let now = crate::store::now();
+    let gov = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    attach(&gov, &journal, &sink).await;
+
+    r0_finish(&gov, &cm, &key, now, 0xa1..=0xa4, "r0-parallel");
+    let halt = || false;
+    let (tick, drain) = tokio::join!(
+        gov.flush_unit_checkpoints(),
+        gov.flush_unit_checkpoints_until(&halt)
+    );
+    tick.unwrap();
+    drain.unwrap();
+    assert!(
+        sink.replay().await.unwrap().is_empty(),
+        "every unit is settled and removed"
+    );
+    let operations = r0_operations(&journal);
+    assert_eq!(operations.len(), 4, "one terminal operation per unit");
+    let asked = r0_asked(&journal);
+    for operation in operations {
+        for revision in 0..=2u64 {
+            assert_eq!(
+                asked
+                    .iter()
+                    .filter(|(o, r)| *o == operation && *r == revision)
+                    .count(),
+                1,
+                "revision {revision} of each operation is kept exactly once"
+            );
+        }
+    }
+}
+
+/// WHO: a batch of two units where, between the snapshot and the keep, the first unit's
+/// operation turns out to be owned by another node.
+/// DOES: (R0 test 4) that operation is held exactly as today: its keep is refused, it is never
+/// applied, and its unit stays in custody over a second pass; the sibling unit settles in the
+/// same batch, applied once.
+/// WHY: the batch snapshot must not move a foreign (adoptable) operation onto this writer's
+/// send path; adoption stays the operator's and the replay's business.
+#[tokio::test]
+async fn r0_a_foreign_operation_inside_the_batch_is_held_as_today() {
+    let store = crate::real_store::core().await;
+    let journal = Arc::new(Journal::default());
+    let sink = crate::governance::unit_checkpoint_store::fixture::sink().await;
+    let cm = grouped_cost();
+    let key = key("vk_r0_foreign", Some("g"));
+    store.identity().put_key(&key).await.unwrap();
+    let now = crate::store::now();
+    let gov = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    attach(&gov, &journal, &sink).await;
+
+    r0_finish(&gov, &cm, &key, now, 0xb1..=0xb2, "r0-foreign");
+    journal
+        .foreign_before_keep
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        gov.flush_unit_checkpoints().await.is_err(),
+        "the foreign operation's unit does not settle"
+    );
+    let operations = r0_operations(&journal);
+    assert_eq!(operations.len(), 2, "one terminal operation per unit");
+    let (foreign, sibling) = (operations[0], operations[1]);
+    assert_eq!(
+        sink.replay().await.unwrap().len(),
+        1,
+        "the foreign operation's unit is held; its sibling settled"
+    );
+    assert_eq!(
+        r0_selected_revisions(&journal, sibling),
+        vec![0, 1, 2],
+        "the sibling is kept Intent, Applied, Settled"
+    );
+    assert!(
+        gov.flush_unit_checkpoints().await.is_err(),
+        "a second pass still holds it"
+    );
+    assert!(
+        r0_asked(&journal)
+            .iter()
+            .all(|(asked, revision)| *asked != foreign || *revision == 0),
+        "the foreign operation is never applied by this writer"
+    );
+    assert_eq!(sink.replay().await.unwrap().len(), 1, "still in custody");
+}
+
+/// WHO: a pass whose store is lost after the batch snapshot and before keep K (K = T, K1, K2).
+/// DOES: (R0 test 5) the failed keep writes nothing; later passes in the same process (each
+/// with its own fresh snapshot) settle every unit, and the durable books equal the no-crash
+/// run: each operation selected Intent, Applied and Settled once, every unit removed.
+/// WHY: a loss between the snapshot and the apply loses only RAM; the next pass re-reads.
+#[tokio::test]
+async fn r0_a_loss_after_the_snapshot_before_each_keep_settles_as_the_no_crash_run() {
+    for keep in 0..3usize {
+        let store = crate::real_store::core().await;
+        let journal = Arc::new(Journal::default());
+        let sink = crate::governance::unit_checkpoint_store::fixture::sink().await;
+        let cm = grouped_cost();
+        let key = key(&format!("vk_r0_loss_{keep}"), Some("g"));
+        store.identity().put_key(&key).await.unwrap();
+        let now = crate::store::now();
+        let gov = GovState::new_with_core(store.core(), None, None)
+            .await
+            .unwrap();
+        attach(&gov, &journal, &sink).await;
+
+        r0_finish(&gov, &cm, &key, now, 0xc1..=0xc2, "r0-loss");
+        let first = journal.batches.lock().unwrap().len();
+        *journal.fail_batch_at.lock().unwrap() = Some(first + keep);
+        let _ = gov.flush_unit_checkpoints().await;
+        for _ in 0..4 {
+            if sink.replay().await.unwrap().is_empty() {
+                break;
+            }
+            let _ = gov.flush_unit_checkpoints().await;
+        }
+        assert!(
+            sink.replay().await.unwrap().is_empty(),
+            "lost before keep {keep}: every unit settles and is removed"
+        );
+        let operations = r0_operations(&journal);
+        assert_eq!(
+            operations.len(),
+            2,
+            "lost before keep {keep}: two operations"
+        );
+        for operation in operations {
+            assert_eq!(
+                r0_selected_revisions(&journal, operation),
+                vec![0, 1, 2],
+                "lost before keep {keep}: the books equal the no-crash run"
+            );
+        }
+    }
+}
+
+/// WHO: a process restarted over units whose Intents were never kept (the T keep was lost),
+/// so every unit comes back as a recovered snapshot.
+/// DOES: (R0 condition 5) the restart path is unchanged: each recovered operation takes the
+/// full per-operation receipt restore (one replay each), never the batch snapshot. The count is
+/// the attach's own replay plus one per recovered operation.
+/// WHY: a recovered snapshot's operations may already have a selection or receipt from before
+/// the crash; R0 narrows only the live, sealed-here path.
+#[tokio::test]
+async fn r0_a_recovered_snapshot_takes_the_full_per_operation_restore() {
+    let store = crate::real_store::core().await;
+    let journal = Arc::new(Journal::default());
+    let sink = crate::governance::unit_checkpoint_store::fixture::sink().await;
+    let cm = grouped_cost();
+    let key = key("vk_r0_restart", Some("g"));
+    store.identity().put_key(&key).await.unwrap();
+    let now = crate::store::now();
+    let gov = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    attach(&gov, &journal, &sink).await;
+
+    r0_finish(&gov, &cm, &key, now, 0xd1..=0xd2, "r0-restart");
+    let first = journal.batches.lock().unwrap().len();
+    *journal.fail_batch_at.lock().unwrap() = Some(first);
+    let _ = gov.flush_unit_checkpoints().await;
+    assert_eq!(
+        sink.replay().await.unwrap().len(),
+        2,
+        "both units are durable with their sealed terminal"
+    );
+    drop(gov);
+    *journal.fail_batch_at.lock().unwrap() = None;
+
+    let restarted = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    let before = r0_replays(&journal);
+    restarted
+        .attach_recovery_sink(journal.clone())
+        .await
+        .unwrap();
+    let _ = restarted.attach_unit_checkpoint_sink(sink.clone()).await;
+    assert_eq!(
+        r0_replays(&journal) - before,
+        1 + 2,
+        "the attach's replay, then one full restore per recovered operation"
+    );
+}
