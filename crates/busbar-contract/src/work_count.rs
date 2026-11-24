@@ -53,6 +53,9 @@ pub enum Work {
     /// One TCP connect begun toward an upstream (every native dial and fallback goes through
     /// one `socket::connect`): a request that reuses a live connection counts none.
     UpstreamConnect,
+    /// One task spawned for a request on the request path (XRAY principle 7: a request never hops
+    /// tasks; 1.5.5 spawned one task per connection and none per request).
+    TaskSpawn,
 }
 
 #[cfg(feature = "test-support")]
@@ -76,6 +79,8 @@ static PLANE_ANSWERS: AtomicU64 = AtomicU64::new(0);
 static PLANE_ANSWER_WALKS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static UPSTREAM_CONNECTS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "test-support")]
+static TASK_SPAWNS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static ALLOCATION_SOURCE: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
 
@@ -112,6 +117,7 @@ pub fn tally(work: Work) {
             Work::PlaneAnswer => &PLANE_ANSWERS,
             Work::PlaneAnswerWalk => &PLANE_ANSWER_WALKS,
             Work::UpstreamConnect => &UPSTREAM_CONNECTS,
+            Work::TaskSpawn => &TASK_SPAWNS,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
@@ -200,6 +206,12 @@ impl Tally {
 #[cfg(feature = "test-support")]
 pub fn store_commits() -> u64 {
     STORE_COMMITS.load(Ordering::Relaxed)
+}
+
+/// Tasks spawned for requests on the request path so far, process-wide ([`Work::TaskSpawn`]).
+#[cfg(feature = "test-support")]
+pub fn task_spawns() -> u64 {
+    TASK_SPAWNS.load(Ordering::Relaxed)
 }
 
 /// A host section that must neither call into a plugin nor wait for the store, held open by a
