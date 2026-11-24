@@ -604,3 +604,72 @@ fn output_gate_items() {
         .contains(&hook::STAGE_OUTPUT)
     );
 }
+
+/// D-MEDIA-GENERIC-PATH (media sessions as a declared plane capability, PT2-MEDIA-SESSIONS): the route's
+/// media declaration, the stream head record core writes on a declared route's rendezvous streams, the
+/// flush and pacing words and the transport's describe items gating them, each the next free number of
+/// its range (D_UNIT_SUM holds 0x01C8; numbers are never renumbered once landed).
+#[test]
+fn media_session_words_take_free_numbers() {
+    use plane::tag as p;
+    assert_eq!(p::D_ROUTE_MEDIA, 0x01C9);
+    assert!(is_describe(p::D_ROUTE_MEDIA) && p::LIST.contains(&p::D_ROUTE_MEDIA));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_ROUTE_MEDIA));
+    assert_ne!(p::D_ROUTE_MEDIA, p::D_UNIT_SUM);
+    assert_eq!(core::mem::size_of::<plane::RouteMediaRec>(), 16);
+    assert_eq!((plane::MS_REMOTE, plane::MS_MIRROR_ONLY), (1, 2));
+
+    assert_eq!(p::STREAM_KIND, 0x017E);
+    assert!(is_call(p::STREAM_KIND) && p::LIST.contains(&p::STREAM_KIND));
+    assert!(!plane::RETIRED_TAGS.contains(&p::STREAM_KIND));
+    assert_eq!(core::mem::size_of::<plane::StreamKindRec>(), 8);
+    assert_eq!((plane::SK_MEDIA, plane::SK_CHANNEL), (1, 2));
+
+    assert_eq!((plane::MSG_FLUSH, plane::MSG_PACED), (16, 32));
+    let before = plane::MSG_TEXT | plane::MSG_BINARY | plane::MSG_FIN | plane::MSG_ASK;
+    assert_eq!(
+        before, 0b1111,
+        "the four older message bits keep their numbers"
+    );
+    assert_eq!((plane::MSG_FLUSH | plane::MSG_PACED) & before, 0);
+
+    assert_eq!((transport::E_FLUSH, transport::E_PACED), (512, 1024));
+    let pieces = transport::E_TOGETHER
+        | transport::E_RESET
+        | transport::E_REFUSE
+        | transport::E_CLOSE
+        | transport::E_CONSUMED
+        | transport::E_IDLE
+        | transport::E_REFUSE_HEAD_SENT;
+    assert_eq!((transport::E_FLUSH | transport::E_PACED) & pieces, 0);
+    use transport::tag as t;
+    check(
+        "transport",
+        t::LIST,
+        transport::RETIRED_TAGS,
+        &[
+            ("PATH_TARGET", t::PATH_TARGET, 0x011F),
+            ("PATH_PROVEN", t::PATH_PROVEN, 0x0120),
+        ],
+        &[
+            ("D_FLUSH", t::D_FLUSH, 0x0188),
+            ("D_PACED", t::D_PACED, 0x0189),
+        ],
+    );
+}
+
+/// D-MEDIA-GENERIC-PATH (G2): core names no connectivity-check protocol. The session's check credentials
+/// and the far end's candidate lines are retired (their numbers never reused); a far address is a
+/// PATH_TARGET core judges, and a path is proven by the session and accepted by core only on what it heard.
+#[test]
+fn the_check_protocol_items_are_retired() {
+    for gone in [0x0110_u16, 0x0111] {
+        assert!(
+            transport::RETIRED_TAGS.contains(&gone),
+            "{gone:#06x} is retired"
+        );
+        assert!(!transport::tag::LIST.contains(&gone));
+    }
+    assert_ne!(transport::tag::PATH_TARGET, transport::tag::PATH_BIND);
+    assert_ne!(transport::tag::PATH_PROVEN, transport::tag::PATH_REBIND);
+}

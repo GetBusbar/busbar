@@ -949,18 +949,14 @@ mod tests {
     use busbar_plugin_abi::host_side::scrub::FAIL_TEXT_SHOWN;
     use busbar_plugin_abi::records::Full;
     use busbar_plugin_abi::transport::{
-        CloseRec, IceTermsRec, PathReqRec, SecureRec, SendTo, StreamBody, StreamFlow, StreamHead,
-        StreamReset, WakeAt, E_BODY, FB_DATAGRAM, ROLE_DATAGRAM,
+        CloseRec, PathReqRec, SecureRec, SendTo, StreamBody, StreamFlow, StreamHead, StreamReset,
+        WakeAt, E_BODY, FB_DATAGRAM, ROLE_DATAGRAM,
     };
 
     fn answer(f: impl FnOnce(&mut Reply) -> Result<(), Full>) -> Reply {
         let mut out = Reply::new();
         f(&mut out).expect("the test answer fits");
         out
-    }
-
-    fn text_records(texts: &[&str]) -> Reply {
-        answer(|w| texts.iter().try_for_each(|s| w.put_text(generic::TEXT, s)))
     }
 
     /// One line per sink item, so a whole answer compares as one list.
@@ -1033,18 +1029,8 @@ mod tests {
                 peer_fingerprint,
             } => format!("secure {path} {role} {alg} len={}", peer_fingerprint.len()),
             TransportOut::Rendezvous(d) => format!("rendezvous {d}"),
-            TransportOut::IceTerms {
-                controlling,
-                local_ufrag,
-                local_pwd,
-                remote_ufrag,
-                remote_pwd,
-            } => format!(
-                "ice controlling={controlling} {local_ufrag} {} {remote_ufrag} {}",
-                String::from_utf8_lossy(local_pwd),
-                String::from_utf8_lossy(remote_pwd)
-            ),
-            TransportOut::IceCandidate(c) => format!("candidate {c}"),
+            TransportOut::PathTarget(a) => format!("target {a}"),
+            TransportOut::PathProven { path } => format!("proven {path}"),
             TransportOut::PathBind { path, from } => format!("bind {path} from={from:?}"),
         }
     }
@@ -1597,11 +1583,11 @@ mod tests {
         assert_eq!((got, items), (Err(GRAMMAR), 0));
     }
 
-    /// The datagram answers decode with their §8.7 rules: SECURE's tail is exactly its non-zero digest, ICE_TERMS
-    /// is exactly four TEXT, PATH_BIND has from = 0, SEND_TO knows only DG_SECURED.
+    /// The datagram answers decode with their §8.7 rules: SECURE's tail is exactly its non-zero digest,
+    /// PATH_TARGET is one address text, PATH_PROVEN and PATH_BIND have from = 0, SEND_TO knows only
+    /// DG_SECURED. D-MEDIA-GENERIC-PATH: the retired check-credential and candidate tags are unknown.
     #[test]
     fn datagram_answers_decode_with_their_rules() {
-        let terms = text_records(&["lu", "lp", "ru", ""]);
         let out = answer(|w| {
             w.put_pod_tail(
                 tag::SEND_TO,
@@ -1609,7 +1595,7 @@ mod tests {
                     path: 2,
                     flags: DG_SECURED,
                 },
-                b"srtp",
+                b"sealed",
             )?;
             let sec = SecureRec {
                 path: 2,
@@ -1618,15 +1604,8 @@ mod tests {
                 digest_len: 32,
             };
             w.put_pod_tail(tag::SECURE, &sec, &[0xAB; 32])?;
-            let ice = IceTermsRec {
-                flags: ICE_CONTROLLING,
-                _r: 0,
-            };
-            w.put_pod_tail(tag::ICE_TERMS, &ice, terms.as_bytes())?;
-            w.put_text(
-                tag::ICE_CANDIDATE,
-                "candidate:1 1 udp 1 192.0.2.1 4000 typ host",
-            )?;
+            w.put_text(tag::PATH_TARGET, "192.0.2.1:4000")?;
+            w.put_pod(tag::PATH_PROVEN, &PathReqRec { path: 2, from: 0 })?;
             w.put_text(tag::RENDEZVOUS, "v=0")?;
             w.put_pod(tag::PATH_BIND, &PathReqRec { path: 2, from: 0 })?;
             w.put_pod(tag::PATH_REBIND, &PathReqRec { path: 4, from: 2 })
@@ -1634,18 +1613,16 @@ mod tests {
         assert_eq!(
             run(&out, Call::Other).expect("a good answer"),
             [
-                "send 2 secured=true srtp",
+                "send 2 secured=true sealed",
                 "secure 2 1 1 len=32",
-                "ice controlling=true lu lp ru ",
-                "candidate candidate:1 1 udp 1 192.0.2.1 4000 typ host",
+                "target 192.0.2.1:4000",
+                "proven 2",
                 "rendezvous v=0",
                 "bind 2 from=None",
                 "bind 4 from=Some(2)",
             ]
         );
-        let three = text_records(&["lu", "lp", "ru"]);
-        let five = text_records(&["lu", "lp", "ru", "rp", "x"]);
-        let bad: [Reply; 6] = [
+        let bad: [Reply; 5] = [
             answer(|w| {
                 let sec = SecureRec {
                     path: 2,
@@ -1664,19 +1641,17 @@ mod tests {
                 };
                 w.put_pod_tail(tag::SECURE, &sec, &[0xAB; 31])
             }),
-            answer(|w| {
-                let ice = IceTermsRec { flags: 0, _r: 0 };
-                w.put_pod_tail(tag::ICE_TERMS, &ice, three.as_bytes())
-            }),
-            answer(|w| {
-                let ice = IceTermsRec { flags: 0, _r: 0 };
-                w.put_pod_tail(tag::ICE_TERMS, &ice, five.as_bytes())
-            }),
+            answer(|w| w.put_pod(tag::PATH_PROVEN, &PathReqRec { path: 2, from: 1 })),
             answer(|w| w.put_pod(tag::PATH_BIND, &PathReqRec { path: 2, from: 1 })),
             answer(|w| w.put_pod_tail(tag::SEND_TO, &SendTo { path: 2, flags: 2 }, b"x")),
         ];
         for (i, out) in bad.iter().enumerate() {
             assert_eq!(run(out, Call::Other), Err(GRAMMAR), "case {i}");
+        }
+        // The retired connectivity-check items are no answer of this kind any more.
+        for gone in [0x0110_u16, 0x0111] {
+            let out = answer(|w| w.put_text(gone, "x"));
+            assert_eq!(run(&out, Call::Other), Err(Bad::Tag(gone)), "{gone:#06x}");
         }
     }
 
