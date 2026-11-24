@@ -347,7 +347,7 @@ const MEASURED: u64 = 1_000;
 /// The admission gate (`AppHandle::admit_current`, once per request on every route class) takes
 /// no lock another core takes: around a decision that reads nothing shared, the shared-lock count
 /// (`Work::SharedLock`) it adds per request is 0, admitted or refused stale. (A real decision
-// adds what it reads: see the role-binding key table test below.) The counters are
+/// adds what it reads: see the role-binding key table test below.) The counters are
 /// process-wide, so the count runs alone in its own child.
 #[test]
 fn an_admission_takes_no_shared_lock() {
