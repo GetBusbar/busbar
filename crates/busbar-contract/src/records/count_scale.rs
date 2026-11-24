@@ -76,14 +76,14 @@ impl UsageLedger {
         let mut row = self.clone();
         let mut delta = delta.clone();
         // The private copies can be normalized in place. Only publish after the entire delta succeeds.
-        for model in &mut row.lanes {
-            model.normalize_scale6()?;
+        for lane in &mut row.lanes {
+            lane.normalize_scale6()?;
         }
-        for model in &mut delta.lanes {
-            model.normalize_scale6()?;
+        for lane in &mut delta.lanes {
+            lane.normalize_scale6()?;
         }
         for change in delta.lanes {
-            let position = row.lanes.iter().position(|model| model.lane == change.lane);
+            let position = row.lanes.iter().position(|lane| lane.lane == change.lane);
             let lane = match position {
                 Some(position) => &mut row.lanes[position],
                 None => {
@@ -113,7 +113,7 @@ impl UsageLedger {
 
     /// Normalize all lane rows atomically in memory; admission and fee counters are unscaled.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
-        if self.lanes.iter().all(|model| model.scale == COUNT_SCALE) {
+        if self.lanes.iter().all(|lane| lane.scale == COUNT_SCALE) {
             return self
                 .lanes
                 .iter_mut()
@@ -131,7 +131,7 @@ impl UsageLedger {
 impl UsageDelta {
     /// Normalize all signed lane rows atomically; request deltas remain whole numbers.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
-        if self.lanes.iter().all(|model| model.scale == COUNT_SCALE) {
+        if self.lanes.iter().all(|lane| lane.scale == COUNT_SCALE) {
             return Ok(());
         }
         let mut lanes = self.lanes.clone();
