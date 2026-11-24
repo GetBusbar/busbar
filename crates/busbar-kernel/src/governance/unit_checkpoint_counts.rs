@@ -289,6 +289,24 @@ impl GovState {
         )
     }
 
+    /// A host-measured unit's terminal counts, accrued in memory to its targets (UNWIRE of the
+    /// host measurement terminal, SW-B3): the accrual reports what it applied to the dark seam,
+    /// so the tail rides the batch. Refused whole on overflow; nothing is posted then.
+    pub(crate) fn accrue_measured_terminal(
+        &self,
+        snapshot: &UnitCheckpoint,
+    ) -> Result<(), CountError> {
+        self.accrue_lanes_targets(
+            &snapshot.targets,
+            &[(snapshot.lane.as_str(), &snapshot.units)],
+            snapshot.budget_era(),
+            snapshot.arrived,
+            false,
+            || Ok(()),
+            || {},
+        )
+    }
+
     /// A selected unit's counts, posted to its targets; `after_publish` runs once every cell is
     /// published, under every target's shard guard (its hold is given back there). Not run when
     /// the accrual is refused.

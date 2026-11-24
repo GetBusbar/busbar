@@ -340,7 +340,6 @@ fn the_book_holds_no_signing_capability() {
             history_budget,
             page_index,
             resumed,
-            audit_hints,
             head,
             boot_records,
         } = book;
@@ -355,7 +354,6 @@ fn the_book_holds_no_signing_capability() {
         no_signer(history_budget);
         no_signer(page_index);
         no_signer(resumed);
-        no_signer(audit_hints);
         no_signer(head);
         no_signer(boot_records);
     }

@@ -374,36 +374,6 @@ struct RecoveryAdoption {
     imported: bool,
 }
 
-impl RecoveryEntry {
-    /// Whether this operation still holds custody work: a pending candidate, an unimported
-    /// adoption, an unsettled selection or a running driver.
-    pub(crate) fn unsettled(&self) -> bool {
-        self.pending.is_some()
-            || self
-                .adoption
-                .as_ref()
-                .is_some_and(|adoption| !adoption.imported)
-            || self
-                .selected
-                .as_ref()
-                .is_some_and(|event| event.state != RecoveryState::Settled)
-            || self.runner.is_running()
-            || self.resolution_runner.is_running()
-            || self.driver.is_running()
-    }
-
-    /// SHUTDOWN-HANG §5: a staged original not yet confirmed is `in_doubt`; a selected operation
-    /// not yet Settled is durable custody the adopter settles.
-    pub(crate) fn custody(&self) -> (bool, bool) {
-        let staged = self.pending.is_some() || self.runner.is_running() || self.driver.is_running();
-        let selected = self
-            .selected
-            .as_ref()
-            .is_some_and(|event| event.state != RecoveryState::Settled);
-        (staged, selected)
-    }
-}
-
 impl RecoveryBook {
     pub(crate) fn attached(&self) -> bool {
         self.sink.get().is_some()
@@ -976,26 +946,6 @@ impl super::GovState {
         self.restore_selected_recoveries().await
     }
 
-    /// `(staged, selected)` counts of recovery custody at a non-retired exit (SHUTDOWN-HANG §5).
-    pub(crate) fn recovery_custody_counts(&self) -> (usize, usize) {
-        let entries = self
-            .recovery_book
-            .entries
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        crate::off_path::governance::runtime::recovery_custody_counts(entries.values())
-    }
-
-    pub(crate) fn has_unsettled_recovery(&self) -> bool {
-        self.recovery_book.attaching.is_running()
-            || crate::off_path::governance::runtime::recovery_any_unsettled(
-                self.recovery_book
-                    .entries
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .values(),
-            )
-    }
     /// A terminal unit can outlive an ACK when its named checkpoint deletion was interrupted.
     /// Reload that exact receipt even when ordinary settled-root pruning dropped its RAM cache.
     pub(crate) async fn restore_unit_terminal_receipt(
