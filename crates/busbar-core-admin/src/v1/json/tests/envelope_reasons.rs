@@ -726,3 +726,18 @@ async fn a_plane_refusal_text_drops_bidi_format_characters() {
     assert!(!text.chars().any(|c| BIDI.contains(&c)), "{text:?}");
     assert_eq!(text, format!("ok{}", "x".repeat(BIDI.len())));
 }
+
+/// S-PLANE-ADMIN-TEXT point 3, every `details.text`: a plugin's words carried by `PluginText` (hook
+/// and op refusals) drop the bidirectional format characters too, through the one scrub.
+#[tokio::test]
+async fn a_plugin_text_detail_drops_bidi_format_characters() {
+    let error = AdminError::PluginText {
+        cond: crate::v1::contract::taxonomy::Cond::PluginRejected,
+        text: Some("a\u{202E}b\u{2066}c\u{200F}d\u{061C}e".to_owned()),
+        plugin_diag: Some("D\u{202D}IAG".to_owned()),
+        condition: None,
+    };
+    let (_, _, body) = parts(err_json(&error)).await;
+    assert_eq!(body["error"]["details"]["text"], "abcde");
+    assert_eq!(body["error"]["details"]["plugin_diag"], "DIAG");
+}
