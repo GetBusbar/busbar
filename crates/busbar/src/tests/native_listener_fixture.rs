@@ -96,6 +96,8 @@ pub(crate) struct NativeFixture {
     pub(crate) rate_card: Option<std::collections::BTreeMap<String, config::RateEntryCfg>>,
     /// The llm plane's resolved per-request fee: exactly the test's [`RateCard::per_request_fee`].
     pub(crate) per_request_fee: i64,
+    /// The boot's one request admission (`limits.max_inbound_concurrent`): its places and bytes.
+    pub(crate) admission: Arc<ProcessAdmission>,
 }
 
 impl NativeFixture {
@@ -585,7 +587,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
             "listen".into(),
             Arc::clone(&port),
             root::listener_native::NativeAdmission {
-                budget,
+                budget: Arc::clone(&budget),
                 class: AdmissionClass::Data,
             },
             Arc::new(root::serve::native_slot),
@@ -652,6 +654,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
             .plane_fees
             .get(LLM_INSTANCE)
             .map_or(0, |fees| fees.per_request),
+        admission: budget,
     })
     .await;
     tracing::info!("native listener fixture: the exercise returned; tearing the deployment down");
