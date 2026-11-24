@@ -25,6 +25,11 @@ const LABEL: &str = "oai-events";
 const CONNECT: Duration = Duration::from_secs(20);
 
 #[test]
+fn the_far_end_dtls_runs_on_the_crypto_facade_and_passes_its_own_checks() {
+    e2e_support::caller::crypto_self_check().expect("the facade-backed DTLS provider");
+}
+
+#[test]
 fn the_offer_is_one_sendrecv_opus_audio_line_and_one_data_channel_on_loopback() {
     let caller = Caller::new(LABEL);
     let offer = caller.offer();
