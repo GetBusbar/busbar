@@ -663,7 +663,7 @@ fn bounded_reads_eof_capacity_and_required_finish() {
         ));
         let mut bytes = Vec::new();
         loop {
-            let read = assert_eq!(read_exact(&needs, &cx, a.id, 2).await, b"OK");
+            let read = needs.read_answer(&cx, ConnId(a.id), 2).await.unwrap();
             if read.eof {
                 break;
             }
