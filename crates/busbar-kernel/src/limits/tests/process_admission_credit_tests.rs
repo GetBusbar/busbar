@@ -90,13 +90,30 @@ fn small_data_charges_are_refused_exactly_at_the_data_limit() {
 }
 
 #[test]
-fn concurrent_cores_never_exceed_either_ceiling() {
+fn concurrent_cores_never_exceed_either_ceiling_even_releasing_on_another_core() {
     // Large enough to batch per core, small enough that four cores reach the ceiling.
     let budget = ProcessAdmission::with_limits(0, 1 << 20, 1 << 18);
     let (byte_limit, data_limit) = (1usize << 20, (1usize << 20) - (1 << 18));
-    std::thread::scope(|scope| {
+    let (hand_off, handed) = std::sync::mpsc::channel::<ByteCredit>();
+    let released_elsewhere = std::thread::scope(|scope| {
+        // Worker 5 releases credits charged on workers 0-3: its core gains credit it never drew.
+        let releaser = {
+            let budget = Arc::clone(&budget);
+            scope.spawn(move || {
+                crate::topology::set_worker_id(5);
+                let mut released = 0usize;
+                for credit in handed {
+                    drop(credit);
+                    released += 1;
+                    let (total, data) = unpack(budget.bytes.load(Ordering::Relaxed));
+                    assert!(total as usize <= byte_limit && data as usize <= data_limit);
+                }
+                released
+            })
+        };
         for worker in 0..4 {
             let budget = Arc::clone(&budget);
+            let hand_off = hand_off.clone();
             scope.spawn(move || {
                 crate::topology::set_worker_id(worker);
                 let class = if worker == 3 {
@@ -111,7 +128,12 @@ fn concurrent_cores_never_exceed_either_ceiling() {
                         held.push(credit);
                     }
                     if held.len() > 64 {
-                        held.drain(..32);
+                        // Half of the oldest credits drop here, half on worker 5.
+                        for (n, credit) in held.drain(..32).enumerate() {
+                            if n % 2 == 0 {
+                                hand_off.send(credit).unwrap();
+                            }
+                        }
                     }
                     // The shared word counts every charge and every idle core credit.
                     let (total, data) = unpack(budget.bytes.load(Ordering::Relaxed));
@@ -119,7 +141,10 @@ fn concurrent_cores_never_exceed_either_ceiling() {
                 }
             });
         }
+        drop(hand_off);
+        releaser.join().unwrap()
     });
+    assert!(released_elsewhere > 0);
     let (total, data) = unpack(budget.bytes.load(Ordering::Relaxed));
     assert!(total as usize <= byte_limit && data as usize <= data_limit && data <= total);
     assert_eq!(budget.used(), (0, 0));
