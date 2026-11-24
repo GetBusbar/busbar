@@ -125,7 +125,7 @@ use busbar_kernel::{LoadedConfig, ENV_CONFIG};
 
 use busbar_core_connector::listen::AcceptLimits;
 #[cfg(unix)]
-use busbar_core_connector::listen::Listening;
+use busbar_core_connector::listen::{ConnCount, Listening};
 
 /// RELBIN (FINDING RELEASE-SHIPS-CORE-ONLY): what this binary is, the third `--version` line. The default
 /// distribution names itself and every plugin it links (dist/default `[package.metadata.busbar.always-on]`,
@@ -1843,8 +1843,12 @@ async fn run(
             let limits = native_bind_limits(bind.max_conns, native_handshake_timeout);
             if bind.at == "admin_listen" {
                 #[cfg(unix)]
-                let listener = Listening::bind_stream(&addr, limits)
-                    .unwrap_or_else(|error| die(format!("cannot bind {addr}: {error}")));
+                let listener = Listening::bind_stream_counted(
+                    &addr,
+                    limits,
+                    Arc::new(ConnCount::new(meter_listener_refusal)),
+                )
+                .unwrap_or_else(|error| die(format!("cannot bind {addr}: {error}")));
                 #[cfg(not(unix))]
                 let listener = root::listener::SocketAdmits::new(bind_listener(&addr).await);
                 tracing::debug!(listen = %addr, "admin listening through the connector");
@@ -1993,20 +1997,33 @@ async fn refresh_node_lease(
     }
 }
 
-const ROOT_BIND_LIMITS: AcceptLimits = AcceptLimits {
-    max_conns: busbar_core_connector::listen::DEFAULT_MAX_CONNS,
-    handshake_timeout: busbar_core_connector::listen::DEFAULT_HANDSHAKE_TIMEOUT,
-};
+/// The root's own binds' limits: the cap [`default_max_conns`] derives from the open-files limit
+/// (the root binds state no `max_conns`) and the TLS handshake bound.
+///
+/// [`default_max_conns`]: busbar_core_connector::listen::default_max_conns
+fn root_bind_limits() -> AcceptLimits {
+    AcceptLimits::default()
+}
 
 fn native_bind_limits(max_conns: u64, handshake_timeout: Duration) -> AcceptLimits {
     AcceptLimits {
-        // Root bind declarations use u64::MAX as their unspecified cap. Preserve the
-        // connector's physical bound instead of turning that declaration into unlimited IO.
-        max_conns: usize::try_from(max_conns)
-            .unwrap_or(usize::MAX)
-            .min(ROOT_BIND_LIMITS.max_conns),
+        // PERF-3: a bind that states no cap (u64::MAX: the root's own binds, and a plugin's whose
+        // settings name no `max_conns`) takes the cap the open-files limit leaves, never unlimited
+        // IO; a stated cap is kept as written (1.5.5 capped no connections, so no fixed number is
+        // put over it).
+        max_conns: if max_conns == u64::MAX {
+            root_bind_limits().max_conns
+        } else {
+            usize::try_from(max_conns).unwrap_or(usize::MAX)
+        },
         handshake_timeout,
     }
+}
+
+/// Count one connection a root listener refused past its cap (`busbar_listener_cap_refusals_total`).
+#[cfg(unix)]
+fn meter_listener_refusal() {
+    metrics::counter!(busbar_kernel::snapshot::LISTENER_CAP_REFUSALS_TOTAL).increment(1);
 }
 
 #[cfg(not(unix))]
@@ -2102,8 +2119,12 @@ fn serve_thread_per_core(
             .into_iter()
             .map(Some)
             .collect();
+    // One count for the bind: its per-core listeners hold ONE cap between them, not one each (a
+    // connection handed to another core keeps the slot it took here).
+    let count = Arc::new(ConnCount::new(meter_listener_refusal));
     let mut handles = Vec::with_capacity(cores.len());
     for (i, core_id) in cores.into_iter().enumerate() {
+        let count = Arc::clone(&count);
         let watch = Arc::clone(&watch);
         let native = Arc::clone(&native);
         let alpn = alpn.clone();
@@ -2134,12 +2155,13 @@ fn serve_thread_per_core(
                         die(format!("failed to build per-core data runtime {i}: {e}"))
                     });
                 rt.block_on(async move {
-                    let listener = Listening::bind_stream(&bind_at, limits).unwrap_or_else(|e| {
-                        die(format!(
-                            "cannot bind SO_REUSEPORT data listener on '{listen}' (per-core \
+                    let listener = Listening::bind_stream_counted(&bind_at, limits, count)
+                        .unwrap_or_else(|e| {
+                            die(format!(
+                                "cannot bind SO_REUSEPORT data listener on '{listen}' (per-core \
                              runtime {i}): {e}"
-                        ))
-                    });
+                            ))
+                        });
                     watch.enrol(listener.stopper());
                     tracing::debug!(listen = %listen, "data door listening through the connector");
                     serve_listener(
@@ -2384,19 +2406,21 @@ mod native_retained_memory;
 
 #[cfg(all(test, unix))]
 #[test]
-fn root_listeners_keep_the_connector_connection_bound() {
+fn root_listeners_keep_a_connection_bound_and_honour_the_operators() {
     assert_eq!(
-        ROOT_BIND_LIMITS.max_conns,
-        busbar_core_connector::listen::DEFAULT_MAX_CONNS,
-        "root data and admin binds must not disable connection admission"
+        native_bind_limits(u64::MAX, root_bind_limits().handshake_timeout).max_conns,
+        busbar_core_connector::listen::default_max_conns(),
+        "an unset cap is the one the open-files limit leaves"
+    );
+    // PERF-3: 1.5.5 had no connection cap and held 10,000 idle keep-alive connections; a cap an
+    // operator states above the old fixed 1,024 is the cap they get.
+    assert_eq!(
+        native_bind_limits(20_000, root_bind_limits().handshake_timeout).max_conns,
+        20_000,
+        "a declared connection cap is honoured as written, above 1,024 too"
     );
     assert_eq!(
-        native_bind_limits(u64::MAX, ROOT_BIND_LIMITS.handshake_timeout).max_conns,
-        busbar_core_connector::listen::DEFAULT_MAX_CONNS,
-        "native root declarations must retain the connector connection admission bound"
-    );
-    assert_eq!(
-        native_bind_limits(1, ROOT_BIND_LIMITS.handshake_timeout).max_conns,
+        native_bind_limits(1, root_bind_limits().handshake_timeout).max_conns,
         1,
         "a stricter declared connection cap must remain effective"
     );

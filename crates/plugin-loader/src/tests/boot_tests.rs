@@ -484,7 +484,11 @@ fn inbound_needs_are_collected_with_their_binds_from_instance_settings() {
     assert_eq!(got[0].transport, "scheme-a");
     assert_eq!(got[0].at, "agents.ingress.edge");
     assert_eq!(got[0].listen, "127.0.0.1:9443".parse().unwrap());
-    assert_eq!(got[0].max_conns, DEFAULT_MAX_CONNS);
+    assert_eq!(
+        got[0].max_conns,
+        u64::MAX,
+        "unset: the host derives the cap from its open-files limit"
+    );
     assert_eq!(
         got[0].tls,
         Some(serde_json::from_value(doc(r#"{"cert": {"module":"source","settings":{"id":"c"}}, "key": {"module":"source","settings":{"id":"k"}}}"#)).unwrap()),

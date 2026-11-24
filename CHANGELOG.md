@@ -1122,19 +1122,23 @@ each dialect translates, field by field, is listed in the generated
   `403 forbidden` a missing scope gets. `admin_scope: read-only | full` stay the 1.5.5 shorthands
   and a binding without `verbs:` behaves exactly as before. A name the table does not declare fails
   `--validate`/boot. See [the configuration reference](docs/configuration.md).
-- **A plugin's inbound listener binds what its settings block states, capped at 1024 connections.**
+- **A plugin's inbound listener binds what its settings block states.**
   A need a plugin declares inbound names a settings block `{listen, tls: {cert, key, client_ca?},
   max_conns?}` (1.5.5's `listen` / `tls` shape; `cert` and `key` are secret references). The listener
-  holds at most `max_conns` connections at once, default 1024 (new in 1.6.0); the one past the cap is
-  accepted and closed without a byte. A TLS handshake is bounded as 1.5.5's was (10 s). Two listeners
-  on one address, or one on the root `listen` or `admin_listen`, are refused at `--validate`.
-- **The root `listen` and `admin_listen` hold at most 1024 connections per listener.**
+  holds at most `max_conns` connections at once, kept as written; unset, the cap the process
+  open-files limit leaves (as for the root `listen`, below). The one past the cap is accepted and
+  closed without a byte. A TLS handshake is bounded as 1.5.5's was (10 s). Two listeners on one
+  address, or one on the root `listen` or `admin_listen`, are refused at `--validate`.
+- **The root `listen` and `admin_listen` cap connections by the process open-files limit.**
   1.6.0 Changed: 1.5.5 capped no connections on its root listeners (only requests, through
-  `limits.max_inbound_concurrent`). 1.6.0 serves `listen` with one listener per data worker and caps
-  each at 1024 connections held at once (`admin_listen`: one listener, the same cap); the cap is not a
-  setting. At the cap later arrivals wait in the accept backlog; a connection accepted past it is
-  closed without a byte, logged as a warning, and the listener backs off (5 ms doubling to 250 ms)
-  before accepting again. See [the configuration reference](docs/configuration.md#listen).
+  `limits.max_inbound_concurrent`) and held 10,000 idle keep-alive connections. 1.6.0 serves `listen`
+  with one listener per data worker; together they hold at most half of what the soft open-files
+  limit (`ulimit -n` / `LimitNOFILE`) leaves past the descriptors open at boot (each connection may
+  hold one upstream socket while proxied; no limit, no cap), and `admin_listen` holds its own such
+  cap; the cap is not a setting (raise the open-files limit). At the cap later arrivals wait in the
+  accept backlog; a connection accepted past it is closed without a byte, counted in
+  `busbar_listener_cap_refusals_total`, logged as a warning, and the listener backs off (5 ms
+  doubling to 250 ms) before accepting again. See [the configuration reference](docs/configuration.md#listen).
 - **`POST /api/v1/admin/adjust` names the pool it corrects.** A count correction now carries a required
   `pool` (a configured pool, else 400 `invalid_request`), sealed on the record, so a pool-scoped group
   budget takes the correction and its `/groups` usage and `/metrics` bucket gauges agree with

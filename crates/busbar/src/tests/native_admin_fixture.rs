@@ -1229,10 +1229,10 @@ impl Prepared {
                     },
                     Arc::new(crate::root::serve::native_slot),
                     crate::root::listener_native::NativeLimits {
-                        max_connections: crate::ROOT_BIND_LIMITS.max_conns,
+                        max_connections: crate::root_bind_limits().max_conns,
                         body_bytes: body_max,
                         stall_ms: None,
-                        handshake_timeout: crate::ROOT_BIND_LIMITS.handshake_timeout,
+                        handshake_timeout: crate::root_bind_limits().handshake_timeout,
                         request_timeout: Duration::from_secs(
                             cfg.limits.request_body_read_timeout_secs,
                         ),
@@ -1251,9 +1251,11 @@ impl Prepared {
                 (true, other) => panic!("unsupported native listener slot {other}"),
                 (false, _) => "127.0.0.1:0",
             };
-            let listener =
-                busbar_core_connector::listen::Listening::bind_stream(at, crate::ROOT_BIND_LIMITS)
-                    .expect("bind the listener's loopback socket");
+            let listener = busbar_core_connector::listen::Listening::bind_stream(
+                at,
+                crate::root_bind_limits(),
+            )
+            .expect("bind the listener's loopback socket");
             let addr = listener.local_addr();
             let task = tokio::spawn(crate::serve_listener(
                 listener,
