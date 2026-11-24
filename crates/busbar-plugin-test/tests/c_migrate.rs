@@ -770,9 +770,9 @@ mod reach_fixture {
 
         fn describe(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
-            // INTERFACE-MOVE row 17: the endpoint settings whose hosts may grant private reach.
+            // INTERFACE-MOVE row 17: `/url` is the one endpoint setting whose authority may grant private reach.
             use busbar_plugin_abi::records::endpoint_purpose::FETCH;
-            d.endpoint_path(FETCH, "/url").endpoint_path(FETCH, "/host");
+            d.endpoint_path(FETCH, "/url");
         }
 
         fn settled(&self, out: &mut Out<'_>) -> Result<(), Full> {
