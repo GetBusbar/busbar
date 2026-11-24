@@ -92,7 +92,10 @@ pub trait Open: Sized + Send + Sync + 'static {
     /// install: the admin config store's own write, after the install. A failed or skipped write-back is logged
     /// and audited and the instance keeps serving; the next load converts again.
     /// Round 33: an export instance may also write here, last, one `export::tag::CUSTODY` record
-    /// (CustodyRec{level, 0}): its custody ceiling (§8.5). No other kind record is admitted after INSTANCE.
+    /// (CustodyRec{level, 0}): its custody ceiling (§8.5). INTERFACE-MOVE row 26: an auth instance may also write
+    /// here, last, one `auth::tag::AUTHORIZATION_ENDPOINT` record (TEXT): the browser-redirect authorization endpoint
+    /// it found at open, only when no BROWSER_REDIRECT D_ENDPOINT_PATH position holds an operator value. No other
+    /// kind record is admitted after INSTANCE.
     fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
         let _ = w;
         Ok(())
