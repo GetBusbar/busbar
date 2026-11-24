@@ -206,3 +206,44 @@ fn a_plugin_cooldown_ceiling_is_bounded_at_one_hour() {
         "{errors:?}"
     );
 }
+
+/// Designer 2 on N3, point 2: a block is looked up by instance name alone, and nothing refuses one
+/// name configured under two kinds (an identity provider and an export, say). Such a block would
+/// silently tune only the first kind found, so it is refused under the same code, naming both
+/// kinds, and neither instance takes it. One name per kind is accepted as before.
+#[test]
+fn a_block_naming_an_instance_configured_under_two_kinds_is_refused() {
+    let twin =
+        "providers: {}\nidentity-providers:\n  twin: { module: verifier }\nexport:\n  twin:\n    \
+                module: otlp\nplugins:\n  breakers:\n    twin: { base_cooldown_secs: 4 }\n";
+    let deploy =
+        crate::config::deploy_from_yaml_str(twin, &Grammar::empty()).expect("the document parses");
+    let mut errors = Vec::new();
+    let resolved = crate::config::plugin_breakers_of(&deploy, std::iter::empty(), &mut errors);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    for word in [
+        "BUSBAR-3110",
+        "plugins.breakers.twin",
+        "two kinds",
+        "auth",
+        "export",
+    ] {
+        assert!(errors[0].contains(word), "{word}: {errors:?}");
+    }
+    for kind in [Kind::Auth, Kind::Export] {
+        assert_eq!(
+            resolved.cell_cfg(kind, "twin"),
+            plugin_cell_cfg(kind),
+            "the {kind} instance does not take an ambiguous block"
+        );
+    }
+
+    let distinct = "providers: {}\nidentity-providers:\n  corp: { module: verifier }\nexport:\n  traces:\n    \
+                    module: otlp\nplugins:\n  breakers:\n    corp: { base_cooldown_secs: 4 }\n";
+    let deploy = crate::config::deploy_from_yaml_str(distinct, &Grammar::empty())
+        .expect("the document parses");
+    let mut errors = Vec::new();
+    let resolved = crate::config::plugin_breakers_of(&deploy, std::iter::empty(), &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(resolved.cell_cfg(Kind::Auth, "corp").base_cooldown_secs, 4);
+}
