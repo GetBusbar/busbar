@@ -320,11 +320,11 @@ button for each such provider:
   not shown and the other logins serve. Redirect sign-in starts draw from the
   same per-source budget as credential form submissions,
   `auth.login_limits.per_source.max_submissions_per_minute` a minute across both (429 past it).
-- **Hosted LDAP sign-in is not offered in this release.** LDAP is a credential form login: Busbar
-  serves a username and password form and forwards only those two fields to the plugin, under the
-  [login attempt limits](configuration.md#login-attempt-limits). Until the LDAP plugin version
-  with its TLS-only bind and no-enumeration fixes ships, a `browser_login` block on a provider
-  whose plugin offers a credential form login is refused at boot and reload (BUSBAR-3178).
+- **LDAP signs in through a credential form.** Busbar serves a username and password form and
+  forwards only those two fields to the plugin. The [login attempt limits](configuration.md#login-attempt-limits)
+  apply. A plaintext `ldap://` directory is refused (BUSBAR-3160) unless the instance declares
+  `insecure_transport: { accept: plaintext, reason: "..." }`, and an unknown user and a wrong password
+  get the same answer.
 
 Hosted sign-in needs top-level `public_url` set to an absolute `https` URL (`http` only for a
 loopback host) with no user info, and an `auth.signing_key`; startup and reload are refused without
