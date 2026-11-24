@@ -78,6 +78,31 @@ impl ContainedChild {
     }
 }
 
+/// Run `command` to its end as a child that never outlives this process, and return its exit
+/// status. Windows has no exec, so a process that replaces itself runs its successor this way. The
+/// child is created suspended and resumed only once a kill-on-close Job holds it; this process
+/// holds the Job's only handle until the child has exited, so when this process ends by any means
+/// (TerminateProcess included) the OS closes the handle and kills the child with its descendants.
+/// When this process is itself in a Job, the new Job nests inside it (Windows 8 / Server 2012 and
+/// later); no breakaway is asked for. The child keeps this console and its process group, so it
+/// receives the same console control events. A failed assignment terminates and reaps the
+/// suspended child, which never ran, before returning.
+#[cfg(windows)]
+pub fn run_tied(command: &mut std::process::Command) -> Result<std::process::ExitStatus, Error> {
+    use std::os::windows::io::AsRawHandle;
+    let job = platform::Job::tie(command)?;
+    let mut child = command.spawn().map_err(|_| Error::Spawn)?;
+    if let Err(error) = job.contain(child.as_raw_handle(), child.id()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    let status = child.wait().map_err(|_| Error::Observation);
+    // The child has exited (or cannot be observed): closing the Job now ends whatever it left.
+    drop(job);
+    status
+}
+
 #[cfg(unix)]
 mod platform {
     use super::*;
@@ -236,6 +261,21 @@ mod platform {
                 "BUSBAR_TRUSTED_WINDOWS_SYSTEM_DIRECTORY",
                 system_directory()?,
             );
+            let job = Self::kill_on_close()?;
+            // std's spawn creates only its explicit stdin/stdout/stderr handle
+            // whitelist. No helper code runs before attach assigns this Job.
+            command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+            Ok(job)
+        }
+        /// [`super::run_tied`]'s Job: the child stays on this console (no CREATE_NO_WINDOW, no
+        /// new process group) and runs no code before [`Self::contain`] assigns it.
+        pub(super) fn tie(command: &mut std::process::Command) -> Result<Self, Error> {
+            use std::os::windows::process::CommandExt;
+            let job = Self::kill_on_close()?;
+            command.creation_flags(CREATE_SUSPENDED);
+            Ok(job)
+        }
+        fn kill_on_close() -> Result<Self, Error> {
             let handle = owned(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })?;
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -250,17 +290,19 @@ mod platform {
             if configured == 0 {
                 return Err(Error::Containment);
             }
-            // std's spawn creates only its explicit stdin/stdout/stderr handle
-            // whitelist. No helper code runs before attach assigns this Job.
-            command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
             Ok(Self { handle })
         }
         pub(super) fn attach(&mut self, child: &Child) -> Result<(), Error> {
             let process = child.raw_handle().ok_or(Error::Containment)?;
+            let pid = child.id().ok_or(Error::PrimaryThread)?;
+            self.contain(process, pid)
+        }
+        /// Assign the suspended process `process` (id `pid`) to this Job, then resume its one
+        /// primary thread.
+        pub(super) fn contain(&self, process: HANDLE, pid: u32) -> Result<(), Error> {
             if unsafe { AssignProcessToJobObject(raw(&self.handle), process) } == 0 {
                 return Err(Error::Containment);
             }
-            let pid = child.id().ok_or(Error::PrimaryThread)?;
             let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) })
                 .map_err(|_| Error::PrimaryThread)?;
             let mut entry = THREADENTRY32::default();
