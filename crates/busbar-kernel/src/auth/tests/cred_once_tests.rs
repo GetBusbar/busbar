@@ -623,15 +623,25 @@ fn a_key_carrier_named_as_the_proof_field_is_refused_at_config() {
     assert!(refused.contains("`dpop`"), "{refused}");
 }
 
-/// A chain member that declares the owner's proof field as a credential header is refused when
-/// the chain is assembled (boot and apply), with BUSBAR-3175: no request ever meets it.
-#[test]
-fn a_member_declaring_the_proof_field_as_its_carrier_is_refused_at_assembly() {
-    crate::issuer::issuer_seam_tests::owner();
+/// One chain member declaring `carriers` (its D_CARRIER header items, `proof` marking a proof
+/// carrier), assembled into a data chain.
+fn chain_declaring(carriers: &[(&str, bool)]) -> Result<NativeChain, &'static str> {
+    let declared: Box<[busbar_ports::auth::DeclaredCarrier]> = carriers
+        .iter()
+        .map(|(field, proof)| busbar_ports::auth::DeclaredCarrier {
+            place: busbar_ports::auth::CarrierPlace::Header,
+            field: Box::from(*field),
+            scheme: None,
+            proof: *proof,
+        })
+        .collect();
     let port = Arc::new(CarrierKeys {
         calls: AtomicUsize::new(0),
-        carriers: vec![Box::<str>::from("authorization"), Box::<str>::from("DPoP")]
-            .into_boxed_slice(),
+        carriers: carriers
+            .iter()
+            .map(|(field, _)| Box::<str>::from(*field))
+            .collect(),
+        declared,
     });
     let member = Arc::new(AuthInstance {
         opened: OpenedAuth {
@@ -649,8 +659,47 @@ fn a_member_declaring_the_proof_field_as_its_carrier_is_refused_at_assembly() {
         keys: Arc::new(KeyRefresh::new(Duration::from_secs(30))),
         holds: Box::default(),
     });
-    let refused = NativeChain::data(7, vec![member], chain_owners())
+    NativeChain::data(7, vec![member], chain_owners())
+}
+
+/// A chain member that declares the owner's proof field as a CREDENTIAL header is refused when
+/// the chain is assembled (boot and apply), with BUSBAR-3175: no request ever meets it. The same
+/// field declared as the member's PROOF carrier (CF_PROOF, a DPoP-verifying image) is the legal
+/// shape and is assembled.
+#[test]
+fn a_member_declaring_the_proof_field_as_a_credential_is_refused_at_assembly() {
+    crate::issuer::issuer_seam_tests::owner();
+    let refused = chain_declaring(&[("authorization", false), ("dpop", false)])
         .err()
-        .expect("a member reading the proof field is refused");
+        .expect("a member reading the proof field as a credential is refused");
     assert!(refused.contains("BUSBAR-3175"), "{refused}");
+    assert!(
+        chain_declaring(&[("authorization", false), ("dpop", true)]).is_ok(),
+        "a proof carrier named as the proof field is the legal shape"
+    );
+}
+
+/// A route whose member declares the proof field as its proof carrier reads that line, so the
+/// owner's one reading states its verdict too: a request presenting an unbound bearer beside a
+/// DPoP proof header is judged as before (the bound-carrier scan finds every line it reads
+/// answered), never refused for a line the owner left unanswered.
+#[tokio::test(flavor = "current_thread")]
+async fn a_proof_carrier_line_gets_its_verdict_and_is_judged_as_before() {
+    crate::issuer::issuer_seam_tests::owner();
+    let chain = chain_declaring(&[("authorization", false), ("dpop", true)]).expect("legal");
+    let (f, _port) = bound_route();
+    let own = bearer_line(&minted_for(PLANE_A));
+    let fields = vec![
+        ("authorization".to_owned(), own.into_bytes()),
+        ("dpop".to_owned(), b"a.b.c".to_vec()),
+    ];
+    let (request, _wire, _cx, _owner) = arrival_with(&f, 1, fields, b"admin-body");
+    let snapshot = request.binding().snapshot().expect("a snapshot");
+    let head = crate::auth::native_keys::HeadCredentials::read(Arc::clone(&snapshot), &chain)
+        .expect("the lines are paid for");
+    assert_eq!(
+        head.ask_owner(|name| chain.reads_header(name)),
+        crate::issuer::seam::Constraint::Unbound
+    );
+    assert_eq!(refuse_sender_bound(&head, &chain, None), Ok(()));
 }
