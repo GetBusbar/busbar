@@ -144,11 +144,13 @@ pub(super) fn verified_caller_credential(
 /// gate spent a Busbar ticket admitting it. A credential no Busbar verifier accepted (an open
 /// door's provider key, a third party's identity token) is the caller's own: passthrough may relay
 /// it, and only that is marked foreign ([`CallerCredential::foreign_to_busbar`]).
-/// `operator_positions` are the provider names `auth.admin_auth` lists (red-first stub: not read yet).
+/// A token accepted at a chain position whose provider `auth.admin_auth` also lists
+/// (`operator_positions`: an operator position, read from the configuration, never from a module
+/// word) is Busbar's own too, whichever chain judged it.
 pub(crate) fn accepted_as_busbar_own(
     verdict: &super::ChainVerdict,
     ticket_spent: bool,
-    _operator_positions: &[String],
+    operator_positions: &[String],
 ) -> bool {
     ticket_spent
         || matches!(
@@ -161,6 +163,7 @@ pub(crate) fn accepted_as_busbar_own(
             } if resolved.is_some()
                 || signed_authority.is_some()
                 || *module == crate::config::KEYS_MODULE
+                || operator_positions.iter().any(|name| **name == **module)
         )
 }
 
