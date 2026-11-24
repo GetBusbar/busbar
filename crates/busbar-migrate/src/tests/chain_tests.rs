@@ -49,6 +49,7 @@ fn to_two() -> Ladder<'static> {
 }
 
 /// What one chain gave.
+#[derive(Debug)]
 struct Ran {
     text: String,
     changes: Vec<Change>,
