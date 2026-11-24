@@ -12,6 +12,9 @@ async fn boot_group_updates_and_self_mint_all_refuse_bucket_identity_collisions(
     use busbar_kernel::governance::group_provision::{build_with_group, plan_mint_group};
     use std::sync::Arc;
 
+    // A limit's `pool:` scope key is a word an admitted plane declares (core spells no scope kind):
+    // the linked planes are published, as the boot publishes them, before any group is read.
+    crate::dist_root_install::install();
     let groups: BTreeMap<String, GroupCfg> = busbar_contract::yaml::from_str(
         r#"
 a:
@@ -24,7 +27,6 @@ parent:
     .unwrap();
     let conflicting: GroupCfg =
         busbar_contract::yaml::from_str("limits: [{ budget: 4, per: day }]").unwrap();
-    crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::fixture_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
     let manifest = crate::root::test_plugins::native_manifest(
