@@ -303,6 +303,59 @@ mod recovered_worker_tests {
     }
 }
 
+/// MAIN-RUNTIME (1.5.5 shape, v155 main.rs:748-753): `main` only parks in `block_on`; the
+/// background tasks run on the control runtime's pool, ONE thread, so they still never run in
+/// parallel with each other (one settler, the core flusher and the notary in today's order).
+#[cfg(all(test, unix))]
+mod control_runtime_tests {
+    use super::*;
+
+    #[test]
+    fn background_tasks_run_off_the_main_thread_on_one_registered_control_thread() {
+        let work = ControlWork::new();
+        work.register();
+        let runtime = control_runtime(&work).expect("the control runtime builds");
+        let main = std::thread::current().id();
+        runtime.block_on(async move {
+            // One pool thread: background tasks keep their serial interleaving.
+            assert_eq!(tokio::runtime::Handle::current().metrics().num_workers(), 1);
+            let (first, custody) = tokio::spawn(async {
+                (
+                    std::thread::current().id(),
+                    busbar_kernel::detached::worker_detached().is_some()
+                        && busbar_kernel::detached::worker_shutdown().is_some(),
+                )
+            })
+            .await
+            .expect("a background task joins");
+            assert_ne!(first, main, "a background task ran on the main thread");
+            assert!(
+                custody,
+                "the control thread holds the detached custody and shutdown level"
+            );
+            // A task spawned on "the current runtime" from a background task (the audit drain,
+            // terminal confirmations) lands on the same control runtime, which outlives its spawner.
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let _ = tx.send(std::thread::current().id());
+                });
+            })
+            .await
+            .expect("the spawner ends");
+            let nested = tokio::time::timeout(Duration::from_secs(3), rx)
+                .await
+                .expect("the nested task outlives its spawner")
+                .expect("the nested task reports");
+            assert_eq!(
+                nested, first,
+                "every background task shares the one control thread"
+            );
+        });
+    }
+}
+
 include!(concat!(env!("OUT_DIR"), "/linked.rs"));
 
 fn register_protocols() {
@@ -435,33 +488,32 @@ fn main() {
             busbar_kernel::preflight::plugins_off_already_said();
         }
     }
-    #[cfg(not(unix))]
-    let worker_threads = *WORKERS;
-
     let control_work = ControlWork::new();
     control_work.register();
-    #[cfg(unix)]
-    {
-        busbar_kernel::rt::current_thread()
-            .enable_all()
-            .build()
-            .unwrap_or_else(|error| die(format!("failed to build the control runtime: {error}")))
-            .block_on(run(control_work, trace_publisher));
-    }
-    #[cfg(not(unix))]
-    {
-        let worker_work = control_work.clone();
-        busbar_kernel::rt::multi_thread()
-            .worker_threads(worker_threads)
-            .on_thread_start(move || worker_work.register())
-            .enable_all()
-            .build()
-            .unwrap_or_else(|error| die(format!("failed to build the control runtime: {error}")))
-            .block_on(run(control_work, trace_publisher));
-    }
+    control_runtime(&control_work)
+        .unwrap_or_else(|error| die(format!("failed to build the control runtime: {error}")))
+        .block_on(run(control_work, trace_publisher));
     // Every return from `run` (a one-shot command, a serve-and-shutdown) leaves here, so an
     // unpublished first start is handed over on a normal return too (FIRST-START-TAKEOVER §2.7).
     root::exit::exit(0);
+}
+
+/// The control runtime `main` blocks on: the admin plane and every singleton background task
+/// (the budget flusher, the core flusher, the process pulse, the notary) run on it.
+#[cfg(unix)]
+fn control_runtime(_work: &ControlWork) -> std::io::Result<busbar_kernel::rt::Runtime> {
+    busbar_kernel::rt::current_thread().enable_all().build()
+}
+
+/// Non-unix has no per-core listeners: the data plane shares this one work-stealing runtime.
+#[cfg(not(unix))]
+fn control_runtime(work: &ControlWork) -> std::io::Result<busbar_kernel::rt::Runtime> {
+    let worker_work = work.clone();
+    busbar_kernel::rt::multi_thread()
+        .worker_threads(*WORKERS)
+        .on_thread_start(move || worker_work.register())
+        .enable_all()
+        .build()
 }
 
 /// `--validate` (LEDGER S-R38, P077): the offline judgement is one async command on its own runtime, whose one
