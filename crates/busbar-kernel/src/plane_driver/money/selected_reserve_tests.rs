@@ -23,7 +23,7 @@ use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn, UsageClass};
 use busbar_ports::PortError;
 
 use crate::config::groups::{GroupCfg, LimitCfg};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::unit_window::CellKey;
 use crate::governance::units::{install_unit_sums, UnitSum};
 use crate::governance::{budget_window, whole_count, GovState, LimitBlocked};
@@ -184,7 +184,7 @@ impl EndPost for Posted {
 }
 
 /// Group `g` with a hard monthly budget of `cap` of the sum, through the limit grammar.
-fn budget(cap: u64) -> Arc<CostModel> {
+fn budget(cap: u64) -> Arc<CostBasis> {
     let limit = format!("{{ budget: {cap}, of: {SUM}, per: month }}");
     let groups = std::collections::BTreeMap::from([(
         "g".to_string(),
@@ -194,13 +194,13 @@ fn budget(cap: u64) -> Arc<CostModel> {
             ..Default::default()
         },
     )]);
-    Arc::new(CostModel::resolve_parts(None, 0, &groups))
+    Arc::new(CostBasis::resolve_parts(None, 0, &groups))
 }
 
 struct Rig {
     gov: Arc<GovState>,
     money: Arc<PlaneMoney>,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     key: Arc<VirtualKey>,
 }
 
