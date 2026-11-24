@@ -98,7 +98,7 @@ fn engine_event_actions_are_in_the_closed_catalogue() {
         audit_backpressure("unit"),
         store_disconnected(),
         store_connected(),
-        plugin_health("plane", "llm", "fault"),
+        plugin_health("plane", "llm", "quarantined", "fault"),
     ] {
         assert!(
             super::super::auditlog::AUDIT_ACTIONS.contains(&event.action),
@@ -152,7 +152,11 @@ fn store_outage_rows() {
 /// cause; nothing the plugin said is carried.
 #[test]
 fn plugin_health_row_names_the_instance_and_cause() {
-    let row = event_row(&plugin_health("plane", "llm", "hung"), Some("node_1"), 0);
+    let row = event_row(
+        &plugin_health("plane", "llm", "quarantined", "hung"),
+        Some("node_1"),
+        0,
+    );
     assert_eq!(row.action, "plugin.health");
     assert_eq!(row.kind.as_deref(), Some("plane"));
     assert_eq!(row.instance.as_deref(), Some("llm"));

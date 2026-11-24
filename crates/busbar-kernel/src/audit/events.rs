@@ -271,6 +271,9 @@ pub fn store_restored(
 /// limit (BUSBAR-2060), so requests that need a record are refused. Written once per outage, when
 /// the stall is first reported; the row is queued in memory and is sealed once the Store commits
 /// again. The flusher's error text is not carried: it may name the Store's endpoint (see the log).
+/// If the process exits before the Store commits again, this row is lost: the Store is the audit
+/// medium, so that outage's record is the BUSBAR-2060 log line and the `DURABILITY_STALLED`
+/// diagnostic count, not an audit row.
 #[must_use]
 pub fn store_disconnected() -> EngineEvent {
     EngineEvent {
@@ -298,21 +301,30 @@ pub fn store_connected() -> EngineEvent {
     }
 }
 
-/// `plugin.health`: the host quarantined the live plugin instance `instance` of `kind`. `cause` is
-/// `fault` (an entry broke the interface contract) or `hung` (an entry passed its watchdog
-/// ceiling). Its callers are answered `Quarantined` until the kernel reopens it.
+/// `plugin.health`: the live plugin instance `instance` of `kind` changed health state. `data`
+/// carries two closed words (the host's `HealthState` and `HealthCause`, plugin-loader `instance`):
+/// `state`, today `quarantined` (PLUGIN-FAULT-POLICY v3 N8 adds `open`, `probing`, `closed` and
+/// `stopped`, one row per change), and `cause`, today `fault` (an entry broke the interface
+/// contract) or `hung` (an entry passed its watchdog hard limit). A quarantined instance's callers
+/// are answered `Quarantined` until the kernel reopens it. Nothing the plugin said is carried.
 #[must_use]
-pub fn plugin_health(kind: &str, instance: &str, cause: &'static str) -> EngineEvent {
+pub fn plugin_health(
+    kind: &str,
+    instance: &str,
+    state: &'static str,
+    cause: &'static str,
+) -> EngineEvent {
     EngineEvent {
         action: "plugin.health",
         kind: Some(kind.to_string()),
         instance: Some(instance.to_string()),
         severity: "error",
         outcome: Some(OUTCOME_DEGRADED),
-        message: "a plugin instance was quarantined".into(),
+        message: "a plugin instance changed health state".into(),
         data: format!(
-            "{{\"cause\":{},\"state\":\"quarantined\"}}",
-            json_str(cause)
+            "{{\"cause\":{},\"state\":{}}}",
+            json_str(cause),
+            json_str(state)
         ),
     }
 }
