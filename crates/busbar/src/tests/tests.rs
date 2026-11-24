@@ -7,8 +7,10 @@ use crate::root::cli::{
     signing_key_command_output, Argv,
 };
 
-/// The boot's worker count is the kernel's one rule (the cores this process may use): a
-/// configuration's `advanced.worker_threads` and a launcher's worker variables change nothing.
+/// The count read before the configuration (`WORKERS`, the non-Unix control runtime's size) is the
+/// cores this process may use: a launcher's worker variables change nothing, and the
+/// configuration's `advanced.worker_threads` sizes only the data plane, at boot
+/// (`config::sections::data_workers_for`).
 #[test]
 fn the_boot_worker_count_is_the_cores_this_process_may_use() {
     const CHILD: &str = "BUSBAR_WORKER_CONFIG_CHILD";
@@ -56,7 +58,7 @@ fn the_boot_worker_count_is_the_cores_this_process_may_use() {
     assert_eq!(
         *WORKERS,
         config::sections::data_workers(),
-        "neither the configured 5, BUSBAR_WORKER_THREADS nor TOKIO_WORKER_THREADS chooses the count"
+        "neither BUSBAR_WORKER_THREADS, TOKIO_WORKER_THREADS nor the configured 5 (data plane only) sizes it"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
