@@ -724,6 +724,7 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   `403` with `BUSBAR-4043` for an administratively disabled or revoked key. An admin `PATCH`
   to re-enable a revoked key answers `409` with `BUSBAR-4044`. Deleting the key lets the user
   mint a new one on the next exchange.
+- **The hosted sign-in page at `/auth/token` is no longer byte-identical to 1.5.5.** Its copy button's fallback now removes the temporary element that held your key on every path, including when the browser refuses the copy; status, headers and the sign-in form are unchanged, and the page length grows by 96 bytes.
 - **Admin authentication failures are rate limited.** Repeated failures from a source can
   trigger `429`. [Login attempt limits](configuration.md#login-attempt-limits)
 - **An identity provider that is unavailable answers `503`, not `401`.** A rejected credential is
