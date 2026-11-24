@@ -634,30 +634,52 @@ fn two_instances_of_one_plugin_have_distinct_registries() {
     assert_eq!(s.value, svc::ABSENT);
 }
 
+/// TRUST_SERVES by instance `name` through the trust book the kernel hands a native plane
+/// ([`KernelServices::plane_trust_book`], the book the TRUST_SERVES intent runs on).
+fn plane_serves(s: &KernelServices, name: &str, party: &str, item: Option<&str>) -> u32 {
+    let plane = busbar_plugin_abi::host_side::caller::Caller {
+        plugin: "plane",
+        kind: busbar_plugin_abi::types::KindCode::Plane,
+        name,
+        instance: 1,
+        slot: 0,
+        chain: 1,
+        deadline: std::time::Instant::now() + Duration::from_secs(30),
+        stack: busbar_plugin_abi::host_side::caller::CallStack::default(),
+        out_of_process: false,
+        mono_ns: 0,
+        limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+    };
+    s.plane_trust_book()
+        .expect("bound trust custody hands the plane a book")
+        .serves(&plane, party, item.map(|item| (item, None)))
+}
+
 #[test]
 fn an_items_drift_demotion_outlives_a_restart() {
     use crate::trust::book::Ruling;
+    use busbar_plugin_abi::plane::{DISTRUST_CHANGED, DISTRUST_NONE};
     let r = rig();
     let me = caller("inst");
     run(|l| r.s.trust_sight(&me, "cp", "fp", l));
     ready(r.s.trust_rule_reviewed("inst/cp", Ruling::Approve)).unwrap();
     run(|later| r.s.trust_sight_item(&me, "cp", "t", "d1", later));
     ready(r.s.trust_rule_reviewed("inst/cp/t", Ruling::Approve)).unwrap();
-    let serves = |s: &KernelServices| s.trust_serves(&me, "cp", Some("t"), None).value;
-    assert_eq!(serves(&r.s), svc::DISTRUST_NONE);
+    let serves = |s: &KernelServices| plane_serves(s, "inst", "cp", Some("t"));
+    assert_eq!(serves(&r.s), DISTRUST_NONE);
     run(|later| r.s.trust_sight_item(&me, "cp", "t", "d2", later));
-    assert_eq!(serves(&r.s), svc::DISTRUST_CHANGED);
+    assert_eq!(serves(&r.s), DISTRUST_CHANGED);
     let fresh = restarted(&r);
     fresh.admit_sync("inst", trusting(Some("fp"))).unwrap();
     run(|l| fresh.trust_sight(&me, "cp", "fp", l));
     run(|later| fresh.trust_sight_item(&me, "cp", "t", "d1", later));
     assert_ne!(
         serves(&fresh),
-        svc::DISTRUST_NONE,
+        DISTRUST_NONE,
         "reverted after a restart, it stays refused"
     );
     ready(fresh.trust_rule_reviewed("inst/cp/t", Ruling::Approve)).unwrap();
-    assert_eq!(serves(&fresh), svc::DISTRUST_NONE, "re-approved");
+    assert_eq!(serves(&fresh), DISTRUST_NONE, "re-approved");
 }
 
 fn restarted(r: &Rig) -> KernelServices {
