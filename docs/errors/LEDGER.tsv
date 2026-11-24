@@ -333,3 +333,4 @@ BUSBAR-4059	delegate-revoke-store-unavailable	1.6.0
 BUSBAR-3174	config-media-route-hooked	1.6.0
 BUSBAR-9029	store-prerelease-custody	1.6.0
 BUSBAR-6020	plugin-settled-host-refused	1.6.0
+BUSBAR-3164	config-private-reach-unnamed	1.6.0

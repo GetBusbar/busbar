@@ -283,6 +283,8 @@ mod observation_fixture {
 
         fn describe(d: &mut Describe<'_>) {
             Fixture::<0>::describe(d);
+            // INTERFACE-MOVE row 17: the operator names the store's host at `/host`.
+            d.endpoint_path(busbar_plugin_abi::records::endpoint_purpose::FETCH, "/host");
         }
     }
 
