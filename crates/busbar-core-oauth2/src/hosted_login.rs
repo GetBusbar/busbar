@@ -126,8 +126,17 @@ async fn begin(app: &App, method: &str, refresh: bool) -> Response {
     let begun = match view.login_kind {
         LoginKind::Redirect => {
             match begin_redirect(app, method, &redirect_uri, &state, &nonce).await {
+                // The kernel admitted the URL's origin; a URL core still may not send a browser to
+                // (`allowed_location`) is refused below, and audited here.
+                Ok(start) if allowed_location(&start.url).is_none() => {
+                    record_audit(&begin_refused(method, &LoginOutcome::SecurityCheckFailed));
+                    Begun::Redirect(start)
+                }
                 Ok(start) => Begun::Redirect(start),
-                Err(_) => Begun::Refused,
+                Err(outcome) => {
+                    record_audit(&begin_refused(method, &outcome));
+                    Begun::Refused
+                }
             }
         }
         LoginKind::Credential => {
@@ -386,7 +395,7 @@ impl CallbackDoor for AppDoor<'_> {
     }
 
     fn audit(&self, row: &LoginAudit) {
-        busbar_kernel::audit_ring::AUDIT.record_row(audit_row(row));
+        record_audit(row);
     }
 }
 
@@ -517,6 +526,25 @@ impl FailReason {
             Self::Outage => "outage",
         }
     }
+}
+
+/// The audit row of a redirect BEGIN that sent the browser nowhere: a failed security check (an
+/// authorization URL on an undeclared origin, or one core may not send a browser to), an outage, or
+/// a refusal.
+fn begin_refused(method: &str, outcome: &LoginOutcome) -> LoginAudit {
+    LoginAudit::Failed {
+        method: method.to_owned(),
+        reason: match outcome {
+            LoginOutcome::SecurityCheckFailed => FailReason::SecurityCheck,
+            LoginOutcome::Outage { .. } => FailReason::Outage,
+            _ => FailReason::Declined,
+        },
+    }
+}
+
+/// Write `row` to the admin audit log.
+fn record_audit(row: &LoginAudit) {
+    busbar_kernel::audit_ring::AUDIT.record_row(audit_row(row));
 }
 
 /// The admin audit row `row` is written as: resource `login:<method>`.
