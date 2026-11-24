@@ -8,7 +8,7 @@
 //! Every plugin entry here runs inline under `entry::guard` (describe) or through the driver (every open step,
 //! which takes the same guard per step), on the thread that polls the future (I10, §10.7).
 
-use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -598,6 +598,37 @@ fn resolved_secret_at(
         }
     }
     None
+}
+
+/// R1-CHECK-ENDPOINTS 3a: settled write-backs refused because they named a host the operator's bag did not write.
+static SETTLED_HOSTS_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// BUSBAR-6020: the refusal of a settled answer at `pointer` that names a host the operator never wrote. Core
+/// text naming the instance and the pointer, never the value; counted and logged once per refusal (open time).
+fn introduced_host_refused(name: &str, pointer: &str) -> OpenError {
+    SETTLED_HOSTS_REFUSED.fetch_add(1, Ordering::Relaxed);
+    let diag = busbar_contract::diagnostic::PLUGIN_SETTLED_HOST_REFUSED;
+    busbar_contract::diag_warn!(
+        diag,
+        instance = name,
+        pointer,
+        "settled configuration names a host the operator did not write; nothing is written back"
+    );
+    plan_error(
+        diag.coded(format!(
+            "{name}: the settled configuration names a host at {pointer} that the instance's own settings do \
+             not write; a settled answer may not grant its plugin private reach, so nothing is written back"
+        ))
+        .to_string(),
+    )
+}
+
+impl Registry {
+    /// How many settled write-backs this process refused for naming a host the operator's bag did not write
+    /// (BUSBAR-6020).
+    pub fn settled_hosts_refused(&self) -> u64 {
+        SETTLED_HOSTS_REFUSED.load(Ordering::Relaxed)
+    }
 }
 
 /// Whether `pointer` is at or under a D_SECRET_PATH `pattern` (`*` stands for any one step).
@@ -1536,6 +1567,21 @@ impl Registry {
         }
         let config_json = restore_upstream_facts(&mut settled, operator.as_ref(), described, s)?
             .unwrap_or(config_json);
+        // R1-CHECK-ENDPOINTS 3a: the bag written back is the operator's bag on the next boot, where it decides
+        // private reach (`judge_operator_reach`): it may name no host the operator's bag did not write.
+        let opaque: Vec<&str> = described
+            .paths(tag::D_SECRET_PATH)
+            .chain(described.paths(tag::D_TRUST_PATH))
+            .collect();
+        let ref_paths: Vec<&str> = described.paths(tag::D_REF_PATH).collect();
+        if let Some(pointer) = crate::instance::operator_hosts::introduced_host(
+            operator.as_ref(),
+            &settled,
+            &opaque,
+            &ref_paths,
+        ) {
+            return Err(introduced_host_refused(s.name, &pointer));
+        }
         let mut core_cfg = Vec::new();
         for rec in out.core_cfg {
             let rec = rec.map_err(fault)?;
