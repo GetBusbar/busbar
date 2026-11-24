@@ -3881,16 +3881,6 @@ impl KernelServices {
             },
         )
     }
-
-    /// `snapshot.read`: the host's metric families of `scope`.
-    pub fn snapshot_read(&self, _caller: &Caller, scope: u32, later: Later) -> Ran {
-        // Capture the crossing's owned authorization before moving onto an async task.
-        let read = crate::export::scrape::read(scope);
-        let Some(workers) = self.workers() else {
-            return Ran::Now(Stored::refused(NO_WORKERS));
-        };
-        submit_async(workers, later, async move { read.await.stored() })
-    }
 }
 
 pub type Judged = Box<dyn FnOnce(Result<SocketAddr, u64>) + Send>;
