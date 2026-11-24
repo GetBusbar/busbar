@@ -464,3 +464,158 @@ pub fn bind_operator_with_plugins(plugins: &busbar_kernel::config::PluginsCfg) -
     busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
     busbar_kernel::config::operator_provider()
 }
+
+/// A plane image whose describe states its schema and one scope kind it checks grants under
+/// (`D_CHECKED_KIND`), `pool`: the kinds `publish_planes` reads beside its routes' walk kinds. `IMAGE`
+/// makes each image its own type, so two of them link as two images.
+struct PoolKindPlane<const IMAGE: u8>;
+
+impl<const IMAGE: u8> busbar_plugin_abi::plugin::Open for PoolKindPlane<IMAGE> {
+    async fn open(
+        _: &'static busbar_plugin_abi::host::Host,
+        _: busbar_plugin_abi::need::ChainBytes,
+    ) -> Result<Self, busbar_plugin_abi::fail::Fail> {
+        Err(busbar_plugin_abi::fail::Fail::unsupported())
+    }
+
+    fn check(
+        _: &busbar_plugin_abi::host::Host,
+        _: &[u8],
+        _: &mut busbar_plugin_abi::plugin::Endpoints<'_>,
+    ) -> Result<(), busbar_plugin_abi::fail::Fail> {
+        Ok(())
+    }
+
+    fn describe(d: &mut busbar_plugin_abi::plugin::Describe<'_>) {
+        d.schema(r#"{"type":"object"}"#)
+            .item_text(busbar_plugin_abi::plane::tag::D_CHECKED_KIND, "pool");
+    }
+}
+
+impl<const IMAGE: u8> busbar_plugin_abi::Plane for PoolKindPlane<IMAGE> {
+    type Session = ();
+    fn request(
+        &self,
+        _: &busbar_plugin_abi::host::Host,
+        _: &busbar_plugin_abi::plane::PlaneReq<'_>,
+        _: busbar_plugin_abi::types::Bytes<'_>,
+        _: &mut busbar_plugin_abi::records::Out<'_>,
+    ) -> Result<(), busbar_plugin_abi::fail::Fail> {
+        Err(busbar_plugin_abi::fail::Fail::unsupported())
+    }
+    fn upstream(
+        &self,
+        _: &busbar_plugin_abi::host::Host,
+        _: &mut (),
+        _: &busbar_plugin_abi::plane::Target<'_>,
+        _: &mut busbar_plugin_abi::records::Out<'_>,
+    ) -> Result<(), busbar_plugin_abi::fail::Fail> {
+        Err(busbar_plugin_abi::fail::Fail::unsupported())
+    }
+    fn piece(
+        &self,
+        _: &busbar_plugin_abi::host::Host,
+        _: &mut (),
+        _: u32,
+        _: u32,
+        _: u32,
+        _: busbar_plugin_abi::types::Bytes<'_>,
+        _: &mut busbar_plugin_abi::records::Out<'_>,
+    ) -> Result<(), busbar_plugin_abi::fail::Fail> {
+        Err(busbar_plugin_abi::fail::Fail::unsupported())
+    }
+    fn end(
+        &self,
+        _: &busbar_plugin_abi::host::Host,
+        _: (),
+        _: &mut busbar_plugin_abi::records::Out<'_>,
+    ) -> Result<(), busbar_plugin_abi::fail::Fail> {
+        Err(busbar_plugin_abi::fail::Fail::unsupported())
+    }
+}
+
+mod pool_kind_plane_a {
+    type PoolKindPlane = super::PoolKindPlane<1>;
+    busbar_plugin_abi::plugin!(Plane, PoolKindPlane, name: "fixture-pool-kind-plane-a");
+}
+
+mod pool_kind_plane_b {
+    type PoolKindPlane = super::PoolKindPlane<2>;
+    busbar_plugin_abi::plugin!(Plane, PoolKindPlane, name: "fixture-pool-kind-plane-b");
+}
+
+/// The start stage's prepared images, holding exactly `images` (each admitted once) under `aliases`
+/// (`(identity, alias)`, as the start stage pairs an admitted image with its alias).
+fn pool_kind_images(
+    images: &[&'static busbar_plugin_abi::plugin::__rt::LinkedPlugin],
+    aliases: &[(&str, &str)],
+) -> crate::root::boot::images::FileImages {
+    use busbar_plugin_loader::instance::{Ceilings, ImagesBuilder};
+    let process = crate::root::boot::images::process().expect("the process plugin resources");
+    let plugins = busbar_kernel::config::PluginsCfg {
+        enabled: false,
+        ..Default::default()
+    };
+    let mut files = crate::root::boot::images::prepare(
+        &process,
+        &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
+    )
+    .map_err(|refusal| refusal.0)
+    .expect("the linked images prepare as the start stage prepares them");
+    let mut builder = ImagesBuilder::new(
+        &busbar_plugin_abi::host_side::host_vt::HOST,
+        std::sync::Arc::clone(process.slots()),
+        Ceilings::DEFAULT,
+    );
+    for &plugin in images {
+        builder
+            .admit(busbar_plugin_loader::admit::admit_linked(plugin).expect("the fixture admits"))
+            .expect("the fixture is described");
+    }
+    files.images = builder.finish();
+    files.aliases = (aliases.iter())
+        .map(|(identity, alias)| ((*identity).to_owned(), (*alias).to_owned()))
+        .collect();
+    files
+}
+
+/// A scope kind belongs to exactly one plane IMAGE (`route_record::contested_kind`): grants are
+/// judged as (kind, item) alone, so a second image declaring `pool` would let an `allowed_pools`
+/// grant reach its members, and limits scoped `pool:<set>` would count across both. Two different
+/// images that both declare `pool` refuse the start, naming the kind and both images.
+#[test]
+fn two_plane_images_declaring_one_scope_kind_refuse_start() {
+    let files = pool_kind_images(
+        &[&pool_kind_plane_a::PLUGIN, &pool_kind_plane_b::PLUGIN],
+        &[
+            ("fixture-pool-kind-plane-a", "pools-a"),
+            ("fixture-pool-kind-plane-b", "pools-b"),
+        ],
+    );
+    let refused = files
+        .publish_planes()
+        .expect_err("two plane images declaring one scope kind refuse the start");
+    for named in [
+        "`pool`",
+        "`fixture-pool-kind-plane-a`",
+        "`fixture-pool-kind-plane-b`",
+    ] {
+        assert!(refused.contains(named), "{named} in: {refused}");
+    }
+}
+
+/// The owner is the image, never the alias: one image served under two aliases declares its kinds
+/// twice and contests nothing, so the start publishes its plane list.
+#[test]
+fn one_plane_image_under_two_aliases_keeps_its_scope_kind() {
+    let files = pool_kind_images(
+        &[&pool_kind_plane_a::PLUGIN],
+        &[
+            ("fixture-pool-kind-plane-a", "pools-one"),
+            ("fixture-pool-kind-plane-a", "pools-two"),
+        ],
+    );
+    files
+        .publish_planes()
+        .expect("one image under two aliases owns its scope kind once");
+}

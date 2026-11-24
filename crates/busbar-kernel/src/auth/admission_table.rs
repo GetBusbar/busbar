@@ -898,8 +898,12 @@ pub fn decide(target: Target<'_>, facts: &Facts) -> Decision {
     }
     // Steps 6 and 7, where they run before the serve. On a walk the unit is opened here (the
     // money record must be writable before the plane is called) and the rest is judged at FORWARD
-    // by [`decide_forward`]. A counted unit (limits, no money) opens its unit as a billed one does
-    // and is refused there only when its record cannot be written.
+    // by the plane driver: the scope where the walk resolves (`request_admission`, answered 403 by
+    // `port_admission::forward_refused`), the price where a member is picked (`port_egress`, never
+    // dialling a lane `PortSession::lane_unpriced` names), and the limits, the money gate and the
+    // budget in the unit's admission callback (`admit_existing_ordinary`, rendered by the root's
+    // `port_mount::blocked_client`). A counted unit (limits, no money) opens its unit as a billed
+    // one does and is refused there only when its record cannot be written.
     match plan.limits {
         JudgedAt::Nowhere => {}
         JudgedAt::BeforeServe => {
@@ -958,47 +962,6 @@ fn counted_unit_step(facts: &Facts, verified: bool) -> Option<Decision> {
         Some(Unit::Unwritable) => refuse(Refusal::MoneyUnavailable, verified),
         Some(Unit::Admitted | Unit::Unpriced | Unit::BudgetSpent { .. }) => return None,
     })
-}
-
-/// What the walk knows at the plane's FORWARD on an [`Authority::Walk`] request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ForwardFacts {
-    pub scope: ScopeJudged,
-    /// The price of the resolved name is known.
-    pub priced: bool,
-    pub limits: Limits,
-    pub unit: Unit,
-}
-
-/// Steps 5 to 7 inside the serve, in order, before the first byte goes upstream: scope, then the
-/// price, then limits and money in one step. `Ok`: forward. A name that is not configured is the
-/// plane's own 404 (row 11) and is found between scope and price by the walk itself. `charged`: the
-/// route charges at least one money unit ([`RouteRecord::charges_money`]); a counted unit is judged
-/// by scope and limits and its record's writability, never by a price or a budget.
-pub fn decide_forward(money: Money, charged: bool, facts: &ForwardFacts) -> Result<(), Refusal> {
-    if facts.scope == ScopeJudged::Denied {
-        return Err(Refusal::ScopeDenied);
-    }
-    if money == Money::None {
-        return Ok(());
-    }
-    if charged && !facts.priced {
-        return Err(Refusal::Unpriced);
-    }
-    match facts.limits {
-        Limits::Within => {}
-        Limits::GroupFrozen => return Err(Refusal::GroupFrozen),
-        Limits::GroupUnknown => return Err(Refusal::GroupUnknown),
-        Limits::InFlight => return Err(Refusal::InFlight),
-        Limits::Window { retry_after_s } => return Err(Refusal::Window { retry_after_s }),
-    }
-    match facts.unit {
-        Unit::Admitted => Ok(()),
-        Unit::Unwritable => Err(Refusal::MoneyUnavailable),
-        Unit::Unpriced | Unit::BudgetSpent { .. } if !charged => Ok(()),
-        Unit::Unpriced => Err(Refusal::Unpriced),
-        Unit::BudgetSpent { retry_after_s } => Err(Refusal::BudgetSpent { retry_after_s }),
-    }
 }
 
 /// What the operator's configuration offers a declared route (design C6).

@@ -1315,10 +1315,10 @@ pub(crate) fn judged_with_operator_digest<R>(
             return None;
         }
         let defaults =
-            busbar_contract::plugin_settings::Settings::from(serde_json::Map::from_iter([(
-                "sha256".to_owned(),
-                busbar_migrate::VALIDATE_DIGEST.into(),
-            )]));
+            busbar_contract::json::from_value::<busbar_contract::plugin_settings::Settings>(
+                &busbar_contract::json::json!({"sha256": busbar_migrate::VALIDATE_DIGEST}),
+            )
+            .expect("a one-key settings bag reads");
         let judged = defaults
             .edit(settings, &[])
             .expect("an edit with no removals cannot conflict");
