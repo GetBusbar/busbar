@@ -546,7 +546,8 @@ afterwards. A missing pool, or one this node has not configured, is refused `400
 with a message naming the fault. `POST /api/v1/admin/ledger/amend-rate-history` appends a correction to the dated
 rate-card history, attributed to the authenticated admin principal (it carries no signature). The
 body takes `effective_from` and `effective_until` (epoch milliseconds; the window must be closed
-and must not reach past the request's arrival) and a nonblank `reason`, all required, plus `rates[]`
+and both ends must be UTC midnight, with the exclusive end no later than the request's arrival)
+and a nonblank `reason`, all required, plus `rates[]`
 (`{lane, class, micro_per_unit}`), `per_request_fee` and `plane`; it must correct at least one rate
 or the fee, and a body carrying `currency` is refused. Each corrected rate's `micro_per_unit` is a
 decimal in micro-units per unit, and it must be exact to one nano-unit (a multiple of `0.001`): the
@@ -905,6 +906,13 @@ The fleet FinOps read. Design principle: Busbar exposes the **raw inputs of cost
 - `as_of` marks read freshness (counters accumulate live). With no keys minted the aggregations are truthfully empty. Key ids/names only, never a token.
 
 Per-key budget *enforcement* state lives on `GET /keys/{id}/usage`, not here.
+
+From Store record format 2, new budget counts and request fees retain the source UTC day alongside
+the serving rate-card identity. A later refund uses the day and wallet its original fee charged.
+A one-day rate amendment therefore reprices that day's contributions even in a monthly or lifetime
+budget. Older wide budget rows can combine several days under one rate-card identity. Such rows
+keep their historical window-based price. The daily report can still price its own retained
+metering rows, but it does not identify the historical pool-scoped wallet for every request.
 
 ---
 

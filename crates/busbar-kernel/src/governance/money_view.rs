@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use super::{DerivedUsage, EntryId, History, MoneyError, RawFeeEras, RawRateEra};
+use super::{BudgetEra, DerivedUsage, EntryId, History, MoneyError, RawFeeEras};
 
 type Priced = Result<DerivedUsage, MoneyError>;
 use foldhash::HashMap;
@@ -16,7 +16,7 @@ pub(crate) struct Facts {
     pub(crate) requests: u64,
     pub(crate) billable_requests: u64,
     pub(crate) fee_eras: RawFeeEras,
-    pub(crate) models: Vec<(Arc<str>, RawRateEra, BTreeMap<String, super::Count>)>,
+    pub(crate) models: Vec<(Arc<str>, BudgetEra, BTreeMap<String, super::Count>)>,
 }
 
 /// Everything one bucket's derived figure depends on.
