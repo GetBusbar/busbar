@@ -1547,3 +1547,44 @@ async fn a_hook_is_shown_the_unit_of_works_estimates_and_its_planes_sums_by_name
         "every estimated class and the sum over them, by name: {shown:?}"
     );
 }
+
+/// INTERFACE-MOVE row 25, tied to BUSBAR-3174: the hook stage is shown a FORWARD's walk only
+/// (`port_hooks::stage::enforce` reads the wants of a FORWARD), so an answer-first walk (the wants
+/// stated beside an RV_ACCEPT, no FORWARD) can never be shown to a route's hooks. Validation refuses
+/// a media route that hooks reach (BUSBAR-3174, `config_validate::media_hooks`); should one reach a
+/// session anyway, its answer-first walk is refused before any hook is heard, before its walk
+/// resolves and before any money: hooks are never skipped for a walk they were not shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_first_walk_on_a_hooked_route_is_refused_before_any_hook_or_money() {
+    let order = Order::default();
+    let request = request(&order);
+    let allowing = gate(Hook::answering(
+        "gate",
+        &order,
+        Ok(verdict(abi::VERB_ABSTAIN, None)),
+    ));
+    let accepting = Plane {
+        request: vec![
+            It::Rendezvous(busbar_plugin_abi::plane::RV_ACCEPT),
+            It::Want(W_MEMBER, "m"),
+        ],
+        media: true,
+        ..Plane::default()
+    };
+    let result = Box::pin(serve_hooked(
+        &accepting,
+        &request,
+        &selecting(Vec::new(), vec![allowing], Vec::new()),
+    ))
+    .await;
+    assert!(
+        matches!(result, Err(SessionError::HookPrerequisite)),
+        "{result:?}"
+    );
+    assert!(
+        ordered(&order).is_empty(),
+        "no hook was heard and the money was never asked: {:?}",
+        ordered(&order)
+    );
+    assert!(request.pending.admitted().is_none(), "no unit was opened");
+}

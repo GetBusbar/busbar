@@ -379,6 +379,9 @@ pub enum Violation {
     /// A JUDGE outside a `request` or `piece` answer, an egress class past 4, or a flag bit that is not
     /// JUDGE_RESOLVE or JUDGE_REFUSE_PRIVATE (§8.6 round 16: BadRecords).
     BadJudge,
+    /// The walk an answer states beside its RV_ACCEPT (MEDIA-ANSWER-FIRST, INTERFACE-MOVE row 25) is not the session's
+    /// one statement of it, made before its admission, beside one accept, in words core reads.
+    AcceptWalk,
     /// A record the adapter validated did not read back (a core bug or a changed wire: the session is cut).
     BadRecords,
 }
