@@ -65,3 +65,55 @@ fn every_pinned_plugin_is_packed_under_its_registered_alias_and_no_word_is_claim
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Repos of `list` under `key` in `text`, each with whether its row carries a `declares` key.
+fn declares_keys(text: &str, key: &str, what: &str) -> BTreeMap<String, bool> {
+    let doc: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str(text).unwrap_or_else(|e| panic!("{what} parses: {e}"));
+    doc.at(key)
+        .as_sequence()
+        .unwrap_or_else(|| panic!("{what}: `{key}` is a list"))
+        .iter()
+        .map(|p| {
+            let repo = p
+                .at("repo")
+                .as_str()
+                .unwrap_or_else(|| panic!("{what}: every `{key}` item names its repo"))
+                .to_string();
+            (repo, p.get("declares").is_some())
+        })
+        .collect()
+}
+
+/// busbar-export-file is a native-image plugin: the packer refuses `--declares-file` for it (its
+/// metadata comes from the signed image) and the `export-file/declares.json` it named was deleted
+/// from the plugin repo. Neither registry may keep the dead pointer, and the two must agree on which
+/// rows carry a `declares` key.
+#[test]
+fn the_export_file_row_carries_no_declares_key_and_both_registries_agree_on_it() {
+    let registered = declares_keys(REGISTRY, "plugins", "plugins.yaml");
+    let pinned = declares_keys(PINS, "products", "scripts/ci-product-pins.json");
+    let mut wrong = Vec::new();
+    for (what, rows) in [("plugins.yaml", &registered), ("ci-product-pins.json", &pinned)] {
+        match rows.get("busbar-export-file") {
+            None => wrong.push(format!("{what}: no busbar-export-file row")),
+            Some(true) => wrong.push(format!(
+                "{what}: the busbar-export-file row still carries `declares`, a file that no longer \
+                 exists and that the packer refuses for a native image"
+            )),
+            Some(false) => {}
+        }
+    }
+    for (repo, pin_has) in &pinned {
+        if let Some(reg_has) = registered.get(repo) {
+            if reg_has != pin_has {
+                wrong.push(format!(
+                    "{repo}: `declares` is {} in plugins.yaml but {} in ci-product-pins.json",
+                    if *reg_has { "present" } else { "absent" },
+                    if *pin_has { "present" } else { "absent" },
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
