@@ -303,10 +303,65 @@ fn golden_cell(name: &str) -> busbar_contract::json::Value {
     busbar_contract::json::parse_value(text.as_bytes()).expect("golden json")
 }
 
+/// The 1.6 golden of the hosted sign-in page (owner ruling HOSTED-LOGIN-1.6-GOLDEN, 2026-11-24): the
+/// 1.5.5 page with the copy fallback that no longer leaves the key in the page (2fa8c4a8c4). It is
+/// byte-pinned so the page cannot drift; a change to it is a new golden, made on purpose. Built
+/// from the 1.5.5 cell's body with only the `busbar-login.html` head replaced, and 12148 bytes as CI
+/// served it.
+const HOSTED_LOGIN_1_6_GOLDEN: &str = include_str!("golden/1.6.0/auth-token__GET-none.html");
+
+/// The page with its one `<script>` element cut out: the markup, styles and form a browser shows.
+fn without_script(page: &str) -> String {
+    assert_eq!(
+        page.matches("<script").count(),
+        1,
+        "the page carries one script"
+    );
+    let start = page.find("<script>").expect("the script opens");
+    let end = page.find("</script>").expect("the script closes") + "</script>".len();
+    format!("{}{}", &page[..start], &page[end..])
+}
+
+/// The text of the page's one `<script>` element.
+fn script_of(page: &str) -> &str {
+    let start = page.find("<script>").expect("the script opens") + "<script>".len();
+    let end = page.find("</script>").expect("the script closes");
+    &page[start..end]
+}
+
+/// The first `{ ... }` block of `text`, braces balanced (the copy helpers carry no brace in a
+/// string or comment).
+fn balanced_block(text: &str) -> &str {
+    let open = text.find('{').expect("the block opens");
+    let mut depth = 0usize;
+    for (i, c) in text[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &text[open..=open + i];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("the block closes");
+}
+
+/// The body of the script function `name`.
+fn function_body<'a>(script: &'a str, name: &str) -> &'a str {
+    let head = format!("function {name}(");
+    let at = script
+        .find(&head)
+        .unwrap_or_else(|| panic!("{name} is defined"));
+    balanced_block(&script[at..])
+}
+
 #[tokio::test]
-async fn the_hosted_login_page_moved_with_its_1_5_5_bytes() {
+async fn the_hosted_login_page_serves_its_1_6_golden_bytes() {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let golden = golden_cell("http.crosscut__auth-token__GET-none.json");
+    let golden_1_5_5 = golden_cell("http.crosscut__auth-token__GET-none.json");
     let app = application(None, None).await;
     let (base, handle) = serve(app).await;
     let client = reqwest::Client::new();
@@ -315,22 +370,41 @@ async fn the_hosted_login_page_moved_with_its_1_5_5_bytes() {
         .send()
         .await
         .unwrap();
+    // Status and the headers a client acts on are still 1.5.5's.
     assert_eq!(
         u64::from(got.status().as_u16()),
-        golden["status"].as_u64().unwrap()
+        golden_1_5_5["status"].as_u64().unwrap()
     );
-    for name in ["cache-control", "content-type", "content-length"] {
+    for name in ["cache-control", "content-type"] {
         assert_eq!(
             got.headers().get(name).and_then(|v| v.to_str().ok()),
-            golden["headers"][name].as_str(),
+            golden_1_5_5["headers"][name].as_str(),
             "the {name} header is 1.5.5's"
         );
     }
+    let length = HOSTED_LOGIN_1_6_GOLDEN.len().to_string();
+    assert_eq!(
+        got.headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok()),
+        Some(length.as_str()),
+        "the content-length is the 1.6 golden's"
+    );
     let page = got.text().await.unwrap();
     assert_eq!(
-        page,
-        golden["body"]["text"].as_str().unwrap(),
-        "the page is 1.5.5's"
+        page, HOSTED_LOGIN_1_6_GOLDEN,
+        "the page is the 1.6 golden, byte for byte"
+    );
+    // The 1.6 golden departs from 1.5.5 only inside its script: markup, styles and form are 1.5.5's.
+    let page_1_5_5 = golden_1_5_5["body"]["text"].as_str().unwrap();
+    assert_ne!(
+        page, page_1_5_5,
+        "the 1.5.5 byte pin is retired, not still served"
+    );
+    assert_eq!(
+        without_script(&page),
+        without_script(page_1_5_5),
+        "outside its script the page is 1.5.5's"
     );
 
     let signed_out = client
@@ -341,6 +415,125 @@ async fn the_hosted_login_page_moved_with_its_1_5_5_bytes() {
         .text()
         .await
         .unwrap();
-    assert_ne!(signed_out, golden["body"]["text"].as_str().unwrap());
+    assert_ne!(signed_out, HOSTED_LOGIN_1_6_GOLDEN);
+    handle.abort();
+}
+
+/// The removed textarea stays removed: the copy script leaves no element holding the key in the
+/// page on any path. Paths: the async Clipboard API (no element), its rejection and its absence
+/// (both reach the fallback), and inside the fallback a copy that succeeds, one execCommand reports
+/// as failed, and one that throws at any step after the element is created. Every page of the
+/// hosted flow (chooser, credential form, key page, error pages, signed out) opens with the same
+/// head, so the script checked on the served chooser and signed-out pages is the key page's script.
+#[tokio::test]
+async fn no_credential_stays_in_the_hosted_page_on_any_copy_path() {
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let app = application(None, None).await;
+    let (base, handle) = serve(app).await;
+    let client = reqwest::Client::new();
+    let mut pages = Vec::new();
+    for path in ["/auth/token", "/auth/token?logout=1"] {
+        let got = client.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(
+            got.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store"),
+            "{path} is never cached"
+        );
+        pages.push((path, got.text().await.unwrap()));
+    }
+    pages.push(("1.6 golden", HOSTED_LOGIN_1_6_GOLDEN.to_owned()));
+
+    for (path, page) in &pages {
+        assert_eq!(
+            script_of(page),
+            script_of(HOSTED_LOGIN_1_6_GOLDEN),
+            "{path} carries the one hosted copy script"
+        );
+        // These pages show no key at all: no copy source, no key slot, no form field holding one.
+        for needle in ["data-copy=", "id=\"key\"", "<textarea", "api_key:"] {
+            assert!(
+                !page.contains(needle),
+                "{path} carries no credential ({needle})"
+            );
+        }
+    }
+
+    let script = script_of(HOSTED_LOGIN_1_6_GOLDEN);
+    // Nothing in the script stores, sends, logs or rewrites the key it copies.
+    for forbidden in [
+        "localStorage",
+        "sessionStorage",
+        "indexedDB",
+        "document.cookie",
+        "document.write",
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "fetch(",
+        "XMLHttpRequest",
+        "sendBeacon",
+        "postMessage",
+        "console.",
+        "location",
+        "history.",
+        "window.name",
+    ] {
+        assert!(
+            !script.contains(forbidden),
+            "the copy script never touches {forbidden}"
+        );
+    }
+    // The only element the script ever makes is the fallback's textarea.
+    assert_eq!(script.matches("createElement(").count(), 1);
+    assert_eq!(script.matches("appendChild(").count(), 1);
+
+    // bbCopy itself puts nothing into the page: the label it swaps is a fixed word.
+    let copy = function_body(script, "bbCopy");
+    assert!(!copy.contains("createElement(") && !copy.contains("appendChild("));
+    assert!(!copy.contains("textContent = text") && !copy.contains(".value"));
+
+    // The fallback: the element is created, filled and attached inside `try`, and a `finally`
+    // detaches it whether the copy succeeded, was refused or threw; `done()` runs only after.
+    let fallback = function_body(script, "bbCopyFallback");
+    let try_at = fallback
+        .find("try {")
+        .expect("the fallback copies inside try");
+    let finally_at = fallback
+        .find("finally {")
+        .expect("the fallback always detaches the element in finally");
+    let in_try = &fallback[try_at..finally_at];
+    for step in [
+        "createElement('textarea')",
+        "ta.value = text",
+        "appendChild(ta)",
+        "execCommand('copy')",
+    ] {
+        assert!(in_try.contains(step), "{step} runs inside try");
+        assert!(
+            !fallback[..try_at].contains(step) && !fallback[finally_at..].contains(step),
+            "{step} runs only inside try"
+        );
+    }
+    assert!(
+        !in_try.contains("removeChild("),
+        "removal is not left to the success path"
+    );
+    let finally_block = balanced_block(&fallback[finally_at..]);
+    assert!(
+        finally_block.contains("removeChild(ta)"),
+        "finally detaches the element"
+    );
+    assert!(
+        !in_try.contains("done()"),
+        "done() never runs while the element is attached"
+    );
+    let after_finally =
+        &fallback[finally_at + fallback[finally_at..].find('{').unwrap() + finally_block.len()..];
+    assert!(
+        after_finally.contains("if (copied) done()"),
+        "done() reports a copy only when execCommand made one"
+    );
     handle.abort();
 }
