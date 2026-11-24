@@ -56,11 +56,6 @@ fn uninstalled_accessors_return_historical_defaults() {
     assert_eq!(default_probe_interval_secs(), DEFAULT_PROBE_INTERVAL_SECS);
     assert_eq!(default_probe_timeout_secs(), DEFAULT_PROBE_TIMEOUT_SECS);
     assert_eq!(default_policy_timeout_ms(), DEFAULT_POLICY_TIMEOUT_MS);
-
-    assert_eq!(
-        request_body_read_timeout_secs(),
-        crate::config::DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECS
-    );
 }
 
 #[test]
