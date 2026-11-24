@@ -997,7 +997,13 @@ pub struct AppHandle {
     config_publication: std::sync::atomic::AtomicU8,
     current: arc_swap::ArcSwap<App>,
     publication: std::sync::Mutex<()>,
-    admission: std::sync::Mutex<()>,
+    /// The admission gate. Every final admission holds it shared for its whole synchronous
+    /// decision ([`Self::admit_current`]); a publication holds it exclusively while it writes the
+    /// next generation's process-wide effects (selected policy, limits, generation cell, request
+    /// budgets, trust admissions) and stores the App ([`Self::swap_with_commit`]). So each decision
+    /// is judged under exactly one generation, all of whose effects are in place, and admissions
+    /// never wait on each other. Neither side holds it across an await.
+    admission: std::sync::RwLock<()>,
     application: tokio::sync::Mutex<()>,
     async_appliers: std::sync::Mutex<Vec<Arc<AsyncApplier>>>,
 
@@ -1033,7 +1039,7 @@ impl AppHandle {
             config_publication: std::sync::atomic::AtomicU8::new(0),
             current: arc_swap::ArcSwap::new(app),
             publication: std::sync::Mutex::new(()),
-            admission: std::sync::Mutex::new(()),
+            admission: std::sync::RwLock::new(()),
             application: tokio::sync::Mutex::new(()),
             async_appliers: std::sync::Mutex::new(Vec::new()),
             #[cfg(debug_assertions)]
@@ -1187,6 +1193,11 @@ impl AppHandle {
 
     /// `authorize` checks the exact frozen request against this App. It must not perform I/O,
     /// call a plugin or consume replay. A successful replay owner retains the returned lease.
+    ///
+    /// The gate is held shared from the generation check to the end of `authorize`: no
+    /// publication lands in between, so `authorize` reads one generation and every process-wide
+    /// effect its publication wrote; concurrent admissions run side by side. `authorize` may run
+    /// on several threads at once and must only read shared state.
     pub fn admit_current<E>(
         &self,
         expected: &Arc<App>,
@@ -1195,9 +1206,9 @@ impl AppHandle {
     ) -> Result<AdmissionLease, AdmissionRefusal<E>> {
         let _admission = self
             .admission
-            .lock()
+            .read()
             .unwrap_or_else(|error| error.into_inner());
-        if !Arc::ptr_eq(expected, &self.current.load_full()) {
+        if !Arc::ptr_eq(expected, &self.current.load()) {
             return Err(AdmissionRefusal::StaleGeneration);
         }
         authorize(expected).map_err(AdmissionRefusal::Policy)?;
@@ -1307,10 +1318,12 @@ impl AppHandle {
             candidate
         });
         // Candidate work and callbacks above finish before the short admission boundary.
-        // Final policy either observes the prior App and retains it, or observes this swap.
+        // Final policy either observes the prior App and retains it, or observes this swap: the
+        // gate is held exclusively, so no admission is deciding while the effects below are
+        // written, and none starts until the App is stored.
         let admission = self
             .admission
-            .lock()
+            .write()
             .unwrap_or_else(|error| error.into_inner());
         let next = if let Some(mut candidate) = selected_candidate {
             let governance = prior
