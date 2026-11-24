@@ -768,7 +768,7 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
         "MOCK_CA_PEM_JSON".into(),
         sonic_rs::to_string(&mock.cert_pem).unwrap_or_default(),
     );
-    vars.insert("WORK".into(), work.display().to_string());
+    vars.insert("WORK".into(), work_var(work));
     // The far ends' own variables (`far-ends.yaml`), the signing key's included.
     vars.extend(mock.vars.iter().cloned());
     vars.insert("ADMIN_BEARER_SHA256".into(), sha256_hex(&bearer));
@@ -1069,10 +1069,29 @@ fn merged_errors(load: &Outcome, probe: &Outcome) -> BTreeMap<String, u64> {
     m
 }
 
+/// The `{WORK}` value for scenario configs.
+fn work_var(p: &Path) -> String {
+    p.display().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sonic_rs::Value;
+
+    /// A Windows work dir (`C:\b\work\auth`) filled into a double-quoted YAML scalar would read
+    /// `\b` as a backspace and `\w` as a bad escape; `{WORK}` must carry forward slashes.
+    #[test]
+    fn work_var_is_yaml_safe_on_windows_paths() {
+        let v = work_var(Path::new(r"C:\b\work\auth"));
+        assert_eq!(v, "C:/b/work/auth");
+        let mut vars = BTreeMap::new();
+        vars.insert("WORK".to_string(), v);
+        let text = scenario::fill(r#"signing_key: { file: "{WORK}/signing.key" }"#, &vars);
+        let parsed: BTreeMap<String, BTreeMap<String, String>> =
+            scenario::yaml(&text).expect("filled config parses as YAML");
+        assert_eq!(parsed["signing_key"]["file"], "C:/b/work/auth/signing.key");
+    }
 
     /// codeaudit r1 error-handling-5: a failed system RNG fill must never be discarded, or the
     /// admin token degrades to `hammer-admin-` plus 32 zeros.
