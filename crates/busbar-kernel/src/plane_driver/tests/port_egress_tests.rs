@@ -1695,6 +1695,7 @@ mod walked_breaker {
             stated_ceiling_secs: e.stated_ceiling_secs,
             error_body_max: e.error_body_max,
             request_body_max: e.request_body_max,
+            passthrough_admitted: e.passthrough_admitted,
         })
     }
 

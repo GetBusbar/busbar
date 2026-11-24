@@ -320,6 +320,12 @@ pub struct Egress {
     /// The request body limit (`limits.request_body_max_bytes`): it bounds what an open-body attempt writes
     /// before its head (the opening and the `upstream` answer's queued messages).
     pub request_body_max: usize,
+
+    /// SEC-01 LOCK 1: this seat's plane is admitted for `upstream_credentials: passthrough` (the
+    /// catalog-plane predicate: the plane walks provider-backed members), stated by the root where
+    /// the plane is known. On a plane outside it no attempt relays the caller's credential, whatever
+    /// a member or binding was configured to do.
+    pub passthrough_admitted: bool,
 }
 
 /// What one unit's walk is told at its start.

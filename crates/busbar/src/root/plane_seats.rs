@@ -1339,6 +1339,17 @@ fn section_targets(
     })
 }
 
+/// THE PASSTHROUGH PREDICATE AS A SEAT SEES IT (SEC-01): a plane is admitted for
+/// `upstream_credentials: passthrough` only when it walks provider-backed members (it states
+/// D_PROVIDER_PROTOCOL and D_PROVIDER_SCHEMA, so its admitted description has member paths). The
+/// provider catalog reads members only at those member paths (it reads none for a plane with
+/// none), so a seat whose catalog serves members is on such a plane; a seat with no catalog, or a
+/// catalog that serves none, is not, and nothing it walks relays a caller's credential. No plane
+/// is named.
+pub(crate) fn admits_passthrough(catalog: Option<&CatalogSeat>) -> bool {
+    catalog.is_some_and(|catalog| !catalog.sealed.associations.is_empty())
+}
+
 fn extend_catalog(
     instance: &str,
     seat: &mut SeatMemberSet,
@@ -1780,6 +1791,7 @@ fn egress_of(
             busbar_kernel::config::limits::default_request_body_max_bytes(),
             |l| l.request_body_max_bytes,
         ),
+        passthrough_admitted: admits_passthrough(catalog),
     })
 }
 
