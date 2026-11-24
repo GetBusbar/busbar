@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 pub mod delivery;
+pub(crate) mod disk_faults;
 pub mod plugin;
 pub(crate) mod projection;
 pub mod pump;
