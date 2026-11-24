@@ -1814,6 +1814,46 @@ async fn groups_are_cut_to_the_store_declared_commit_bound_and_none_is_refused_o
     assert!(runs.iter().all(|run| owner.is_confirmed(run).unwrap()));
 }
 
+/// M16: the clamp itself. No declared bound changes nothing; a bound lowers `scan_bytes` so that `scan_items`
+/// records with their encoding headroom and the fixed parts of a candidate fit it, and lowers `scan_items` when
+/// the bound is too small to hold that many records' headroom.
+#[test]
+fn the_declared_commit_bound_clamps_the_journal_sizing() {
+    use super::runtime::{within_commit_bound, COMMIT_FIXED_HEADROOM, COMMIT_RECORD_HEADROOM};
+    let limits = Limits {
+        pending_operations: 8,
+        conflict_retries: 1,
+        scan_items: 4096,
+        scan_bytes: 32 * 1024 * 1024,
+    };
+    let same = within_commit_bound(limits, None);
+    assert_eq!((same.scan_items, same.scan_bytes), (4096, 32 * 1024 * 1024));
+    let sixteen = 16 * 1024 * 1024;
+    let clamped = within_commit_bound(limits, Some(sixteen));
+    assert_eq!(clamped.scan_items, 4096);
+    assert_eq!(
+        clamped.scan_bytes,
+        sixteen - COMMIT_FIXED_HEADROOM - 4096 * COMMIT_RECORD_HEADROOM
+    );
+    assert!(
+        clamped.scan_bytes + clamped.scan_items * COMMIT_RECORD_HEADROOM + COMMIT_FIXED_HEADROOM
+            <= sixteen
+    );
+    let small = COMMIT_FIXED_HEADROOM + 100 * COMMIT_RECORD_HEADROOM;
+    let tight = within_commit_bound(limits, Some(small));
+    assert_eq!(tight.scan_items, 50);
+    assert_eq!(tight.scan_bytes, 50 * COMMIT_RECORD_HEADROOM);
+    assert!(
+        tight.scan_bytes + tight.scan_items * COMMIT_RECORD_HEADROOM + COMMIT_FIXED_HEADROOM
+            <= small
+    );
+    let roomy = within_commit_bound(limits, Some(usize::MAX));
+    assert_eq!(
+        (roomy.scan_items, roomy.scan_bytes),
+        (4096, 32 * 1024 * 1024)
+    );
+}
+
 #[tokio::test]
 async fn group_retry_after_uncertain_is_exact() {
     let backend = Arc::new(Backend::default());
