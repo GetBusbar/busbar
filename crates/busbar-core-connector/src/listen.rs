@@ -277,6 +277,21 @@ pub struct Listening {
     stop: Arc<StopState>,
 }
 
+/// A DROPPED LISTENER leaves its port: the stop's second descriptor of its socket is closed with it, under the
+/// stop's lock, so the socket (its own descriptor closed right after, with `sock`) leaves `LISTEN` and its
+/// `SO_REUSEPORT` group. A new connection is refused and one queued unaccepted is reset, never held in a backlog
+/// nobody accepts from while a stop outlives its listener (the root keeps every data core's stop for the whole
+/// process). The stop reads the listener as out of service from here on, so no balancer hands it a connection; a
+/// later stop finds no socket and a resume has no task to take it: both are no-ops.
+impl Drop for Listening {
+    fn drop(&mut self) {
+        let mut socket = self.stop.socket();
+        self.stop.resume.store(false, Ordering::Release);
+        self.stop.stopped.store(true, Ordering::Release);
+        drop(socket.take());
+    }
+}
+
 impl std::fmt::Debug for Listening {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Listening")
