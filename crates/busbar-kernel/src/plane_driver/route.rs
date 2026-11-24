@@ -254,6 +254,20 @@ pub trait FarEnd: Sync {
         let _ = (token, fault);
     }
 
+    /// The plane classified the attempt in hand as failed (`fault`, its wait and its `reason`) before the
+    /// walk judges it ([`FarEnd::judged_waiting`]): a far end that holds a reading keeps the verdict with
+    /// it, by value, so whoever records the reading records the plane's verdict and reason. Records
+    /// nothing. A far end that holds no reading (the default) keeps nothing.
+    fn classified(
+        &self,
+        token: &Pass<Route>,
+        fault: u8,
+        retry_after_s: Option<u64>,
+        reason: Option<&str>,
+    ) {
+        let _ = (token, fault, retry_after_s, reason);
+    }
+
     fn taken(&self, token: &Pass<Route>) {
         let _ = token;
     }

@@ -152,6 +152,14 @@ impl<M: Members + ?Sized> Members for Mapped<'_, M> {
         self.inner.failed(member, failure);
     }
 
+    fn failed_stating(&mut self, member: &Candidate, failure: &Failure, reason: &str) {
+        self.inner.failed_stating(member, failure, reason);
+    }
+
+    fn classified(&mut self, member: &Candidate, failure: &Failure, reason: &str) {
+        self.inner.classified(member, failure, reason);
+    }
+
     fn served(&mut self, member: &Candidate) {
         self.inner.served(member);
     }

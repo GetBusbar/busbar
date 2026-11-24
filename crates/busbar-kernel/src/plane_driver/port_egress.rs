@@ -930,6 +930,14 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         }
     }
 
+    fn classified(&mut self, _member: &Candidate, failure: &Failure, reason: &str) {
+        if let Some(far) = self.0.far.get() {
+            let wait = (failure.retry_after_s > 0).then_some(failure.retry_after_s);
+            let reason = (!reason.is_empty()).then_some(reason);
+            far.classified(self.0.token, fault_of(failure), wait, reason);
+        }
+    }
+
     fn served(&mut self, member: &Candidate) {
         let s = self.0;
         if let Some(far) = s.far.get() {
