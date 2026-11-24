@@ -451,9 +451,10 @@ impl CallbackDoor for AppDoor<'_> {
 /// A redirect login's callback, up to the verified principal. In this order: the cookie (MAC
 /// and age), the sender's per-source budget, the constant-time state check, the method still
 /// bound, the single-use claim, a sealed plugin STATE present; only then is the door's COMPLETE
-/// called. Every refusal after the budget clears the cookie; each one from the state check on
-/// writes one audit row, through the login audit gate (so a replayed cookie writes a bounded
-/// number of rows, its repeats counted in the gate's summary).
+/// called. Every refusal clears the cookie, an absent or undecodable one and the spent budget
+/// included, so the browser never keeps a cookie that cannot complete; each one from the state
+/// check on writes one audit row, through the login audit gate (so a replayed cookie writes a
+/// bounded number of rows, its repeats counted in the gate's summary).
 async fn redirect_callback(
     door: &dyn CallbackDoor,
     seal: &CookieSeal,
@@ -463,13 +464,13 @@ async fn redirect_callback(
     redirect_uri: &str,
 ) -> Result<(LoginCookie, Principal), Box<Response>> {
     let Some(cookie) = cookie_raw.and_then(|raw| LoginCookie::decode(&raw, seal)) else {
-        return Err(Box::new(session_expired()));
+        return Err(Box::new(clear_and(session_expired())));
     };
     // Every callback with a valid cookie spends the sender's per-source budget, a replayed or
     // mismatched one included: a cookie replayed for its whole life reaches the claim store at
     // most that many times a minute.
     if let Some(retry_after_secs) = door.throttled(&cookie.method) {
-        return Err(Box::new(too_many_attempts(retry_after_secs)));
+        return Err(Box::new(clear_and(too_many_attempts(retry_after_secs))));
     }
     let failed = |reason: FailReason| {
         door.audit(&LoginAudit::Failed {
@@ -1385,7 +1386,7 @@ fn seam_credential_form(handle: Arc<AppHandle>, req: Request<Body>) -> Answer<Fo
 /// The answer to a credential form whose body could not be read (`status`: 400, or 413 over the
 /// cap).
 fn form_body_refused(status: StatusCode) -> Response {
-    status.into_response()
+    clear_and(status.into_response())
 }
 
 async fn credential_form_body(body: Body) -> Result<bytes::Bytes, StatusCode> {
