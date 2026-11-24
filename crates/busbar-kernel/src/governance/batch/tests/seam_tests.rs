@@ -613,6 +613,51 @@ async fn a_request_admitted_with_a_fee_that_ends_refused_emits_one_net_tail_and_
     );
 }
 
+/// A RESERVED ADMISSION DROPPED UNADOPTED (finding 2 of the net-at-end check): a reservation holds
+/// the admission's grant and a fee participation; once its parent ended it is the admission's last
+/// holder. Dropped outside any unit end (expired, returned), its participation's refund and the
+/// admission's charge are released together: ONE tail-only item, netted (the fee is refunded, the
+/// request kept), never a positive charge tail and a separate refund tail.
+#[tokio::test]
+async fn a_reservation_dropped_after_its_parent_ended_nets_the_admission_into_one_tail() {
+    let r = rig().await;
+    let capture = seam::capture();
+    let charge = admit(&r, 1, "", LANE, FeeRefund::CallerStatus);
+    let reservation = r
+        .money
+        .reserve_admission(UnitKey::new(1), &r.key)
+        .expect("a live parent reserves its admission");
+    r.money.settle_end_as(UnitKey::new(1), end(503, false));
+    assert!(
+        capture.take().is_empty(),
+        "the admission lives on in its reservation: nothing before it ends"
+    );
+    drop(reservation);
+    let built = capture.take();
+    assert_eq!(
+        built.len(),
+        1,
+        "ONE tail for the admission's end: {built:?}"
+    );
+    let tail = only(built, TailEvent::Alone);
+    for (bucket, window) in &charge.cells {
+        assert_eq!(
+            build::fee_count(&tail, bucket.as_str(), *window),
+            0,
+            "charged and refunded in that one tail"
+        );
+        let requests = CellKey {
+            bucket: String::from(bucket.as_str()),
+            window: *window,
+            segment: Segment::Requests,
+        };
+        assert!(
+            tail.cells().any(|(key, n)| *key == requests && *n == 1),
+            "the request is kept"
+        );
+    }
+}
+
 /// The cells `buckets` hold now, as one tail (for reading the in-memory fee with `fee_count`).
 fn tails_of(g: &GovState, buckets: &BTreeSet<String>) -> MoneyTail {
     let mut tail = MoneyTail::new();
