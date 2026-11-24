@@ -305,6 +305,21 @@ fn duplicate_metric_same_window_keeps_the_minimum() {
 }
 
 #[test]
+fn an_empty_group_plan_matches_only_an_ungrouped_key() {
+    let groups = BTreeMap::from([("team".to_owned(), group(None, Vec::new()))]);
+    let cm = CostBasis::resolve_parts(None, 0, &groups);
+    let ungrouped = key(None);
+    let empty = cm.plan_chain(&ungrouped).expect("ungrouped plan");
+    assert!(cm.admitted_chain(&ungrouped, &empty).is_some());
+    let grouped = key(Some("team"));
+    assert!(cm.admitted_chain(&grouped, &empty).is_none());
+    let rebuilt = cm
+        .chain_carried(&grouped, Some(&empty))
+        .expect("known group");
+    assert_eq!(rebuilt.group_indices(), &[0]);
+}
+
+#[test]
 fn chain_resolves_key_then_group_window_buckets() {
     let groups = BTreeMap::from([
         (

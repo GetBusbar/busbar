@@ -750,9 +750,13 @@ impl BreakerUnit {
 
     /// Release a probe won by [`Self::try_admit`] but never dispatched (owner-checked: a stale,
     pub fn release_probe(&self, member_set: &str, destination: DestinationId, owned_epoch: u64) {
-        self.on_cell(member_set, destination, |cell| {
-            cell.release_probe_owned(owned_epoch)
-        });
+        if let Some(cell) = self
+            .read()
+            .get(&destination)
+            .and_then(|d| d.cell(member_set))
+        {
+            cell.release_probe_owned(owned_epoch);
+        }
     }
 }
 

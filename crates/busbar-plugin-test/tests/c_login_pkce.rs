@@ -55,12 +55,15 @@ fn connect_hands_the_plugin_a_core_nonce_and_no_pkce() {
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    let entries = std::fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("cannot enumerate {}: {error}", dir.display()));
+    for entry in entries {
+        let entry = entry
+            .unwrap_or_else(|error| panic!("cannot read entry under {}: {error}", dir.display()));
         let path = entry.path();
-        if path.is_dir() {
+        let metadata = std::fs::metadata(&path)
+            .unwrap_or_else(|error| panic!("cannot inspect {}: {error}", path.display()));
+        if metadata.is_dir() {
             if path
                 .file_name()
                 .is_some_and(|n| n == "target" || n == "tests")
@@ -80,13 +83,17 @@ fn core_mints_pkce_in_exactly_one_place() {
         .parent()
         .expect("crates/");
     let mut files = Vec::new();
-    for krate in std::fs::read_dir(crates).expect("crates/").flatten() {
-        rust_files(&krate.path().join("src"), &mut files);
+    for krate in std::fs::read_dir(crates).expect("crates/") {
+        let krate = krate.expect("read crate directory entry");
+        if krate.file_type().expect("crate entry type").is_dir() {
+            rust_files(&krate.path().join("src"), &mut files);
+        }
     }
     let mut definitions: Vec<(String, &str)> = Vec::new();
     let mut callers: Vec<String> = Vec::new();
     for file in &files {
-        let text = std::fs::read_to_string(file).unwrap_or_default();
+        let text = std::fs::read_to_string(file)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", file.display()));
         for name in ["fn random_b64url(", "fn code_challenge_s256("] {
             if text.contains(name) {
                 definitions.push((file.display().to_string(), name));
@@ -127,4 +134,10 @@ fn core_mints_pkce_in_exactly_one_place() {
 #[ignore = "owner: W2-SW-AUTH hosted login (#275); re-checked 2026-11-20 (NO-SKIP-AUTH): the hosted login still runs the legacy door (busbar-kernel auth/login.rs door_login_call over AuthCalls), AuthPort::login has no production caller outside the caller-connection flow (connections/store.rs) and login_facts::login_failure has none at all, so no hosted REDIRECT BEGIN/COMPLETE reaches an auth port yet (the caller-connection arms above run)"]
 fn hosted_redirect_login_arms() {
     todo!("owner: W2-SW-AUTH (C-LOGIN-PKCE hosted login arm)")
+}
+
+#[test]
+fn source_inventory_refuses_an_unreadable_directory() {
+    let regular_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    assert!(std::panic::catch_unwind(|| rust_files(&regular_file, &mut Vec::new())).is_err());
 }

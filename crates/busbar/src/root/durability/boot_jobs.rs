@@ -114,7 +114,9 @@ impl BootPreparation {
         tokio::time::timeout(JOB_DEADLINE, journal.confirm(run))
             .await
             .map_err(|_| BootFailure::Retry("boot original confirmation deadline".into()))?
-            .map_err(|error| confirmation_failure(error, journal.failed()))
+            .map_err(|error| {
+                journal_failure(JournalOperation::Confirmation, error, journal.failed())
+            })
     }
 
     async fn step(&mut self) -> Result<(), BootFailure> {
@@ -149,9 +151,9 @@ impl BootPreparation {
                 .unwrap_or_else(|p| p.into_inner())
                 .journal
                 .clone();
-            let run = journal
-                .stage_run(&[entry])
-                .map_err(|error| BootFailure::Retry(format!("boot original stage: {error:?}")))?;
+            let run = journal.stage_run(&[entry]).map_err(|error| {
+                journal_failure(JournalOperation::Stage, error, journal.failed())
+            })?;
             if let Some(first) = self.pending.front_mut() {
                 *first = PendingBootJob::Staged(run);
             }
@@ -234,11 +236,26 @@ impl From<SignFailure> for BootFailure {
     }
 }
 
-fn confirmation_failure(error: RuntimeError, sticky: Option<RuntimeError>) -> BootFailure {
+#[derive(Clone, Copy, Debug)]
+enum JournalOperation {
+    Stage,
+    Confirmation,
+}
+
+fn journal_failure(
+    operation: JournalOperation,
+    error: RuntimeError,
+    sticky: Option<RuntimeError>,
+) -> BootFailure {
     use busbar_contract::persistence::Failure;
     let cause = sticky.unwrap_or(error);
-    let message = format!("boot original confirmation: {cause:?}");
+    let message = format!("boot original {operation:?}: {cause:?}");
     match cause {
+        RuntimeError::Budget
+            if matches!(operation, JournalOperation::Stage) && sticky.is_none() =>
+        {
+            BootFailure::Retry(message)
+        }
         RuntimeError::Pending
         | RuntimeError::Backend(
             Failure::Unknown | Failure::Overloaded | Failure::Unavailable | Failure::StaleScan,
@@ -254,15 +271,39 @@ mod tests {
     #[test]
     fn confirmation_retries_only_recoverable_errors_on_a_live_journal() {
         assert!(matches!(
-            confirmation_failure(RuntimeError::Pending, None),
+            journal_failure(JournalOperation::Stage, RuntimeError::Budget, None),
             BootFailure::Retry(_)
         ));
         assert!(matches!(
-            confirmation_failure(RuntimeError::Reconcile, None),
+            journal_failure(JournalOperation::Stage, RuntimeError::Closed, None),
             BootFailure::Halt(_)
         ));
         assert!(matches!(
-            confirmation_failure(RuntimeError::Pending, Some(RuntimeError::Reconcile)),
+            journal_failure(
+                JournalOperation::Stage,
+                RuntimeError::Budget,
+                Some(RuntimeError::Reconcile)
+            ),
+            BootFailure::Halt(_)
+        ));
+        assert!(matches!(
+            journal_failure(JournalOperation::Confirmation, RuntimeError::Pending, None),
+            BootFailure::Retry(_)
+        ));
+        assert!(matches!(
+            journal_failure(
+                JournalOperation::Confirmation,
+                RuntimeError::Reconcile,
+                None
+            ),
+            BootFailure::Halt(_)
+        ));
+        assert!(matches!(
+            journal_failure(
+                JournalOperation::Confirmation,
+                RuntimeError::Pending,
+                Some(RuntimeError::Reconcile)
+            ),
             BootFailure::Halt(_)
         ));
     }

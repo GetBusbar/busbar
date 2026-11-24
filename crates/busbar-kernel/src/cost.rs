@@ -718,13 +718,16 @@ impl CostBasis {
         if groups.len() > self.groups.len() {
             return false;
         }
-        let mut expected = match key.group.as_deref() {
-            None => return groups.is_empty(),
-            Some(name) => groups
-                .first()
-                .copied()
-                .filter(|&i| self.groups.get(i).is_some_and(|g| g.name == name)),
+        let Some(name) = key.group.as_deref() else {
+            return groups.is_empty();
         };
+        let Some(&first) = groups.first() else {
+            return false;
+        };
+        if self.groups.get(first).is_none_or(|g| g.name != name) {
+            return false;
+        }
+        let mut expected = Some(first);
         for &i in groups {
             if expected != Some(i) {
                 return false;

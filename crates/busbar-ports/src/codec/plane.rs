@@ -9,9 +9,7 @@ pub use busbar_plugin_abi::need::need::{
     credential_mint, credential_revoke, decode_credential_answer, CredentialResult,
 };
 use busbar_plugin_abi::plane::{self, tag};
-use busbar_plugin_abi::records::{
-    tag as generic, Full, Pod, RecErr, Records, Reply, U32Rec, Writer,
-};
+use busbar_plugin_abi::records::{tag as generic, Full, Pod, RecErr, Records, U32Rec, Writer};
 use busbar_plugin_abi::types::Pair;
 
 use crate::plane::{ObservedAnswer, PoolAnswer, TrustAnswer, WorkAnswer};
@@ -122,32 +120,33 @@ pub fn encode_trust_answers(w: &mut impl Writer, answers: &[TrustAnswer<'_>]) ->
             )?;
             continue;
         }
-        let mut states = Reply::new();
-        if let Some(catalog) = &answer.catalog {
-            states.put(tag::TR_CATALOG, catalog)?;
-        }
-        for item in answer.items {
-            let mut flags = 0;
-            if item.approved.is_some() {
-                flags |= plane::TS_APPROVED;
+        w.put_pod_nested_reply(tag::TRUST_ANS, &ans, |states| {
+            if let Some(catalog) = &answer.catalog {
+                states.put(tag::TR_CATALOG, catalog)?;
             }
-            if item.sighted.is_some() {
-                flags |= plane::TS_SIGHTED;
+            for item in answer.items {
+                let mut flags = 0;
+                if item.approved.is_some() {
+                    flags |= plane::TS_APPROVED;
+                }
+                if item.sighted.is_some() {
+                    flags |= plane::TS_SIGHTED;
+                }
+                let state = plane::TrustItemState {
+                    verdict: item.verdict,
+                    flags,
+                    name_len: u32::try_from(item.name.len()).map_err(|_| Full)?,
+                    _r: 0,
+                };
+                let approved = item.approved.as_ref().map_or(&[][..], |d| &d[..]);
+                let sighted = item.sighted.as_ref().map_or(&[][..], |d| &d[..]);
+                states.put_parts(
+                    tag::TR_ITEM_STATE,
+                    &[state.as_bytes(), item.name.as_bytes(), approved, sighted],
+                )?;
             }
-            let state = plane::TrustItemState {
-                verdict: item.verdict,
-                flags,
-                name_len: u32::try_from(item.name.len()).map_err(|_| Full)?,
-                _r: 0,
-            };
-            let approved = item.approved.as_ref().map_or(&[][..], |d| &d[..]);
-            let sighted = item.sighted.as_ref().map_or(&[][..], |d| &d[..]);
-            states.put_parts(
-                tag::TR_ITEM_STATE,
-                &[state.as_bytes(), item.name.as_bytes(), approved, sighted],
-            )?;
-        }
-        w.put_pod_tail(tag::TRUST_ANS, &ans, states.as_bytes())?;
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -315,10 +314,10 @@ pub fn encode_signed(w: &mut impl Writer, answers: &[SignedAnswer<'_>]) -> Resul
                     check: *check,
                     status: 0,
                 };
-                let mut nested = Reply::new();
-                nested.put_text(tag::SG_PROTECTED, protected)?;
-                nested.put_text(tag::SG_SIGNATURE, signature)?;
-                w.put_pod_tail(tag::SIGNED, &ans, nested.as_bytes())?;
+                w.put_pod_nested_reply(tag::SIGNED, &ans, |nested| {
+                    nested.put_text(tag::SG_PROTECTED, protected)?;
+                    nested.put_text(tag::SG_SIGNATURE, signature)
+                })?;
             }
             SignedAnswer::Refused { check, status } => {
                 let ans = plane::SignedRec {
@@ -374,14 +373,15 @@ pub fn encode_work_answers(w: &mut impl Writer, answers: &[WorkAnswer<'_>]) -> R
             state: answer.state,
             _r: 0,
         };
-        let mut nested = Reply::new();
-        if !answer.reference.is_empty() {
-            nested.put_text(tag::WK_REF, answer.reference)?;
-        }
-        if !answer.target.is_empty() {
-            nested.put_text(tag::WK_TARGET, answer.target)?;
-        }
-        w.put_pod_tail(tag::WORK_ANS, &ans, nested.as_bytes())?;
+        w.put_pod_nested_reply(tag::WORK_ANS, &ans, |nested| {
+            if !answer.reference.is_empty() {
+                nested.put_text(tag::WK_REF, answer.reference)?;
+            }
+            if !answer.target.is_empty() {
+                nested.put_text(tag::WK_TARGET, answer.target)?;
+            }
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -390,7 +390,7 @@ pub fn encode_work_answers(w: &mut impl Writer, answers: &[WorkAnswer<'_>]) -> R
 mod tests {
     //! W1-A10: the plane encoders and describe decoders of IF §8.8, read back with the generic reader (§3.1).
 
-    use busbar_plugin_abi::records::{FactRec, PairRec, Rec};
+    use busbar_plugin_abi::records::{FactRec, PairRec, Rec, Reply};
     use busbar_plugin_abi::types::{Bytes, Str};
 
     use super::*;

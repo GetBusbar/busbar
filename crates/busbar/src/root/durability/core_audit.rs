@@ -176,14 +176,12 @@ impl CoreFlusher {
     pub(crate) fn pull(&self) -> Pulled {
         let mut pulled =
             std::mem::take(&mut *self.carry.lock().unwrap_or_else(PoisonError::into_inner));
-        let cores = std::mem::take(&mut *self.cores.lock().unwrap_or_else(PoisonError::into_inner));
-        let mut kept = Vec::with_capacity(cores.len());
-        for core in cores {
+        let mut cores =
+            std::mem::take(&mut *self.cores.lock().unwrap_or_else(PoisonError::into_inner));
+        cores.retain(|core| {
             // Check ownership before taking records. A producer that appends and drops
             // during this pull leaves its core registered for the next pull.
-            if Arc::strong_count(&core) > 1 {
-                kept.push(Arc::clone(&core));
-            }
+            let keep = Arc::strong_count(core) > 1;
             let drained = core.records.drain();
             for count in core.drain_refusals() {
                 match pulled.refusals.iter_mut().find(|seen| {
@@ -197,20 +195,25 @@ impl CoreFlusher {
                 }
             }
             if drained.through == 0 {
-                continue;
+                return keep;
             }
             pulled.lines.extend(
                 drained
                     .items
                     .into_iter()
-                    .map(|inputs| (Arc::clone(&core), inputs)),
+                    .map(|inputs| (Arc::clone(core), inputs)),
             );
-            pulled.cores.push((core, drained.through));
+            pulled.cores.push((Arc::clone(core), drained.through));
+            keep
+        });
+        {
+            let mut registered = self.cores.lock().unwrap_or_else(PoisonError::into_inner);
+            if registered.is_empty() && !cores.is_empty() {
+                *registered = cores;
+            } else {
+                registered.extend(cores);
+            }
         }
-        self.cores
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(kept);
         // One merged order for the node: its monotonic readings; a stable sort keeps each core's
         // own order and the cores' pull order on a tie.
         pulled.lines.sort_by_key(|(_, inputs)| inputs.mono);

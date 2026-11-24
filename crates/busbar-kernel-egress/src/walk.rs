@@ -504,7 +504,7 @@ impl Walk {
             .iter()
             .find(|m| m.destination == destination)?
             .clone();
-        let mut ctx = self.ctx.continuing(destination);
+        let mut ctx = self.ctx.single_member_continuation();
         let mut picked = pick_unexpired(
             &PickInput {
                 breaker: ports.breaker,
@@ -630,6 +630,27 @@ impl Walk {
         token: &Pass<Route>,
         at: Reading,
     ) -> Result<Parked<'p>, Shed> {
+        self.park_wait(ports, std::borrow::Cow::Borrowed(wait), token, at)
+    }
+
+    /// Park with an owned wait, moving any shaped member list into the parked state.
+    pub fn park_owned<'p>(
+        &mut self,
+        ports: &WalkPorts<'p>,
+        wait: Wait,
+        token: &Pass<Route>,
+        at: Reading,
+    ) -> Result<Parked<'p>, Shed> {
+        self.park_wait(ports, std::borrow::Cow::Owned(wait), token, at)
+    }
+
+    fn park_wait<'p>(
+        &mut self,
+        ports: &WalkPorts<'p>,
+        wait: std::borrow::Cow<'_, Wait>,
+        token: &Pass<Route>,
+        at: Reading,
+    ) -> Result<Parked<'p>, Shed> {
         let now = secs(at);
         let Some(set) = ports.sets.get(&wait.set) else {
             return Err(set_shed(ports, &wait.set, &[], now, token));
@@ -656,11 +677,12 @@ impl Walk {
         }
         let until =
             Deadline::after(at, Duration::from_millis(wait.max_ms)).min(self.ctx.deadline());
+        let wait = wait.into_owned();
         Ok(Parked {
             breaker: ports.breaker,
-            name: wait.set.clone(),
+            name: wait.set,
             set,
-            members: wait.members.clone(),
+            members: wait.members,
             waiting,
             until,
             at,

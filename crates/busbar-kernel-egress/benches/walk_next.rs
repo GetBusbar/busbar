@@ -79,16 +79,17 @@ fn main() {
     };
     let token = Pass::<Route>::mint(&KernelSeal::acquire_for_kernel());
     let mut samples = Vec::with_capacity(SAMPLES);
-    for _ in 0..SAMPLES {
+    for index in 0..SAMPLES {
+        let rounds = ROUNDS / SAMPLES as u32 + u32::from((index as u32) < ROUNDS % SAMPLES as u32);
         let started = Instant::now();
-        for _ in 0..ROUNDS / SAMPLES as u32 {
+        for _ in 0..rounds {
             let at = clock.now();
             let mut walk = Walk::start(&ports, &name, at);
             let step = walk.next(&ports, None, &token, at);
             assert!(matches!(step, Step::Take(_)));
             black_box(step);
         }
-        let per = started.elapsed().as_nanos() as f64 / f64::from(ROUNDS / SAMPLES as u32);
+        let per = started.elapsed().as_nanos() as f64 / f64::from(rounds);
         samples.push(per);
     }
     samples.sort_by(f64::total_cmp);

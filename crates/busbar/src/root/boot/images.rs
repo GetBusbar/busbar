@@ -767,12 +767,6 @@ pub(crate) fn publish_start(
         });
     let (prepared, registry) =
         prepare_with_registry(&process, &PhaseOneIn::of(&plugins)).map_err(|refusal| refusal.0)?;
-    if scans_no_directory(&PhaseOneIn::of(&plugins)) {
-        *START_PREPARED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some((plugins.clone(), prepared.clone()));
-    }
     prepared.publish_secrets();
     prepared.publish_hooks();
     prepared.publish_scope_kinds();
@@ -782,6 +776,11 @@ pub(crate) fn publish_start(
     prepared.publish_operator();
     prepared.publish_native_auth()?;
     let _ = START_IMAGES_GRAMMAR.set(prepared.grammar.clone());
+    if scans_no_directory(&PhaseOneIn::of(&plugins)) {
+        *START_PREPARED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((plugins, prepared));
+    }
     Ok(registry)
 }
 

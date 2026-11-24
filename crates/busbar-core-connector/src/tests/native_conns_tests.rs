@@ -356,13 +356,27 @@ async fn a_far_end_that_closes_an_idle_connection_is_never_lent_it() {
     let addr = listener.local_addr().unwrap();
     let conn = connected(addr).await;
     let (far, _) = listener.accept().unwrap();
+    assert!(
+        conn.reusable(),
+        "the connection can be lent while the peer is open"
+    );
     let idle = Idle::default();
-    idle.put(0, key(1), conn, Instant::now(), POSTURE);
+    let key = key(1);
+    idle.put(0, key.clone(), conn, Instant::now(), POSTURE);
+    {
+        let cores = idle.cores.get().expect("the idle pool was initialized");
+        let entries = cores[0].map.lock().unwrap();
+        assert_eq!(
+            entries.get(&key).map(Vec::len),
+            Some(1),
+            "the connection was retained before the peer closed"
+        );
+    }
     drop(far);
     // Once the reactor has seen the far end's FIN, the lend's one look at the socket lets the closed connection go.
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
-        idle.take(0, &key(1), Instant::now(), POSTURE).is_none(),
+        idle.take(0, &key, Instant::now(), POSTURE).is_none(),
         "a connection its far end closed is closed, not lent"
     );
 }

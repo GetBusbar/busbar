@@ -1036,6 +1036,7 @@ impl GovState {
         include_request_fee: bool,
         cell: &BudgetCell,
     ) -> RecordStoreResult<Result<DerivedUsage, MoneyError>> {
+        #[cfg(test)]
         self.money_view.priced();
 
         let spend = cell.spend(cost, include_request_fee);

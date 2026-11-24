@@ -19,6 +19,14 @@ const LINE: &str = "token stable-secret-XYZ123 rejected";
 
 #[test]
 fn readers_see_the_stable_secret_masked_while_a_writer_rebuilds() {
+    crate::arena_rig::own_process(
+        "BUSBAR_C_SCRUB_RETIRE_OWN_PROCESS",
+        "c_scrub_retire::readers_see_the_stable_secret_masked_while_a_writer_rebuilds",
+        exercise_threads,
+    );
+}
+
+fn exercise_threads() {
     let scrub = Arc::new(Scrub::new());
     scrub.register(1, &[STABLE.as_bytes()]);
     let stop = Arc::new(AtomicBool::new(false));

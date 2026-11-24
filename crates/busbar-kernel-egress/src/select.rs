@@ -115,12 +115,19 @@ impl RequestCtx {
         self.excluded.contains(&destination)
     }
 
-    /// A completed exchange may continue on its admitted destination. Keep the original
-    /// deadline and all other exclusions; this does not reopen a failed-over destination.
-    pub(crate) fn continuing(&self, destination: DestinationId) -> Self {
-        let mut next = self.clone();
-        next.excluded.remove(&destination);
-        next
+    /// Clock bounds for a fresh pick whose caller offers only its previously admitted member.
+    pub(crate) fn single_member_continuation(&self) -> Self {
+        // The caller offers only its previous destination. Preserve the walk's clocks
+        // and start this one selection with empty exclusions and scratch storage.
+        Self {
+            deadline_secs: self.deadline_secs,
+            deadline: self.deadline,
+            deadline_millis: self.deadline_millis,
+            excluded: HashSet::default(),
+            excluded_reasons: Vec::new(),
+            visited_sets: HashSet::default(),
+            scratch: PickScratch::default(),
+        }
     }
 
     /// Why each member was passed over on the last pick.

@@ -68,10 +68,10 @@ impl Root {
         }
     }
 
-    pub(crate) fn changed(&self, boot: &Self) -> Vec<String> {
-        let mut paths = Vec::new();
+    pub(crate) fn update_pending(&self, boot: &Self, paths: &mut Vec<String>) {
         macro_rules! changed {
             ($path:literal, $a:expr, $b:expr) => {
+                paths.retain(|path| path != $path);
                 if $a != $b {
                     paths.push($path.to_owned());
                 }
@@ -81,12 +81,8 @@ impl Root {
         changed!("/admin_listen", self.admin_listen, boot.admin_listen);
         changed!("/tls", self.tls, boot.tls);
         changed!("/admin_tls", self.admin_tls, boot.admin_tls);
-        if !same_store(&self.store, &boot.store) {
-            paths.push("/store".to_owned());
-        }
-        if !same_secrets(&self.secrets, &boot.secrets) {
-            paths.push("/secrets".to_owned());
-        }
+        changed!("/store", same_store(&self.store, &boot.store), true);
+        changed!("/secrets", same_secrets(&self.secrets, &boot.secrets), true);
         changed!("/plugins", self.plugins, boot.plugins);
         changed!(
             "/limits/upstream_request_timeout_secs",
@@ -118,6 +114,12 @@ impl Root {
             self.limits.upstream_h2_prior_knowledge,
             boot.limits.upstream_h2_prior_knowledge
         );
+    }
+
+    #[cfg(test)]
+    fn changed(&self, boot: &Self) -> Vec<String> {
+        let mut paths = Vec::new();
+        self.update_pending(boot, &mut paths);
         paths
     }
 }
@@ -206,6 +208,21 @@ mod tests {
             plugins: PluginsCfg::default(),
             limits: super::super::LimitsResolved::default(),
         }
+    }
+
+    #[test]
+    fn reverted_root_marker_is_removed_without_losing_other_restart_reasons() {
+        let boot = baseline();
+        let mut candidate = boot.clone();
+        candidate.limits.idle_conns_per_host += 1;
+        let mut pending = vec!["/shutdown/deregister_delay".to_owned()];
+        candidate.update_pending(&boot, &mut pending);
+        assert_eq!(
+            pending,
+            ["/shutdown/deregister_delay", "/limits/idle_conns_per_host"]
+        );
+        boot.update_pending(&boot, &mut pending);
+        assert_eq!(pending, ["/shutdown/deregister_delay"]);
     }
 
     #[test]

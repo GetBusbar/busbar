@@ -2837,8 +2837,7 @@ async fn build_app_native(
     app.boot_restart_root = prior.and_then(|app| app.boot_restart_root.clone());
     app.boot_restart_source = prior.and_then(|app| app.boot_restart_source.clone());
     if let Some(boot) = &app.boot_restart_root {
-        app.config_pending_restart
-            .extend(restart_candidate.changed(boot));
+        restart_candidate.update_pending(boot, &mut app.config_pending_restart);
     } else {
         app.boot_restart_root = Some(Arc::new(restart_candidate));
     }

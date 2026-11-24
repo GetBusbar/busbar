@@ -138,7 +138,7 @@ pub struct Spec<'a> {
     pub kind_abi: u32,
     /// `<kind>::MINOR`: the kind contract's second number this image was built against.
     pub kind_minor: u32,
-    /// `<kind>::FP`: the stamp's `layout` and `semantic`.
+    /// `<kind>::FP`: the stamp's `layout` field.
     pub layout: u64,
     pub out_of_process: bool,
     /// The `engine_min:`/`engine_max:` arms: an optional statement about a known bad engine. None = any.

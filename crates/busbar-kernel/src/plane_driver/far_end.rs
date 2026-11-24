@@ -1778,7 +1778,7 @@ impl EgressFarEnd<'_> {
                 Step::Shed(shed) => return shed_pick(&shed),
                 Step::Wait(wait) => wait,
             };
-        let parked = match walking.walk.park(&ports, &wait, token, at) {
+        let parked = match walking.walk.park_owned(&ports, wait, token, at) {
             Ok(parked) => parked,
             Err(shed) => return exhausted(&shed),
         };

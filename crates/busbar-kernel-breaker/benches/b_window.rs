@@ -31,8 +31,8 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 }
 
 fn main() {
-    let runs: usize = env_or("B_WINDOW_RUNS", 5);
-    let samples: usize = env_or("B_WINDOW_SAMPLES", 500);
+    let runs: usize = env_or("B_WINDOW_RUNS", 5_usize).max(1);
+    let samples: usize = env_or("B_WINDOW_SAMPLES", 500_usize).max(1);
     let batch = env_or("B_WINDOW_BATCH", 64_usize).max(1);
     for held in [16_u64, 256, 1_024] {
         // Preload `held` occupied seconds. Timed pushes share the newest second.

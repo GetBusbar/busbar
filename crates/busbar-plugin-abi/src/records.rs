@@ -550,6 +550,24 @@ pub trait Writer {
         fill: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
     ) -> Result<(), Full>;
 
+    /// Write a nested reply directly into the destination, retaining the standalone reply
+    /// size limit for the nested records even when the destination has more room.
+    fn put_pod_nested_reply<T: Pod>(
+        &mut self,
+        tag: u16,
+        prefix: &T,
+        fill: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
+    ) -> Result<(), Full> {
+        self.put_pod_nested(tag, prefix, |nested| {
+            let limit = nested.w.written().saturating_add(REPLY_CAP);
+            let mut writer = BoundedReply {
+                parent: nested.w,
+                limit,
+            };
+            fill(&mut Nested { w: &mut writer })
+        })
+    }
+
     /// One flat body of little-endian u32 words. Any failed push, caller error or unwind
     /// rolls back this record, including when `fill` ignores a failed push.
     fn put_u32s(
@@ -590,6 +608,34 @@ pub(crate) trait RawWrite {
     fn patch(&mut self, at: usize, bytes: &[u8]);
     /// Zeroes `[len, written)` and makes `len` the end.
     fn truncate(&mut self, len: usize);
+}
+
+/// A reply-sized window in the enclosing output. Offsets remain those of the parent
+/// so nested record guards can patch and roll back without translating them.
+struct BoundedReply<'a> {
+    parent: &'a mut dyn RawWrite,
+    limit: usize,
+}
+
+impl RawWrite for BoundedReply<'_> {
+    fn written(&self) -> usize {
+        self.parent.written()
+    }
+    fn room(&mut self, need: usize) -> Result<(), Full> {
+        if need > self.limit.saturating_sub(self.written()) {
+            return Err(Full);
+        }
+        self.parent.room(need)
+    }
+    fn append(&mut self, bytes: &[u8]) {
+        self.parent.append(bytes);
+    }
+    fn patch(&mut self, at: usize, bytes: &[u8]) {
+        self.parent.patch(at, bytes);
+    }
+    fn truncate(&mut self, len: usize) {
+        self.parent.truncate(len);
+    }
 }
 
 /// The flat word body of one record. A failed push poisons the enclosing write.
@@ -1239,3 +1285,28 @@ impl Drop for Reply {
 #[cfg(test)]
 #[path = "records_buffer_tests.rs"]
 mod buffer_tests;
+
+#[cfg(test)]
+mod bounded_reply_tests {
+    use super::*;
+
+    #[test]
+    fn a_nested_reply_checks_its_own_remaining_room_and_preserves_prior_records() {
+        let mut buf = [0; 128];
+        let mut fixed = Fixed::new(&mut buf);
+        fixed.put_text(tag::TEXT, "prior").unwrap();
+        let kept = fixed.as_bytes().to_vec();
+        let result = fixed.put_pod_nested(tag::TEXT, &U32Rec { value: 0, _r: 0 }, |nested| {
+            let limit = nested.w.written() + record_size(4).unwrap();
+            let mut bounded = BoundedReply {
+                parent: nested.w,
+                limit,
+            };
+            let mut out = Nested { w: &mut bounded };
+            out.put_text(tag::TEXT, "fits")?;
+            out.put_text(tag::TEXT, "later")
+        });
+        assert!(result.is_err());
+        assert_eq!(fixed.as_bytes(), kept);
+    }
+}

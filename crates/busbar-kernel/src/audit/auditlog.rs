@@ -937,6 +937,20 @@ impl PlaneAuditLog {
         }
     }
 
+    /// Build an isolated ring without registering a native owner or touching the process audit log.
+    #[cfg(feature = "test-support")]
+    pub fn from_test_entries(entries: impl IntoIterator<Item = AuditEntry>) -> Self {
+        let log = Self {
+            kind_id: fresh_test_kind_id(),
+            ..Self::default()
+        };
+        for entry in entries {
+            let scope = entry.chain.clone();
+            log.push_entry(entry, &scope, Vec::new(), false);
+        }
+        log
+    }
+
     fn push_entry(&self, entry: AuditEntry, scope: &str, content: Vec<u8>, restoring: bool) {
         let identity = AuditIdentity {
             scope: scope.to_owned(),
@@ -2153,7 +2167,7 @@ pub(crate) fn open_plugin_refusals() {
     });
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn fresh_test_kind_id() -> u32 {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(300_000);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)

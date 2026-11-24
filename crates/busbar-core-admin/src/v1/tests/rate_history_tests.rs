@@ -288,19 +288,20 @@ async fn pages_cross_a_boundary_without_skipping_or_repeating_and_refuse_foreign
 
     let mut seen = Vec::new();
     let mut query = q(&[("limit", "2")]);
-    let mut sizes = Vec::new();
-    loop {
+    for (expected_size, more) in [(2, true), (2, true), (1, false)] {
         let page = page(&snapshot, &window(&query).ok().unwrap());
-        sizes.push(page.items.len());
+        assert_eq!(page.items.len(), expected_size);
         seen.extend(page.items);
-        match page.next_cursor {
-            Some(next) => {
-                query = q(&[("limit", "2"), ("cursor", next.as_str())]);
-            }
-            None => break,
+        if more {
+            let next = page.next_cursor.expect("another history page");
+            query = q(&[("limit", "2"), ("cursor", next.as_str())]);
+        } else {
+            assert_eq!(
+                page.next_cursor, None,
+                "the last history page ends the walk"
+            );
         }
     }
-    assert_eq!(sizes, vec![2, 2, 1]);
     assert_eq!(
         seen, everything,
         "the pages are the whole history, in key order"

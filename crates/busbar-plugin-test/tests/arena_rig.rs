@@ -125,61 +125,12 @@ pub fn own_process(env: &str, name: &str, arm: impl FnOnce()) {
         arm();
         return;
     }
-    struct Reap(std::process::Child);
-    impl Drop for Reap {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+    let mut command =
+        std::process::Command::new(std::env::current_exe().expect("this test binary"));
+    command
         .args(["--exact", name, "--test-threads=1", "--nocapture"])
-        .env(env, name)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("run this test in its own process");
-    let mut child = Reap(child);
-    fn drain(
-        mut source: impl std::io::Read + Send + 'static,
-    ) -> std::sync::mpsc::Receiver<Vec<u8>> {
-        let (send, receive) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut retained = Vec::new();
-            let mut bytes = [0; 8192];
-            while let Ok(count) = source.read(&mut bytes) {
-                if count == 0 {
-                    break;
-                }
-                let keep = count.min((1024 * 1024usize).saturating_sub(retained.len()));
-                retained.extend_from_slice(&bytes[..keep]);
-            }
-            let _ = send.send(retained);
-        });
-        receive
-    }
-    let stdout = drain(child.0.stdout.take().expect("child stdout"));
-    let stderr = drain(child.0.stderr.take().expect("child stderr"));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    let status = loop {
-        if let Some(status) = child.0.try_wait().expect("poll isolated child") {
-            break status;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{name}: isolated child exceeded 120s"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    };
-    let out = std::process::Output {
-        status,
-        stdout: stdout
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .expect("stdout reader deadline"),
-        stderr: stderr
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .expect("stderr reader deadline"),
-    };
+        .env(env, name);
+    let out = output_with_deadline(&mut command, std::time::Duration::from_secs(120));
     let (stdout, stderr) = (
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
@@ -190,3 +141,7 @@ pub fn own_process(env: &str, name: &str, arm: impl FnOnce()) {
         out.status
     );
 }
+
+#[path = "support/process.rs"]
+mod fixture_process;
+pub use fixture_process::output_with_deadline;
