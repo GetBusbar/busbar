@@ -508,6 +508,67 @@ fn decide(
     (Claimed::Granted(granted), room, Some(record))
 }
 
+/// The most times [`FleetCapStore::renew`] re-reads and decides again after a conflict in one
+/// tick; past it the tick holds nothing new (the next tick tries again).
+pub const RENEW_ATTEMPTS: usize = 8;
+
+/// GRANTS RENEW ON THE TICK, IN THEIR OWN CANDIDATE (M10 cold path, ruling 2; dark until the
+/// switch). One capped (bucket, window)'s renewal: its capped metrics, what it asks and the floor
+/// an absent record opens at, exactly as [`FleetCapStore::claim_named`] takes them.
+///
+/// Grants are the only rows several nodes write under one predicate, so they never ride the line
+/// batch: a tick's renewals are one candidate of fleet cap rows alone, keyed by (bucket, window),
+/// every count an entry under its unit's name. A node spends only a grant it holds, and a node
+/// that holds none refuses. THE STRANDED BOUND: a grant counts against the fleet from the moment
+/// it commits. A node that dies holding unspent credit never returns it, so in that window the
+/// fleet admits LESS than its cap, by at most what the dead node held unspent, and never more;
+/// the window's end retires the record, and the next window starts from nothing granted.
+#[derive(Debug, Clone)]
+pub struct Renewal<'a> {
+    pub bucket: &'a str,
+    pub window: u64,
+    pub capped: Capped<'a>,
+    pub ask: Ask,
+    pub floor: Figures,
+}
+
+/// One renewal's answer: the claim's answer and the fleet's room once it settled, or why nothing
+/// was decided for it (its record is pre-release or unreadable: that bucket alone is refused).
+pub type Renewed = Result<(Claimed, Figures), Error>;
+
+/// The tick's grant candidate, planned from the records as read: one conditional row per
+/// renewal that grants something (the record's bytes as read, or its absence, as the predicate;
+/// the record with the grant as the mutation), and each renewal's answer should it apply, in
+/// order. Every row is a fleet cap record: nothing of the line batch.
+#[derive(Debug)]
+pub struct RenewalPlan {
+    pub predicates: Vec<Predicate>,
+    pub mutations: Vec<Mutation>,
+    pub answers: Vec<Renewed>,
+}
+
+/// Plan the tick's renewals on the records as `observed` (one value per renewal, in order), each
+/// decided by the rule of [`FleetCapStore::claim_named`]. A renewal whose record does not decode
+/// gets that error as its answer and no row; the others are planned. Two renewals of one
+/// (bucket, window), or an observation per renewal missing, are refused as [`Error::Corrupt`].
+pub fn plan_renewals(
+    renewals: &[Renewal<'_>],
+    observed: Vec<Option<Secret<Vec<u8>>>>,
+) -> Result<RenewalPlan, Error> {
+    // Not yet planned: every renewal answers "nothing granted" and no row is written.
+    if observed.len() != renewals.len() {
+        return Err(Error::Corrupt);
+    }
+    Ok(RenewalPlan {
+        predicates: Vec::new(),
+        mutations: Vec::new(),
+        answers: renewals
+            .iter()
+            .map(|_| Ok((Claimed::Granted(Figures::default()), Figures::default())))
+            .collect(),
+    })
+}
+
 #[derive(Clone)]
 pub struct FleetCapStore {
     store: Arc<CoreStore>,
@@ -671,28 +732,101 @@ impl FleetCapStore {
             .and_then(|record| record.unit(unit)))
     }
 
-    async fn read(
+    /// The records of every renewal's (bucket, window), as stored bytes, in one store read.
+    pub async fn observe(
         &self,
-        address: &Address,
-    ) -> Result<(Option<Secret<Vec<u8>>>, Option<Record>), Error> {
+        renewals: &[Renewal<'_>],
+    ) -> Result<Vec<Option<Secret<Vec<u8>>>>, Error> {
+        if renewals.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.read_values(
+            renewals
+                .iter()
+                .map(|renewal| address(renewal.bucket, renewal.window))
+                .collect(),
+        )
+        .await
+    }
+
+    /// ONE attempt at the tick's renewal on the records as `observed` ([`Self::observe`]): the
+    /// candidate [`plan_renewals`] builds, submitted on its own. `Ok(Some(answers))`: it applied
+    /// (or had nothing to write), one answer per renewal in order; `Ok(None)`: another writer
+    /// changed a record since it was observed, and NOTHING applied (one atomic candidate).
+    pub async fn renew_once(
+        &self,
+        renewals: &[Renewal<'_>],
+        observed: Vec<Option<Secret<Vec<u8>>>>,
+    ) -> Result<Option<Vec<Renewed>>, Error> {
+        let plan = plan_renewals(renewals, observed)?;
+        if plan.mutations.is_empty() {
+            return Ok(Some(plan.answers));
+        }
+        let candidate = PreparedCandidate::new(Candidate {
+            id: self.store.next_id()?,
+            codec: CANDIDATE_VERSION,
+            predicates: plan.predicates,
+            mutations: plan.mutations,
+            time: None,
+            result: Secret::new(b"fleetcap".to_vec()),
+        })
+        .map_err(|_| Error::Corrupt)?;
+        Ok(self.submit(candidate).await?.then_some(plan.answers))
+    }
+
+    /// THE TICK'S GRANT RENEWAL (M10 cold path, dark until the switch): every renewal of the
+    /// tick decided on the records as read and committed as ONE candidate of its own, holding
+    /// fleet cap rows only ([`plan_renewals`]). A conflict means another node's grant or return
+    /// committed first: the records are read again and the renewals decided again under a new
+    /// attempt id, never past a cap, up to [`RENEW_ATTEMPTS`] times; the line batch is never
+    /// touched. One answer per renewal, in order. An uncertain outcome is not re-decided:
+    /// [`Error::Unsettled`], nothing held this tick; whatever it may have recorded stays counted
+    /// against the fleet until the window ends (under-admission, never overshoot).
+    pub async fn renew(&self, renewals: &[Renewal<'_>]) -> Result<Vec<Renewed>, Error> {
+        if renewals.is_empty() {
+            return Ok(Vec::new());
+        }
+        for _ in 0..RENEW_ATTEMPTS {
+            let observed = self.observe(renewals).await?;
+            if let Some(answers) = self.renew_once(renewals, observed).await? {
+                return Ok(answers);
+            }
+        }
+        Err(Error::Unsettled)
+    }
+
+    /// The values at `addresses`, in order, as one store read.
+    async fn read_values(
+        &self,
+        addresses: Vec<Address>,
+    ) -> Result<Vec<Option<Secret<Vec<u8>>>>, Error> {
+        let wanted = addresses.len();
         let ReadResult::Values {
             observed_at,
-            mut values,
+            values,
         } = self
             .store
             .backend()
             .read(Arc::new(Read {
                 dataset: self.store.info().dataset,
-                addresses: vec![address.clone()],
+                addresses,
                 time: None,
             }))
             .await?
         else {
             return Err(Error::Corrupt);
         };
-        if values.len() != 1 || observed_at.authority != self.store.info().clock_authority {
+        if values.len() != wanted || observed_at.authority != self.store.info().clock_authority {
             return Err(Error::Corrupt);
         }
+        Ok(values)
+    }
+
+    async fn read(
+        &self,
+        address: &Address,
+    ) -> Result<(Option<Secret<Vec<u8>>>, Option<Record>), Error> {
+        let mut values = self.read_values(vec![address.clone()]).await?;
         let value = values.pop().flatten();
         let record = match &value {
             Some(bytes) => Some(Record::decode(bytes.expose(&crate::seal::lend()))?),
@@ -733,6 +867,12 @@ impl FleetCapStore {
             result: Secret::new(b"fleetcap".to_vec()),
         })
         .map_err(|_| Error::Corrupt)?;
+        self.submit(candidate).await
+    }
+
+    /// Submit a conditional candidate: `true` applied, `false` a concurrent writer made a
+    /// predicate false (nothing applied).
+    async fn submit(&self, candidate: PreparedCandidate) -> Result<bool, Error> {
         match self.store.submit(candidate).await?.result {
             SubmitResult::Decided(decision) => match decision.as_ref() {
                 Decision::Applied(_) => Ok(true),

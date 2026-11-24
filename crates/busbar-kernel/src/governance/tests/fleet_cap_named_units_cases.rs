@@ -831,3 +831,183 @@ async fn a_refused_fleet_bucket_is_reported_once_per_window_with_its_code() {
         "a second refusal in the same window logs nothing new: {second}"
     );
 }
+
+// M10 COLD PATH (dark until the switch): fleet grants renew on the TICK, in their own candidate,
+// and admission makes no store call: it spends only a grant the node already holds.
+
+/// One unit of work on `node` at `now` settling one gadget, as the cold path makes it: the lease
+/// is opened in memory (no store call) and admission spends only credit the node holds.
+fn work_held(node: &GovState, cm: &CostBasis, key: &VirtualKey, now: u64) -> bool {
+    node.open_fleet_leases(cm, key, now);
+    if node.try_admit(cm, key, "", now).is_err() {
+        return false;
+    }
+    let mut one = BTreeMap::new();
+    one.insert(String::from("gadgets"), 1_u64);
+    node.record_usage(cm, key, "", &lane(), &one, now);
+    true
+}
+
+/// The tick's grant renewal on `node` at `now`.
+async fn tick(node: &GovState, cm: &CostBasis, now: u64) {
+    node.renew_fleet_grants(cm, 0, now)
+        .await
+        .expect("the tick's renewal settles");
+}
+
+/// Every node renews and spends what it holds until neither can do more; the number admitted.
+async fn drain(nodes: [&GovState; 2], cm: &CostBasis, key: &VirtualKey, now: u64) -> u64 {
+    let mut admitted = 0;
+    for _ in 0..4 * CAP {
+        for node in nodes {
+            tick(node, cm, now).await;
+            if work_held(node, cm, key, now) {
+                admitted += 1;
+            }
+        }
+    }
+    admitted
+}
+
+fn unit_micros() -> u128 {
+    u128::try_from(whole_count(1).micros()).unwrap()
+}
+
+#[tokio::test]
+async fn two_nodes_renewing_on_the_tick_never_admit_past_the_cap() {
+    install_fixture();
+    let cm = rates(vec![limit(LimitMetric::Unit(GADGET_POINTS), CAP, None)]);
+    for seed in 0..24_u64 {
+        let store = crate::real_store::core().await;
+        let (a, b) = (node(&store).await, node(&store).await);
+        let mut id = String::from("vk_bfleet_tick_");
+        id.push_str(&seed.to_string());
+        let k = key(&id);
+        // One interleaving per seed: each step is a unit of work or a tick, on either node.
+        let mut lcg = seed;
+        let mut admitted = 0;
+        for _ in 0..120 {
+            lcg = lcg
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let n = if (lcg >> 33) & 1 == 0 { &a } else { &b };
+            if (lcg >> 40) % 3 == 0 {
+                tick(n, &cm, NOW).await;
+            } else if work_held(n, &cm, &k, NOW) {
+                admitted += 1;
+            }
+            assert!(
+                admitted <= CAP + 1,
+                "interleaving {seed}: the fleet admitted {admitted} units of work past a cap of \
+                 {CAP}"
+            );
+        }
+        admitted += drain([&a, &b], &cm, &k, NOW).await;
+        assert!(
+            admitted <= CAP + 1,
+            "interleaving {seed}: the fleet admitted {admitted} units of work past a cap of {CAP}"
+        );
+        assert!(
+            admitted >= CAP,
+            "interleaving {seed}: the fleet admits up to its cap: {admitted}"
+        );
+        assert!(
+            fleet_granted_micros(&store, GADGET_POINTS).await <= u128::from(CAP) * unit_micros(),
+            "interleaving {seed}: the fleet ledger never grants past the cap"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_node_holding_no_grant_refuses_rather_than_overshoots() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let cm = rates(vec![limit(LimitMetric::Unit(GADGET_POINTS), CAP, None)]);
+    let k = key("vk_bfleet_no_grant");
+    a.open_fleet_leases(&cm, &k, NOW);
+    assert_eq!(
+        metric_of(&a.try_admit(&cm, &k, "", NOW).unwrap_err()),
+        GADGET_POINTS,
+        "a node that holds no grant refuses: admission makes no store call to get one"
+    );
+    // B renews on its ticks and spends the whole cap.
+    let mut admitted = 0;
+    for _ in 0..4 * CAP {
+        tick(&b, &cm, NOW).await;
+        if work_held(&b, &cm, &k, NOW) {
+            admitted += 1;
+        }
+    }
+    assert!(
+        (CAP..=CAP + 1).contains(&admitted),
+        "the renewing node spends the cap: {admitted}"
+    );
+    // A renews too late: the fleet has nothing left, and A refuses rather than overshoots.
+    tick(&a, &cm, NOW).await;
+    for _ in 0..CAP {
+        assert!(
+            !work_held(&a, &cm, &k, NOW),
+            "a node holding no grant never admits past the fleet's cap"
+        );
+    }
+    assert!(
+        fleet_granted_micros(&store, GADGET_POINTS).await <= u128::from(CAP) * unit_micros(),
+        "the fleet ledger never grants past the cap"
+    );
+}
+
+#[tokio::test]
+async fn a_dead_nodes_unused_grant_is_stranded_until_its_window_ends() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let cm = rates(vec![limit(LimitMetric::Unit(GADGET_POINTS), CAP, None)]);
+    let k = key("vk_bfleet_stranded");
+    // A works twice, then renews ahead of its traffic: it holds credit it has not spent.
+    a.open_fleet_leases(&cm, &k, NOW);
+    let mut spent_by_a = 0;
+    for _ in 0..2 {
+        tick(&a, &cm, NOW).await;
+        if work_held(&a, &cm, &k, NOW) {
+            spent_by_a += 1;
+        }
+    }
+    tick(&a, &cm, NOW).await;
+    assert_eq!(spent_by_a, 2);
+    let held = fleet_granted_micros(&store, GADGET_POINTS).await;
+    assert!(
+        held > 2 * unit_micros(),
+        "A renewed ahead: it holds more than it has spent ({held} micros granted)"
+    );
+    // A dies: its unspent grant is never returned.
+    drop(a);
+    let mut admitted = spent_by_a;
+    for _ in 0..4 * CAP {
+        tick(&b, &cm, NOW).await;
+        if work_held(&b, &cm, &k, NOW) {
+            admitted += 1;
+        }
+    }
+    assert!(
+        admitted < CAP,
+        "the dead node's unspent grant is stranded until its window ends: the fleet admits less \
+         than its cap ({admitted} of {CAP}), never more"
+    );
+    assert!(fleet_granted_micros(&store, GADGET_POINTS).await <= u128::from(CAP) * unit_micros());
+
+    // The window ends: the next window is a new record, and the stranded credit is reclaimed.
+    let later = NOW + 86_400;
+    assert_ne!(budget_window("day", later), budget_window("day", NOW));
+    let mut next = 0;
+    for _ in 0..4 * CAP {
+        tick(&b, &cm, later).await;
+        if work_held(&b, &cm, &k, later) {
+            next += 1;
+        }
+    }
+    assert!(
+        (CAP..=CAP + 1).contains(&next),
+        "the next window grants the whole cap again: {next}"
+    );
+}
