@@ -2,26 +2,79 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Row "unproven-path caps": the send budget of one path that is not verified.
+//!
+//! Why: a path is only an address a session named (PATH_TARGET) or one a datagram claimed to come from, and
+//! nothing yet shows that anyone at that address wants traffic. Without a cap a session (or whoever drives
+//! its far side) could point core's UDP port at an address that never answered and have core send it large
+//! datagrams as fast as it likes: core would be the amplifier and its address the one the victim sees. Until
+//! core itself has heard from the path and the session's proof was accepted (PATH_VERIFIED), every datagram
+//! to it is at most [`UNPROVEN_MAX_DATAGRAM`] bytes and at most [`UNPROVEN_PER_SECOND`] of them leave in any
+//! rolling second: enough for a reachability check, never enough to flood. The window is exact (no burst
+//! beyond the cap, no reset that lets a second full burst ride on the first), it reads only the `now` it is
+//! handed (no clock of its own), and a refused send costs nothing.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use super::SendBudget;
+use super::{SendBudget, UNPROVEN_MAX_DATAGRAM, UNPROVEN_PER_SECOND};
 
-/// The send budget of ONE unverified path.
+/// How many sends the window holds: one slot per allowed send in the rolling second.
+const SLOTS: usize = UNPROVEN_PER_SECOND as usize;
+
+/// The rolling window.
+const WINDOW: Duration = Duration::from_secs(1);
+
+/// The send budget of ONE unverified path: a ring of the times of the last [`UNPROVEN_PER_SECOND`] allowed
+/// sends. A send is allowed only when the oldest of them (the slot it would overwrite) is at least one second
+/// old, so no rolling second ever holds more than the cap. Fixed size; no allocation per send.
 pub struct UnprovenBudget {
-    _private: (),
+    /// The time of each of the last `SLOTS` allowed sends (`None` = the slot was never used).
+    sent: [Option<Instant>; SLOTS],
+    /// The slot the next allowed send writes: the oldest one.
+    next: usize,
 }
 
-impl SendBudget for UnprovenBudget {
-    fn allow(&mut self, _len: usize, _now: Instant) -> bool {
-        false
+impl UnprovenBudget {
+    /// An empty budget: the full cap is available.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            sent: [None; SLOTS],
+            next: 0,
+        }
     }
 }
 
-/// A fresh budget for a path made at `now` (the session's `Deps::new_budget`).
+impl Default for UnprovenBudget {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SendBudget for UnprovenBudget {
+    fn allow(&mut self, len: usize, now: Instant) -> bool {
+        if len > UNPROVEN_MAX_DATAGRAM {
+            return false;
+        }
+        let Some(slot) = self.sent.get_mut(self.next) else {
+            return false;
+        };
+        // A `now` earlier than the recorded send saturates to zero elapsed: refused, never a free slot.
+        if let Some(at) = *slot {
+            if now.saturating_duration_since(at) < WINDOW {
+                return false;
+            }
+        }
+        *slot = Some(now);
+        self.next = (self.next + 1) % SLOTS;
+        true
+    }
+}
+
+/// A fresh budget for a path made at `now` (the session's `Deps::new_budget`). The budget starts full; `now`
+/// is the path's birth and needs no slot (the window is measured from each send).
 #[must_use]
 pub fn new_budget(_now: Instant) -> Box<dyn SendBudget> {
-    Box::new(UnprovenBudget { _private: () })
+    Box::new(UnprovenBudget::new())
 }
 
 #[cfg(test)]
