@@ -11233,6 +11233,13 @@
         },
         "noun": "credential"
       },
+      "datagram_denied_then_heard": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "datagram_denied_then_heard"
+      },
       "datagram_session_ended": {
         "data_schema": {
           "additionalProperties": true,

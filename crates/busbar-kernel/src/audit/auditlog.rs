@@ -417,6 +417,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "credential.at_rest.rewrap",
     "credential.delegate",
     "credential.delegate.revoke",
+    "datagram_denied_then_heard",
     "datagram_session_ended",
     "datagram_target_denied",
     "diagnostic.raised",
