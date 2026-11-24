@@ -389,6 +389,13 @@ pub trait Members: Send {
         let _ = reason;
         self.failed(member, failure);
     }
+    /// The plane classified the attempt in hand as failed, in its own words (`reason`), before the walk
+    /// records it ([`Self::failed_stating`]): the verdict and reason are handed BY VALUE to the attempt's
+    /// held reading, so a settle or drop of that attempt before the record still records them. Records
+    /// nothing itself. Default: keeps nothing.
+    fn classified(&mut self, member: &Candidate, failure: &Failure, reason: &str) {
+        let _ = (member, failure, reason);
+    }
     fn served(&mut self, member: &Candidate);
     /// Once `next` answered `None`: how long the walk says the client should wait before asking again (the
     /// exhaustion's Retry-After, IF §12.3), in whole seconds. `None` = it states none (the default).
@@ -1277,17 +1284,18 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             .as_ref()
             .filter(|a| matches!(a.verdict, ATT_RETRY | ATT_HARD))
         {
+            let failure = Failure {
+                verdict: a.verdict,
+                class: a.class,
+                retry_after_s: a.retry_after_s,
+            };
+            // The plane's classification goes to the attempt's held reading now, by value: custody
+            // (`finish_attempt`) stays first, and should it end the walk, the attempt's settle still
+            // records the plane's verdict and reason.
+            members.classified(&member, &failure, &a.reason);
             routed(effects, None);
             task.finish_attempt()?;
-            members.failed_stating(
-                &member,
-                &Failure {
-                    verdict: a.verdict,
-                    class: a.class,
-                    retry_after_s: a.retry_after_s,
-                },
-                &a.reason,
-            );
+            members.failed_stating(&member, &failure, &a.reason);
             // An attempt answer that continues the walk may raise needs: this member failed the request and
             // the walk goes on, so the need its answer stated is the one the later members must meet, whatever
             // the failure class. Core reads no class for it; the need is still an upstream reply's answer's

@@ -488,15 +488,26 @@ impl PendingGuard<'_> {
     /// The flush pass's snapshot (SHUTDOWN-HANG F3.3): every `ended` entry first, then the
     /// running entries whose revision moved since their last persist, each group in id order.
     /// A running entry whose revision is persisted needs no store call and is skipped.
+    /// The same walk notes the earliest arrival of an `ended` entry on the terminal backlog, for
+    /// its age gauge (no walk of its own).
     pub(super) fn flush_order(&self) -> Vec<Id> {
-        crate::off_path::governance::runtime::unit_checkpoint_book_flush_order(
+        let oldest = std::cell::Cell::new(None::<u64>);
+        let order = crate::off_path::governance::runtime::unit_checkpoint_book_flush_order(
             self.inner.entries.iter(),
             // A memory-selected entry is never flushed: it falls in neither group.
-            |e: &Pending| !e.memory_selected && e.snapshot.ended,
+            |e: &Pending| {
+                if e.snapshot.ended {
+                    let arrived = e.snapshot.arrived;
+                    oldest.set(Some(oldest.get().map_or(arrived, |at| at.min(arrived))));
+                }
+                !e.memory_selected && e.snapshot.ended
+            },
             |e: &Pending| {
                 !e.memory_selected && !e.snapshot.ended && e.persisted != Some(e.snapshot.revision)
             },
-        )
+        );
+        self.terminal.note_oldest_arrival(oldest.get());
+        order
     }
 
     /// Whether every entry satisfies `f`. A cold walk: boot only.

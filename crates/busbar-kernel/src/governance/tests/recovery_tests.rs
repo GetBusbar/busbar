@@ -22,14 +22,64 @@ pub(in crate::governance) struct Journal {
     pub(in crate::governance) persisted_ops: Mutex<Vec<([u8; 16], u64)>>,
     /// The size of each `persist_batch` call, in order.
     pub(in crate::governance) batches: Mutex<Vec<usize>>,
+    /// R0: `replay_selections` calls (the full selection replay a receipt restore reads).
+    pub(in crate::governance) replays: std::sync::atomic::AtomicUsize,
+    /// R0: the head-Absent predicate. A revision-0 event is refused (ConditionConflict) while a
+    /// different revision-0 event of the same operation is selected.
+    pub(in crate::governance) head_predicates: AtomicBool,
+    /// R0: before the next keep batch writes, a second writer selects a rival Intent for every
+    /// revision-0 event in it (the head moved between the batch snapshot and the keep).
+    pub(in crate::governance) rival_before_keep: AtomicBool,
+    /// R0: before the next keep batch writes, the batch's first operation is found owned by
+    /// another node (its head is foreign, so this writer's keep is refused).
+    pub(in crate::governance) foreign_before_keep: AtomicBool,
+    /// R0: the `persist_batch` call with this index (0-based, counting every call) fails before
+    /// writing anything: the store is lost between the batch snapshot and that keep.
+    pub(in crate::governance) fail_batch_at: Mutex<Option<usize>>,
 }
 #[async_trait::async_trait]
 impl RecoverySink for Journal {
     async fn replay(&self) -> Result<Vec<RecoveryEvent>, RecoveryError> {
         Ok(self.selected.lock().unwrap().clone())
     }
+    async fn replay_selections(&self) -> Result<Vec<RecoverySelection>, RecoveryError> {
+        self.replays.fetch_add(1, Ordering::SeqCst);
+        crate::off_path::governance::runtime::recovery_summarize_chains(self.replay().await?)
+    }
     async fn persist_batch(&self, events: &[RecoveryEvent]) -> Vec<Result<(), RecoveryError>> {
-        self.batches.lock().unwrap().push(events.len());
+        let call = {
+            let mut batches = self.batches.lock().unwrap();
+            batches.push(events.len());
+            batches.len() - 1
+        };
+        if *self.fail_batch_at.lock().unwrap() == Some(call) {
+            return events
+                .iter()
+                .map(|_| {
+                    Err(RecoveryError::Unavailable(
+                        "store lost before the keep".into(),
+                    ))
+                })
+                .collect();
+        }
+        if self.rival_before_keep.swap(false, Ordering::SeqCst) {
+            let mut selected = self.selected.lock().unwrap();
+            for event in events.iter().filter(|event| event.revision == 0) {
+                let mut rival = event.clone();
+                rival.body_fingerprint[0] ^= 0xff;
+                selected.push(rival);
+            }
+        }
+        if self.foreign_before_keep.swap(false, Ordering::SeqCst) {
+            if let Some(first) = events.first() {
+                let mut owned = first.clone();
+                owned.body_fingerprint[0] ^= 0xff;
+                self.foreign
+                    .lock()
+                    .unwrap()
+                    .insert(first.operation_id, (17, vec![owned]));
+            }
+        }
         let mut out = Vec::with_capacity(events.len());
         for event in events {
             out.push(self.persist(event).await);
@@ -53,6 +103,16 @@ impl RecoverySink for Journal {
             ));
         }
         let mut selected = self.selected.lock().unwrap();
+        if self.head_predicates.load(Ordering::SeqCst)
+            && event.revision == 0
+            && selected.iter().any(|other| {
+                other.operation_id == event.operation_id && other.revision == 0 && other != event
+            })
+        {
+            return Err(RecoveryError::Conflict(
+                "recovery head is not absent".into(),
+            ));
+        }
         if !selected.contains(event) {
             selected.push(event.clone());
         }
