@@ -39,6 +39,139 @@ const EXPORT_MINOR: u32 = 0;
 pub const PLANE_MINOR: u32 = 0;
 const TRANSPORT_MINOR: u32 = 0;
 
+/// The interface revision each kind's contract speaks (INTERFACE-MOVE row 24, ABI-CHANGE-FLOW 2 A-C). A
+/// kind's items are BASE (hashed into `<kind>::FP`) or ADDED with `since = n` (hashed into
+/// `<kind>::ADDITIONS_FP` instead). An image states the revision it was built against in the stamp's
+/// `kind_revision`; the loader admits it when the kind fingerprint is equal and that revision is not above
+/// this one, and never sends it an ADDED item whose `since` is above it. Revision 1: every item is BASE.
+/// The next addition moves its kind's number here to 2 and states `since = 2`; the fingerprint stays.
+pub const STORE_REVISION: u32 = 1;
+pub const SECRET_REVISION: u32 = 1;
+pub const AUTH_REVISION: u32 = 1;
+pub const HOOK_REVISION: u32 = 1;
+pub const EXPORT_REVISION: u32 = 1;
+pub const PLANE_REVISION: u32 = 1;
+pub const TRANSPORT_REVISION: u32 = 1;
+
+/// The interface revision of `kind`'s contract this source speaks (`<kind>::REVISION`).
+pub const fn revision_of(kind: KindCode) -> u32 {
+    match kind {
+        KindCode::Store => STORE_REVISION,
+        KindCode::Secret => SECRET_REVISION,
+        KindCode::Auth => AUTH_REVISION,
+        KindCode::Hook => HOOK_REVISION,
+        KindCode::Export => EXPORT_REVISION,
+        KindCode::Plane => PLANE_REVISION,
+        KindCode::Transport => TRANSPORT_REVISION,
+    }
+}
+
+/// One ADDED tag of a kind (`kind!`'s `added { tags { NAME = 0x.., since = n; } }`): the revision that
+/// introduced it. An image built at a lower revision is never sent it, and reads as not stating it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Added {
+    pub tag: u16,
+    pub since: u32,
+}
+
+/// At most this many ADDED tags per kind (one mask). A kind that needs more starts a new fingerprint:
+/// its additions become BASE.
+pub const MAX_ADDED: usize = 64;
+
+/// `kind`'s ADDED tags (`<kind>::tag::ADDED`), in declaration order.
+pub const fn added_of(kind: KindCode) -> &'static [Added] {
+    match kind {
+        KindCode::Store => crate::kinds::store::store::tag::ADDED,
+        KindCode::Secret => crate::secret::tag::ADDED,
+        KindCode::Auth => crate::auth::tag::ADDED,
+        KindCode::Hook => crate::hook::tag::ADDED,
+        KindCode::Export => crate::export::tag::ADDED,
+        KindCode::Plane => crate::plane::tag::ADDED,
+        KindCode::Transport => crate::transport::tag::ADDED,
+    }
+}
+
+/// The ADDED items one admitted image may receive (row 24 C), assembled once at load from its kind's
+/// table and the revision its stamp states; consulted where the instance is assembled, never per
+/// request. Copy, no allocation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Additions {
+    items: &'static [Added],
+    /// Bit i: `items[i]` arrived at or below the image's revision.
+    mask: u64,
+}
+
+impl Additions {
+    /// The set of an image of a kind with no ADDED item.
+    pub const NONE: Additions = Additions {
+        items: &[],
+        mask: 0,
+    };
+
+    /// The items of `items` an image built at `revision` knows.
+    pub const fn for_image(items: &'static [Added], revision: u32) -> Self {
+        assert!(items.len() <= MAX_ADDED, "a kind has at most 64 ADDED tags");
+        let mut mask = 0u64;
+        let mut i = 0;
+        while i < items.len() {
+            if items[i].since <= revision {
+                mask |= 1u64 << i;
+            }
+            i += 1;
+        }
+        Additions { items, mask }
+    }
+
+    /// Whether the image knows `tag`: a tag that is not one of its kind's ADDED items is BASE, which every
+    /// image of the fingerprint knows; an ADDED one only when it arrived at or below the image's
+    /// revision. Core never sends an unknown one, and an unknown tag in an answer stays a grammar fault.
+    pub const fn knows(&self, tag: u16) -> bool {
+        let mut i = 0;
+        while i < self.items.len() {
+            if self.items[i].tag == tag {
+                return self.mask & (1u64 << i) != 0;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// No ADDED item reaches this image.
+    pub const fn is_empty(&self) -> bool {
+        self.mask == 0
+    }
+
+    /// How many ADDED items reach this image.
+    pub const fn len(&self) -> u32 {
+        self.mask.count_ones()
+    }
+
+    /// The ADDED items that reach this image, in declaration order.
+    pub fn iter(&self) -> impl Iterator<Item = Added> + '_ {
+        let mask = self.mask;
+        self.items
+            .iter()
+            .enumerate()
+            .filter(move |&(i, _)| mask & (1u64 << i) != 0)
+            .map(|(_, added)| *added)
+    }
+}
+
+/// The set an image of `kind` built at `revision` receives.
+pub const fn additions_of(kind: KindCode, revision: u32) -> Additions {
+    Additions::for_image(added_of(kind), revision)
+}
+
+/// The revision half of admission (row 24 B), beside `Contract::agree`'s equal fingerprint: an image built
+/// at or below the engine's revision is admitted; one built above it is refused, naming both.
+pub const fn admit_revision(image: u32, engine: u32) -> Result<(), Disagree> {
+    if image > engine {
+        Err(Disagree::Revision { image, engine })
+    } else {
+        Ok(())
+    }
+}
+
 /// The engine version, which is this crate's package version.
 pub const ENGINE: EngineVersion = EngineVersion {
     major: number(env!("CARGO_PKG_VERSION_MAJOR")),
@@ -121,6 +254,9 @@ pub enum Disagree {
     /// The image carries a version no released line names, and this engine accepts only released lines
     /// (a dev-built plugin on a release engine).
     Unreleased { version: Version },
+    /// The image was built against a later interface revision of its kind than this engine speaks (row 24):
+    /// "built for plane revision 3; this engine speaks plane revision 2".
+    Revision { image: u32, engine: u32 },
 }
 
 /// Whether an engine may accept an image stamped with the next unreleased version of a contract.

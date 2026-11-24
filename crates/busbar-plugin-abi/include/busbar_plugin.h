@@ -17,6 +17,9 @@
 #define BB_CORE_MINOR 0u
 #define BB_SECRET_ABI 2u
 #define BB_SECRET_MINOR 0u
+/* The kind interface revision the image is built against (row 24): its items at or below it are what it knows;
+ * the engine admits an equal fingerprint at a revision not above its own. Write it into bb_stamp.kind_revision. */
+#define BB_SECRET_REVISION 1u
 #define BB_KIND_SECRET 2u
 #define BB_CORE_FP   0x4e5578754a73faf0ull /* versions::CORE_CONTRACT.wire; C-HEADER asserts == CORE_FP */
 #define BB_SECRET_FP 0x1fe7008b620522c8ull /* C-HEADER asserts == secret::FP */
@@ -146,7 +149,8 @@ typedef struct {
     uint8_t magic[16]; uint32_t format, size, kind, kind_abi, core_abi, flags;
     uint64_t layout, core_layout;              /* the kind's and the core's wire fingerprints at exactly these versions */
     uint32_t kind_minor, core_minor;           /* the second numbers */
-    uint8_t _reserved2[8];                     /* 0 */
+    uint32_t kind_revision;                    /* BB_SECRET_REVISION: the kind revision built against */
+    uint8_t _reserved2[4];                     /* 0 */
     bb_engine_version engine_min, engine_max;  /* any engine: {0,0,0,0} and {65535,65535,65535,0} */
     uint8_t name[64], version[32], target[32], build_id[32], crypto[8], _reserved[16];
 } bb_stamp;                                    /* 272 bytes, format 3; crypto = "external" */

@@ -25,7 +25,7 @@
 //! Nothing here names a kind: the tables are data handed in, so a kind change never edits this file.
 
 use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::versions::{Build, Contract, Disagree, Version};
+use busbar_plugin_abi::versions::{Additions, Build, Contract, Disagree, Version};
 
 use crate::refusal::{Refusal, RefusalCode};
 
@@ -91,6 +91,7 @@ impl Refused {
             Disagree::First { .. } | Disagree::Newer { .. } => {
                 format!("built for {name} {}", have.version)
             }
+            Disagree::Revision { image, .. } => format!("built for {name} revision {image}"),
         }
     }
 
@@ -111,6 +112,9 @@ impl Refused {
             Disagree::Unreleased { .. } => format!(
                 "a released version of {name}: this engine is built for release and loads released builds only"
             ),
+            Disagree::Revision { engine, .. } => format!(
+                "this engine speaks {name} revision {engine}: upgrade the engine or use the plugin's build for {name} revision {engine}"
+            ),
         }
     }
 
@@ -120,6 +124,7 @@ impl Refused {
         let (code, field) = match (self.why, self.is_core) {
             (Disagree::Fingerprint { .. }, true) => (RefusalCode::Layout, "core_layout"),
             (Disagree::Fingerprint { .. }, false) => (RefusalCode::Layout, "layout"),
+            (Disagree::Revision { .. }, _) => (RefusalCode::KindAbi, "kind_revision"),
             (_, true) => (RefusalCode::Mechanism, "core_abi"),
             (_, false) => (RefusalCode::KindAbi, "kind_abi"),
         };
@@ -149,6 +154,25 @@ pub fn agree(
         core_second: claims.core.version.second,
         kind_second: claims.of_kind.version.second,
     })
+}
+
+/// The revision half of admission (INTERFACE-MOVE row 24, ABI-CHANGE-FLOW 2 B and C), run after `agree` has
+/// found the kind fingerprint equal: an image built at a revision above `engine` is refused naming both;
+/// otherwise the ADDED items it may receive are assembled here, once, from `added` (its kind's table).
+pub fn revised(
+    contract: &'static str,
+    have: Claim,
+    image: u32,
+    engine: u32,
+    added: &'static [busbar_plugin_abi::versions::Added],
+) -> Result<Additions, Refused> {
+    busbar_plugin_abi::versions::admit_revision(image, engine).map_err(|why| Refused {
+        contract,
+        is_core: false,
+        have,
+        why,
+    })?;
+    Ok(Additions::for_image(added, image))
 }
 
 /// How this engine was built. An engine built for release (`release-engine`) accepts released lines
