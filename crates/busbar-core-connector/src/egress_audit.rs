@@ -8,7 +8,7 @@
 //! end's certificate or key did not verify) is one BUSBAR-5047 line and exactly ONE durable
 //! `egress.tls_verification_failed` audit record, the only durable record of it (the kernel's
 //! `upstream_untrusted` is a log line and a metric, never a second record). Its resource is
-//! `dest:<host:port>:trigger=<pin_mismatch|name_mismatch|other>:matched=<entries|->:anchors=<
+//! `dest:<host:port>:trigger=<pin_mismatch|name_mismatch|unknown_issuer|other>:matched=<entries|->:anchors=<
 //! fingerprints|roots>:suppressed=<n>`: the dialled host, the trigger word taken from the refusal's
 //! rustls variant (never from free text), the `advanced.tls.destinations` entries that matched and
 //! the fingerprints of the operator anchors in force in the trust store that judged the dial. It is
@@ -118,7 +118,7 @@ pub(crate) fn is_verification(e: &rustls::Error) -> bool {
 
 /// A REFUSED UPSTREAM HANDSHAKE of `target`, judged by `judge`'s trust store: one BUSBAR-5047 line
 /// and the one durable `egress.tls_verification_failed` record, stating `trigger` (`pin_mismatch`,
-/// `name_mismatch` or `other`, from the refusal's rustls variant) and the handshake's words `why`
+/// `name_mismatch`, `unknown_issuer` or `other`, from the refusal's rustls variant) and the handshake's words `why`
 /// (bounded on the line, never in the record). `now` is the op's clock memo, as for
 /// [`dial_refused`].
 pub(crate) fn tls_refused(
