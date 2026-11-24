@@ -135,6 +135,13 @@ impl Advisories {
         self.raise(move || tracing::warn!("{line}"));
     }
 
+    /// An informational line `--validate` also prints (raised as an INFO log line), e.g. the carrier assembly
+    /// fixed for a Caller-source member (BYOK-MODEL).
+    pub(crate) fn info_line(&mut self, line: String) {
+        self.1.push(line.clone());
+        self.raise(move || tracing::info!("{line}"));
+    }
+
     /// The [`Self::warn_line`] lines, in the order they were raised.
     pub(crate) fn said(&self) -> &[String] {
         &self.1

@@ -65,6 +65,7 @@ fn config_with_gated_pool(
             },
             want_keys: vec!["context_max".into()],
             settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+            caller_carriers: Vec::new(),
         }],
     )
     .unwrap_or_else(|errors| panic!("{errors:?}"));

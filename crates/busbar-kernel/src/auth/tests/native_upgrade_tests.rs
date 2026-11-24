@@ -234,6 +234,7 @@ fn fixture_with(bound: bool, signature: bool, deploy: impl FnOnce(&mut App)) -> 
                     admin_scope: None,
                     verbs: None,
                     plane_grants: BTreeMap::new(),
+                    allow_caller_credential: Vec::new(),
                 },
             )]),
         )]));
