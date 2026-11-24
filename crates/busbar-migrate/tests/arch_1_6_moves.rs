@@ -808,8 +808,10 @@ fn token_columns() -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
+type MeteredRow = (String, u64, Vec<(String, u64)>);
+
 /// The metering rows written, as `(model, requests, classes)`.
-fn written(store: &Import) -> Vec<(String, u64, Vec<(String, u64)>)> {
+fn written(store: &Import) -> Vec<MeteredRow> {
     let mut out: Vec<_> = store
         .written
         .borrow()
@@ -1166,7 +1168,7 @@ mod arch_1_6_moves {
     }
 
     /// The audience the written document binds to route `id` (the route key in either YAML form).
-    fn route_audience<'v>(doc: &'v Value, id: u64) -> Option<&'v str> {
+    fn route_audience(doc: &Value, id: u64) -> Option<&str> {
         at(doc, &[TERM, "routes"])
             .and_then(ValueExt::as_mapping)?
             .iter()

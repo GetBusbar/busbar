@@ -658,7 +658,7 @@ fn a_panicking_session_cancel_is_watched_and_quarantines_its_instance() {
     use busbar_plugin_abi::host_side::watch;
     use busbar_plugin_test::suites::harness::Harness;
     use busbar_plugin_test::FakeNeeds;
-    use busbar_ports::transport::{TransportOut, TransportPort};
+    use busbar_ports::transport::TransportOut;
 
     let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let harness = Harness::admit(session_fixture::PLUGIN.plugin(), FakeNeeds::default())

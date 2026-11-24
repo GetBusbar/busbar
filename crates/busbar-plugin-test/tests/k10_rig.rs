@@ -96,7 +96,7 @@ pub fn plane() -> Caller<'static> {
 }
 
 /// The fake plugin's STATE prefix; the PKCE verifier it minted follows.
-pub const RIG_STATE: &str = "iss=https://as.example;resource=https://api.example.com;pkce=";
+const RIG_STATE: &str = "iss=https://as.example;resource=https://api.example.com;pkce=";
 
 /// What the fake authorization plugin was handed.
 #[derive(Default, Clone)]

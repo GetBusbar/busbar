@@ -96,6 +96,7 @@ pub(crate) fn no_stubs(root: &Path) -> Outcome {
 }
 
 /// The stub findings of one file's text, as `path:line: ...` lines (ignores are judged by [`no_stubs`]).
+#[cfg(test)]
 pub(crate) fn findings_for(path: &str, text: &str) -> Vec<String> {
     scan(text)
         .into_iter()

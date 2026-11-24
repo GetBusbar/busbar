@@ -34,10 +34,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// zeroed or held past them. A pipe that already holds a block grows as a `SecureVec` does. Were the
 /// exact block refused, the append makes its own (and fails as it always has).
 fn fit(pipe: &mut crate::secure::SecureVec, len: usize) {
-    if pipe.capacity() == 0 {
-        if let Ok(block) = crate::secure::SecureVec::with_capacity(len) {
-            *pipe = block;
-        }
+    if pipe.capacity() == 0
+        && let Ok(block) = crate::secure::SecureVec::with_capacity(len)
+    {
+        *pipe = block;
     }
 }
 
@@ -111,10 +111,10 @@ impl Wake for TaskWaker {
         self.wake_by_ref();
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        if !self.queued.swap(true, Ordering::AcqRel) {
-            if let Some(shared) = self.shared.upgrade() {
-                lock(&shared.sched).ready.push_back(self.id);
-            }
+        if !self.queued.swap(true, Ordering::AcqRel)
+            && let Some(shared) = self.shared.upgrade()
+        {
+            lock(&shared.sched).ready.push_back(self.id);
         }
     }
 }
@@ -261,15 +261,15 @@ impl MemIo {
                 fault: true,
             };
         }
-        if let Some(end) = self.pending_end.take() {
-            if end.put(out).is_err() {
-                self.pending_end = Some(end);
-                return Flushed {
-                    full: true,
-                    held: before,
-                    fault: false,
-                };
-            }
+        if let Some(end) = self.pending_end.take()
+            && end.put(out).is_err()
+        {
+            self.pending_end = Some(end);
+            return Flushed {
+                full: true,
+                held: before,
+                fault: false,
+            };
         }
         if !p.labelled {
             while !p.write.is_empty() {
@@ -350,10 +350,10 @@ impl MemIo {
         // Everything written has left: the pipe's block goes (all zero, wiped as it was taken), so a
         // conn whose answer is out holds none.
         p.write.shrink_when_empty(0);
-        if p.write.len() < before {
-            if let Some(waker) = p.writer.take() {
-                waker.wake();
-            }
+        if p.write.len() < before
+            && let Some(waker) = p.writer.take()
+        {
+            waker.wake();
         }
         Flushed {
             full,
@@ -1028,12 +1028,12 @@ mod tests {
             let mut wire = Vec::new();
             let mut payload = Vec::new();
             for rec in &got {
-                if let Rec::Part(p, bytes) = rec {
-                    if p.stream == stream {
-                        wire.extend_from_slice(bytes);
-                        if p.class == WIRE_PAYLOAD {
-                            payload.extend_from_slice(bytes);
-                        }
+                if let Rec::Part(p, bytes) = rec
+                    && p.stream == stream
+                {
+                    wire.extend_from_slice(bytes);
+                    if p.class == WIRE_PAYLOAD {
+                        payload.extend_from_slice(bytes);
                     }
                 }
             }

@@ -19,8 +19,10 @@ const INNER: u32 = 0x00AB_0002;
 /// The outer entry's ceiling: two scanner ticks (one tick is 100 ms).
 const CEILING_US: u32 = 200_000;
 
+type Report = (u32, u8, u64);
+
 /// One scanner tick: the (slot, entry) of every word of this arm the scanner looked at, and the reports.
-fn tick() -> (Vec<(u32, u8)>, Vec<(u32, u8, u64)>) {
+fn tick() -> (Vec<(u32, u8)>, Vec<Report>) {
     let seen = RefCell::new(Vec::new());
     let mut reports = Vec::new();
     watch::scan(
