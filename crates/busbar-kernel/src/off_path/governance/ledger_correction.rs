@@ -1704,7 +1704,7 @@ impl GovState {
                         }
                         let held = |segment: Option<&LaneCell>| {
                             segment
-                                .and_then(|model| model.cur.get(class))
+                                .and_then(|lane_cell| lane_cell.cur.get(class))
                                 .copied()
                                 .unwrap_or_default()
                         };
@@ -2014,13 +2014,13 @@ fn capture_target(
                 exact(move_unit(&mut combined, &lane.lane, unit, *change))?;
             }
         }
-        for model in &local.lanes {
-            if model.cohort() != BudgetEra::from(0) {
+        for lane in &local.lanes {
+            if lane.cohort() != BudgetEra::from(0) {
                 exact(add_units_difference(
                     &mut combined_dated,
-                    &cohort_model(model.cohort(), &model.lane),
-                    &model.cur,
-                    &model.flushed_era,
+                    &cohort_model(lane.cohort(), &lane.lane),
+                    &lane.cur,
+                    &lane.flushed_era,
                 ))?;
             }
         }
@@ -2056,7 +2056,7 @@ fn capture_target(
             if !before
                 .lanes
                 .iter()
-                .any(|model| model.lane == base.lane && model.cohort() == base.cohort())
+                .any(|lane| lane.lane == base.lane && lane.cohort() == base.cohort())
             {
                 let (flushed, flushed_era) =
                     ledger_off_path::ledger_correction_baselines(&base.cur);
