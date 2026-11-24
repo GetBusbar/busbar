@@ -320,6 +320,13 @@ fn update_indices<'a>(
 }
 
 impl RuntimeJournal {
+    /// The journal's state lock. One journal per node, taken by every core's seal and by the
+    /// pulse: each take is counted as shared work (`work_count`, test builds only).
+    fn held_state(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, State>> {
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
+        self.state.lock()
+    }
+
     /// Root constructs exactly one shared owner and passes this same Arc to
     /// audit, amendment, recovery and checkpoint services for this node.
     pub async fn open(
@@ -501,12 +508,12 @@ impl RuntimeJournal {
         Arc::ptr_eq(&self.store, store)
     }
     pub fn pending_records(&self) -> usize {
-        self.state.lock().map_or(usize::MAX, |state| state.records)
+        self.held_state().map_or(usize::MAX, |state| state.records)
     }
     /// Permanently stop new memory reservations before the final shutdown
     /// drain. Existing originals and exact native attempts remain confirmable.
     pub fn stop_staging(&self) -> std::result::Result<(), RuntimeError> {
-        let mut state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+        let mut state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
         state.accepting = false;
         self.mark(&state);
         Ok(())
@@ -518,7 +525,7 @@ impl RuntimeJournal {
         if !Arc::ptr_eq(&self.owner, &run.owner) {
             return Err(RuntimeError::Authority);
         }
-        let state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+        let state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
         Ok(run.ticket <= state.completed)
     }
     /// Admission backpressure never discards a queued original or interprets a
@@ -614,7 +621,7 @@ impl RuntimeJournal {
         index: Arc<dyn RecordIndex>,
     ) -> std::result::Result<Vec<JournalRecord>, RuntimeError> {
         let floor = {
-            let mut state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+            let mut state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
             state.indices.retain(|index| index.strong_count() > 0);
             state.indices.push(Arc::downgrade(&index));
             state.cut.index_floor()
@@ -745,7 +752,7 @@ impl RuntimeJournal {
     ) -> std::result::Result<busbar_kernel_audit::HeadHistory, RuntimeError> {
         let _driver = self.lane().await;
         let current = {
-            let state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+            let state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
             if let Some(error) = state.failed {
                 return Err(error);
             }
@@ -796,7 +803,7 @@ impl RuntimeJournal {
         if bytes > self.store.limits().scan_bytes {
             return Err(RuntimeError::Budget);
         }
-        let mut state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+        let mut state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
         if !state.accepting {
             return Err(RuntimeError::Closed);
         }
@@ -884,7 +891,7 @@ impl RuntimeJournal {
         let mut progress = self.progress.subscribe();
         // An equal local ticket from another owner is not an ownership proof.
         let target = {
-            let state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+            let state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
             if run.ticket <= state.completed {
                 return self.confirm_completed(run);
             }
@@ -937,7 +944,7 @@ impl RuntimeJournal {
         proof: &VerifiedHead,
         sequence: u64,
     ) -> std::result::Result<u64, RuntimeError> {
-        let state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+        let state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
         if let Some(error) = state.failed {
             return Err(error);
         }
@@ -989,7 +996,7 @@ impl RuntimeJournal {
 
     pub async fn flush(&self) -> std::result::Result<(), RuntimeError> {
         let target = {
-            let state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+            let state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
             if state.conditional.is_some() {
                 // The root owner must install conditional canonical publication
                 // before its barrier can be released; flush cannot invent it.
@@ -1328,7 +1335,7 @@ impl RuntimeJournal {
     /// Under the `state` lock: the verified head, and the head the pinned in-flight group produces
     /// if it applies.
     fn head_window(&self) -> std::result::Result<(Arc<VerifiedHead>, Option<Head>), RuntimeError> {
-        let state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+        let state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
         if let Some(error) = state.failed {
             return Err(error);
         }
@@ -1393,7 +1400,7 @@ impl RuntimeJournal {
     }
 
     fn live_head(&self) -> std::result::Result<Arc<VerifiedHead>, RuntimeError> {
-        let state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+        let state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
         if let Some(error) = state.failed {
             return Err(error);
         }
@@ -1448,7 +1455,7 @@ impl RuntimeJournal {
         let limits = self.store.limits();
         loop {
             let (proof, group, head, records_seal, heads) = {
-                let mut state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+                let mut state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
                 if let Some(error) = state.failed {
                     return Err(error);
                 }
@@ -1492,7 +1499,7 @@ impl RuntimeJournal {
                                 .map_err(|error| RuntimeError::from(Error::Access(error)))?,
                         )),
                     });
-                    let mut state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+                    let mut state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
                     // Live appends continue the chain contiguously (`checked_record` above); only
                     // the first frame of an empty journal opens the layout's first segment.
                     if state.seq_map.is_empty() {
@@ -1535,14 +1542,14 @@ impl RuntimeJournal {
                     );
                 }
                 super::super::commit::SubmitResult::Decided(_) => {
-                    let mut state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+                    let mut state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
                     return Err(self.fail(&mut state, RuntimeError::Conflict));
                 }
                 super::super::commit::SubmitResult::NoEffect(error) => {
                     return Err(RuntimeError::Backend(error));
                 }
                 super::super::commit::SubmitResult::Reconcile => {
-                    let mut state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+                    let mut state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
                     return Err(self.fail(&mut state, RuntimeError::Reconcile));
                 }
                 super::super::commit::SubmitResult::Uncertain
