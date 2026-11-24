@@ -421,9 +421,19 @@ fn durability(facts: u64, info: &BackendInfo) -> Result<(), OpenError> {
 /// or write: at `check` (`--validate`, `Registry::check_endpoints_with_refs`) and at open (`StoreAdapter::new`).
 /// `name` is the configured instance, `module` the store image's identity.
 pub(crate) fn atomic_commit(facts: u64, name: &str, module: &str) -> Result<(), OpenError> {
-    // Red seam (ruling 3): today every describe is admitted; the fix commit refuses one without the fact.
-    let _ = (facts, name, module, R_CONFIG);
-    Ok(())
+    if facts & wire::FB_ATOMIC_COMMIT != 0 {
+        return Ok(());
+    }
+    Err(OpenError::Config {
+        code: R_CONFIG,
+        text: format!(
+            "BUSBAR-3174: {name} (module {module}) is a store that does not declare FB_ATOMIC_COMMIT: it has not \
+             promised that one commit applies whole or not at all, so busbar refuses it before any read or write. \
+             Install a store release that declares it.\n\
+             See https://getbusbar.com/docs/1.6/errors/BUSBAR-3174"
+        ),
+        error: None,
+    })
 }
 
 fn invalid(text: &str) -> OpenError {

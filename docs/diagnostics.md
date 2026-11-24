@@ -1288,6 +1288,17 @@ A gate hook names no `on_error`, its prompt grant is not `rw`, and its `timeout_
 
 **What to do:** On every gate that must not be skipped, set `on_error: reject` and a `timeout_ms` the hook can meet under load. Set `on_error: nothing` explicitly where letting the request through is the intent; the warning then stops.
 
+<a id="config-store-not-atomic"></a>
+### BUSBAR-3174 — A store does not declare that one commit applies whole or not at all
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-store-not-atomic`
+
+The configured store image's describe facts do not carry `FB_ATOMIC_COMMIT`, the store interface's declaration that one commit applies its slot row, every fence and condition and every write together or none of them, on any error, timeout, cancellation or lost connection, and makes every refusal before its first write. Busbar keeps spend, budgets and its journal in the store, and a commit that could land in part could count a charge twice or lose it, so such a store is refused by its own declaration at `--validate` and at boot, before any read or write. The message names the instance and the module.
+
+**What to do:** Install a release of the store plugin built for this busbar that declares `FB_ATOMIC_COMMIT`, or select another store with `store.module`.
+
 <a id="migrate-path-missing"></a>
 ### BUSBAR-3401 — The retired migration command was given no file to migrate — RETIRED *(retired)*
 
