@@ -897,7 +897,8 @@ fn assert_ledger(backend: &str, store: &Import, report: &Report, rows: u64) {
     assert!(models(w3).is_empty(), "{backend}");
 
     // The exact spend per key: every metering row, by key, by class; the day bucket as 1.5.5 read it.
-    let mut meters: Vec<(String, String, String, String, String, String, u64, u64)> = Vec::new();
+    type Meter = (String, String, String, String, String, String, u64, u64);
+    let mut meters: Vec<Meter> = Vec::new();
     let mut spend: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
     let mut requests: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     for native in written.iter() {

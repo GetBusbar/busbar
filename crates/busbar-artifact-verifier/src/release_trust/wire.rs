@@ -35,7 +35,7 @@ fn write_canonical(v: &Value, out: &mut Vec<u8>) -> Result<(), String> {
         }
         out.push(b']');
     } else if let Some(map) = v.as_object() {
-        let sorted: BTreeMap<&str, &Value> = map.iter().map(|(k, v)| (&*k, v)).collect();
+        let sorted: BTreeMap<&str, &Value> = map.iter().map(|(k, v)| (k, v)).collect();
         out.push(b'{');
         for (i, (k, v)) in sorted.into_iter().enumerate() {
             if i > 0 {
