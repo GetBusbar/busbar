@@ -1375,11 +1375,11 @@ pub enum PluginFetch {
     Env(EnvFetch),
 }
 
-/// The `{ release, sha256? }` fetch shape: a release ref `org/repo@tag` of a plugin pack. The key's 1.5.5
-/// spelling is still read as a documented alias (a second optional key, so 1.5.5 and 1.6 configs load
-/// unchanged); exactly one of the two must be written. `deny_unknown_fields` on each variant struct is
-/// what gives the untagged enum real typo rejection: an entry with a stray key matches NO variant and
-/// errors, rather than being silently reinterpreted.
+/// The `{ release, sha256? }` fetch shape: a release ref `org/repo@tag` of a plugin pack. `release` is
+/// optional to the parse so an entry naming no source reads, and `ReleaseFetch::spec` refuses it in its
+/// own words. `deny_unknown_fields` on each variant struct is what gives the untagged enum real typo
+/// rejection: an entry with a stray key matches NO variant and errors, rather than being silently
+/// reinterpreted.
 #[cfg_attr(
     feature = "openapi-schema",
     derive(schemars::JsonSchema, serde::Serialize)
@@ -1390,28 +1390,19 @@ pub struct ReleaseFetch {
     #[serde(default)]
     pub release: Option<String>,
     #[serde(default)]
-    pub github: Option<String>,
-    #[serde(default)]
     pub sha256: Option<String>,
 }
 
 impl ReleaseFetch {
-    /// The release ref as written, under either spelling of the key.
+    /// The release ref as written.
     ///
     /// # Errors
-    /// Neither spelling, or both, written.
+    /// No `release` written.
     pub fn spec(&self) -> Result<&str, String> {
-        match (self.release.as_deref(), self.github.as_deref()) {
-            (Some(spec), None) | (None, Some(spec)) => Ok(spec),
-            (None, None) => Err(
-                "plugins.fetch entry has no source: write `release: org/repo@tag`, `url:` or `env:`"
-                    .to_string(),
-            ),
-            (Some(_), Some(_)) => Err(
-                "plugins.fetch entry writes `release` twice (the key and its 1.5.5 spelling): keep `release`"
-                    .to_string(),
-            ),
-        }
+        self.release.as_deref().ok_or_else(|| {
+            "plugins.fetch entry has no source: write `release: org/repo@tag`, `url:` or `env:`"
+                .to_string()
+        })
     }
 }
 

@@ -86,7 +86,7 @@ mod tests {
         for value in [
             json!({}),
             json!({"enabled":true,"trust":{"publishers":[{"name":"third","public_key":"hex"}]}}),
-            json!({"fetch":[{"github":"org/repo@tag","sha256":null},{"url":"https://example/a.tar.gz"},{"env":"URL"}]}),
+            json!({"fetch":[{"release":"org/repo@tag","sha256":null},{"url":"https://example/a.tar.gz"},{"env":"URL"}]}),
             json!({"first_party_floors":{}}),
             json!({"fetch":[{"url":"https://example/a.tar.gz","env":"URL"}]}),
             json!({"trust":null}),
