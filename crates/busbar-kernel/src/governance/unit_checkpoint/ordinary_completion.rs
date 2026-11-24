@@ -212,10 +212,8 @@ impl GovState {
         }
         snapshot.ended = true;
         snapshot.revision = match previous {
-            Some(entry) => entry
-                .snapshot()
-                .revision
-                .checked_add(1)
+            Some(entry) => snapshot
+                .continue_ordinary(entry.snapshot())
                 .ok_or_else(|| error("ordinary terminal revision exhausted"))?,
             None => 0,
         };

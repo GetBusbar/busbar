@@ -328,7 +328,7 @@ async fn a_failed_era_row_retries_without_repeating_the_successful_plain_row() {
         let mut cells = gov.budget.write(bucket);
         let cell = cells.get_mut(bucket).unwrap();
         cell.fee_eras = Default::default();
-        cell.fee_eras.charge(RawRateEra::legacy(42));
+        cell.fee_eras.charge(RawRateEra::legacy(42).into());
     }
     store
         .era_down
@@ -385,7 +385,7 @@ async fn correction_hydration_preserves_an_older_inflight_eras_retry_and_group_o
         let mut cells = gov.budget.write(bucket);
         let cell = cells.get_mut(bucket).unwrap();
         cell.fee_eras = Default::default();
-        cell.fee_eras.charge(RawRateEra::legacy(42));
+        cell.fee_eras.charge(RawRateEra::legacy(42).into());
     }
     metered(&gov, &key.id, "m", 1, next).await;
 

@@ -4,7 +4,7 @@
 //! #319 r4 §5 and §13 ("production root S6 reachability"): through the gateway's own admission
 //! path, an older record format reaches the conversion before ordinary admission, every row is
 //! converted, the final publication admits ordinarily, and a process of the old epoch is fenced.
-//! The step 0 -> 1 is synthetic (the kernel writes format 1); the production chain stays empty.
+//! The synthetic 0 -> 1 payload conversion is followed by the production 1 -> 2 manifest step.
 
 use busbar_contract::persistence::{witness, NamespaceId};
 use busbar_contract::secure::SecureVec;
@@ -20,11 +20,14 @@ fn to_one(_: NamespaceId, _: &[u8], value: &[u8]) -> Result<SecureVec, Refusal> 
     Ok(SecureVec::from(out))
 }
 
-static ZERO_TO_ONE: [RecordStep; 1] = [RecordStep {
-    from: 0,
-    namespaces: &[DATA_NS],
-    convert: to_one,
-}];
+static STEPS: [RecordStep; 2] = [
+    RecordStep {
+        from: 0,
+        namespaces: &[DATA_NS],
+        convert: to_one,
+    },
+    busbar_migrate::records::RECORD_STEPS[0],
+];
 
 /// A runtime that drives the store while the test thread blocks, as the boot's runtime drives it
 /// while the conversion runs on a blocking thread.
@@ -38,6 +41,15 @@ fn runtime() -> tokio::runtime::Runtime {
 
 #[test]
 fn an_older_format_is_converted_before_ordinary_admission() {
+    exercise_conversion(0, b"1:v", 2);
+}
+
+#[test]
+fn format_one_reopens_through_production_boot_with_its_original_rows() {
+    exercise_conversion(1, b"v", 1);
+}
+
+fn exercise_conversion(from: u32, expected: &[u8], audit_count: usize) {
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
     let old = Store::new(
@@ -48,7 +60,7 @@ fn an_older_format_is_converted_before_ordinary_admission() {
     let ns = NamespaceId(manifest.namespace);
     let mut bytes = old.read(ns, &manifest.key).unwrap().unwrap().to_vec();
     for at in [8, 12, 16, 20] {
-        bytes[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
+        bytes[at..at + 4].copy_from_slice(&from.to_le_bytes());
     }
     let mut c = Candidate::default();
     c.put
@@ -61,22 +73,20 @@ fn an_older_format_is_converted_before_ordinary_admission() {
     }
     assert_eq!(old.commit(c).unwrap(), Committed::Applied);
 
-    // The production chain converts nothing: format 0 is refused before any write.
-    assert!(rt
-        .block_on(crate::root::boot::admit_format(backend.clone(), false))
-        .is_err());
-    assert_eq!(
-        old.read(ns, b"step").unwrap().map(|cursor| cursor.to_vec()),
-        None
-    );
-
-    let startup = rt
-        .block_on(crate::root::boot::admit_format_with(
-            backend,
-            false,
-            &ZERO_TO_ONE,
-        ))
-        .expect("converted, published and admitted");
+    let startup = if from == 0 {
+        // The production chain starts at format 1. Format 0 is refused before any write.
+        assert!(rt
+            .block_on(crate::root::boot::admit_format(backend.clone(), false))
+            .is_err());
+        assert_eq!(
+            old.read(ns, b"step").unwrap().map(|cursor| cursor.to_vec()),
+            None
+        );
+        rt.block_on(crate::root::boot::admit_format_with(backend, false, &STEPS))
+    } else {
+        rt.block_on(crate::root::boot::admit_format(backend, false))
+    }
+    .expect("converted, published and admitted");
     let now = Store::new(
         startup
             .store()
@@ -85,9 +95,9 @@ fn an_older_format_is_converted_before_ordinary_admission() {
     );
     let rows = now.scan(DATA_NS, None, 16).unwrap().rows;
     assert_eq!(rows.len(), 5);
-    assert!(rows.iter().all(|(_, value)| value.to_vec() == b"1:v"));
+    assert!(rows.iter().all(|(_, value)| value.to_vec() == expected));
     let published = now.read(ns, &manifest.key).unwrap().unwrap().to_vec();
-    assert_eq!(published[8..12], 1u32.to_le_bytes());
+    assert_eq!(published[8..12], 2u32.to_le_bytes());
     assert_eq!(published[72..76], [0; 4]);
     assert_eq!(now.read(ns, b"step").unwrap().map(|c| c.to_vec()), None);
     let evolved = now
@@ -97,7 +107,7 @@ fn an_older_format_is_converted_before_ordinary_admission() {
         .into_iter()
         .filter(|(key, _)| key.starts_with(b"RECORDS_EVOLVED/"))
         .count();
-    assert_eq!(evolved, 1);
+    assert_eq!(evolved, audit_count);
 
     // The process admitted before the conversion is fenced; its row never lands.
     let mut late = Candidate::default();

@@ -88,6 +88,11 @@ investigate the conflict; do not overwrite it to force the upgrade through.
 
 ### Shared datasets with a changing core record format
 
+Core record format 2 adds UTC accrual days to new budget measurements. The 1→2 step
+advances the dataset manifest and preserves existing ledger and recovery records byte for
+byte. Historical budget aggregates retain their recorded time precision. A binary that
+writes format 1 refuses to open a dataset once conversion to format 2 begins.
+
 The maintenance procedure for a core record-format change requires a full stop, including
 readers. A configuration stamp and a plugin's physical database migration are separate from core record-format admission.
 

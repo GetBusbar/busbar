@@ -4,8 +4,8 @@
 //! THE RECORD-FORMAT CHAIN (MIGRATE-ON-BOOT §6a, §A6a; AGREED 268; #319 r4 §7). Core's native
 //! records carry one version, the kernel manifest's format. Any change to a record's layout or
 //! payload codec bumps [`RECORD_FORMAT`] by one and ships exactly one step N → N+1 here; format N
-//! is decoded only inside that step. 1.6.0 ships [`RECORD_STEPS`] empty: its only records step is
-//! R0 ([`super::run`]), which always encodes at the current format.
+//! is decoded only inside that step. Format 2 accepts existing budget rows as historical totals
+//! with an unknown accrual day. R0 ([`super::run`]) writes the current format directly.
 //!
 //! A chain runs under the manifest's `migrating_to` tail and a cursor record beside the manifest:
 //! - the opening (manifest (f, 0) → (f, f+1), the step's initial cursor), which is the kernel's
@@ -30,7 +30,7 @@ use busbar_contract::secure::SecureVec;
 use super::{continuation, Audit, Candidate, Committed, RecordStore, Refusal, StoreFail, PAGE};
 
 /// The record format this busbar reads and writes (the kernel manifest's).
-pub const RECORD_FORMAT: u32 = 1;
+pub const RECORD_FORMAT: u32 = 2;
 
 /// One record-format step, `from` → `from + 1`.
 #[derive(Clone, Copy)]
@@ -47,8 +47,17 @@ pub struct RecordStep {
 /// One record conversion: a row at format `from` (its namespace, key and value) to `from + 1`.
 pub type Convert = fn(NamespaceId, &[u8], &[u8]) -> Result<SecureVec, Refusal>;
 
-/// The production steps: none in 1.6.0.
-pub const RECORD_STEPS: &[RecordStep] = &[];
+/// Format 2 admits budget segments with an accrual day. Existing records and frozen replay
+/// bodies already have valid format-2 representations, so the step advances only the manifest.
+pub const RECORD_STEPS: &[RecordStep] = &[RecordStep {
+    from: 1,
+    namespaces: &[],
+    convert: |_, _, _| {
+        Err(Refusal::Verify(
+            "the manifest-only step received a row".into(),
+        ))
+    },
+}];
 
 /// Whether the production chain has a step from format `from` (admission's Older/Migrating test).
 #[must_use]

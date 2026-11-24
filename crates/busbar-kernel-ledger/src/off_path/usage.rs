@@ -6,12 +6,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::cost::RawRateEra;
 use crate::usage::FeeEras;
 
-impl<E: Copy + Eq + std::hash::Hash + Into<RawRateEra> + From<u64>> FeeEras<E> {
-    /// A split read back from its dated eras and counts; era zero, the remainder, is dropped, and
-    /// an era read twice is one era.
+impl<E: Copy + Eq + std::hash::Hash + From<u64>> FeeEras<E> {
+    /// A split read back from its dated eras and counts. Repeated eras are merged and the
+    /// undated legacy-zero remainder is implicit.
     #[must_use]
     pub fn of(dated: impl IntoIterator<Item = (E, u64)>) -> Self {
         let mut eras = Self::default();

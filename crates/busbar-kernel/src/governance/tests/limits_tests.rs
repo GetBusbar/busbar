@@ -2017,6 +2017,40 @@ async fn fractional_token_cap_uses_real_quantity_and_checked_accumulation() {
 }
 
 #[tokio::test]
+async fn plane_fee_overflow_refuses_before_charging_any_bucket() {
+    let g = gov().await;
+    let cm = model(&[(
+        "full",
+        group_cfg(
+            None,
+            true,
+            vec![limit(LimitMetric::Requests, 100, Some(LimitWindow::Total))],
+        ),
+    )]);
+    let k = key("vk_full_fee", Some("full"));
+    let now = 1_700_000_000;
+    let bucket = cm.groups()[0].buckets[0].bucket_id.as_str();
+    let mut full = BudgetCell::fresh(0);
+    let lane = crate::cost::plane_fee_lane("example");
+    full.accrue_cohort(
+        &lane,
+        BudgetEra::at(RawRateEra::legacy(0), now - SECS_PER_DAY),
+        &BTreeMap::from([("per_request".into(), busbar_contract::count::MAX)]),
+    )
+    .unwrap();
+    g.budget.write(bucket).insert(bucket.into(), full);
+    let refusal = g.try_admit(&cm, &k, "example\u{1f}pool", now).unwrap_err();
+    assert_blocked(refusal, "full", "budget", Some("total"), false);
+    assert!(!g.budget.read(&k.id).contains_key(k.id.as_str()));
+    let map = g.budget.read(bucket);
+    assert_eq!(map[bucket].requests, 0);
+    assert_eq!(
+        map[bucket].models[0].cur["per_request"],
+        busbar_contract::count::MAX
+    );
+}
+
+#[tokio::test]
 async fn exact_accrual_overflow_leaves_every_chain_bucket_and_meter_unchanged() {
     let g = gov().await;
     let cm = model(&[(

@@ -119,6 +119,10 @@ pub struct UnitCheckpoint {
     pub principal: String,
     pub group: String,
     pub arrived: u64,
+    /// New snapshots settle into the arrival day's budget rows. Older signed snapshots omit
+    /// this field and must reproduce their original rate-only terminal operation bodies.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub budget_by_arrival_day: bool,
     pub lane: String,
     pub provider: Option<String>,
     pub era_at: u64,
@@ -144,6 +148,23 @@ pub struct UnitCheckpoint {
 impl UnitCheckpoint {
     pub fn validate(&self) -> RecordStoreResult<()> {
         crate::off_path::governance::runtime::unit_checkpoint_validate(self)
+    }
+
+    pub(super) fn budget_era(&self) -> super::BudgetEra {
+        if self.budget_by_arrival_day {
+            super::BudgetEra::at(self.era(), self.arrived)
+        } else {
+            self.era().into()
+        }
+    }
+
+    /// Ordinary reports replace quantities. The original admission owns their billing facts.
+    fn continue_ordinary(&mut self, previous: &Self) -> Option<u64> {
+        self.arrived = previous.arrived;
+        self.budget_by_arrival_day = previous.budget_by_arrival_day;
+        self.era_at = previous.era_at;
+        self.era_entry = previous.era_entry;
+        previous.revision.checked_add(1)
     }
 
     pub fn era(&self) -> RawRateEra {
@@ -658,7 +679,7 @@ impl GovState {
         match pending.edit(&snapshot.id) {
             Some(mut previous) if !previous.snapshot().ended => {
                 // Exhaustion fails closed by keeping the last checkpoint; never wrap its identity.
-                let Some(next) = previous.snapshot().revision.checked_add(1) else {
+                let Some(next) = snapshot.continue_ordinary(previous.snapshot()) else {
                     return;
                 };
                 snapshot.revision = next;
@@ -684,7 +705,7 @@ impl GovState {
             return true;
         }
         snapshot.revision = match previous {
-            Some(entry) => match entry.snapshot().revision.checked_add(1) {
+            Some(entry) => match snapshot.continue_ordinary(entry.snapshot()) {
                 Some(next) => next,
                 None => return true,
             },
