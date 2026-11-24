@@ -229,7 +229,7 @@ pub trait Breaker: Send + Sync {
     /// Release a probe that was won but never dispatched. Owner-checked against the epoch granted to that owner.
     fn release_probe(&self, set: &str, destination: DestinationId, epoch: u64, now: u64);
 
-    /// Spend one unit of the destination's lifetime request budget. Returns true when the debit succeeded.
+    /// Spend one unit of the destination's lifetime request budget. Returns true when it took a unit that was left; only such a unit is refunded.
     fn spend_budget(&self, destination: DestinationId) -> bool;
 
     /// Give back one unit spent by a delivery that then failed to complete. Refund only a previously debited unit.
