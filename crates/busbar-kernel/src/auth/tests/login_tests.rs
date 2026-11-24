@@ -951,6 +951,39 @@ fn an_off_origin_authorize_url_warns_busbar_4064_with_the_origin_only() {
     );
 }
 
+/// Designer 2B (14:50, smaller point 1): an OIDC `issuer` is not an authorization endpoint, so the
+/// BUSBAR-4064 line names only the three settings core reads one from (`authorize_base`,
+/// `authorization_endpoint`, `authorize_url`), never `issuer`.
+#[test]
+fn the_off_origin_warn_names_only_the_three_authorization_keys() {
+    let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+    port.answer(Script::RedirectTo("https://evil.example/authorize"));
+    let app = bound_app(port);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let (_, warns) = warns_of(|| {
+        runtime.block_on(begin_redirect_judged(
+            &app,
+            METHOD,
+            REDIRECT_URI,
+            "state-key-1",
+            "nonce-1",
+        ))
+    });
+    assert_eq!(warns.len(), 1, "one warn for the refusal: {warns:?}");
+    let message = warns[0].get("message").cloned().unwrap_or_default();
+    assert!(
+        message.contains("authorize_base, authorization_endpoint or authorize_url"),
+        "the line names the three authorization keys: {message}"
+    );
+    assert!(
+        !message.contains("issuer"),
+        "an issuer is not an authorization endpoint: {message}"
+    );
+}
+
 /// BUSBAR-4069: a login step dropped at core's step deadline warns under its own code (not
 /// BUSBAR-4002, which is a permit that could not be had), naming the method and the step.
 #[test]
