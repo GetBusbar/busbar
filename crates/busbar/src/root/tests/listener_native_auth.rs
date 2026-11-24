@@ -475,7 +475,7 @@ impl Rig {
             Arc::clone(&issuers),
             busbar_kernel::plane_driver::policy_standing(
                 base.governance.clone(),
-                base.role_bindings.clone(),
+                base.role_bindings().clone(),
             ),
             busbar_kernel::store::now,
         ));

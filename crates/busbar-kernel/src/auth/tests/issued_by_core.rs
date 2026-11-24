@@ -59,7 +59,7 @@ fn issued_route(keys: bool, audience: Option<&str>, bound_read: bool) -> Fixture
         app.public_url = Some(PUBLIC_URL.into());
         app.issuer = Some(issuer);
         if bound_read {
-            app.role_bindings.insert(
+            app.role_bindings_mut().insert(
                 RESERVED.into(),
                 BTreeMap::from([(
                     "read".into(),

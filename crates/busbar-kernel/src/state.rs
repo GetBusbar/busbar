@@ -234,11 +234,13 @@ pub struct App {
     pub auth_scope_caps: std::collections::HashMap<String, String>,
     /// `auth.role_bindings:` - module -> role -> operator policy (nested by module). Read by
     /// the admin authorization resolution and the governance re-key; an unbound role grants
-    /// nothing (fail closed).
-    pub role_bindings: crate::config::RoleBindings,
+    /// nothing (fail closed). Private: read through [`App::role_bindings`], changed only through
+    /// [`App::rebind`] / [`App::role_bindings_mut`], which empty `bound_keys` first, so no key
+    /// bound under bindings that changed is ever served.
+    role_bindings: crate::config::RoleBindings,
     /// The keys `role_bindings` has bound for the principals this generation admitted
     /// ([`App::bound_key`]). A clone starts empty: a generation never reuses another's keys.
-    pub(crate) bound_keys: bound_keys::BoundKeys,
+    bound_keys: bound_keys::BoundKeys,
     /// The config.yaml path busbar booted from — `POST /api/v1/admin/config/reload` re-runs the boot
     /// disk-load pipeline against it. `None` (tests / ephemeral) ⇒ reload is `invalid_request`.
     pub config_path: Option<std::path::PathBuf>,
@@ -900,6 +902,27 @@ impl App {
         I: Iterator<Item = &'r str>,
     {
         self.bound_keys.get(module, id, &roles, &self.role_bindings)
+    }
+
+    /// `auth.role_bindings:` of this generation (module -> role -> operator policy).
+    #[must_use]
+    pub fn role_bindings(&self) -> &crate::config::RoleBindings {
+        &self.role_bindings
+    }
+
+    /// Replace this App's role bindings. Every key bound under the bindings it replaces is
+    /// dropped first, so the next admission is judged by `bindings`.
+    pub fn rebind(&mut self, bindings: crate::config::RoleBindings) {
+        self.bound_keys = bound_keys::BoundKeys::default();
+        self.role_bindings = bindings;
+    }
+
+    /// Edit this App's role bindings in place. Every key bound so far is dropped first, and no
+    /// key can be bound while the borrow lives (it is exclusive), so the next admission after
+    /// the edit is judged by the edited bindings.
+    pub fn role_bindings_mut(&mut self) -> &mut crate::config::RoleBindings {
+        self.bound_keys = bound_keys::BoundKeys::default();
+        &mut self.role_bindings
     }
 }
 

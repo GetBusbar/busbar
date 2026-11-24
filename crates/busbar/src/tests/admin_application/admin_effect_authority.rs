@@ -231,7 +231,7 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     delegated
         .auth_scope_caps
         .insert("scoped-provider".into(), "full".into());
-    delegated.role_bindings.insert(
+    delegated.role_bindings_mut().insert(
         "scoped-provider".into(),
         [(
             "editor".into(),
@@ -271,7 +271,7 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
                 let mut next = (**txn.app()).clone();
                 match change {
                     "role-parent-replacement" => {
-                        next.role_bindings
+                        next.role_bindings_mut()
                             .get_mut("scoped-provider")
                             .unwrap()
                             .get_mut("editor")
@@ -357,7 +357,7 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
         let gate = effect_lock().await;
         let revoke_role = config_transaction(&delegated_handle, |txn| {
             let mut next = (**txn.app()).clone();
-            next.role_bindings.clear();
+            next.role_bindings_mut().clear();
             Ok::<_, TxnError>(Outcome::commit_async(
                 Arc::new(next),
                 persist(store.clone(), "role-revoked"),
@@ -565,7 +565,7 @@ async fn independent_store_effects(
         });
         app.auth_scope_caps
             .insert(issuer.name().into(), "full".into());
-        app.role_bindings.insert(
+        app.role_bindings_mut().insert(
             issuer.name().into(),
             [(
                 "editor".into(),
