@@ -199,3 +199,26 @@ fn only_the_inline_client_key_is_redacted_when_serialized() {
         assert!(written.contains("<redacted>"), "{written}");
     }
 }
+
+/// SECRETS-AUDIT SA-2 (designer review 15:27, ii): nothing detects a change by serializing the
+/// outbound block; the restart comparison (`config::restart`, `/outbound/tls`) compares the typed
+/// block, which reads an inline key itself. A rotated inline key serializes the same and still
+/// reads as changed.
+#[test]
+fn a_rotated_inline_key_reads_as_changed_though_it_serializes_the_same() {
+    let key = |marker: &str| {
+        advanced(&format!(
+            "tls:\n  destinations:\n    - match: ccp.corp.example\n      client_identity:\n        cert: {{ file: /etc/busbar/client.pem }}\n        key: \"-----BEGIN PRIVATE KEY-----\\n{marker}\\n-----END PRIVATE KEY-----\\n\"\n"
+        ))
+        .expect("an inline client key parses")
+    };
+    let (before, after) = (key(INLINE_KEY_MARKER), key("MIIEvQIBADANrotatedkeybody"));
+    assert_eq!(
+        serde_json::to_string(&before).expect("serializes"),
+        serde_json::to_string(&after).expect("serializes"),
+        "the key is redacted in both"
+    );
+    assert_ne!(before, after, "the comparison reads the key itself");
+    assert_ne!(before.tls, after.tls);
+    assert_eq!(before, key(INLINE_KEY_MARKER));
+}
