@@ -550,3 +550,31 @@ fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
         );
     }
 }
+
+/// Binding condition 4: the items an answer holds back live on the worker's stack. Worst case, stated: the hold
+/// exists only between the plugin's return and the hand-over to the sink, and nothing in that window calls a
+/// plugin (the walk is iterative, never recursive on nested records; the sink is the kernel's decoder,
+/// `plane_driver::port_session::Answer::take`), so one thread holds at most one at a time. Bounded here far more
+/// conservatively, as if every level of the host call stack (the outermost call plus `CallStack`'s 4 nested
+/// custody levels) held one: that must stay inside 1/32 of the 2 MiB stack every core thread runs on (Rust's
+/// `std::thread` and tokio's worker default; core sets no `stack_size`), and one hold inside 8 KiB.
+#[test]
+fn the_held_items_stay_inside_the_worker_stack_budget() {
+    const THREAD_STACK: usize = 2 << 20;
+    let hold = size_of::<[Option<Held<'static>>; HELD]>();
+    let nest = 1 + busbar_plugin_abi::host_side::caller::CallStack::default()
+        .ids
+        .len();
+    println!(
+        "HOLD bytes={hold} per answer, worst case {nest} nested = {} of a {THREAD_STACK}-byte stack",
+        nest * hold
+    );
+    assert!(
+        hold <= 8 << 10,
+        "one answer holds {hold} bytes of items on the stack (budget 8 KiB)"
+    );
+    assert!(
+        nest * hold <= THREAD_STACK / 32,
+        "{nest} nested holds of {hold} bytes exceed 1/32 of the worker stack"
+    );
+}
