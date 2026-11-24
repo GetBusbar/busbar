@@ -267,6 +267,9 @@ impl<N: Needs> State<N> {
         }
         .map_err(|e| call_failure(e, commit))?;
         busbar_contract::work_count::tally(busbar_contract::work_count::Work::StoreRoundTrip);
+        if commit {
+            busbar_contract::work_count::tally(busbar_contract::work_count::Work::StoreCommit);
+        }
         let answer = answer.answer();
         if let Some(e) =
             crate::answer::port_error(&inst.scrub, self.errors, &self.undeclared, &answer)
