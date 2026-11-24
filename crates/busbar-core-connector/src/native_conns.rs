@@ -949,6 +949,10 @@ pub(crate) struct CoreIdle {
     pub(crate) map: Mutex<HashMap<ReuseKey, Vec<(Kept, Instant)>>>,
     /// In nanoseconds since [`Idle::epoch`]; `u64::MAX` = none due.
     pub(crate) sweep_due: AtomicU64,
+    /// The posture's idle timeout in nanoseconds, as of the last park: what the sweep timer sweeps by.
+    timeout_ns: AtomicU64,
+    /// Whether a sweep timer task is running for this core (one at most; it ends when nothing is parked).
+    timer: std::sync::atomic::AtomicBool,
 }
 
 impl Default for CoreIdle {
@@ -958,6 +962,8 @@ impl Default for CoreIdle {
             shared_under: AtomicU64::new(0),
             map: Mutex::new(HashMap::new()),
             sweep_due: AtomicU64::new(u64::MAX),
+            timeout_ns: AtomicU64::new(0),
+            timer: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -983,7 +989,7 @@ impl CoreIdle {
 /// framed reuse set holds), each for at most `limits.pool_idle_timeout_secs`; an empty key is removed with its list, so
 /// nothing is held for a destination with no idle connection.
 pub(crate) struct Idle {
-    pub(crate) cores: std::sync::OnceLock<Box<[CoreIdle]>>,
+    pub(crate) cores: std::sync::OnceLock<Arc<[CoreIdle]>>,
     /// The instant the store was made: what each core's `sweep_due` counts from.
     pub(crate) epoch: Instant,
 }
@@ -1119,6 +1125,10 @@ impl Idle {
         if let Some(conn) = refused {
             conn.close();
         }
+        held.timeout_ns.store(
+            u64::try_from(posture.idle_timeout.as_nanos()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
         let at =
             u64::try_from(now.saturating_duration_since(self.epoch).as_nanos()).unwrap_or(u64::MAX);
         let due = held.sweep_due.load(Ordering::Acquire);
@@ -1129,6 +1139,52 @@ impl Idle {
         } else if at >= due {
             crate::off_path::conns::sweep_native_idle(held, self.epoch, now, posture);
         }
+        // Lines parked now are swept when they lapse even if nothing is ever parked again.
+        Self::arm_sweep(cores, core, self.epoch);
+    }
+
+    /// Start `core`'s sweep timer unless one runs: one task per core that holds parked lines, sleeping until the
+    /// next line lapses, sweeping that core's set (the sweep a park runs, with no lock held while it closes), and
+    /// ending when the set is empty (a later park starts it again). It holds the core sets alive only while it
+    /// runs. Outside a runtime there is nothing to start: the next park sweeps, as before.
+    fn arm_sweep(cores: &Arc<[CoreIdle]>, core: usize, epoch: Instant) {
+        let Some(held) = cores.get(core) else {
+            return;
+        };
+        if held.timer.load(Ordering::Acquire) || held.timer.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            held.timer.store(false, Ordering::Release);
+            return;
+        };
+        let cores = Arc::clone(cores);
+        runtime.spawn(async move {
+            let held = &cores[core];
+            loop {
+                let due = held.sweep_due.load(Ordering::Acquire);
+                if due == u64::MAX {
+                    held.timer.store(false, Ordering::Release);
+                    // A park between the read and the release saw the timer running and started none.
+                    if held.sweep_due.load(Ordering::Acquire) == u64::MAX
+                        || held.timer.swap(true, Ordering::AcqRel)
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                let at = epoch + Duration::from_nanos(due);
+                tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
+                let now = crate::clock::now();
+                if now.saturating_duration_since(epoch) >= Duration::from_nanos(due) {
+                    let posture = ReusePosture {
+                        max_idle_per_host: 0,
+                        idle_timeout: Duration::from_nanos(held.timeout_ns.load(Ordering::Relaxed)),
+                    };
+                    crate::off_path::conns::sweep_native_idle(held, epoch, now, posture);
+                }
+            }
+        });
     }
 }
 
