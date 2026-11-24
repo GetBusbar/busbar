@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_plugin_abi::fallback_usage::{
-    self as wire, Completeness, Estimate, EstimateValue, SelectedResource, UsageSource,
-};
-use busbar_plugin_abi::plane::{self as p, tag};
+use busbar_plugin_abi::plane as p;
 use busbar_plugin_abi::records::{Records, Reply, Writer};
 use busbar_ports::codec::fallback_usage::{AttemptState, Declaration};
+use busbar_ports::codec::fallback_wire::words::{self as w, tag};
+use busbar_ports::codec::fallback_wire::{
+    self as wire, Completeness, Estimate, EstimateValue, SelectedResource, UsageSource,
+};
 use busbar_ports::plane::UsageClass;
 
 fn classes() -> Vec<UsageClass> {
@@ -51,7 +52,7 @@ fn estimates() -> [Estimate<'static>; 2] {
 #[test]
 fn prepared_replacement_preserves_unknown_and_explicit_zero() {
     let classes = classes();
-    let declaration = Declaration::new(p::FB_PREPARED_ESTIMATES, &classes, &[]).unwrap();
+    let declaration = Declaration::new(w::FB_PREPARED_ESTIMATES, &classes, &[]).unwrap();
     let mut reply = Reply::new();
     wire::write_selected(&mut reply, selected()).unwrap();
     wire::write_prepared_estimates(&mut reply, selected(), &estimates()).unwrap();
@@ -74,7 +75,7 @@ fn prepared_replacement_preserves_unknown_and_explicit_zero() {
 #[test]
 fn wrong_resource_attempt_or_exchange_cannot_publish_prepared_values() {
     let classes = classes();
-    let declaration = Declaration::new(p::FB_PREPARED_ESTIMATES, &classes, &[]).unwrap();
+    let declaration = Declaration::new(w::FB_PREPARED_ESTIMATES, &classes, &[]).unwrap();
     let mut reply = Reply::new();
     wire::write_selected(
         &mut reply,
@@ -107,7 +108,7 @@ fn wrong_resource_attempt_or_exchange_cannot_publish_prepared_values() {
     let mut prepared = Reply::new();
     wire::write_prepared_estimates(&mut prepared, selected(), &estimates()).unwrap();
     let record = Records::new(prepared.as_bytes()).next().unwrap().unwrap();
-    let (mut head, tail) = record.pod_tail::<p::PreparedEstimatesRec>().unwrap();
+    let (mut head, tail) = record.pod_tail::<w::PreparedEstimatesRec>().unwrap();
     head.exchange = 1;
     let mut reply = Reply::new();
     wire::write_selected(&mut reply, selected()).unwrap();
@@ -122,7 +123,7 @@ fn wrong_resource_attempt_or_exchange_cannot_publish_prepared_values() {
 #[test]
 fn incomplete_duplicate_and_undeclared_estimates_refuse() {
     let classes = classes();
-    let declaration = Declaration::new(p::FB_PREPARED_ESTIMATES, &classes, &[]).unwrap();
+    let declaration = Declaration::new(w::FB_PREPARED_ESTIMATES, &classes, &[]).unwrap();
     for names in [
         vec!["request"],
         vec!["request", "request"],
@@ -132,7 +133,7 @@ fn incomplete_duplicate_and_undeclared_estimates_refuse() {
         for name in names {
             tail.put_pod_tail(
                 tag::PREPARED_ESTIMATE,
-                &p::PreparedEstimateRec {
+                &w::PreparedEstimateRec {
                     amount: 0,
                     scale: 0,
                     knowledge: 2,
@@ -146,7 +147,7 @@ fn incomplete_duplicate_and_undeclared_estimates_refuse() {
         reply
             .put_pod_tail(
                 tag::PREPARED_ESTIMATES,
-                &p::PreparedEstimatesRec {
+                &w::PreparedEstimatesRec {
                     attempt: 2,
                     exchange: 0,
                 },
@@ -163,9 +164,9 @@ fn incomplete_duplicate_and_undeclared_estimates_refuse() {
 fn declaration_and_current_attempt_are_frozen_without_name_inference() {
     let classes = classes();
     let attempts = vec![Box::<str>::from("tokens.in")];
-    assert!(Declaration::new(p::FB_ATTEMPT_USAGE, &classes, &[]).is_err());
+    assert!(Declaration::new(w::FB_ATTEMPT_USAGE, &classes, &[]).is_err());
     assert!(Declaration::new(0, &classes, &attempts).is_err());
-    let declaration = Declaration::new(p::FB_ATTEMPT_USAGE, &classes, &attempts).unwrap();
+    let declaration = Declaration::new(w::FB_ATTEMPT_USAGE, &classes, &attempts).unwrap();
     let usage = wire::AttemptUsage {
         attempt: 2,
         class: "tokens.in",
@@ -212,7 +213,7 @@ fn declaration_and_current_attempt_are_frozen_without_name_inference() {
 fn complete_requires_authoritative_presence_even_for_zero() {
     let classes = classes();
     let attempts = vec![Box::<str>::from("tokens.in")];
-    let declaration = Declaration::new(p::FB_ATTEMPT_USAGE, &classes, &attempts).unwrap();
+    let declaration = Declaration::new(w::FB_ATTEMPT_USAGE, &classes, &attempts).unwrap();
     let state = AttemptState {
         attempt: 2,
         exchange: 0,
@@ -244,7 +245,7 @@ fn complete_requires_authoritative_presence_even_for_zero() {
 fn session_usage_cannot_rebill_attempt_owned_classes() {
     let classes = classes();
     let attempts = vec![Box::<str>::from("tokens.in")];
-    let declaration = Declaration::new(p::FB_ATTEMPT_USAGE, &classes, &attempts).unwrap();
+    let declaration = Declaration::new(w::FB_ATTEMPT_USAGE, &classes, &attempts).unwrap();
     // Reusing the immutable declaration on a later answer cannot open another billing path.
     assert!(declaration.validate_session_class("tokens.in").is_err());
     Declaration::legacy()
@@ -259,7 +260,7 @@ fn malformed_knowledge_reserved_words_and_trailing_bytes_refuse() {
         nested
             .put_pod_tail(
                 tag::PREPARED_ESTIMATE,
-                &p::PreparedEstimateRec {
+                &w::PreparedEstimateRec {
                     amount,
                     scale,
                     knowledge,
@@ -271,7 +272,7 @@ fn malformed_knowledge_reserved_words_and_trailing_bytes_refuse() {
         reply
             .put_pod_tail(
                 tag::PREPARED_ESTIMATES,
-                &p::PreparedEstimatesRec {
+                &w::PreparedEstimatesRec {
                     attempt: 1,
                     exchange: 0,
                 },
@@ -285,7 +286,7 @@ fn malformed_knowledge_reserved_words_and_trailing_bytes_refuse() {
     reply
         .put_pod_tail(
             tag::ATTEMPT_USAGE,
-            &p::AttemptUsageRec {
+            &w::AttemptUsageRec {
                 attempt: 1,
                 _r: 1,
                 usage: p::UsageRec {
@@ -305,7 +306,7 @@ fn malformed_knowledge_reserved_words_and_trailing_bytes_refuse() {
     reply
         .put_pod_tail(
             tag::ATTEMPT_USAGE_END,
-            &p::AttemptUsageEndRec {
+            &w::AttemptUsageEndRec {
                 attempt: 1,
                 completeness: 1,
             },

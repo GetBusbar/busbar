@@ -2,9 +2,87 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Typed selected preparation and cumulative attempt facts. No policy, pricing or host authority.
+//!
+//! INTERFACE-MOVE row 1-I: these words left the plane interface (their numbers are on the plane kind's
+//! `RETIRED_TAGS` / `RETIRED_VALUES`, never reused, and the loader refuses a plane that states one). This module is
+//! the former `busbar_plugin_abi::fallback_usage`, moved verbatim with the records it reads: core's own until
+//! DEL-SELECTED step 2 deletes the machinery that reads them. No plugin can state them.
 
-use crate::plane::{self as p, tag};
-use crate::records::{Full, Rec, RecErr, Records, Reply, Writer};
+use self::words::{self as p, tag};
+use busbar_plugin_abi::records::{Full, Rec, RecErr, Records, Reply, Writer};
+
+/// The retired words, core's own copy (the plane interface no longer names them).
+pub mod words {
+    pub use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED};
+    use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
+
+    /// The retired record numbers (`busbar_plugin_abi::plane::RETIRED_TAGS`).
+    pub mod tag {
+        /// Selected preparation input/echo; upstream answer only (SelectedResourceRec + resource).
+        pub const SELECTED_RESOURCE: u16 = 0x0160;
+        /// Complete typed estimate view in upstream preparation (PreparedEstimatesRec + nested entries).
+        pub const PREPARED_ESTIMATES: u16 = 0x0161;
+        /// Nested only in PREPARED_ESTIMATES (PreparedEstimateRec + class).
+        pub const PREPARED_ESTIMATE: u16 = 0x0162;
+        /// Cumulative current-attempt facts; FROM_UPSTREAM exchange zero or current unsealed session end.
+        pub const ATTEMPT_USAGE: u16 = 0x0163;
+        pub const ATTEMPT_USAGE_END: u16 = 0x0164;
+        /// Unique attempt-owned subset of D_USAGE_CLASS: the classes the attempt reports cumulatively.
+        pub const D_ATTEMPT_CLASS: u16 = 0x0198;
+    }
+
+    /// The retired fact bits (`busbar_plugin_abi::plane::RETIRED_VALUES`): the loader refuses an image declaring
+    /// either.
+    pub const FB_ATTEMPT_USAGE: u64 = 1 << 1;
+    pub const FB_PREPARED_ESTIMATES: u64 = 1 << 2;
+
+    /// Current selected exchange-zero correlation; tail = configured resource, empty only if unbound.
+    #[repr(C)]
+    #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+    pub struct SelectedResourceRec {
+        pub attempt: u32,
+        pub exchange: u32,
+    }
+    impl busbar_plugin_abi::records::Pod for SelectedResourceRec {}
+
+    /// Complete candidate estimate replacement; tail = PREPARED_ESTIMATE records, one per declared class.
+    #[repr(C)]
+    #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+    pub struct PreparedEstimatesRec {
+        pub attempt: u32,
+        pub exchange: u32,
+    }
+    impl busbar_plugin_abi::records::Pod for PreparedEstimatesRec {}
+
+    /// Tail = class. knowledge 1 = known (scale <= 9), 2 = unknown (amount and scale exactly zero).
+    #[repr(C)]
+    #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+    pub struct PreparedEstimateRec {
+        pub amount: u64,
+        pub scale: u32,
+        pub knowledge: u32,
+    }
+    impl busbar_plugin_abi::records::Pod for PreparedEstimateRec {}
+
+    /// Cumulative current-attempt usage; tail = declared attempt class, never a session total.
+    #[repr(C)]
+    #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+    pub struct AttemptUsageRec {
+        pub attempt: u32,
+        pub _r: u32,
+        pub usage: UsageRec,
+    }
+    impl busbar_plugin_abi::records::Pod for AttemptUsageRec {}
+
+    /// Current attempt terminal coverage: 1 complete, 2 partial, 3 unknown. No tail.
+    #[repr(C)]
+    #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+    pub struct AttemptUsageEndRec {
+        pub attempt: u32,
+        pub completeness: u32,
+    }
+    impl busbar_plugin_abi::records::Pod for AttemptUsageEndRec {}
+}
 
 pub const MAX_CLASSES: usize = 64;
 
@@ -137,7 +215,11 @@ pub fn class_text(bytes: &[u8]) -> Result<&str, RecErr> {
 }
 
 fn check(ok: bool) -> Result<(), RecErr> {
-    if ok { Ok(()) } else { Err(RecErr::Size) }
+    if ok {
+        Ok(())
+    } else {
+        Err(RecErr::Size)
+    }
 }
 
 fn require_tag(rec: &Rec<'_>, tag: u16) -> Result<(), RecErr> {

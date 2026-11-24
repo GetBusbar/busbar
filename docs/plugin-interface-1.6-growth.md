@@ -83,8 +83,10 @@ Values: `AUTH_PRINCIPAL` 1, `AUTH_OPTIONAL` 2, `AUTH_PUBLIC` 4, `AUTH_TICKET` 8,
 REVOKE`, `CONN_*`, `CARRIER_GRPC` 2, `CARRIER_WEBSOCKET` 3, `W_MODEL` 0x100,
 `CARRIER_HTTP` 1, `CARRIER_RTC` (name only; number 4 stays as CARRIER_DATAGRAM), `W_AFFINITY` 0x105, `F_MODEL` 0x200, `F_TASK_ID` 0x206, `F_TOOL` 0x207 (the name only: the fact is `F_NAMED_UNIT`, same number), `FC_CONTEXT_LENGTH` 4, `FC_BILLING` 5,
 `FC_CONTENT_POLICY` 10, `PRESENT_HEADER`/`PRESENT_SIGN` words, `USES_CONVERSATION`.
-Reworded (kept): `D_ATTEMPT_CLASS`, `D_ROUTE_RESOURCES`, `FB_ATTEMPT_USAGE`, `FB_PREPARED_ESTIMATES` (no plugin
-names; kind terms only); `D_PROVIDER_SCHEMA` = "the plane-owned keys of a providers-library entry".
+Reworded (kept): `D_ROUTE_RESOURCES` (no plugin names; kind terms only). Retired by INTERFACE-MOVE row 1-I (no plugin
+stated them; numbers on the plane retired lists, never reused): `D_ATTEMPT_CLASS` 0x0198, `SELECTED_RESOURCE` 0x0160,
+`PREPARED_ESTIMATES` 0x0161, `PREPARED_ESTIMATE` 0x0162, `ATTEMPT_USAGE` 0x0163, `ATTEMPT_USAGE_END` 0x0164 and the fact
+bits `FB_ATTEMPT_USAGE` (1 << 1) and `FB_PREPARED_ESTIMATES` (1 << 2); `D_PROVIDER_SCHEMA` = "the plane-owned keys of a providers-library entry".
 
 ---
 

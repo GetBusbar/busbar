@@ -125,7 +125,7 @@ fn declarations(describe: &PlaneDescribe) -> Vec<Declaration<'_>> {
             .expect("no facts declared"),
     ];
     if let Ok(prepared) = Declaration::new(
-        p::FB_PREPARED_ESTIMATES,
+        FB_PREPARED_ESTIMATES,
         &describe.usage_classes,
         &describe.attempt_classes,
     ) {
@@ -287,7 +287,7 @@ fn record(rng: &mut Rng, r: &mut Reply) {
         20 => r.put(rng.pick(&ENVELOPE_REFUSED), b"").unwrap(),
         21 => r
             .put(
-                rng.pick(&[g::D_METHODS, 0x4FFF, t::CHANNEL, t::SELECTED_RESOURCE]),
+                rng.pick(&[g::D_METHODS, 0x4FFF, t::CHANNEL, rt::SELECTED_RESOURCE]),
                 b"",
             )
             .unwrap(),

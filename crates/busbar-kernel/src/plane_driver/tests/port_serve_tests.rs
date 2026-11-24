@@ -527,7 +527,7 @@ fn pending_money_refusal_holds_emits_even_without_hooks() {
 
 #[test]
 fn selected_declaration_never_uses_the_ordinary_money_callback() {
-    pending_money_refusal(busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES);
+    pending_money_refusal(busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES);
 }
 
 fn pending_money_refusal(usage_facts: u64) {

@@ -26,7 +26,7 @@ impl Declared {
                 },
             ],
             vec!["tokens.custom".into()],
-            busbar_plugin_abi::plane::FB_ATTEMPT_USAGE,
+            busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE,
         )
     }
 }
@@ -642,7 +642,7 @@ async fn prepared_estimates_only_keeps_legacy_tokens_out_of_attempt_partitions()
     let (money, _, context, _lease, request) = selected_fixture(104, true).await;
     let mut calls = Declared::new();
     calls.1.clear();
-    calls.2 = busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES;
+    calls.2 = busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES;
     let selected = money
         .admit_existing_selected(
             request,
