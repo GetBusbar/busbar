@@ -271,6 +271,6 @@ impl RoutingDecision {
 /// ORIGINAL body, never a corrupted one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RewriteReply {
-    pub messages: Vec<serde_json::Value>,
-    pub definitions: Vec<serde_json::Value>,
+    pub messages: Vec<crate::json::Value>,
+    pub definitions: Vec<crate::json::Value>,
 }
