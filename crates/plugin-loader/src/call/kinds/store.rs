@@ -60,6 +60,17 @@ impl Proxy {
         call::chain(&self.to, drv, CLOCK, at, (), dataset, true)
     }
 
+    /// `clock` as the store's background recovery probe (PLUGIN-FAULT-POLICY v3): the caller (the core
+    /// flusher's tick) already holds the open instance's single-flight probe, so the call passes the gate that
+    /// refuses every request while the instance is open.
+    pub(crate) fn clock_probe<'a, N: Needs>(
+        &'a self,
+        drv: &'a mut Driver<'a, N>,
+        dataset: HostOut,
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
+        call::chain_entered(&self.to, drv, CLOCK, Mono::NONE, (), dataset, true)
+    }
+
     /// No arguments.
     pub fn info<'o>(&self, buf: &'o mut HostOut) -> Result<Answer<'o>, CallError> {
         call::plain(

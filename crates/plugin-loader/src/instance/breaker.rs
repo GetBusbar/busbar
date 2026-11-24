@@ -14,7 +14,9 @@
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, PoisonError};
 
-use busbar_kernel_breaker::cell::{BreakerCell, BreakerState, FailureEffect};
+use busbar_kernel_breaker::cell::{
+    BreakerCell, BreakerState, BreakerVerdict, FailureEffect, ProbeAdmit,
+};
 use busbar_kernel_breaker::cfg::BreakerCfg;
 use busbar_kernel_breaker::DEFAULT_MAX_HONORED_RETRY_AFTER_SECS as WAIT_CAP;
 use busbar_plugin_abi::fail::FaultReason;
@@ -298,6 +300,27 @@ impl SlotTable {
             }
             return false;
         }
+        // The cooldown passed: arm the organic probe (the next real call that wins the word's CAS). A store is
+        // never probed by a request: the core flusher's background clock call is its probe.
+        if rec.kind != KindCode::Store
+            && cell.state(one.epoch) == Some(SlotCell::OPEN)
+            && breaker.cell.verdict(now) == BreakerVerdict::ProbeWinnable
+        {
+            if let ProbeAdmit::ProbeWon(probe) = breaker.cell.acquire(now) {
+                if cell.shift(one.epoch, SlotCell::OPEN, SlotCell::PROBE) {
+                    self.moved(
+                        &rec,
+                        &breaker,
+                        HealthState::Probing,
+                        HealthCause::Cooldown,
+                        false,
+                        now,
+                    );
+                } else {
+                    breaker.cell.release_probe_owned(probe);
+                }
+            }
+        }
         true
     }
 
@@ -483,5 +506,143 @@ impl SlotTable {
         }
         drop(cold);
         found
+    }
+}
+
+/// What a recovery probe's call came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Probed {
+    /// A real call's probe was answered (any status the plugin may answer): the instance closes, and it is
+    /// counted as a served success.
+    Served,
+    /// A background probe (the store's clock call) was answered: the instance closes; no served answer.
+    Answered,
+    /// The probe's call FAULTed: the FAULT path already reopened the cell; nothing more.
+    Faulted,
+    /// A background probe ended unanswered (its deadline): the cell reopens one rung up.
+    Failed,
+    /// A real call's probe ended with no verdict (its caller's deadline, a cancel): the probe is released, and
+    /// the watchdog's next tick arms it again.
+    NoVerdict,
+}
+
+/// One background probe's call (the store's `clock`), to its outcome.
+pub type ProbeFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Probed> + Send>>;
+
+/// How a store instance is probed in the background: started by the core flusher, never by a request.
+pub type StoreProber = Arc<dyn Fn() -> ProbeFuture + Send + Sync>;
+
+impl SlotTable {
+    /// The store adapter's background probe for the store instance leasing `slot` in `epoch`.
+    pub fn register_store_prober(&self, slot: u32, epoch: u32, prober: StoreProber) {
+        let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
+        self.store_probers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((slot, epoch, prober));
+    }
+
+    /// Under the cold mutex, at Unix second `now`: every open store whose cooldown has passed wins its cell's
+    /// single-flight probe here (one `probing` transition each) and is handed back with its prober, for the
+    /// caller to run off this lock. Probers of released leases are dropped.
+    pub(crate) fn store_probes_due(&self, now: u64) -> Vec<(u32, u32, StoreProber)> {
+        let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut probers = self
+            .store_probers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        probers.retain(|(slot, epoch, _)| {
+            self.entry(*slot)
+                .and_then(|e| e.cell.load_full())
+                .is_some_and(|cell| cell.state(*epoch).is_some())
+        });
+        let mut due = Vec::new();
+        for (slot, epoch, prober) in probers.iter() {
+            let Some(e) = self.entry(*slot) else { continue };
+            let (Some(cell), Some(rec), Some(breaker)) = (
+                e.cell.load_full(),
+                e.record.load_full(),
+                e.breaker.load_full(),
+            ) else {
+                continue;
+            };
+            if cell.state(*epoch) != Some(SlotCell::OPEN)
+                || breaker.cell.verdict(now) != BreakerVerdict::ProbeWinnable
+            {
+                continue;
+            }
+            if let ProbeAdmit::ProbeWon(_) = breaker.cell.acquire(now) {
+                self.moved(
+                    &rec,
+                    &breaker,
+                    HealthState::Probing,
+                    HealthCause::Cooldown,
+                    false,
+                    now,
+                );
+                due.push((*slot, *epoch, Arc::clone(prober)));
+            }
+        }
+        due
+    }
+
+    /// A recovery probe of the instance leasing `slot` in `epoch` came to `probed`. Cold: takes the table's mutex.
+    pub(crate) fn settle_probe(&self, slot: u32, epoch: u32, probed: Probed) {
+        let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(e) = self.entry(slot) else { return };
+        let (Some(cell), Some(rec), Some(breaker)) = (
+            e.cell.load_full(),
+            e.record.load_full(),
+            e.breaker.load_full(),
+        ) else {
+            return;
+        };
+        if cell.state(epoch).is_none() {
+            return;
+        }
+        let now = unix_now();
+        match probed {
+            Probed::Served | Probed::Answered => {
+                if !breaker.cell.record_success(now) {
+                    return;
+                }
+                if probed == Probed::Served {
+                    breaker.cell.count_ok();
+                }
+                if cell.shift(epoch, SlotCell::OPEN, SlotCell::LIVE)
+                    || cell.shift(epoch, SlotCell::PROBE, SlotCell::LIVE)
+                {
+                    self.moved(
+                        &rec,
+                        &breaker,
+                        HealthState::Closed,
+                        HealthCause::Probe,
+                        false,
+                        now,
+                    );
+                }
+            }
+            Probed::Faulted => {}
+            Probed::NoVerdict => breaker.cell.release_probe_owned(breaker.cell.probe_epoch()),
+            Probed::Failed => {
+                if breaker.cell.state() != BreakerState::HalfOpen {
+                    return;
+                }
+                breaker
+                    .cell
+                    .record_failure(now, &breaker.cfg, None, WAIT_CAP);
+                cell.shift(epoch, SlotCell::PROBE, SlotCell::OPEN);
+                if cell.state(epoch) == Some(SlotCell::OPEN) {
+                    self.moved(
+                        &rec,
+                        &breaker,
+                        HealthState::Open,
+                        HealthCause::Probe,
+                        false,
+                        now,
+                    );
+                }
+            }
+        }
     }
 }

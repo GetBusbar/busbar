@@ -180,6 +180,27 @@ impl<N: Needs> StoreAdapter<N> {
             state: Arc::new(state),
         })
     }
+
+    /// PLUGIN-FAULT-POLICY v3: this store's background recovery probe, for the registry to register with its
+    /// slot table: one `clock` of the instance's own dataset, cheap and without effect, started by the core
+    /// flusher's tick once the open instance's cooldown has passed, so no request is ever a store's probe. It
+    /// holds the adapter weakly: a dropped store answers no verdict. `(slot, epoch, prober)`.
+    pub(crate) fn prober(&self) -> Option<(u32, u32, crate::instance::StoreProber)> {
+        let inst: &Instance = self.state.proxy.as_ref()?.instance();
+        let (slot, epoch) = (inst.slot, inst.epoch());
+        let state = Arc::downgrade(&self.state);
+        let prober: crate::instance::StoreProber =
+            Arc::new(move || -> crate::instance::ProbeFuture {
+                let state = state.clone();
+                Box::pin(async move {
+                    match state.upgrade() {
+                        Some(state) => state.probe().await,
+                        None => crate::instance::Probed::NoVerdict,
+                    }
+                })
+            });
+        Some((slot, epoch, prober))
+    }
 }
 
 impl<N: Needs> PersistenceBackend for StoreAdapter<N> {
@@ -251,6 +272,39 @@ impl<N: Needs> PersistenceBackend for StoreAdapter<N> {
 }
 
 impl<N: Needs> State<N> {
+    /// The background clock probe, inline or as one lane job like every call of this store. The flusher holds
+    /// the instance's probe; the call passes the gate as that probe (`Proxy::clock_probe`).
+    async fn probe(self: Arc<Self>) -> crate::instance::Probed {
+        match &self.lane {
+            None => self.probe_once().await,
+            Some(lane) => {
+                let state = Arc::clone(&self);
+                lane.run(move || once(state.probe_once()))
+                    .await
+                    .unwrap_or(crate::instance::Probed::Failed)
+            }
+        }
+    }
+
+    /// One `clock` of the instance's dataset: any answer is an answered probe, a FAULT was charged on the
+    /// FAULT path (it reopened the cell), anything else (its deadline) a failed one.
+    async fn probe_once(&self) -> crate::instance::Probed {
+        use crate::instance::Probed;
+        let Some(proxy) = &self.proxy else {
+            return Probed::NoVerdict;
+        };
+        let inst: &Instance = proxy.instance();
+        let Ok(req) = request(inst.max_out, &Op::Clock(self.info.dataset), &*self.seal) else {
+            return Probed::NoVerdict;
+        };
+        let mut drv = Driver::new(&*self.needs, caller(inst));
+        match proxy.clock_probe(&mut drv, req).await {
+            Ok(_) => Probed::Answered,
+            Err(CallError::Fault(_)) => Probed::Faulted,
+            Err(_) => Probed::Failed,
+        }
+    }
+
     /// Inline, or as one lane job that encodes, drives, polls once and decodes on the lane thread; only the
     /// decoded value crosses back.
     async fn call<T: Send + 'static>(

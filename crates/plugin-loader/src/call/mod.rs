@@ -140,6 +140,57 @@ impl Judge for Envelope {
     }
 }
 
+/// PLUGIN-FAULT-POLICY v3: the gate's cold side. A call that found its instance not LIVE enters only if it wins
+/// the instance's recovery probe (one CAS on the state word, no lock); every other call is refused
+/// `Quarantined`. The won probe reports what its call came to when it is settled, or, if the call is dropped
+/// first (a cancelled future), that it ended with no verdict, so the probe is never left out.
+struct Probe {
+    slot: u32,
+    epoch: u32,
+    settled: bool,
+}
+
+impl Probe {
+    #[cold]
+    fn claim(inst: &Instance) -> Result<Probe, CallError> {
+        if inst.claim_probe() {
+            Ok(Probe {
+                slot: inst.slot,
+                epoch: inst.epoch(),
+                settled: false,
+            })
+        } else {
+            Err(CallError::Quarantined)
+        }
+    }
+
+    /// The probe's call returned `result`: an answer (whatever its status) closes the instance, a FAULT was
+    /// already charged (it reopened the cell), anything else is no verdict.
+    #[cold]
+    fn settle<T>(mut self, result: Result<T, CallError>) -> Result<T, CallError> {
+        let probed = match &result {
+            Ok(_) => crate::instance::Probed::Served,
+            Err(CallError::Fault(_)) => crate::instance::Probed::Faulted,
+            Err(_) => crate::instance::Probed::NoVerdict,
+        };
+        self.settled = true;
+        crate::instance::settle_probe(self.slot, self.epoch, probed);
+        result
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        if !self.settled {
+            crate::instance::settle_probe(
+                self.slot,
+                self.epoch,
+                crate::instance::Probed::NoVerdict,
+            );
+        }
+    }
+}
+
 /// Shim 1: a plain call. The answer borrows `buf`.
 pub fn plain<
     'o,
@@ -175,10 +226,30 @@ pub fn plain_as<
     buf: &'o mut HostOut,
     envelope: J,
 ) -> Result<J::Out<'o>, CallError> {
-    let inst = &*to.inst;
-    if !inst.is_live() {
-        return Err(CallError::Quarantined);
+    if !to.inst.is_live() {
+        let probe = Probe::claim(&to.inst)?;
+        return probe.settle(plain_entered(to, method, at, frame, list, buf, envelope));
     }
+    plain_entered(to, method, at, frame, list, buf, envelope)
+}
+
+fn plain_entered<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    J: Judge,
+    const T: usize,
+    const B: usize,
+>(
+    to: &Bound<K>,
+    method: u8,
+    at: Mono,
+    frame: &Frame<'_, H, T, B>,
+    list: &[Pair<'_>],
+    buf: &'o mut HostOut,
+    envelope: J,
+) -> Result<J::Out<'o>, CallError> {
+    let inst = &*to.inst;
     let call = frame.call(at);
     let status = ffi::guard(inst.slot, method, buf, |lease| {
         record::toward(inst, method, 0, &call, list);
@@ -228,10 +299,30 @@ pub fn opens_as<
     buf: &'o mut HostOut,
     envelope: J,
 ) -> Result<(Option<Sess<K>>, J::Out<'o>), CallError> {
-    let inst = &*to.inst;
-    if !inst.is_live() {
-        return Err(CallError::Quarantined);
+    if !to.inst.is_live() {
+        let probe = Probe::claim(&to.inst)?;
+        return probe.settle(opens_entered(to, method, at, frame, list, buf, envelope));
     }
+    opens_entered(to, method, at, frame, list, buf, envelope)
+}
+
+fn opens_entered<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    J: Judge,
+    const T: usize,
+    const B: usize,
+>(
+    to: &Bound<K>,
+    method: u8,
+    at: Mono,
+    frame: &Frame<'_, H, T, B>,
+    list: &[Pair<'_>],
+    buf: &'o mut HostOut,
+    envelope: J,
+) -> Result<(Option<Sess<K>>, J::Out<'o>), CallError> {
+    let inst = &*to.inst;
     let call = frame.call(at);
     let (status, session) = ffi::guard(inst.slot, method, buf, |lease| {
         record::toward(inst, method, 0, &call, list);
@@ -287,11 +378,31 @@ pub fn on_as<
     buf: &'o mut HostOut,
     envelope: J,
 ) -> Result<J::Out<'o>, CallError> {
+    if !s.inst.is_live() {
+        let probe = Probe::claim(&s.inst)?;
+        return probe.settle(on_entered(s, method, at, frame, list, buf, envelope));
+    }
+    on_entered(s, method, at, frame, list, buf, envelope)
+}
+
+fn on_entered<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    J: Judge,
+    const T: usize,
+    const B: usize,
+>(
+    s: &mut Sess<K>,
+    method: u8,
+    at: Mono,
+    frame: &Frame<'_, H, T, B>,
+    list: &[Pair<'_>],
+    buf: &'o mut HostOut,
+    envelope: J,
+) -> Result<J::Out<'o>, CallError> {
     let Sess { inst, session } = s;
     let inst = &**inst;
-    if !inst.is_live() {
-        return Err(CallError::Quarantined);
-    }
     let call = frame.call(at);
     let token = ffi::token(session);
     let status = ffi::guard(inst.slot, method, buf, |lease| {
@@ -322,11 +433,29 @@ pub fn on_fixed<
     list: &[Pair<'_>],
     buf: &'o mut [u8],
 ) -> Result<(Answer<'o>, usize), CallError> {
+    if !s.inst.is_live() {
+        let probe = Probe::claim(&s.inst)?;
+        return probe.settle(on_fixed_entered(s, method, at, frame, list, buf));
+    }
+    on_fixed_entered(s, method, at, frame, list, buf)
+}
+
+fn on_fixed_entered<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    const T: usize,
+    const B: usize,
+>(
+    s: &mut Sess<K>,
+    method: u8,
+    at: Mono,
+    frame: &Frame<'_, H, T, B>,
+    list: &[Pair<'_>],
+    buf: &'o mut [u8],
+) -> Result<(Answer<'o>, usize), CallError> {
     let Sess { inst, session } = s;
     let inst = &**inst;
-    if !inst.is_live() {
-        return Err(CallError::Quarantined);
-    }
     let cap = buf.len().min(inst.max_out);
     let buf = buf.get_mut(..cap).ok_or_else(host_fault)?;
     let call = frame.call(at);
@@ -380,12 +509,31 @@ pub fn ends_as<
     buf: &'o mut HostOut,
     envelope: J,
 ) -> Result<J::Out<'o>, CallError> {
+    if !s.inst.is_live() {
+        // Refused: `s` drops here and the boundary crate cancels the token.
+        let probe = Probe::claim(&s.inst)?;
+        return probe.settle(ends_entered(s, method, at, frame, buf, envelope));
+    }
+    ends_entered(s, method, at, frame, buf, envelope)
+}
+
+fn ends_entered<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    J: Judge,
+    const T: usize,
+    const B: usize,
+>(
+    s: Sess<K>,
+    method: u8,
+    at: Mono,
+    frame: &Frame<'_, H, T, B>,
+    buf: &'o mut HostOut,
+    envelope: J,
+) -> Result<J::Out<'o>, CallError> {
     let Sess { inst, session } = s;
     let inst = &*inst;
-    if !inst.is_live() {
-        // `session` drops here: the boundary crate cancels the token.
-        return Err(CallError::Quarantined);
-    }
     let call = frame.call(at);
     let token = ffi::token(&session);
     let status = ffi::guard(inst.slot, method, buf, |lease| {
@@ -417,10 +565,31 @@ pub async fn chain<
     req: HostOut,
     lends: bool,
 ) -> Result<OwnedAnswer, CallError> {
-    let inst = &*to.inst;
-    if !inst.is_live() {
-        return Err(CallError::Quarantined);
+    if !to.inst.is_live() {
+        // Held across the call: a dropped probe future releases the probe.
+        let probe = Probe::claim(&to.inst)?;
+        let answer = chain_entered(to, drv, method, at, head, req, lends).await;
+        return probe.settle(answer);
     }
+    chain_entered(to, drv, method, at, head, req, lends).await
+}
+
+/// Shim 5 past the gate: the caller holds the instance's probe (a background probe, or [`chain`]'s own).
+pub(crate) async fn chain_entered<
+    'a,
+    K: Kind,
+    N: Needs,
+    H: zerocopy::IntoBytes + zerocopy::Immutable + Send + 'a,
+>(
+    to: &'a Bound<K>,
+    drv: &'a mut Driver<'a, N>,
+    method: u8,
+    at: Mono,
+    head: H,
+    req: HostOut,
+    lends: bool,
+) -> Result<OwnedAnswer, CallError> {
+    let inst = &*to.inst;
     let live = &*to.live;
     let owned = ffi::run::<K, N, _>(drv, method, inst.max_out, req, move |req, lease| {
         record::toward_start(
