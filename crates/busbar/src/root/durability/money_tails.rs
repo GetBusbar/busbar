@@ -192,36 +192,40 @@ impl TailBook {
         };
         let mut writer = writer.lock().await;
         self.ticking.fetch_add(1, Ordering::AcqRel);
+        let started = tokio::time::Instant::now();
         let closed = seam::advance_generation();
-        let outcome = writer.tick(self.take()).await;
+        // A commit that never answers must trip the latch as a refusal does: while the tick is
+        // pending, the stall is judged every tenth of the limit, and the tick is NEVER cancelled (its attempt
+        // stays retained and goes on when the store answers).
+        let outcome = {
+            let tick = writer.tick(self.take());
+            tokio::pin!(tick);
+            loop {
+                tokio::select! {
+                    biased;
+                    outcome = &mut tick => break outcome,
+                    () = tokio::time::sleep(super::core_audit::stall_limit() / 10) => {
+                        self.judge_stall(started, &"the money commit has not answered");
+                    }
+                }
+            }
+        };
         self.held_by_writer
             .store(writer.pending(), Ordering::Release);
         self.ticking.fetch_sub(1, Ordering::AcqRel);
-        let now = tokio::time::Instant::now();
-        let mut failing = self
-            .failing_since
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
         match outcome.end {
             TickEnd::Applied => {
                 let committed = self.applied_generation.swap(closed, Ordering::AcqRel);
                 seam::mark_committed(committed);
-                *failing = None;
+                *self
+                    .failing_since
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
                 self.stalled.store(false, Ordering::Relaxed);
                 MoneyCommitted::Applied
             }
             end => {
-                let since = *failing.get_or_insert(now);
-                if now.saturating_duration_since(since) > super::core_audit::stall_limit()
-                    && !self.stalled.swap(true, Ordering::Relaxed)
-                {
-                    busbar_kernel::diag_error!(
-                        busbar_kernel::diagnostics::DURABILITY_STALLED,
-                        reason = ?end,
-                        "money has not been committed for longer than the stall limit; billable \
-                         requests are refused"
-                    );
-                }
+                self.judge_stall(started, &end);
                 match end {
                     TickEnd::Fenced(why) => MoneyCommitted::Fenced(why),
                     TickEnd::Uncertain(why) | TickEnd::Refused(why) => {
@@ -230,6 +234,28 @@ impl TailBook {
                     TickEnd::Applied => MoneyCommitted::Applied,
                 }
             }
+        }
+    }
+
+    /// The money latch's one judgement: failing since the first unapplied tick began (`started`
+    /// if none is recorded yet); past the one stall limit the latch sets and the stall is coded
+    /// once per episode.
+    fn judge_stall(&self, started: tokio::time::Instant, reason: &dyn std::fmt::Debug) {
+        let now = tokio::time::Instant::now();
+        let since = *self
+            .failing_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(started);
+        if now.saturating_duration_since(since) > super::core_audit::stall_limit()
+            && !self.stalled.swap(true, Ordering::Relaxed)
+        {
+            busbar_kernel::diag_error!(
+                busbar_kernel::diagnostics::DURABILITY_STALLED,
+                reason = ?reason,
+                "money has not been committed for longer than the stall limit; billable \
+                 requests are refused"
+            );
         }
     }
 

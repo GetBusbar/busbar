@@ -13,7 +13,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use busbar_kernel::governance::batch::final_flush::commit::MoneyWriter;
-use busbar_kernel::governance::batch::final_flush::Pass;
 use busbar_kernel::governance::batch::seam::{Built, TailEvent};
 use busbar_kernel::governance::batch::{CellKey, MoneyTail, Segment};
 
@@ -150,7 +149,6 @@ async fn a_money_commit_that_never_answers_trips_the_latch_exits_unsaved_at_the_
             node.money_gate().is_ok(),
             "the latch cleared with the applied commit"
         );
-        let _ = Pass::Applied;
     })
     .await;
     let banner = busbar_kernel::diagnostics::DURABILITY_STALLED
