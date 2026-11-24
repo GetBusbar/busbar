@@ -201,6 +201,74 @@ fn the_moved_card_prices_no_fee_class_and_the_fee_moves_exactly() {
     );
 }
 
+/// CONDITION C1, through the full plan entry (the order the move step's own 0 above relies on): the
+/// fee test's plane and card, as a whole 1.5.5 config, REFUSE the upgrade before the move runs. The
+/// plane maps `cache_write_utok` to its class `w` and states no protocol-qualified row for it, and
+/// lane `m` omits it, so the 1d pass (`convert_by_protocol`, run before `moves::run` in steps)
+/// refuses naming the lane and the field, and nothing is written: the move's `w: 0` is never
+/// reached by an upgrade (ruling UNITS-CACHE-WRITE-RATE (c), exact per protocol).
+#[test]
+fn the_full_upgrade_refuses_the_fee_fixture_under_c1_before_the_move() {
+    let mut plane = legacy();
+    plane.classes.extend([
+        (
+            "per_request_fee".to_owned(),
+            busbar_contract::plane::PER_REQUEST.to_owned(),
+        ),
+        (
+            "per_session_fee".to_owned(),
+            busbar_contract::plane::PER_SESSION.to_owned(),
+        ),
+    ]);
+    let mut facts = crate::scratch::facts();
+    facts.moves = Moves {
+        legacy: Some(plane),
+        reach: Some(crate::LegacyReach {
+            term: "xyz".to_owned(),
+            kind: "pool".to_owned(),
+            routed: vec![vec!["models".to_owned()]],
+        }),
+        ..Moves::default()
+    };
+    let scratch = crate::scratch::Scratch::new();
+    scratch.file(
+        "providers.yaml",
+        "mock:\n  protocol: anthropic\n  base_url: \"https://mock.example\"\n",
+    );
+    let source = "listen: \"127.0.0.1:0\"\nstore: { module: memory }\nproviders:\n  mock:\n    \
+                  api_key: { env: MOCK_KEY }\nmodels:\n  m:\n    provider: mock\n  n:\n    \
+                  provider: mock\nrate_card:\n  m: {a_utok: 3, input_utok: 2}\n  n: {b_utok: 4}\n\
+                  per_request_fee: 7\n";
+    let path = scratch.config(source);
+    let before = scratch.names();
+    let accept = |_: &str, _: Option<&str>| -> Result<(), String> { Ok(()) };
+    let refusal = match crate::plan(&crate::Inputs::new(&path, &facts, &accept)) {
+        Ok(planned) => panic!(
+            "an omitted write rate the plane qualifies by no protocol must refuse the upgrade, \
+             never move at 0:\n{}",
+            planned.planned()
+        ),
+        Err(refusal) => refusal,
+    };
+    let text = refusal.to_string();
+    assert_eq!(refusal.word(), "CONFIG", "{text}");
+    assert!(
+        text.contains("`rate_card.m.cache_write_utok`")
+            && text.contains("states for no 1.5.5 protocol"),
+        "the C1 refusal names the lane and the field: {text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        source,
+        "the refused upgrade writes nothing"
+    );
+    assert_eq!(
+        scratch.names(),
+        before,
+        "the refused upgrade leaves no file"
+    );
+}
+
 #[test]
 fn an_undeclared_card_field_a_class_priced_twice_or_a_templated_rate_refuses() {
     let moves = Moves {
