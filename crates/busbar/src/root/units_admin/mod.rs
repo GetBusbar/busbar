@@ -2696,9 +2696,11 @@ pub(crate) async fn route(
                     .await
             }
             RecoveryVerb::StoreRestore => {
-                let backup_ref = backup_ref_of(request.body()).ok_or(ReasonCode::DecodeFailed)?;
+                // Validated inside, after admission: a body naming no `backup_ref` spends its
+                // budget unit and is refused 400 like every other refused write.
+                let backup_ref = backup_ref_of(request.body());
                 verbs
-                    .store_restore(admin, &actor, granted, request.at(), &backup_ref)
+                    .store_restore(admin, &actor, granted, request.at(), backup_ref.as_deref())
                     .await
             }
         };

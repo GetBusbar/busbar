@@ -957,11 +957,12 @@ fn doc_for(
             summary: "Refused: the configured store has no restore operation (disaster recovery)",
             description: "Refused, always: the configured store has no restore operation, \
                           so this node restores nothing and changes nothing. Restores \
-                          happen off-node, with the store's own tooling. A body that names \
-                          no `backup_ref` is refused 400; an admitted call spends one unit \
-                          of the CRUD rate budget and is refused 503 `unavailable`, and the \
-                          node logs one error line naming the verb. Either refusal is \
-                          audited: one `store_restore` audit row with outcome `rejected`."
+                          happen off-node, with the store's own tooling. An admitted call \
+                          spends one unit of the CRUD rate budget first; then a body that \
+                          names no `backup_ref` is refused 400, and any other is refused \
+                          503 `unavailable` and the node logs one error line naming the \
+                          verb. Either refusal is audited: one `store_restore` audit row \
+                          with outcome `rejected`."
                 .to_string(),
             success: Success::NoContent(
                 "Never answered: this build has no restore operation (an admitted call is refused \
