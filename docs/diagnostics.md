@@ -2060,6 +2060,50 @@ A revoke writes one entry to the identity store; the store did not take it, so t
 
 **What to do:** Restore the core store and retry the revoke.
 
+<a id="token-exchange-self-mint-disabled"></a>
+### BUSBAR-4060 — Token-exchange refused: self-serve minting is disabled
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `token-exchange-self-mint-disabled`
+
+A verified identity asked `POST /auth/token` for a self-serve key, but `auth.policy.self_mint` is false. The caller gets a 403 with this code and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#self_mint_disabled`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix). Nothing is minted. Only a caller the data chain verified reaches this refusal.
+
+**What to do:** Nothing, if self-serve minting is meant to be off. To let users mint their own keys, set `auth.policy.self_mint` to true.
+
+<a id="token-exchange-unbound"></a>
+### BUSBAR-4061 — Token-exchange refused: no self-serve grant for this identity
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `token-exchange-unbound`
+
+A verified identity asked `POST /auth/token` for a self-serve key, but none of its roles is bound under the identity provider that verified it, or the bound role names no `group` to charge. The caller gets a 403 with this code and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#unbound`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix). Nothing is minted. Only a caller the data chain verified reaches this refusal.
+
+**What to do:** Add a role binding with a `group` for the identity's role under that identity provider, or leave the identity without a self-serve key.
+
+<a id="token-exchange-over-ceiling"></a>
+### BUSBAR-4062 — Token-exchange refused: the key would be over the mint ceiling
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `token-exchange-over-ceiling`
+
+A verified identity asked `POST /auth/token` for a self-serve key that `auth.policy` does not allow: its TTL, binding mode or scopes exceed the block or per-role mint ceilings. The caller gets a 403 with this code (the ceiling that bit is not named to the caller) and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#over_ceiling`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix). Nothing is minted.
+
+**What to do:** Raise the ceiling in `auth.policy` (`max_ttl`, `binding_modes`, the per-role `mint_ceilings`) if the grant is intended, or narrow the role binding.
+
+<a id="token-exchange-replay-lost"></a>
+### BUSBAR-4063 — Token-exchange refused: the credential was already exchanged
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `token-exchange-replay-lost`
+
+A verified identity's single-use credential had already been claimed by an earlier exchange, so this one is refused. The caller still receives the one uniform unverified 401, so a replay learns nothing about the credential; the node logs this code at WARN at most once per principal per 60 seconds and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#replay_lost`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix).
+
+**What to do:** Nothing for a single replay. Repeated rows for one principal point to a client that exchanges the same credential twice or to a captured credential being replayed; revoke the credential at the identity provider.
+
 ## 5xxx — Proxy & routing
 
 <a id="routing-policy-failed-on-error-fallback"></a>
