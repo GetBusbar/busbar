@@ -409,6 +409,32 @@ Where the rest lives:
 > Limit windows are per-process; hard caps hold across the fleet on a shared store
 > (see the fleet notes above).
 
+### When the admin auth plugin cannot recover
+
+There is no break-glass credential: no spare account, role or configuration key. An admin auth
+plugin that faults recovers on its own through the breaker probe, and while it is down the admin API
+answers `503` with a `Retry-After` header. If it cannot recover (it was stopped for an integrity
+failure, or its configuration is wrong), every admin call is refused, including
+`POST /config/reload` and `POST /plugins/reload`, because they need the admin API. The way out is on
+the host: stop the process, fix the cause, start it again.
+
+1. Read the cause. The audit row and the critical diagnostic written when the plugin stopped name
+   its kind, instance and reason. Read them in the process log; no admin call is needed.
+2. Fix it: replace the plugin artefact, or correct the `auth` block in `config.yaml`. Check the file
+   with `busbar --validate`, which does not open the Store.
+3. A wrong setting made through the admin API sits in the stored overlay, which is applied over
+   `config.yaml`, so editing the file alone does not remove it. Start with `--config-only` (the
+   overlay is not read and is left untouched) or set `config.locked: true` (the overlay is ignored),
+   then repair the stored setting. See [Config mutability](#config-mutability-locked--overlay).
+4. Restart. A start opens every instance fresh: a stopped state does not survive a restart, and the
+   stop that caused it stays in the audit log.
+
+Whoever can do this already controls the host and the configuration file, so it grants nothing new.
+In a cluster, roll the pods with the fixed configuration or image.
+
+**Stated limit.** With a single admin auth provider and no host access, there is no remedy. Busbar
+adds no hidden way in.
+
 ## Platforms: ARM and Windows
 
 ### Running on 64-bit ARM — two builds, one release
