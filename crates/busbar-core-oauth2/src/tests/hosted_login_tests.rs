@@ -2317,3 +2317,36 @@ fn the_chooser_names_only_a_checked_public_url() {
     let none = render_chooser(&[], None);
     assert!(!none.contains("Signing in at"), "{none}");
 }
+
+/// Review 2B point 6: the `Location` a hosted login sends a browser to takes the one loopback rule
+/// the `public_url` check takes (`busbar_kernel::auth::login::loopback_http_host`): plaintext
+/// `http` only on a loopback IP (127.0.0.0/8, `::1`) or `localhost`, which 1.5.5 shipped for a
+/// hosted login's `public_url`; `https` on any host.
+#[test]
+fn the_location_check_takes_the_one_loopback_rule() {
+    for host in ["127.0.0.1", "127.8.9.10", "[::1]", "localhost", "LocalHost"] {
+        let url = format!("http://{host}:9000/authorize?state=s");
+        assert!(
+            busbar_kernel::auth::login::loopback_http_host(host),
+            "{host}"
+        );
+        assert!(allowed_location(&url).is_some(), "{url} is allowed");
+    }
+    for host in [
+        "10.0.0.1",
+        "0.0.0.0",
+        "[::]",
+        "example.com",
+        "localhost.example",
+        "evil-localhost",
+    ] {
+        let url = format!("http://{host}:9000/authorize?state=s");
+        assert!(
+            !busbar_kernel::auth::login::loopback_http_host(host),
+            "{host}"
+        );
+        assert!(allowed_location(&url).is_none(), "{url} is refused");
+        let secure = format!("https://{host}:9000/authorize?state=s");
+        assert!(allowed_location(&secure).is_some(), "{secure} is allowed");
+    }
+}
