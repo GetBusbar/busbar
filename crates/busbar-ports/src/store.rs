@@ -9,3 +9,12 @@ use std::sync::Arc;
 pub struct StoreHandle {
     pub backend: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
 }
+
+impl StoreHandle {
+    /// M16: the store's declared request bound (its describe `max_out`), the largest encoded `commit` it accepts;
+    /// `None` when the backend declares none. Core sizes its commits under it.
+    #[must_use]
+    pub fn max_commit_bytes(&self) -> Option<usize> {
+        self.backend.max_commit_bytes()
+    }
+}
