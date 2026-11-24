@@ -83,11 +83,12 @@ fn install_auth_plugin(dir: &Path) {
     common::fresh_namespace::stage(dir);
 }
 
-/// The MCP plane's own section: its resource facts, then `servers` (the upstream registrations,
-/// entries indented under the section). In 1.6.0 the registrations live in the plane's section; the
-/// 1.5.5 top-level `tools:` is not a core section.
+/// The MCP plane's own section: `format: 2`, its resource facts, then `servers` (the upstream
+/// registrations). The plane refuses settings that carry no `format` (plane-tools `migrate::settle`),
+/// so each registration (written at the section's indent) is indented once more under `servers`.
 fn plane_section(servers: &str) -> String {
-    include_str!("fixtures/stdio_plane_section.yaml").replace("{canonical}", canonical()) + servers
+    let servers: String = servers.lines().map(|line| format!("  {line}\n")).collect();
+    include_str!("fixtures/stdio_plane_section.yaml").replace("{canonical}", canonical()) + &servers
 }
 
 /// The budget battery's one registration (`ws`, its operator prompt asking the caller first).
