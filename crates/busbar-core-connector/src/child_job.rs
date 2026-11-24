@@ -115,7 +115,7 @@ pub fn run_tied(command: &mut std::process::Command) -> Result<std::process::Exi
 }
 
 /// The soft open-files limit; `None` when there is none. Here, beside the crate's other OS calls,
-/// for the listener's derived connection cap; read through rustix, not unsafe libc.
+/// for the listener's derived connection cap; read through rustix, never raw libc.
 #[cfg(unix)]
 pub(crate) fn open_files_limit() -> Option<usize> {
     rustix::process::getrlimit(rustix::process::Resource::Nofile)
