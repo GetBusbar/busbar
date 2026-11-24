@@ -171,6 +171,17 @@ impl Wire {
 }
 
 fn node(tag: &str, tls: &Pki, members: &[&Member], head_budget: Option<Duration>) -> Node {
+    node_with(tag, tls, members, head_budget, "")
+}
+
+/// [`node`], with `group` written into the `session` group after its members (one YAML line per key).
+fn node_with(
+    tag: &str,
+    tls: &Pki,
+    members: &[&Member],
+    head_budget: Option<Duration>,
+    group: &str,
+) -> Node {
     // A cut-down assembly must fail these tests just like a missing fixture.
     for (section, linked) in [
         ("pools", cfg!(linked_section_pools)),
@@ -213,6 +224,7 @@ fn node(tag: &str, tls: &Pki, members: &[&Member], head_budget: Option<Duration>
         "  groups:\n    session:\n      members: [{}]\n",
         order.join(", ")
     ));
+    section.push_str(group);
     // Every configured member is a trust-book counterparty, as every plane's is: the operator
     // approves each one in `trust.framing`, item-wise as the tools tests approve their servers,
     // and the member's `tls.trust` is the root that approval stands on.
@@ -326,16 +338,24 @@ async fn marked_caller_message_resets_without_a_terminator_or_end_stream() {
     assert!(reset.is_remote() && reset.is_reset(), "{reset:?}");
 }
 
+/// A section group moves an opening to its next member only while nothing has been sent
+/// (docs/circuit-breaker.md, "A reroute is not a retry"): the first member hangs up on the dial
+/// before a byte of the opening can be read, so the next member is dialled, and the opening it
+/// reads is chained from ITS OWN seed, not the first member's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refused_member_replays_the_opening_from_the_next_members_seed() {
     let tls = pki();
-    let mut first = Member::listen(&tls, "primary", "first-fixture-key").await;
+    let (first, first_seen) = seen::Seen::hang_up("primary", "first-fixture-key").await;
     let mut second = Member::listen(&tls, "backup", "second-fixture-key").await;
     let node = node("hmac-replay", &tls, &[&first, &second], None);
     let mut caller = caller(&node);
-    let mut refused = first.opening().await;
-    let _refusal = refused.answer(503, true);
+    // `opening` asserts the chain header is the second member's own seed and verifies every
+    // queued frame against a chain started from it.
     let mut replay = second.opening().await;
+    assert!(
+        first_seen.connections() >= 1,
+        "the walk dialled the first member before it moved to the next"
+    );
     pending(&mut caller).await;
     let mut response = replay.answer(200, false);
     let mut ws = accepted(caller).await;
@@ -345,6 +365,159 @@ async fn refused_member_replays_the_opening_from_the_next_members_seed() {
     response
         .send_data(Bytes::new(), true)
         .expect("finish response");
+}
+
+/// The other case of the rule: a member that READ the opening and answered a failure has been sent
+/// the call, so the call is not sent again (docs/circuit-breaker.md, "A reroute is not a retry").
+/// The caller gets the failure, the next member sees no connection and no byte, and the first
+/// member's breaker records the failure: with a trip on one failure, the next caller's opening skips
+/// the tripped member before anything is sent and is built from the next member's own seed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn answered_failure_is_relayed_and_no_second_member_is_dialled() {
+    let tls = pki();
+    let mut first = Member::listen(&tls, "primary", "first-fixture-key").await;
+    let (mut second, second_seen) =
+        seen::Seen::relay(Member::listen(&tls, "backup", "second-fixture-key").await).await;
+    let node = node_with(
+        "hmac-relayed",
+        &tls,
+        &[&first, &second],
+        None,
+        "      breaker: { base_cooldown_secs: 60, max_cooldown_secs: 60, \
+         trip: { mode: consecutive, consecutive_n: 1 } }\n",
+    );
+
+    let refused_caller = caller(&node);
+    // The first member read the opening (its own seed, every queued frame verified) and fails it.
+    let mut refused = first.opening().await;
+    let _refusal = refused.answer(500, true);
+    let (_, reply) = timeout(WAIT, refused_caller)
+        .await
+        .expect("the caller was not answered after the member failed")
+        .expect("caller task");
+    let status = reply.expect_err("caller received 101 after the member answered a failure");
+    assert!(
+        (500..600).contains(&status),
+        "the member's failure is relayed as an HTTP failure, received {status}"
+    );
+    assert_eq!(
+        (second_seen.connections(), second_seen.bytes()),
+        (0, 0),
+        "a call the first member read is never sent to the second"
+    );
+    assert!(
+        second.requests.try_recv().is_err(),
+        "the second member received no request"
+    );
+
+    // The breaker recorded the answered failure: the tripped first member is skipped before a byte
+    // is sent, so the next opening reaches the second member, chained from its own seed.
+    let mut caller = caller(&node);
+    let mut replay = second.opening().await;
+    assert!(
+        first.requests.try_recv().is_err(),
+        "the tripped first member is skipped without being sent the opening"
+    );
+    assert!(
+        second_seen.connections() >= 1,
+        "the second member is dialled once the first is tripped"
+    );
+    pending(&mut caller).await;
+    let _response = replay.answer(200, false);
+    let _ws = accepted(caller).await;
+}
+
+/// Counting stand-ins for a member's address, for the two cases of the send-once rule.
+mod seen {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::mpsc;
+
+    use super::Member;
+
+    /// Every TCP connection made to an address and every byte carried to it.
+    #[derive(Clone, Default)]
+    pub(super) struct Seen {
+        connections: Arc<AtomicUsize>,
+        bytes: Arc<AtomicUsize>,
+    }
+
+    impl Seen {
+        pub(super) fn connections(&self) -> usize {
+            self.connections.load(SeqCst)
+        }
+
+        pub(super) fn bytes(&self) -> usize {
+            self.bytes.load(SeqCst)
+        }
+
+        /// A member whose address accepts each connection and closes it at once: a dial to it
+        /// fails before a byte of an opening can be read.
+        pub(super) async fn hang_up(name: &'static str, key: &'static str) -> (Member, Self) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+            let addr = listener.local_addr().expect("address");
+            let seen = Self::default();
+            let counts = seen.clone();
+            tokio::spawn(async move {
+                while let Ok((tcp, _)) = listener.accept().await {
+                    counts.connections.fetch_add(1, SeqCst);
+                    drop(tcp);
+                }
+            });
+            let (_, requests) = mpsc::unbounded_channel();
+            let member = Member {
+                addr,
+                requests,
+                name,
+                key,
+            };
+            (member, seen)
+        }
+
+        /// `member` behind a counting relay: the node dials the relay, which carries each
+        /// connection to the member and counts it and every byte the node sends on it.
+        pub(super) async fn relay(mut member: Member) -> (Member, Self) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+            let target =
+                std::mem::replace(&mut member.addr, listener.local_addr().expect("address"));
+            let seen = Self::default();
+            let counts = seen.clone();
+            tokio::spawn(async move {
+                while let Ok((mut inbound, _)) = listener.accept().await {
+                    counts.connections.fetch_add(1, SeqCst);
+                    let counts = counts.clone();
+                    tokio::spawn(async move {
+                        let mut outbound = TcpStream::connect(target).await.expect("reach member");
+                        let (mut from_node, mut to_node) = inbound.split();
+                        let (mut from_member, mut to_member) = outbound.split();
+                        let up = async {
+                            let mut buf = vec![0u8; 16 * 1024];
+                            loop {
+                                let n = match from_node.read(&mut buf).await {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => n,
+                                };
+                                counts.bytes.fetch_add(n, SeqCst);
+                                if to_member.write_all(&buf[..n]).await.is_err() {
+                                    break;
+                                }
+                            }
+                            let _ = to_member.shutdown().await;
+                        };
+                        let down = async {
+                            let _ = tokio::io::copy(&mut from_member, &mut to_node).await;
+                            let _ = to_node.shutdown().await;
+                        };
+                        tokio::join!(up, down);
+                    });
+                }
+            });
+            (member, seen)
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
