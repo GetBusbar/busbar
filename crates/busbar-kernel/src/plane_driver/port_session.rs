@@ -544,6 +544,11 @@ pub struct Answer {
     pub later: bool,
     /// USAGE records in answer order (cumulative; the task keeps the last per class and source).
     pub usage: Vec<UsageItem>,
+    /// INTERFACE-MOVE row 11: USAGE_UNREAD, the plane's statement that this answer's usage could not be read
+    /// (its UR_* reason; from a plane always UR_TRUNCATED). Decoded and kept here; the money's reading of it
+    /// (the BUSBAR-5046 mark, `busbar_plane_usage_unread_total{reason}` and `busbar_billing_truncated_total`)
+    /// is the money doctor's step (money/MET), keyed by these UR_* words.
+    pub usage_unread: Option<u8>,
     pub expects: Vec<ExpectItem>,
     /// The outcome of the current attempt, or ATT_DECLINE from `upstream`.
     pub attempt: Option<AttemptItem>,
@@ -1578,6 +1583,7 @@ impl Answer {
                 ));
             }
             PlaneOut::OutputUnread => self.unread = true,
+            PlaneOut::UsageUnread { reason } => self.usage_unread = Some(reason),
             PlaneOut::Emit { carrier, bytes } => {
                 self.emitted = true;
                 effects.emit(carrier, bytes);
