@@ -63,7 +63,7 @@ S2:concept-words	crates/busbar/src/root/migrate.rs	1
 S2:concept-words	crates/busbar/src/root/plane_seats.rs	5
 S2:concept-words	crates/busbar/src/root/units_admin/admin_mount.rs	1
 S2:concept-words	crates/plugin-loader/src/adapters/export.rs	4
-S2:concept-words	crates/plugin-loader/src/adapters/plane.rs	9
+S2:concept-words	crates/plugin-loader/src/adapters/plane.rs	8
 S2:concept-words	crates/plugin-loader/src/adapters/transport.rs	7
 S2:concept-words	crates/plugin-loader/src/call/kinds/plane.rs	2
 S3:no-plane-string-branch	crates/busbar-contract/src/conn/codes.rs	1
