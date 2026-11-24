@@ -115,3 +115,46 @@ fn with_no_plane_published_core_table_grants_nothing() {
         None
     );
 }
+
+/// A second plane, admitted after a key was scoped on [`FLEET`].
+const DEPOT: Described = Described {
+    key: "depot",
+    fallback: false,
+    root_term: "depots",
+    words: MemberSetWords {
+        set: "yard",
+        sets: "yards",
+        member: "bay",
+        members: "bays",
+    },
+    scope_kinds: &["depot"],
+    member_paths: &["/bays/*"],
+    member_set_paths: &["/yards/*"],
+};
+
+/// C1a (SECURITY): a key that states a grant for any plane is deny-by-default for every kind it does not
+/// state, present or future: scoped on the fleet plane, it reaches nothing on a plane admitted later.
+#[test]
+fn a_key_scoped_on_one_plane_reaches_nothing_on_a_plane_admitted_later() {
+    bind(&[FLEET]);
+    let key = key(binding(r#"{"allowed_fleet":["north"]}"#).scope_grant());
+    bind(&[FLEET, DEPOT]);
+    let grants = crate::plane_grants::grant::Grants::of(&key);
+    for item in ["north", "*", "yard_1"] {
+        assert!(
+            !grants.permits("depot", item),
+            "the later plane's kind is not stated, so it is empty: {item}"
+        );
+        assert!(!crate::plane_grants::grant::entitles(
+            &key,
+            &format!("depot:{item}"),
+            |_| true
+        ));
+    }
+    assert!(!grants.holds_kind("depot"));
+    assert!(!grants.reaches_every("depot"));
+    assert!(
+        grants.permits("convoy", "north"),
+        "the stated kind keeps its grant"
+    );
+}
