@@ -41,7 +41,7 @@ pub fn inert_durable_keys_banner(
     if store_is_durable && key_count > 0 && !keys_in_chain {
         Some(format!(
             "durable governance store contains {key_count} key(s) but auth.chain does not name the \
-             `keys` verifier — those keys are INERT and NOT enforced (per-key budget / RPM / TPM / \
+             `keys` verifier — those keys are INERT and NOT enforced (per-key budget / rate limits / \
              allowed_pools are bypassed; no data-plane request resolves them). Add `keys` to \
              auth.chain to enforce them."
         ))

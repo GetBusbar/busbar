@@ -1451,7 +1451,7 @@ impl GovState {
     ///   admission era; the prospective post-charge spend
     ///   (one more fee) must stay within the cap, and a bucket already at/over cap blocks. The
     ///   fee component is hard; token overshoot past a cap is bounded by the tokens of every
-    ///   in-flight admitted request (as with TPM, a hard token cap would need admit-time
+    ///   in-flight admitted request (as with a unit-rate cap, a hard cap would need admit-time
     ///   reservation - out of scope).
     ///
     /// SYNCHRONOUS and INFALLIBLE (in-memory cells; no store round-trip, no await). The flat fee

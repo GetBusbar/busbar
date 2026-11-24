@@ -3749,7 +3749,7 @@
       },
       "CreateKeyReq": {
         "additionalProperties": false,
-        "description": "`POST /keys` body (1.5.0 signed-token keys): PURE AUTH + a signed expiring token. A minted\nkey is a busbar-signed `{sub, exp, kid}` token, returned ONCE. No rpm/tpm/budget on a key - all\nenforcement flows through the bound `group`. `#[serde(deny_unknown_fields)]` so the removed\n1.4.x fields (max_budget_cents/rpm_limit/tpm_limit/budget_period) fail loudly.",
+        "description": "`POST /keys` body (1.5.0 signed-token keys): PURE AUTH + a signed expiring token. A minted\nkey is a busbar-signed `{sub, exp, kid}` token, returned ONCE. No rate/budget cap on a key: all\nenforcement flows through the bound `group`. `#[serde(deny_unknown_fields)]` so the removed\n1.4.x fields (per-key budget, rate caps, budget_period) fail loudly.",
         "patternProperties": {
           "^allowed_[a-z][a-z0-9_]*$": {
             "description": "A plane grant, `allowed_<root term>` of a loaded plane (the root term as the plane declares it, never pluralised; `/kinds` names it as a plane row's `grant_field`): the items of that plane's kinds this key reaches. `[\"*\"]` is every item, `[]` or absent none. A spelling no loaded plane declares is refused on mint.",
@@ -10506,7 +10506,7 @@
       },
       "UpdateKeyReq": {
         "additionalProperties": false,
-        "description": "Partial update to an existing key. Keys are PURE AUTH (1.5.0), so the mutable surface is\nauth-shaped only. Every field is optional; only the present ones change. The credential and name are\nimmutable here (rotate/recreate for those); grants, labels and expiry are replaced in place.\n\n`group` is THREE-STATE via serde double-option (`Option<Option<String>>`):\n- absent (`#[serde(default)]` -> outer `None`): leave the binding unchanged.\n- JSON `null` (`Some(None)`): UNBIND to no group (authed + unlimited).\n- a value (`Some(Some(name))`): REBIND to that group (must exist; mint-parity check).\n\nA single `Option<T>` could not tell absent from present-null, so a binding could never be\ncleared once set. `enabled` is a plain `Option<bool>` (a bool has no clear state). The 1.4.x\ncap fields (`rpm_limit`/`tpm_limit`/`max_budget_cents`) are GONE: limits live on the group.",
+        "description": "Partial update to an existing key. Keys are PURE AUTH (1.5.0), so the mutable surface is\nauth-shaped only. Every field is optional; only the present ones change. The credential and name are\nimmutable here (rotate/recreate for those); grants, labels and expiry are replaced in place.\n\n`group` is THREE-STATE via serde double-option (`Option<Option<String>>`):\n- absent (`#[serde(default)]` -> outer `None`): leave the binding unchanged.\n- JSON `null` (`Some(None)`): UNBIND to no group (authed + unlimited).\n- a value (`Some(Some(name))`): REBIND to that group (must exist; mint-parity check).\n\nA single `Option<T>` could not tell absent from present-null, so a binding could never be\ncleared once set. `enabled` is a plain `Option<bool>` (a bool has no clear state). The 1.4.x\nper-key budget and rate cap fields are GONE: limits live on the group.",
         "properties": {
           "allowed_pools": {
             "default": null,
@@ -34510,7 +34510,7 @@
                 }
               }
             },
-            "description": "Budget-window counters + `rate_headroom` (fraction of the tightest RPM/TPM cap left; null = uncapped)",
+            "description": "Budget-window counters + `rate_headroom` (fraction of the tightest rate cap left; null = uncapped)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
