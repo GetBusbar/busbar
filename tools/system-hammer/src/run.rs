@@ -1069,9 +1069,11 @@ fn merged_errors(load: &Outcome, probe: &Outcome) -> BTreeMap<String, u64> {
     m
 }
 
-/// The `{WORK}` value for scenario configs.
+/// The `{WORK}` value for scenario configs. Scenarios put it inside double-quoted YAML, where a
+/// Windows `\b` or `\w` is an escape; Windows accepts forward slashes, so use them. Filesystem
+/// calls keep the `PathBuf`.
 fn work_var(p: &Path) -> String {
-    p.display().to_string()
+    p.display().to_string().replace('\\', "/")
 }
 
 #[cfg(test)]
