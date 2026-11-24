@@ -2484,7 +2484,9 @@ pub async fn flush_pending() -> RecordStoreResult<()> {
 /// (`plugin.health`, cause `hung`), so such a row is written within one flush interval of being
 /// queued rather than on the next row some runtime thread writes. Nothing queued, or a drain
 /// already running: returns at once. Never awaits, never calls the Store itself.
-pub fn drain_queued_audit() {}
+pub fn drain_queued_audit() {
+    drain_pending_audit();
+}
 
 /// Recheck after producers have stopped and `flush_pending` has succeeded.
 pub fn has_unsettled_audit() -> bool {
