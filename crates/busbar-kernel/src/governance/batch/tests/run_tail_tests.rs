@@ -62,7 +62,7 @@ fn reading() -> RunReading {
             .into_iter()
             .collect(),
         era: era(),
-        meter: Some(meter()),
+        meter: meter(),
     }
 }
 
@@ -202,7 +202,7 @@ fn a_statement_cannot_name_another_payer_or_skip_a_payer_bucket() {
     let mut wrong_member = reading();
     let mut someone = meter();
     someone.0 = "key-someone-else".into();
-    wrong_member.meter = Some(someone);
+    wrong_member.meter = someone;
     assert_eq!(
         RunTail::stated(&binding(), &usage(run(), 1, 1, 0), &wrong_member, 7),
         Err(RunError::Payer)
@@ -210,7 +210,7 @@ fn a_statement_cannot_name_another_payer_or_skip_a_payer_bucket() {
     let mut wrong_lane = reading();
     let mut key = meter();
     key.2 = "gadget-plane/runs".into();
-    wrong_lane.meter = Some(key);
+    wrong_lane.meter = key;
     assert_eq!(
         RunTail::stated(&binding(), &usage(run(), 1, 1, 0), &wrong_lane, 7),
         Err(RunError::Payer)
@@ -528,5 +528,102 @@ async fn two_nodes_stating_one_run_bill_it_once_and_a_different_final_is_refused
             .digest,
         receipt_digest(&run(), &units(3_000_000, 0)),
         "the first receipt stands"
+    );
+}
+
+#[test]
+fn the_pricing_version_rides_the_metering_key_and_usage_without_one_is_refused() {
+    let tail = stated(1, 3_000_000, 0, 7);
+    let (identity, delta) = tail.tail().meters().next().unwrap();
+    assert_eq!(
+        identity.common.6, "widget-card-v3",
+        "the row key keeps the pricing version"
+    );
+    assert_eq!(delta.pricing, None, "no selected-session evidence (rule a)");
+    let mut unpriced = reading();
+    unpriced.meter.6 = String::new();
+    assert_eq!(
+        RunTail::stated(&binding(), &usage(run(), 1, 1, 0), &unpriced, 7),
+        Err(RunError::Unpriced)
+    );
+    assert!(
+        RunTail::stated(&binding(), &usage(run(), 1, 0, 0), &unpriced, 7).is_ok(),
+        "a final of zero usage moves no metering row and needs no price"
+    );
+}
+
+#[test]
+fn a_binding_answers_bound_only_once_it_is_committed() {
+    let mut book = RunBook::new();
+    book.bind(run(), binding());
+    assert!(!book.bound(INSTANCE, &REFERENCE), "held is not committed");
+    let in_flight = book.take();
+    assert!(
+        !book.bound(INSTANCE, &REFERENCE),
+        "in flight (a lost ack included) is not committed"
+    );
+    book.restore(in_flight);
+    let retried = book.take();
+    let seen = vec![Some(binding().encode())];
+    assert!(
+        book.judge(retried, &seen).is_empty(),
+        "the same binding read back after a lost ack"
+    );
+    assert!(
+        book.bound(INSTANCE, &REFERENCE),
+        "read back equal: committed"
+    );
+    assert!(!book.bound("gadget-plane", &REFERENCE));
+    book.forget(&run());
+    assert!(!book.bound(INSTANCE, &REFERENCE));
+
+    let mut book = RunBook::new();
+    book.bind(other_run(), binding());
+    let taken = book.take();
+    book.committed(taken);
+    assert!(book.bound(INSTANCE, b"run-of-widgets-2"));
+}
+
+#[tokio::test]
+async fn a_final_with_no_binding_is_refused_coded_and_never_billed() {
+    let store = store().await;
+    // Another node created `run()` and its binding committed; `other_run()` was never bound.
+    assert!(
+        commit(
+            &store,
+            &[RunEntry::Bind {
+                run: run(),
+                binding: binding()
+            }]
+        )
+        .await
+    );
+    let mut book = RunBook::new();
+    book.state(usage(other_run(), 1, 3_000_000, 0), reading());
+    book.state(usage(run(), 1, 3_000_000, 0), reading());
+    book.resolve(&store, 8).await.unwrap();
+    assert_eq!(book.stated(), 0);
+    assert_eq!(
+        book.stats().unbound,
+        1,
+        "the unbound final is refused and counted"
+    );
+    assert_eq!(
+        book.held().len(),
+        1,
+        "only the bound final rides the money batch"
+    );
+    assert_eq!(book.held()[0].run(), &run());
+    let money = book.held()[0].money().unwrap();
+    assert_eq!(
+        money.cells().count(),
+        2,
+        "billed to the binding's two buckets, never to the stating caller"
+    );
+    let mut ends = Vec::new();
+    book.settle(|run, end, receipted| ends.push((run.clone(), end, receipted)));
+    assert_eq!(
+        ends,
+        vec![(other_run(), RunEnd::Refused(RunConflict::Unbound), false)]
     );
 }

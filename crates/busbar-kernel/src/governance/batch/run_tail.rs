@@ -41,8 +41,15 @@
 //! plane: the writer hands every decided entry to [`RunBook`], and the work host takes them with
 //! [`RunBook::settle`] (the hook); [`RunEnd::receipted`] says whether a receipt is in the store.
 //!
-//! The money candidate itself is MW's (governance/batch/commit.rs): it carries the rows of
-//! [`RunEntry::row`] beside the node's own rows and folds each run tail with the node's tails.
+//! A FINAL WITH NO BINDING (review point 7): a statement is held ([`RunBook::state`]) until the
+//! tick looks its binding up ([`RunBook::resolve`]); with none committed it is refused, coded
+//! `RUN_RECEIPT_REFUSED` and counted, never billed to the stating caller. THE CREATE WAITS ON THE
+//! BINDING (point 3): [`RunBook::bound`] answers from the COMMITTED set only.
+//!
+//! The money candidate itself is MW's (governance/batch/final_flush/commit.rs): each [`RunEntry`]
+//! rides it as one Rider (its `Absent` predicate joins W's, its money folds with the node's tails),
+//! and a conflicted rider leaves the batch with what was read ([`RunBook::judge`]): it never
+//! poisons the batch.
 //!
 //! DARK: no production caller until the switch. The items are `pub` on the lib seam (as B1's fold
 //! and MW's writer), so the dark code needs no `dead_code` escape.
@@ -101,6 +108,8 @@ pub enum RunError {
     Window(String),
     /// The stating node's metering identity names another member or lane than the binding.
     Payer,
+    /// Usage stated with no pricing version on the stating node's metering identity (rule 6).
+    Unpriced,
     /// The run tail was refused by the tail's own rules.
     Tail(TailError),
     /// A binding or receipt row that is not canonical.
@@ -127,6 +136,7 @@ impl std::fmt::Display for RunError {
                 "the stating request's reading has no window for the payer bucket {bucket}"
             ),
             Self::Payer => f.write_str("a run's usage names another payer than its binding"),
+            Self::Unpriced => f.write_str("a run's usage is stated with no pricing version"),
             Self::Tail(error) => write!(f, "a run tail was refused: {error}"),
             Self::Corrupt => f.write_str("corrupt or unsupported run binding or receipt row"),
             Self::Key => f.write_str("a run row key cannot be framed"),
@@ -431,8 +441,10 @@ pub struct RunReading {
     pub windows: BTreeMap<String, u64>,
     /// The cohort tag (`cohort_tag`), `None` for the undated legacy-zero cohort.
     pub era: Option<String>,
-    /// `None`: the lane meters nothing.
-    pub meter: Option<MeterKey>,
+    /// Required: the metering row of a run's usage, its key carrying the pricing version (rule 6;
+    /// ruling Q5: the metering row KEY keeps the pricing version). Its key id and lane must be the
+    /// binding's member and lane.
+    pub meter: MeterKey,
 }
 
 /// THE RUN TAIL: the money one run's final (or its unread close) moves, addressed to its binding's
@@ -487,21 +499,23 @@ impl RunTail {
                     tail.add_cell(key, n.micros()).map_err(RunError::Tail)?;
                 }
             }
-            if let Some(meter) = &reading.meter {
-                if meter.0 != binding.member || meter.2 != binding.lane {
-                    return Err(RunError::Payer);
-                }
-                let identity = MeterIdentity {
-                    common: meter.clone(),
-                    role: None,
-                };
-                let delta = MeterDelta {
-                    pricing: None,
-                    requests: 0,
-                    usage_units: units.clone(),
-                };
-                tail.add_meter(identity, delta).map_err(RunError::Tail)?;
+            let meter = &reading.meter;
+            if meter.0 != binding.member || meter.2 != binding.lane {
+                return Err(RunError::Payer);
             }
+            // RED stub (IX-D round 2): the pricing version is not required yet.
+            let identity = MeterIdentity {
+                common: meter.clone(),
+                role: None,
+            };
+            // `pricing` is selected-session evidence (deleted, rule a): never set. The price is the
+            // pricing version in the key above.
+            let delta = MeterDelta {
+                pricing: None,
+                requests: 0,
+                usage_units: units.clone(),
+            };
+            tail.add_meter(identity, delta).map_err(RunError::Tail)?;
         }
         Ok(Self {
             receipt: RunReceipt {
@@ -553,6 +567,11 @@ pub enum RunConflict {
     Restated { held: [u8; 32], stated: [u8; 32] },
     /// The stored row is not canonical.
     Corrupt,
+    /// A final for a run with no committed binding (never opened by that image, or its binding gone):
+    /// refused, never billed to the stating caller.
+    Unbound,
+    /// A final its binding cannot bill (another payer, a payer bucket with no window, no price).
+    Unstatable,
 }
 
 /// What a stored run row says about one entry after a condition conflict.
@@ -669,6 +688,15 @@ pub async fn read_runs(
     for entry in entries {
         addresses.push(entry.address()?);
     }
+    read_rows(store, addresses).await
+}
+
+/// ONE point read of `addresses`, in order (`None` = absent).
+async fn read_rows(
+    store: &CoreStore,
+    addresses: Vec<Address>,
+) -> Result<Vec<Option<Vec<u8>>>, RunError> {
+    let asked = addresses.len();
     let observed = store
         .backend()
         .read(Arc::new(Read {
@@ -683,7 +711,7 @@ pub async fn read_runs(
             "the run rows read answered no values".into(),
         ));
     };
-    if values.len() != entries.len() {
+    if values.len() != asked {
         return Err(RunError::Corrupt);
     }
     let seal = crate::seal::lend();
@@ -716,7 +744,12 @@ impl RunEnd {
             Self::Billed | Self::Closed(_) => true,
             Self::AlreadyApplied => entry_was_close,
             Self::Refused(RunConflict::Restated { .. }) => entry_was_close,
-            Self::Refused(RunConflict::Rebound | RunConflict::Corrupt) => false,
+            Self::Refused(
+                RunConflict::Rebound
+                | RunConflict::Corrupt
+                | RunConflict::Unbound
+                | RunConflict::Unstatable,
+            ) => false,
         }
     }
 }
@@ -729,8 +762,11 @@ pub struct RunStats {
     pub closed: u64,
     /// Same binding or same digest already stored (or a close of an already closed run).
     pub already_applied: u64,
-    /// Another binding or another digest stored: refused (coded and audited by the caller).
+    /// Another binding or another digest stored, or a final its binding cannot bill: refused
+    /// (coded `RUN_RECEIPT_REFUSED`).
     pub refused: u64,
+    /// A final for a run with no committed binding: refused (coded `RUN_RECEIPT_REFUSED`).
+    pub unbound: u64,
 }
 
 /// THE RUN BOOK of one node's money writer: the run entries waiting for the next candidate, and
@@ -738,6 +774,10 @@ pub struct RunStats {
 #[derive(Debug, Default)]
 pub struct RunBook {
     held: Vec<RunEntry>,
+    /// Finals waiting for their binding to be looked up ([`RunBook::resolve`]).
+    stated: Vec<(RunUsage, RunReading)>,
+    /// Bindings known COMMITTED (by this book's own commit, or read back equal): the `bound` answer.
+    bound: BTreeMap<RunId, RunBinding>,
     decided: Vec<(RunId, RunEnd, bool)>,
     stats: RunStats,
 }
@@ -780,6 +820,41 @@ impl RunBook {
         self.end(entry.run(), end, false);
     }
 
+    /// Hold a run's FINAL as stated (IX-B's RUN_USAGE answer and the stating request's reading),
+    /// until [`Self::resolve`] finds its binding. Never billed to the stating caller.
+    pub fn state(&mut self, usage: RunUsage, reading: RunReading) {
+        self.stated.push((usage, reading));
+    }
+
+    /// The finals waiting for their binding.
+    pub fn stated(&self) -> usize {
+        self.stated.len()
+    }
+
+    /// THE TICK'S BINDING LOOKUP: each held final is billed to its run's COMMITTED binding (known
+    /// here, else ONE read of every unknown binding row). A final with no binding, or one its
+    /// binding cannot bill, is refused, coded `RUN_RECEIPT_REFUSED` and counted; nothing is billed.
+    /// A failed read keeps every final for the next tick.
+    pub async fn resolve(&mut self, store: &CoreStore, node: u64) -> Result<(), RunError> {
+        // RED stub (IX-D round 2): no binding lookup yet.
+        let _ = (store, node, &self.bound);
+        Ok(())
+    }
+
+    /// THE "BINDING COMMITTED" ANSWER (IX-C's `bound` for `flush_runs`): `true` only once the
+    /// binding is in the store (committed by this book, or read back equal after a conflict),
+    /// never when it is merely held or in flight (a lost ack answers `false` until decided).
+    pub fn bound(&self, instance: &str, reference: &Reference) -> bool {
+        // RED stub (IX-D round 2): no committed answer yet.
+        let _ = (instance, reference);
+        false
+    }
+
+    /// Forget a run's committed binding (its work row is written and its receipt committed).
+    pub fn forget(&mut self, run: &RunId) {
+        self.bound.remove(run);
+    }
+
     /// The entries held, in order.
     pub fn held(&self) -> &[RunEntry] {
         &self.held
@@ -808,6 +883,9 @@ impl RunBook {
                 },
             };
             let close = matches!(entry, RunEntry::Close(_));
+            if let RunEntry::Bind { run, binding } = &entry {
+                self.bound.insert(run.clone(), binding.clone());
+            }
             self.end(entry.run(), end, close);
         }
     }
@@ -823,12 +901,17 @@ impl RunBook {
             let close = matches!(entry, RunEntry::Close(_));
             match entry.judge(row) {
                 Verdict::Fresh => fresh.push(entry),
-                Verdict::AlreadyApplied => self.end(entry.run(), RunEnd::AlreadyApplied, close),
+                Verdict::AlreadyApplied => {
+                    // The same binding is stored: it is committed.
+                    if let RunEntry::Bind { run, binding } = &entry {
+                        self.bound.insert(run.clone(), binding.clone());
+                    }
+                    self.end(entry.run(), RunEnd::AlreadyApplied, close);
+                }
                 Verdict::Refused(conflict) => {
-                    tracing::error!(
-                        run = %entry.run(),
-                        conflict = ?conflict,
-                        "a run row is refused: another binding or final is stored; nothing billed twice"
+                    refused_report(
+                        entry.run(),
+                        format_args!("{conflict:?}: another binding or final is stored; nothing billed twice"),
                     );
                     self.end(entry.run(), RunEnd::Refused(conflict), close);
                 }
@@ -844,6 +927,7 @@ impl RunBook {
             RunEnd::Billed => &mut stats.billed,
             RunEnd::Closed(_) => &mut stats.closed,
             RunEnd::AlreadyApplied => &mut stats.already_applied,
+            RunEnd::Refused(RunConflict::Unbound) => &mut stats.unbound,
             RunEnd::Refused(_) => &mut stats.refused,
         };
         *slot = slot.saturating_add(1);
@@ -861,6 +945,16 @@ impl RunBook {
     pub fn stats(&self) -> RunStats {
         self.stats
     }
+}
+
+/// The coded report of a refused run row or final (BUSBAR-8035 `RUN_RECEIPT_REFUSED`), logged once
+/// per refusal; the counters are [`RunStats::refused`] and [`RunStats::unbound`].
+fn refused_report(run: &RunId, detail: std::fmt::Arguments<'_>) {
+    let report = crate::diagnostics::coded(
+        &crate::diagnostics::RUN_RECEIPT_REFUSED,
+        format_args!("run {run}: {detail}"),
+    );
+    tracing::error!(run = %run, "{report}");
 }
 
 #[cfg(test)]
