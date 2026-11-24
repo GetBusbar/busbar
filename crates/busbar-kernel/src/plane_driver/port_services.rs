@@ -115,6 +115,10 @@ impl Held for MediaHeld {
         self.bridge.refusal()
     }
 
+    fn opening(&mut self) -> BoxFut<'_, Result<Box<[u8]>, RecordsDenied>> {
+        self.bridge.opening()
+    }
+
     fn recv(&mut self) -> BoxFut<'_, Option<ChannelMsg>> {
         Box::pin(async move {
             self.bridge.closed().await;
