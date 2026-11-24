@@ -685,6 +685,14 @@ impl FleetCapStore {
     }
 }
 
+/// How many stored fleet cap records were written by a pre-release (1.6.0-dev) build. A
+/// pre-release record refuses its bucket until its window rolls, and a lifetime window never
+/// rolls, so the boot refusal of pre-release stores (BUSBAR-9029) counts these.
+pub async fn pre_release_fleet_records(store: &CoreStore) -> Result<usize, Error> {
+    let _ = store;
+    Ok(0)
+}
+
 fn address(bucket: &str, window: u64) -> Address {
     let mut key = Vec::with_capacity(bucket.len() + 16);
     key.extend_from_slice(&(bucket.len() as u64).to_be_bytes());

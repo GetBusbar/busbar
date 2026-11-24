@@ -284,3 +284,149 @@ async fn a_v2_node_grants_nothing_over_a_v3_record() {
         );
     }
 }
+
+// B5a (designer's review of U2, blocking point 1): no two caps may read and write ONE entry.
+
+#[tokio::test]
+async fn a_unit_named_like_the_unnamed_count_cannot_share_its_entry() {
+    let store = FleetCapStore::new(crate::real_store::core().await);
+    let caps = Caps {
+        requests: None,
+        tokens_micros: Some(10),
+        spend: None,
+    };
+    // A caller that does not name its count spends the whole cap of 10.
+    assert_eq!(
+        store
+            .claim(BUCKET, 6, caps, exactly(10, &[]), Figures::default())
+            .await
+            .unwrap(),
+        Claimed::Granted(exactly(10, &[]).want)
+    );
+    // A unit really NAMED `count` (the unit grammar admits the word) is a different unit: it
+    // starts from its own entry, never from the unnamed count's 10.
+    let none: [(&str, u128); 0] = [];
+    let (claimed, room) = store
+        .claim_named(
+            BUCKET,
+            6,
+            counting("count", 10, &none),
+            &exactly(1, &[]),
+            &Figures::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        claimed,
+        Claimed::Granted(exactly(1, &[]).want),
+        "the unit named `count` has its own entry"
+    );
+    assert_eq!(room.tokens_micros, 9);
+    assert_eq!(
+        store.granted_unit(BUCKET, 6, "count").await.unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        store
+            .granted(BUCKET, 6)
+            .await
+            .unwrap()
+            .map(|f| f.tokens_micros),
+        Some(10),
+        "the unnamed count's entry is untouched"
+    );
+}
+
+#[tokio::test]
+async fn a_unit_listed_twice_is_refused() {
+    let store = FleetCapStore::new(crate::real_store::core().await);
+    // The count's unit again among the further units, and one further unit listed twice.
+    let again = [(WIDGETS, 5)];
+    let twice = [(GADGETS, 5), (GADGETS, 3)];
+    for (window, capped, ask) in [
+        (7, counting(WIDGETS, 10, &again), exactly(1, &[1])),
+        (8, counting(WIDGETS, 10, &twice), exactly(1, &[1, 1])),
+    ] {
+        assert!(
+            store
+                .claim_named(BUCKET, window, capped, &ask, &Figures::default())
+                .await
+                .is_err(),
+            "a cap list naming one unit twice is refused at the claim (fail closed)"
+        );
+        assert!(
+            store
+                .release_named(BUCKET, window, capped.count, capped.units, &ask.want)
+                .await
+                .is_err(),
+            "and at the release"
+        );
+        assert!(
+            store
+                .read(&address(BUCKET, window))
+                .await
+                .unwrap()
+                .0
+                .is_none(),
+            "nothing is written for a refused cap list"
+        );
+    }
+}
+
+// B5a (blocking point 2): a pre-release record on a LIFETIME window never rolls, so its bucket
+// would be refused for ever. The boot refusal of pre-release stores (BUSBAR-9029) counts it.
+
+#[tokio::test]
+async fn a_pre_release_record_on_a_lifetime_window_is_found_for_the_boot_refusal() {
+    let core = crate::real_store::core().await;
+    let store = FleetCapStore::new(core.clone());
+    assert_eq!(pre_release_fleet_records(&core).await.unwrap(), 0);
+    // A lifetime ("total") window is 0 for ever.
+    let lifetime = crate::governance::budget_window("total", 4_000_000_000);
+    assert_eq!(lifetime, crate::governance::budget_window("total", 1));
+    for (bucket, bytes) in [
+        (
+            "group:bf-old-single@total",
+            &br#"{"granted":{"requests":0,"tokens_micros":3,"spend":0}}"#[..],
+        ),
+        (
+            "group:bf-old-v2@total",
+            &br#"{"version":2,"requests":0,"count":3,"spend":0,"units":[]}"#[..],
+        ),
+    ] {
+        assert!(store
+            .put_bytes(address(bucket, lifetime), None, bytes.to_vec())
+            .await
+            .unwrap());
+    }
+    // A current record is not counted.
+    let none: [(&str, u128); 0] = [];
+    store
+        .claim_named(
+            "group:bf-new@total",
+            lifetime,
+            counting(WIDGETS, 10, &none),
+            &exactly(1, &[]),
+            &Figures::default(),
+        )
+        .await
+        .unwrap();
+    // The lifetime bucket's own refusal never ends: its window never rolls.
+    assert!(matches!(
+        store
+            .claim_named(
+                "group:bf-old-v2@total",
+                lifetime,
+                counting(WIDGETS, 10, &none),
+                &exactly(1, &[]),
+                &Figures::default(),
+            )
+            .await,
+        Err(Error::PreRelease)
+    ));
+    assert_eq!(
+        pre_release_fleet_records(&core).await.unwrap(),
+        2,
+        "every pre-release fleet cap record is found, so boot can refuse the store"
+    );
+}
