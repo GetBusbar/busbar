@@ -483,40 +483,43 @@ fn a_settled_bag_may_not_name_a_host_the_operator_never_wrote_at_an_endpoint_pos
     );
 }
 
+/// A store describe with the D_ENDPOINT_PATH `items` (purpose, `_r`, pointer) and an optional D_TRUST_PATH, judged
+/// as admission judges it.
+fn decode(
+    items: &[(u32, u32, &str)],
+    trust: Option<&str>,
+) -> Result<Described, crate::refusal::Refusal> {
+    let mut frame = Reply::new();
+    frame
+        .put_pod(
+            tag::D_METHODS,
+            &MaskRec {
+                mask: busbar_plugin_abi::kinds::store::store::REQUIRED,
+            },
+        )
+        .unwrap();
+    if let Some(trust) = trust {
+        frame.put_text(tag::D_TRUST_PATH, trust).unwrap();
+    }
+    for (purpose, r, pointer) in items {
+        frame
+            .put_pod_tail(
+                tag::D_ENDPOINT_PATH,
+                &EndpointPathRec {
+                    purpose: *purpose,
+                    _r: *r,
+                },
+                pointer.as_bytes(),
+            )
+            .unwrap();
+    }
+    crate::chains::decode_described(KindCode::Store, Records::new(frame.as_bytes()))
+}
+
 /// The describe item, judged once at admission: the bound of 16, each pointer once, never `""`, never a trust
 /// position, a known purpose and a zero reserved field; a good one is read back with its purpose.
 #[test]
 fn the_endpoint_path_item_is_judged_at_admission() {
-    fn decode(
-        items: &[(u32, u32, &str)],
-        trust: Option<&str>,
-    ) -> Result<Described, crate::refusal::Refusal> {
-        let mut frame = Reply::new();
-        frame
-            .put_pod(
-                tag::D_METHODS,
-                &MaskRec {
-                    mask: busbar_plugin_abi::kinds::store::store::REQUIRED,
-                },
-            )
-            .unwrap();
-        if let Some(trust) = trust {
-            frame.put_text(tag::D_TRUST_PATH, trust).unwrap();
-        }
-        for (purpose, r, pointer) in items {
-            frame
-                .put_pod_tail(
-                    tag::D_ENDPOINT_PATH,
-                    &EndpointPathRec {
-                        purpose: *purpose,
-                        _r: *r,
-                    },
-                    pointer.as_bytes(),
-                )
-                .unwrap();
-        }
-        crate::chains::decode_described(KindCode::Store, Records::new(frame.as_bytes()))
-    }
     let (f, b) = (endpoint_purpose::FETCH, endpoint_purpose::BROWSER_REDIRECT);
     let good = decode(
         &[
@@ -554,4 +557,125 @@ fn the_endpoint_path_item_is_judged_at_admission() {
         decode(&[(f, 0, "/tls/ca")], Some("/tls/*")).is_err(),
         "never a trust position"
     );
+}
+
+/// Designer 2A-move E1: the endpoint-path grammar is bounded at describe. The first token is literal; `*` stands
+/// in at most one token; at most 8 tokens and 256 bytes; no two declared paths overlap (one names a position the
+/// other may name, or one lies under the other), whatever their purposes.
+#[test]
+fn an_endpoint_path_has_a_literal_head_one_wildcard_at_most_and_never_overlaps_another() {
+    let (f, b) = (endpoint_purpose::FETCH, endpoint_purpose::BROWSER_REDIRECT);
+    let long_ok = format!("/{}", "a".repeat(255));
+    let long_bad = format!("/{}", "a".repeat(256));
+    for good in [
+        &[(f, 0, "/a/b/c/d/e/f/g/h")][..],
+        &[(f, 0, long_ok.as_str())],
+        &[(f, 0, "/nodes/*/url"), (f, 0, "/replicas/*/url")],
+        &[(f, 0, "/url"), (b, 0, "/authorize_base")],
+    ] {
+        assert!(decode(good, None).is_ok(), "{good:?}");
+    }
+    for bad in [
+        &[(f, 0, "/*")][..],
+        &[(f, 0, "/*/url")],
+        &[(f, 0, "/nodes/*/*")],
+        &[(f, 0, "/a/b/c/d/e/f/g/h/i")],
+        &[(f, 0, long_bad.as_str())],
+        &[(f, 0, "/nodes/*"), (f, 0, "/nodes/primary")],
+        &[(f, 0, "/nodes/a/url"), (b, 0, "/nodes/*/url")],
+        &[(f, 0, "/conn"), (f, 0, "/conn/url")],
+        &[(f, 0, "/conn/url"), (b, 0, "/conn")],
+    ] {
+        assert!(decode(bad, None).is_err(), "{bad:?}");
+    }
+}
+
+/// Designer 2A-move E2: a settled write-back may not put a secret reference at a declared `fetch` position
+/// unless the operator's own bag holds that same reference at one: the next boot would resolve it and grant
+/// whatever host it names. Moving the operator's reference is allowed; a new one, or a different one, is refused
+/// at its pointer. A reference outside the fetch positions names nothing.
+#[test]
+fn a_settled_bag_may_not_put_a_reference_at_a_fetch_position_the_operator_did_not() {
+    let paths = fetch(&["/url", "/addr"]);
+    let unwritten = |operator: &str, settled: &str| {
+        let operator = json::parse_value(operator.as_bytes()).ok();
+        let settled = json::parse_value(settled.as_bytes()).expect("a settled bag");
+        settled_unwritten_host(operator.as_ref(), &settled, &paths, &[])
+    };
+    assert_eq!(
+        unwritten(
+            r#"{"url":"https://db.internal:5432"}"#,
+            r#"{"url":{"env":"OTHER_DB"}}"#
+        )
+        .as_deref(),
+        Some("/url"),
+        "a reference the operator never wrote"
+    );
+    assert_eq!(
+        unwritten(r#"{"url":{"env":"DB_URL"}}"#, r#"{"url":{"env":"OTHER"}}"#).as_deref(),
+        Some("/url"),
+        "a different reference at the operator's position"
+    );
+    assert_eq!(
+        unwritten(
+            r#"{"note":{"env":"DB_URL"}}"#,
+            r#"{"addr":{"env":"DB_URL"}}"#
+        )
+        .as_deref(),
+        Some("/addr"),
+        "the operator's reference outside a fetch position does not count"
+    );
+    for (operator, settled) in [
+        (r#"{"url":{"env":"DB_URL"}}"#, r#"{"url":{"env":"DB_URL"}}"#),
+        (
+            r#"{"url":{"env":"DB_URL"}}"#,
+            r#"{"addr":{"env":"DB_URL"}}"#,
+        ),
+        (r#"{"url":"db.internal:5432"}"#, r#"{"note":{"env":"X"}}"#),
+    ] {
+        assert_eq!(
+            unwritten(operator, settled),
+            None,
+            "{operator} -> {settled}"
+        );
+    }
+}
+
+/// G4-PRIVATE-IDP (designer 2A-move 15:38), the core half: an endpoint the plugin DISCOVERED (an issuer's
+/// metadata names the token, JWKS and authorization URLs) reaches a private address only when its host AND port
+/// equal an authority the operator wrote at a declared `fetch` position. The same host at another port, another
+/// host of the same domain, or an authority at a `browser-redirect` position grants nothing.
+#[test]
+fn a_discovered_endpoint_reaches_a_private_address_only_at_an_authority_the_operator_wrote() {
+    let paths = vec![
+        path(Purpose::Fetch, "/issuer"),
+        path(Purpose::Fetch, "/jwks_url"),
+        path(Purpose::Fetch, "/token_endpoint"),
+        path(Purpose::BrowserRedirect, "/authorization_endpoint"),
+    ];
+    let operator = r#"{"issuer":"https://idp.corp.internal","client_id":"busbar",
+        "authorization_endpoint":"https://login.corp.internal/authorize"}"#;
+    let discovered = |dest: &str| {
+        judge_at(
+            operator,
+            &paths,
+            &[],
+            &[tcp(egress::OPERATOR_INFRASTRUCTURE, dest)],
+        )
+    };
+    assert!(discovered("idp.corp.internal:443").is_ok());
+    refusal_text(discovered("idp.corp.internal:8443"), "idp.corp.internal");
+    refusal_text(discovered("keys.corp.internal:443"), "keys.corp.internal");
+    refusal_text(discovered("login.corp.internal:443"), "login.corp.internal");
+    // The operator states the discovered authorities himself: each one at a fetch position counts.
+    assert!(judge_at(
+        r#"{"issuer":"https://idp.corp.internal","jwks_url":"https://keys.corp.internal:8443/jwks"}"#,
+        &paths,
+        &[],
+        &[
+            tcp(egress::OPERATOR_INFRASTRUCTURE, "idp.corp.internal:443"),
+            tcp(egress::LOOPBACK_ALLOWED, "keys.corp.internal:8443"),
+        ],
+    )
+    .is_ok());
 }
