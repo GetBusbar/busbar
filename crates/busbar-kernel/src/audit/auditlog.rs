@@ -469,6 +469,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "outbound_credential_no_lifetime",
     "overlay.reset",
     "plane-usage-unread",
+    "plane_judge_rate_limited",
     "plane_push_delivered",
     "plane_push_dropped",
     "plane_push_expired",
