@@ -834,6 +834,13 @@ fn auth_anonymous_every_plane() {
         let (node, _far) = standard("auth-granted", &base, FULL_BINDING);
         for plane in PLANES {
             let reply = request(&node, plane, target(plane));
+            // RULED (PM, D-ENGINE-OWNER-Q): the anonymous streaming mint is refused by design (core
+            // issues no credential to an anonymous caller), since E01 at admission (403); it must not
+            // be served, as in every other case here.
+            if plane == "streaming" {
+                failures.extend(streaming_refused(&reply));
+                continue;
+            }
             if admission_refused(&reply) {
                 failures.push(format!(
                     "{plane}: an anonymous caller within the binding is refused: {} {}",
@@ -1111,7 +1118,9 @@ fn approve_same_grammar_every_plane() {
                     reply.text()
                 ));
             }
-            if !of_term && admission_refused(&reply) {
+            // The anonymous streaming mint is refused whatever the grant (RULED, `streaming_refused`):
+            // a refusal there says nothing about the grammar; being served without its grant still does.
+            if !of_term && plane != "streaming" && admission_refused(&reply) {
                 failures.push(format!(
                     "{plane}: refused when only `allowed_{left_out}` is left out ({binding}): {} {}",
                     reply.status,
