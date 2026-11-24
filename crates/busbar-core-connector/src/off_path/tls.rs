@@ -1089,6 +1089,14 @@ pub(crate) fn read_source(
 ) -> Result<(busbar_contract::Secret<Vec<u8>>, Option<PathBuf>), String> {
     let seal = busbar_kernel::seal::lend();
     match src {
+        // A serialized configuration writes this placeholder in place of an inline private key; a
+        // configuration written back from it no longer holds the key. Named, not "no key".
+        TlsSource::Inline(_) if src.is_redacted_placeholder() => Err(format!(
+            "it is `{}`, the placeholder a serialized configuration holds in place of an inline \
+             private key: the private key must be supplied again (`{{ file: <path> }}`, \
+             `{{ env: <NAME> }}` or inline PEM)",
+            busbar_kernel::config::tls::REDACTED_INLINE
+        )),
         TlsSource::Inline(pem) => Ok((
             busbar_contract::Secret::new(pem.expose(&seal).as_bytes().to_vec()),
             None,

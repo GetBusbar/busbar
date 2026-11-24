@@ -90,8 +90,9 @@ impl TlsRoots {
 ///
 /// The same source names a client identity's private key, so inline text is held as a wiping
 /// [`Secret`](busbar_contract::Secret) (wiped when it and every clone drop; compared in constant
-/// time), `Debug` prints `Inline(<redacted>)`, and serializing writes `<redacted>` in its place: the
-/// text is never shown or written back out.
+/// time) and `Debug` prints `Inline(<redacted>)`. Serializing writes the source as it was read: a
+/// CA or a certificate chain is public material. The private key is redacted where it sits,
+/// [`TlsClientIdentityCfg::key`], which serializes an inline key as [`REDACTED_INLINE`].
 #[derive(Clone, PartialEq, Eq)]
 pub enum TlsSource {
     /// `{ file: <path> }`: read at boot (and digested by the hourly sweep).
@@ -102,8 +103,9 @@ pub enum TlsSource {
     Inline(busbar_contract::Secret<String>),
 }
 
-/// The text a redacted inline source shows and serializes in place of its PEM.
-const REDACTED_INLINE: &str = "<redacted>";
+/// The text a redacted inline source shows and serializes in place of its PEM. Written back as a
+/// source, it is refused at boot naming the cause: the private key must be supplied again.
+pub const REDACTED_INLINE: &str = "<redacted>";
 
 impl std::fmt::Debug for TlsSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -115,17 +117,35 @@ impl std::fmt::Debug for TlsSource {
     }
 }
 
-/// The derived shape for a file or an environment variable; an inline source writes
-/// `<redacted>`, never its text.
+/// The derived shape, the source as it was read (inline text included: a CA or a chain is public
+/// material). A client identity's key never comes through here: [`TlsClientIdentityCfg`] writes it
+/// through `redacted_key`.
 impl Serialize for TlsSource {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::File(p) => s.serialize_newtype_variant("TlsSource", 0, "File", p),
             Self::Env(n) => s.serialize_newtype_variant("TlsSource", 1, "Env", n),
-            Self::Inline(_) => {
-                s.serialize_newtype_variant("TlsSource", 2, "Inline", REDACTED_INLINE)
-            }
+            Self::Inline(pem) => s.serialize_newtype_variant(
+                "TlsSource",
+                2,
+                "Inline",
+                pem.expose(&crate::seal::lend()).as_str(),
+            ),
         }
+    }
+}
+
+/// A private key source serialized: a file or an environment variable as written (a path or a name,
+/// no key material), an inline key as [`REDACTED_INLINE`], never its text. Serializing is not how a
+/// change is detected: the restart comparison (`config::restart`) compares sources with
+/// [`PartialEq`], which reads the inline text itself (in constant time), so a rotated inline key
+/// reads as changed although it serializes the same.
+fn redacted_key<S: serde::Serializer>(key: &TlsSource, s: S) -> Result<S::Ok, S::Error> {
+    match key {
+        TlsSource::Inline(_) => {
+            s.serialize_newtype_variant("TlsSource", 2, "Inline", REDACTED_INLINE)
+        }
+        written => written.serialize(s),
     }
 }
 
@@ -137,6 +157,16 @@ impl TlsSource {
             Self::File(p) => format!("file {p}"),
             Self::Env(n) => format!("env {n}"),
             Self::Inline(_) => "inline".to_owned(),
+        }
+    }
+
+    /// Whether this is an inline source written as [`REDACTED_INLINE`]: a serialized configuration
+    /// written back, its private key no longer in it.
+    #[must_use]
+    pub fn is_redacted_placeholder(&self) -> bool {
+        match self {
+            Self::Inline(pem) => pem.expose(&crate::seal::lend()).trim() == REDACTED_INLINE,
+            Self::File(_) | Self::Env(_) => false,
         }
     }
 }
@@ -287,7 +317,8 @@ pub struct TlsClientIdentityCfg {
     /// The certificate chain, PEM, leaf first.
     pub cert: TlsSource,
     /// The private key, PEM (PKCS#8, PKCS#1 or SEC1). Read by core at boot and never handed to a
-    /// plugin.
+    /// plugin. Serialized as a path or a variable name as written; inline, as [`REDACTED_INLINE`].
+    #[serde(serialize_with = "redacted_key")]
     pub key: TlsSource,
 }
 
