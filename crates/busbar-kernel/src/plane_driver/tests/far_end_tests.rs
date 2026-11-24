@@ -4144,6 +4144,49 @@ async fn an_unavailable_credential_refuses_the_unit_before_the_dial() {
     );
 }
 
+/// Fail closed, no shared fallback: a unit whose member route (or whose own unit route) requires a
+/// connection, and which holds no prepared authorisation of its own, is refused before the dial.
+/// The rig's configured shared credential stays bound to the member and is never asked in its
+/// place, on either requirement.
+#[tokio::test]
+async fn a_unit_with_no_prepared_authorisation_never_falls_back_to_a_shared_credential() {
+    for member_requires in [true, false] {
+        let mut r = rig(
+            &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+            OnExhausted::Status503,
+            None,
+        );
+        r.table.secured.store(true, Ordering::SeqCst);
+        r.egress
+            .routes
+            .get_mut(&DestinationId::new(1))
+            .unwrap()
+            .connection_required = member_requires;
+        let t = token();
+        let far = r.egress.unit(UnitRoute {
+            connection_required: !member_requires,
+            ..route()
+        });
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        assert!(!far.send(&t, request()).await, "nothing was sent");
+        assert_eq!(
+            far.member(&t, 2).await,
+            Pick::Refused(busbar_contract::caps::ReasonCode::CredentialUnavailable),
+            "the unit is refused as credential-unavailable, not failed over (member route: {member_requires})"
+        );
+        assert!(r.table.opened.lock().unwrap().is_empty(), "nothing dialled");
+        assert_eq!(
+            r.auth.calls.load(Ordering::SeqCst),
+            0,
+            "the shared configured credential is never asked (member route: {member_requires})"
+        );
+        assert!(
+            r.book.observed.lock().unwrap().is_empty(),
+            "nothing recorded against the member"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_waived_request_carries_no_member_auth_and_the_waiver_never_reaches_the_wire() {
     use busbar_contract::auth_calls::codes::NO_MEMBER_AUTH_FIELD;
