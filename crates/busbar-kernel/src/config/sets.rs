@@ -252,6 +252,9 @@ pub struct PluginBreakers {
         (busbar_contract::plugin::Kind, String),
         busbar_kernel_breaker::cfg::BreakerCfg,
     >,
+    /// Each resolved block as the operator wrote it, under the same key: what the effective
+    /// read-back shows beside the merged value (`config::readback`).
+    blocks: std::collections::BTreeMap<(busbar_contract::plugin::Kind, String), PluginBreakerCfg>,
 }
 
 impl PluginBreakers {
@@ -263,17 +266,41 @@ impl PluginBreakers {
         breakers: &std::collections::BTreeMap<String, PluginBreakerCfg>,
         instances: &std::collections::BTreeMap<&str, busbar_contract::plugin::Kind>,
     ) -> Self {
-        let written = breakers
+        let blocks: std::collections::BTreeMap<_, _> = breakers
             .iter()
             .filter_map(|(instance, block)| {
                 let kind = *instances.get(instance.as_str())?;
-                Some((
-                    (kind, instance.clone()),
-                    plugin_breaker_cfg(kind, Some(block)),
-                ))
+                Some(((kind, instance.clone()), block.clone()))
             })
             .collect();
-        Self { written }
+        let written = blocks
+            .iter()
+            .map(|((kind, instance), block)| {
+                (
+                    (*kind, instance.clone()),
+                    plugin_breaker_cfg(*kind, Some(block)),
+                )
+            })
+            .collect();
+        Self { written, blocks }
+    }
+
+    /// Every resolved block: its kind, its instance name, the block as written and the cell
+    /// configuration it resolved to, in (kind, name) order. Read by the effective read-back only.
+    pub fn resolved(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            busbar_contract::plugin::Kind,
+            &str,
+            &PluginBreakerCfg,
+            &busbar_kernel_breaker::cfg::BreakerCfg,
+        ),
+    > + '_ {
+        self.written.iter().filter_map(|((kind, instance), cfg)| {
+            let block = self.blocks.get(&(*kind, instance.clone()))?;
+            Some((*kind, instance.as_str(), block, cfg))
+        })
     }
 
     /// The cell configuration of instance `instance` of `kind`: its resolved block, else the kind's
