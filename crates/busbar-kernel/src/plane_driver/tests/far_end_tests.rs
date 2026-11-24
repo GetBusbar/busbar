@@ -497,6 +497,9 @@ struct Book {
     /// Every health probe's answer, as the far end told it; a success ends a cooldown.
     probed: Mutex<Vec<(DestinationId, Outcome)>>,
     cooldown: Mutex<HashMap<DestinationId, u64>>,
+    /// The members put on their not-trusted hold, in order (`Breaker::hold_untrusted`); each held one is
+    /// also in `cooldown`, so the walk passes it over until the hold is lifted.
+    held: Mutex<Vec<DestinationId>>,
     spent: AtomicU64,
     refunded: AtomicU64,
     on_refund: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -595,6 +598,16 @@ impl Breaker for Book {
             self.cooldown.lock().unwrap().remove(&d);
         }
         self.probed.lock().unwrap().push((d, o));
+    }
+    fn hold_untrusted(&self, _: &str, d: DestinationId, now: u64) {
+        self.held.lock().unwrap().push(d);
+        self.cooldown
+            .lock()
+            .unwrap()
+            .insert(d, now.saturating_add(15));
+    }
+    fn held_untrusted(&self, _: &str, d: DestinationId) -> bool {
+        self.held.lock().unwrap().contains(&d)
     }
     fn release_probe(&self, _: &str, _: DestinationId, _: u64, _: u64) {}
     fn spend_budget(&self, _: DestinationId) -> bool {
@@ -5523,11 +5536,13 @@ async fn a_far_end_that_is_not_trusted_fails_over_uncharged_and_marks_the_walk_n
         "no member is left"
     );
     assert!(far.untrusted(&t), "and the mark outlives the attempt");
-    r.egress.telemetry.answered(DestinationId::new(1));
+    // PM decision (B13 hold): the refusal puts the member on its own self-closing not-trusted hold, not on an
+    // answer-cleared flag: nothing on the success path clears it; a re-dial that verifies lifts it (the breaker's
+    // tests), and `/stats` names the refusal only while the hold stands.
     assert_eq!(
-        r.egress.telemetry.untrusted_reason(DestinationId::new(1)),
-        None,
-        "a far end that answers again clears it"
+        *r.book.held.lock().unwrap(),
+        vec![DestinationId::new(1)],
+        "the member is put on its not-trusted hold"
     );
 }
 
@@ -6861,13 +6876,20 @@ fn charged(r: &Rig) -> Vec<DestinationId> {
 /// answer is one the plane keeps) and answers the walk's refusal: what the exhausted session refuses the
 /// unit as (`Members::refusal`), `None` for the ordinary "no upstream" (503).
 async fn walk_refusal_over(hosts: &[(&'static str, Script)]) -> Option<u32> {
+    walk_end_on(&rig(hosts, OnExhausted::Status503, None))
+        .await
+        .0
+}
+
+/// [`walk_refusal_over`] on the rig `r` (its breaker book and far ends kept from one walk to the next):
+/// the walk's refusal and the Retry-After its exhausted answer states.
+async fn walk_end_on(r: &Rig) -> (Option<u32>, Option<u32>) {
     use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
     use crate::plane_driver::port_session::UpExchange;
     use crate::plane_driver::port_upstream::{Failure, Members, UpSend, Wants};
     use crate::plane_driver::request_admission::RequestMemberSetReceipt;
     use busbar_plugin_abi::plane::{ATT_RETRY, FC_SERVER};
 
-    let r = rig(hosts, OnExhausted::Status503, None);
     let t = token();
     let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| r.egress.unit(route());
     let targets = |_: &str, _: &str| Some(MemberTarget::bare());
@@ -6892,7 +6914,7 @@ async fn walk_refusal_over(hosts: &[(&'static str, Script)]) -> Option<u32> {
         let _answered = send.open(&member, exchange).await.is_ok();
         members.failed(&member, &failed);
     }
-    members.refusal()
+    (members.refusal(), members.retry_after())
 }
 
 /// B13 (all untrusted): every member's far end is refused at its handshake as not the destination
@@ -7320,6 +7342,123 @@ async fn the_untrusted_line_and_stats_reason_carry_the_handshake_words_bounded()
         assert!(
             !text.chars().any(char::is_control),
             "the {what} carries no raw control character: {text:?}"
+        );
+    }
+}
+
+// ---- B13+C5 designer-2 CHANGE 13:05: the self-closing not-trusted hold (PM decision) ----
+
+/// PM decision on OWNER RULING 6 (B13 hold): a member refused as not trusted is put on a self-closing hold
+/// under its own reason word, never charged to its breaker. The next walk within the hold does not dial it
+/// again (a wrong certificate costs one handshake per cooldown, not one per request) and, every member being
+/// held not trusted, it is refused not trusted (403, `R_NOT_TRUSTED`) with no Retry-After: never the
+/// ordinary "no upstream" 503 the breaker's exclusion would give.
+#[tokio::test]
+async fn a_member_refused_not_trusted_is_held_out_uncharged_and_the_next_walk_is_refused_not_trusted_undialled(
+) {
+    use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+    let r = rig(&[("a.test", pin_moved())], OnExhausted::Status503, None);
+    assert_eq!(
+        walk_end_on(&r).await,
+        (Some(R_NOT_TRUSTED), None),
+        "the first walk dials the member and is refused not trusted"
+    );
+    assert_eq!(r.opened(), 1, "one dial");
+    assert_eq!(
+        *r.book.held.lock().unwrap(),
+        vec![DestinationId::new(1)],
+        "the member is put on its not-trusted hold"
+    );
+    assert_eq!(
+        charged(&r),
+        Vec::<DestinationId>::new(),
+        "and never charged to its breaker"
+    );
+    assert_eq!(
+        walk_end_on(&r).await,
+        (Some(R_NOT_TRUSTED), None),
+        "a walk whose every member is held not trusted is refused not trusted, with no Retry-After"
+    );
+    assert_eq!(
+        r.opened(),
+        1,
+        "the held member is not dialled again within its hold"
+    );
+}
+
+/// The mixed walk with a hold: one member held not trusted, the other passed over because its breaker is
+/// open for an ordinary fault. No member served and one is down for an ordinary reason, so the walk ends
+/// the ordinary 503 (PM ruling UNTRUSTED-SIGNOFF point 3), never 403.
+#[tokio::test]
+async fn a_walk_with_one_member_not_trusted_and_one_breaker_open_is_the_ordinary_503() {
+    let hosts = [
+        ("a.test", pin_moved()),
+        ("b.test", Script::Answer(200, None, vec![b"ok"])),
+    ];
+    let r = rig(&hosts, OnExhausted::Status503, None);
+    r.book
+        .cooldown
+        .lock()
+        .unwrap()
+        .insert(DestinationId::new(2), u64::MAX);
+    let (refusal, _) = walk_end_on(&r).await;
+    assert_eq!(
+        refusal, None,
+        "one member down for an ordinary reason: the ordinary 503, not 403"
+    );
+}
+
+/// C5 REVIEW point 7: a far end's words carrying a real control character and a bidi override (which would
+/// reorder an operator's log line) reach the `upstream_untrusted` line and the `/stats` reason escaped,
+/// never raw.
+#[tokio::test]
+async fn the_untrusted_line_and_stats_reason_escape_control_and_bidi_characters() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let details = UntrustedDetails::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(details.clone()));
+    let words = "certificate not valid for name \u{202e}tset.a\u{202c} \u{2066}x\u{2069}\u{200f}\u{1b}[2J\nInjected: 1";
+    let r = rig(
+        &[(
+            "a.test",
+            Script::ReadFault(ConnCause {
+                stage: busbar_contract::conn::codes::CAUSE_SECURITY,
+                text: words.into(),
+                outbound: false,
+                untrusted: Some(busbar_contract::conn::Untrusted::NameMismatch),
+            }),
+        )],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(route());
+    let _ = attempt(&far, &t, 1).await;
+
+    let written = details.0.lock().unwrap().clone();
+    assert_eq!(written.len(), 1, "one upstream_untrusted line: {written:?}");
+    let reason = r
+        .egress
+        .telemetry
+        .untrusted_reason(DestinationId::new(1))
+        .expect("the lane names the refusal");
+    let format_char = |c: char| {
+        matches!(
+            c,
+            '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
+        )
+    };
+    for (what, text) in [
+        ("line detail", written[0].as_str()),
+        ("/stats reason", &reason),
+    ] {
+        assert!(
+            !text.chars().any(|c| c.is_control() || format_char(c)),
+            "the {what} carries no raw control or bidi character: {text:?}"
+        );
+        assert!(
+            text.contains("\\u{202e}") && text.contains("\\u{1b}"),
+            "the {what} names them escaped: {text:?}"
         );
     }
 }

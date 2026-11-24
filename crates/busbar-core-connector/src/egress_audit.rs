@@ -394,4 +394,220 @@ mod tests {
             "the next row states the repeat it held"
         );
     }
+
+    /// C5 REVIEW (designer 2, 13:05) point 4: the limiter keys a refused handshake on (host, trigger), so
+    /// an `unknown_issuer` refusal of a host never silences a `pin_mismatch` refusal of it in the same
+    /// minute: each trigger gets its own first row.
+    #[tokio::test]
+    async fn each_trigger_of_one_host_gets_its_own_first_row() {
+        capture::install();
+        capture::ring().await;
+        let host = "triggers-5047.test:443";
+        let t0 = crate::clock::now();
+        tls_refused(
+            host,
+            "unknown_issuer",
+            "refused",
+            &Judge::Process,
+            &mut Some(t0),
+        );
+        tls_refused(
+            host,
+            "pin_mismatch",
+            "refused",
+            &Judge::Process,
+            &mut Some(t0 + std::time::Duration::from_secs(1)),
+        );
+        let rows = capture::rows(host).await;
+        assert_eq!(rows.len(), 2, "one first row per trigger: {rows:?}");
+        for trigger in ["unknown_issuer", "pin_mismatch"] {
+            assert!(
+                rows.iter()
+                    .any(|row| row.resource.contains(&format!(":trigger={trigger}:"))),
+                "{trigger}: {rows:?}"
+            );
+        }
+    }
+
+    /// C5 REVIEW point 7: the far end's words on the BUSBAR-5047 line, fed a real control character and a
+    /// bidi override (a certificate name could reorder an operator's log line), are written escaped.
+    #[test]
+    fn the_5047_reason_escapes_control_and_bidi_characters() {
+        capture::install();
+        let host = "bidi-5047.test:443";
+        tls_refused(
+            host,
+            "name_mismatch",
+            "not valid for \u{202e}tset.a\u{202c} \u{2067}x\u{2069}\u{200e}\u{1b}[2J\nInjected: 1",
+            &Judge::Process,
+            &mut None,
+        );
+        let lines = capture::of(host);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let reason = &lines[0].reason;
+        assert!(
+            !reason.chars().any(|c| c.is_control()
+                || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')),
+            "no raw control or bidi character: {reason:?}"
+        );
+        assert!(
+            reason.contains("\\u{202e}") && reason.contains("\\u{1b}"),
+            "they are named escaped: {reason:?}"
+        );
+    }
+}
+
+/// THE LIMITER'S OWN BOUNDS, on a limiter value of the test's own (the process's one is shared by every
+/// test in this binary, so no test floods it): C5 REVIEW (designer 2, 13:05) points 5 and 6.
+#[cfg(test)]
+mod limiter_tests {
+    use std::time::{Duration, Instant};
+
+    use crate::cold::egress::{Action, Limiter, REMEMBERED};
+
+    /// The one global budget of 5047/5051 rows per window (point 5), as the limiter states it.
+    const BUDGET: u64 = 1024;
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    /// Point 5: a flood of new, caller- or plugin-chosen hosts never resets the state of a host already
+    /// held (no `clear` because of new keys), and the rows it may write are bounded by ONE budget per
+    /// window across BUSBAR-5047 and BUSBAR-5051; every row the budget refused is counted and stated in
+    /// the summary once the window ends, never dropped silently.
+    #[test]
+    fn a_flood_of_new_hosts_is_bounded_by_one_budget_and_never_resets_a_held_host() {
+        let mut limiter = Limiter::default();
+        let t0 = Instant::now();
+        assert_eq!(
+            limiter
+                .admit("real.test:443", Action::Tls, "unknown_issuer", t0)
+                .0,
+            Some(0)
+        );
+        assert_eq!(
+            limiter
+                .admit("real.test:443", Action::Tls, "unknown_issuer", t0 + secs(1))
+                .0,
+            None,
+            "held within its minute"
+        );
+        let flood = REMEMBERED as u64 + 904;
+        let mut written = 0;
+        for n in 0..flood {
+            let action = if n % 2 == 0 {
+                Action::Tls
+            } else {
+                Action::Dial
+            };
+            if limiter
+                .admit(&format!("flood-{n}.test:443"), action, "x", t0 + secs(2))
+                .0
+                .is_some()
+            {
+                written += 1;
+            }
+        }
+        assert!(
+            written < BUDGET,
+            "the flood writes within the one budget (the real host's row took one): {written}"
+        );
+        assert_eq!(
+            limiter
+                .admit("real.test:443", Action::Tls, "unknown_issuer", t0 + secs(3))
+                .0,
+            None,
+            "the held host is still held: a flood of new hosts never resets it"
+        );
+        let summary = limiter.flush(t0 + secs(61), false);
+        assert_eq!(
+            summary.over_budget(Action::Tls) + summary.over_budget(Action::Dial),
+            flood - written,
+            "every row the budget refused is counted in the summary"
+        );
+        assert_eq!(
+            summary.suppressed(Action::Tls),
+            2,
+            "and the held host's two repeats surface with its expired key"
+        );
+    }
+
+    /// Point 6: a key that is not hit again surfaces its held count on the limiter's timer pass once its
+    /// minute is over (one summary, then the key is forgotten: its next refusal is a first row again).
+    #[test]
+    fn an_expired_keys_held_count_surfaces_on_the_timer_pass() {
+        let mut limiter = Limiter::default();
+        let t0 = Instant::now();
+        assert_eq!(
+            limiter
+                .admit("quiet.test:443", Action::Dial, "internal", t0)
+                .0,
+            Some(0)
+        );
+        for n in 1..=3 {
+            assert_eq!(
+                limiter
+                    .admit("quiet.test:443", Action::Dial, "internal", t0 + secs(n))
+                    .0,
+                None
+            );
+        }
+        assert_eq!(
+            limiter.flush(t0 + secs(30), false).suppressed(Action::Dial),
+            0,
+            "nothing surfaces while the key's minute runs"
+        );
+        assert_eq!(
+            limiter.flush(t0 + secs(61), false).suppressed(Action::Dial),
+            3,
+            "the held repeats surface once it is over"
+        );
+        assert_eq!(
+            limiter
+                .admit("quiet.test:443", Action::Dial, "internal", t0 + secs(62))
+                .0,
+            Some(0),
+            "counted once: the next refusal is a first row"
+        );
+    }
+
+    /// Point 6: the orderly shutdown's pass surfaces every held count, the minute run out or not, so a
+    /// restart loses none.
+    #[test]
+    fn the_shutdown_pass_surfaces_every_held_count() {
+        let mut limiter = Limiter::default();
+        let t0 = Instant::now();
+        let _ = limiter.admit("stop.test:443", Action::Tls, "pin_mismatch", t0);
+        let _ = limiter.admit("stop.test:443", Action::Tls, "pin_mismatch", t0 + secs(1));
+        let summary = limiter.flush(t0 + secs(2), true);
+        assert_eq!(summary.suppressed(Action::Tls), 1, "{summary:?}");
+    }
+
+    /// The eviction the review found untested: once the limiter is full, keys whose minute is over are
+    /// forgotten to make room, each still holding a count reported in the summary as it goes.
+    #[test]
+    fn a_forgotten_keys_count_is_reported_as_it_goes() {
+        let mut limiter = Limiter::default();
+        let t0 = Instant::now();
+        let mut reported = 0;
+        let mut admit = |limiter: &mut Limiter, host: &str, at: Instant| {
+            let (due, tally) = limiter.admit(host, Action::Dial, "x", at);
+            reported += tally.suppressed(Action::Dial);
+            due
+        };
+        // One repeat held on the first key; then fill the limiter, over as many minutes as the budget needs.
+        let _ = admit(&mut limiter, "first.test:443", t0);
+        let _ = admit(&mut limiter, "first.test:443", t0 + secs(1));
+        let (mut at, mut filled, mut n) = (t0 + secs(2), 0, 0);
+        while filled < REMEMBERED + 1 {
+            if admit(&mut limiter, &format!("fill-{n}.test:443"), at).is_some() {
+                filled += 1;
+            } else {
+                at += secs(61);
+            }
+            n += 1;
+        }
+        assert_eq!(reported, 1, "the forgotten key's held repeat is reported");
+    }
 }

@@ -1287,3 +1287,109 @@ fn a_soft_cooldown_keeps_fast_verdicts_for_historical_and_current_times() {
         );
     });
 }
+
+/// THE NOT-TRUSTED HOLD (PM decision on OWNER RULING 6, B13): a far end refused as not the destination
+/// configured puts its member on a self-closing hold under its own reason, with the breaker's own cooldown
+/// logic but never as a fault: the member is held out of the member set that met it (another member set
+/// meets it on its own dial, and is held in turn), its error count stays 0, and once the cooldown ends
+/// exactly one request re-dials it (the single-flight probe). A re-dial that SERVES on a member set no
+/// breaker policy grades lifts the hold.
+#[test]
+fn a_not_trusted_hold_holds_the_member_out_uncharged_and_closes_itself_on_a_verified_redial() {
+    let unit = BreakerUnit::new();
+    let d = DestinationId::new(7);
+    assert!(unit.try_admit("pool", d, NOW).is_ok(), "ready before");
+    assert!(
+        unit.hold_untrusted("pool", d, &BreakerCfg::default(), NOW),
+        "a fresh hold"
+    );
+    assert!(unit.held_untrusted("pool", d), "held out as not trusted");
+    assert!(
+        matches!(
+            unit.try_admit("pool", d, NOW + 1),
+            Err(crate::LaneState::Suppressed { .. })
+        ),
+        "the held member is passed over"
+    );
+    assert!(
+        !unit.held_untrusted("another", d),
+        "no other member set's admission is decided by it"
+    );
+    assert_eq!(
+        unit.lifetime(d).map(|(_, err)| err),
+        Some(0),
+        "a not-trusted hold is never a fault"
+    );
+    let later = NOW + 10_000;
+    let redial = unit
+        .try_admit("pool", d, later)
+        .expect("the hold closes itself: its cooldown ends in one re-dial");
+    let epoch = redial
+        .probe_epoch
+        .expect("the re-dial is the single-flight probe");
+    assert!(
+        matches!(
+            unit.try_admit("pool", d, later),
+            Err(crate::LaneState::ProbeInFlight)
+        ),
+        "one handshake per cooldown, not one per request"
+    );
+    unit.release_probe_served("pool", d, epoch);
+    assert!(
+        !unit.held_untrusted("pool", d),
+        "a re-dial that verified lifts the hold"
+    );
+    assert!(
+        unit.try_admit("pool", d, later)
+            .is_ok_and(|admit| admit.probe_epoch.is_none()),
+        "and the member is ready again"
+    );
+}
+
+/// The hold on a member set a breaker policy grades: the re-dial's success, recorded as any served answer
+/// is, lifts it; a re-dial refused not trusted again holds the member again with the breaker's escalated
+/// cooldown, still never a fault.
+#[test]
+fn a_redial_refused_again_holds_longer_and_a_served_one_lifts_the_hold() {
+    let cfg = BreakerCfg::default();
+    let unit = BreakerUnit::new();
+    let d = DestinationId::new(8);
+    let cell = unit.cell("pool", d);
+    assert!(unit.hold_untrusted("pool", d, &cfg, NOW));
+    let first = cell.cooldown_until().saturating_sub(NOW);
+    assert!(first > 0, "the hold arms a cooldown");
+    let at = NOW + 10_000;
+    let redial = unit.try_admit("pool", d, at).expect("one re-dial");
+    assert!(redial.probe_epoch.is_some());
+    assert!(
+        !unit.hold_untrusted("pool", d, &cfg, at),
+        "a re-dial refused again is no fresh hold"
+    );
+    let second = cell.cooldown_until().saturating_sub(at);
+    assert!(
+        second > first,
+        "the cooldown escalates as the breaker's does: {first}s then {second}s"
+    );
+    assert_eq!(cell.err_count(), 0, "still never a fault");
+    let later = at + 10_000;
+    assert!(unit.try_admit("pool", d, later).is_ok());
+    assert!(
+        cell.record_success(later),
+        "the served re-dial closes the cell"
+    );
+    assert!(!unit.held_untrusted("pool", d), "and lifts the hold");
+}
+
+/// A breaker trip or a hard-down on a held member replaces the hold: the member is then down for that
+/// reason, no longer held as not trusted.
+#[test]
+fn a_fault_on_a_held_member_replaces_its_not_trusted_hold() {
+    let unit = BreakerUnit::new();
+    let d = DestinationId::new(9);
+    assert!(unit.hold_untrusted("pool", d, &BreakerCfg::default(), NOW));
+    let _ = unit.hard_down_all(d, NOW + 1);
+    assert!(
+        !unit.held_untrusted("pool", d),
+        "a hard-down is its own reason, not the not-trusted hold"
+    );
+}
