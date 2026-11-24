@@ -381,6 +381,6 @@ auth:
     );
     assert_eq!(hits.len(), 5, "{hits:?}");
 
-    let migrated = yaml::from_str(CONFIG_1_6_0).expect("parses");
+    let migrated: yaml::Value = yaml::from_str(CONFIG_1_6_0).expect("parses");
     assert!(stale_words(migrated.as_mapping().expect("a mapping"), rows).is_empty());
 }
