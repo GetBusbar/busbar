@@ -2716,9 +2716,9 @@ fn work_reaches_the_host_with_the_requests_identity() {
 /// read-only (busbar-plugin-abi `kinds/plane.rs` TrustRec: TRUST_SERVES, TRUST_STATE, TRUST_VERIFY;
 /// `trust/plane_book.rs` `approve`: "core admin API only, never ABI, never a plane verb").
 /// [`IntentHost`] has no decide method; `port_admin::answer` serves an admin route through the same
-/// resolver with no trust decision grant (`KernelServices::grant_trust_decision` has no caller
-/// outside tests), so a route with or without trust verbs, with or without custody, decides
-/// nothing. S-C4/S-C5/S-C6 therefore reduce to this one test.
+/// resolver, and core has no relayed decide path at all (operators decide only through
+/// `KernelServices::trust_rule_by`), so a route with or without trust verbs, with or without
+/// custody, decides nothing. S-C4/S-C5/S-C6 therefore reduce to this one test.
 mod trust_relay {
     use busbar_contract::abi::host::service::op as service_op;
     use busbar_plugin_abi::plane::{DISTRUST_UNKNOWN, TRUST_VERIFY};

@@ -4,21 +4,20 @@
 //! Off-path code for the request-path `host_services` tree: what a services instance needs once
 //! as it is built, as an instance is admitted, as an operator decides trust, as a carrier line
 //! opens, or on the flusher's tick, the recovery scheduler's poll and the shutdown drain. None of
-//! it runs per request. Each trust decision here is an operator's (the admin route, or a plane
-//! relaying one under a core-issued grant), the kernel's trust events are trust-state changes, and
+//! it runs per request. Each trust decision here is an operator's (the admin route only: approve is
+//! not a plane verb), the kernel's trust events are trust-state changes, and
 //! a caller binding or a record bootstrap is bound once per principal or first start.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_contract::services::{Caller, Later, Ran, Stored};
+use busbar_contract::services::{Caller, Ran, Stored};
 use busbar_contract::Secret;
 
 use crate::host_services::{
-    demotion_key, failed, submit_async, trust_decision_answer, trust_key, Decided, DecisionAttempt,
-    Demotions, InstanceFacts, KernelServices, Offload, TrustRefused, TrustSightOwed,
-    DECISION_UNKEPT, NOT_ADMITTED, NO_TRUST_DECISION_GRANT, NO_WORKERS,
+    demotion_key, failed, trust_key, Decided, DecisionAttempt, Demotions, InstanceFacts,
+    KernelServices, Offload, TrustRefused, TrustSightOwed, DECISION_UNKEPT,
 };
 use crate::host_work::{RecoveryBinding, Reference, Work};
 use crate::trust::book::{DecidedBy, Effect, KeyRow, Reviewed, Ruling};
@@ -175,85 +174,6 @@ impl KernelServices {
             Err(why) => Err(why),
         };
         audit_decision(&attempt, key, result, at_ms)
-    }
-
-    /// `trust.decide`: the operator's decision (`approve`, at `expected` when stated) about a key.
-    pub fn trust_decide(
-        &self,
-        caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
-        key: busbar_contract::services::TrustKeyRef<'_>,
-        expected: Option<&str>,
-        approve: bool,
-        later: Later,
-    ) -> Ran {
-        if self.facts(caller).is_none() {
-            return Ran::Now(Stored::refused(NOT_ADMITTED));
-        }
-        // One reading of the host clock per decision: its stamp and its audit row's.
-        let at_ms = (self.wall_ms)();
-        let ruling = if approve {
-            Ruling::Approve
-        } else {
-            Ruling::Revoke
-        };
-        // The grant carries the admin authority it was lent under (condition B-C1): no grant, a
-        // grant for another counterparty, or one whose verbs do not admit this ruling decides
-        // nothing.
-        let granted = self
-            .trust_rulings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&(caller.incarnation().clone(), ticket))
-            .filter(|granted| granted.name() == key.counterparty)
-            .map(|granted| (granted.authority.clone(), granted.request_id.clone()));
-        let Some((authority, request_id)) = granted.filter(|(a, _)| a.admits(ruling)) else {
-            return Ran::Now(Stored::refused(NO_TRUST_DECISION_GRANT));
-        };
-        let key_text = trust_key(caller.namespace(), key.counterparty, key.item).to_string();
-        let attempt = DecisionAttempt {
-            instance: caller.namespace().to_string(),
-            counterparty: key.counterparty.to_string(),
-            item: key.item.map(str::to_string),
-            ruling,
-            reviewed: expected.map(|d| Some(d.to_string())),
-            actor: DecidedBy::Instance {
-                instance: caller.namespace().to_string(),
-                principal: authority.principal,
-            },
-            operation: None,
-            request_id,
-            resource: format!("plane:{}", caller.namespace()),
-        };
-        // No key-only approve through the plugin interface either (r3 §4.2c). A revoke without a
-        // reviewed digest stays unconditional: it can never trust anything.
-        let reviewed = match (ruling, expected) {
-            (Ruling::Approve, None) => {
-                let decided = audit_decision(&attempt, &key_text, Err(TrustRefused::Stale), at_ms);
-                return Ran::Now(trust_decision_answer(decided.result));
-            }
-            (_, Some(digest)) => Some(Reviewed::Seen(digest)),
-            (Ruling::Revoke, None) => None,
-        };
-        let Some(record) = self.trust_decision_record() else {
-            let decided =
-                audit_decision(&attempt, &key_text, Err(TrustRefused::Unavailable), at_ms);
-            return Ran::Now(trust_decision_answer(decided.result));
-        };
-        let work = match self.prepare_decision(&attempt, reviewed, record, at_ms) {
-            Ok(work) => work,
-            Err(why) => {
-                let decided = audit_decision(&attempt, &key_text, Err(why), at_ms);
-                return Ran::Now(trust_decision_answer(decided.result));
-            }
-        };
-        let Some(offload) = self.workers() else {
-            return Ran::Now(Stored::refused(NO_WORKERS));
-        };
-        submit_async(offload, later, async move {
-            let result = work.finish().await;
-            trust_decision_answer(audit_decision(&attempt, &key_text, result, at_ms).result)
-        })
     }
 
     /// Only the selected initial caller may initialize records during READY. Native
@@ -478,17 +398,4 @@ pub(crate) fn kernel_trust_row(
         ),
         at_ms,
     );
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl crate::host_services::TrustDecisionAuthority {
-    /// An authority admitting both rulings, as the admin gate builds one for a full grant.
-    #[must_use]
-    pub fn for_test() -> Self {
-        Self {
-            principal: "op".to_string(),
-            approve: true,
-            revoke: true,
-        }
-    }
 }
