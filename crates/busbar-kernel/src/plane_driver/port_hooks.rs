@@ -165,7 +165,10 @@ fn wipe_field(field: Option<(Box<str>, Box<str>)>) {
 }
 
 impl Projection {
-    fn absorb(&mut self, answer: &Answer) {
+    /// The answer's projection, its document taken by MOVE (MET-05): the answer is left without it, so a
+    /// request holds the document once here (the one wiping buffer every holder shares) beside the plugin's
+    /// answer buffer, wiped at its release. A document this replaces is wiped when its last holder lets go.
+    fn absorb(&mut self, answer: &mut Answer) {
         for (key, value) in &answer.facts {
             if (busbar_plugin_abi::fail::fact::PJ_MEMBER
                 ..=busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE)
@@ -182,13 +185,13 @@ impl Projection {
             wipe_field(take_one(&mut self.fields, |(held, _)| held == name));
             self.fields.push((name.clone(), value.clone()));
         }
-        if let Some(conversation) = &answer.conversation {
-            self.conversation = Some(Arc::new(conversation.clone()));
+        if let Some(conversation) = answer.conversation.take() {
+            self.conversation = Some(Arc::new(conversation));
             self.content_type = None;
         }
-        if let Some((content_type, content)) = &answer.content {
-            self.conversation = Some(Arc::new(content.clone()));
-            self.content_type = Some(Arc::clone(content_type));
+        if let Some((content_type, content)) = answer.content.take() {
+            self.conversation = Some(Arc::new(content));
+            self.content_type = Some(content_type);
         }
         for expected in &answer.expects {
             let _ = take_one(&mut self.expects, |held| held.class == expected.class);
@@ -196,7 +199,7 @@ impl Projection {
         }
     }
 
-    fn rewritten(&mut self, bytes: SecureVec, answer: &Answer) {
+    fn rewritten(&mut self, bytes: SecureVec, answer: &mut Answer) {
         use busbar_plugin_abi::fail::fact::*;
         self.conversation = Some(Arc::new(bytes));
         // The counts of the content the rewrite replaced: each held at most once.
