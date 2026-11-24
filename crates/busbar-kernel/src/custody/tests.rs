@@ -883,21 +883,43 @@ fn a_secret_its_source_answers_not_found_twice_a_second_apart_is_dropped() {
         masked(&scrub, "alpha-7Q2x-gone"),
         "the dropped value stays masked"
     );
-    let causes: Vec<String> = report
+    let lines: Vec<(u16, String)> = report
         .diags
         .lock()
         .expect("diags")
         .iter()
         .map(|(code, _, fields)| {
-            assert_eq!(*code, 8028);
-            fields
-                .iter()
-                .find(|(key, _)| *key == "cause")
-                .map(|(_, value)| value.clone())
-                .unwrap_or_default()
+            assert!(
+                fields.iter().all(|(_, text)| !text.contains("alpha-7Q2x")),
+                "no log field carries the value"
+            );
+            (
+                *code,
+                fields
+                    .iter()
+                    .find(|(key, _)| *key == "cause")
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or_default(),
+            )
         })
         .collect();
-    assert_eq!(causes, ["unresolvable", "revoked"]);
+    // RULE REVOKED-SECRET-8027: the first unconfirmed answer is 8028; the confirmed drop is 8027.
+    assert_eq!(
+        lines,
+        [
+            (8028, String::from("unresolvable")),
+            (8027, String::from("revoked-at-source"))
+        ]
+    );
+    // The first unconfirmed answer writes no audit row; the confirmed drop writes exactly one security row,
+    // naming the source reference (its module), never the value.
+    let audits = report.audits.lock().expect("audits").clone();
+    assert_eq!(audits.len(), 1, "one audit row, at the drop: {audits:?}");
+    let (action, resource, outcome) = &audits[0];
+    assert_eq!(action, "plugin.credential.revoke");
+    assert_eq!(*outcome, crate::audit_ring::OUTCOME_REJECTED);
+    assert!(resource.contains("file"), "names the source: {resource}");
+    assert!(!resource.contains("alpha-7Q2x"), "never the value");
 
     // A failure that is not a definitive answer never drops anything.
     file.set("db", "bravo-9K4m-back");
