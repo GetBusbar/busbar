@@ -64,7 +64,7 @@ pub(crate) struct HeaderNames {
 
 /// The hash a header name is keyed under: the same for every case of the name.
 fn header_key(name: &str) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = std::hash::BuildHasher::build_hasher(&foldhash::fast::FixedState::default());
     for byte in name.bytes() {
         hasher.write_u8(byte.to_ascii_lowercase());
     }

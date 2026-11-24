@@ -51,8 +51,17 @@ struct Minted<'a> {
 /// A refusal's body: the stable `BUSBAR-NNNN` code and the refused rule.
 #[derive(serde::Serialize)]
 struct Refused {
-    code: String,
+    #[serde(serialize_with = "banner_text")]
+    code: crate::diagnostics::Banner,
     error: &'static str,
+}
+
+/// The banner as its `BUSBAR-NNNN` text, written straight into the body (no owned copy).
+fn banner_text<S: serde::Serializer>(
+    banner: &crate::diagnostics::Banner,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(banner)
 }
 
 /// The verified caller of a delegate route: the head judged by the deployment's data chain with
@@ -63,7 +72,7 @@ struct Caller {
     snapshot: Arc<crate::inbound::request_snapshot::ChargedRequestSnapshot>,
 }
 
-fn caller(app: &crate::state::App, req: &Request<Body>) -> Result<Caller, Response> {
+fn caller(app: &crate::state::App, req: &Request<Body>) -> Result<Caller, Box<Response>> {
     let gov = app.governance.as_deref();
     let (Some(chain), Some(snapshot)) = (
         app.native_data.as_deref(),
@@ -71,7 +80,7 @@ fn caller(app: &crate::state::App, req: &Request<Body>) -> Result<Caller, Respon
             .get::<Arc<crate::inbound::request_snapshot::ChargedRequestSnapshot>>()
             .cloned(),
     ) else {
-        return Err(super::exchange::unverified(false));
+        return Err(Box::new(super::exchange::unverified(false)));
     };
     // The `/auth/token` rule: a sender-constrained presentation never yields a plain bearer.
     let sender_constrained = crate::auth::sender::proof_token(req.headers()).is_some()
@@ -92,15 +101,17 @@ fn caller(app: &crate::state::App, req: &Request<Body>) -> Result<Caller, Respon
             snapshot,
         }),
         Ok(None) | Err(super::native_data::DataRefused::Credential) => {
-            Err(super::exchange::unverified(true))
+            Err(Box::new(super::exchange::unverified(true)))
         }
-        Err(_) => Err(crate::limits::admission::inbound_overloaded_response()),
+        Err(_) => Err(Box::new(
+            crate::limits::admission::inbound_overloaded_response(),
+        )),
     }
 }
 
 fn refused(status: StatusCode, diag: &Diagnostic, error: &'static str) -> Response {
     let body = Refused {
-        code: diag.banner().to_string(),
+        code: diag.banner(),
         error,
     };
     (status, axum::Json(body)).into_response()
@@ -151,7 +162,7 @@ pub(crate) async fn mint(
     let app = handle.load();
     let caller = match caller(&app, &req) {
         Ok(caller) => caller,
-        Err(answer) => return answer,
+        Err(answer) => return *answer,
     };
     let Ok(request) = busbar_contract::json::parse::<DelegateRequest>(caller.snapshot.body())
     else {
@@ -210,7 +221,7 @@ pub(crate) async fn revoke(
     let app = handle.load();
     let caller = match caller(&app, &req) {
         Ok(caller) => caller,
-        Err(answer) => return answer,
+        Err(answer) => return *answer,
     };
     let Some(id) = req
         .uri()
