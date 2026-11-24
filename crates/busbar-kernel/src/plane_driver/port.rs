@@ -841,9 +841,11 @@ impl PortDriver {
                 deadline,
             },
         );
-        futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(session))
-            .await
-            .map_err(|_| ServeError::Cancelled)?
+        Box::pin(futures::FutureExt::catch_unwind(
+            std::panic::AssertUnwindSafe(session),
+        ))
+        .await
+        .map_err(|_| ServeError::Cancelled)?
     }
 
     /// Render a core refusal in this exact admitted route's wire format without opening a unit.
@@ -1294,7 +1296,7 @@ impl PortSeat {
             .clone()
             .ok_or(LineRefused::NoLineRoute)?;
         let seated = self.seated();
-        line_session(
+        Box::pin(line_session(
             &seated,
             &route,
             Err(refusal),
@@ -1303,7 +1305,7 @@ impl PortSeat {
             request_id,
             &line.bytes,
             |_: Vec<u8>| async {},
-        )
+        ))
         .await
     }
 
@@ -1334,14 +1336,14 @@ impl PortSeat {
         }
         let reference = work.reference();
         let seated = self.seated();
-        recover_session(
+        Box::pin(recover_session(
             &seated,
             &route,
             &reference,
             subject,
             work.target(),
             request_id,
-        )
+        ))
         .await
         .map_err(RecoverRefused::Session)
     }
@@ -1399,14 +1401,14 @@ where
     let sink = Arc::new(LineAnswer::new(ready));
     effects.client = Some(Arc::clone(&sink) as Arc<dyn ClientSink>);
     let session = async {
-        let served = drive_session(
+        let served = Box::pin(drive_session(
             &seated.driving(&effects),
             route.route,
             &req,
             line,
             principal,
             None,
-        )
+        ))
         .await;
         // The session ended: a line not yet answered at an END is no longer waited for.
         let owed = sink.close();
@@ -1460,14 +1462,14 @@ async fn recover_session(
     let effects = seated.effects();
     let identity = busbar_ports::auth::Identity::of_subject(subject);
     let req = recovery_request(route, work, identity.identity_records(), target, request_id);
-    drive_session(
+    Box::pin(drive_session(
         &seated.driving(&effects),
         route.route,
         &req,
         &[],
         Some(subject),
         None,
-    )
+    ))
     .await
     .map(|_| ())
 }
@@ -2144,7 +2146,7 @@ async fn serve_session(
             Err(error) => Err(ServeError::Session(error)),
         };
     }
-    drive_session(
+    Box::pin(drive_session(
         &Driving {
             port,
             spans,
@@ -2160,7 +2162,7 @@ async fn serve_session(
         &http.body,
         principal.as_ref().map(Subject::as_str),
         unit.as_ref(),
-    )
+    ))
     .await
 }
 
@@ -2299,7 +2301,7 @@ async fn drive_session(
                 };
                 upstream.walk(facts, run).instrument(forward.clone()).await
             }
-            None => run.alone().instrument(forward.clone()).await,
+            None => Box::pin(run.alone().instrument(forward.clone())).await,
         }
     };
     if !forward.is_disabled() {
@@ -2402,7 +2404,7 @@ async fn drive_session(
             on,
             req.request_id,
             unit_key,
-            ending,
+            &ending,
             &served,
         );
     }
@@ -2468,7 +2470,7 @@ fn summarize(
     on: &Driving<'_>,
     request_id: u64,
     unit: Option<busbar_contract::UnitKey>,
-    ending: SessionEnding,
+    ending: &SessionEnding,
     served: &Result<Served, ServeError>,
 ) {
     use super::timing::Reason;
@@ -3160,9 +3162,11 @@ mod forward_span {
         assert!(seen.0.lock().unwrap().is_empty());
     }
 
+    type SummaryLog = Vec<(Option<String>, Fields)>;
+
     /// Every `busbar::request` event: the name of the span it was emitted in, and its fields.
     #[derive(Clone, Default)]
-    struct Summaries(Arc<Mutex<Vec<(Option<String>, Fields)>>>);
+    struct Summaries(Arc<Mutex<SummaryLog>>);
 
     impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> tracing_subscriber::Layer<S> for Summaries {
         fn on_event(

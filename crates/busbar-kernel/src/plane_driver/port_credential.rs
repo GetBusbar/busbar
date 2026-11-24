@@ -8,7 +8,6 @@ use busbar_plugin_abi::need::{credential, need_status as status};
 use busbar_plugin_abi::records::Reply;
 use busbar_ports::codec::plane::credential_answer;
 use busbar_ports::plane::PlanePort;
-use zeroize::Zeroize;
 
 use super::port_intents::{Intent, Lent};
 use crate::auth::native_data::NativeDataPending;
@@ -117,7 +116,7 @@ pub(super) async fn answers(
         };
         let reply = reply.get_or_insert_with(Reply::new);
         let written = match result {
-            Ok(Some(mut minted)) => {
+            Ok(Some(minted)) => {
                 let written = credential_answer(
                     reply,
                     *check,
@@ -125,7 +124,8 @@ pub(super) async fn answers(
                     minted.exp,
                     Some((minted.id.as_str(), minted.token.as_str())),
                 );
-                minted.token.zeroize();
+                // The token is wiped as it drops (`SecureString`), the moment its answer is written.
+                drop(minted);
                 written
             }
             Ok(None) => credential_answer(reply, *check, status::OK, 0, None),
