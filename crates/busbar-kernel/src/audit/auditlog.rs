@@ -1782,7 +1782,13 @@ impl PendingAuditQueue {
 
     /// Move held originals into the bound while they fit, oldest first.
     fn refill(&self, q: &mut PendingAuditRows) {
-        while q.held.front().is_some_and(|p| self.fits(q, p.class)) {
+        loop {
+            let Some(class) = q.held.front().map(|p| p.class) else {
+                break;
+            };
+            if !self.fits(q, class) {
+                break;
+            }
             let Some(p) = q.held.pop_front() else { break };
             q.held_bytes = q.held_bytes.saturating_sub(p.suffix.len());
             Self::admit(q, p);
