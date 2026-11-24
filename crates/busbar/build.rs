@@ -152,9 +152,16 @@ fn main() {
         "cargo:rustc-env=BUSBAR_LINKED_PLUGINS={}",
         linked_plugins.join(" ")
     );
+    let features = declared_features(&manifest);
+    let dependencies = required_deps(&manifest);
+    let required_rows: Vec<_> = metadata_map(&manifest, "package.metadata.busbar.linked")
+        .into_iter()
+        .filter(|(key, package)| !features.contains(key) && dependencies.contains(package))
+        .map(|(key, _)| key)
+        .collect();
     let enabled = |feature: &str| {
         let var = format!("CARGO_FEATURE_{}", feature.to_uppercase().replace('-', "_"));
-        always_on.iter().any(|k| k == feature) || env::var_os(var).is_some()
+        always_on.iter().chain(&required_rows).any(|k| k == feature) || env::var_os(var).is_some()
     };
     // An always-on row's former cargo feature reads as on (691cb5d50f: "every cfg(feature) naming
     // them ... is resolved as if on"): the plugin-owned test sources this package mounts through its
@@ -263,20 +270,19 @@ fn admin_openapi_source(manifest: &str) -> String {
     let here = std::path::PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let path = here.join(&document);
     println!("cargo:rerun-if-changed={}", path.display());
-    let json = std::fs::read(&path).unwrap_or_else(|e| {
+    let mut document = std::fs::File::open(&path).unwrap_or_else(|e| {
         panic!(
             "Cargo.toml: the admin-openapi document {}: {e}",
             path.display()
         )
     });
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-    std::io::Write::write_all(&mut gz, &json).expect("gzip the admin API document");
-    let gz = gz
-        .finish()
-        .expect("finish the gzip of the admin API document");
     let at = std::path::PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"))
         .join("admin_openapi.json.gz");
-    std::fs::write(&at, gz).expect("write admin_openapi.json.gz into OUT_DIR");
+    let compressed = std::fs::File::create(&at).expect("create admin_openapi.json.gz in OUT_DIR");
+    let mut gz = flate2::write::GzEncoder::new(compressed, flate2::Compression::best());
+    std::io::copy(&mut document, &mut gz).expect("gzip the admin API document");
+    gz.finish()
+        .expect("finish the gzip of the admin API document");
     let at = at.to_str().expect("an OUT_DIR path is UTF-8");
     out.push_str(&format!(
         "pub(crate) static ADMIN_OPENAPI_GZ: Option<&[u8]> = Some(include_bytes!({at:?}));\n"

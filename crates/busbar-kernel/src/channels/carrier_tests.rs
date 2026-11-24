@@ -915,3 +915,33 @@ async fn a_held_request_streams_in_and_takes_no_writes() {
         "a held GET has nothing to write to"
     );
 }
+
+#[tokio::test]
+async fn sequential_held_requests_reuse_channel_capacity() {
+    let up = Arc::new(upstream(300));
+    let mut f = fixture(up.clone()).await;
+    let mut previous = 0;
+    for n in 0..66 {
+        let key = if n == 65 {
+            "held-0".to_owned()
+        } else {
+            format!("held-{n}")
+        };
+        let mut request = req(&f.budget, &f.authority, n + 1, &key, 0);
+        request.carrier = core_carrier::HTTP;
+        let attached = attach(&f, &up, request).await.unwrap();
+        assert!(attached.generation > previous);
+        previous = attached.generation;
+        let remote = f.remotes.recv().await.unwrap();
+        let ended = remote.gone.clone();
+        drop(remote);
+        drop(attached);
+        timeout(WAIT, async {
+            while !ended.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+}

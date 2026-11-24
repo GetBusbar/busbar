@@ -15,6 +15,7 @@
 //!
 //! Run on the EC2 bench shape; the output is published with the MR.
 
+use busbar_plugin_bench::percentiles;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -134,12 +135,6 @@ fn record_calls(samples: &mut Vec<u64>, calls: usize, mut call: impl FnMut()) {
 
 fn nanos(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
-}
-
-fn percentiles(mut samples: Vec<u64>) -> (u64, u64) {
-    samples.sort();
-    let at = |q: u128| samples[(samples.len() as u128 * q / 100) as usize];
-    (at(50), at(99))
 }
 
 fn report(name: &str, samples: Vec<u64>) {

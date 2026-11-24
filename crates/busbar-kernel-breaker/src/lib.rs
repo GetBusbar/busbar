@@ -413,6 +413,22 @@ impl BreakerUnit {
         )
     }
 
+    /// Read the counts and worst state for a stats row in one traversal of the destination.
+    pub fn lifetime_state(&self, destination: DestinationId) -> Option<(u64, u64, CellState)> {
+        let read = self.read();
+        let d = read.get(&destination)?;
+        Some(d.default.iter().chain(d.member_sets.values()).fold(
+            (d.ok.load(Ordering::Relaxed), 0u64, CellState::Closed),
+            |(ok, err, state), cell| {
+                (
+                    ok.saturating_add(cell.ok_count()),
+                    err.saturating_add(cell.err_count()),
+                    state.worse(cell.state()),
+                )
+            },
+        ))
+    }
+
     /// Release the cells and counters of a destination whose owner retired its final binding.
     /// The owner must serialize retirement with ID allocation and never reassign this ID.
     pub fn retire_destination(&self, destination: DestinationId) {

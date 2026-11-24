@@ -57,14 +57,6 @@ fn malformed_late_attempt_record_reaches_no_callback() {
         },
     )
     .unwrap();
-    wire::write_attempt_end(
-        &mut reply,
-        wire::AttemptEnd {
-            attempt: 1,
-            completeness: Completeness::Complete,
-        },
-    )
-    .unwrap();
     reply.put(t::ATTEMPT_USAGE_END, b"broken").unwrap();
     let mut callbacks = 0;
     assert!(decode_answer(

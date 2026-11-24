@@ -1037,8 +1037,7 @@ pub struct PluginView {
     /// and expected_archive_sha256 to inspect the exact disk bytes, not an older loaded generation.
     /// A malformed legacy schema keeps a URL and reports schema_error. Absent when no schema
     /// is published, or the archive cannot be read within the admission cap (an unavailable error).
-    /// Linked rows use their registered name and do not need a backing file. Cached linked
-    /// plane/transport URLs specify source=linked_statement to avoid archive/name shadowing.
+    /// Linked rows use their registered name in the current registry and need no backing file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema_url: Option<String>,
     /// Configuration ownership and declaration availability; no plugin settings values.

@@ -340,11 +340,13 @@ impl RetainedBreaker {
             destinations
                 .iter()
                 .fold((0, 0, CellState::Closed), |(ok, err, state), &at| {
-                    let (o, e) = self.unit.lifetime(at).unwrap_or_default();
+                    let Some((o, e, held)) = self.unit.lifetime_state(at) else {
+                        return (ok, err, state);
+                    };
                     (
                         ok.saturating_add(o),
                         err.saturating_add(e),
-                        self.unit.state(at).map_or(state, |held| state.worse(held)),
+                        state.worse(held),
                     )
                 }),
         )

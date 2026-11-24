@@ -942,3 +942,11 @@ fn idle_expiry_tls_mode_mismatch_and_overlap_are_closed() {
         server.abort();
     });
 }
+
+#[test]
+fn explicit_finish_error_is_not_replaced_by_a_drop_panic() {
+    let sockets = SocketTargets::new(limits()).expect("limits");
+    sockets.expect_failure("expected-but-absent", 1);
+    assert!(sockets.finish().is_err());
+    drop(sockets);
+}

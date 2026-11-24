@@ -21,7 +21,7 @@ use crate::host_side::out_bufs::HostOut;
 use crate::records::{FactRec, FailRec, MetricObs, RecErr, RecHead, Records, U32Rec, tag};
 use crate::types::Status;
 
-/// Where a validated answer's parts lie in its bytes (offsets, so an `OwnedAnswer` re-borrows them in O(1)).
+/// Where a validated answer's parts lie in its bytes (offsets let an `OwnedAnswer` re-borrow without walking the records again).
 #[derive(Clone, Copy, Debug, Default)]
 struct Layout {
     /// OK: where the records start (after a leading TOKEN). REFUSED/FAILED: the end (no records).

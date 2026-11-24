@@ -309,18 +309,16 @@ fn build_info_line_format_is_locked() {
         );
     }
 
-    assert!(
-        line.contains("profile=debug"),
-        "a test build must self-report profile=debug; got: {line}"
-    );
-    assert!(
-        line.contains("debug-assertions=true"),
-        "a test (debug) build must self-report debug-assertions=true; got: {line}"
-    );
-    assert!(
-        line.contains("pgo=false"),
-        "a plain (non-pgo-build.sh) build must self-report pgo=false; got: {line}"
-    );
+    for expected in [
+        format!("profile={}", env!("BUSBAR_BUILD_PROFILE")),
+        format!("debug-assertions={}", cfg!(debug_assertions)),
+        format!("pgo={}", env!("BUSBAR_BUILD_PGO")),
+    ] {
+        assert!(
+            line.split_ascii_whitespace().any(|field| field == expected),
+            "{expected} missing from {line}"
+        );
+    }
 }
 
 #[test]

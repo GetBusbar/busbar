@@ -81,8 +81,8 @@ pub(crate) async fn list_hooks(
     let version = current.config_version;
     let service = AdminService::new(current.clone());
     let mut listed = cursor::paged(service.list_hooks().await, &w, "hooks", |h| h.name.clone());
+    let status = include.contains(&"status");
     if let Ok(page) = listed.as_mut() {
-        let status = include.contains(&"status");
         let health = include.contains(&"health");
         let families = if status {
             busbar_kernel::export::hook_families(&current)
@@ -106,7 +106,12 @@ pub(crate) async fn list_hooks(
             }
         }
     }
-    with_config_etag(respond_exact(StatusCode::OK, listed), version)
+    let response = respond_exact(StatusCode::OK, listed);
+    if status {
+        response
+    } else {
+        with_config_etag(response, version)
+    }
 }
 
 /// A `GET /hooks/{name}/status` body as the `status` member of a `GET /hooks?include=status` row:
@@ -148,7 +153,8 @@ pub(crate) async fn list_groups(
     let mut listed = cursor::paged(service.list_groups().await, &w, "groups", |g| {
         g.name.clone()
     });
-    if let (Ok(page), true) = (listed.as_mut(), include.contains(&"usage")) {
+    let usage = include.contains(&"usage");
+    if let (Ok(page), true) = (listed.as_mut(), usage) {
         for row in &mut page.items {
             row.usage = match service.get_group_usage(&row.name).await {
                 Ok(view) => Some(view),
@@ -156,7 +162,12 @@ pub(crate) async fn list_groups(
             };
         }
     }
-    with_config_etag(respond(StatusCode::OK, listed), version)
+    let response = respond(StatusCode::OK, listed);
+    if usage {
+        response
+    } else {
+        with_config_etag(response, version)
+    }
 }
 
 pub(crate) async fn get_group(
@@ -4136,7 +4147,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
         ap("/plugins/{file}/schema"),
         json!({
             "get": {
-                "summary": "The plugin settings JSON Schema for every kind. source=installed_archive reads the named disk artifact, optionally fenced by expected_archive_sha256; it never substitutes a loaded generation. source=linked_statement reads a linked plane/transport declaration cached during startup. Without source, resolve the loaded module by name or alias, then the linked declaration cache. Canonical Statement first, legacy manifest field only when the Statement carries no schema. Dropped plugins are read from the signed manifest without opening the library; linked plugins publish their Statement. `hook` plugins keep the live describe-proxy behavior when describe answers (source: describe); a loaded hook whose describe answers null falls back server-side to the manifest baseline (source: manifest)",
+                "summary": "Read the settings JSON Schema for a module or configured hook from the current registry. An installed_archive lookup reads the named disk artifact and accepts an optional expected_archive_sha256 fence. The linked_statement selector returns 404.",
                 "security": [{"bearerAuth": []}],
                 "parameters": [{
                     "name": "file", "in": "path", "required": true,
@@ -4144,14 +4155,14 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                 }, {
                     "name": "source", "in": "query", "required": false,
                     "schema": {"type": "string", "enum": ["installed_archive", "linked_statement"]},
-                    "description": "Read a named disk archive, or a linked plane/transport declaration cached during startup. Without source, resolve the current registry then the linked declaration cache."
+                    "description": "Use installed_archive to read a named disk archive. Omit source for a current-registry lookup. The linked_statement selector returns 404."
                 }, {
                     "name": "expected_archive_sha256", "in": "query", "required": false,
                     "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-                    "description": "Optional complete archive digest fence; requires source=installed_archive. Changed or missing archive returns409; never falls back to an old loaded schema."
+                    "description": "Optional complete archive digest fence. Requires source=installed_archive. Changed or missing guarded archives return 409."
                 }],
                 RESPONSES_KEY: {
-                    "200": {"description": "`{name, schema, schema_error, trust, source}`: `schema` null (with `schema_error` null) when the manifest carries none; a manifest that SET `settings_schema` but failed to parse instead reports `schema_error` (never collapsed into the same null as \"no schema\"). `trust` is `trusted|unverified|rejected` (the catalog vocabulary). `source` is `describe` (a loaded hook answered live) or `statement` (linked plugin) or `manifest` (signed Statement or legacy manifest field)"},
+                    "200": {"description": "Plugin settings schema and source metadata. trust is a PluginTrustView object. schema and schema_error are null when no schema is declared. Malformed legacy schema text sets schema_error."},
                 }
             }
         }),
@@ -4338,14 +4349,14 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
         ap("/hooks/{name}/schema"),
         json!({
             "get": {
-                "summary": "The hook's self-described settings JSON Schema (describe proxy)",
+                "summary": "Settings JSON Schema from the configured hook's plugin registry entry",
                 "security": [{"bearerAuth": []}],
                 "parameters": [{
                     "name": "name", "in": "path", "required": true,
                     "schema": {"type": "string"}
                 }],
                 RESPONSES_KEY: {
-                    "200": {"description": "`{name, schema}` (`schema` null when the hook doesn't answer describe)"},
+                    "200": {"description": "`{name, schema}` with a null schema when the registry has no usable declaration."},
                 }
             }
         }),
@@ -4354,14 +4365,14 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
         ap("/hooks/{name}/status"),
         json!({
             "get": {
-                "summary": "The hook's OBSERVED state, live-queried: running settings + version (vs busbar's desired copy, with a drift verdict) and self-reported metrics. reported=null when the hook doesn't answer (fail-open)",
+                "summary": "The hook's desired settings metadata and recorded metrics. Running settings and drift are unavailable.",
                 "security": [{"bearerAuth": []}],
                 "parameters": [{
                     "name": "name", "in": "path", "required": true,
                     "schema": {"type": "string"}
                 }],
                 RESPONSES_KEY: {
-                    "200": {"description": "`{name, desired, reported, drift, metrics, as_of, source}`"},
+                    "200": {"description": "`{name, desired, reported, drift, drift_keys, metrics, as_of, source, note}`. reported and drift are null. drift_keys is empty."},
                 }
             }
         }),

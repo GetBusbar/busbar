@@ -1595,36 +1595,23 @@ pub(crate) async fn view(
             )));
         }
     };
-    let rows: Vec<(String, Value)> = items
+    let rows = items
         .iter()
         .map(|item| views::row(&descriptor, item))
         .filter(|row| views::matches(row, &filters))
-        .enumerate()
-        .map(|(at, row)| {
-            (
-                super::cursor::numeric_key(u64::try_from(at).unwrap_or(u64::MAX)),
-                row,
-            )
-        })
         .collect();
-    let paged = super::cursor::keyset(rows, &w, &op, &filter, |(key, _)| key.clone(), false);
     let fields = descriptor
         .served
         .get("fields")
         .cloned()
         .unwrap_or_else(|| Value::from(Vec::<Value>::new()));
+    let paged = match view_page(&fields, rows, &w, &op, &filter) {
+        Ok(page) => page,
+        Err(response) => return *response,
+    };
     let mut body = Map::new();
     body.insert("fields", fields);
-    body.insert(
-        "rows",
-        Value::from(
-            paged
-                .items
-                .into_iter()
-                .map(|(_, row)| row)
-                .collect::<Vec<_>>(),
-        ),
-    );
+    body.insert("rows", Value::from(paged.items));
     body.insert(
         "next_cursor",
         paged
@@ -1633,6 +1620,54 @@ pub(crate) async fn view(
     );
     body.insert("as_of", Value::from(now_secs().saturating_mul(1000)));
     send(&Value::from(body), None)
+}
+
+/// Page the ordered wire rows of one view. A descriptor's `id` fields are filterable,
+/// but it does not promise a unique, stable key for each row.
+fn view_page(
+    fields: &Value,
+    rows: Vec<Value>,
+    window: &super::cursor::Window,
+    op: &str,
+    filter: &str,
+) -> Result<crate::v1::contract::Page<Value>, Box<Response>> {
+    use crate::v1::contract::Page;
+
+    if window.after.is_none() && rows.len() <= window.limit {
+        return Ok(Page::single(rows));
+    }
+
+    let bytes = busbar_contract::json::to_vec(&(fields, &rows))
+        .map_err(|_| Box::new(err_json(&AdminError::Internal)))?;
+    let snapshot = busbar_contract::redacted::sha256_hex(&bytes);
+    let encode = |offset| super::cursor::encode(op, filter, &format!("s1:{snapshot}:{offset}"));
+    let offset = match &window.after {
+        None => 0,
+        Some(key) => {
+            let offset = key
+                .strip_prefix("s1:")
+                .and_then(|key| key.split_once(':'))
+                .filter(|(digest, _)| *digest == snapshot.as_str())
+                .and_then(|(_, offset)| offset.parse::<usize>().ok())
+                .filter(|offset| *offset <= rows.len());
+            let Some(offset) = offset else {
+                return Err(Box::new(busbar_kernel::admin::gate::admin_error_envelope_with(
+                    410,
+                    "invalid_request",
+                    Some("cursor_expired"),
+                    "the view changed or this cursor predates snapshot pagination; restart the view",
+                    &busbar_contract::json::json!({ "oldest_available": encode(0) }),
+                )));
+            };
+            offset
+        }
+    };
+    let end = offset.saturating_add(window.limit);
+    let next_cursor = (end < rows.len()).then(|| encode(end));
+    Ok(Page {
+        items: rows.into_iter().skip(offset).take(window.limit).collect(),
+        next_cursor,
+    })
 }
 
 /// The documented shapes of the four discovery reads (the generated OpenAPI document).

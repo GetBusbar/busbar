@@ -2586,6 +2586,7 @@ pub fn cells(text: &str) -> Result<Vec<Cell>, SpecError> {
         "caller", "upstream", "op", "mode", "case", "expect", "refusal", "audit",
     ];
     let mut out: Vec<Cell> = Vec::new();
+    let mut seen = std::collections::HashMap::new();
     for (line, c) in tsv_rows(FILE, text, &header)? {
         let mode = match c[3] {
             "whole" => Mode::Whole,
@@ -2645,16 +2646,16 @@ pub fn cells(text: &str) -> Result<Vec<Cell>, SpecError> {
             case: name_column(FILE, line, "case", c[4])?,
             expect,
         };
-        if let Some(twin) = out.iter().find(|o| {
-            o.caller == cell.caller
-                && o.upstream == cell.upstream
-                && o.op == cell.op
-                && o.mode == cell.mode
-                && o.case == cell.case
-        }) {
+        let key = (
+            cell.caller.clone(),
+            cell.upstream.clone(),
+            cell.op.clone(),
+            cell.mode.word(),
+            cell.case.clone(),
+        );
+        if let Some(line_of_twin) = seen.insert(key, cell.line) {
             return Err(SpecError::new(format!(
-                "{FILE}:{line}: the cell of line {} again",
-                twin.line
+                "{FILE}:{line}: the cell of line {line_of_twin} again"
             )));
         }
         out.push(cell);
@@ -3011,7 +3012,20 @@ fn load_case(dir: &Path, root: Option<&Path>, id: &str) -> Result<Case, SpecErro
                 dropped.doc
             ))
         })?;
-        let doc = read_text(&root.join(&dropped.doc))?;
+        let canonical_root = root
+            .canonicalize()
+            .map_err(|error| SpecError::new(error.to_string()))?;
+        let path = root
+            .join(&dropped.doc)
+            .canonicalize()
+            .map_err(|error| SpecError::new(format!("{}: {error}", dropped.doc)))?;
+        if !path.starts_with(&canonical_root) {
+            return Err(SpecError::new(format!(
+                "{}: dropped documentation is outside the plane repository",
+                dropped.doc
+            )));
+        }
+        let doc = read_text(&path)?;
         named_line(&dropped.doc, &doc, &dropped.says)?;
     }
     Ok(read)
@@ -3095,6 +3109,10 @@ impl Table {
             for id in required {
                 if !cases.contains_key(&id) {
                     let prerequisite = load_case(dir, root.as_deref(), &id)?;
+                    cases.insert(id.clone(), prerequisite);
+                    pending.push(id.clone());
+                }
+                if let Some(prerequisite) = cases.get(&id) {
                     if prerequisite
                         .caller
                         .values()
@@ -3102,8 +3120,6 @@ impl Table {
                     {
                         return Err(SpecError::new(format!("{id}: prerequisites cannot nest")));
                     }
-                    cases.insert(id.clone(), prerequisite);
-                    pending.push(id);
                 }
             }
         }
@@ -3723,5 +3739,87 @@ mod tests {
             "facts":[],"dropped":[{"fact":"x","caller":"a","upstream":"b","doc":"d","says":"s","audit":"a.b"}],
             "units":{}}"#;
         assert!(case("c1.json", dropped_unknown.as_bytes()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod table_regressions {
+    use super::*;
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "busbar-spec-regression-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&path).expect("unique fixture directory");
+            let fixture = Self(path);
+            let table = fixture.table();
+            std::fs::create_dir_all(table.join("cases")).expect("fixture cases");
+            std::fs::write(fixture.0.join("plane/Cargo.toml"), "[workspace]\n").expect("workspace");
+            std::fs::write(
+                table.join("shapes.tsv"),
+                "protocol\top\tkind\tdocument\tsha256\treader\tpointer\n",
+            )
+            .expect("empty shapes");
+            std::fs::write(table.join("deploy.yaml"), "{}").expect("deploy");
+            fixture
+        }
+        fn table(&self) -> PathBuf {
+            self.0.join("plane/tests/vendor_spec/table")
+        }
+        fn cases(&self, rows: &str) {
+            std::fs::write(
+                self.table().join("cells.tsv"),
+                format!("caller\tupstream\top\tmode\tcase\texpect\trefusal\taudit\n{rows}"),
+            )
+            .expect("cells");
+        }
+        fn case(&self, id: &str, before: &str) {
+            let document = r#"{"id":"$ID","op":"generate","caller":{"a":{"whole":{}$BEFORE}},"upstream":{"b":{"whole":{}}},"facts":[],"units":{}}"#
+                .replace("$ID", id).replace("$BEFORE", before);
+            std::fs::write(
+                self.table().join("cases").join(format!("{id}.json")),
+                document,
+            )
+            .expect("case");
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    #[test]
+    fn preloaded_prerequisite_still_cannot_have_its_own_prerequisite() {
+        let fixture = Fixture::new();
+        fixture.cases(
+            "a\tb\tgenerate\twhole\tc1\tserved\t-\t-\na\tb\tgenerate\twhole\tc2\tserved\t-\t-\n",
+        );
+        fixture.case("c1", r#", "before":[{"case":"c2"}]"#);
+        fixture.case("c2", r#", "before":[{"case":"c3"}]"#);
+        fixture.case("c3", "");
+        let error = Table::load(&fixture.table())
+            .err()
+            .expect("nested preloaded case refused");
+        assert!(error.why().contains("prerequisites cannot nest"), "{error}");
+    }
+    #[test]
+    fn dropped_document_must_stay_inside_the_plane_repository() {
+        let fixture = Fixture::new();
+        fixture.cases("a\tb\tgenerate\twhole\tc1\tserved\t-\t-\n");
+        std::fs::write(fixture.0.join("outside.md"), "the stated limitation\n")
+            .expect("outside fixture doc");
+        let case = r#"{"id":"c1","op":"generate","caller":{"a":{"whole":{}}},"upstream":{"b":{"whole":{}}},"facts":[{"id":"x","on":"request","at":{"a":"/body/x"}}],"dropped":[{"fact":"x","caller":"a","upstream":"b","doc":"../outside.md","says":"the stated limitation","audit":"fixture.dropped"}],"units":{}}"#;
+        std::fs::write(fixture.table().join("cases/c1.json"), case).expect("case");
+        let error = Table::load(&fixture.table())
+            .err()
+            .expect("outside documentation refused");
+        assert!(
+            error.why().contains("outside the plane repository"),
+            "{error}"
+        );
     }
 }
