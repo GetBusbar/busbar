@@ -14,7 +14,7 @@ RETIRED. Nothing emits this code. It reported an approval redemption refused bec
 
 ## How to fix it
 
-Nothing emits this code. A one-time approval is redeemed through the host's records.claim service.
+Nothing emits this code.
 
 ---
 

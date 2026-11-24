@@ -312,96 +312,6 @@ fn a_queued_tombstone_hides_the_stored_record_from_get_and_list() {
 }
 
 #[test]
-fn a_claim_is_won_once_and_taken_after_until_it_lapses() {
-    let r = rig();
-    let me = caller("inst");
-    let claim = |who: &Caller| run(|l| r.s.records_claim(who, "approval", b"nonce", 2_000, l));
-    assert_eq!(claim(&me).value, svc::CLAIM_WON);
-    assert_eq!(claim(&me).value, svc::CLAIM_TAKEN);
-
-    r.s.admit_sync(
-        "other",
-        InstanceFacts {
-            record_kinds: vec![KIND],
-            ..InstanceFacts::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(claim(&caller("other")).value, svc::CLAIM_WON);
-    r.clock.fetch_add(3_000, Ordering::SeqCst);
-    let until = r.clock.load(Ordering::SeqCst) / 1_000;
-    r.backend.now.store(until + 1, Ordering::SeqCst);
-    assert_eq!(claim(&me).value, svc::CLAIM_WON);
-}
-
-#[test]
-fn a_claim_spends_the_minted_digest_never_the_callers_key() {
-    let t = claim_token("inst", "approval", b"nonce");
-    assert_eq!(t.len(), 64);
-    assert!(!t.contains("nonce"));
-    assert_ne!(t, claim_token("other", "approval", b"nonce"));
-    assert_ne!(t, claim_token("inst", "approvaln", b"once"));
-}
-
-#[test]
-fn a_claim_with_no_time_to_live_or_an_expiry_past_the_clock_is_refused() {
-    let r = rig();
-    let me = caller("inst");
-    let s = run(|l| r.s.records_claim(&me, "approval", b"k", 0, l));
-    assert_eq!((s.outcome, s.error), (Outcome::Refused, NO_TTL));
-    let s = run(|l| r.s.records_claim(&me, "approval", b"k", u64::MAX, l));
-    assert_eq!((s.outcome, s.error), (Outcome::Refused, EXPIRY_OVERFLOW));
-}
-
-#[test]
-fn records_are_refused_on_a_host_with_no_store() {
-    let s = KernelServices::new();
-    s.admit_sync(
-        "inst",
-        InstanceFacts {
-            record_kinds: vec![KIND],
-            ..InstanceFacts::default()
-        },
-    )
-    .unwrap();
-    let a = run(|l| s.records_claim(&caller("inst"), "approval", b"k", 1, l));
-    assert_eq!((a.outcome, a.error), (Outcome::Refused, NO_STORE));
-}
-
-#[test]
-fn only_a_well_formed_claim_on_a_host_with_no_store_is_unserved_never_a_misconfigured_one() {
-    let s = KernelServices::new();
-    s.admit_sync(
-        "inst",
-        InstanceFacts {
-            record_kinds: vec![KIND],
-            ..InstanceFacts::default()
-        },
-    )
-    .unwrap();
-    let a = run(|l| s.records_claim(&caller("inst"), "approval", b"k", 1, l));
-    assert_eq!(
-        (a.outcome, a.value, a.error),
-        (Outcome::Refused, svc::REFUSED_UNSERVED, NO_STORE),
-        "no store bound: the host keeps no claim ledger, so the claim is unserved"
-    );
-    for (who, kind, ttl_ms, why) in [
-        ("stranger", "approval", 1, NOT_ADMITTED),
-        ("inst", "other", 1, NOT_A_KIND),
-        ("inst", "approval", 0, NO_TTL),
-        ("inst", "approval", u64::MAX, EXPIRY_OVERFLOW),
-    ] {
-        let a = run(|l| s.records_claim(&caller(who), kind, b"k", ttl_ms, l));
-        assert_eq!((a.outcome, a.error), (Outcome::Refused, why));
-        assert_ne!(
-            a.value,
-            svc::REFUSED_UNSERVED,
-            "a misconfigured claim ({why}) is refused, never unserved, even with no store bound"
-        );
-    }
-}
-
-#[test]
 fn sign_signs_under_the_declared_domain_with_the_prefixed_key_id() {
     let r = rig();
     let s = r.s.sign(&caller("inst"), b"data");
@@ -781,13 +691,9 @@ fn another_instance_declaring_the_same_kind_never_reaches_the_records_of_this_on
         assert!(run(|l| r.s.records_list(&who, everything.clone(), l))
             .spans
             .is_empty());
-        let won = run(|l| r.s.records_claim(&who, "approval", b"k", 1_000, l));
-        assert_eq!(won.value, svc::CLAIM_WON);
     }
 
     let me = caller("inst");
-    let won = run(|l| r.s.records_claim(&me, "approval", b"k", 1_000, l));
-    assert_eq!(won.value, svc::CLAIM_WON);
     assert_eq!(
         run(|l| r.s.records_get(&me, "approval", b"k", l)).bytes,
         b"mine"
@@ -1546,20 +1452,6 @@ fn the_tick_restarts_a_flush_the_pool_did_not_run() {
     assert_eq!(*got.lock().unwrap(), vec![Ok(())]);
 }
 
-#[test]
-fn a_claim_is_durable_when_it_answers_whatever_happens_to_the_overlay() {
-    let r = rig();
-    let me = caller("inst");
-    let claim = |s: &KernelServices| run(|l| s.records_claim(&me, "approval", b"nonce", 60_000, l));
-    assert_eq!(claim(&r.s).value, svc::CLAIM_WON);
-
-    let c = Arc::clone(&r.clock);
-    let fresh = writer(&r.store, Arc::new(Inline))
-        .with_wall_clock(Arc::new(move || c.load(Ordering::SeqCst)));
-    assert_eq!(fresh.pending().queued(), 0);
-    assert_eq!(claim(&fresh).value, svc::CLAIM_TAKEN);
-}
-
 use crate::host_units::UnitRecord;
 use busbar_contract::records::{ScopeRef, VirtualKey};
 
@@ -2123,27 +2015,6 @@ async fn an_admit_parked_in_the_store_never_stalls_another_instances_host_servic
     admission.await.unwrap().unwrap();
 }
 
-#[test]
-fn a_replayed_approval_is_refused_through_records_claim() {
-    let r = rig();
-    let me = caller("inst");
-    let redeem = || {
-        run(|l| {
-            r.s.records_claim(&me, "approval", b"approval-nonce", 60_000, l)
-        })
-    };
-    assert_eq!(
-        redeem().value,
-        svc::CLAIM_WON,
-        "the first redemption is the one that counts"
-    );
-    assert_eq!(
-        redeem().value,
-        svc::CLAIM_TAKEN,
-        "the same approval presented again is refused"
-    );
-}
-
 #[tokio::test]
 async fn a_trust_decision_the_store_refused_never_takes_effect() {
     use trust_ordering_tests::native::*;
@@ -2368,27 +2239,6 @@ async fn an_instance_whose_trust_records_cannot_be_read_is_not_admitted() {
         .node
         .facts(&Caller::for_test("unread".into(), (caller()).kind()))
         .is_none());
-}
-
-#[test]
-fn record_claim_replay_uses_store_time_when_the_host_clock_runs_ahead() {
-    const CLAIM_TTL_MS: u64 = 2_000;
-    const HOST_SKEW_MS: u64 = 3_000;
-    let r = rig();
-    let me = caller("inst");
-    let claim = || {
-        run(|l| {
-            r.s.records_claim(&me, "approval", b"clock-skew", CLAIM_TTL_MS, l)
-        })
-    };
-    assert_eq!(claim().value, svc::CLAIM_WON);
-
-    r.clock.fetch_add(HOST_SKEW_MS, Ordering::SeqCst);
-    assert_eq!(claim().value, svc::CLAIM_TAKEN);
-
-    let until = r.clock.load(Ordering::SeqCst) / 1_000;
-    r.backend.now.store(until + 1, Ordering::SeqCst);
-    assert_eq!(claim().value, svc::CLAIM_WON);
 }
 
 #[tokio::test]
