@@ -2149,6 +2149,19 @@ diagnostics! {
         "The settlement flusher writes finished and running governed units, and the recovery records that settle them, to the store in batches, one write per batch. The store refused a whole batch with no effect (for example a candidate above its size limit) while this writer still held its authority, so the flusher halved the batch size for the rest of that batch of up to 128 items and retried each half. Nothing is lost or written twice. The b field is the batch size it ended with. Logged at most once per batch.",
         "None if it is rare. If it repeats on every flush, the store's per-write limit is below the flusher's batch of 128 items: raise the store's candidate size limit, or expect settlement to take more round trips.";
 
+    /// A fleet cap bucket is refused for this window: its stored record is pre-release, or its unit
+    /// list cannot be read by name.
+    FLEET_CAP_BUCKET_REFUSED = 8032, Governance, Actionable, "fleet-cap-bucket-refused", "1.6.0", false,
+        "A fleet cap bucket is refused for this window (pre-release record or unreadable unit list)",
+        "A fleet cap bucket was not used for this window, so its cap is not enforced from it. Either its stored record was written by a pre-release 1.6.0 build and this release cannot read it (the same pre-release store BUSBAR-9029 describes), or the record's unit list cannot be read by name, so the bucket cannot say which units it counts. The refusal is reported once per bucket and window; no spend is dropped and none is charged twice.",
+        "For a pre-release record, follow the remedy of BUSBAR-9029: start this release on a fresh store, or start the pre-release build that wrote the store, let it settle its units and stop it gracefully, then start this release. For an unreadable unit list, inspect the named bucket in the store and repair or recreate it.";
+
+    /// A ledger total (frozen base plus every node's rows plus corrections) read below zero.
+    LEDGER_TOTAL_BELOW_ZERO = 8033, Governance, Actionable, "ledger-total-below-zero", "1.6.0", false,
+        "A ledger total read below zero",
+        "A ledger total, the frozen base plus every node's signed rows plus the corrections, was read below zero. A total is never negative when every row was written once, so a row was lost, written twice or written against the wrong bucket. The reading is reported once per bucket and window with the deficit (b is the bucket, d the amount below zero).",
+        "Find the named bucket's rows in the store and reconcile them through the audited admin correction path. If it repeats after a restart, keep the store and the log lines as evidence.";
+
     /// A writer that never retired was closed, but its shutdown.drain_incomplete record could not be queued.
     SHUTDOWN_DRAIN_INCOMPLETE_UNRECORDED = 9021, Boot, Actionable, "shutdown-drain-incomplete-unrecorded", "1.6.0", false,
         "A closed writer's shutdown.drain_incomplete record could not be queued (retried)",
