@@ -473,7 +473,7 @@ impl Fixture {
         let mut principal = crate::auth::Principal::from_id(id);
         principal.roles = vec!["eng".to_string()];
         crate::auth::ChainVerdict::Identified {
-            module: self.module.clone(),
+            module: self.module.as_str().into(),
             principal,
             resolved: None,
             signed_authority: None,

@@ -46,6 +46,7 @@ fn the_host_metric_catalogue_matches_its_golden() {
 
 const GOLDEN: &str = "\
 busbar_admission_denied_total counter [gate] - -\n\
+busbar_audit_cursor_refused_total counter [reason] - -\n\
 busbar_audit_late_rows_served_total counter [view] - -\n\
 busbar_audit_queue_refusals_total counter [class] - -\n\
 busbar_audit_stage_failures_total counter [] - -\n\
