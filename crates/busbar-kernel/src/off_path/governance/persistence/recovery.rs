@@ -2810,6 +2810,14 @@ impl RecoverySink for StoreRecovery {
     ) -> Result<RecoverySelection, RecoveryError> {
         self.adopt_at(resolution, transitions).await
     }
+    async fn adopt_verdict_selection_guarded(
+        &self,
+        resolution: &RecoveryResolution,
+        transitions: &[RecoveryEvent],
+        guards: &[Predicate],
+    ) -> Result<RecoverySelection, RecoveryError> {
+        self.adopt_at_with(resolution, transitions, guards).await
+    }
     async fn adopt_verdict(
         &self,
         resolution: &RecoveryResolution,

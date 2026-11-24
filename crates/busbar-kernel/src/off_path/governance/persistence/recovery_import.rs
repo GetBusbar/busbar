@@ -387,6 +387,9 @@ impl StoreRecovery {
                     "native selected verdict contradicts its canonical receipt",
                 ));
             }
+            // The empty proof cells a ledger-decided not_landed rests on: the adoption commits under
+            // their absence (RESOLVE-EVIDENCE), and a write that lands first fails it.
+            let mut empty_cells = Vec::new();
             let landed = match known.or(from_receipt) {
                 Some(landed) => landed,
                 // A correction keeps its receipt (removal never retires one): absent, it never
@@ -399,11 +402,14 @@ impl StoreRecovery {
                     .await
                     .map_err(unavailable)?
                 {
-                    Some(LedgerEvidence::NeverApplied) => false,
+                    Some(judged) if judged.evidence == LedgerEvidence::NeverApplied => {
+                        empty_cells = judged.empty_cells;
+                        false
+                    }
                     // Its receipt appeared after the read above; that read's guard fails the
                     // adoption and the next replay settles it landed.
-                    Some(LedgerEvidence::Applied) => true,
-                    Some(LedgerEvidence::Unknown) | None => {
+                    Some(judged) if judged.evidence == LedgerEvidence::Applied => true,
+                    Some(_) | None => {
                         // Held, not adopted: the operation stays selected under its retired owner,
                         // unresolved, in the admin recovery listing, where the resolve verb
                         // decides it under the same ledger rule. Nothing is posted.
@@ -425,6 +431,8 @@ impl StoreRecovery {
                 },
             };
             guards.push(receipt_guard);
+            let by_ledger = !empty_cells.is_empty();
+            guards.extend(empty_cells);
             let resolution = RecoveryResolution {
                 operation_id: operation,
                 body_fingerprint: event.body_fingerprint,
@@ -445,9 +453,26 @@ impl StoreRecovery {
             hash.update(self.store.info().dataset.0);
             hash.update(selection.initial.fingerprint()?);
             let provenance: [u8; 32] = hash.finalize();
-            let (descriptor, context_guard) = self
+            let lost = |reason: &str| {
+                tracing::warn!(
+                    operation = %hex::encode(operation),
+                    origin_node = tip.node,
+                    reason,
+                    "recovery adoption of a never-applied operation did not commit: a ledger cell \
+                     it read empty, or its receipt, changed before the adoption committed. Nothing \
+                     was posted; the next recovery replay judges it again"
+                );
+            };
+            let (descriptor, context_guard) = match self
                 .context_for(provenance, operation, &raw_head, &guards)
-                .await?;
+                .await
+            {
+                Err(RecoveryError::Conflict(reason)) if by_ledger => {
+                    lost(&reason);
+                    continue;
+                }
+                other => other?,
+            };
             guards.push(context_guard);
             let transitions = match event.kind {
                 RecoveryKind::Correction => {
@@ -457,8 +482,12 @@ impl StoreRecovery {
                     GovState::stage_imported_raw_verdict(event, &resolution, &descriptor.context)?
                 }
             };
-            self.adopt_at_with(&resolution, &transitions, &guards)
-                .await?;
+            match self.adopt_at_with(&resolution, &transitions, &guards).await {
+                Err(RecoveryError::Conflict(reason)) if by_ledger => lost(&reason),
+                other => {
+                    other?;
+                }
+            }
         }
         Ok(())
     }
