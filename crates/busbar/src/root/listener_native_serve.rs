@@ -771,7 +771,16 @@ fn supervise(
                 // Queued stream items are taken before the session's end: a clean end of the peer's
                 // writes leaves what it sent in the lane, and that is read and published, not dropped.
                 input = lanes.next_input(), if input_open && adopted.as_ref().is_none_or(|side| side.held.is_none()) => {
-                    let Some(input) = input else { input_open = false; continue };
+                    let Some(input) = input else {
+                        input_open = false;
+                        // The lane of an adopted session that ended is read to its end (the driver's
+                        // arm): the caller's side is over now, so its plane session is told the caller
+                        // is gone, unless the caller's close was among what it handed up.
+                        if driver_done {
+                            adopted = None;
+                        }
+                        continue;
+                    };
                     if let Some(side) = adopted.as_mut() {
                         // After the hand-over: a message of the caller, its close, or its loss. A
                         // session cut at its limit takes nothing more of the caller.
@@ -906,17 +915,39 @@ fn supervise(
                         outcome => Some(outcome),
                     };
                     ended = outcome.as_ref().map_or("the upgrade was not adopted", session_ended);
-                    // The caller's side of an adopted session is over with its connection.
-                    adopted = None;
                     driver_done = true;
-                    input_open = false;
-                    lanes.close_inputs();
                     waiting.clear();
-                    for slot in &ingress.slots {
-                        ingress.connection.cancel(&slot.owner);
-                        // A committed upgrade whose connection ended before its hand-over is let go:
-                        // its plane session is told the caller is gone.
-                        super::handover::forget(&slot.owner);
+                    // THE END OF AN ADOPTED SESSION is the end of its caller's side, not of its
+                    // request. What the session handed up before it ended (the caller's last
+                    // messages, its close, its loss) is still the caller's, in order: while this
+                    // supervisor reads the caller, the lane is read to its end (the input arm) and
+                    // each event goes to the plane session as before. The upgraded request ends with
+                    // its plane session's answer (the answer arm), so a plane told the caller closed
+                    // writes its terminator (UP_END) to its far end on a live request. The session's
+                    // ceiling has no caller left to cut. A session the engine cut at its limit has
+                    // its request cancelled now, as before: it settles once, as a cut answer.
+                    let cut = match adopted.take() {
+                        Some(mut side) if input_open && !side.ending => {
+                            side.until = None;
+                            adopted = Some(side);
+                            false
+                        }
+                        // Nothing more of the caller is read (its lane ended, or core ended the
+                        // connection, which cancelled its request then): the plane session is told
+                        // the caller is gone as the side is let go here.
+                        Some(side) => side.ending,
+                        // The HTTP session's end: the caller of each of its requests is gone.
+                        None => true,
+                    };
+                    if cut {
+                        input_open = false;
+                        lanes.close_inputs();
+                        for slot in &ingress.slots {
+                            ingress.connection.cancel(&slot.owner);
+                            // A committed upgrade whose connection ended before its hand-over is let
+                            // go: its plane session is told the caller is gone.
+                            super::handover::forget(&slot.owner);
+                        }
                     }
                     if outcome.as_ref().is_some_and(|outcome| !matches!(outcome, session::Outcome::Closed | session::Outcome::PeerClosed | session::Outcome::CoreClosed(_))) {
                         failure.get_or_insert(InputError::Invalid);
