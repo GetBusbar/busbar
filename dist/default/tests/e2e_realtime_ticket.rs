@@ -22,9 +22,15 @@ mod common;
 mod e2e_support;
 mod realtime_calls;
 
-use e2e_support::{Caller, Deployment, Node, PROVIDER_SECRET};
+use std::io::{Read as _, Write as _};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use e2e_support::{Caller, Deployment, Key, Node, PROVIDER_SECRET, WAIT};
 use realtime_calls::{
-    call, calls_deployment, connect, mint_ticket_as, Provider, CALLS, CHANNEL, MINT,
+    call, calls_deployment, connect, mint_ticket_as, mint_ticket_for, Provider, CALLS, CHANNEL,
+    MINT,
 };
 
 /// A realtime provider that answers the mint as a GA provider does and a placed call with a real
@@ -172,4 +178,178 @@ fn authorizations(head: &str) -> Vec<String> {
         .filter(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
         .map(|(_, value)| value.trim().to_owned())
         .collect()
+}
+
+// ---- SESSION-BUDGET-CUT on a placed SDP call ---------------------------------------------------
+
+/// How soon a placed call on a dried hard budget is cut and sealed. The held call otherwise lives
+/// until its media gives out (the carrier's silence bound, 30 s, or its own bound, an hour).
+const CUT_WITHIN: Duration = Duration::from_secs(10);
+
+/// Place a call presenting `ticket` with `caller`'s offer and read its whole answer (status and
+/// body, by its `content-length`), keeping the connection open: the browser stays on the call.
+fn place_held(node: &Node, ticket: &str, caller: &Caller) -> (u16, String, TcpStream) {
+    let offer = caller.offer();
+    let mut stream = TcpStream::connect(("127.0.0.1", node.data)).expect("connect to the node");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .expect("a read timeout");
+    let head = format!(
+        "POST {CALLS} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {ticket}\r\n\
+         Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n",
+        node.data,
+        offer.len()
+    );
+    stream.write_all(head.as_bytes()).expect("send the head");
+    stream.write_all(offer.as_bytes()).expect("send the offer");
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        let n = stream.read(&mut chunk).expect("the call's answer head");
+        assert!(n > 0, "the node closed before answering the call");
+        raw.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    let length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while raw.len() < head_end + length {
+        let n = stream.read(&mut chunk).expect("the call's answer body");
+        assert!(n > 0, "the node closed inside the call's answer");
+        raw.extend_from_slice(&chunk[..n]);
+    }
+    let body = String::from_utf8_lossy(&raw[head_end..head_end + length]).into_owned();
+    (status, body, stream)
+}
+
+/// The key's sealed record of a placed call: the one billed the session fee.
+fn call_record(node: &Node, key: &Key) -> Option<Value> {
+    node.records_of(key).into_iter().find(|record| {
+        record["usage"]["classes"]
+            .as_object()
+            .is_some_and(|classes| classes.iter().any(|(class, _)| class == "session"))
+    })
+}
+
+/// SESSION-BUDGET-CUT on the SDP door: a placed call is a session busbar holds (its media bridges,
+/// the carrier's hold), so the checkpoint that dries a hard budget cuts it, as it cuts an upgraded
+/// socket's. The call's own fee (`session`, 10,000 micros) dries its key's one-cent budget: the
+/// held call is cut at once and its unit sealed at the cut, billed the fee and nothing beyond, where
+/// an unbudgeted call on the same node is held on.
+#[test]
+fn a_placed_call_on_a_dried_hard_budget_is_cut_and_sealed_at_the_cut() {
+    let provider = provider();
+    let rates = "  rate_card:\n    test-model:\n      units: { text_tokens_in: 0, text_tokens_out: 0, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session: 10000 }\n";
+    let node = calls_deployment(Deployment::new("ticket-budget-cut"), &provider, rates)
+        .section("groups:\n  capped:\n    limits:\n      - { budget: 1, per: total }\n")
+        .boot();
+
+    // The control: a call no budget bounds is held, unsealed, while its caller stays on it. This
+    // is what proves the rig places a call busbar holds: its media connected and the provider
+    // was dialled.
+    let open = node.mint(&json!({ "name": "e2e-open", "allowed_streams": ["test-model"] }));
+    let ticket = mint_ticket_for(&node, &open.token);
+    let mut open_caller = Caller::new(CHANNEL);
+    let (status, answer, _open_call) = place_held(&node, &ticket, &open_caller);
+    assert_eq!(
+        status,
+        201,
+        "the unbudgeted call is placed; log:\n{}",
+        node.log()
+    );
+    open_caller.answer(&answer);
+    assert!(
+        open_caller.connect(WAIT),
+        "the unbudgeted call's media never connected; log:\n{}",
+        node.log()
+    );
+    assert!(
+        e2e_support::wait_until(WAIT, || provider.posts(CALLS) >= 1),
+        "the unbudgeted call never reached the provider; log:\n{}",
+        node.log()
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        call_record(&node, &open),
+        None,
+        "an unbudgeted placed call is held, not sealed; log:\n{}",
+        node.log()
+    );
+
+    // The budgeted call: its fee dries the one-cent budget the moment it is placed. Its caller
+    // takes the answer and tries to connect; the cut may come first, so the cut is what is read.
+    let capped = node.mint(&json!({
+        "name": "e2e-capped", "group": "capped", "allowed_streams": ["test-model"]
+    }));
+    let ticket = mint_ticket_for(&node, &capped.token);
+    let mut capped_caller = Caller::new(CHANNEL);
+    let (status, answer, _capped_call) = place_held(&node, &ticket, &capped_caller);
+    assert_eq!(
+        status,
+        201,
+        "the budgeted call is placed; log:\n{}",
+        node.log()
+    );
+    let until = Instant::now() + CUT_WITHIN;
+    capped_caller.answer(&answer);
+    let _ = capped_caller.connect(CUT_WITHIN);
+    let record = loop {
+        if let Some(record) = call_record(&node, &capped) {
+            break record;
+        }
+        assert!(
+            Instant::now() < until,
+            "the held call on a dried hard budget was never cut (it runs to its bound); log:\n{}",
+            node.log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        record["usage"]["classes"]["session"]
+            .as_u64()
+            .or_else(|| record["usage"]["classes"]["session"].as_str()?.parse().ok()),
+        Some(1),
+        "the cut call is billed its fee once: {record}"
+    );
+    // Nothing is charged beyond the report that dried the budget.
+    let until = Instant::now() + WAIT;
+    loop {
+        let page = node.operator("GET", "/api/v1/admin/usage", None);
+        assert_eq!(page.status, 200, "{}", page.text());
+        let usage = page.json();
+        let spend = usage["total"]["spend_micros"]
+            .as_u64()
+            .or_else(|| usage["total"]["spend_micros"].as_str()?.parse().ok());
+        if spend.is_some_and(|micros| micros > 0) {
+            assert_eq!(spend, Some(10_000), "{usage}");
+            break;
+        }
+        assert!(Instant::now() < until, "usage never filed: {usage}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        node.records_of(&capped)
+            .iter()
+            .filter(|record| record["usage"]["classes"]
+                .as_object()
+                .is_some_and(|classes| classes.iter().any(|(class, _)| class == "session")))
+            .count(),
+        1,
+        "the cut call sealed once"
+    );
 }
