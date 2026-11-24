@@ -2394,8 +2394,8 @@ fn target<'a>(x: &'a TargetIn<'a>) -> Target<'a> {
     Target {
         attempt: x.attempt,
         flags: x.flags,
-        dialect: Str::new(x.dialect),
-        model: Str::new(x.model),
+        protocol: Str::new(x.dialect),
+        member: Str::new(x.model),
         base_path: Str::new(x.base_path),
         upstream: Str::new(x.upstream),
         provider: Str::new(x.provider),

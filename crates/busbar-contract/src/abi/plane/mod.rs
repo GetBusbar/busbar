@@ -132,7 +132,7 @@
 //! 6. A refusal concerning an entry is audited without charging the caller.
 //!
 //! The caller's grant is judged before the entry's standing. A REFUSED
-//!    `arrive` that names the entry its refusal concerns ([`ArriveOut::pool`] with a
+//!    `arrive` that names the entry its refusal concerns ([`ArriveOut::set`] with a
 //!    `ROUTE_POOL` or `ROUTE_DIRECT` [`ArriveOut::route`], and its operation class and
 //!    dialect) is held: the kernel judges the caller's identity and its grant over that entry
 //!    first (a refusal there wins), then renders this refusal before admission, so nothing is
@@ -949,8 +949,8 @@ impl PinMechanism {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefusalStatus {
-    /// Index into [`PlaneTail::dialects`], or `REFUSAL_ANY_DIALECT`.
-    pub dialect: u32,
+    /// Index into [`PlaneTail::protocols`], or `REFUSAL_ANY_DIALECT`.
+    pub protocol: u32,
     /// The reason's code (`reason_code`).
     pub reason: u32,
     /// The status number, 400 to 599.
@@ -1069,7 +1069,7 @@ pub struct PlaneTail {
     /// The plane's command-line help text, in the [`cli_help`] grammar.
     pub cli_help: AbiStr,
     /// Its dialects; per-call `dialect` indexes them.
-    pub dialects: *const AbiStr,
+    pub protocols: *const AbiStr,
     /// How many.
     pub protocols_len: usize,
     /// The grant kinds that admit traffic, `scope`'s first.
@@ -1179,7 +1179,7 @@ impl PlaneTail {
         signing_domain: AbiStr::ZERO,
         signing_kid_prefix: AbiStr::ZERO,
         cli_help: AbiStr::ZERO,
-        dialects: std::ptr::null(),
+        protocols: std::ptr::null(),
         protocols_len: 0,
         scope_kinds: std::ptr::null(),
         scope_kinds_len: 0,
@@ -1237,7 +1237,7 @@ impl PlaneTail {
         signing_domain: AbiStr::ABSENT,
         signing_kid_prefix: AbiStr::ABSENT,
         cli_help: AbiStr::ABSENT,
-        dialects: std::ptr::null(),
+        protocols: std::ptr::null(),
         protocols_len: 0,
         scope_kinds: std::ptr::null(),
         scope_kinds_len: 0,
@@ -1275,7 +1275,7 @@ impl PlaneTail {
     };
 
     abi_lists! {
-        dialects, protocols_len: AbiStr => dialects_ptr, with_dialects, with_raw_dialects;
+        protocols, protocols_len: AbiStr => protocols_ptr, with_protocols, with_raw_protocols;
         scope_kinds, scope_kinds_len: AbiStr
             => scope_kinds_ptr, with_scope_kinds, with_raw_scope_kinds;
         op_classes, op_classes_len: OpClass => op_classes_ptr, with_op_classes, with_raw_op_classes;
@@ -1325,7 +1325,7 @@ pub struct Claim {
     /// bit refuses the snapshot.
     pub flags: u32,
     /// The dialect a refusal on this route wears before `arrive` has read the arrival: an index
-    /// into [`PlaneTail::dialects`], opaque to the kernel, which carries it from the matched route
+    /// into [`PlaneTail::protocols`], opaque to the kernel, which carries it from the matched route
     /// into [`RefusalIn::dialect`] (the kernel authenticates and sizes a request before the plane
     /// reads it, and picks no dialect of its own). `0` for a plane with no dialects.
     pub refusal_protocol: u16,
@@ -1490,8 +1490,8 @@ pub struct ArriveOut {
     pub op_class: u32,
     /// `PRINCIPAL_*`.
     pub principal_need: u32,
-    /// Index into [`PlaneTail::dialects`].
-    pub dialect: u32,
+    /// Index into [`PlaneTail::protocols`].
+    pub protocol: u32,
     /// Expected units written to `units_buf` (the admission estimate).
     pub units_written: u32,
     /// Short answer: the units `units_buf` needs.
@@ -1523,8 +1523,8 @@ pub struct ArriveOut {
     ///: a pool or a model entry, as [`ArriveOut::route`] says. The kernel
     /// resolves (plane key, entry) and never parses the name; none named is refused. Plane memory,
     /// valid until the instance's next call. A tail addition; absent on every other outcome.
-    pub pool: AbiStr,
-    /// On READY: `ROUTE_POOL` or `ROUTE_DIRECT`, what [`ArriveOut::pool`] names, or
+    pub set: AbiStr,
+    /// On READY: `ROUTE_POOL` or `ROUTE_DIRECT`, what [`ArriveOut::set`] names, or
     /// `ROUTE_LOCAL`, `ROUTE_SCOPE` or `ROUTE_SCOPE_LOCAL` with no pool named
     /// (the scope's two naming their candidates there), or `ROUTE_AUTHENTICATED` with
     /// no pool to request the declared authenticated continuation. A tail addition;
