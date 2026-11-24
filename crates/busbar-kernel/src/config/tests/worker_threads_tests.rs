@@ -67,6 +67,29 @@ fn zero_and_a_non_number_are_refused_naming_the_key() {
     }
 }
 
+/// A count above the scheduler ceiling is refused when the configuration is read, naming the key
+/// and the range, never silently run as a different count (PM-DECIDES-1124 item 13).
+#[test]
+fn a_count_above_the_ceiling_is_refused_naming_the_key_and_the_range() {
+    for bad in [
+        "worker_threads: 65536\n",
+        "worker_threads: 18446744073709551615\n",
+    ] {
+        let error = advanced(bad).expect_err(bad);
+        assert!(
+            error.contains("advanced.worker_threads") && error.contains("1 to 65535"),
+            "{bad}: the refusal names the key and the range: {error}"
+        );
+    }
+    assert_eq!(
+        advanced("worker_threads: 65535\n")
+            .expect("the ceiling itself loads")
+            .worker_threads
+            .map(std::num::NonZeroUsize::get),
+        Some(MAX_WORKER_THREADS)
+    );
+}
+
 /// The key is a setting again: it is written back as stated, and no longer named as removed.
 #[test]
 fn the_key_is_written_back_and_not_named_as_removed() {
