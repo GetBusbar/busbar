@@ -117,17 +117,15 @@ pub enum TransportOut<'o> {
         peer_fingerprint: &'o [u8],
     },
     Rendezvous(&'o str),
-    /// Round 6 (§8.7): connectivity-check credentials for this session; remote ones empty until known. The connector registers
-    /// `local_ufrag` as this session's demux key on its media port and verifies checks with `local_pwd`.
-    IceTerms {
-        controlling: bool,
-        local_ufrag: &'o str,
-        local_pwd: &'o [u8],
-        remote_ufrag: &'o str,
-        remote_pwd: &'o [u8],
+    /// PATH_TARGET (D-MEDIA-GENERIC-PATH): one far address (`ip:port`) the session wants to reach; the connector
+    /// judges it with the egress guard before a path id exists or any byte is sent (EV_PATH NEW or DENIED).
+    PathTarget(&'o str),
+    /// PATH_PROVEN (D-MEDIA-GENERIC-PATH): the session's own reachability proof passed on `path`; the connector
+    /// accepts it only when it has itself heard a datagram from that path's address on the session's port since
+    /// the path was made (EV_PATH VERIFIED), else PATH_REJECTED.
+    PathProven {
+        path: u32,
     },
-    /// One far-end candidate line; the connector judges its address with the guard before any byte is sent.
-    IceCandidate(&'o str),
     /// PATH_BIND (from = None) / PATH_REBIND (from = Some(old)).
     PathBind {
         path: u32,

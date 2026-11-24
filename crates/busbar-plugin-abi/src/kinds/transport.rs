@@ -14,9 +14,9 @@ crate::kind! {
         /// hand this session the far end's offer (EV_RENDEZVOUS) and wants the local answer; CONN_DIAL = this
         /// session dials: `begin` answers RENDEZVOUS (the local offer) and the far end's answer arrives later
         /// as EV_RENDEZVOUS. leftover = bytes adopted from an UPGRADE. local_fingerprint (ROLE_DATAGRAM only,
-        /// else empty) = the fingerprint of the host DTLS certificate core's connector will present on every
-        /// path of this session, in SDP `a=fingerprint` value form (`sha-256 AB:CD:…`); the transport writes it
-        /// into its offer or answer and refuses `begin` (R_CONFIG) when it is empty. Core owns the certificate.
+        /// else empty) = the fingerprint of the host datagram-security (DTLS) certificate core's connector will
+        /// present on every path of this session, as `<hash name> <colon-separated upper-case hex>` (`sha-256
+        /// AB:CD:…`); the transport writes it into its offer or answer and refuses `begin` (R_CONFIG) when it is empty. Core owns the certificate.
         /// Round 13: head (ROLE_SERVER with CONN_UPGRADED, or round 27 ROLE_DATAGRAM with CONN_DIAL; else
         /// empty) = nested records. CONN_UPGRADED: the upgrade request's H_METHOD, H_PATH, H_AUTHORITY, PAIR*,
         /// then H_STATUS(101) and the plane's RESPOND PAIR* (e.g. a subprotocol-selection line); the transport
@@ -171,7 +171,7 @@ crate::kind! {
         }
         /// Answer SECURE: ask core to run DTLS on `path` (role = DTLS_CLIENT/DTLS_SERVER) and to accept only a
         /// far end whose certificate digest under `alg` (FP_*) equals the tail (digest_len bytes: the
-        /// far end's SDP `a=fingerprint`, which the transport parsed from the rendezvous description). Core's
+        /// far end's certificate digest, which the transport read from the rendezvous description). Core's
         /// connector compares after the handshake and before keying: a mismatch never yields EV_KEYING, ends the
         /// path with EV_PATH(PATH_REJECTED) and is audited `dtls_fingerprint_mismatch`. digest_len 0 = FAULT.
         pub struct SecureRec {
@@ -180,19 +180,9 @@ crate::kind! {
             pub alg: u32,
             pub digest_len: u32,
         }
-        /// Answer ICE_TERMS (round 6): the session's ICE credentials, which core's connector uses to demux
-        /// and authenticate connectivity checks itself. Tail = exactly four nested TEXT records, in order:
-        /// local ufrag, local pwd, remote ufrag, remote pwd (remote ones empty until the far end's description
-        /// is known; a later ICE_TERMS replaces the earlier one). flags = ICE_CONTROLLING?. The local ufrag is
-        /// the demux key on a shared media port: core refuses (PATH_REJECTED on every check) a ufrag already
-        /// live on that port, so concurrent accepted calls never collide.
-        pub struct IceTermsRec {
-            pub flags: u32,
-            pub _r: u32,
-        }
         /// Answer PATH_BIND / PATH_REBIND: ask core to make `path` the one path sealed (DG_SECURED) and sent
         /// to for this session (PATH_BIND: from = 0; PATH_REBIND: move the binding from `from` to `path`,
-        /// e.g. after an ICE restart or a consent change). Core answers with EV_PATH(PATH_BOUND) on `path`,
+        /// e.g. after the far end moved or its path stopped answering). Core answers with EV_PATH(PATH_BOUND) on `path`,
         /// or EV_PATH(PATH_REJECTED) when the path is not verified or not admitted by egress.
         pub struct PathReqRec {
             pub path: u32,
@@ -227,12 +217,9 @@ crate::kind! {
             SEND_TO = 0x010D;
             SECURE = 0x010E;
             RENDEZVOUS = 0x010F;
-            /// datagram answers, round 6: ICE_TERMS (IceTermsRec + 4 × TEXT); ICE_CANDIDATE (text: one remote
-            /// candidate line, RFC 8839 `candidate:` attribute value, parsed by the transport from the far end's
-            /// description; core judges each against egress before any byte goes to it); PATH_BIND / PATH_REBIND
-            /// (PathReqRec).
-            ICE_TERMS = 0x0110;
-            ICE_CANDIDATE = 0x0111;
+            /// datagram answers: PATH_BIND / PATH_REBIND (PathReqRec). 0x0110 and 0x0111 (the session's
+            /// connectivity-check credentials and the far end's candidate lines) are retired: core names no
+            /// connectivity-check protocol (D-MEDIA-GENERIC-PATH); see PATH_TARGET and PATH_PROVEN.
             PATH_BIND = 0x0112;
             PATH_REBIND = 0x0113;
             /// Round 9, answer of `offer`: one ALPN protocol id (text, 1..=255 bytes), most preferred first.
@@ -277,6 +264,18 @@ crate::kind! {
             /// client-role statement 3). Reusable (statement 5, text only): after an exchange, a session
             /// that answered neither CLOSE nor NO_NEW_STREAMS may carry the next.
             NO_NEW_STREAMS = 0x011E;
+            /// D-MEDIA-GENERIC-PATH, datagram answer: one far address the session wants to reach (TEXT `ip:port`,
+            /// the transport read it from the rendezvous description). Core judges it with the egress guard before
+            /// a path id exists or a byte goes to it, and answers EV_PATH(PATH_NEW) with the new path, or
+            /// EV_PATH(PATH_DENIED) (audited `datagram_target_denied`). At most 64 live paths per session.
+            PATH_TARGET = 0x011F;
+            /// D-MEDIA-GENERIC-PATH, datagram answer: PathReqRec (from = 0): the session's own reachability proof
+            /// passed on `path` (its media stack's connectivity check, which core never reads). Core accepts it only
+            /// if it has itself received a datagram from that path's address on this session's port since the path
+            /// was made, and answers EV_PATH(PATH_VERIFIED); otherwise EV_PATH(PATH_REJECTED). Until a path is
+            /// verified core sends to it only within its unproven-path budget (size and rate), SECURE needs a
+            /// verified path, and DG_SECURED goes only to the bound path.
+            PATH_PROVEN = 0x0120;
             /// describe: D_PROTOCOL (text protocol name for UPGRADE targets, e.g. "alpha", "beta").
             /// Round 9: 0x0180 (round 8's D_ALPN) is retired; the ALPN offer is per instance and per side (`offer`).
             D_PROTOCOL = 0x0181;
@@ -302,6 +301,14 @@ crate::kind! {
             /// 1.6 growth, describe, empty: the transport takes the idle notice, `emit(0, E_IDLE)`. Core
             /// sends E_IDLE only to an image that states this item. At most one.
             D_IDLE = 0x0187;
+            /// 1.6 growth (media sessions), describe, empty: the datagram transport takes the flush notice,
+            /// `emit(stream, E_FLUSH)`. Core sends E_FLUSH only to an image that states this item and makes no
+            /// call for a flush toward any other. At most one.
+            D_FLUSH = 0x0188;
+            /// 1.6 growth (media sessions), describe, empty: the datagram transport takes E_PACED beside E_BODY.
+            /// Core sends E_PACED only to an image that states this item; to any other it sends the body without
+            /// the bit. At most one.
+            D_PACED = 0x0189;
         }
         consts {
             REQUIRED: u64 = 0b1;
@@ -384,6 +391,14 @@ crate::kind! {
         /// bytes have been read. Answer: no record but METRIC (anything else is FAULT BadRecords); the
         /// session stays open.
             E_IDLE: u32 = 256;
+        /// 1.6 growth (media sessions), datagram sessions of an image that stated D_FLUSH only: discard what is
+        /// queued and not yet sent on `stream` (a media stream; the plane's EX_MSG with MSG_FLUSH). Alone in the
+        /// set, no entry, arg 0, credit 0. A transport with no queue answers nothing.
+            E_FLUSH: u32 = 512;
+        /// 1.6 growth (media sessions), datagram sessions of an image that stated D_PACED only: beside E_BODY on
+        /// a media stream (the plane's EX_MSG with MSG_PACED), no entry of its own: send this frame at its media
+        /// time. Anywhere but in a set with E_BODY it is REFUSED R_INVALID.
+            E_PACED: u32 = 1024;
         /// The pieces that may be sent together, in their fixed order.
             E_TOGETHER: u32 = 1 | 2 | 4 | 8;
             E_REFUSE_HEAD_SENT: u32 = 1 << 16;
@@ -438,14 +453,12 @@ crate::kind! {
             DTLS_SERVER: u32 = 2;
         /// EV_PATH flag: core's DTLS on this path failed the SECURE fingerprint check; the path is closed.
             PATH_REJECTED: u32 = 16;
-        /// SecureRec.alg: the SDP hash names core accepts (RFC 8122). sha-1 is refused (R_INVALID).
+        /// SecureRec.alg: the certificate digest algorithms core accepts. sha-1 is refused (R_INVALID).
             FP_SHA256: u32 = 1;
             FP_SHA384: u32 = 2;
             FP_SHA512: u32 = 3;
-        /// IceTermsRec.flags: this side is the ICE controlling agent.
-            ICE_CONTROLLING: u32 = 1;
-        /// EV_PATH flag (round 6): the remote candidate behind this path was refused by egress; no byte
-        /// was or will be sent to it (audited `ice_candidate_denied`).
+        /// EV_PATH flag: the far address behind this path (PATH_TARGET) was refused by egress; no byte was or
+        /// will be sent to it (audited `datagram_target_denied`).
             PATH_DENIED: u32 = 32;
             M_BEGIN: u64 = 1 << 0;
             M_INGEST: u64 = 1 << 1;
@@ -458,10 +471,9 @@ crate::kind! {
             SCH_TLS: u32 = 1;
             SCH_DATAGRAM: u32 = 2;
         }
-        retired { 0x0100, 0x010B, 0x010C, 0x0180 }
+        retired { 0x0100, 0x010B, 0x010C, 0x0110, 0x0111, 0x0180 }
         /// A new conn or datagram session. Answer (after the shim's TOKEN): WIRE_PART* (preface), WAKE_AT?; with
-        /// ROLE_DATAGRAM: ICE_TERMS (required: core cannot route a check to the session without its local
-        /// ufrag), and with CONN_DIAL also RENDEZVOUS (the local offer, built from `conn.head`'s opening), SEND_TO*, SECURE?.
+        /// ROLE_DATAGRAM: with CONN_DIAL RENDEZVOUS (the local offer, built from `conn.head`'s opening), SEND_TO*, SECURE?.
         sync open fn begin(&self, h: &Host, conn: &ConnInfo<'_>, out: &mut Out<'_>) -> Result<Session, Fail>;
         /// Bytes read from the conn (empty = EOF). Answer: STREAM_*, WIRE_PART*, CLOSE?, WAKE_AT?, UPGRADE+LEFTOVER?,
         /// STREAM_WRITABLE* (round 16). PAUSE/RESUME stop and restart core's **reading** of the conn; they say nothing
@@ -493,13 +505,13 @@ crate::kind! {
         /// The WAKE_AT time passed. Answer: as ingest (datagram sessions: as datagram), STREAM_WRITABLE* included.
         sync fn timer(&self, h: &Host, s: &mut Session, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, s, out); Err(crate::fail::Fail::unsupported()) }
         /// One datagram on `path` (flags = DG_SECURED if core's DTLS layer opened it). Answer: SEND_TO*,
-        /// SECURE?, PATH_BIND?/PATH_REBIND?, STREAM_* (media and data channels as streams; round 16: STREAM_WRITABLE*
-        /// when a data channel's buffered amount falls below its low-water mark), WAKE_AT?, CLOSE?.
+        /// SECURE?, PATH_TARGET*, PATH_PROVEN*, PATH_BIND?/PATH_REBIND?, STREAM_* (media lines and channels as streams; round 16: STREAM_WRITABLE*
+        /// when a channel's buffered amount falls below its low-water mark), WAKE_AT?, CLOSE?.
         sync fn datagram(&self, h: &Host, s: &mut Session, path: u32, flags: u32, bytes: Bytes<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, s, path, flags, bytes, out); Err(crate::fail::Fail::unsupported()) }
         /// Core-side datagram events: EV_PATH (arg = one EVENT_PATH record, PathRec + addr: path added, gone, bound, verified, rejected
         /// or denied), EV_KEYING (arg = one EVENT_KEYING record, KeyingRec + material, after DTLS on a path), EV_RENDEZVOUS (arg = one generic TEXT record, the far
-        /// end's session description text). Answer: as datagram, plus RENDEZVOUS, ICE_TERMS (with the remote
-        /// credentials, after EV_RENDEZVOUS) and ICE_CANDIDATE* (the far end's candidates).
+        /// end's session description text). Answer: as datagram, plus RENDEZVOUS and, after
+        /// EV_RENDEZVOUS, PATH_TARGET* (the far end's addresses).
         sync fn event(&self, h: &Host, s: &mut Session, ev: u32, arg: Bytes<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, s, ev, arg, out); Err(crate::fail::Fail::unsupported()) }
         /// Round 9. Cold, pure: the ALPN ids this instance offers on `role` (ROLE_SERVER: what core's listener
         /// advertises; ROLE_CLIENT: what core's TLS dial offers), from the instance's own settings (transport-http
@@ -692,7 +704,10 @@ mod tests {
         );
         assert_eq!(tag::D_PROTOCOL, 0x0181);
         assert_eq!(tag::D_LISTENER_SLOT, 0x0182);
-        assert_eq!(t::RETIRED_TAGS, [0x0100, 0x010B, 0x010C, 0x0180]);
+        assert_eq!(
+            t::RETIRED_TAGS,
+            [0x0100, 0x010B, 0x010C, 0x0110, 0x0111, 0x0180]
+        );
         for retired in t::RETIRED_TAGS {
             assert!(!tag::LIST.contains(retired));
         }
@@ -833,11 +848,6 @@ mod tests {
             digest_len: 32,
         };
         round_trip(secure, 16);
-        let terms = t::IceTermsRec {
-            flags: t::ICE_CONTROLLING,
-            _r: 0,
-        };
-        round_trip(terms, 8);
         round_trip(t::PathReqRec { path: 3, from: 2 }, 8);
     }
 }
