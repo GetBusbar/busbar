@@ -1780,7 +1780,7 @@ mod driven {
             NativeCarrier {
                 instance: Arc::from("stated"),
                 port: Arc::new(Stated::default()),
-                carrier: busbar_plugin_abi::plane::CARRIER_HTTP,
+                carrier: CARRIER_HTTP,
                 stall_ms: None,
                 messages: false,
                 owned_head: Arc::from([]),
