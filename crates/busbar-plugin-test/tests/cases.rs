@@ -24,8 +24,6 @@ fn process_resources() -> &'static busbar_plugin_loader::process::ProcessResourc
 mod arena_rig;
 #[path = "bridge_fixture.rs"]
 mod bridge_fixture;
-#[path = "c_a2a_card_redirect.rs"]
-mod c_a2a_card_redirect;
 #[path = "c_absent_store.rs"]
 mod c_absent_store;
 #[path = "c_admit_header.rs"]
