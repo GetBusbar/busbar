@@ -6075,15 +6075,6 @@ mod patch_tests;
 #[path = "tests/group_limit_removed_keys.rs"]
 mod group_limit_removed_keys;
 
-#[cfg(feature = "test-support")]
-pub fn credential_flush_response_for_test(
-    result: Result<u64, String>,
-    module: Option<&str>,
-    actor: &str,
-) -> Response {
-    credential_flush_response(result, module, actor)
-}
-
 #[cfg(all(test, feature = "openapi-schema"))]
 mod archive_precondition_contract_tests {
     use super::*;
