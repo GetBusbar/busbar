@@ -296,6 +296,22 @@ fn original_fields(state: &mut RetainedState) -> Option<OriginalFields<'_>> {
     }
 }
 
+/// Start a scan slice after the book's receipt floor (PERF-1). Every unit at or below the floor
+/// holds its original receipt or no original, so no later page covers it and neither funding nor
+/// delivery needs to examine it; a page then costs the units it has not receipted, not the whole
+/// table. Returns whether this slice begins exactly at the floor, so that it may raise the floor
+/// past the units it finds receipted.
+fn start_after_floor(
+    book: &super::terminal_book::TerminalBook,
+    position: &mut OriginalPageCursor,
+) -> bool {
+    let floor = book.receipt_floor().min(position.upper);
+    if position.last.unwrap_or(0) < floor {
+        position.last = Some(floor);
+    }
+    position.last.unwrap_or(0) == book.receipt_floor()
+}
+
 /// One funding slice of the charged table for the original notary. No subscriber or retry
 /// queue is added.
 pub(crate) fn fund_original_page(
@@ -316,6 +332,7 @@ pub(crate) fn fund_original_page(
         last: None,
         upper: book.max_key(),
     });
+    let mut passing = start_after_floor(book, &mut position);
     // This newly adopted bound counts every examined entry, including legacy/nonmembers.
     for _ in 0..64 {
         let Some((class, key)) = book.next(position.last, position.upper) else {
@@ -325,25 +342,30 @@ pub(crate) fn fund_original_page(
         let Some(entry) = book.get_mut(class, key) else {
             return PageFunding::Refused(Some(position));
         };
-        let Some(fields) = original_fields(&mut entry.state) else {
-            continue;
+        // Whether the unit holds its receipt or no original: the floor may pass it.
+        let receipted = match original_fields(&mut entry.state) {
+            None => true,
+            Some(fields) => {
+                if let Some(staged) = fields.staged {
+                    if target.covers(staged) {
+                        if let Some(held) = fields.credit.as_ref() {
+                            if held.len() < bytes {
+                                return PageFunding::Refused(Some(position));
+                            }
+                            return PageFunding::Reserved(
+                                fields.credit.take().expect("validated retained credit"),
+                                position.upper,
+                            );
+                        }
+                    }
+                }
+                fields.receipt.is_some()
+            }
         };
-        let Some(staged) = fields.staged else {
-            continue;
-        };
-        if !target.covers(staged) {
-            continue;
+        passing = passing && receipted;
+        if passing {
+            book.raise_receipt_floor(key.get());
         }
-        let Some(held) = fields.credit.as_ref() else {
-            continue;
-        };
-        if held.len() < bytes {
-            return PageFunding::Refused(Some(position));
-        }
-        return PageFunding::Reserved(
-            fields.credit.take().expect("validated retained credit"),
-            position.upper,
-        );
     }
     PageFunding::Pending(position)
 }
@@ -365,6 +387,7 @@ pub(crate) fn deliver_original_page(
     let Some(mut position) = cursor else {
         return PageDelivery::Refused;
     };
+    let mut passing = start_after_floor(book, &mut position);
     for _ in 0..64 {
         let Some((class, key)) = book.next(position.last, position.upper) else {
             return PageDelivery::Complete;
@@ -373,21 +396,28 @@ pub(crate) fn deliver_original_page(
         let Some(entry) = book.get_mut(class, key) else {
             return PageDelivery::Refused;
         };
-        let Some(fields) = original_fields(&mut entry.state) else {
-            continue;
-        };
-        let Some(staged) = fields.staged else {
-            continue;
-        };
-        if let Some(receipt) = page.bind(staged) {
-            if fields
-                .receipt
-                .as_ref()
-                .is_some_and(|held| !held.confirms(staged))
-            {
-                return PageDelivery::Refused;
+        // Whether the unit holds its receipt (this page's or an earlier one) or no original.
+        let receipted = match original_fields(&mut entry.state) {
+            None => true,
+            Some(fields) => {
+                if let Some(staged) = fields.staged {
+                    if let Some(receipt) = page.bind(staged) {
+                        if fields
+                            .receipt
+                            .as_ref()
+                            .is_some_and(|held| !held.confirms(staged))
+                        {
+                            return PageDelivery::Refused;
+                        }
+                        *fields.receipt = Some(receipt);
+                    }
+                }
+                fields.receipt.is_some()
             }
-            *fields.receipt = Some(receipt);
+        };
+        passing = passing && receipted;
+        if passing {
+            book.raise_receipt_floor(key.get());
         }
     }
     PageDelivery::Pending(position)
