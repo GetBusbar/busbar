@@ -71,6 +71,35 @@ pub enum AccessError {
 pub struct Submission {
     pub id: PendingId,
     pub result: SubmitResult,
+    /// On [`SubmitResult::NoEffect`] only: the send that applied nothing, so the caller that
+    /// reports the refusal can say why and what it sent (M16, designer 1A CHANGE 3).
+    pub no_effect: Option<NoEffectSend>,
+}
+
+/// A send that applied nothing ([`SubmitResult::NoEffect`]), kept past its removal from the
+/// pending set for the one report of it: why ([`NoEffectCause`]: a backend refusal, a fence, a
+/// stale slot) and the size of the request it encoded.
+#[derive(Clone)]
+pub struct NoEffectSend(Arc<Attempt>);
+
+impl NoEffectSend {
+    /// Why the send applied nothing.
+    #[must_use]
+    pub fn cause(&self) -> Option<NoEffectCause> {
+        self.0.no_effect_cause()
+    }
+
+    /// The bytes its `commit` request encodes to on the store wire (encoded again, here).
+    #[must_use]
+    pub fn encoded_request_bytes(&self) -> Option<usize> {
+        self.0.encoded_request_bytes()
+    }
+}
+
+impl std::fmt::Debug for NoEffectSend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("NoEffectSend").field(&self.cause()).finish()
+    }
 }
 
 struct Pending {
@@ -745,6 +774,7 @@ impl CoreStore {
                 return Ok(Submission {
                     id,
                     result: SubmitResult::Busy,
+                    no_effect: None,
                 });
             }
             entry.driving = true;
@@ -785,7 +815,12 @@ impl CoreStore {
                 }
             }
         }
-        Ok(Submission { id, result })
+        let no_effect = matches!(result, SubmitResult::NoEffect(_)).then(|| NoEffectSend(attempt));
+        Ok(Submission {
+            id,
+            result,
+            no_effect,
+        })
     }
 
     /// Observe physical attempts and planners that have not yet bound an attempt.
