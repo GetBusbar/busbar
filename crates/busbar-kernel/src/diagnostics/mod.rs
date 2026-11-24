@@ -2130,6 +2130,19 @@ diagnostics! {
         "The durability journal refuses to stage spend (the store's in-flight queue is exhausted, or its flush is stalled or over its budget). /readyz answers 503 and GET /info readiness names this reason with the time the refusal began (since_ms).",
         "Check the store's latency and availability; readiness returns once the journal stages again.";
 
+    /// The node's persisted stable identity file does not read: boot refuses rather than mint another.
+    NODE_IDENTITY_UNREADABLE = 1017, Durability, Fatal, "node-identity-unreadable", "1.6.0", false,
+        "The node's persisted identity does not read (boot refuses to start)",
+        "The node keeps its stable identity in the file `node-identity` in its data directory (`BUSBAR_DATA_DIR`), written at its first boot and read at every later one; the audit chain follows that identity across restarts. The file exists but is not one this build wrote (wrong size, wrong header or a failed check), cannot be read, or could not be written at the first boot. Minting a new identity in its place would start a second chain for the same node and hide where the first one ended, so the boot REFUSES to start. The file is left as found.",
+        "Restore the file from the node's backup and restart. If the node's identity is truly lost, delete the file to start this node as a new node: its earlier audit chain then ends where it ended and is not continued. A file that could not be written points at the data directory's permissions or disk. This is a deliberate boot refusal, not a crash.";
+
+    /// A second live incarnation booted with a stable node identity another live incarnation holds.
+    NODE_IDENTITY_FORKED = 1018, Durability, Fatal, "node-identity-forked", "1.6.0", false,
+        "Another live process already runs as this node (boot refuses to start)",
+        "At boot each process claims its stable node identity in the Store, in the same commit that allocates its incarnation. The claim is held by another incarnation of the same identity that has not stopped and whose lease is unexpired: two processes are running as one node, which would fork its audit chain, so this boot REFUSES to start. The usual cause is a copied data directory (`BUSBAR_DATA_DIR`), such as a cloned volume or image that carries the `node-identity` file. A process of this node that crashed holds its claim until its lease runs out (9 seconds).",
+        "Give every node its own data directory: on a cloned volume, delete the copied `node-identity` file so this node mints its own identity. If the previous process of this node has just crashed, restart after its lease runs out. This is a deliberate boot refusal, not a crash.";
+
+
     /// Readiness reason: a configured plane's door did not open.
     READINESS_PLANE_NOT_OPEN = 7112, Plane, Actionable, "readiness-plane-not-open", "1.6.0", false,
         "Not ready: a configured plane is not open",
