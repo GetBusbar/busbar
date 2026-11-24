@@ -63,7 +63,7 @@
     "  glibc_max the newest glibc symbol version a linux-gnu binary may require: the baseline it",
     "            runs on. Building on a newer glibc raises the floor silently (ubuntu-24.04 links",
     "            GLIBC_2.39), so the linux-gnu rows build inside `linux_build_image` (manylinux_2_28,",
-    "            glibc 2.28: RHEL/Alma/Rocky 8+, Debian 10+, Ubuntu 20.04+, AL2023), release-build.sh",
+    "            glibc 2.28: RHEL/Alma/Rocky 8+, Debian 10+, Ubuntu 20.04+, AL2023), busbar-release build",
     "            refuses a host glibc newer than this, and `runtime_deps` asserts it on the bytes.",
     "  packaged_into  the image target a binary is packaged into, byte for byte. The linux-gnu",
     "            default rows feed the images, so the image and the tarball are ONE artifact (the",
@@ -143,7 +143,7 @@
         "its meaning: the armv8.0 BASELINE, which runs on every arm64 Linux host (Raspberry Pi 4 class",
         "Cortex-A72, Graviton1). The arm64 image packages these bytes, so `latest` never SIGILLs a",
         "1.5.5 image user. `baseline: true` is the one parameter that differs from the -armv8.1 row,",
-        "read by scripts/release-build.sh, same one-pipeline rule as `pgo`, never a second build step."
+        "read by busbar-release build (the release tooling), same one-pipeline rule as `pgo`, never a second build step."
       ],
       "target": "aarch64-unknown-linux-gnu",
       "triple": "aarch64-unknown-linux-gnu",

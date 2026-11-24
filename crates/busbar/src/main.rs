@@ -127,7 +127,31 @@ use busbar_core_connector::listen::AcceptLimits;
 #[cfg(unix)]
 use busbar_core_connector::listen::Listening;
 
-#[cfg(not(target_env = "msvc"))]
+/// RELBIN (FINDING RELEASE-SHIPS-CORE-ONLY): what this binary is, the third `--version` line. The default
+/// distribution names itself and every plugin it links (dist/default `[package.metadata.busbar.always-on]`,
+/// `<key>=<crate>`, sorted); core alone names itself the core host, which links no plugin and loads plugins
+/// only from `plugins.dir`. The release smoke and `busbar-release build` read this line: a binary that is not
+/// the default distribution with its default planes never ships as the product.
+pub(crate) fn distribution_line() -> String {
+    distribution_text(env!("BUSBAR_DISTRIBUTION"), env!("BUSBAR_LINKED_PLUGINS"))
+}
+
+pub(crate) fn distribution_text(package: &str, linked: &str) -> String {
+    let linked: Vec<&str> = linked.split_whitespace().collect();
+    if linked.is_empty() {
+        format!("distribution: core-host package={package} linked=0 (no plugin linked; plugins load from plugins.dir)")
+    } else {
+        format!(
+            "distribution: {package} linked={} {}",
+            linked.len(),
+            linked.join(" ")
+        )
+    }
+}
+
+// Every target, Windows included: `--version` and `--build-info` print it on every platform (it was
+// cfg(not(target_env = "msvc")) while root/cli.rs calls it unconditionally, so the Windows build did not
+// compile).
 pub(crate) fn build_info_line() -> String {
     format!(
         "profile={profile} opt-level={opt} lto={lto} debug-assertions={da} pgo={pgo} \

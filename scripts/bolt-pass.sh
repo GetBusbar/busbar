@@ -49,7 +49,7 @@
 #
 #   scripts/bolt-pass.sh --ship <target> --binary <path> --out <path> --evidence-dir <dir>
 #
-#   --ship       THE RELEASE STEP, for every builder of the shipped bytes (release-build.sh, the
+#   --ship       THE RELEASE STEP, for every builder of the shipped bytes (busbar-release build, the
 #                oracle's candidate build, the benchmark build): the committed
 #                release/bolt/<target>.yaml is the profile (as --yaml), the llvm-bolt in use must
 #                be the version release/bolt/<target>.manifest records (two BOLT versions lay out
@@ -188,7 +188,7 @@ fi
 # before any rewrite happens. Both spellings are accepted: .rela.text (RELA targets - x86_64,
 # aarch64) and .rel.text, so the guard cannot false-negative on a REL-flavoured ELF.
 if ! readelf -S "$BINARY" | grep -Eq '\.rela?\.text'; then
-  die "$BINARY carries no .rela.text/.rel.text section, i.e. it was NOT linked with --emit-relocs. BOLT over such a binary emits output that segfaults on aarch64 while llvm-bolt itself exits green. Rebuild via scripts/pgo-build.sh (or release-build.sh), which links every Linux release binary with -Clink-arg=-Wl,--emit-relocs for exactly this reason."
+  die "$BINARY carries no .rela.text/.rel.text section, i.e. it was NOT linked with --emit-relocs. BOLT over such a binary emits output that segfaults on aarch64 while llvm-bolt itself exits green. Rebuild via scripts/pgo-build.sh (or busbar-release build, the release tooling), which links every Linux release binary with -Clink-arg=-Wl,--emit-relocs for exactly this reason."
 fi
 log "relocation guard: $BINARY carries relocation sections (emit-relocs link confirmed)"
 
