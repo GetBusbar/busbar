@@ -193,6 +193,14 @@ Retired tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRES
   cells after the table id in each R0_ROW key); one TEXT 1.5.5 reference name per column, in R0_ROW value order.
   A row with no head, a duplicate name, an unknown role, or a cell count differing from its head: refused BOUNDS,
   nothing imported (DESIGN-REFINE §1; supersedes ARCH-X08's proposed `R0_ROW_NAMES`).
+- `FB_ATOMIC_COMMIT: u64 = 0b100` — store `D_FACTS` bit (designer ruling 3, the money cold path). Declares that one
+  `commit` applies the slot row, every `FENCE`, the guard, every `PREDICATE` and every `MUTATION` together or none of
+  them, on any error, timeout, cancellation or connection loss, and that every refusal it answers (FENCED, STALE,
+  CONDITION_CONFLICT, TIME_GUARD_FAILED, CAPACITY_REFUSED, a REFUSED or FAILED status) is made before its first
+  write. Required: a store image that does not declare it is refused at `check` (`--validate`) and at `open`
+  (`OpenError::Config`, `R_CONFIG`, BUSBAR-3174) before any read or write. A store states in its describe doc
+  which native mechanism makes the claim true (one transaction, one script whose checks all precede its first
+  write, one mutex). Adding the bit moves the store fingerprint (`ci/abi.pin` `store` line).
 - Superseded (still in the 1.6.0 interface): `R0_KEY` 1, `R0_USAGE` 5, `R0_METERING` 6 column-order documentation (the values stay
   reserved).
 
