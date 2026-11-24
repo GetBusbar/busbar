@@ -55,8 +55,6 @@ const ALLOW: &[(&str, &str, &str)] = &[
     ("jsonrpc.rs", "error_bytes", "plugin interface"),
     ("jsonrpc.rs", "request_bytes", "plugin interface"),
     ("net.rs", "dns_name_is_internal", "plugin interface"),
-    ("section.rs", "POOL_MEMBER_NAME_KEY", "plugin interface"),
-    ("section.rs", "POOL_MEMBER_MODEL_KEY", "plugin interface"),
     ("section.rs", "split_section", "plugin interface"),
     (
         "section.rs",

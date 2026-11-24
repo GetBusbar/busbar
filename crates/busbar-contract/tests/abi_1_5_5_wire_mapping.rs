@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The 1.5.5 to 1.6.0 mapping of the wire names that live in this crate: the hook signals, the hook
-//! rewrite reply keys, the export streams and the export fields.
+//! rewrite reply keys, the hook budget-bucket keys, the export streams and the export fields.
 //!
 //! 1.6.0 is a breaking release and core names kinds, never a plugin, so some 1.5.5 names moved. This test
 //! replaces the old rule that a 1.5.5 name never moves with a rule that nothing is dropped: the committed
@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use busbar_contract::export_calls::codes::ExportField;
 use busbar_contract::export_stream::ExportStream;
 use busbar_contract::hook_wire::reply::{parse_rewrite, REWRITE_REPLY_KEYS};
+use busbar_contract::hooks::BudgetBucketState;
 use busbar_contract::json::json;
 use busbar_contract::signal::Signal;
 
@@ -27,6 +28,50 @@ const MAP: &str = include_str!("../../busbar-plugin-abi/tests/fixtures/abi-1.5.5
 /// The 1.5.5 rewrite reply keys at their position in the reply (1.5.5 `hook_wire/reply.rs`). They are JSON
 /// keys, not rows of the binary ABI fixture, so the table that is the 1.5.5 record lives here.
 const WAS_REWRITE_REPLY_KEYS: [(&str, &str); 2] = [("messages", "0"), ("tools", "1")];
+
+/// The 1.5.5 keys of one budget bucket of the hook routing context (`context.budget[]`, 1.5.5
+/// `crates/api/src/hooks.rs` `BudgetBucketState`), at their position in the bucket object. JSON keys,
+/// not rows of the binary ABI fixture, so the table that is the 1.5.5 record lives here.
+const WAS_BUDGET_BUCKET_KEYS: [(&str, &str); 7] = [
+    ("bucket_id", "0"),
+    ("budget_group", "1"),
+    ("pool", "2"),
+    ("spend_micros_at_current_rate", "3"),
+    ("remaining_micros", "4"),
+    ("window_start", "5"),
+    ("budget_period", "6"),
+];
+
+/// A budget bucket carrying every key a bucket could carry, under its 1.5.5 name and its 1.6.0 name:
+/// read into the 1.6.0 type and written back, it shows the keys 1.6.0 serializes, in their order.
+const BUDGET_BUCKET_PROBE: &str = r#"{"bucket_id":"b","budget_group":"g","pool":"s","member_set":"s","spend_micros_at_current_rate":1,"remaining_micros":2,"window_start":3,"budget_period":"day","unit":"u","used":4,"remaining":5}"#;
+
+/// The 1.6.0 budget-bucket keys, each at its position in the serialized bucket object.
+fn budget_bucket_keys() -> Vec<(&'static str, i64)> {
+    let bucket: BudgetBucketState =
+        serde_json::from_str(BUDGET_BUCKET_PROBE).expect("the probe reads as a bucket");
+    let text = serde_json::to_string(&bucket).expect("a bucket serializes");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("its JSON");
+    let mut keys: Vec<(usize, String)> = value
+        .as_object()
+        .expect("a bucket is an object")
+        .keys()
+        .map(|key| {
+            let at = text
+                .find(&format!("\"{key}\":"))
+                .expect("every key is in the text");
+            (at, key.clone())
+        })
+        .collect();
+    keys.sort();
+    keys.into_iter()
+        .zip(0_i64..)
+        .map(|((_, key), position)| {
+            let key: &'static str = key.leak();
+            (key, position)
+        })
+        .collect()
+}
 
 /// One mapping row.
 struct Row {
@@ -85,6 +130,11 @@ fn was() -> Vec<(&'static str, &'static str, &'static str)> {
                 .iter()
                 .map(|&(name, number)| ("hook-reply", name, number)),
         )
+        .chain(
+            WAS_BUDGET_BUCKET_KEYS
+                .iter()
+                .map(|&(name, number)| ("hook-budget", name, number)),
+        )
         .collect()
 }
 
@@ -108,6 +158,7 @@ fn now(kind: &str) -> Vec<(&'static str, i64)> {
             .zip(0_i64..)
             .map(|(&key, position)| (key, position))
             .collect(),
+        "hook-budget" => budget_bucket_keys(),
         other => panic!("no vocabulary {other}"),
     }
 }
@@ -279,7 +330,13 @@ fn every_number_and_bit_in_the_table_is_the_one_in_the_1_5_5_fixture_and_no_two_
         }
     }
     // Numbers are unique within one vocabulary too: two names never share a position.
-    for kind in ["hook-signal", "hook-reply", "export-stream", "export-field"] {
+    for kind in [
+        "hook-signal",
+        "hook-reply",
+        "hook-budget",
+        "export-stream",
+        "export-field",
+    ] {
         let mut numbers: Vec<&str> = rows
             .iter()
             .filter(|r| r.kind == kind && r.now != "-")

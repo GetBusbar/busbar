@@ -1287,7 +1287,7 @@ fn each_units_least_remaining_budget_is_lent_by_name_and_no_plane_can_state_it()
     let row = |bucket: &str, unit: Option<&str>, remaining: Option<u64>| BudgetBucketState {
         bucket_id: bucket.into(),
         budget_group: Some("g".into()),
-        pool: None,
+        member_set: None,
         spend_micros_at_current_rate: 0,
         remaining_micros: unit.is_none().then_some(5),
         window_start: 0,
