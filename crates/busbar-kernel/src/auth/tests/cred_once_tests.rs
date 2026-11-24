@@ -602,3 +602,55 @@ async fn a_token_line_with_no_owner_verdict_is_refused_and_the_scan_decodes_noth
         "the scan consumes the verdict, decoding nothing"
     );
 }
+
+/// A `keys` carrier named as the owner's proof field (`dpop`) is a configuration error: refused
+/// where configuration is applied (validate, boot, admin apply all read the carriers through
+/// `AuthCfg::key_carriers`) with its published code BUSBAR-3175 naming the carrier, never found as
+/// a 401 on every request (CRED-ONCE designer 2A, 2026-11-24).
+#[test]
+fn a_key_carrier_named_as_the_proof_field_is_refused_at_config() {
+    use crate::config::{AuthCfg, AuthChainEntry, KEYS_MODULE};
+    crate::issuer::issuer_seam_tests::owner();
+    let entry = AuthChainEntry {
+        settings: busbar_contract::yaml::from_str("carriers: [authorization, dpop]\n")
+            .expect("settings parse"),
+        ..AuthChainEntry::bare(KEYS_MODULE)
+    };
+    let refused = AuthCfg::with_chain(vec![entry])
+        .key_carriers()
+        .expect_err("the proof field is no key carrier");
+    assert!(refused.contains("BUSBAR-3175"), "{refused}");
+    assert!(refused.contains("`dpop`"), "{refused}");
+}
+
+/// A chain member that declares the owner's proof field as a credential header is refused when
+/// the chain is assembled (boot and apply), with BUSBAR-3175: no request ever meets it.
+#[test]
+fn a_member_declaring_the_proof_field_as_its_carrier_is_refused_at_assembly() {
+    crate::issuer::issuer_seam_tests::owner();
+    let port = Arc::new(CarrierKeys {
+        calls: AtomicUsize::new(0),
+        carriers: vec![Box::<str>::from("authorization"), Box::<str>::from("DPoP")]
+            .into_boxed_slice(),
+    });
+    let member = Arc::new(AuthInstance {
+        opened: OpenedAuth {
+            who: Namespace {
+                plugin: "verified-image".into(),
+                name: "provider-42".into(),
+                instance: 42,
+                slot: 4,
+            },
+            port,
+            methods: busbar_plugin_abi::auth::M_VERIFY,
+            out_of_process: false,
+            limits: InstanceLimits::default(),
+        },
+        keys: Arc::new(KeyRefresh::new(Duration::from_secs(30))),
+        holds: Box::default(),
+    });
+    let refused = NativeChain::data(7, vec![member], chain_owners())
+        .err()
+        .expect("a member reading the proof field is refused");
+    assert!(refused.contains("BUSBAR-3175"), "{refused}");
+}
