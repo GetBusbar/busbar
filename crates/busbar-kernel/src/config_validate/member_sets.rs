@@ -75,10 +75,10 @@ pub(super) fn named_group_exists(cfg: &RootCfg, name: &str) -> bool {
 /// The instance of every plane that holds a named member set `name`, in instance order: the planes
 /// whose lanes a limit scoped by `pool: <name>` counts.
 pub(super) fn named_group_owners<'a>(
-    cfg: &'a RootCfg,
+    grammar: &'a crate::config::GrammarField,
     name: &'a str,
 ) -> impl Iterator<Item = &'a str> + 'a {
-    cfg.grammar
+    grammar
         .provider_catalogs()
         .into_iter()
         .flat_map(|catalogs| catalogs.values())

@@ -1964,7 +1964,7 @@ mod declared_units;
 mod destinations;
 pub mod instance_ids;
 mod member_sets;
-mod scoped_units;
+pub(crate) mod scoped_units;
 pub use member_sets::judge_member_set;
 pub mod schemes;
 pub use declared_units::{install_declared_units, DeclaredUnits, PlaneUnits};

@@ -11,15 +11,28 @@
 //! legitimately ledgers none of U; that U is declared by some admitted plane is the limit
 //! grammar's rule at parse (`LimitMetric::from_key`, the `of:` reader).
 
+use std::collections::BTreeMap;
+
 use crate::config::groups::LimitMetric;
-use crate::config::{LimitCfg, RootCfg};
+use crate::config::{GrammarField, GroupCfg, LimitCfg, RootCfg};
 use crate::diagnostics::coded;
 use crate::governance::units;
 
 /// Refuse every scoped unit limit or unit budget of `cfg.groups` (each group's own limits and its
 /// `child_default` template) whose scope's plane declares no such unit.
 pub(super) fn judge_scoped_units(cfg: &RootCfg, errors: &mut Vec<String>) {
-    for (name, group) in &cfg.groups {
+    judge_groups(&cfg.groups, &cfg.grammar, errors);
+}
+
+/// The same judgment over a group tree and the planes' catalogs it is scoped by, for a group
+/// change made outside a configuration document (an operator's group change, a mint's
+/// auto-provisioned group): the running generation's groups and its own `grammar`.
+pub(crate) fn judge_groups(
+    groups: &BTreeMap<String, GroupCfg>,
+    grammar: &GrammarField,
+    errors: &mut Vec<String>,
+) {
+    for (name, group) in groups {
         let own = group.limits.iter().map(|limit| (limit, "limits"));
         let template = group.child_default.iter().flat_map(|cd| {
             cd.limits
@@ -31,7 +44,7 @@ pub(super) fn judge_scoped_units(cfg: &RootCfg, errors: &mut Vec<String>) {
                 continue;
             };
             let scope = scope.value.as_str();
-            for plane in super::member_sets::named_group_owners(cfg, scope) {
+            for plane in super::member_sets::named_group_owners(grammar, scope) {
                 if ledgers(plane, unit) {
                     continue;
                 }

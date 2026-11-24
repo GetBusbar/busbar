@@ -974,6 +974,9 @@ pub(crate) fn group_provision_build(
     groups.insert(name.to_string(), cfg);
     let mut errors = Vec::new();
     crate::config::groups::validate_groups(&groups, &|p| member_set_known(current, p), &mut errors);
+    // A scoped unit limit or budget must be able to count on its scope's plane, here as at
+    // validation: a group change made through the admin surface is no way around the rule.
+    crate::config_validate::scoped_units::judge_groups(&groups, &current.grammar, &mut errors);
     if !errors.is_empty() {
         return Err(TxnError::Validation(format!(
             "invalid group `{name}`: {}",
