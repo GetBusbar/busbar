@@ -385,7 +385,10 @@ fn a_caller_member_is_bound_to_its_own_keyless_instance() {
 /// (HMAC-SHA256), so two callers' keys tell apart; the fingerprint never holds the value nor a prefix of it.
 #[test]
 fn rule8_a_caller_key_fingerprint_is_keyed_and_never_the_value() {
-    super::bind_fingerprint_key([7; 32]);
+    super::bind_fingerprint_key(super::FingerprintKey::new(
+        busbar_contract::redacted::Secret::new([7; 32]),
+        "test-generation",
+    ));
     let one = super::fingerprint(b"sk-caller-one-0123456789").expect("keyed once bound");
     let two = super::fingerprint(b"sk-caller-two-0123456789").expect("keyed once bound");
     assert_ne!(one, two, "two callers' keys are told apart");

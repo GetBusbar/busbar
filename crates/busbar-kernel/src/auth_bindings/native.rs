@@ -383,6 +383,8 @@ impl NativeBinding {
             let value = admitted
                 .and_then(|head| presented(carrier, head))
                 .ok_or_else(no_caller_key)?;
+            // Rule 8, audit half: the unit's one row (source, keyed fingerprint), once per unit, here.
+            crate::auth_bindings::caller_source::audit_unit(cx.request_id, value.as_bytes());
             let value = SecureVec::from(value.as_bytes());
             let lent = [busbar_plugin_abi::types::Pair {
                 name: busbar_plugin_abi::types::Str::new(carrier.field()),

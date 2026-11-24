@@ -194,25 +194,17 @@ pub fn caller_fields<'s>(
     (!fields.is_empty()).then(|| fields.into())
 }
 
-/// The fingerprint of a caller's upstream key in usage and audit rows (rule 8): `"c_"` + 32 hex characters
-/// of HMAC-SHA256 under the deployment-derived caller-key key ([`bind_fingerprint_key`]); never the value,
-/// never a prefix of it. `None` while this node holds no deployment keyset: the rows then carry no
-/// fingerprint, never the value in its place.
+/// The fingerprint of a caller's upstream key for the unit audit row (rule 8, audit half; never a money row, a
+/// metric, a log line or an error text): `"c_"` + 32 hex characters, HMAC-SHA256 under the deployment-derived
+/// key truncated to 128 bits ([`FingerprintKey`]); never the value, never a prefix of it. `None` while this node
+/// holds no deployment keyset: the row then carries no fingerprint, never the value or a per-process stand-in.
 #[must_use]
 pub fn fingerprint(value: &[u8]) -> Option<Box<str>> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let key = FINGERPRINT_KEY.get()?;
-    let mac = busbar_contract::crypto::hmac_sha256(key.expose(&crate::seal::lend()), value).ok()?;
-    let mut out = String::with_capacity(FINGERPRINT_PREFIX.len() + 2 * FINGERPRINT_BYTES);
-    out.push_str(FINGERPRINT_PREFIX);
-    for &byte in &mac[..FINGERPRINT_BYTES] {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    Some(out.into())
+    FINGERPRINT_KEY.get()?.fingerprint(value)
 }
 
-/// The HKDF `info` the caller-key fingerprint key is derived under from the deployment keyset.
+/// The HKDF `info` the caller-key fingerprint key is derived under from the deployment keyset (the label is
+/// fixed and versioned: a change of label is a new `v`, never an edit).
 pub const FINGERPRINT_KEY_INFO: &[u8] = b"busbar.records.caller-key.v1";
 
 /// The fingerprint's prefix (a caller key's, apart from `records.user`'s `u_`).
@@ -222,13 +214,12 @@ const FINGERPRINT_PREFIX: &str = "c_";
 const FINGERPRINT_BYTES: usize = 16;
 
 /// The fingerprint key, once the deployment keyset is bound. Held as a secret, read under the kernel seal.
-static FINGERPRINT_KEY: std::sync::OnceLock<busbar_contract::redacted::Secret<[u8; 32]>> =
-    std::sync::OnceLock::new();
+static FINGERPRINT_KEY: std::sync::OnceLock<FingerprintKey> = std::sync::OnceLock::new();
 
 /// Keep the fingerprint key, derived from the deployment keyset when it is bound (boot). The first call
 /// wins: a running process never changes it.
-pub fn bind_fingerprint_key(key: [u8; 32]) {
-    let _ = FINGERPRINT_KEY.set(busbar_contract::redacted::Secret::new(key));
+pub fn bind_fingerprint_key(key: FingerprintKey) {
+    let _ = FINGERPRINT_KEY.set(key);
 }
 
 /// What the data chain of the configuration being assembled reads: the header fields its positions
@@ -534,22 +525,89 @@ impl FingerprintKey {
         &self.generation
     }
 
+    /// `"c_"` + the first 128 bits of HMAC-SHA256(key, value) in hex.
     #[must_use]
-    pub fn fingerprint(&self, _value: &[u8]) -> Option<Box<str>> {
-        let _ = &self.key;
-        None
+    pub fn fingerprint(&self, value: &[u8]) -> Option<Box<str>> {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mac =
+            busbar_contract::crypto::hmac_sha256(self.key.expose(&crate::seal::lend()), value)
+                .ok()?;
+        let mut out = String::with_capacity(FINGERPRINT_PREFIX.len() + 2 * FINGERPRINT_BYTES);
+        out.push_str(FINGERPRINT_PREFIX);
+        for &byte in &mac[..FINGERPRINT_BYTES] {
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+        Some(out.into())
     }
 }
 
-/// The `resource` of the unit row a Caller-source unit writes.
+/// The `resource` of the unit row a Caller-source unit writes: the source by value (the member is a Caller-source
+/// one; nothing on the request path asks), and, only while a deployment key is held, the fingerprint of the
+/// presented key and the generation of the key it was derived under (fingerprints compare within one generation).
 #[must_use]
-pub fn audit_resource(unit: u64, _key: Option<&FingerprintKey>, _value: &[u8]) -> String {
-    format!("unit:{unit}")
+pub fn audit_resource(unit: u64, key: Option<&FingerprintKey>, value: &[u8]) -> String {
+    let mut out = format!("unit:{unit} source=caller");
+    if let Some((key, print)) = key.and_then(|k| k.fingerprint(value).map(|p| (k, p))) {
+        out.push_str(" fp=");
+        out.push_str(&print);
+        out.push_str(" keygen=");
+        out.push_str(key.generation());
+    }
+    out
 }
 
+/// How many recent units the once-per-unit latch remembers.
+const AUDITED_UNITS: usize = 8192;
+
+/// The recent units already audited: a unit's later attempts say nothing again. Bounded; the oldest is forgotten.
+static AUDITED: std::sync::Mutex<
+    Option<(
+        std::collections::HashSet<u64>,
+        std::collections::VecDeque<u64>,
+    )>,
+> = std::sync::Mutex::new(None);
+
 /// Whether this is the first time `unit` asks to be audited.
-fn first_for_unit(_unit: u64) -> bool {
+fn first_for_unit(unit: u64) -> bool {
+    let mut held = AUDITED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (seen, order) = held.get_or_insert_with(Default::default);
+    if !seen.insert(unit) {
+        return false;
+    }
+    order.push_back(unit);
+    if order.len() > AUDITED_UNITS {
+        if let Some(old) = order.pop_front() {
+            seen.remove(&old);
+        }
+    }
     true
+}
+
+/// THE ONE AUDIT ROW OF A CALLER-SOURCE UNIT, written where its key is in hand (the resolution point), once per
+/// unit: `source=caller`, and the keyed fingerprint with its generation. Only here: never a metric label, a log
+/// line, a usage row or an error text. No deployment key: no fingerprint, and one warning said once.
+pub fn audit_unit(unit: u64, value: &[u8]) {
+    if !first_for_unit(unit) {
+        return;
+    }
+    let key = FINGERPRINT_KEY.get();
+    if key.is_none() {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::warn!(
+                "this node holds no deployment keyset: Caller-source units are audited as source=caller without a fingerprint"
+            );
+        });
+    }
+    crate::audit::auditlog::emit_unit_row_now(
+        CALLER_CREDENTIAL_USED,
+        &audit_resource(unit, key, value),
+        crate::audit_ring::OUTCOME_APPLIED,
+        "system",
+    );
 }
 
 #[cfg(test)]
