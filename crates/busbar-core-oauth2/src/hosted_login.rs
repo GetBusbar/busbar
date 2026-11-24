@@ -101,15 +101,22 @@ fn refresh_rotates_under(
 }
 
 fn chooser(app: &App) -> Response {
-    let base_url = app.public_url.as_deref().unwrap_or("");
-    let buttons: Vec<(String, (String, String))> = login_methods(app)
-        .filter(|m| m.has_button)
+    let methods: Vec<_> = login_methods(app).filter(|m| m.has_button).collect();
+    // Every bound method carries the public URL its bind checked (the generation's one). With no
+    // bound method no bind checked one: the page names the configured `public_url` when there is
+    // one, and no URL when there is none, as 1.5.5's page did.
+    let base_url: Option<Arc<str>> = match methods.first() {
+        Some(method) => Some(Arc::clone(&method.public_url)),
+        None => app.public_url.as_deref().map(Arc::from),
+    };
+    let buttons: Vec<(String, (String, String))> = methods
+        .into_iter()
         .map(|m| {
             let brand = button_presentation(&m.name, m.presentation.as_ref());
             (m.name, brand)
         })
         .collect();
-    html_no_store(render_chooser(&buttons, base_url))
+    html_no_store(render_chooser(&buttons, base_url.as_deref()))
 }
 
 async fn begin(
@@ -138,7 +145,7 @@ async fn begin(
             }
         }
     }
-    let redirect_uri = token_redirect_uri(app);
+    let redirect_uri = token_redirect_uri(&view.public_url);
     // A native door mints its own PKCE and keeps it in its STATE: core mints the state and the
     // nonce only.
     let (Some(state), Some(nonce)) = (
@@ -192,7 +199,7 @@ async fn begin(
         &seal,
         method,
         view.presentation.as_ref(),
-        app.public_url.as_deref().unwrap_or(""),
+        &view.public_url,
         state,
         nonce,
         refresh,
@@ -202,9 +209,9 @@ async fn begin(
 }
 
 /// The only address a hosted login hands an identity provider to send the browser back to:
-/// `<public_url>/auth/token`, never one a request names.
-fn token_redirect_uri(app: &App) -> String {
-    format!("{}/auth/token", app.public_url.as_deref().unwrap_or(""))
+/// `<public_url>/auth/token` under the public URL the bind checked, never one a request names.
+fn token_redirect_uri(public_url: &str) -> String {
+    format!("{public_url}/auth/token")
 }
 
 /// How a method's sign-in began: the identity provider's authorization URL with the plugin's
@@ -403,27 +410,47 @@ async fn callback(
     source: Option<ClientSource>,
 ) -> Response {
     let seal = CookieSeal::of(app);
-    let redirect_uri = token_redirect_uri(app);
-    let (cookie, principal) = match redirect_callback(
+    let SignedIn {
+        cookie,
+        principal,
+        public_url,
+    } = match redirect_callback(
         &AppDoor(app, source),
         &seal,
         cookie_raw,
         callback_query,
         state.as_deref(),
-        &redirect_uri,
     )
     .await
     {
         Ok(signed_in) => signed_in,
         Err(response) => return *response,
     };
-    issue_and_render(app, handle, &cookie.method, principal, cookie.refresh).await
+    issue_and_render(
+        app,
+        handle,
+        &public_url,
+        &cookie.method,
+        principal,
+        cookie.refresh,
+    )
+    .await
+}
+
+/// A redirect sign-in its callback completed: the spent cookie, the verified principal, and the
+/// public URL its method's bind checked (the redirect address's base and the key page's
+/// `base_url`).
+struct SignedIn {
+    cookie: LoginCookie,
+    principal: Principal,
+    public_url: Arc<str>,
 }
 
 /// What a redirect callback asks of the generation it completes under: [`AppDoor`] in service.
 trait CallbackDoor: Sync {
-    /// `method` is still a configured method with a button.
-    fn bound(&self, method: &str) -> bool;
+    /// The public URL its bind checked, while `method` is still a configured method with a
+    /// button; `None` once it is not.
+    fn bound(&self, method: &str) -> Option<Arc<str>>;
     /// Spend the login's state: a cookie completes at most once, fleet-wide.
     fn claim<'a>(&'a self, cookie: &'a LoginCookie) -> DoorFuture<'a, StateClaim>;
     /// COMPLETE of the cookie's method through its native door: the raw callback query, the
@@ -445,8 +472,10 @@ trait CallbackDoor: Sync {
 struct AppDoor<'a>(&'a App, Option<ClientSource>);
 
 impl CallbackDoor for AppDoor<'_> {
-    fn bound(&self, method: &str) -> bool {
-        login_method(self.0, method).is_some_and(|m| m.has_button)
+    fn bound(&self, method: &str) -> Option<Arc<str>> {
+        login_method(self.0, method)
+            .filter(|m| m.has_button)
+            .map(|m| m.public_url)
     }
 
     fn claim<'a>(&'a self, cookie: &'a LoginCookie) -> DoorFuture<'a, StateClaim> {
@@ -505,8 +534,7 @@ async fn redirect_callback(
     cookie_raw: Option<String>,
     callback_query: &str,
     state: Option<&str>,
-    redirect_uri: &str,
-) -> Result<(LoginCookie, Principal), Box<Response>> {
+) -> Result<SignedIn, Box<Response>> {
     let Some(cookie) = cookie_raw.and_then(|raw| LoginCookie::decode(&raw, seal)) else {
         return Err(Box::new(clear_and(session_expired())));
     };
@@ -530,7 +558,7 @@ async fn redirect_callback(
         return Err(Box::new(clear_and(security_check_failed())));
     }
 
-    if !door.bound(&cookie.method) {
+    let Some(public_url) = door.bound(&cookie.method) else {
         failed(FailReason::Unbound);
         return Err(Box::new(clear_and(error_page(
             StatusCode::BAD_REQUEST,
@@ -538,7 +566,7 @@ async fn redirect_callback(
             "That sign-in method is no longer available. Head back and choose one of the listed \
              options.",
         ))));
-    }
+    };
     match door.claim(&cookie).await {
         StateClaim::Fresh => {}
         StateClaim::Replayed => {
@@ -555,7 +583,8 @@ async fn redirect_callback(
         return Err(Box::new(clear_and(security_check_failed())));
     }
 
-    let outcome = match door.complete(&cookie, callback_query, redirect_uri).await {
+    let redirect_uri = token_redirect_uri(&public_url);
+    let outcome = match door.complete(&cookie, callback_query, &redirect_uri).await {
         LoginJudged::Plugin(outcome) => outcome,
         // A plugin that broke its contract is a declined sign-in, as a credential one is.
         LoginJudged::Faulted => LoginOutcome::Reject,
@@ -592,7 +621,11 @@ async fn redirect_callback(
         },
     });
     let principal = callback_outcome(&cookie.method, outcome)?;
-    Ok((cookie, principal))
+    Ok(SignedIn {
+        cookie,
+        principal,
+        public_url,
+    })
 }
 
 /// One audit row of a redirect sign-in: who signed in through which method, or that a sign-in
@@ -739,6 +772,7 @@ fn callback_outcome(method: &str, outcome: LoginOutcome) -> Result<Principal, Bo
 async fn issue_and_render(
     app: &App,
     handle: &Arc<AppHandle>,
+    base_url: &str,
     module_name: &str,
     principal: Principal,
     refresh: bool,
@@ -747,7 +781,7 @@ async fn issue_and_render(
     if let Some(row) = key_issued_row(module_name, refresh, &issue) {
         busbar_kernel::audit_ring::AUDIT.record_row(row);
     }
-    key_answer(app.public_url.as_deref().unwrap_or(""), module_name, issue)
+    key_answer(base_url, module_name, issue)
 }
 
 /// The answer of a completed sign-in (redirect or credential), key or refusal: its page, and the
@@ -833,18 +867,18 @@ async fn credential_submit(
         .map(|(_, v)| v.as_str())
         .unwrap_or("");
     let audit = |row: &LoginAudit| record_gated(app, Some(source), row);
-    let cookie = match credential_precheck(
+    let (cookie, public_url) = match credential_precheck(
         &seal,
         &cookie_raw,
         submitted_state,
         |method| {
             login_method(app, method)
                 .filter(|m| m.has_button)
-                .map(|m| m.login_kind)
+                .map(|m| (m.login_kind, m.public_url))
         },
         &audit,
     ) {
-        Ok(cookie) => cookie,
+        Ok(checked) => checked,
         Err(response) => return *response,
     };
     if let Err(response) = claim_once(app, &cookie, &audit).await {
@@ -868,12 +902,21 @@ async fn credential_submit(
         Ok(principal) => principal,
         Err(response) => return *response,
     };
-    issue_and_render(app, handle, &cookie.method, principal, cookie.refresh).await
+    issue_and_render(
+        app,
+        handle,
+        &public_url,
+        &cookie.method,
+        principal,
+        cookie.refresh,
+    )
+    .await
 }
 
 /// The credential form's checks before its single-use claim: the cookie (MAC and age), the
 /// submitted state against the cookie's (constant time), the cookie's method still bound with a
-/// button (`kind_of` answers its login kind), and that method a credential login. Every refusal
+/// button (`kind_of` answers its login kind and the public URL its bind checked, which a passing
+/// submission is answered under), and that method a credential login. Every refusal
 /// clears the cookie; each one past the cookie writes one audit row through `audit` (the login
 /// audit gate in service). A cookie that does not decode names no method and writes none, as on
 /// the redirect callback.
@@ -881,9 +924,9 @@ fn credential_precheck(
     seal: &CookieSeal,
     cookie_raw: &str,
     submitted_state: &str,
-    kind_of: impl Fn(&str) -> Option<LoginKind>,
+    kind_of: impl Fn(&str) -> Option<(LoginKind, Arc<str>)>,
     audit: &dyn Fn(&LoginAudit),
-) -> Result<LoginCookie, Box<Response>> {
+) -> Result<(LoginCookie, Arc<str>), Box<Response>> {
     let Some(cookie) = LoginCookie::decode(cookie_raw, seal) else {
         return Err(Box::new(clear_and(session_expired())));
     };
@@ -897,7 +940,7 @@ fn credential_precheck(
         failed(FailReason::State);
         return Err(Box::new(clear_and(security_check_failed())));
     }
-    let Some(kind) = kind_of(&cookie.method) else {
+    let Some((kind, public_url)) = kind_of(&cookie.method) else {
         failed(FailReason::Unbound);
         return Err(Box::new(clear_and(error_page(
             StatusCode::BAD_REQUEST,
@@ -914,7 +957,7 @@ fn credential_precheck(
             "This sign-in method can't be completed here. Please head back and start again.",
         ))));
     }
-    Ok(cookie)
+    Ok((cookie, public_url))
 }
 
 /// Render what the limiter and the plugin came to.
@@ -1285,7 +1328,7 @@ fn signed_out() -> Response {
     clear_and(html_no_store(body))
 }
 
-fn render_chooser(buttons: &[(String, (String, String))], base_url: &str) -> String {
+fn render_chooser(buttons: &[(String, (String, String))], base_url: Option<&str>) -> String {
     let mut body = String::new();
     if buttons.is_empty() {
         body.push_str(
@@ -1306,14 +1349,13 @@ fn render_chooser(buttons: &[(String, (String, String))], base_url: &str) -> Str
         }
         body.push_str("</div>");
     }
-    let footer = if base_url.is_empty() {
-        String::new()
-    } else {
-        format!(
+    let footer = match base_url {
+        None => String::new(),
+        Some(base_url) => format!(
             "<p class=\"foot\">Your key is issued to <b>you</b>, tracked against your own budget, and \
              managed by your Busbar admin. Signing in at <span class=\"mono\">{}</span>.</p>",
             esc(base_url)
-        )
+        ),
     };
     page(
         &format!(

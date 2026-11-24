@@ -36,35 +36,45 @@ fn browser_login_refusal(
     )
 }
 
-/// Why `public_url` cannot carry a hosted login's redirect, or `None` when it can: it must be an
+/// `public_url` as a hosted login's redirect can carry it, or why it cannot: it must be an
 /// absolute URL with no user info, `https`, or `http` only for a loopback host (127.0.0.0/8, ::1,
 /// `localhost`). The identity provider sends the browser back to `<public_url>/auth/token` with the
 /// login's code, so an insecure origin would hand the code to the network. The refusal never
-/// echoes the URL (it may carry user info).
-pub(crate) fn public_url_refusal(name: &str, public_url: Option<&str>) -> Option<String> {
+/// echoes the URL (it may carry user info). The checked URL is what a bound method carries.
+pub(crate) fn checked_public_url<'u>(
+    name: &str,
+    public_url: Option<&'u str>,
+) -> Result<&'u str, String> {
     const RULE: &str =
         "an absolute `https` URL (`http` only for a loopback host) with no user info";
-    let why = match public_url.map(url::Url::parse) {
-        None => "hosted login needs top-level `public_url:`, which is unset",
-        Some(Err(_)) => "hosted login needs top-level `public_url:` to be an absolute URL",
-        Some(Ok(parsed)) if !parsed.username().is_empty() || parsed.password().is_some() => {
+    let refused = |why: &str| {
+        browser_login_refusal(
+            &crate::diagnostics::CONFIG_BROWSER_LOGIN_PUBLIC_URL,
+            name,
+            &format!("{why}; set it to {RULE}"),
+        )
+    };
+    let Some(text) = public_url else {
+        return Err(refused(
+            "hosted login needs top-level `public_url:`, which is unset",
+        ));
+    };
+    let why = match url::Url::parse(text) {
+        Err(_) => "hosted login needs top-level `public_url:` to be an absolute URL",
+        Ok(parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
             "top-level `public_url:` carries user info; hosted login refuses it"
         }
-        Some(Ok(parsed)) => match (parsed.scheme(), parsed.host()) {
-            ("https", Some(_)) => return None,
-            ("http", Some(url::Host::Ipv4(ip))) if ip.is_loopback() => return None,
-            ("http", Some(url::Host::Ipv6(ip))) if ip.is_loopback() => return None,
+        Ok(parsed) => match (parsed.scheme(), parsed.host()) {
+            ("https", Some(_)) => return Ok(text),
+            ("http", Some(url::Host::Ipv4(ip))) if ip.is_loopback() => return Ok(text),
+            ("http", Some(url::Host::Ipv6(ip))) if ip.is_loopback() => return Ok(text),
             ("http", Some(url::Host::Domain(host))) if host.eq_ignore_ascii_case("localhost") => {
-                return None
+                return Ok(text)
             }
             _ => "top-level `public_url:` is not `https` (and not `http` on a loopback host)",
         },
     };
-    Some(browser_login_refusal(
-        &crate::diagnostics::CONFIG_BROWSER_LOGIN_PUBLIC_URL,
-        name,
-        &format!("{why}; set it to {RULE}"),
-    ))
+    Err(refused(why))
 }
 
 /// The provider settings that configure where a redirect login sends the browser to sign in:
@@ -144,9 +154,7 @@ pub(crate) fn bind<'a>(
     let opened: BTreeMap<&str, &crate::auth::native_chain::OpenedAuth> = opened.collect();
     let mut doors = Vec::with_capacity(methods.methods.len());
     for (name, method) in &methods.methods {
-        if let Some(refusal) = public_url_refusal(name, public_url) {
-            return Err(refusal);
-        }
+        let checked = checked_public_url(name, public_url)?;
         let Some(instance) = opened.get(name.as_str()) else {
             return Err(browser_login_refusal(
                 &crate::diagnostics::CONFIG_BROWSER_LOGIN_PLUGIN,
@@ -221,10 +229,14 @@ pub(crate) fn bind<'a>(
                 ));
             }
         }
-        doors.push((method, Arc::clone(&instance.port), kind));
+        doors.push((method, Arc::clone(&instance.port), kind, checked));
     }
-    for (method, port, kind) in doors {
-        let _ = method.door.set(NativeDoor { port, kind });
+    for (method, port, kind, public_url) in doors {
+        let _ = method.door.set(NativeDoor {
+            port,
+            kind,
+            public_url: Arc::from(public_url),
+        });
     }
     Ok(())
 }

@@ -2305,8 +2305,8 @@ async fn a_redirect_callback_completes_under_the_public_url_its_bind_checked() {
     );
 }
 
-/// Review 2B point 5: the chooser's footer names the public URL the bound methods were checked
-/// under; with no bound method nothing was checked and no URL is named.
+/// Review 2B point 5: the chooser's footer names the public URL it is given (the one the bound
+/// methods were checked under), and none when it is given none: no empty-string stand-in.
 #[test]
 fn the_chooser_names_only_a_checked_public_url() {
     let button = button_presentation("idp", None);
