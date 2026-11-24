@@ -576,13 +576,20 @@ fn invoice_micros(
             .unwrap_or(busbar_contract::Count::ZERO)
     };
     let row = invoice::UsageBreakdown {
-        tokens_input: unit(busbar_contract::records::UNIT_INPUT),
-        tokens_output: unit(busbar_contract::records::UNIT_OUTPUT),
-        tokens_cache_read: unit(busbar_contract::records::UNIT_CACHE_READ),
-        tokens_cache_creation: unit(busbar_contract::records::UNIT_CACHE_WRITE),
         requests: u64::from(report.fee_count),
         spend_micros: 0,
-        classes: Default::default(),
+        classes: busbar_contract::records::RESERVED_UNITS
+            .into_iter()
+            .map(|class| {
+                (
+                    class.to_string(),
+                    invoice::ClassUsage {
+                        count: unit(class),
+                        cost: 0,
+                    },
+                )
+            })
+            .collect(),
     };
     let cost =
         busbar_kernel::cost::CostModel::resolve_parts(None, 0, &std::collections::BTreeMap::new());
@@ -790,13 +797,25 @@ async fn an_unpriced_class_on_a_present_card_keeps_its_counts_row_and_the_read_r
     let view = history.view();
     let (_, card) = view.rate_card_at(at.ms()).expect("the card is in force");
     let row = invoice::UsageBreakdown {
-        tokens_input: 1_000u64.into(),
-        tokens_output: 250u64.into(),
-        tokens_cache_read: 10_000_000u64.into(),
-        tokens_cache_creation: 0u64.into(),
         requests: 1,
         spend_micros: 0,
-        classes: Default::default(),
+        classes: [
+            (busbar_contract::records::UNIT_INPUT, 1_000u64),
+            (busbar_contract::records::UNIT_OUTPUT, 250u64),
+            (busbar_contract::records::UNIT_CACHE_READ, 10_000_000u64),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 0u64),
+        ]
+        .into_iter()
+        .map(|(class, count)| {
+            (
+                class.to_string(),
+                invoice::ClassUsage {
+                    count: count.into(),
+                    cost: 0,
+                },
+            )
+        })
+        .collect(),
     };
     let cost =
         busbar_kernel::cost::CostModel::resolve_parts(None, 0, &std::collections::BTreeMap::new());

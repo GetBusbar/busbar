@@ -947,13 +947,15 @@ fn usage_row_micros(holder: &RootHistory, priced_from_ms: u64, input: u64) -> i6
         &cost,
         FLAT_LANE,
         &invoice::UsageBreakdown {
-            tokens_input: input.into(),
-            tokens_output: 0.into(),
-            tokens_cache_read: 0.into(),
-            tokens_cache_creation: 0.into(),
             requests: 0,
             spend_micros: 0,
-            classes: Default::default(),
+            classes: std::collections::BTreeMap::from([(
+                busbar_contract::records::UNIT_INPUT.to_string(),
+                invoice::ClassUsage {
+                    count: input.into(),
+                    cost: 0,
+                },
+            )]),
         },
     )
     .expect("the row prices")
