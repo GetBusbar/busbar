@@ -67,7 +67,9 @@ pub(crate) struct DiskFaults {
 }
 
 impl DiskFaults {
-    /// How many times `fault` occurred.
+    /// How many times `fault` occurred. Read by the tests only: production readers use
+    /// `busbar_export_disk_faults_total`.
+    #[cfg(test)]
     pub(crate) fn count(&self, fault: DiskFault) -> u64 {
         self.counts[fault.slot()].load(Ordering::Relaxed)
     }
