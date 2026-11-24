@@ -845,10 +845,13 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     };
                     // VERIFY (ONE-PATH step 2): a member the operator's approval does not cover is
                     // never dialled (audited `destination_unverified`); the walk moves on.
-                    if s.verify
-                        .member(&candidate.upstream, candidate.flags)
-                        .is_err()
-                    {
+                    if let Err(why) = s.verify.member(&candidate.upstream, candidate.flags) {
+                        tracing::warn!(
+                            member = %candidate.upstream,
+                            flags = candidate.flags,
+                            ?why,
+                            "DIAG-B8 the walk skips a member the operator's approval does not cover"
+                        );
                         s.untrusted.set(true);
                         continue;
                     }
