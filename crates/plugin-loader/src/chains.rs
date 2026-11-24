@@ -375,6 +375,18 @@ pub(crate) fn decode_described(
         ));
     }
     crate::upstream_paths::validate(kind, &items)?;
+    // INTERFACE-MOVE row 17: the endpoint positions are judged once, here; `Described::endpoint_paths` reads them.
+    busbar_ports::codec::endpoint_paths::decode_endpoint_paths(
+        items.iter().map(|(t, b)| (*t, b.as_slice())),
+    )
+    .map_err(|_| {
+        invalid(
+            "describe.endpoint_path",
+            "an invalid endpoint-path declaration",
+            "at most 16 distinct RFC 6901 pointers, never \"\" and never a D_TRUST_PATH position, each with \
+             purpose fetch (1) or browser-redirect (2) and a zero reserved field",
+        )
+    })?;
     if kind == KindCode::Auth {
         style_schemas(&items)?;
         judge_credentials(&items)?;
@@ -1567,18 +1579,14 @@ impl Registry {
         }
         let config_json = restore_upstream_facts(&mut settled, operator.as_ref(), described, s)?
             .unwrap_or(config_json);
-        // R1-CHECK-ENDPOINTS 3a: the bag written back is the operator's bag on the next boot, where it decides
-        // private reach (`judge_operator_reach`): it may name no host the operator's bag did not write.
-        let opaque: Vec<&str> = described
-            .paths(tag::D_SECRET_PATH)
-            .chain(described.paths(tag::D_TRUST_PATH))
-            .collect();
-        let ref_paths: Vec<&str> = described.paths(tag::D_REF_PATH).collect();
-        if let Some(pointer) = crate::instance::operator_hosts::introduced_host(
+        // R1-CHECK-ENDPOINTS 3a in the row-17 form: the bag written back is the operator's bag on the next boot,
+        // where it decides private reach (`judge_operator_reach`, the same reading): a value at a declared `fetch`
+        // endpoint position may name only a host the operator's own bag already names at one.
+        if let Some(pointer) = crate::instance::operator_hosts::settled_unwritten_host(
             operator.as_ref(),
             &settled,
-            &opaque,
-            &ref_paths,
+            &described.endpoint_paths(),
+            &secret_paths,
         ) {
             return Err(introduced_host_refused(s.name, &pointer));
         }

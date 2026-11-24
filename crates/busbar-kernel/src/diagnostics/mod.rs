@@ -2001,6 +2001,12 @@ diagnostics! {
         "An `insecure_transport` block was refused at load: it is not a map, its `accept` list is empty, repeated or names an unknown value (the values are `plaintext` and `unverified_tls`), it names a key other than `accept` and `reason`, its `reason` is missing or unusable, or none of the instance's declared endpoints needs the acceptance. The line names the path and the key.",
         "Fix or delete the block. `accept` takes `plaintext`, `unverified_tls` or both, once each, with a `reason`; an acceptance an instance does not need is refused, so remove it.";
 
+    /// A plugin instance asks for private reach (operator infrastructure or loopback) to a host no endpoint setting the operator wrote names.
+    CONFIG_PRIVATE_REACH_UNNAMED = 3164, Config, Fatal, "config-private-reach-unnamed", "1.6.0", false,
+        "A plugin instance asks to reach a private host its settings do not name",
+        "At `check`, a plugin instance declared an endpoint in a private-reach egress class (operator infrastructure, or loopback allowed), and no value the operator wrote at one of the module's declared `fetch` endpoint settings names that host and port, or such a setting names a host without a port. Only those settings count: a value anywhere else in the instance's settings, a `browser-redirect` setting, a default the plugin fills in and a value a dropped-in secret plugin produces grant nothing. The configuration is refused before any connection is opened; the line names the instance, its module and (for a missing port) the setting, never the host. Each refusal writes one `plugin.private_reach_refused` audit row per instance per minute. `busbar --validate` prints, per instance, which setting grants private reach to which host.",
+        "Write the host the instance must reach, with its port (`host:port`, or a URL with its port or its scheme's default port), in the endpoint setting the module documents for it. If you did not expect this instance to reach a private address, do not run it: the module asked for a destination you did not give it.";
+
     /// An `outbound.tls.destinations` wildcard covers a single label.
     CONFIG_WILDCARD_OVER_PUBLIC_SUFFIX = 3145, Config, Fatal, "config-wildcard-over-public-suffix", "1.6.0", false,
         "A destination wildcard is too wide",
