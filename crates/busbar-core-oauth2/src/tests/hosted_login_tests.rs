@@ -1696,3 +1696,116 @@ async fn a_replayed_login_cookie_writes_bounded_rows_and_stops_reaching_the_stor
         "the rows written and the suppressed count add up to every callback"
     );
 }
+
+// ---- FINISH-g4 round 3 (10): the begin and callback refusals carry their published codes ----
+
+type WarnFields = std::collections::BTreeMap<String, String>;
+
+/// Captures every warn on the thread it is the default subscriber of, its fields by name.
+#[derive(Clone, Default)]
+struct Warns(Arc<std::sync::Mutex<Vec<WarnFields>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warns {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() != tracing::Level::WARN {
+            return;
+        }
+        struct Values(WarnFields);
+        impl tracing::field::Visit for Values {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                self.0.insert(field.name().into(), value.into());
+            }
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.insert(field.name().into(), format!("{value:?}"));
+            }
+        }
+        let mut values = Values(WarnFields::new());
+        event.record(&mut values);
+        self.0.lock().unwrap().push(values.0);
+    }
+}
+
+impl Warns {
+    fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        tracing_subscriber::registry().with(self.clone())
+    }
+    fn codes(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|w| w.get("diag").cloned().unwrap_or_default())
+            .collect()
+    }
+    fn methods(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|w| w.get("method").cloned().unwrap_or_default())
+            .collect()
+    }
+}
+
+/// BUSBAR-4065 / 4066 / 4067: a BEGIN whose authorization URL a browser cannot be sent to, whose
+/// plugin state was not sealed, or whose state does not fit the 4096-byte login cookie is a 502
+/// that warns once under its own code, naming the method.
+#[test]
+fn each_refused_begin_warns_its_own_code() {
+    for (begun, code) in [
+        (redirect_to("javascript:alert(1)"), "BUSBAR-4065"),
+        (
+            Begun::Redirect(RedirectStart {
+                url: "https://idp.example.com/authorize".into(),
+                sealed_state: String::new(),
+            }),
+            "BUSBAR-4066",
+        ),
+        (
+            Begun::Redirect(RedirectStart {
+                url: "https://idp.example.com/authorize".into(),
+                sealed_state: "s".repeat(LOGIN_COOKIE_MAX_BYTES),
+            }),
+            "BUSBAR-4067",
+        ),
+    ] {
+        let warns = Warns::default();
+        let resp = tracing::subscriber::with_default(warns.subscriber(), || {
+            begin_outcome(
+                &seal(),
+                "idp",
+                None,
+                "https://busbar.example.com",
+                "state".into(),
+                "nonce".into(),
+                false,
+                begun,
+            )
+        });
+        assert_eq!(resp.status().as_u16(), 502, "{code}");
+        assert!(!login_cookie_set(&resp), "{code}: no login cookie");
+        assert_eq!(warns.codes(), vec![code.to_owned()], "{code}");
+        assert_eq!(warns.methods(), vec!["idp".to_owned()], "{code}");
+    }
+}
+
+/// BUSBAR-4068: a callback whose login plugin was never entered is a 503 that warns once under
+/// its own code, naming the method.
+#[tokio::test]
+async fn a_callback_whose_plugin_never_ran_warns_busbar_4068() {
+    let warns = Warns::default();
+    let _default = tracing::subscriber::set_default(warns.subscriber());
+    let door = FakeDoor::answering(LoginJudged::NotRun);
+    let resp = run_callback(
+        &door,
+        Some(door_cookie().encode(&seal())),
+        "code=c&state=st",
+    )
+    .await
+    .err()
+    .expect("refused");
+    assert_eq!(resp.status().as_u16(), 503);
+    assert_eq!(warns.codes(), vec!["BUSBAR-4068".to_owned()]);
+    assert_eq!(warns.methods(), vec!["idp".to_owned()]);
+}
