@@ -26,17 +26,23 @@ impl Liveness {
 }
 
 impl Silence for Liveness {
-    fn heard(&mut self, _now: Instant) {}
+    fn heard(&mut self, now: Instant) {
+        // A datagram stamped earlier than the clock (a late hand-off) never winds it back.
+        if now > self.last {
+            self.last = now;
+        }
+    }
 
-    fn rebound(&mut self, _now: Instant) {}
+    fn rebound(&mut self, now: Instant) {
+        self.last = now;
+    }
 
-    fn expired(&self, _now: Instant) -> bool {
-        false
+    fn expired(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last) >= SILENCE_LIMIT
     }
 
     fn deadline(&self) -> Option<Instant> {
-        let _ = (self.last, SILENCE_LIMIT);
-        None
+        self.last.checked_add(SILENCE_LIMIT)
     }
 }
 
