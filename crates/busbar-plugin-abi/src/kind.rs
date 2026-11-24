@@ -1248,6 +1248,61 @@ pub mod tests {
         }
     }
 
+    // `fp_a` with one ADDED tag and one ADDED const (row 24): the base fingerprint must not move.
+    pub mod fp_d {
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+                retired {}
+                added {
+                    tags {
+                        /// An optional record introduced at revision 1.
+                        LATER = 0x0300, since = 1;
+                    }
+                    consts {
+                        FB_LATER: u32 = 0b10, since = 1;
+                    }
+                }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
+                    let _ = (h, reference);
+                    Ok(crate::records::Reply::new())
+                }
+            }
+        }
+    }
+
+    /// Row 24 (A): an ADDED item is not in the kind fingerprint and moves the kind's additions hash.
+    #[test]
+    fn an_added_item_moves_the_additions_hash_not_the_fingerprint() {
+        assert_eq!(
+            fp_a::secret::FP,
+            fp_d::secret::FP,
+            "an ADDED item is not hashed into the kind fingerprint"
+        );
+        assert_ne!(
+            fp_a::secret::ADDITIONS_FP,
+            fp_d::secret::ADDITIONS_FP,
+            "an ADDED item moves the additions hash"
+        );
+        assert_eq!(fp_a::secret::ADDITIONS_FP, fp_b::secret::ADDITIONS_FP);
+        assert_eq!(fp_d::secret::tag::LATER, 0x0300);
+        assert_eq!(fp_d::secret::FB_LATER, 0b10);
+        assert_eq!(
+            fp_d::secret::tag::ADDED,
+            &[crate::versions::Added {
+                tag: 0x0300,
+                since: 1
+            }]
+        );
+        assert!(fp_a::secret::tag::ADDED.is_empty());
+        assert_eq!(
+            fp_d::secret::REVISION,
+            crate::versions::revision_of(fp_d::secret::KIND)
+        );
+        // Every real kind: revision 1, nothing ADDED (all current items are BASE).
+        assert!(crate::plane::tag::ADDED.is_empty() && crate::plane::REVISION == 1);
+    }
+
     /// The default bodies are not hashed; the signatures and docs are (IF §7.5).
     #[test]
     fn the_fingerprint_covers_signatures_not_default_bodies() {

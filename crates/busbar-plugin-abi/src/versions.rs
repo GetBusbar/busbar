@@ -326,4 +326,60 @@ mod tests {
         );
         assert!(Contract::knows(1, 1) && !Contract::knows(0, 1));
     }
+
+    /// Row 24 (B): the kind fingerprint is judged by `Contract::agree`; the revision beside it admits an
+    /// image built at or below the engine's revision and refuses one built above it, naming both.
+    #[test]
+    fn a_revision_above_the_engines_is_refused_and_an_equal_or_lower_one_admitted() {
+        assert_eq!(admit_revision(3, 3), Ok(()));
+        assert_eq!(admit_revision(2, 3), Ok(()));
+        assert_eq!(
+            admit_revision(4, 3),
+            Err(Disagree::Revision {
+                image: 4,
+                engine: 3
+            })
+        );
+    }
+
+    /// Row 24 (C): the per-image set of ADDED items, assembled once at load from the kind's table and the
+    /// image's revision. An image built before an item was added is never sent it; a BASE tag (not in the
+    /// table) is known to every image of the fingerprint.
+    #[test]
+    fn an_image_built_before_an_added_item_is_never_sent_it() {
+        const TABLE: &[Added] = &[
+            Added {
+                tag: 0x0300,
+                since: 2,
+            },
+            Added {
+                tag: 0x0301,
+                since: 3,
+            },
+        ];
+        let at_1 = Additions::for_image(TABLE, 1);
+        assert!(at_1.is_empty());
+        assert!(!at_1.knows(0x0300) && !at_1.knows(0x0301));
+        assert!(at_1.knows(0x0100), "a BASE tag is known to every image");
+        let at_2 = Additions::for_image(TABLE, 2);
+        assert_eq!(at_2.len(), 1);
+        assert!(at_2.knows(0x0300) && !at_2.knows(0x0301));
+        assert_eq!(at_2.iter().collect::<Vec<_>>(), [TABLE[0]]);
+        let at_3 = Additions::for_image(TABLE, 3);
+        assert!(at_3.knows(0x0300) && at_3.knows(0x0301));
+        // Today every kind is at revision 1 and every item is BASE: no image is sent an addition.
+        for kind in [
+            KindCode::Store,
+            KindCode::Secret,
+            KindCode::Auth,
+            KindCode::Hook,
+            KindCode::Export,
+            KindCode::Plane,
+            KindCode::Transport,
+        ] {
+            assert_eq!(revision_of(kind), 1, "{}", kind.word());
+            assert!(added_of(kind).is_empty(), "{}", kind.word());
+            assert!(additions_of(kind, revision_of(kind)).is_empty());
+        }
+    }
 }

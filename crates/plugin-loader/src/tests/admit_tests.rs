@@ -559,6 +559,57 @@ fn an_altered_fingerprint_is_refused_for_the_kind_and_for_the_core() {
     assert!(refusal.have.starts_with("core "));
 }
 
+// ---- row 24 (B, C): the kind revision an image was built against, judged once at load ----
+
+/// The SDK writes the kind revision this crate speaks into every stamp.
+#[test]
+fn the_stamp_states_the_kind_revision_it_was_built_against() {
+    assert_eq!(
+        own_stamp().kind_revision,
+        busbar_plugin_abi::secret::REVISION
+    );
+    assert_eq!(
+        own_stamp().kind_revision,
+        busbar_plugin_abi::versions::revision_of(KindCode::Secret)
+    );
+}
+
+#[test]
+fn an_image_revision_above_the_engines_is_refused_at_load_naming_both() {
+    let engine = busbar_plugin_abi::versions::revision_of(KindCode::Secret);
+    let refusal = refused(|s| s.kind_revision = engine + 1);
+    assert_eq!(refusal.code, RefusalCode::KindAbi);
+    assert_eq!(refusal.field, "kind_revision");
+    assert_eq!(
+        refusal.have,
+        format!("built for secret revision {}", engine + 1)
+    );
+    assert_eq!(
+        refusal.want,
+        format!(
+            "this engine speaks secret revision {engine}: upgrade the engine or use the plugin's build for secret revision {engine}"
+        )
+    );
+    assert_eq!(refusal.plugin.as_deref(), Some(NAME));
+}
+
+/// Equal kind fingerprint, lower revision: admitted, and its per-image set holds no item added after
+/// the revision it was built against.
+#[test]
+fn an_equal_fingerprint_at_a_lower_revision_is_admitted() {
+    let mut stamp = own_stamp();
+    let engine = busbar_plugin_abi::versions::revision_of(KindCode::Secret);
+    stamp.kind_revision = engine - 1;
+    assert_eq!(stamp.layout, busbar_plugin_abi::secret::FP);
+    assert!(agreed(&stamp, &CryptoFacts::FACADE).is_ok());
+    let admitted = admit_linked(&REGISTERED).expect("admits");
+    assert!(admitted.additions().is_empty(), "nothing is ADDED today");
+    assert_eq!(
+        admitted.additions(),
+        busbar_plugin_abi::versions::additions_of(KindCode::Secret, engine)
+    );
+}
+
 /// The dev form of a stamp: this build's own stamp names the unreleased version at the label (no
 /// contract has a released line in dev). A dev engine loads it; an engine built for release does not.
 #[test]
