@@ -43,15 +43,15 @@ use busbar_plugin_abi::Plane;
 /// The root config key this plane owns.
 pub const ROOT_TERM: &str = "fleet";
 /// Where its members (registrations) sit.
-pub const MEMBER_PATH: &str = "/trucks/*";
+const MEMBER_PATH: &str = "/trucks/*";
 /// Where its member sets sit.
-pub const SET_PATH: &str = "/convoys/*";
+const SET_PATH: &str = "/convoys/*";
 /// The scope kind a group limit names.
-pub const SCOPE_KIND: &str = "convoy";
+const SCOPE_KIND: &str = "convoy";
 /// The capacity a request may need.
-pub const WANT_KEY: &str = "axles";
+const WANT_KEY: &str = "axles";
 /// The member schema: the one member key this plane owns.
-pub const MEMBER_SCHEMA: &str =
+const MEMBER_SCHEMA: &str =
     r#"{"type":"object","properties":{"cargo":{"type":"string"}},"additionalProperties":false}"#;
 /// Its words on core's series and surfaces, `(slot, word)`.
 pub const WORDS: &[(&str, &str)] = &[
@@ -68,7 +68,7 @@ pub const PATH: &str = "/fleet";
 /// The request header naming the convoy (the walk).
 pub const CONVOY_HEADER: &str = "x-witness-convoy";
 /// The request header pinning one truck.
-pub const TRUCK_HEADER: &str = "x-witness-truck";
+const TRUCK_HEADER: &str = "x-witness-truck";
 /// The request header carrying the sticky-routing key (W_STICKY).
 pub const STICKY_HEADER: &str = "x-witness-sticky";
 /// The longest sticky-routing key core takes (W_STICKY).
@@ -243,7 +243,7 @@ impl Plane for WitnessPlane {
         target: &Target<'_>,
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
-        haul.truck = target.upstream.get().to_owned();
+        target.upstream.get().clone_into(&mut haul.truck);
         haul.served = None;
         out.put_pod(
             t::UP_CARRIER,

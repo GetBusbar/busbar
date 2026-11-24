@@ -104,11 +104,9 @@ async fn the_admission_check_reads_the_arrival_window_and_not_the_clock() {
     let refused = money.admit_existing(late, Arc::from([]), FeeRefund::CallerStatus);
     assert!(
         matches!(
-            refused,
-            Err(NativeAdmissionError::Blocked(LimitBlocked::Limit {
-                metric: "budget",
-                ..
-            }))
+            &refused,
+            Err(NativeAdmissionError::Blocked(blocked))
+                if matches!(**blocked, LimitBlocked::Limit { metric: "budget", .. })
         ),
         "a native unit is refused against the window it arrived in, not today's: {:?}",
         refused.as_ref().err()

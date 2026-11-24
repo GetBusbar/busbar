@@ -351,11 +351,6 @@ impl PluginHttpDispatch for Unopened {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn served(sink: Arc<super::pump::PortDoor>) -> Arc<dyn PluginHttpDispatch> {
-    Arc::new(Served(sink))
-}
-
 pub(crate) struct Served(pub(crate) Arc<super::pump::PortDoor>);
 
 impl PluginHttpDispatch for Served {
@@ -432,6 +427,19 @@ impl PluginHttpDispatch for Served {
     }
 }
 
+/// An iterator's items listed by `Debug` as a collected `Vec` of them prints, with nothing collected.
+struct Listed<I>(I);
+
+impl<I> std::fmt::Debug for Listed<I>
+where
+    I: Iterator + Clone,
+    I::Item: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.0.clone()).finish()
+    }
+}
+
 /// Complete the unpublished application's export routes from the instances opened in S8.
 /// ListenerPlan freezes its physical mounts only after this assembly succeeds.
 pub fn assemble_routes(
@@ -447,11 +455,12 @@ pub fn assemble_routes(
     // host recorder, whether its projection takes the metrics stream, and the paths it mounts. Names
     // and paths only, never a setting.
     for instance in &cfg.plugins {
-        let mounted: Vec<&str> = routes
-            .iter()
-            .filter(|decl| decl.source_instance == instance.name)
-            .map(|decl| decl.route.path.as_str())
-            .collect();
+        let mounted = Listed(
+            routes
+                .iter()
+                .filter(|decl| decl.source_instance == instance.name)
+                .map(|decl| decl.route.path.as_str()),
+        );
         tracing::info!(
             instance = %instance.name,
             module = %instance.def.module.trim(),

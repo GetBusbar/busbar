@@ -1392,7 +1392,7 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         let prepared = money
             .prepare(selection, prepared)
             .map_err(|error| match error {
-                super::NativeAttemptError::Blocked(_) => SelectedSendError(SelectedFailure::Quota),
+                super::NativeAttemptError::Blocked => SelectedSendError(SelectedFailure::Quota),
                 _ => SelectedSendError::backend(),
             })?;
         let mut handoff = SelectedHandoff::new(pending, prepared)?;
@@ -1683,7 +1683,7 @@ impl PortEgress {
             self.accept,
             wants,
         );
-        route.subject = facts.subject.clone();
+        route.subject.clone_from(&facts.subject);
         if let Some(receipt) = receipt {
             route.native_member_grants = Some(Arc::clone(receipt.shared_member_grants()));
             route.authorization = facts
@@ -1820,7 +1820,7 @@ impl PortUpstream for PortEgress {
                     .map_err(|_| SessionError::NotDriven)?;
             }
             let (mut members, mut sender) = (walk.members(), walk.sender());
-            run.run(&mut members, &mut sender).await
+            Box::pin(run.run(&mut members, &mut sender)).await
         })
     }
 
@@ -1861,7 +1861,7 @@ impl PortUpstream for PortEgress {
                     .map_err(|_| SessionError::NotDriven)?;
             }
             let (mut members, mut sender) = (walk.members(), walk.sender());
-            run.run(&mut members, &mut sender).await
+            Box::pin(run.run(&mut members, &mut sender)).await
         })
     }
 
@@ -1890,7 +1890,7 @@ impl PortUpstream for PortEgress {
                 .deadline(facts.deadline)
                 .operator_sighting();
             let (mut members, mut sender) = (walk.members(), walk.sender());
-            let ran = run.run(&mut members, &mut sender).await;
+            let ran = Box::pin(run.run(&mut members, &mut sender)).await;
             // Every operator egress the plane asked for is recorded, whoever it reached: applied
             // when the named member answered, rejected when nothing was reached.
             if let Some(named) = asked.get() {

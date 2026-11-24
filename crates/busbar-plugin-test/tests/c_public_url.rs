@@ -151,7 +151,7 @@ mod undeclared {
     plane_fixture!(
         "fixture-public-url-undeclared",
         |config| {
-            use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
+            use busbar_contract::json::{self, JsonContainerTrait};
             let (text, value) = operator_config(&config)?;
             // Exactly the operator's two nodes, and exactly the one node under `endpoint`.
             let top = value.as_object().map(|o| o.len());

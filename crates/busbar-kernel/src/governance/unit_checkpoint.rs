@@ -242,7 +242,7 @@ impl GovState {
         if !self.recovery_enabled() {
             return Err(error("running unit custody requires usage recovery"));
         }
-        let (recovered, persisted_versions) = self.replay_unit_checkpoints(&*sink).await?;
+        let (recovered, persisted_versions) = self.replay_unit_checkpoints(&sink).await?;
         self.unit_checkpoints
             .sink
             .set(sink)

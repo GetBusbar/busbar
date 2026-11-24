@@ -773,14 +773,17 @@ impl PartitionedBillingV1 {
         if number > ATTEMPTS + 1 {
             return None;
         }
-        let read = (0..number)
-            .map(|_| read_partition(r))
-            .collect::<Option<Vec<_>>>()?;
+        let mut partitions: Vec<BillingPartition> = Vec::with_capacity(number);
+        let mut sizes: Vec<usize> = Vec::with_capacity(number);
+        for _ in 0..number {
+            let (partition, size) = read_partition(r)?;
+            partitions.push(partition);
+            sizes.push(size);
+        }
         let total = usize::try_from(r.num()?).ok()?;
-        if total != read.iter().map(|(_, size)| size).sum::<usize>() {
+        if total != sizes.iter().sum::<usize>() {
             return None;
         }
-        let (mut partitions, sizes): (Vec<BillingPartition>, Vec<usize>) = read.into_iter().unzip();
         for (index, (partition, size)) in partitions.iter_mut().zip(sizes).enumerate() {
             for _ in 0..size {
                 if r.num()? != index as u64 {

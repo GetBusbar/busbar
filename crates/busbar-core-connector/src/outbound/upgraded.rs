@@ -71,6 +71,7 @@ pub(crate) struct Message {
 
 impl Message {
     /// From the flags of a `STREAM_BODY`. `None` = flags no message has (both kinds at once).
+    #[cfg(test)]
     pub(crate) const fn of_flags(flags: u32) -> Option<Self> {
         let kind = match flags & (MSG_TEXT | MSG_BINARY) {
             MSG_TEXT => Kind::Text,
@@ -131,6 +132,7 @@ pub(crate) enum Refusal {
     Sequence,
     /// The transport handed up a message before a 101 head, or flags no message has: FAULT
     /// BadRecords.
+    #[cfg(test)]
     Transport,
 }
 
@@ -177,6 +179,7 @@ impl Upstream {
     /// # Errors
     /// [`Refusal::Transport`] for a message before the 101 or flags no message has. A body on a
     /// refused handshake is the refusal's own body and carries no message: `Ok(None)`.
+    #[cfg(test)]
     pub(crate) fn received(&mut self, flags: u32) -> Result<Option<Message>, Refusal> {
         match self {
             Self::Refused(_) => Ok(None),
@@ -208,16 +211,19 @@ impl Upstream {
 
     /// The handshake request may still be sent again by the evidence rules: only while the
     /// answer's head has not arrived. After the 101 nothing is ever sent again.
+    #[cfg(test)]
     pub(crate) const fn may_redial(&self) -> bool {
         matches!(self, Self::Handshaking)
     }
 
     /// An upgraded connection is never kept for another exchange and never shared.
+    #[cfg(test)]
     pub(crate) const fn reusable(&self) -> bool {
         false
     }
 
     /// The status the walk classifies when the handshake was refused.
+    #[cfg(test)]
     pub(crate) const fn refused_status(&self) -> Option<u32> {
         match self {
             Self::Refused(status) => Some(*status),

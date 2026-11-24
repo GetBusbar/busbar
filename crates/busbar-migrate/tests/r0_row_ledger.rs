@@ -899,7 +899,8 @@ fn assert_ledger(backend: &str, store: &Import, report: &Report, rows: u64) {
     assert!(models(w3).is_empty(), "{backend}");
 
     // The exact spend per key: every metering row, by key, by class; the day bucket as 1.5.5 read it.
-    let mut meters: Vec<(String, String, String, String, String, String, u64, u64)> = Vec::new();
+    type Meter = (String, String, String, String, String, String, u64, u64);
+    let mut meters: Vec<Meter> = Vec::new();
     let mut spend: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
     let mut requests: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     for native in written.iter() {
@@ -1296,7 +1297,7 @@ fn r0_row_ledger_the_1_5_5_lane_column_spelling_converts_with_every_value_identi
         })
         .flat_map(|cell| cell.lanes.iter().map(|(lane, _)| lane.as_str()))
         .collect();
-    lanes.sort_unstable();
+    lanes.sort();
     assert_eq!(lanes, ["claude", "gpt-4o"], "{written:?}");
     // Everything consumed: IMPORT is empty, as after any completed records step.
     assert!(

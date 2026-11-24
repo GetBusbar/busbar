@@ -610,7 +610,7 @@ async fn session(
     let store = Store;
     let resolver = Resolver::new(&store, Some([1; 32]));
     let refusals = CoreRefusals::new();
-    run_session(
+    Box::pin(run_session(
         plane,
         &req(),
         b"{}",
@@ -624,7 +624,7 @@ async fn session(
             books,
             carrier: None,
         },
-    )
+    ))
     .await
 }
 
@@ -734,7 +734,7 @@ async fn retirement_a_cancel_fault_is_not_cancelled_again() {
     };
     let mut walk = Walk::of(&money, &ctx);
     let mut far = Far::default();
-    let ran = session(&plane, &mut walk, &mut far, &Quiet, &books).await;
+    let ran = Box::pin(session(&plane, &mut walk, &mut far, &Quiet, &books)).await;
     assert!(matches!(ran, Err(SessionError::Port(_))), "{ran:?}");
     drop(walk);
 
@@ -881,7 +881,7 @@ async fn retirement_a_dropped_stream_is_billed_once_without_another_arrival() {
     let mut walk = Walk::of(&money, &ctx);
     let mut far = Far::default();
     let caller = Gone::default();
-    let ran = session(&plane, &mut walk, &mut far, &caller, &books).await;
+    let ran = Box::pin(session(&plane, &mut walk, &mut far, &caller, &books)).await;
     assert!(ran.is_ok(), "{ran:?}");
     assert!(
         caller.polls.load(Ordering::SeqCst) >= 1,

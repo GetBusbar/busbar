@@ -74,7 +74,7 @@ pub(crate) struct Script {
     respond: Respond,
     /// A framer that answers from borrowed statics and records nothing (the cost runs): the script
     /// then allocates nothing itself, so what is counted is the session's own.
-    lean: Option<fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>))>,
+    lean: Option<crate::need::net::Framer>,
     seen: Arc<Mutex<Vec<Seen>>>,
     charges: Arc<Mutex<Vec<FaultReason>>>,
     /// Every credit the engine gave, in order: (stream, bytes) of each `emit(E_CONSUMED)`. Recorded
@@ -318,7 +318,7 @@ async fn rejected_upgrade_retires_original_tcp_writer_before_failed_receipt() {
 }
 
 /// A framer that answers by `lean` alone and records nothing ([`TransportConn::lean`]).
-pub(crate) fn lean_script(lean: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>))) -> Script {
+pub(crate) fn lean_script(lean: crate::need::net::Framer) -> Script {
     Script {
         quarantined: false,
         idle_notice: false,
@@ -3112,7 +3112,6 @@ fn emit_cost(body: &[u8], pieces: usize, rounds: usize) -> EmitCost {
     }
     let wipes = busbar_contract::secure::wipe_counts().1 - wipes_before;
     times.sort();
-    drop(response);
     EmitCost {
         records: 1 + pieces,
         allocations_min: allocations.iter().copied().min().unwrap_or(0),
@@ -3453,7 +3452,7 @@ struct Kept {
     peer: tokio::io::DuplexStream,
 }
 
-fn accept_parts(lean: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>))) -> AcceptParts {
+fn accept_parts(lean: crate::need::net::Framer) -> AcceptParts {
     let mut s = scripted(Box::new(|_| Vec::new()), None, false);
     if let Some(Backend::Script(script)) = s.conn.backend.as_mut() {
         script.lean = Some(lean);

@@ -274,7 +274,7 @@ impl Checker {
         }
         let fill = b'A'.wrapping_add(sealed.slot as u8);
         self.wire
-            .extend(std::iter::repeat(fill).take(sealed.len as usize));
+            .extend(std::iter::repeat_n(fill, sealed.len as usize));
         Ok(())
     }
 

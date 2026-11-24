@@ -752,11 +752,7 @@ pub fn write(plan: &Plan, check: Check<'_>) -> Result<Written, Refusal> {
 /// As [`write`]; CONFIG naming the instance index for a settled answer core cannot file.
 #[cold]
 #[inline(never)]
-pub fn write_settled(
-    plan: &Plan,
-    settled: &[Settled],
-    check: Check<'_>,
-) -> Result<Written, Refusal> {
+fn write_settled(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Written, Refusal> {
     write_attempted(plan, settled, check, None)
 }
 

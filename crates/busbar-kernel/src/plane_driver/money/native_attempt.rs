@@ -27,7 +27,7 @@ pub(crate) enum NativeAttemptError {
     Rate,
     /// The attempt's estimates do not fit a budget of a unit its admission reaches (design d):
     /// the unit's hold stands unchanged and the attempt is not sent.
-    Blocked(crate::governance::LimitBlocked),
+    Blocked,
 }
 
 /// The book-accepted complete checkpoint is the runtime's single factual source as well.
@@ -342,7 +342,7 @@ fn resize_attempt_hold(
         money.arrived,
         &estimates,
     )
-    .map_err(NativeAttemptError::Blocked)
+    .map_err(|_| NativeAttemptError::Blocked)
 }
 
 impl NativeRequestMoney {

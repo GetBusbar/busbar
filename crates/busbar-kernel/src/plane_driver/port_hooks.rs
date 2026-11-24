@@ -359,7 +359,7 @@ const BUDGET_FIELD: (&str, &str) = ("budget.", ".remaining");
 /// Beside them, `budget.<unit>.remaining` for every unit a budget on the request's chain caps
 /// (`budget`: the chain's states, one per (bucket, unit) for a budget of a unit): the least count
 /// left under them.
-pub(super) fn lend_unit_facts(
+fn lend_unit_facts(
     projection: &mut Projection,
     estimates: &super::usage::UnitEstimates,
     lane: &str,

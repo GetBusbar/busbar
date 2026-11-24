@@ -537,7 +537,7 @@ mod driven {
 
     /// The test's framer in place of the session `begin` makes, its statement acted on as `begin_session`
     /// acts on `begin`'s.
-    fn framed(conn: &mut NativeConnection, answer: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>))) {
+    fn framed(conn: &mut NativeConnection, answer: crate::need::net::Framer) {
         conn.session = Some(TransportConn::lean(answer, false, Instant::now()));
         conn.apply_last().expect("the session's statement");
     }
@@ -575,7 +575,7 @@ mod driven {
                     arg: END_NO_BODY,
                 });
             }
-            Call::Ingest(bytes) if bytes.is_empty() => sink(TransportOut::StreamEnd(1)),
+            Call::Ingest([]) => sink(TransportOut::StreamEnd(1)),
             Call::Ingest(bytes) => sink(TransportOut::StreamBody {
                 stream: 1,
                 flags: 0,

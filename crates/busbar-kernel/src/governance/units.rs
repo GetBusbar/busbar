@@ -131,7 +131,7 @@ pub fn each_unit_name(mut each: impl FnMut(&'static str)) {
     let sums = declared_sums();
     for (at, sum) in sums.iter().enumerate() {
         if *sum.name != *BRIDGED && !sums[..at].iter().any(|earlier| earlier.name == sum.name) {
-            each(&*sum.name);
+            each(&sum.name);
         }
     }
     let planes = crate::plane_driver::registry::plane_decls();
