@@ -7,7 +7,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
@@ -18,6 +18,8 @@ use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
 pub const BODY_BYTES: u32 = 256 * 1024 * 1024;
 /// The part of BODY_BYTES unavailable to data listeners.
 pub const OPERATOR_BODY_BYTES: u32 = 32 * 1024 * 1024;
+/// Most Data credit one core draws from the process budget at once (BYTE-CREDIT).
+const CREDIT_BATCH: u32 = 64 * 1024;
 
 /// Resource class assigned by trusted boot listener construction, never request contents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,8 +55,11 @@ pub struct ProcessAdmission {
     counts: Option<Counts>,
     byte_limit: u32,
     data_byte_limit: u32,
-    /// Low word: all bytes. High word: Data bytes. Both change in one transaction.
+    /// Low word: all bytes. High word: Data bytes. Both change in one transaction. Data credit
+    /// idle on a core is counted here as charged, so this word alone bounds the process.
     bytes: AtomicU64,
+    /// Per-core Data credit; absent when the Data budget is too small to batch.
+    credit: Option<CoreCredit>,
     /// Test tally: read-modify-writes on `bytes`, the line every core shares.
     #[cfg(test)]
     shared_rmw: std::sync::atomic::AtomicUsize,
@@ -98,11 +103,13 @@ impl ProcessAdmission {
                 data_limit,
             }
         });
+        let data_byte_limit = byte_limit - operator_bytes;
         Arc::new(Self {
             counts,
             byte_limit,
-            data_byte_limit: byte_limit - operator_bytes,
+            data_byte_limit,
             bytes: AtomicU64::new(0),
+            credit: CoreCredit::new(data_byte_limit),
             #[cfg(test)]
             shared_rmw: std::sync::atomic::AtomicUsize::new(0),
         })
@@ -120,7 +127,11 @@ impl ProcessAdmission {
     #[must_use]
     pub fn used(&self) -> (usize, usize) {
         let (total, data) = unpack(self.bytes.load(Ordering::Relaxed));
-        (total as usize, data as usize)
+        let idle = self.credit.as_ref().map_or(0, CoreCredit::idle);
+        (
+            total.saturating_sub(idle) as usize,
+            data.saturating_sub(idle) as usize,
+        )
     }
 
     /// Places (count permits, of either class) held now: one per request in flight.
@@ -202,8 +213,47 @@ impl ProcessAdmission {
         }))
     }
 
+    /// Charge `bytes`. A Data charge up to one batch takes its core's credit; refilling that
+    /// credit, a larger charge and every Operator charge use the shared word, exactly as before.
     fn reserve(&self, class: AdmissionClass, bytes: usize) -> Result<u32, CapacityDenied> {
         let bytes = u32::try_from(bytes).map_err(|_| CapacityDenied)?;
+        match &self.credit {
+            Some(credit) if class == AdmissionClass::Data && bytes <= credit.batch => {
+                let core = credit.core();
+                if core.take(bytes) {
+                    return Ok(bytes);
+                }
+                // Refill: draw one batch, keep this charge, leave the rest on this core.
+                if self.draw(AdmissionClass::Data, credit.batch).is_ok() {
+                    core.0.fetch_add(credit.batch - bytes, Ordering::Relaxed);
+                    return Ok(bytes);
+                }
+                self.reserve_shared(class, bytes)?;
+            }
+            _ => self.reserve_shared(class, bytes)?,
+        }
+        Ok(bytes)
+    }
+
+    /// The exact charge on the shared word. Before refusing, every core's idle credit returns to
+    /// it, so a refusal means the process holds no room (up to credit re-drawn meanwhile).
+    fn reserve_shared(&self, class: AdmissionClass, bytes: u32) -> Result<(), CapacityDenied> {
+        if self.draw(class, bytes).is_ok() {
+            return Ok(());
+        }
+        if let Some(credit) = &self.credit {
+            let idle = credit.reclaim();
+            if idle == 0 {
+                return Err(CapacityDenied);
+            }
+            self.give_back(AdmissionClass::Data, idle);
+            return self.draw(class, bytes);
+        }
+        Err(CapacityDenied)
+    }
+
+    /// One transaction on the shared word: charge both words, or neither.
+    fn draw(&self, class: AdmissionClass, bytes: u32) -> Result<(), CapacityDenied> {
         #[cfg(test)]
         self.shared_rmw.fetch_add(1, Ordering::Relaxed);
         self.bytes
@@ -223,11 +273,24 @@ impl ProcessAdmission {
                     },
                 ))
             })
-            .map_err(|_| CapacityDenied)?;
-        Ok(bytes)
+            .map(|_| ())
+            .map_err(|_| CapacityDenied)
     }
 
+    /// Release `bytes`. Data credit is fungible: a small release returns to this core's credit,
+    /// which hands everything above one batch back once it holds more than two.
     fn release(&self, class: AdmissionClass, bytes: u32) {
+        match &self.credit {
+            Some(credit) if class == AdmissionClass::Data && bytes <= credit.batch => {
+                if let Some(excess) = credit.core().deposit(bytes, credit.batch) {
+                    self.give_back(AdmissionClass::Data, excess);
+                }
+            }
+            _ => self.give_back(class, bytes),
+        }
+    }
+
+    fn give_back(&self, class: AdmissionClass, bytes: u32) {
         #[cfg(test)]
         self.shared_rmw.fetch_add(1, Ordering::Relaxed);
         // Each credit owns exactly this quantity in both words; the low-word subtraction
@@ -243,6 +306,86 @@ impl ProcessAdmission {
             ),
             Ordering::Relaxed,
         );
+    }
+}
+
+/// BYTE-CREDIT: Data byte credit drawn from the shared word in batches and charged per core, so
+/// a request's charges touch only its own core's line. Every idle byte here is already counted
+/// as charged (both words) in `ProcessAdmission::bytes`: the process never admits more than its
+/// limits. Idle credit is at most two batches per core (plus releases in progress); a refusal
+/// first reclaims all of it, so a refusal under-admits by at most what other cores re-drew in
+/// that instant: stripes x 2 x batch, never above an eighth of the Data budget by construction
+/// (production with 16 data workers: 17 x 128 KiB = 2.1 MiB of the 224 MiB Data budget).
+#[derive(Debug)]
+struct CoreCredit {
+    batch: u32,
+    cores: Box<[CoreLine]>,
+}
+
+/// One core's idle Data credit, on its own cache line.
+#[derive(Debug, Default)]
+#[repr(align(128))]
+struct CoreLine(AtomicU32);
+
+impl CoreCredit {
+    /// Batch so that idle credit can never hold more than an eighth of the Data budget; a budget
+    /// too small for a batch of one byte keeps every charge on the shared word.
+    fn new(data_byte_limit: u32) -> Option<Self> {
+        let stripes = crate::topology::worker_stripes().max(1);
+        let per_core = u32::try_from(stripes)
+            .unwrap_or(u32::MAX)
+            .saturating_mul(16);
+        let batch = (data_byte_limit / per_core).min(CREDIT_BATCH);
+        (batch > 0).then(|| Self {
+            batch,
+            cores: (0..stripes).map(|_| CoreLine::default()).collect(),
+        })
+    }
+
+    fn core(&self) -> &CoreLine {
+        &self.cores[crate::topology::worker_stripe(self.cores.len())]
+    }
+
+    /// Return every core's idle credit for the shared word; the slow path before a refusal.
+    fn reclaim(&self) -> u32 {
+        self.cores
+            .iter()
+            .filter(|core| core.0.load(Ordering::Relaxed) != 0)
+            .map(|core| core.0.swap(0, Ordering::Relaxed))
+            .sum()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn idle(&self) -> u32 {
+        self.cores
+            .iter()
+            .map(|core| core.0.load(Ordering::Relaxed))
+            .sum()
+    }
+}
+
+impl CoreLine {
+    fn take(&self, bytes: u32) -> bool {
+        self.0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |idle| {
+                idle.checked_sub(bytes)
+            })
+            .is_ok()
+    }
+
+    /// Add released credit; past two batches, keep one and return the excess.
+    fn deposit(&self, bytes: u32, batch: u32) -> Option<u32> {
+        // Idle credit summed over every core never exceeds the Data limit, a u32.
+        let held = self.0.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        if held <= batch.saturating_mul(2) {
+            return None;
+        }
+        self.0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |idle| {
+                (idle > batch).then_some(batch)
+            })
+            .ok()
+            .map(|idle| idle - batch)
     }
 }
 
