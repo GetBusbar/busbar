@@ -308,18 +308,12 @@ impl MoneyTail {
         if delta == 0 {
             return Ok(());
         }
-        match self.cells.get_mut(&key) {
-            Some(held) => {
-                let sum = held.checked_add(delta).ok_or(TailError::Overflow)?;
-                if sum == 0 {
-                    self.cells.remove(&key);
-                } else {
-                    *held = sum;
-                }
-            }
-            None => {
-                self.cells.insert(key, delta);
-            }
+        let held = self.cells.get(&key).copied().unwrap_or_default();
+        let sum = held.checked_add(delta).ok_or(TailError::Overflow)?;
+        if sum == 0 {
+            self.cells.remove(&key);
+        } else {
+            self.cells.insert(key, sum);
         }
         Ok(())
     }
@@ -333,19 +327,18 @@ impl MoneyTail {
     ) -> Result<(), TailError> {
         check_identity(&identity)?;
         delta.check(&identity)?;
-        match self.meters.get_mut(&identity) {
+        let row = match self.meters.get(&identity) {
             Some(held) => {
                 let sum = held.checked_sum(&delta).map_err(|error| match error {
                     CountError::Overflow => TailError::Overflow,
                     other => TailError::Meter(other),
                 })?;
                 sum.check(&identity)?;
-                *held = sum;
+                sum
             }
-            None => {
-                self.meters.insert(identity, delta);
-            }
-        }
+            None => delta,
+        };
+        self.meters.insert(identity, row);
         Ok(())
     }
 
@@ -402,8 +395,86 @@ impl MoneyTail {
     /// Read one canonical encoding, strictly: a known version, every bound, strictly ascending
     /// rows, no zero count, canonical era tags, admissible metering rows, nothing after the end.
     pub fn decode(bytes: &[u8]) -> Result<Self, TailError> {
-        let _ = bytes;
-        todo!("M10 B1 red: the strict decoder is not written yet")
+        if bytes.len() > MAX_TAIL_BYTES {
+            return Err(TailError::TooLarge);
+        }
+        let mut reader = Reader { bytes, at: 0 };
+        let version = reader.u8()?;
+        if version != TAIL_VERSION {
+            return Err(TailError::Version(version));
+        }
+        let mut tail = Self::default();
+        let cells = reader.len(MAX_TAIL_CELLS)?;
+        for _ in 0..cells {
+            let key = CellKey {
+                bucket: reader.text()?,
+                window: reader.u64()?,
+                segment: reader.segment()?,
+            };
+            let delta = reader.i128()?;
+            check_key(&key)?;
+            if delta == 0 {
+                return Err(TailError::Zero);
+            }
+            if tail
+                .cells
+                .last_key_value()
+                .is_some_and(|(last, _)| *last >= key)
+            {
+                return Err(TailError::Order);
+            }
+            tail.cells.insert(key, delta);
+        }
+        let meters = reader.len(MAX_TAIL_METERS)?;
+        for _ in 0..meters {
+            let mut identity = MeterIdentity {
+                common: (
+                    reader.text()?,
+                    reader.u64()?,
+                    reader.text()?,
+                    reader.text()?,
+                    reader.u64()?,
+                    reader.text()?,
+                    reader.text()?,
+                ),
+                role: None,
+            };
+            let pricing = reader.pricing()?;
+            identity.role = pricing.as_ref().map(MeteringPricingV1::identity);
+            let requests = reader.u64()?;
+            let classes = reader.len(MAX_METER_UNITS)?;
+            let mut usage_units: BTreeMap<String, Count> = BTreeMap::new();
+            for _ in 0..classes {
+                let class = reader.text()?;
+                let micros = reader.i128()?;
+                if usage_units
+                    .last_key_value()
+                    .is_some_and(|(last, _)| *last >= class)
+                {
+                    return Err(TailError::Order);
+                }
+                usage_units.insert(class, Count::from_micros(micros));
+            }
+            let delta = MeterDelta {
+                pricing,
+                requests,
+                usage_units,
+            };
+            check_identity(&identity)?;
+            delta.check(&identity)?;
+            if tail
+                .meters
+                .last_key_value()
+                .is_some_and(|(last, _)| *last >= identity)
+            {
+                return Err(TailError::Order);
+            }
+            tail.meters.insert(identity, delta);
+        }
+        if reader.at != bytes.len() {
+            return Err(TailError::Trailing);
+        }
+        Ok(tail)
     }
 }
 
@@ -491,6 +562,95 @@ fn put_meter(
         out.extend_from_slice(&n.micros().to_be_bytes());
     }
     Ok(())
+}
+
+/// A strict cursor over one encoded tail.
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], TailError> {
+        let end = self.at.checked_add(n).ok_or(TailError::Truncated)?;
+        let taken = self.bytes.get(self.at..end).ok_or(TailError::Truncated)?;
+        self.at = end;
+        Ok(taken)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], TailError> {
+        let mut array = [0; N];
+        array.copy_from_slice(self.take(N)?);
+        Ok(array)
+    }
+
+    fn u8(&mut self) -> Result<u8, TailError> {
+        Ok(self.array::<1>()?[0])
+    }
+
+    fn u64(&mut self) -> Result<u64, TailError> {
+        Ok(u64::from_be_bytes(self.array()?))
+    }
+
+    fn i128(&mut self) -> Result<i128, TailError> {
+        Ok(i128::from_be_bytes(self.array()?))
+    }
+
+    /// A count or length, refused past `bound` before anything is read for it.
+    fn len(&mut self, bound: usize) -> Result<usize, TailError> {
+        let len =
+            usize::try_from(u32::from_be_bytes(self.array()?)).map_err(|_| TailError::TooLarge)?;
+        if len > bound {
+            return Err(TailError::TooLarge);
+        }
+        Ok(len)
+    }
+
+    fn text(&mut self) -> Result<String, TailError> {
+        let len = self.len(MAX_TAIL_TEXT)?;
+        let bytes = self.take(len)?;
+        std::str::from_utf8(bytes)
+            .map(String::from)
+            .map_err(|_| TailError::Utf8)
+    }
+
+    fn option(&mut self) -> Result<Option<String>, TailError> {
+        match self.u8()? {
+            0 => Ok(None),
+            1 => self.text().map(Some),
+            tag => Err(TailError::Tag(tag)),
+        }
+    }
+
+    fn segment(&mut self) -> Result<Segment, TailError> {
+        match self.u8()? {
+            0 => Ok(Segment::Requests),
+            1 => Ok(Segment::Fee {
+                era: self.option()?,
+            }),
+            2 => Ok(Segment::Unit {
+                lane: self.text()?,
+                unit: self.text()?,
+                era: self.option()?,
+            }),
+            tag => Err(TailError::Tag(tag)),
+        }
+    }
+
+    fn pricing(&mut self) -> Result<Option<MeteringPricingV1>, TailError> {
+        match self.u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(MeteringPricingV1::SelectedUsage)),
+            2 => Ok(Some(MeteringPricingV1::SelectedRequest)),
+            3 => Ok(Some(MeteringPricingV1::SelectedFee {
+                lane: self.option()?,
+                charged: self.u64()?,
+                refunded: self.u64()?,
+                unknown: self.u64()?,
+            })),
+            tag => Err(TailError::Tag(tag)),
+        }
+    }
 }
 
 #[cfg(test)]
