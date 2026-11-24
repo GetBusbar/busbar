@@ -2730,6 +2730,10 @@ mod upstream_protocol_tests;
 mod config_backcompat_corpus;
 
 #[cfg(test)]
+#[path = "tests/yaml_goldens.rs"]
+mod yaml_goldens;
+
+#[cfg(test)]
 #[path = "tests/provider_refusal_pins.rs"]
 mod provider_refusal_pins;
 
