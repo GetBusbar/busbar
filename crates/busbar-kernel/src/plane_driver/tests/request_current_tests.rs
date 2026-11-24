@@ -95,7 +95,7 @@ async fn current_route_preserves_original_domain_and_authorized_fallback_reach()
     let removed = routes("  q: {members: [m]}\n");
     assert!(!removed.allows_current_pair(&admitted, admitted.key(), selected, "seat\u{1f}m"));
     let mut narrowed = admitted.key().as_ref().clone();
-    narrowed.allowed_scopes = Some(vec![busbar_contract::records::ScopeRef::pool("p")]);
+    narrowed.allowed_scopes = Some(vec![busbar_contract::records::ScopeRef::set("p")]);
     assert!(!current.allows_current_pair(&admitted, &narrowed, selected, "seat\u{1f}m"));
 }
 
