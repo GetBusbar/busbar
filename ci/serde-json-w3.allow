@@ -35,7 +35,6 @@ crates/plugin-loader/src/settings_schema.rs                                     
 crates/busbar-contract/Cargo.toml                                                          # D
 crates/busbar-contract/src/auth_calls/domain.rs                                            # D
 crates/busbar-contract/src/conn.rs                                                         # D
-crates/busbar-contract/src/conn/admissions.rs                                              # D
 crates/busbar-contract/src/conn/inbound.rs                                                 # D
 crates/busbar-contract/src/export_calls/opening.rs                                         # D
 crates/busbar-contract/src/hook_wire/reply.rs                                              # D

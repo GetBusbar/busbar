@@ -1254,9 +1254,6 @@ mod declare_open_refusals {
     use crate::conns::refusal_text;
     use crate::DialJudge;
 
-    /// A second owner, whose authority the host does not hold.
-    const OTHER: InstanceId = InstanceId(8);
-
     /// How long a refused open is given to have dialled anyway (as the tests above wait).
     const SETTLE: Duration = Duration::from_millis(200);
 
@@ -1368,17 +1365,6 @@ mod declare_open_refusals {
         target: Option<&str>,
     ) -> Result<(), ConnError> {
         DeclaredConns::declare(connector, OWNER, need, spec, target, None)
-    }
-
-    /// An auth instance's token request to `far` with `fields`.
-    fn token<'a>(far: &'a str, fields: &'a [(&'a str, &'a [u8])]) -> OpenDesc<'a> {
-        OpenDesc {
-            fields,
-            method: b"POST",
-            head_target: b"/token",
-            body: Bytes::from_static(b"grant_type=authorization_code"),
-            ..desc(far)
-        }
     }
 
     /// The open of `need` at `desc`, its connection id dropped.
@@ -1827,60 +1813,199 @@ mod declare_open_refusals {
         connector.close(OWNER, conn).unwrap();
     }
 
+    /// THE HOST WRITES THE AUTHORITY of every connection: a `host` field in any opener's head (a plane's
+    /// push, an auth instance's own request, a host-built fetch), in any spelling, is refused before the
+    /// target is judged or dialled, for every owner alike; the same head without it opens.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_auth_instances_own_host_field_is_refused_before_any_dial() {
+    async fn a_host_field_from_any_opener_is_refused_before_any_dial() {
         let (listener, addr) = far_end();
         let judge = Recording::new(None);
         let connector = judged_by(&judge);
-        DeclaredConns::hold_authority(&connector, OWNER);
-        for owner in [OWNER, OTHER] {
+        let other = InstanceId(8);
+        for owner in [OWNER, other] {
             DeclaredConns::declare(&connector, owner, NEED, &need(), None, None).expect("the need");
         }
-        let far = format!("http://{addr}/token");
-        let far = far.as_str();
-        for host in ["host", "Host", "HOST", " host"] {
-            let fields: &[(&str, &[u8])] = &[
-                (
-                    "content-type",
-                    b"application/x-www-form-urlencoded".as_slice(),
-                ),
-                (host, b"idp.example.com".as_slice()),
-            ];
-            assert_eq!(
-                open(&connector, OWNER, NEED, &token(far, fields)),
-                Err(ConnError::Refused),
-                "the auth instance's own {host:?} field"
-            );
+        let far = format!("http://{addr}/v1");
+        for owner in [OWNER, other] {
+            for host in ["host", "Host", "HOST", " host"] {
+                let fields: &[(&str, &[u8])] = &[
+                    ("content-type", b"application/json".as_slice()),
+                    (host, b"elsewhere.example.com".as_slice()),
+                ];
+                assert_eq!(
+                    open(
+                        &connector,
+                        owner,
+                        NEED,
+                        &OpenDesc {
+                            fields,
+                            ..desc(&far)
+                        }
+                    ),
+                    Err(ConnError::Refused),
+                    "{owner:?}'s own {host:?} field"
+                );
+            }
         }
         assert_eq!(judge.count(), 0, "a refused head reaches no judge");
         assert!(!dialled(&listener, SETTLE), "a refused head dials nothing");
 
         let conn = connector
             .open(
+                other,
+                NEED,
+                &OpenDesc {
+                    fields: &[("content-type", b"application/json".as_slice())],
+                    ..desc(&far)
+                },
+            )
+            .expect("the same head without its host field opens");
+        assert!(dialled(&listener, LANDS));
+        connector.close(other, conn).unwrap();
+    }
+
+    /// NO HEAD FIELD RE-TARGETS ITS REQUEST: the HTTP/2 and HTTP/3 `:authority`, and every other pseudo-field a
+    /// framer would read as the request's own (`:path`, `:scheme`, `:method`, `:protocol`), in any spelling, is
+    /// refused before the target is judged or dialled, as `host` is; each such refusal is counted. A framing
+    /// refusal is not a re-targeting one and is not counted with them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_authority_or_any_pseudo_field_is_refused_and_counted_before_any_dial() {
+        let (listener, addr) = far_end();
+        let judge = Recording::new(None);
+        let connector = judged_by(&judge);
+        declare(&connector, NEED, &need(), None).expect("the need");
+        let far = format!("http://{addr}/v1");
+        let retargeting = [
+            ":authority",
+            ":Authority",
+            " :authority",
+            ":path",
+            ":scheme",
+            ":method",
+            ":protocol",
+            "host",
+        ];
+        for name in retargeting {
+            let fields: &[(&str, &[u8])] = &[(name, b"elsewhere.example.com".as_slice())];
+            assert_eq!(
+                open(
+                    &connector,
+                    OWNER,
+                    NEED,
+                    &OpenDesc {
+                        fields,
+                        ..desc(&far)
+                    }
+                ),
+                Err(ConnError::Refused),
+                "the opener's own {name:?} field"
+            );
+        }
+        let counted = u64::try_from(retargeting.len()).unwrap();
+        assert_eq!(
+            connector.retargets_refused(),
+            counted,
+            "each re-targeting head is counted"
+        );
+        let framing: &[(&str, &[u8])] = &[("content-length", b"0".as_slice())];
+        assert_eq!(
+            open(
+                &connector,
                 OWNER,
                 NEED,
-                &token(
-                    far,
-                    &[(
-                        "content-type",
-                        b"application/x-www-form-urlencoded".as_slice(),
-                    )],
-                ),
-            )
-            .expect("the auth instance's clean head opens");
-        assert!(dialled(&listener, LANDS));
-        connector.close(OWNER, conn).unwrap();
+                &OpenDesc {
+                    fields: framing,
+                    ..desc(&far)
+                }
+            ),
+            Err(ConnError::Refused)
+        );
+        assert_eq!(
+            connector.retargets_refused(),
+            counted,
+            "a framing refusal is not counted as a re-targeting one"
+        );
+        assert_eq!(judge.count(), 0, "a refused head reaches no judge");
+        assert!(!dialled(&listener, SETTLE), "a refused head dials nothing");
+    }
 
+    /// `x-forwarded-host` and `forwarded` are plain fields: core neither refuses nor reads them. The request is
+    /// judged and dialled at its own target, never at a host they name, and nothing is counted as re-targeting.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_forwarded_host_field_stays_a_plain_field_never_the_authority() {
+        let (listener, addr) = far_end();
+        let judge = Recording::new(None);
+        let connector = judged_by(&judge);
+        declare(&connector, NEED, &need(), None).expect("the need");
+        let far = format!("http://{addr}/v1");
+        let fields: &[(&str, &[u8])] = &[
+            ("x-forwarded-host", b"elsewhere.example.com".as_slice()),
+            ("X-Forwarded-Host", b"169.254.169.254".as_slice()),
+            ("forwarded", b"host=elsewhere.example.com".as_slice()),
+        ];
         let conn = connector
             .open(
-                OTHER,
+                OWNER,
                 NEED,
-                &token(far, &[("host", b"upstream.example.com".as_slice())]),
+                &OpenDesc {
+                    fields,
+                    ..desc(&far)
+                },
             )
-            .expect("an owner whose authority is not held states its own host field");
-        assert!(dialled(&listener, LANDS));
-        connector.close(OTHER, conn).unwrap();
-        assert_eq!(judge.count(), 2);
+            .expect("a plain forwarded field opens");
+        assert!(dialled(&listener, LANDS), "the target itself is dialled");
+        connector.close(OWNER, conn).unwrap();
+        assert_eq!(
+            judge.asked(),
+            vec![(addr.to_string(), EGRESS_DEFAULT)],
+            "judged at its own target, never at a host a field names"
+        );
+        assert_eq!(connector.retargets_refused(), 0);
+    }
+
+    /// A re-targeting refusal is audited (one BUSBAR-5051 line and one `egress.dial_refused` record under the fixed
+    /// reason `RETARGETING_FIELD`) once per destination per window: after the first, the egress limiter holds the
+    /// destination however many refusals follow, and another destination is its own. Only the destination's host
+    /// and the fixed reason reach the record: no field name or value is handed to it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retargeting_refusal_is_audited_once_per_destination_per_window() {
+        let (_listener, addr) = far_end();
+        let judge = Recording::new(None);
+        let connector = judged_by(&judge);
+        declare(&connector, NEED, &need(), None).expect("the need");
+        let far = format!("http://{addr}/v1");
+        for value in [b"one.example".as_slice(), b"two.example".as_slice()] {
+            let fields: &[(&str, &[u8])] = &[("host", value)];
+            assert_eq!(
+                open(
+                    &connector,
+                    OWNER,
+                    NEED,
+                    &OpenDesc {
+                        fields,
+                        ..desc(&far)
+                    }
+                ),
+                Err(ConnError::Refused)
+            );
+        }
+        assert_eq!(connector.retargets_refused(), 2);
+        assert!(
+            !crate::cold::egress::due(
+                &addr.to_string(),
+                crate::conns::RETARGETING_FIELD,
+                &mut None
+            ),
+            "the destination was audited within this window and is held"
+        );
+        assert!(
+            crate::cold::egress::due(
+                "another.destination.test:443",
+                crate::conns::RETARGETING_FIELD,
+                &mut None
+            ),
+            "another destination is its own"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2368,116 +2493,6 @@ async fn a_program_need_is_refused_unless_the_operator_declared_it_as_written() 
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!marker.exists(), "no program was spawned");
-}
-
-/// An auth instance that is never asked for fields here: the bindings are told apart by their handles.
-struct Unasked;
-
-struct Unanswered;
-
-impl std::future::Future for Unanswered {
-    type Output = busbar_contract::auth_calls::Fields;
-    fn poll(
-        self: std::pin::Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Self::Output> {
-        std::task::Poll::Ready(busbar_contract::auth_calls::Fields::Failed)
-    }
-}
-
-impl busbar_contract::auth_calls::Fielding for Unanswered {
-    fn settled(&mut self) -> Option<busbar_contract::auth_calls::Fields> {
-        Some(busbar_contract::auth_calls::Fields::Failed)
-    }
-}
-
-impl busbar_contract::auth_calls::OutboundAuth for Unasked {
-    fn fields_now(
-        &self,
-        _: u64,
-        _: &busbar_contract::auth_calls::FieldsRequest<'_>,
-    ) -> Option<busbar_contract::auth_calls::Fields> {
-        None
-    }
-    fn fields(
-        &self,
-        _: u64,
-        _: &busbar_contract::auth_calls::FieldsRequest<'_>,
-        _: u64,
-    ) -> Box<dyn busbar_contract::auth_calls::Fielding> {
-        Box::new(Unanswered)
-    }
-}
-
-fn binding(handle: u64) -> busbar_contract::conn::ConnAuth {
-    busbar_contract::conn::ConnAuth {
-        auth: Arc::new(Unasked),
-        handle,
-        style_flags: 0,
-        points: busbar_contract::route::AuthPoints(0),
-        passthrough: false,
-        lender: None,
-        per_request: None,
-    }
-}
-
-/// The handle of the binding a request of `member` to `target` is authenticated with, if any.
-fn bound(connector: &Connector, need: NeedId, member: &str, target: &str) -> Option<u64> {
-    DeclaredConns::auth_of(connector, OWNER, need, member, target).map(|auth| auth.handle)
-}
-
-const ORIGIN: &str = "https://api.example:8443";
-
-#[test]
-fn members_sharing_an_origin_each_answer_their_own_binding_and_never_a_neighbours() {
-    let connector = connector();
-    DeclaredConns::bind_auth(&connector, OWNER, NEED, "alpha", ORIGIN, binding(1));
-    DeclaredConns::bind_auth(&connector, OWNER, NEED, "beta", ORIGIN, binding(2));
-    let target = "https://api.example:8443/v1/chat?stream=1";
-    assert_eq!(bound(&connector, NEED, "alpha", target), Some(1));
-    assert_eq!(bound(&connector, NEED, "beta", target), Some(2));
-    assert_eq!(
-        bound(&connector, NEED, "gamma", target),
-        None,
-        "a member bound nowhere borrows no neighbour's binding at the origin"
-    );
-    assert_eq!(
-        bound(
-            &connector,
-            NEED,
-            "alpha",
-            "https://api.example:9443/v1/chat"
-        ),
-        None,
-        "a member's binding is its origin's alone"
-    );
-    assert_eq!(
-        bound(&connector, NeedId(4), "alpha", target),
-        None,
-        "nor another need's"
-    );
-    assert_eq!(
-        DeclaredConns::auth_of(&connector, InstanceId(8), NEED, "alpha", target).map(|a| a.handle),
-        None,
-        "nor another instance's"
-    );
-    // A neighbour bound again leaves every other member's binding as it was.
-    DeclaredConns::bind_auth(&connector, OWNER, NEED, "beta", ORIGIN, binding(3));
-    assert_eq!(bound(&connector, NEED, "alpha", target), Some(1));
-    assert_eq!(bound(&connector, NEED, "beta", target), Some(3));
-}
-
-#[test]
-fn a_request_naming_no_member_gets_no_binding_even_from_the_one_member_at_its_origin() {
-    let connector = connector();
-    DeclaredConns::bind_auth(&connector, OWNER, NEED, "alpha", ORIGIN, binding(1));
-    let target = "https://api.example:8443/v1/chat";
-    assert_eq!(bound(&connector, NEED, "alpha", target), Some(1));
-    assert_eq!(
-        bound(&connector, NEED, "", target),
-        None,
-        "a request naming no member is authenticated as nobody, even with one member bound at its origin"
-    );
 }
 
 /// A key with every field fixed but the ones a test varies, before the pools seal it.
@@ -4205,12 +4220,6 @@ mod native_exchange {
         if c.reaching.lock().unwrap().0.contains_key(&owner) {
             held.push("private reaches");
         }
-        if c.auths.lock().unwrap().contains_key(&owner) {
-            held.push("auth bindings");
-        }
-        if c.authority_held.lock().unwrap().contains(&owner) {
-            held.push("held authority");
-        }
         if c.plaintext_owners.lock().unwrap().contains(&owner) {
             held.push("plaintext acceptance");
         }
@@ -4220,7 +4229,7 @@ mod native_exchange {
         held
     }
 
-    const EVERY: [&str; 12] = [
+    const EVERY: [&str; 10] = [
         "open connections",
         "declarations",
         "native needs",
@@ -4229,15 +4238,13 @@ mod native_exchange {
         "sealed registrations",
         "registrations at a destination",
         "private reaches",
-        "auth bindings",
-        "held authority",
         "plaintext acceptance",
         "flagged shapes",
     ];
 
-    /// What an instance holds once it is loaded: its needs (one in a retired shape), its authority and plaintext
-    /// grants, a sealed destination, a sealed registration with its private reach and auth binding, and an open
-    /// connection to `far` (returned).
+    /// What an instance holds once it is loaded: its needs (one in a retired shape), its plaintext grant, a
+    /// sealed destination, a sealed registration with its private reach, and an open connection to `far`
+    /// (returned).
     fn hold(c: &Connector, owner: InstanceId, far: &str, pin: &Anchors) -> (InstanceId, ConnId) {
         DeclaredConns::declare(c, owner, NEED, &need(), None, None).expect("the plain need");
         let secure = ReadNeed {
@@ -4253,21 +4260,12 @@ mod native_exchange {
             DeclaredConns::declare(c, owner, RETIRED, &retired, None, None),
             Err(ConnError::Refused)
         );
-        DeclaredConns::hold_authority(c, owner);
         DeclaredConns::accept_plaintext(c, owner);
         PollConns::anchor(c, owner, SEALED, "", SEALED_AT, pin).expect("the destination sealed");
         PollConns::anchor(c, owner, SEALED, "planner", SEALED_AT, pin)
             .expect("the registration sealed");
         PollConns::seal_reach(c, owner, SEALED, "planner", SEALED_AT, true)
             .expect("the reach sealed");
-        DeclaredConns::bind_auth(
-            c,
-            owner,
-            SEALED,
-            "planner",
-            "https://vendor.example",
-            binding(1),
-        );
         let conn = c
             .open(owner, NEED, &desc(far))
             .expect("the instance opens a connection");
@@ -4276,7 +4274,7 @@ mod native_exchange {
 
     /// A reload replaces an instance with one under a new id and the gone one is forgotten. Over many reloads every
     /// record a forgotten instance held is gone (its connections, declarations, native needs, table needs, seals,
-    /// registrations, reaches, auth bindings, grants and flags), the instance that replaced it holds its own, a
+    /// registrations, reaches, grants and flags), the instance that replaced it holds its own, a
     /// neighbour's are untouched, and a forgotten id declared again holds its records afresh.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_forgotten_instance_leaves_no_record_however_many_reloads() {

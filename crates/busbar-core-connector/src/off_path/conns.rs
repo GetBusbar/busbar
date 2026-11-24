@@ -50,8 +50,8 @@ fn seal_registration<V>(members: &mut BTreeMap<String, V>, member: &str, sealed:
     members.insert(member.to_owned(), sealed);
 }
 
-// A need is declared and its registrations sealed and bound once per configuration (callers:
-// `DeclaredConns::declare`, `declare_pinned` and `bind_auth`, `PollConns::anchor` and
+// A need is declared and its registrations sealed once per configuration (callers:
+// `DeclaredConns::declare` and `declare_pinned`, `PollConns::anchor` and
 // `seal_reach`, which the root calls as it loads an instance or seats a plane's members): off the
 // request path.
 impl crate::Connector {
@@ -213,33 +213,6 @@ impl crate::Connector {
             .expect("declared needs")
             .insert((owner, need), (spec.clone(), answer, why));
         answer
-    }
-
-    /// [`DeclaredConns::bind_auth`](busbar_contract::conn::DeclaredConns::bind_auth): `member`'s
-    /// auth `binding` for `origin`, held under names kept once (a name already held is not kept
-    /// again).
-    pub(crate) fn bind_member_auth(
-        &self,
-        (owner, need): (InstanceId, NeedId),
-        member: &str,
-        origin: &str,
-        binding: busbar_contract::conn::ConnAuth,
-    ) {
-        let mut auths = self.auths.lock().expect("auth bindings");
-        let members = auths.entry(owner).or_default().entry(need).or_default();
-        if let Some(origins) = members.get_mut(member) {
-            match origins.get_mut(origin) {
-                Some(held) => *held = binding,
-                None => {
-                    origins.insert(origin.to_owned(), binding);
-                }
-            }
-            return;
-        }
-        members
-            .entry(member.to_owned())
-            .or_default()
-            .insert(origin.to_owned(), binding);
     }
 
     /// [`PollConns::anchor`](busbar_contract::conn::PollConns::anchor): the anchors are sealed
@@ -475,11 +448,6 @@ impl crate::Connector {
             |(o, _, _)| *o == owner,
         );
         self.reaching.lock().expect("reaching").forget(owner);
-        self.auths.lock().expect("auths").remove(&owner);
-        self.authority_held
-            .lock()
-            .expect("authority held")
-            .remove(&owner);
         self.plaintext_owners
             .lock()
             .expect("plaintext owners")
