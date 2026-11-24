@@ -7,8 +7,7 @@
 //! this module is their one path for every caller, and their definitions move here when `abi/` goes
 //! (`K0-HOMES.md`). Nothing here is part of the plugin interface.
 
-pub use crate::abi::export::validate::HARD_MAX_ROUTES;
 pub use crate::abi::export::{
-    slot, CheckPhase, ExportField, CHECK_PHASE_INSTANCES, CHECK_PHASE_LIMITS, SCRAPE_KIND_COUNTER,
+    CheckPhase, ExportField, CHECK_PHASE_INSTANCES, CHECK_PHASE_LIMITS, SCRAPE_KIND_COUNTER,
     SCRAPE_KIND_GAUGE, SCRAPE_KIND_HISTOGRAM, SCRAPE_KIND_SUMMARY, SCRAPE_KIND_UNTYPED,
 };

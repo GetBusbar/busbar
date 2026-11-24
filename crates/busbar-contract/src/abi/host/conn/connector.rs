@@ -3,7 +3,6 @@
 
 //! THE HOST CONNECTOR, mechanism-shaped (`BUSBAR-1.6.0.md` THE DESIGN, the connections section):
 
-pub use crate::abi::host::service::{ServiceFn, ServiceHead, ServiceOut};
 use crate::abi::mechanism::call::{AbiStr, Blob};
 
 /// [`Need::direction`]: the plugin is reached (it listens).
@@ -59,15 +58,15 @@ pub struct Need {
     /// trust store replaces it. The client-identity shape `{cert, key}` (the key a sealed secret
     /// reference) and a far-end key pin are RESERVED for every outbound need.
     pub trust_from: AbiStr,
-    /// RESERVED: always the zero blob ([`Blob::ABSENT`], what [`Need::ZERO`] and [`Need::EMPTY`]
-    /// hold). No transport reads it; a plugin whose Statement states details (bytes, a format or
+    /// RESERVED: always the zero blob ([`Blob::ABSENT`], what every constructor
+    /// holds). No transport reads it; a plugin whose Statement states details (bytes, a format or
     /// flags) on any need is refused when its needs are admitted. The field keeps its place so
     /// the layout does not move.
     pub details: Blob,
     /// Under [`KEEP_NAMED`]: the far end's RESPONSE head fields the plugin reads (lower-case
     /// names), for an outbound need: the kernel copies ONLY these into the answer's head it hands
     /// the plugin; no other response header ever crosses. Validated at boot: at most
-    /// [`KEEP_RESPONSE_HEADERS_MAX`] names, each a lower-case token, none hop-by-hop or
+    /// 32 names, each a lower-case token, none hop-by-hop or
     /// credential-bearing ([`NEVER_KEPT`]). Empty under [`KEEP_ALL_EXCEPT_DENIED`].
     pub keep_response_headers: *const AbiStr,
     /// How many.
@@ -83,52 +82,14 @@ pub struct Need {
     pub _reserved: u32,
     /// Under [`KEEP_ALL_EXCEPT_DENIED`]: the response head fields the plugin never reads beyond
     /// [`ALWAYS_DENIED`] (lower-case names, e.g. a far end's echo of the operator's tenant):
-    /// at most [`KEEP_RESPONSE_HEADERS_MAX`]. Empty under [`KEEP_NAMED`].
+    /// at most 32. Empty under [`KEEP_NAMED`].
     pub deny_response_headers: *const AbiStr,
     /// How many.
     pub deny_response_headers_len: usize,
 }
 
+/// HOW THE NEED ROW IS MADE: its plain fields set directly
 impl Need {
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self {
-        direction: 0,
-        egress_class: 0,
-        transport: AbiStr::ZERO,
-        auth: AbiStr::ZERO,
-        target_from: AbiStr::ZERO,
-        trust_from: AbiStr::ZERO,
-        details: Blob::ZERO,
-        keep_response_headers: std::ptr::null(),
-        keep_response_headers_len: 0,
-        timeout_ms: 0,
-        keep_mode: 0,
-        _reserved: 0,
-        deny_response_headers: std::ptr::null(),
-        deny_response_headers_len: 0,
-    };
-}
-
-/// HOW THE NEED ROW IS MADE: from [`Need::EMPTY`], its plain fields set directly
-impl Need {
-    /// Nothing stated: every string absent, every list empty, every number zero.
-    pub const EMPTY: Need = Need {
-        direction: 0,
-        egress_class: 0,
-        transport: AbiStr::ABSENT,
-        auth: AbiStr::ABSENT,
-        target_from: AbiStr::ABSENT,
-        trust_from: AbiStr::ABSENT,
-        details: Blob::ABSENT,
-        keep_response_headers: std::ptr::null(),
-        keep_response_headers_len: 0,
-        timeout_ms: 0,
-        keep_mode: 0,
-        _reserved: 0,
-        deny_response_headers: std::ptr::null(),
-        deny_response_headers_len: 0,
-    };
-
     abi_lists! {
         keep_response_headers, keep_response_headers_len: AbiStr
             => keep_response_headers_ptr, with_keep_response_headers, with_raw_keep_response_headers;
@@ -165,9 +126,6 @@ pub fn keeps_response_field_of<'a>(
     allowed && !crate::abi::transport::fields::hop_by_hop(name, nominated)
 }
 
-/// The most response head fields one need may keep.
-pub const KEEP_RESPONSE_HEADERS_MAX: usize = 32;
-
 /// The response head fields no `KEEP_NAMED` keep list may name: hop-by-hop fields (the connection's, not the
 /// message's) and the like. The caller-side request strip uses this set unconditionally;
 /// `KEEP_ALL_EXCEPT_DENIED` strips hop-by-hop fields, `ALWAYS_DENIED` and the plugin's deny list instead.
@@ -192,38 +150,6 @@ pub const NEVER_KEPT: &[&str] = &[
     "x-goog-api-key",
     "x-amz-security-token",
 ];
-
-/// The number of each connector service.
-pub mod service {
-    /// Establish a stream for a need on the connector lane.
-    pub const ESTABLISH: u32 = 0;
-    /// Reject the endpoint a stream landed on; the connector tries the next.
-    pub const REJECT_ENDPOINT: u32 = 1;
-    /// A second stream to the endpoint a stream landed on.
-    pub const SIDE_STREAM: u32 = 2;
-    /// Read.
-    pub const READ: u32 = 3;
-    /// Write.
-    pub const WRITE: u32 = 4;
-    /// Upgrade the stream to connection security, mid-stream.
-    pub const UPGRADE_SECURE: u32 = 5;
-    /// The stream's facts.
-    pub const FACTS: u32 = 6;
-    /// Check a pooled stream out for one op.
-    pub const CHECKOUT: u32 = 7;
-    /// Check it back in.
-    pub const CHECKIN: u32 = 8;
-    /// Close a stream.
-    pub const CLOSE: u32 = 9;
-    /// RETIRED: random bytes come from the one random service, the host service `random.fill`
-    pub const RANDOM: u32 = 10;
-    /// The process identity.
-    pub const IDENTITY: u32 = 11;
-    /// Read the next piece of the far end's reply to what the plugin sent, with its descriptor.
-    pub const READ_REPLY: u32 = 12;
-    /// Write one piece of a request on a FRAMED stream, with its descriptor: the framer builds its
-    pub const WRITE_REQUEST: u32 = 13;
-}
 
 /// The separator between the addresses of [`EstablishIn::within`].
 pub const WITHIN_SEPARATOR: &str = ",";
