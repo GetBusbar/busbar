@@ -1751,8 +1751,23 @@ fn admin_principal_or_response(door: AdminDoor) -> Result<Principal, Box<Respons
         AdminDoor::Identified(principal, _) | AdminDoor::Listed(principal, _, _) => Ok(principal),
         AdminDoor::Denied => Err(Box::new(admin_unauthorized_response())),
         AdminDoor::Rejected(reason) => Err(Box::new(admin_rejected_response(reason))),
-        AdminDoor::Unavailable(_) => Err(Box::new(admin_unavailable_response())),
+        AdminDoor::Unavailable(_) => Err(Box::new(admin_no_verdict_response())),
     }
+}
+
+/// Marks the 503 the admin middleware answers because its admin chain yielded no verdict
+/// ([`AdminDoor::Unavailable`]). On a native request that answer is the request's own refusal:
+/// root records it as the request's admin unit and delivers it, as it does the middleware's 401.
+/// Every other 503 of the middleware carries no mark.
+#[derive(Clone, Copy, Debug)]
+pub struct AdminNoVerdict;
+
+/// [`admin_unavailable_response`] for an admin chain that yielded no verdict, with its
+/// [`AdminNoVerdict`] mark.
+fn admin_no_verdict_response() -> Response {
+    let mut resp = admin_unavailable_response();
+    resp.extensions_mut().insert(AdminNoVerdict);
+    resp
 }
 
 fn admin_unavailable_response() -> Response {
@@ -2342,7 +2357,7 @@ async fn auth_middleware_held(
             let Ok((verdict, strips, projected)) =
                 judge_admin_invocation(&invocation, headers).await
             else {
-                return Err(admin_unavailable_response());
+                return Err(admin_no_verdict_response());
             };
             *req.body_mut() = Body::from(original.body_bytes());
             if admin_door_admits(&verdict.door, req.method().as_str(), target) {
