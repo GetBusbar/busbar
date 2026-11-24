@@ -554,19 +554,39 @@ fn collect(
     refs: &[Vec<String>],
     out: &mut Vec<(Host, Option<u16>)>,
 ) {
+    plain_strings(node, at, opaque, refs, &mut |_, raw| {
+        if let Some(found) = written_authority(raw) {
+            out.push(found);
+        }
+        true
+    });
+}
+
+/// Every plain string of `node` with its position, skipping the opaque positions and references at `refs`
+/// positions. `visit` answering false stops the walk; so does this answering false.
+fn plain_strings(
+    node: &Value,
+    at: &mut Vec<String>,
+    opaque: &[Vec<String>],
+    refs: &[Vec<String>],
+    visit: &mut dyn FnMut(&[String], &str) -> bool,
+) -> bool {
     if opaque.iter().any(|p| names(p, at)) {
-        return;
+        return true;
     }
     if !node.is_str() && refs.iter().any(|p| names(p, at)) {
-        return;
+        return true;
     }
     match node.get_type() {
         JsonType::Object => {
             if let Some(map) = node.as_object() {
                 for (key, child) in map.iter() {
                     at.push(key.to_owned());
-                    collect(child, at, opaque, refs, out);
+                    let more = plain_strings(child, at, opaque, refs, visit);
                     at.pop();
+                    if !more {
+                        return false;
+                    }
                 }
             }
         }
@@ -574,18 +594,68 @@ fn collect(
             if let Some(items) = node.as_array() {
                 for (i, child) in items.iter().enumerate() {
                     at.push(i.to_string());
-                    collect(child, at, opaque, refs, out);
+                    let more = plain_strings(child, at, opaque, refs, visit);
                     at.pop();
+                    if !more {
+                        return false;
+                    }
                 }
             }
         }
         JsonType::String => {
-            if let Some(found) = node.as_str().and_then(written_authority) {
-                out.push(found);
+            if let Some(raw) = node.as_str() {
+                return visit(at, raw);
             }
         }
         _ => {}
     }
+    true
+}
+
+/// R1-CHECK-ENDPOINTS 3a: an open's settled CONFIG answer is written back to config.yaml and read as the
+/// operator's bag on the next boot, so it may name no host the operator's own bag did not write (the thing
+/// checked must not write its own allow-list). The first pointer of `settled` whose plain string names a host
+/// ([`written_authority`], at the opaque and reference positions [`Registry::judge_operator_reach`] skips) that
+/// `operator` writes nowhere, neither in a string naming it ([`collect`]) nor as a whole plain string
+/// ([`host_of`]): a conversion may join the operator's host and port into one URL, never introduce a host. The
+/// port is not compared here; the CHECK judges it against the bag the next boot reads. None: every host
+/// `settled` names is the operator's. `operator` None (not JSON) writes no host. `opaque` are the D_SECRET_PATH
+/// and D_TRUST_PATH pointers, `refs` the D_REF_PATH pointers.
+pub(crate) fn introduced_host(
+    operator: Option<&Value>,
+    settled: &Value,
+    opaque: &[&str],
+    refs: &[&str],
+) -> Option<String> {
+    let opaque: Vec<Vec<String>> = opaque.iter().filter_map(|p| tokens(p)).collect();
+    let refs: Vec<Vec<String>> = refs.iter().filter_map(|p| tokens(p)).collect();
+    let mut written: Vec<Host> = Vec::new();
+    if let Some(operator) = operator {
+        plain_strings(operator, &mut Vec::new(), &opaque, &refs, &mut |_, raw| {
+            if let Some(host) = written_authority(raw)
+                .map(|(host, _)| host)
+                .or_else(|| host_of(raw.trim()))
+            {
+                written.push(host);
+            }
+            true
+        });
+    }
+    let mut introduced = None;
+    plain_strings(
+        settled,
+        &mut Vec::new(),
+        &opaque,
+        &refs,
+        &mut |at, raw| match written_authority(raw) {
+            Some((host, _)) if !written.contains(&host) => {
+                introduced = Some(pointer_of(at));
+                false
+            }
+            _ => true,
+        },
+    );
+    introduced
 }
 
 /// Whether the pointer `pattern` (`*` = any key or index, as the config binder reads it) names `at`.
