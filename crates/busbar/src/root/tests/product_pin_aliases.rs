@@ -94,7 +94,10 @@ fn the_export_file_row_carries_no_declares_key_and_both_registries_agree_on_it()
     let registered = declares_keys(REGISTRY, "plugins", "plugins.yaml");
     let pinned = declares_keys(PINS, "products", "scripts/ci-product-pins.json");
     let mut wrong = Vec::new();
-    for (what, rows) in [("plugins.yaml", &registered), ("ci-product-pins.json", &pinned)] {
+    for (what, rows) in [
+        ("plugins.yaml", &registered),
+        ("ci-product-pins.json", &pinned),
+    ] {
         match rows.get("busbar-export-file") {
             None => wrong.push(format!("{what}: no busbar-export-file row")),
             Some(true) => wrong.push(format!(
