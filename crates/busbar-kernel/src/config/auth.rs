@@ -218,15 +218,11 @@ impl AuthChainEntry {
 /// An unbound role grants NOTHING (fail closed). Limits live on the bound `group`, never here.
 ///
 /// Unknown keys are refused at parse, as `deny_unknown_fields` refused them: the one family of
-/// keys beyond the named fields is a plane grant (`allowed_<root term>`, a list of names), held in
-/// [`RoleBindingCfg::plane_grants`]; whether a loaded plane declares that root term is
-/// validation's to say (`config_validate`).
+/// keys beyond the named fields is a plane grant (`allowed_<root term>`, a list of names, a plane's
+/// member sets granted under it like its other kinds), held in [`RoleBindingCfg::plane_grants`];
+/// whether a loaded plane declares that root term is validation's to say (`config_validate`).
 #[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq)]
 pub struct RoleBindingCfg {
-    /// DATA-PLANE grant: member sets this role may target. OMITTED = ALL member sets;
-    /// an explicit `[]` = NO member sets (empty list is the empty set).
-    #[serde(default)]
-    pub allowed_pools: Option<Vec<String>>,
     /// The `groups:` bucket this role's principals charge through. Absent = no group (unlimited).
     #[serde(default)]
     pub group: Option<String>,
@@ -249,12 +245,11 @@ pub struct RoleBindingCfg {
     /// (fail closed: a typo'd verb must never sit inert while the operator believes it granted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verbs: Option<busbar_contract::json::Value>,
-    /// DATA-PLANE grants of the plane-declared scope kinds (W9), each under its plane's grant name
+    /// DATA-PLANE grants (W9), every plane alike, each under its plane's grant name
     /// `allowed_<root term>` (the root term as the plane declares it, never pluralised by core; it
-    /// grants every kind that plane declares) and three-state exactly as the member set grant is,
-    /// read as ONE grant with it
-    /// ([`RoleBindingCfg::scope_grant`]). Empty (no such field) on every 1.5.5 binding, and then
-    /// serialized as nothing.
+    /// grants every kind that plane declares, its member sets among them), three-state per field:
+    /// absent (or `null`) = no list stated, `[]` = none, a list = exactly those. Read as ONE grant
+    /// ([`RoleBindingCfg::scope_grant`]); a binding stating no field states no grant list at all.
     #[serde(flatten, deserialize_with = "plane_grant_fields")]
     pub plane_grants: std::collections::BTreeMap<String, Vec<String>>,
 }
@@ -280,7 +275,8 @@ where
 
 /// The plane grants (`allowed_<root term>`, each a list of names) among the keys a struct leaves
 /// beyond its named fields `own`. Any other key is refused, naming `own`, as `deny_unknown_fields`
-/// refused it: a typo'd key must fail the parse, never sit inert.
+/// refused it: a typo'd key must fail the parse, never sit inert. A grant field written `null`
+/// states no list, exactly as the field left out does (the three-state a typed optional field read).
 fn plane_grants_beside<'de, D>(
     de: D,
     own: &str,
@@ -297,6 +293,9 @@ where
                 "unknown field `{field}`, expected one of {own}, or a plane grant \
                  `allowed_<root term>`"
             )));
+        }
+        if value.is_null() {
+            continue;
         }
         let names = value
             .as_array()
@@ -330,26 +329,24 @@ pub enum VerbGrant {
 /// plane-declared resource kind; core reads every kind the same way.
 fn kind_grant<'a>(
     kind: &str,
-    member_set_grant: &'a Option<Vec<String>>,
     plane_grants: &'a std::collections::BTreeMap<String, Vec<String>>,
 ) -> Option<&'a [String]> {
     let field = crate::plane_grants::grant::grant_field(kind)?;
-    if field == crate::plane_grants::grant::carried_grant_field() {
-        member_set_grant.as_deref()
-    } else {
-        plane_grants.get(&field).map(Vec::as_slice)
-    }
+    plane_grants.get(&field).map(Vec::as_slice)
 }
 
 impl RoleBindingCfg {
     /// This binding's grant of one plane-declared resource kind (its plane's `allowed_<root term>`), read the same
     /// way for every kind. See [`kind_grant`].
     pub fn kind_grant(&self, kind: &str) -> Option<&[String]> {
-        kind_grant(kind, &self.allowed_pools, &self.plane_grants)
+        kind_grant(kind, &self.plane_grants)
     }
 
+    /// This binding's grant list, every kind alike: `None` when it states no grant field at all,
+    /// else exactly the scopes its fields name (`Some([])` = none). A field naming no loaded plane's
+    /// grant names no scope here; validation refuses it (`config_validate`).
     pub fn scope_grant(&self) -> Option<Vec<busbar_contract::records::ScopeRef>> {
-        let plane = (!self.plane_grants.is_empty()).then(|| {
+        (!self.plane_grants.is_empty()).then(|| {
             self.plane_grants
                 .iter()
                 .filter_map(|(field, names)| {
@@ -366,11 +363,7 @@ impl RoleBindingCfg {
                     })
                 })
                 .collect()
-        });
-        crate::governance::grant_scopes([
-            crate::governance::member_set_grant(self.allowed_pools.clone()),
-            plane,
-        ])
+        })
     }
 
     pub fn verb_grant(&self) -> Option<Result<VerbGrant, String>> {
@@ -440,18 +433,15 @@ impl BindingMode {
 /// plane grant (`allowed_<root term>`), held in [`MintCeilingCfg::plane_grants`].
 ///
 /// The grant cap is one grammar for every kind (`governance::mint_policy::RoleCeiling`): a ceiling
-/// stating no grant field caps no grant; a ceiling stating any grant field (the member set grant or a
-/// plane grant) allows only the kinds those fields grant and, under each, only the listed names
-/// (`[]` = none, `["*"]` = every name of the kind).
+/// stating no grant field caps no grant; a ceiling stating any grant field (a plane's
+/// `allowed_<root term>`, its member sets among the kinds it grants) allows only the kinds those
+/// fields grant and, under each, only the listed names (`[]` = none, `["*"]` = every name of the kind).
 #[derive(Debug, Deserialize, Clone, Default, PartialEq, Serialize)]
 #[serde(default)]
 pub struct MintCeilingCfg {
     /// The longest TTL this role may mint, a duration string (`"7d"`, `"24h"`, …) parsed by
     /// `parse_duration_secs`. Absent ⇒ no ceiling-specific cap (the block-level `max_ttl` still applies).
     pub max_ttl: Option<String>,
-    /// The member set grant this role may mint against (the carried member set grant field),
-    /// capped as every other grant field is (see the type's doc).
-    pub allowed_pools: Option<Vec<String>>,
     /// The binding modes this role may mint. Absent ⇒ the block-level `binding_modes` applies. Present,
     /// it narrows the block-level list: every entry must be one the block-level list allows (refused
     /// at validation), and a mint must satisfy both.

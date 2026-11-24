@@ -120,23 +120,22 @@ pub(crate) fn mod_unit_series(
     series
 }
 
-/// `mod`: a key's grant list, built once per key mint or binding load (control plane): every
-/// stated grant list in order, `None` only when no list is stated (an empty list is stated).
-pub(crate) fn mod_grant_scopes(
-    grants: impl IntoIterator<Item = Option<Vec<ScopeRef>>>,
-) -> Option<Vec<ScopeRef>> {
-    let mut stated: Option<Vec<ScopeRef>> = None;
-    for list in grants.into_iter().flatten() {
-        stated.get_or_insert_with(Vec::new).extend(list);
-    }
-    stated
-}
-
-/// `mod`: a member set grant as scopes of core's member set kind, built once per mint, self-serve
-/// refresh or binding load (control plane; read through [`crate::governance::member_set_grant`]).
+/// `mod`: a self-serve key's grant of member sets of core's own table, built once per self-serve mint
+/// or refresh (control plane: its only callers are in `crate::off_path::governance::self_serve`).
+/// Each name is granted under the table's kind ([`crate::endpoints::core_table_kind`], the fallback
+/// plane's declared kind). With no plane loaded the table has no kind: a stated list then grants
+/// nothing (scoped and empty), never every member set.
 pub(crate) fn member_set_scopes(allowed_sets: Option<Vec<String>>) -> Option<Vec<ScopeRef>> {
     let list = allowed_sets?;
-    Some(list.into_iter().map(ScopeRef::set).collect())
+    let kind = crate::endpoints::core_table_kind();
+    if kind.is_empty() {
+        return Some(Vec::new());
+    }
+    Some(
+        list.into_iter()
+            .map(|name| ScopeRef::of(kind, name))
+            .collect(),
+    )
 }
 
 /// `mod`: `n` symbols drawn uniformly-by-byte from `alphabet`, once per credential mint.
@@ -216,10 +215,7 @@ pub(crate) fn state_signed_binding(
         generation_hash,
         name: spec.name,
 
-        allowed_scopes: crate::governance::grant_scopes([
-            crate::governance::member_set_grant(spec.allowed_pools),
-            spec.plane_scopes,
-        ]),
+        allowed_scopes: spec.plane_scopes,
         enabled: true,
         created_at: now,
         group: spec.group,
@@ -855,17 +851,14 @@ pub(crate) fn tickets_any_unsettled<K, T>(
 }
 
 /// The scope kinds a plane grant field grants: `allowed_<root term>` of a loaded plane grants every
-/// kind that plane declares ([`crate::plane_grants::grant::grant_kinds`]). The carried member set
-/// grant ([`crate::plane_grants::grant::carried_grant_field`]) and the kinds it grants are never a
-/// plane grant here; any other spelling grants nothing (`None`). Off the
+/// kind that plane declares, its member set kind among them
+/// ([`crate::plane_grants::grant::grant_kinds`]); no field and no kind is core's own. Any other
+/// spelling, and every field while no plane is loaded, grants nothing (`None`). Off the
 /// request path: read by configuration parse and validation (`crate::config::auth`,
 /// `crate::config_validate`) and the admin key mint.
 pub fn plane_grant_kinds(field: &str) -> Option<Vec<String>> {
-    use crate::plane_grants::grant::{carried_grant_field, grant_kinds};
-    let carried = grant_kinds(&carried_grant_field()).unwrap_or_default();
-    let kinds: Vec<String> = grant_kinds(field)?
+    let kinds: Vec<String> = crate::plane_grants::grant::grant_kinds(field)?
         .iter()
-        .filter(|kind| !carried.contains(kind))
         .map(|kind| (*kind).to_string())
         .collect();
     (!kinds.is_empty()).then_some(kinds)

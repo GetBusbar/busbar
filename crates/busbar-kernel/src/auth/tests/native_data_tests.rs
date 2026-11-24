@@ -301,17 +301,20 @@ fn fixture_editing(
     let native = core.admit_native_invocation(&caller).unwrap();
     let generation = Arc::new(ServingGeneration::try_new(core, Arc::new(NoChildren)).unwrap());
     let mut app = (*app()).clone();
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     app.config_generation.store(7, Ordering::Release);
     app.role_bindings = BTreeMap::from([(
         "provider-42".into(),
         BTreeMap::from([(
             "reader".into(),
             crate::config::RoleBindingCfg {
-                allowed_pools: Some(vec![if allowed { "chat" } else { "other" }.into()]),
                 group: Some("g".into()),
                 admin_scope: None,
                 verbs: None,
-                plane_grants: BTreeMap::new(),
+                plane_grants: BTreeMap::from([(
+                    "allowed_pools".into(),
+                    vec![if allowed { "chat" } else { "other" }.into()],
+                )]),
             },
         )]),
     )]);
@@ -322,7 +325,6 @@ fn fixture_editing(
         BTreeMap::from([(
             crate::config::auth::UNGOVERNED_ROLE.into(),
             crate::config::RoleBindingCfg {
-                allowed_pools: None,
                 group: None,
                 admin_scope: None,
                 verbs: None,

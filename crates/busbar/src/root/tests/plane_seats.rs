@@ -1301,7 +1301,8 @@ impl CommandAdmission {
                 principal: Some(Arc::new(busbar_contract::records::VirtualKey {
                     id: "command-fixture".into(),
                     enabled: true,
-                    allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::set(
+                    allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::of(
+                        "pool",
                         definition.name.as_ref(),
                     )]),
                     ..Default::default()

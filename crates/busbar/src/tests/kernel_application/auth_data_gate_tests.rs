@@ -95,7 +95,7 @@ async fn test_audience_bound_token_is_rejected_on_the_data_plane() {
         .mint_signed_async(
             busbar_kernel::governance::NewKeySpec {
                 name: "auth-data-gate".into(),
-                allowed_pools: Some(vec!["pa".into()]),
+                plane_scopes: Some(vec![busbar_contract::records::ScopeRef::of("pool", "pa")]),
                 ..Default::default()
             },
             now + 3600,
@@ -258,7 +258,7 @@ async fn test_governance_rejects_empty_token_even_if_empty_secret_key_exists() {
             id: "empty".into(),
             generation_hash: busbar_contract::redacted::sha256_hex(b""),
             name: "empty".into(),
-            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::set("pa")]),
+            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::of("pool", "pa")]),
             enabled: true,
             created_at: 0,
             revision: 1,
@@ -515,7 +515,7 @@ async fn test_1_5_2_keys_chain_disabled_vkey_rejected() {
         .mint_signed_async(
             busbar_kernel::governance::NewKeySpec {
                 name: "auth-data-gate".into(),
-                allowed_pools: Some(vec!["pa".into()]),
+                plane_scopes: Some(vec![busbar_contract::records::ScopeRef::of("pool", "pa")]),
                 ..Default::default()
             },
             now + 3600,

@@ -503,7 +503,7 @@ fn test_auth_policy_block_parses_and_resolves() {
     assert_eq!(ceiling.max_ttl.as_deref(), Some("7d"));
 
     assert_eq!(
-        ceiling.allowed_pools.as_deref(),
+        ceiling.plane_grants.get("allowed_pools").map(Vec::as_slice),
         Some(&["growth".to_string(), "ops".to_string()][..])
     );
     assert_eq!(
@@ -548,19 +548,24 @@ fn test_auth_policy_ceiling_allowed_pools_three_state() {
     .expect("three-state allowed_pools parses");
     let policy = &deploy.auth.expect("auth").policy;
     assert!(
-        policy.mint_ceilings["all-pools"].allowed_pools.is_none(),
-        "omitted allowed_pools = None (all pools)"
+        !policy.mint_ceilings["all-pools"]
+            .plane_grants
+            .contains_key("allowed_pools"),
+        "omitted allowed_pools = no list stated"
     );
     assert_eq!(
-        policy.mint_ceilings["no-pools"].allowed_pools.as_deref(),
+        policy.mint_ceilings["no-pools"]
+            .plane_grants
+            .get("allowed_pools")
+            .map(Vec::as_slice),
         Some(&[][..]),
         "explicit [] = the empty set (no pools)"
     );
     assert_eq!(
         policy.mint_ceilings["some-pools"]
-            .allowed_pools
-            .as_deref()
-            .map(<[String]>::len),
+            .plane_grants
+            .get("allowed_pools")
+            .map(Vec::len),
         Some(2)
     );
 }

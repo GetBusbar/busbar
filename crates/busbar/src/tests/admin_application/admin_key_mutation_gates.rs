@@ -521,7 +521,6 @@ async fn test_patch_interleaved_with_delete_never_resurrects_key() {
         .mint_signed_async(
             NewKeySpec {
                 name: "k".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()
@@ -653,7 +652,6 @@ async fn test_rotate_interleaved_with_delete_never_resurrects_key() {
         .mint_signed_async(
             NewKeySpec {
                 name: "k".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()
@@ -782,7 +780,6 @@ async fn test_cancelled_patch_keeps_gate_held_for_full_store_mutation() {
         .mint_signed_async(
             NewKeySpec {
                 name: "k".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()

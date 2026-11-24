@@ -270,6 +270,21 @@ pub mod member_sets {
         }))
     }
 
+    /// Declare, with no plane row, that a loaded plane image's root term is `root_term` and that it
+    /// checks grants under `kinds` (as a describe's `D_ROOT_TERM` and `D_CHECKED_KIND` do): its grant
+    /// is then `allowed_<root_term>`, granting `kinds`, and each of them is a declared kind. Additive
+    /// for the process, like the describes it stands for. A test that grants a plane's member sets
+    /// with no plane bound states the plane's words here, spelled in the test itself.
+    pub fn declare_grant(root_term: &str, kinds: &[&str]) {
+        let checked: Vec<Box<str>> = kinds.iter().map(|kind| Box::<str>::from(*kind)).collect();
+        crate::plane_driver::port_routes::declare_described_kinds(
+            Some(root_term),
+            &[],
+            &[],
+            &checked,
+        );
+    }
+
     /// Publish `planes`, in order, as the process's registered planes (replacing any list bound
     /// before). At most one of them may be the fallback plane.
     pub fn bind(planes: &[Described]) {

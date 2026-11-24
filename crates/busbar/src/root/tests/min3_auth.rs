@@ -367,7 +367,6 @@ async fn admin_fixture() -> (
         BTreeMap::from([(
             "reader".into(),
             busbar_kernel::config::RoleBindingCfg {
-                allowed_pools: None,
                 group: None,
                 admin_scope: Some("full".into()),
                 verbs: None,
