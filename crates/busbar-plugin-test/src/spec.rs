@@ -3727,6 +3727,24 @@ mod tests {
         assert!(cells("a\tb\n").is_err());
     }
 
+    /// INTERFACE-MOVE row 7 (G16): the first column of `shapes.tsv` is `protocol`, the word core and
+    /// the plane kind use for it; a table still headed by the old word is refused, never read.
+    #[test]
+    fn shapes_header_names_the_protocol_column_and_the_old_header_is_refused() {
+        let digest = "0".repeat(64);
+        let row = format!("a\tgenerate\trequest\td.json\t{digest}\tschema\t-\n");
+        let rows = shape_rows(&format!(
+            "protocol\top\tkind\tdocument\tsha256\treader\tpointer\n{row}"
+        ))
+        .expect("a table headed by `protocol`");
+        assert_eq!(rows.len(), 1);
+        let old = shape_rows(&format!(
+            "dialect\top\tkind\tdocument\tsha256\treader\tpointer\n{row}"
+        ))
+        .expect_err("the old header is refused");
+        assert!(old.why().contains("the header is"), "{old}");
+    }
+
     #[test]
     fn shapes_reader_refuses_a_path_out_of_vendor_spec_and_an_unknown_kind() {
         let head = "dialect\top\tkind\tdocument\tsha256\treader\tpointer\n";
