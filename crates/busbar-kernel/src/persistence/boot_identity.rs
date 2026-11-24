@@ -1062,12 +1062,29 @@ impl BootIdentity {
     pub async fn stored_keyset(&self) -> Result<Option<String>, String> {
         let _gate = self.records.gate.lock().await;
         self.records.resume().await?;
-        self.stored_keyset_locked().await
+        Ok(self.keyset_locked(false).await?.map(|(seed, _)| seed))
     }
 
-    /// The deployment keyset seed (hex), opened from its sealed row. A plain row an earlier build
-    /// kept is read this once, re-written sealed, and recorded (`credential.at_rest.rewrap`).
-    async fn stored_keyset_locked(&self) -> Result<Option<String>, String> {
+    /// The at-rest rewrap pass's step for the deployment keyset row (`GovState::rewrap_credentials_async`,
+    /// the one rewrap mechanism): a row that opens only under the previous at-rest key, or a plain
+    /// row, is re-sealed under the current key. `true` when this call re-wrote the row.
+    pub async fn rewrap_keyset(&self) -> Result<bool, String> {
+        if self.keyset_seal.is_none() {
+            return Ok(false);
+        }
+        let _gate = self.records.gate.lock().await;
+        self.records.resume().await?;
+        Ok(self
+            .keyset_locked(true)
+            .await?
+            .is_some_and(|(_, rewritten)| rewritten))
+    }
+
+    /// The deployment keyset seed (hex), opened from its sealed row (under the current at-rest key
+    /// or its previous), and whether this call re-wrote the row. A plain row an earlier build kept
+    /// is read this once and re-written sealed; with `rewrap`, so is a row sealed under the previous
+    /// key. Every re-write is recorded (`credential.at_rest.rewrap`).
+    async fn keyset_locked(&self, rewrap: bool) -> Result<Option<(String, bool)>, String> {
         use crate::governance::at_rest;
         for _ in 0..ID_ATTEMPTS {
             let Some(row) = self
@@ -1083,17 +1100,25 @@ impl BootIdentity {
                 String::from_utf8(row.into_exposed(&crate::seal::lend()))
                     .map_err(|_| "the deployment keyset row is malformed".to_string())?,
             );
-            if at_rest::sealed_kid(&text).is_some() {
+            let seed = if at_rest::sealed_kid(&text).is_some() {
                 let keys = self.keyset_seal.as_deref().ok_or(KEYSET_NO_AT_REST_KEY)?;
-                let seed =
-                    at_rest::open(Some(keys), &keyset_meta(), &text).ok_or(KEYSET_UNOPENABLE)?;
-                return Ok(Some(seed.as_str().to_owned()));
-            }
-            // A plain row (kept before SA-1). A node with no at-rest key has nothing to seal with.
-            let Some(keys) = self.keyset_seal.as_deref() else {
-                return Ok(Some(text.as_str().to_owned()));
+                match at_rest::stale(keys, &keyset_meta(), &text).filter(|_| rewrap) {
+                    Some(seed) => seed,
+                    None => {
+                        let seed = at_rest::open(Some(keys), &keyset_meta(), &text)
+                            .ok_or(KEYSET_UNOPENABLE)?;
+                        return Ok(Some((seed.as_str().to_owned(), false)));
+                    }
+                }
+            } else {
+                // A plain row (kept before SA-1). A node with no at-rest key has nothing to seal with.
+                if self.keyset_seal.is_none() {
+                    return Ok(Some((text.as_str().to_owned(), false)));
+                }
+                text.clone()
             };
-            let sealed = keys.seal(&keyset_meta(), text.as_bytes())?;
+            let keys = self.keyset_seal.as_deref().ok_or(KEYSET_NO_AT_REST_KEY)?;
+            let sealed = keys.seal(&keyset_meta(), seed.as_bytes())?;
             if self
                 .records
                 .decide(
@@ -1112,16 +1137,16 @@ impl BootIdentity {
                     crate::audit_ring::OUTCOME_APPLIED,
                     "busbar",
                 );
-                return Ok(Some(text.as_str().to_owned()));
+                return Ok(Some((seed.as_str().to_owned(), true)));
             }
             // Another node changed the row first: read what it kept.
         }
-        Err("the deployment keyset row kept changing under its migration".into())
+        Err("the deployment keyset row kept changing under its re-seal".into())
     }
     pub async fn keep_keyset(&self, seed_hex: &str) -> Result<String, String> {
         let _gate = self.records.gate.lock().await;
         self.records.resume().await?;
-        if let Some(held) = self.stored_keyset_locked().await? {
+        if let Some((held, _)) = self.keyset_locked(false).await? {
             return Ok(held);
         }
         let value = match self.keyset_seal.as_deref() {
@@ -1134,8 +1159,9 @@ impl BootIdentity {
                 vec![put(KEYSET_SCHEMA, KEYSET_KEY.into(), value)],
             )
             .await?;
-        self.stored_keyset_locked()
+        self.keyset_locked(false)
             .await?
+            .map(|(held, _)| held)
             .ok_or_else(|| "deployment keyset was not kept".into())
     }
 

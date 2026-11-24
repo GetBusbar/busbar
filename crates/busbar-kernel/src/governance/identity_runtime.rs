@@ -504,8 +504,26 @@ impl GovState {
         if self.at_rest_keys().is_none() {
             return Ok(Default::default());
         }
-        self.rewrap_rows_async(self.core.identity().list_credentials_since(0).await?, now)
-            .await
+        let mut pass = self
+            .rewrap_rows_async(self.core.identity().list_credentials_since(0).await?, now)
+            .await?;
+        // The audit deployment keyset row is re-sealed in this same pass (SECRETS-AUDIT SA-1): a
+        // row still sealed under the previous key (or plain) moves to the current key. A row this
+        // pass could not re-write stays pending; a later boot or reload takes it up. A store that
+        // cannot scope the boot records holds no keyset row.
+        if let Ok(keyset) = crate::persistence::boot_identity::BootIdentity::new(self.core.clone())
+        {
+            match keyset
+                .sealing_keyset_under(self.at_rest_keys())
+                .rewrap_keyset()
+                .await
+            {
+                Ok(true) => pass.resealed += 1,
+                Ok(false) => {}
+                Err(_) => pass.pending += 1,
+            }
+        }
+        Ok(pass)
     }
 }
 
