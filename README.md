@@ -245,7 +245,7 @@ Runs on x86_64 and 64-bit ARM Linux, macOS (Apple silicon and x86_64), Windows (
 
 ### Persistence
 
-A `store:` block is required (1.6.0; the 1.6.0 upgrade inserts `store: {module: memory}`), and `memory` is in-memory:
+A `store:` block is optional (1.6.0): with none, nothing is kept past the process and features that keep records (admin-minted keys, group limits, priced usage, the OAuth issuer) are refused by name at boot (BUSBAR-3120). The 1.6.0 upgrade of a 1.5.5 config inserts `store: {module: memory}`, and `memory` is in-memory:
 keys, usage counters, ledgers, the audit trail and rate-card history all reset on restart (one WARN at boot says so). The admin-API config overlay is anchored in the base configuration's Store, so it also resets with a memory Store. There is no independent writable overlay file. Durable keys/usage/ledgers/audit, card history and admin config edits need a durable store plugin (a `kind: store` plugin, released and signed on its own) wired up with the `plugins:` and `store:` config keys, not
 just a mounted volume — see [Durable store: giving persistence a writable
 volume](https://getbusbar.com/getting-started/) for the
@@ -354,7 +354,8 @@ Busbar's model execution plane includes native protocol support,
 provider credentials at the boundary, virtual keys, group budgets and
 spend tracking, weighted routing, per-lane concurrency caps,
 fault-attributed circuit breaking, in-flight failover, native TLS and
-mTLS, Prometheus and OTLP telemetry, and per-request audit webhooks.
+mTLS, Prometheus and OTLP telemetry, and per-request log webhooks (the
+request log; the hash-chained audit record is read from the admin API).
 
 The broader execution-boundary model spans three planes:
 
