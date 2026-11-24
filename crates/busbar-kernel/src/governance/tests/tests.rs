@@ -6289,25 +6289,18 @@ async fn a_bound_key_records_its_admission_and_a_registry_key_does_not() {
 
 #[tokio::test]
 async fn a_role_bound_standing_follows_the_live_bindings_and_lapses_when_the_binding_goes() {
-    use crate::trust::validate::{GovResolve, Lapsed, Refusal, Snapshot, Standing};
+    use crate::trust::validate::{standing_now, GovResolve, Lapsed, Refusal};
     let mut rb = bound_table(crate::config::RoleBindingCfg::default());
     let key = synthesize_bound_key("idp", &bound_principal(), &rb).expect("bound");
-    let standing = Standing::opened(
-        Some(&key),
-        Snapshot::Watching,
-        std::time::Duration::from_secs(300),
-    );
     let ask = |rb: &crate::config::RoleBindings| {
         let live = LiveResolve {
             governance: None,
             role_bindings: rb,
         };
-        standing.still_permitted(Some(&live as &dyn GovResolve), 1, 1_700_000_000)
+        standing_now(&key, Some(&live as &dyn GovResolve), 1_700_000_000)
     };
 
-    let now = ask(&rb)
-        .expect("a bound principal stands")
-        .expect("governed");
+    let now = ask(&rb).expect("a bound principal stands");
     assert_eq!(now.id, "alice@example.com");
     assert_eq!(now.allowed_scopes, None);
     assert_eq!(now.group, None);
@@ -6317,7 +6310,7 @@ async fn a_role_bound_standing_follows_the_live_bindings_and_lapses_when_the_bin
         group: Some("finance".to_string()),
         ..Default::default()
     });
-    let now = ask(&rb).expect("still bound").expect("governed");
+    let now = ask(&rb).expect("still bound");
     assert_eq!(
         now.allowed_scopes,
         Some(vec![busbar_contract::records::ScopeRef::of("pool", "p2")])
@@ -6339,7 +6332,7 @@ async fn a_role_bound_standing_follows_the_live_bindings_and_lapses_when_the_bin
 
 #[tokio::test]
 async fn a_registry_key_standing_is_unchanged_by_the_bindings_resolver() {
-    use crate::trust::validate::{GovResolve, Lapsed, Refusal, Snapshot, Standing};
+    use crate::trust::validate::{standing_now, GovResolve, Lapsed, Refusal};
     let gov = GovState::new_with_core(crate::real_store::core().await, None, None)
         .await
         .expect("registry");
@@ -6357,21 +6350,14 @@ async fn a_registry_key_standing_is_unchanged_by_the_bindings_resolver() {
     }
     .expect("mint");
     let rb = bound_table(crate::config::RoleBindingCfg::default());
-    let standing = Standing::opened(
-        Some(&key),
-        Snapshot::Watching,
-        std::time::Duration::from_secs(300),
-    );
     let ask = || {
         let live = LiveResolve {
             governance: Some(&gov),
             role_bindings: &rb,
         };
-        standing.still_permitted(Some(&live as &dyn GovResolve), 1, 1_700_000_000)
+        standing_now(&key, Some(&live as &dyn GovResolve), 1_700_000_000)
     };
-    let now = ask()
-        .expect("a live registry key stands")
-        .expect("governed");
+    let now = ask().expect("a live registry key stands");
     assert_eq!(now.id, key.id);
     assert_eq!(
         now.generation_hash, key.generation_hash,

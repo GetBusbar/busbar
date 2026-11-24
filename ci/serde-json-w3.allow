@@ -239,7 +239,6 @@ dist/default/tests/common/fresh_namespace.rs                                    
 dist/default/tests/common/lines.rs                                                         # D
 dist/default/tests/common/upstream.rs                                                      # D
 dist/default/tests/mcp_stdio_serve.rs                                                      # D
-dist/default/tests/product/admin_planeverbs_cross_plane.rs                                 # D
 dist/default/tests/product/auth_cross_plane.rs                                             # D
 dist/default/tests/product/endpoints_cross_plane.rs                                        # D
 dist/default/tests/product/law7_plane_gating.rs                                            # D
