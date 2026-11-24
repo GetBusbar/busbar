@@ -2049,10 +2049,32 @@ fn test_group_limits_malformed_rejected() {
     assert!(err.to_string().contains("unknown field"), "{err}");
 }
 
+/// Register a stand-in plane declaring the scope kind `pool`: a limit names its member set under a
+/// kind an admitted plane declares, and a refusal says that plane's member-set noun
+/// (`pool`, spelled here). Replaces the process's plane list (one process per test).
+fn bind_pool_plane() {
+    use crate::test_hooks::member_sets::{bind, Described};
+    bind(&[Described {
+        key: "limit-pool-plane",
+        fallback: false,
+        root_term: "limit-pool-plane",
+        words: busbar_contract::member_set::MemberSetWords {
+            set: "pool",
+            sets: "pools",
+            member: "member",
+            members: "members",
+        },
+        scope_kinds: &["pool"],
+        member_paths: &[],
+        member_set_paths: &[],
+    }]);
+}
+
 #[test]
 fn test_group_limit_pool_qualifier() {
     crate::tests::bind_llm_plane();
     use crate::config::groups::LimitCfg;
+    bind_pool_plane();
 
     let l: LimitCfg =
         busbar_contract::yaml::from_str("{ budget: 5000, per: month, pool: frontier }")
@@ -2081,6 +2103,7 @@ fn test_group_limit_pool_qualifier() {
 fn test_group_limit_on_exhaust_qualifier() {
     crate::tests::bind_llm_plane();
     use crate::config::groups::{LimitCfg, OnExhaust};
+    bind_pool_plane();
 
     let l: LimitCfg = busbar_contract::yaml::from_str(
         "{ budget: 5000, per: month, pool: frontier, on_exhaust: downgrade, downgrade_to: value }",
