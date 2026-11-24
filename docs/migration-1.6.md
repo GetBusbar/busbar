@@ -236,14 +236,17 @@ caller that could reach the listener used the configured provider credentials, w
 banner. 1.6.0 never boots an open relay by omission: a configuration written for 1.6.0 with no
 `auth:` block is refused (BUSBAR-8014).
 
-A 1.5.5 configuration is migrated, never refused: the one-time upgrade writes the explicit
-spelling of what 1.5.5 served, `auth: { chain: [anonymous] }` with
+A 1.5.5 configuration is migrated, never refused. 1.5.5 ran an empty data chain as an open relay
+however it was written: no `auth:` block, an `auth:` block with no `chain:` (for example one that
+states only `admin_auth`), a bare `auth.chain:`, or `auth.chain: []`. For each, the one-time
+upgrade writes the explicit spelling of what 1.5.5 served, `auth.chain: [anonymous]` (the rest of
+the `auth:` block is kept as written) with
 `auth.role_bindings.anonymous."*": { allowed_pools: ["*"] }` (every pool, the 1.5.5 reach), and
 reports one BUSBAR-8014 line saying so. The upgraded node still serves callers that present no
 credential. To close it, narrow the binding, or configure a chain
 (`auth: { chain: [keys] }` with virtual keys minted through the admin API).
 
-An empty chain (`auth: { chain: [] }`) is refused at boot. `auth: { chain: [anonymous] }` with a
+In a configuration written for 1.6.0, an empty chain (`auth: { chain: [] }`) is refused at boot. `auth: { chain: [anonymous] }` with a
 scoped `auth.role_bindings.anonymous` is the one explicit open acknowledgement. It is bannered on
 stderr and logged at ERROR at every boot, and audited as `open_relay` in the `node.boot` event.
 The tools plane refuses to boot behind it.
