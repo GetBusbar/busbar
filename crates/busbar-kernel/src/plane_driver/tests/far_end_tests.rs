@@ -7242,3 +7242,84 @@ async fn no_caller_header_path_or_body_reaches_the_untrusted_line_or_the_stats_r
         written[0]
     );
 }
+
+/// The `detail` of every `upstream_untrusted` line (`busbar::audit`).
+#[derive(Clone, Default)]
+struct UntrustedDetails(Arc<Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for UntrustedDetails {
+    fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct Detail(Option<String>);
+        impl tracing::field::Visit for Detail {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "detail" {
+                    self.0 = Some(format!("{value:?}"));
+                }
+            }
+        }
+        if e.metadata().target() != "busbar::audit" {
+            return;
+        }
+        let mut detail = Detail(None);
+        e.record(&mut detail);
+        if let Some(detail) = detail.0 {
+            self.0.lock().unwrap().push(detail);
+        }
+    }
+}
+
+/// PT1-NO-DEFER gap 1: the handshake's words a far end can shape (rustls echoes the names its certificate
+/// presents) reach the `upstream_untrusted` line's `detail` and the lane's `/stats` reason bounded as the
+/// BUSBAR-5047 line bounds them: at most 256 characters, control characters escaped, never raw.
+#[tokio::test]
+async fn the_untrusted_line_and_stats_reason_carry_the_handshake_words_bounded() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let details = UntrustedDetails::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(details.clone()));
+    let long = format!(
+        "certificate not valid for name \"a.test\"; certificate is only valid for {}\nInjected: 1\u{1b}[2J",
+        "x".repeat(600)
+    );
+    let r = rig(
+        &[(
+            "a.test",
+            Script::ReadFault(ConnCause {
+                stage: busbar_contract::conn::codes::CAUSE_SECURITY,
+                text: long.into(),
+                outbound: false,
+                untrusted: Some(busbar_contract::conn::Untrusted::NameMismatch),
+            }),
+        )],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(route());
+    let _ = attempt(&far, &t, 1).await;
+
+    let written = details.0.lock().unwrap().clone();
+    assert_eq!(written.len(), 1, "one upstream_untrusted line: {written:?}");
+    let reason = r
+        .egress
+        .telemetry
+        .untrusted_reason(DestinationId::new(1))
+        .expect("the lane names the refusal");
+    let words = reason
+        .strip_prefix("untrusted (name_mismatch): ")
+        .expect("the /stats reason names its trigger");
+    for (what, text) in [
+        ("line detail", written[0].as_str()),
+        ("/stats reason", words),
+    ] {
+        assert!(
+            text.chars().count() <= 256,
+            "the {what} is bounded to 256 characters: {}",
+            text.chars().count()
+        );
+        assert!(
+            !text.chars().any(char::is_control),
+            "the {what} carries no raw control character: {text:?}"
+        );
+    }
+}
