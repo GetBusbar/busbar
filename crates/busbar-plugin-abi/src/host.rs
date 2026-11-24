@@ -88,7 +88,8 @@ fn aes_key(key: &[u8]) -> Result<(), CryptoErr> {
 }
 
 /// Appends `bytes` to `out` as I11 requires (§5.1): in place when `out` has room, else into a fresh block, the old
-/// one wiped before it is freed; never `reserve` on `out`. No room for the new block is Err(Limit).
+/// one wiped before it is freed; never `reserve` on `out`. No room for the new block is Err(Limit). Both copies are
+/// byte by byte ([`busbar_secure::copy_bytes`]), never `memcpy`, so no output byte is left in a vector register.
 fn append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), CryptoErr> {
     if out.capacity() - out.len() < bytes.len() {
         let need = out.len().checked_add(bytes.len()).ok_or(CryptoErr::Limit)?;
@@ -96,11 +97,15 @@ fn append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), CryptoErr> {
         grown
             .try_reserve_exact(need.max(out.len().saturating_mul(2)))
             .map_err(|_| CryptoErr::Limit)?;
-        grown.extend_from_slice(out);
+        grown.resize(out.len(), 0);
+        busbar_secure::copy_bytes(&mut grown, out);
         core::mem::swap(out, &mut grown);
         grown.zeroize();
     }
-    out.extend_from_slice(bytes);
+    // Within the capacity checked above, so neither `resize` reallocates.
+    let at = out.len();
+    out.resize(at + bytes.len(), 0);
+    busbar_secure::copy_bytes(&mut out[at..], bytes);
     Ok(())
 }
 
@@ -267,8 +272,7 @@ pub enum CryptoErr {
     Rng,
 }
 
-/// A digest or MAC, owned, no allocation. Zeroized on drop.
-#[derive(Clone)]
+/// A digest or MAC, owned, no allocation. Zeroized on drop. Filled and cloned byte by byte, never via `memcpy`.
 pub struct Digest {
     len: u8,
     bytes: [u8; 64],
@@ -288,10 +292,20 @@ impl Digest {
             bytes: [0; 64],
         };
         match digest.bytes.get_mut(..len) {
-            Some(dst) => dst.copy_from_slice(src),
+            Some(dst) => busbar_secure::copy_bytes(dst, src),
             None => return Err(CryptoErr::Rng),
         }
         Ok(digest)
+    }
+}
+impl Clone for Digest {
+    fn clone(&self) -> Self {
+        let mut bytes = [0; 64];
+        busbar_secure::copy_bytes(&mut bytes, &self.bytes);
+        Digest {
+            len: self.len,
+            bytes,
+        }
     }
 }
 impl Drop for Digest {
@@ -318,10 +332,13 @@ impl Hash {
 pub struct SecretBytes(Box<[u8]>);
 
 impl SecretBytes {
-    /// Copies borrowed secret bytes into one allocation of exactly the required length.
+    /// Copies borrowed secret bytes into one allocation of exactly the required length, byte by byte, never via
+    /// `memcpy` ([`busbar_secure::copy_bytes`]).
     #[must_use]
     pub fn copy_from_slice(bytes: &[u8]) -> Self {
-        Self(Box::from(bytes))
+        let mut held = vec![0; bytes.len()].into_boxed_slice();
+        busbar_secure::copy_bytes(&mut held, bytes);
+        Self(held)
     }
 }
 
@@ -549,7 +566,8 @@ impl HostExt for Host {
             if lent.len() != len {
                 return Err(CryptoErr::Rng);
             }
-            buf.copy_from_slice(lent);
+            // Byte by byte, never `memcpy` ([`busbar_secure::copy_bytes`]): random bytes are often key material.
+            busbar_secure::copy_bytes(buf, lent);
             Ok(())
         })
     }
