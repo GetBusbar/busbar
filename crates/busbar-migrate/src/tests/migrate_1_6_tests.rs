@@ -832,7 +832,11 @@ fn a_login_client_that_differs_from_settings_is_refused() {
 /// beside the 1.5.5 reach, with one BUSBAR-8014 line. Idempotent over its own output.
 #[test]
 fn a_1_5_5_empty_chain_upgrades_to_anonymous_carrying_the_caller_credential_grant() {
-    let (after, report) = passes("auth:\n  chain: []\n", &facts()).unwrap();
+    let (after, report) = passes(
+        "auth:\n  chain: []\npools:\n  fast: { upstream_credentials: passthrough, members: [] }\n",
+        &facts(),
+    )
+    .unwrap();
     assert_eq!(after.at("auth").at("chain"), &value("[anonymous]"));
     let binding = after.at("auth").at("role_bindings").at("anonymous").at("*");
     assert_eq!(
@@ -865,4 +869,64 @@ fn a_1_5_5_chain_naming_a_member_gains_no_caller_credential_grant() {
         .at("*")
         .at(busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL)
         .is_null());
+}
+
+/// B3 (BYOK-MODEL, designer 2A-sec 15:40; the 15:02 ruling): every 1.5.5 spelling of the empty chain
+/// (no `auth:` block, a bare `chain:`, `chain: []`) is the same open relay and upgrades by ONE
+/// predicate to `chain: [anonymous]`, and the migrator writes `allow_caller_credential: ["*"]` ONLY
+/// when the config has a passthrough member (a config with none gains no grant: a set added later
+/// would be open to anonymous callers with no decision by the operator).
+#[test]
+fn every_1_5_5_empty_chain_spelling_upgrades_alike_and_the_grant_follows_a_passthrough_member() {
+    let spellings = [
+        ("no auth block", ""),
+        ("bare chain", "auth:\n  chain:\n"),
+        ("empty chain", "auth:\n  chain: []\n"),
+    ];
+    let members = [
+        (true, "pools:\n  fast: { upstream_credentials: passthrough, members: [] }\n"),
+        (
+            true,
+            "pools:\n  upstream_credentials: passthrough\n  fast: { members: [] }\n",
+        ),
+        (false, "pools:\n  fast: { members: [] }\n"),
+        (
+            false,
+            "pools:\n  upstream_credentials: passthrough\n  fast: { upstream_credentials: own, members: [] }\n",
+        ),
+    ];
+    for (spelling, auth) in spellings {
+        for (passthrough, pools) in members {
+            let (after, report) = passes(&format!("{auth}{pools}"), &facts()).unwrap();
+            let case = format!("{spelling}, passthrough member {passthrough}");
+            assert_eq!(
+                after.at("auth").at("chain"),
+                &value("[anonymous]"),
+                "{case}"
+            );
+            let binding = after.at("auth").at("role_bindings").at("anonymous").at("*");
+            assert_eq!(
+                binding.at("allowed_pools"),
+                &value("['*']"),
+                "{case}: the 1.5.5 reach is kept: {binding:?}"
+            );
+            let grant = binding.at(busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL);
+            if passthrough {
+                assert_eq!(grant, &value("['*']"), "{case}: {binding:?}");
+            } else {
+                assert!(
+                    grant.is_null(),
+                    "{case}: no passthrough member, no grant: {binding:?}"
+                );
+            }
+            assert_eq!(
+                report
+                    .iter()
+                    .filter(|line| line.starts_with("BUSBAR-8014"))
+                    .count(),
+                1,
+                "{case}: {report:?}"
+            );
+        }
+    }
 }
