@@ -80,6 +80,8 @@ enum It {
     Output(&'static [u8]),
     /// OUTPUT-GATE: OUTPUT_UNREAD, the answer hands out content its OUTPUT does not state.
     Unread,
+    /// RENDEZVOUS on client exchange 1 with these flags (RV_ACCEPT: the caller's offer).
+    Rendezvous(u32),
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -126,6 +128,11 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 bytes,
             },
             It::Unread => PlaneOut::OutputUnread,
+            It::Rendezvous(flags) => PlaneOut::Rendezvous {
+                exchange: 1,
+                flags: *flags,
+                description: "caller-offer",
+            },
             It::Audit(action) => PlaneOut::Audit {
                 verdict: AUDIT_APPLIED,
                 action,
@@ -160,6 +167,8 @@ struct Plane {
     rewrite_unfit: bool,
     /// The fact keys the plane declares (D_FACT_KEY): (key, FK_* flags, name).
     fact_keys: Vec<(u32, u32, Box<str>)>,
+    /// Every route declares one media session per request (one RV_ACCEPT, no remote leg); else none (closed).
+    media: bool,
 }
 
 fn nope() -> PortError {
@@ -192,6 +201,16 @@ impl Calls for Plane {
 
     fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
         &self.fact_keys
+    }
+
+    fn route_media(&self, _: u32) -> crate::plane_driver::port_session::MediaRule {
+        if !self.media {
+            return crate::plane_driver::port_session::MediaRule::Closed;
+        }
+        crate::plane_driver::port_session::MediaRule::Declared(busbar_ports::plane::RouteMedia {
+            accepts: 1,
+            flags: 0,
+        })
     }
 
     fn request(
@@ -2462,6 +2481,9 @@ mod money_hooks;
 
 #[path = "authenticated_route_tests.rs"]
 mod authenticated_route;
+
+#[path = "answer_first_admission_tests.rs"]
+mod answer_first_admission;
 
 /// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
