@@ -2679,7 +2679,7 @@ async fn trust_replay_across_restart() {
 #[test]
 fn a_spent_mutation_budget_is_a_refusal_the_admin_unit_records() {
     assert_eq!(
-        denial_outcome(axum::http::StatusCode::TOO_MANY_REQUESTS),
+        denial_outcome(axum::http::StatusCode::TOO_MANY_REQUESTS, false),
         Some(Outcome::Refused(
             busbar_contract::caps::StepName::Admit,
             ReasonCode::RateLimited
