@@ -500,6 +500,14 @@ pub trait PlanePort: Send + Sync + 'static {
         let _ = route;
         false
     }
+    /// D_ROUTE_ISSUES: the units of `route` issue a credential (I_ISSUE_FOR_RESOURCE). Core judges such a unit's
+    /// caller (issues as itself) and reserves one ticket-quota place before money and before any dial, and
+    /// refuses an issue on a route that does not state it (`undeclared_route`). `false` (the default, and a port
+    /// that predates the item): the route's units issue nothing.
+    fn route_issues(&self, route: u32) -> bool {
+        let _ = route;
+        false
+    }
     /// 1.6.0: always `None` (the plane route challenge is retired; the 401 challenge comes from the
     /// bound auth instance's D_CHALLENGE). Kept only until its last reader is gone.
     fn route_challenge(&self, route: u32) -> Option<&str> {

@@ -748,3 +748,16 @@ fn head_read_takes_a_free_describe_number() {
     }
     assert!(plane::head_read_ok(&"a".repeat(128)));
 }
+
+/// SECURITY + money (RETRO-ISSUE-GATE G2): a route's declaration that its units issue takes the next free
+/// describe number, so core can judge the issuing caller before money and before any dial.
+#[test]
+fn route_issues_takes_a_free_describe_number() {
+    use plane::tag as p;
+    assert_eq!(p::D_ROUTE_ISSUES, 0x01CB);
+    assert!(is_describe(p::D_ROUTE_ISSUES) && p::LIST.contains(&p::D_ROUTE_ISSUES));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_ROUTE_ISSUES));
+    for other in [p::D_HEAD_READ, p::D_ROUTE_MEDIA, p::D_ROUTE_EMPTY_WALK] {
+        assert_ne!(p::D_ROUTE_ISSUES, other);
+    }
+}
