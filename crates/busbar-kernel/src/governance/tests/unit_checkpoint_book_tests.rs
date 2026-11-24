@@ -742,9 +742,9 @@ async fn a_unit_whose_reports_reach_the_revision_bound_is_still_counted_and_bill
     }
     assert!(gov.finish_unit_checkpoint(report(5)));
     let counted = gov.budget.read(BUCKET).get(BUCKET).and_then(|cell| {
-        cell.models
+        cell.lanes
             .iter()
-            .find(|row| &*row.model == "m")
+            .find(|row| &*row.lane == "m")
             .and_then(|row| row.cur.get("work").copied())
     });
     assert_eq!(

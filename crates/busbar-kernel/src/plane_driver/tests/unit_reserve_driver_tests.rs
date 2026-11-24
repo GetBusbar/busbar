@@ -416,7 +416,7 @@ fn routes() -> RequestRoutes {
         &[ProviderPlane {
             instance: INSTANCE.into(),
             image: "image".into(),
-            dialects: ["wire".into()].into(),
+            protocols: ["wire".into()].into(),
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".into()],
             group_paths: vec!["/*".into()],
@@ -469,7 +469,7 @@ async fn rig(id: &str, cap: u64) -> Rig {
         name: id.into(),
         enabled: true,
         group: Some("g".into()),
-        allowed_scopes: Some(vec![ScopeRef::pool(crate::plane_grants::grant::ALL_ITEMS)]),
+        allowed_scopes: Some(vec![ScopeRef::set(crate::plane_grants::grant::ALL_ITEMS)]),
         revision: 1,
         ..Default::default()
     });
@@ -620,7 +620,7 @@ async fn serve(
             resolver: &resolver,
             members: Some(&mut request.walk),
             send: Some(far),
-            dialect: "wire",
+            protocol: "wire",
             refusals: &refusals,
             effects: &effects,
             books: &request.pending,

@@ -1164,7 +1164,7 @@ fn routing_prices_from_the_price_view_equal_the_old_reading() {
                 );
             }
             let priced = |class: &str| {
-                cm.card()
+                cm.rate_card()
                     .lane_rates("m")
                     .is_some_and(|rates| rates.class_priced(class))
             };
