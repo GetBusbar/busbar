@@ -13,8 +13,7 @@ use std::time::Duration;
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN, FC_RATE_LIMIT,
     FC_RETRY_ELSEWHERE, FC_SERVER, FROM_CLIENT, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_HEAD,
-    W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_STICKY, W_STREAM,
-    W_UPSTREAM,
+    W_AFFINITY, W_CAPABILITY, W_MEMBER, W_MODEL, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{tag as g, Records};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
@@ -700,7 +699,6 @@ fn wants_are_read_as_typed_facts_and_a_wrong_shape_or_an_unknown_key_is_ignored(
         (W_MODEL, FactVal::Text("gpt".into())),
         (W_STREAM, FactVal::U(1)),
         (W_CAPABILITY, FactVal::Text("vision".into())),
-        (W_MAX_TOKENS, FactVal::U(900)),
         (W_UPSTREAM, FactVal::Text("pin".into())),
         (W_AFFINITY, FactVal::Text("k".into())),
         (0x1FF, FactVal::U(5)),
@@ -708,7 +706,6 @@ fn wants_are_read_as_typed_facts_and_a_wrong_shape_or_an_unknown_key_is_ignored(
     assert_eq!(wants.member.as_deref(), Some("gpt"));
     assert!(wants.stream);
     assert_eq!(wants.capability.as_deref(), Some("vision"));
-    assert_eq!(wants.max_tokens, Some(900));
     assert_eq!(wants.upstream.as_deref(), Some("pin"));
     assert_eq!(wants.sticky.as_deref(), Some("k"));
     let wrong = Wants::from_facts(&[
@@ -762,7 +759,7 @@ fn need(name: &str, at_least: u64) -> Need {
 
 /// 1.6 growth (plane.rs W_NEEDS): each need names a capacity and the least the member must carry of it.
 /// Core reads the name as opaque text; one name stated twice holds the stricter need. A need of the wrong
-/// shape is ignored (the adapter refuses it before it gets here), and the older W_MAX_TOKENS still reads.
+/// shape is ignored (the adapter refuses it before it gets here), and a retired want key (`RETIRED_VALUES`) reads as nothing.
 #[test]
 fn needs_are_read_as_a_name_and_a_least_and_one_name_holds_its_stricter_need() {
     let wants = Wants::from_facts(&[
@@ -772,13 +769,20 @@ fn needs_are_read_as_a_name_and_a_least_and_one_name_holds_its_stricter_need() {
         (W_NEEDS, FactVal::Text("window=10".into())),
         (W_NEEDS, FactVal::U(5)),
         (W_NEEDS, FactVal::Text("broken".into())),
-        (W_MAX_TOKENS, FactVal::U(900)),
+        (retired_want(), FactVal::U(900)),
     ]);
     assert_eq!(
         wants.needs,
         vec![need("window", 4000), need("depth.max", 3)]
     );
-    assert_eq!(wants.max_tokens, Some(900));
+    assert_eq!(
+        wants,
+        Wants::from_facts(&[
+            (W_NEEDS, FactVal::Text("window=4000".into())),
+            (W_NEEDS, FactVal::Text("depth.max=3".into())),
+        ]),
+        "a retired want key changes nothing"
+    );
 }
 
 /// 1.6 growth (plane.rs FC_RETRY_ELSEWHERE): a member that cannot serve this request fails over, and a need
@@ -2500,4 +2504,13 @@ fn gated_unit_follow_exchange_after_end_screens_its_reply() {
         "the refused body belongs to the follow exchange after the first END"
     );
     assert!(matches!(out, Ok(Attempted::Served { .. })), "{out:?}");
+}
+
+/// 0x103 was the client output cap (`W_MAX_TOKENS`): retired, never reused; core reads no want of that number.
+fn retired_want() -> u32 {
+    busbar_plugin_abi::plane::RETIRED_VALUES
+        .iter()
+        .find(|(name, _)| *name == "W_MAX_TOKENS")
+        .map(|(_, number)| *number)
+        .expect("W_MAX_TOKENS is on the plane retired list")
 }
