@@ -35,6 +35,7 @@ use budget::LifetimeBudget;
 use busbar_contract::caps::{Pass, Route};
 use cell::{
     BreakerCell, BreakerState as CellState, BreakerVerdict, CellSnapshot, DeniedBy, ProbeAdmit,
+    ProbeOwner,
 };
 use cfg::BreakerCfg;
 
@@ -115,6 +116,17 @@ pub enum Outcome {
     RecordNothing,
 }
 
+/// An organic request's classified answer and the single-flight probe it won, if any.
+#[derive(Clone, Copy, Debug)]
+pub struct AttemptOutcome<'a> {
+    /// The breaker's reading of this attempt.
+    pub outcome: Outcome,
+    /// The epoch returned at admission. An ordinary request carries none.
+    pub probe_epoch: Option<u64>,
+    /// The plane's explanation of a hard-down, when supplied.
+    pub reason: Option<&'a str>,
+}
+
 mod sealed {
     pub trait Sealed {}
 }
@@ -175,6 +187,15 @@ impl Destination {
             self.member_sets.get(member_set)
         }
     }
+}
+
+/// Whether a currently unresolved, stated hard-down affects the requested pool or any cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReportedHardDown {
+    /// The cell serving this pool, including the seed of a pool first encountered now.
+    pub pool: bool,
+    /// At least one cell of the destination.
+    pub destination: bool,
 }
 
 /// The destination map: a destination is a small integer, so `foldhash` spreads it over the table
@@ -376,7 +397,7 @@ impl BreakerUnit {
     pub fn cell(&self, member_set: &str, destination: DestinationId) -> Arc<BreakerCell> {
         self.cell_with(member_set, destination, |fresh, default| {
             if let Some(default) = default {
-                fresh.restore(inherited(default));
+                fresh.inherit_health(default);
                 fresh.carry_suppressed_since(default);
             }
         })
@@ -455,8 +476,7 @@ impl BreakerUnit {
 
     /// Trip EVERY existing member set cell for `destination` hard-down at once (the default `""`
     pub fn hard_down_all(&self, destination: DestinationId, now: u64) -> bool {
-        let cooldown = self.hard_down_cooldown_secs();
-        self.fan_out(destination, |_, cell| cell.hard_down(now, cooldown))
+        self.hard_down_stated(destination, None, now)
     }
 
     /// [`Self::hard_down_all`] on a definitive answer whose reading states `reason`: the reason is
@@ -476,7 +496,10 @@ impl BreakerUnit {
                 .or_default()
                 .hard_down_reason = Some(Box::from(reason));
         }
-        self.hard_down_all(destination, now)
+        let cooldown = self.hard_down_cooldown_secs();
+        self.fan_out(destination, |_, cell| {
+            cell.hard_down_reported(now, cooldown, reason.is_some())
+        })
     }
 
     /// The reason the last stated hard-down of `destination` gave, if one did (an off-path read).
@@ -486,6 +509,28 @@ impl BreakerUnit {
             .hard_down_reason
             .as_deref()
             .map(str::to_owned)
+    }
+
+    /// Current hard-down causes for health reporting, independent of the last diagnostic.
+    pub fn reported_hard_down(&self, pool: &str, destination: DestinationId) -> ReportedHardDown {
+        let read = self.read();
+        let Some(dest) = read.get(&destination) else {
+            return ReportedHardDown::default();
+        };
+        let default = dest
+            .default
+            .as_ref()
+            .is_some_and(|c| c.reported_hard_down());
+        let pool = dest
+            .member_sets
+            .get(pool)
+            .map_or(default, |c| c.reported_hard_down());
+        ReportedHardDown {
+            pool,
+            destination: default
+                || pool
+                || dest.member_sets.values().any(|c| c.reported_hard_down()),
+        }
     }
 
     /// Run `f` on `destination`'s default cell (created as [`Self::cell`] creates it), then on every
@@ -543,10 +588,7 @@ impl BreakerUnit {
                 let _ = self.hard_down_all(destination, now);
             }
             Outcome::Success => self.fan_out(destination, |_, cell| {
-                if let Some(observed) = suppressed(cell, now) {
-                    let _ = cell.close_if_recoverable(now, observed);
-                }
-                let _ = cell.record_success(now);
+                cell.record_background_success(now, suppressed(cell, now));
             }),
             Outcome::Transient { retry_after } | Outcome::RateLimit { retry_after } => {
                 let max_honored = self.max_honored_retry_after_secs();
@@ -555,6 +597,59 @@ impl BreakerUnit {
                         let _ = cell.record_failure(now, &cfg, retry_after, max_honored);
                     }
                 });
+            }
+        }
+    }
+
+    /// Record a dispatched request. Only a matching admission may resolve a half-open probe.
+    pub fn observe_attempt(
+        &self,
+        member_set: &str,
+        destination: DestinationId,
+        attempt: AttemptOutcome<'_>,
+        cfg: &BreakerCfg,
+        now: u64,
+        _token: &Pass<Route>,
+    ) -> bool {
+        if attempt.outcome == Outcome::HardDown {
+            return self.hard_down_stated(destination, attempt.reason, now);
+        }
+        self.record_outcome(
+            member_set,
+            destination,
+            attempt.outcome,
+            cfg,
+            now,
+            ProbeOwner::Attempt(attempt.probe_epoch),
+        )
+    }
+
+    fn record_outcome(
+        &self,
+        member_set: &str,
+        destination: DestinationId,
+        outcome: Outcome,
+        cfg: &BreakerCfg,
+        now: u64,
+        owner: ProbeOwner,
+    ) -> bool {
+        match outcome {
+            Outcome::RecordNothing => false,
+            Outcome::HardDown => self.hard_down_all(destination, now),
+            Outcome::Success => {
+                let _ = self.on_cell(member_set, destination, |cell| {
+                    cell.count_ok();
+                    cell.record_success_from(now, owner)
+                });
+                false
+            }
+
+            Outcome::Transient { retry_after } | Outcome::RateLimit { retry_after } => {
+                let max_honored = self.max_honored_retry_after_secs();
+                self.on_cell(member_set, destination, |cell| {
+                    cell.record_failure_from(now, cfg, retry_after, max_honored, owner)
+                        .tripped()
+                })
             }
         }
     }
@@ -614,25 +709,14 @@ impl Breaker for BreakerUnit {
         now: u64,
         _token: &Pass<Route>,
     ) -> bool {
-        match outcome {
-            Outcome::RecordNothing => false,
-            Outcome::HardDown => self.hard_down_all(destination, now),
-            Outcome::Success => {
-                let _ = self.on_cell(member_set, destination, |cell| {
-                    cell.count_ok();
-                    cell.record_success(now)
-                });
-                false
-            }
-
-            Outcome::Transient { retry_after } | Outcome::RateLimit { retry_after } => {
-                let max_honored = self.max_honored_retry_after_secs();
-                self.on_cell(member_set, destination, |cell| {
-                    cell.record_failure(now, cfg, retry_after, max_honored)
-                        .tripped()
-                })
-            }
-        }
+        self.record_outcome(
+            member_set,
+            destination,
+            outcome,
+            cfg,
+            now,
+            ProbeOwner::Current,
+        )
     }
 
     fn state(

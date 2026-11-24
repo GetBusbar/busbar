@@ -20,6 +20,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../../busbar-kernel/tests/arch/git_history.rs"]
+mod git_history;
+
 const BACKEND: &str = "crates/busbar-crypto-backend";
 const CORE_URL: &str = "https://github.com/GetBusbar/busbar";
 
@@ -74,6 +77,9 @@ fn backend_row(manifest: &str) -> String {
 
 #[test]
 fn backend_rev_carries_this_commits_backend() {
+    if !git_history::present(&root(), "the backend pin") {
+        return;
+    }
     let manifest = std::fs::read_to_string(here().join("Cargo.toml")).unwrap();
     let row = backend_row(&manifest);
     assert_eq!(

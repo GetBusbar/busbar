@@ -15,6 +15,7 @@
 //! Values are what 1.5.5's own read returns, never raw storage, and counts stay in 1.5.5 whole
 //! units: a negative counter is clamped to 0 by the store, so every R0 counter is in `0..=i64::MAX`.
 
+use crate::abi::sdk::secret_bytes::SecretBytes;
 use crate::persistence::{control::IMPORT_NAMESPACE, NamespaceId};
 
 /// The R0 import namespace: written only by the store's own data step, into a namespace verified
@@ -95,7 +96,7 @@ impl std::fmt::Debug for Cell<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Null => f.write_str("Null"),
-            Self::Int(v) => write!(f, "Int({v})"),
+            Self::Int(_) => f.write_str("Int(..)"),
             Self::Real(_) => f.write_str("Real(..)"),
             Self::Text(_) => f.write_str("Text(..)"),
             Self::Blob(_) => f.write_str("Blob(..)"),
@@ -115,8 +116,30 @@ impl std::fmt::Display for Malformed {
 
 impl std::error::Error for Malformed {}
 
-/// Append `cells` to `out`, each as one record.
+/// Append `cells` to `out`, each as one record. A cell's tail must fit alongside its
+/// eight-byte cell head in the wire format's `u32` length.
+///
+/// # Panics
+/// When the complete output exceeds the maximum allocation size.
 pub fn encode(cells: &[Cell<'_>], out: &mut Vec<u8>) {
+    if cells.is_empty() {
+        return;
+    }
+    // Adopt the prefix before any fallible sizing or allocation. It may already hold credentials.
+    let mut bytes = SecretBytes::from(std::mem::take(out));
+    let mut required = bytes.len();
+    for cell in cells {
+        let tail_len = match cell {
+            Cell::Null => 0,
+            Cell::Int(_) | Cell::Real(_) => 8,
+            Cell::Text(text) => text.len(),
+            Cell::Blob(blob) => blob.len(),
+        };
+        required = required
+            .checked_add(16 + tail_len + padding(tail_len))
+            .expect("R0 row length");
+    }
+    bytes.reserve_len(required);
     for cell in cells {
         let scalar;
         let (kind, tail): (u32, &[u8]) = match cell {
@@ -133,14 +156,19 @@ pub fn encode(cells: &[Cell<'_>], out: &mut Vec<u8>) {
             Cell::Blob(bytes) => (CELL_BLOB, bytes),
         };
         let len = 8 + tail.len();
-        out.extend_from_slice(&CELL.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&u32::try_from(len).unwrap_or(u32::MAX).to_le_bytes());
-        out.extend_from_slice(&kind.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(tail);
-        out.resize(out.len() + (8 - len % 8) % 8, 0);
+        bytes.extend_from_slice(&CELL.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&u32::try_from(len).unwrap_or(u32::MAX).to_le_bytes());
+        bytes.extend_from_slice(&kind.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(tail);
+        bytes.extend_from_slice(&[0; 7][..padding(tail.len())]);
     }
+    *out = bytes.into_vec();
+}
+
+fn padding(tail_len: usize) -> usize {
+    (8 - tail_len % 8) % 8
 }
 
 /// An R0 key: the table `tag`, then the primary-key cells.

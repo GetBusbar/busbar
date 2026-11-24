@@ -5,12 +5,22 @@
 //! A call holds the foreground reservation across submit and immediate retries;
 //! dropping it makes retained work eligible for bounded owner maintenance.
 
-use super::{AccessError, Attempt, CoreStore, PendingId, Submission};
+use super::{AccessError, Attempt, CoreStore, LogicalId, PendingId, Submission};
 use std::sync::{Arc, Weak};
 
 pub(super) struct Entry {
     pub(super) owner: Arc<()>,
     pub(super) foreground: Weak<()>,
+}
+
+impl Entry {
+    /// Called under the attachment's pending lock, after checking that the
+    /// previous foreground token expired and no waiter is driving this entry.
+    pub(super) fn reserve_foreground(&mut self) -> Arc<()> {
+        let token = Arc::new(());
+        self.foreground = Arc::downgrade(&token);
+        token
+    }
 }
 
 pub(super) fn same_owner(left: Option<&Arc<()>>, right: Option<&Arc<()>>) -> bool {
@@ -31,6 +41,7 @@ pub(crate) struct DomainOwner {
 pub(crate) struct DomainCall {
     pub(super) owner: DomainOwner,
     pub(super) foreground: Arc<()>,
+    work: Option<LogicalId>,
 }
 
 impl DomainOwner {
@@ -45,6 +56,7 @@ impl DomainOwner {
         DomainCall {
             owner: self.clone(),
             foreground: Arc::new(()),
+            work: None,
         }
     }
 
@@ -84,23 +96,18 @@ impl DomainOwner {
                     .attempts
                     .get_mut(&id)
                     .ok_or(AccessError::UnknownOperation)?;
-                let call = self.call();
-                entry
+                let foreground = entry
                     .domain
                     .as_mut()
                     .ok_or(AccessError::Corrupt)?
-                    .foreground = Arc::downgrade(&call.foreground);
-                batch.push((id, entry.attempt.clone(), call));
+                    .reserve_foreground();
+                batch.push((id, entry.attempt.clone(), foreground));
                 pending.settle_cursor = slot.saturating_add(1);
             }
             batch
         };
-        for (id, attempt, call) in batch {
-            match self
-                .store
-                .drive_with(id, attempt, Some(&call.foreground))
-                .await
-            {
+        for (id, attempt, foreground) in batch {
+            match self.store.drive_with(id, attempt, Some(&foreground)).await {
                 Ok(_) | Err(AccessError::UnknownOperation) => {}
                 Err(error) => return Err(error),
             }
@@ -125,6 +132,27 @@ impl DomainOwner {
 }
 
 impl DomainCall {
+    pub(crate) fn for_work(mut self, instance: &str, reference: [u8; 16]) -> Self {
+        self.work = Some(LogicalId {
+            namespace: crate::persistence::partition::namespace(
+                crate::persistence::host_records::RECORD_OPERATIONS,
+                &[b"native-work", instance.as_bytes()],
+            )
+            .0,
+            operation: reference,
+        });
+        self
+    }
+
+    pub(super) fn work_id(&self) -> Option<LogicalId> {
+        self.work
+    }
+
+    pub(crate) fn work_pending(&self) -> Result<bool, AccessError> {
+        let id = self.work.ok_or(AccessError::Authority)?;
+        Ok(self.owner.store.lock()?.logical.contains_key(&id))
+    }
+
     pub(crate) fn belongs_to(&self, store: &CoreStore) -> bool {
         self.owner.owns(store)
     }

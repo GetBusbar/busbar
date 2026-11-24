@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use crate::verification::{VerificationError, Verifier};
+use busbar_artifact_metadata::{rendering, settings_schema::statement_schema};
 use busbar_crypto::{self as crypto, ed25519};
 use busbar_json::{self as json, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait};
 use serde::{Deserialize, Serialize};
@@ -344,15 +345,18 @@ pub struct Manifest {
     pub kind: String,
     /// The plugin's release version (semver, e.g. `1.5.0`).
     pub version: String,
-    /// The publisher identity whose key signed this. `busbar` is reserved for first-party plugins
-    /// (verified against the embedded release key); anything else resolves via
+    /// The publisher identity. `busbar` is reserved for first-party plugins, whose release seals
+    /// verify through the embedded roots. Third-party trust is configured in
     /// `plugins.trust.publishers`.
     pub publisher: String,
     /// Which version of busbar's C plugin ABI (for this `kind`) the cdylib was built against.
     pub abi_version: u32,
     /// Hex SHA-256 of the library bytes (case-insensitive) - binds this manifest to that exact binary.
     pub sha256: String,
-    /// Lowercase hex ed25519 signature over [`canonical_manifest_bytes`] (every field but this one).
+    /// First-party plugins require a `seal:` release seal containing the signed keys document
+    /// and release manifest. The release manifest binds the SHA-256 of [`canonical_manifest_bytes`]
+    /// to the plugin's name, version, and target. Signed third-party plugins use a hex-encoded
+    /// Ed25519 signature over the canonical bytes. The packer writes lowercase hex.
     #[serde(default)]
     pub signature: String,
     /// One-line description (display only; signed).
@@ -387,27 +391,19 @@ pub struct Manifest {
     /// string.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_schema: Option<String>,
-    /// SELF-ATTESTED, not verified by `busbar-plugin-pack` (which only embeds a schema FILE it is
-    /// handed — it never sees the plugin's Rust source, so it has no way to confirm derivation
-    /// actually happened). Set by `--schema-derived`, an assertion the CALLER (the plugin's own
-    /// `build.rs`/CI, using the `busbar-plugin-sdk` `schema_for!` macro) makes. SIGNED, so a false
-    /// claim is attributable after the fact — but signing makes a lie ATTRIBUTABLE, not TRUE.
-    /// Consumers (busbar-ui, `default`/`required` trust) must NOT treat this flag alone as a
-    /// verified guarantee: it is load-bearing only when paired with `trust == "trusted"` AND
-    /// `publisher == "busbar"` (busbar's own CI is the only pipeline where derivation is
-    /// structurally enforced, a compile error rather than an assertion).
-    /// `false` by default (serde-default so every existing manifest still parses).
+    /// Legacy self-attestation that the settings schema was derived from the Rust config type.
+    /// The old packer copied the caller's `--schema-derived` flag into this signed field.
+    /// It remains readable in stored manifests and defaults to `false`. Native packing
+    /// rejects the flag, and native manifests require `false`. The native schema comes from
+    /// the image's `describe` entry and is included in the signed Statement.
     #[serde(default)]
     pub schema_derived: bool,
-    /// Which product this manifest was packaged for: `busbar` (the OSS engine, and the IMPLICIT
-    /// default when absent) or a sibling product's own identity (e.g. `busbar-ui`). SIGNED (covered
-    /// by the signature, so it cannot be spoofed after packing) and checked STRUCTURALLY at load
-    /// time (phase 1, [`validate_structure`]) against [`HOST_IDENTITY`] — not merely parsed and
-    /// ignored. `None` means `busbar`, so every manifest packed before this field existed (none of
-    /// them carry it) keeps parsing and loading exactly as before: this is additive, not a breaking
-    /// change. A manifest that EXPLICITLY declares a `host` other than this binary's own is a hard
-    /// structural reject, because the same `kind` string (`store`/`auth`/`secret`) can carry
-    /// entirely incompatible payload contracts across host products — see [`HOST_IDENTITY`].
+    /// The product this manifest was packaged for, such as [`HOST_IDENTITY`] for the OSS engine
+    /// or `busbar-ui` for a sibling product. The field is signed. At load time,
+    /// [`validate_structure`] rejects a declared identity that differs from the caller's host
+    /// identity because products can use the same `kind` for incompatible payload contracts.
+    /// An omitted `host` passes the host identity check for any caller, preserving compatibility
+    /// with manifests packed before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     /// What the plugin DECLARES it will say to the host beyond its kind's answers (K9a, the export
@@ -464,32 +460,34 @@ impl Manifest {
             .transpose()
     }
 
-    pub fn stated(&self) -> Result<Option<busbar_artifact_metadata::rendering::Read>, String> {
+    fn decode_statement(&self) -> Result<Option<rendering::Read>, String> {
         self.stated_rendering()?
             .map(|b| {
-                let stated = busbar_artifact_metadata::rendering::read(&b).map_err(|e| {
+                rendering::read(&b).map_err(|e| {
                     format!(
                         "manifest statement is not a Statement rendering: byte {} is not {}",
                         e.at, e.what
                     )
-                })?;
-                busbar_artifact_metadata::settings_schema::statement_schema(
-                    &stated.settings_schema,
-                )?;
-                Ok(stated)
+                })
             })
             .transpose()
     }
 
-    /// The Statement is authoritative; old packages may carry only the legacy manifest field.
+    pub fn stated(&self) -> Result<Option<rendering::Read>, String> {
+        let stated = self.decode_statement()?;
+        if let Some(stated) = &stated {
+            statement_schema(&stated.settings_schema)?;
+        }
+        Ok(stated)
+    }
+
+    /// A schema declared in the Statement takes precedence over the legacy manifest field.
+    /// Use the legacy field when the Statement is absent or declares no schema.
     pub fn settings_schema_text(&self) -> Result<Option<String>, String> {
-        let schema = self
-            .stated()?
-            .map(|stated| {
-                busbar_artifact_metadata::settings_schema::statement_schema(&stated.settings_schema)
-            })
-            .transpose()?
-            .flatten();
+        let schema = match self.decode_statement()? {
+            Some(stated) => statement_schema(&stated.settings_schema)?,
+            None => None,
+        };
         Ok(schema.or_else(|| self.settings_schema.clone()))
     }
 }
@@ -1309,8 +1307,14 @@ pub fn version_at_least(have: &str, floor: &str) -> bool {
     busbar_artifact_metadata::semver::version_at_least(have, floor)
 }
 
-fn floor_note(floor: &str) -> &'static str {
-    if floor.is_empty() || busbar_artifact_metadata::semver::valid_authored(floor) {
+fn floor_note(floor: &str, authored: bool) -> &'static str {
+    let valid = if authored {
+        floor.is_empty() || busbar_artifact_metadata::semver::valid_authored(floor)
+    } else {
+        // Readable stored floors compare equal to themselves, even with legacy suffixes.
+        version_at_least(floor, floor)
+    };
+    if valid {
         ""
     } else {
         " — NOTE: this floor is not a valid MAJOR.MINOR.PATCH version (no leading 'v', e.g. \
@@ -1479,6 +1483,8 @@ pub fn native_statement(
 }
 
 fn validate_identity_for(m: &Manifest, host_identity: &str, native: bool) -> Result<(), String> {
+    const NATIVE_FORMER_NAMES_ERROR: &str = "native former_names must contain the alias exactly once and at most eight words of at most 64 bytes";
+
     if !valid_name(&m.name) {
         return Err(format!(
             "manifest name '{}' is not a valid plugin name (lowercase [a-z0-9-]+)",
@@ -1491,7 +1497,11 @@ fn validate_identity_for(m: &Manifest, host_identity: &str, native: bool) -> Res
             m.alias
         ));
     }
-    for (i, former) in m.former_names.iter().enumerate() {
+    if native && m.former_names.len() > 8 {
+        return Err(NATIVE_FORMER_NAMES_ERROR.into());
+    }
+    let mut former_names = BTreeSet::new();
+    for former in &m.former_names {
         if !valid_name(former) {
             return Err(format!(
                 "manifest former name '{former}' is not a valid plugin name (lowercase [a-z0-9-]+)"
@@ -1499,7 +1509,7 @@ fn validate_identity_for(m: &Manifest, host_identity: &str, native: bool) -> Res
         }
         if *former == m.name
             || (!native && *former == m.alias)
-            || m.former_names[..i].contains(former)
+            || !former_names.insert(former.as_str())
         {
             return Err(format!(
                 "manifest former name '{former}' repeats another name of the plugin"
@@ -1507,15 +1517,10 @@ fn validate_identity_for(m: &Manifest, host_identity: &str, native: bool) -> Res
         }
     }
     if native
-        && (m.former_names.len() > 8
-            || m.former_names.iter().any(|name| name.len() > 64)
-            || m.former_names
-                .iter()
-                .filter(|name| **name == m.alias)
-                .count()
-                != 1)
+        && (m.former_names.iter().any(|name| name.len() > 64)
+            || !former_names.contains(m.alias.as_str()))
     {
-        return Err("native former_names must contain the alias exactly once and at most eight words of at most 64 bytes".into());
+        return Err(NATIVE_FORMER_NAMES_ERROR.into());
     }
     if !KNOWN_KINDS.contains(&m.kind.as_str()) {
         return Err(format!(
@@ -1588,7 +1593,7 @@ fn backend_admits_external() -> bool {
 
 #[cfg(any(test, feature = "test-support"))]
 fn fips_backend_selected() -> bool {
-    FIPS_BACKEND.with(std::cell::Cell::get)
+    FIPS_BACKEND_GUARDS.with(|active| active.get() != 0)
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
@@ -1597,7 +1602,7 @@ const fn fips_backend_selected() -> bool {
 }
 
 /// The linked crypto backend's name (`busbar_crypto::BACKEND`), the one a release attests its
-/// gates for. Under the [`FipsBackend`] test seam it is the FIPS backend's name, `fips`.
+/// gates for. Under the `FipsBackend` test seam it is the FIPS backend's name, `fips`.
 fn linked_backend() -> &'static str {
     if fips_backend_selected() {
         "fips"
@@ -1699,7 +1704,7 @@ fn backend_admission(
 
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
-    static FIPS_BACKEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FIPS_BACKEND_GUARDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// TEST SEAM, dev builds only: while the value is held, trust evaluation on this thread answers
@@ -1708,10 +1713,19 @@ std::thread_local! {
 /// second one; this substitutes only the backend's answer. It only ever narrows admission: it
 /// can make a software-backend test refuse what a FIPS build refuses, and nothing can make a FIPS
 /// build admit more, so a build that unifies `test-support` in still fails closed.
+/// The override stays active until the last guard on this thread is dropped. Each guard
+/// is bound to the thread that created it.
+///
+/// ```compile_fail
+/// use busbar_artifact_verifier::sign::FipsBackend;
+///
+/// let guard = FipsBackend::link();
+/// std::thread::spawn(move || drop(guard));
+/// ```
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 pub struct FipsBackend {
-    was: bool,
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1719,8 +1733,12 @@ impl FipsBackend {
     /// Judge as a FIPS backend on this thread until the value is dropped.
     #[must_use]
     pub fn link() -> Self {
+        FIPS_BACKEND_GUARDS.with(|active| {
+            let next = active.get().checked_add(1).expect("too many FIPS guards");
+            active.set(next);
+        });
         Self {
-            was: FIPS_BACKEND.with(|stated| stated.replace(true)),
+            _thread: std::marker::PhantomData,
         }
     }
 }
@@ -1728,7 +1746,8 @@ impl FipsBackend {
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for FipsBackend {
     fn drop(&mut self) {
-        FIPS_BACKEND.with(|stated| stated.set(self.was));
+        // A guard stored in thread-local state can also be dropped during thread teardown.
+        let _ = FIPS_BACKEND_GUARDS.try_with(|active| active.set(active.get().saturating_sub(1)));
     }
 }
 
@@ -2044,7 +2063,7 @@ pub(crate) fn evaluate_against_with_evidence(
                     manifest.name,
                     manifest.version,
                     floor,
-                    floor_note(floor)
+                    floor_note(floor, pinned.is_some())
                 ),
             )
             .into());
@@ -2065,7 +2084,7 @@ pub(crate) fn evaluate_against_with_evidence(
                          (anti-downgrade){}",
                         manifest.name,
                         manifest.version,
-                        floor_note(floor)
+                        floor_note(floor, true)
                     ),
                 )
                 .into());
@@ -2078,7 +2097,7 @@ pub(crate) fn evaluate_against_with_evidence(
                          prove it meets the floor (not signed by a trusted key); a trusted manifest \
                          at or above the floor is required (anti-downgrade){}",
                         manifest.name,
-                        floor_note(floor)
+                        floor_note(floor, true)
                     ),
                 ).into());
             }
@@ -2129,7 +2148,7 @@ pub mod test_support {
         super::hard_seal_refusal(refusal)
     }
     pub fn floor_note(floor: &str) -> &'static str {
-        super::floor_note(floor)
+        super::floor_note(floor, true)
     }
     pub fn evaluate_against(
         bytes: &[u8],

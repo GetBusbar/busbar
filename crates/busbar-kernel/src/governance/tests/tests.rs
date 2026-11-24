@@ -2551,6 +2551,77 @@ async fn test_boundary_straddle_charge_never_rewinds_the_live_cell() {
 }
 
 #[tokio::test]
+async fn delayed_settlement_and_refunds_keep_the_arrival_day_in_the_active_wallet() {
+    use std::collections::BTreeMap;
+    let (_, gov, k) = team_gov().await;
+    let cost = group_cost(1, &[("team", 10_000, "day", None)]).with_plane_fees(
+        &crate::config::PlaneFeesMap::from([(
+            "tp".to_owned(),
+            busbar_kernel_ledger::cost::PlaneFees {
+                per_request: 1,
+                per_session: 0,
+            },
+        )]),
+    );
+    let midnight = 3 * SECS_PER_DAY;
+    let raw = RawRateEra::legacy(0);
+    // An admission after midnight has already advanced the group's wallet when the older
+    // request reaches admission. Its fee lands in that wallet as well.
+    let current = gov.try_admit(&cost, &k, "", midnight).unwrap();
+    let previous = gov.try_admit(&cost, &k, "", midnight - 1).unwrap();
+    let pool = plane_pool("tp", "");
+    let current_plane = gov.try_admit(&cost, &k, &pool, midnight).unwrap();
+    let previous_plane = gov.try_admit(&cost, &k, &pool, midnight - 1).unwrap();
+    let units = BTreeMap::from([("work".into(), Count::ONE)]);
+    for arrived in [midnight, midnight - 1] {
+        gov.record_counts_served_in_era(&cost, &k, "", "lane", None, &units, arrived, raw)
+            .unwrap();
+    }
+    gov.refund_charge(previous.charge());
+    gov.refund_charge(previous_plane.charge());
+
+    let cells = gov.budget.read("group:team@day");
+    let cell = &cells["group:team@day"];
+    assert_eq!(cell.window_start, midnight);
+    assert_eq!(cell.requests, 4);
+    assert_eq!(cell.billable_requests, 1);
+    let fees = cell.fee_eras.dated();
+    assert!(fees.contains(&(BudgetEra::at(current.charge().raw_era(), midnight), 1)));
+    assert!(fees.contains(&(BudgetEra::at(previous.charge().raw_era(), midnight - 1), 0)));
+    let fee_lane = busbar_kernel_ledger::cost::plane_fee_lane("tp");
+    let plane_fees = cell
+        .models
+        .iter()
+        .filter(|row| row.model.as_ref() == fee_lane.as_str())
+        .filter_map(|row| {
+            row.cur
+                .get(busbar_kernel_ledger::cost::PER_REQUEST)
+                .map(|count| (row.cohort(), *count))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        plane_fees,
+        [(
+            BudgetEra::at(current_plane.charge().raw_era(), midnight),
+            Count::ONE
+        )]
+    );
+    let work = cell
+        .models
+        .iter()
+        .filter(|row| row.model.as_ref() == "lane")
+        .map(|row| (row.cohort(), row.cur["work"]))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        work,
+        BTreeMap::from([
+            (BudgetEra::at(raw, midnight - 1), Count::ONE),
+            (BudgetEra::at(raw, midnight), Count::ONE),
+        ])
+    );
+}
+
+#[tokio::test]
 async fn test_new_window_admission_rolls_the_stale_cell_fresh() {
     let store = crate::real_store::core().await;
     let gov = GovState::new_with_core(store.core(), None, None)
@@ -6588,6 +6659,7 @@ fn exhausted_unit(
         provider: None,
         era_at: era.effective_from,
         era_entry: era.entry_id.map(|entry| entry.0),
+        budget_by_arrival_day: true,
         units: std::collections::BTreeMap::new(),
         targets: vec![super::unit_checkpoint::UnitTarget {
             bucket: key.id.clone(),

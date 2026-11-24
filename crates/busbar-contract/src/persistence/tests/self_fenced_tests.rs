@@ -192,6 +192,17 @@ fn intent_journal_first_write_and_clear_use_the_value_pair() {
 }
 
 #[test]
+fn truncated_intent_guard_with_a_valid_payload_is_refused() {
+    let g = witness::intent(b'g', M);
+    let p = witness::intent(b'p', M);
+    let candidate = prepared(
+        vec![absent(g.clone()), absent(p.clone())],
+        vec![put(g, b"BSMIGD1\0"), put(p, &payload(OP))],
+    );
+    assert_eq!(SelfFenced::check(&candidate), Err(NotSelfFenced));
+}
+
+#[test]
 fn recovery_transition_is_exact_on_the_original_writer() {
     let closed = control::Writer {
         retired_through: 1,

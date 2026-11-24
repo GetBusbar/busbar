@@ -53,6 +53,18 @@ fn the_wire_rendering_is_the_same_double_the_text_used_to_parse_to() {
         checked += 1;
     }
 
+    for micros in [
+        (1_i128 << 53) - 1,
+        1_i128 << 53,
+        (1_i128 << 53) + 1,
+        10_000_000_000_000_001,
+        -10_000_000_000_000_001,
+        i128::MIN,
+        i128::MAX,
+    ] {
+        check(micros);
+    }
+
     let mut rng = Xorshift(0xDEAD_BEEF_CAFE_F00D);
     for _ in 0..100_000 {
         check(i128::from(rng.step() % 3_600_000_000));

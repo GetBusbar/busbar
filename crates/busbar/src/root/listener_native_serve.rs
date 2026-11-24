@@ -220,6 +220,10 @@ pub(crate) async fn serve_admitted(
                 }
                 continue;
             },
+            // The bind's cap is held by its listeners' one shared count (each connection, handed
+            // to another core or not, keeps the slot it took), so this core's own bound below can
+            // only be reached when it alone holds the whole cap; the listener refuses, counts and
+            // says the one past it first (`busbar_listener_cap_refusals_total`).
             handed = async { balancer.as_mut().expect("guarded receiver").rx.recv().await },
                 if balancer.is_some() && connections.len() < native.limits.max_connections => {
                 let Some(admitted) = handed else { break };

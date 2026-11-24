@@ -37,7 +37,7 @@ fn core_writes_route_auth_facts_at_the_declared_position() {
     let facts = facts();
     let mut bag = json::parse_value(br#"{"agents":{}}"#).expect("bag");
     plane(Some("/route_auth"))
-        .write_core_values(&mut bag, None, &[], Some(&facts), "agents")
+        .write_core_values(&mut bag, None, &[], &[], Some(&facts), "agents")
         .expect("core writes its facts");
     assert_eq!(json::pointer(&bag, "/route_auth"), Some(&facts));
 }
@@ -47,7 +47,7 @@ fn a_plane_that_declares_no_position_gets_no_facts() {
     let mut bag = json::parse_value(br#"{"agents":{}}"#).expect("bag");
     let untouched = bag.clone();
     plane(None)
-        .write_core_values(&mut bag, None, &[], Some(&facts()), "agents")
+        .write_core_values(&mut bag, None, &[], &[], Some(&facts()), "agents")
         .expect("nothing to write");
     assert_eq!(bag, untouched);
 }
@@ -59,7 +59,7 @@ fn the_operator_may_not_write_the_route_auth_position() {
             .expect("bag");
     assert!(
         plane(Some("/route_auth"))
-            .write_core_values(&mut bag, None, &[], Some(&facts()), "agents")
+            .write_core_values(&mut bag, None, &[], &[], Some(&facts()), "agents")
             .is_err(),
         "an operator-written route auth position never reaches the plane as core's facts"
     );

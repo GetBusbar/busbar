@@ -25,6 +25,7 @@ pub fn source_reference(
 
 /// The separately built durable Store used by normal application boot fixtures.
 pub fn application_store_library() -> PathBuf {
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins("BUSBAR_TEST_SQLITE_CDYLIB");
     let path = PathBuf::from(
         std::env::var_os("BUSBAR_TEST_SQLITE_CDYLIB")
             .expect("BUSBAR_TEST_SQLITE_CDYLIB names the actual application Store image"),
@@ -125,6 +126,7 @@ fn stage_signed(
     images
         .iter()
         .map(|image| {
+            busbar_plugin_loader::test_host::needs_dropped_in_plugins(image.variable);
             let path = PathBuf::from(std::env::var_os(image.variable).unwrap_or_else(|| {
                 panic!(
                     "{} is unset: it names the {} image the fixture stages (. scripts/test-libs.sh && test_libs); this test never skips",
@@ -480,6 +482,7 @@ pub fn release_policy(release: &SigningKey) -> TrustPolicy {
 /// a fixture-signed `kind` archive, as an operator drops it in; its stamp names the module. Unset
 /// is a failure naming the variable, never a skip.
 pub(crate) fn stage_dropped_in(directory: &Path, kind: &str, variable: &str) -> String {
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
     let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
         panic!("{variable} is unset: it names the image under test (. scripts/test-libs.sh && test_libs); this test never skips")
     }));
@@ -560,6 +563,7 @@ include!(concat!(env!("OUT_DIR"), "/common_test_sources.rs"));
 #[cfg(test)]
 pub(crate) mod token_verifier {
     pub fn token_verifier_cdylib_path() -> Option<std::path::PathBuf> {
+        busbar_plugin_loader::test_host::needs_dropped_in_plugins("BUSBAR_TEST_AUTH_OIDC_CDYLIB");
         std::env::var_os("BUSBAR_TEST_AUTH_OIDC_CDYLIB").map(std::path::PathBuf::from)
     }
 }
@@ -586,6 +590,9 @@ fn libraries() -> Vec<PathBuf> {
 
 /// The loader's `native_schema_bomb` example: a MIN-3 store whose describe answers a recursion-bomb D_SCHEMA.
 pub fn native_schema_bomb_path() -> Option<PathBuf> {
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(
+        "the loader's native_schema_bomb example",
+    );
     let file = plugin_library_filename("native_schema_bomb");
     libraries()
         .into_iter()
@@ -649,6 +656,7 @@ pub fn operator_sha256_of(path: impl AsRef<std::path::Path>) -> String {
 /// named by `BUSBAR_TEST_REF_AUTH_CDYLIB`. Core tests that need "some real plugin module" use this, never a vendor product.
 #[cfg(test)]
 pub fn ref_auth_cdylib_path() -> Option<PathBuf> {
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins("BUSBAR_TEST_REF_AUTH_CDYLIB");
     std::env::var_os("BUSBAR_TEST_REF_AUTH_CDYLIB").map(PathBuf::from)
 }
 
@@ -668,6 +676,7 @@ pub fn fixture_store_second_library() -> PathBuf {
 }
 
 fn fixture_store_image(variable: &str) -> PathBuf {
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
     let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
         panic!("{variable} is unset: it names the fixture Store image (. scripts/test-libs.sh && test_libs); this test never skips")
     }));

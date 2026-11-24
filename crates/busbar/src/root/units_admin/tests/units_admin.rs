@@ -3388,6 +3388,64 @@ fn a_correction_body() -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn amend_rate_history_reports_a_durable_base_change_as_conflict() {
+    use busbar_kernel::{
+        config::{card::RateCardFields, RateEntryCfg},
+        governance::persistence::prices::{EntryAuthor, Outcome},
+    };
+    use busbar_kernel_ledger::cost::EntryKey;
+
+    let core = crate::root::real_store::core().await;
+    let history = crate::root::kernel::RootHistory::default();
+    history.keep_in_store(Arc::clone(&core), 7).unwrap();
+    let card = RateCardFields {
+        rate_card: Some(std::collections::BTreeMap::from([(
+            "gpt".into(),
+            RateEntryCfg {
+                input_utok: 2.0,
+                ..RateEntryCfg::default()
+            },
+        )])),
+        ..RateCardFields::default()
+    };
+    history.rate_card_applied(&card, "fixture boot");
+    history.boot_in_store(None).await.unwrap();
+    let local = history.rate_card_store().unwrap();
+    local.stop_background().await.unwrap();
+    let base = local.own().unwrap().0;
+    let mut peer = local.entry(&base).unwrap();
+    peer.key = EntryKey::new(base.t_ms() + 1, [8; 8], 0);
+    peer.effective_until = Some(86_400_000);
+    peer.appended_at = peer.key.t_ms();
+    peer.author = EntryAuthor::Amend {
+        reason: "ab".repeat(32),
+    };
+    peer.actor = "peer operator".into();
+    peer.base = Some(base);
+    peer.writer = 8;
+    peer.set_fields = vec!["per_request_fee".into()];
+    peer.card.per_request_fee = 8;
+    let prices = core.prices();
+    let mut plan = prices.prepare(peer, false).await.unwrap();
+    assert_eq!(prices.submit(&mut plan).await.unwrap(), Outcome::Applied);
+
+    let result = amend_rate_history_effect(
+        &history,
+        None,
+        &a_correction_body(),
+        ARRIVED,
+        &an_attribution(),
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(busbar_core_admin::GovernanceError::Conflict)
+    ));
+    assert_eq!(history.len(), 1);
+    assert_eq!(prices.snapshot().await.unwrap().entries.len(), 2);
+}
+
+#[tokio::test]
 async fn amend_rate_history_appends_a_signed_back_dated_correction_and_rewrites_nothing() {
     let history = a_seeded_history();
     let instant = 5_000u64;

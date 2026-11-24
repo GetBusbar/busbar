@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::abi::host::service::AuthRef;
 use crate::abi::mechanism::call::AbiStr;
-use crate::grammar::{one_level_under, segs_match, PathSeg, SegRef};
+use crate::grammar::{next_seg, one_level_under, segs_match, PathSeg, SegRef};
 
 /// `GET`.
 pub const METHOD_GET: u32 = 1;
@@ -32,7 +32,10 @@ pub const METHOD_ANY: u32 = (1 << 9) - 1;
 
 /// The whole path equals the route's path.
 pub const PATH_EXACT: u32 = 1;
-/// A segment pattern: `/` separated, a `{name}` segment matches one segment of any value, a
+/// A `/`-separated pattern. Matching skips empty segments in both the pattern and the path.
+/// Literals match exactly. `{name}` matches one segment, a terminal `{*name}` matches all
+/// remaining segments (including zero), and `{name+}` matches one or more segments.
+/// At most one `{name+}` is allowed per pattern.
 pub const PATH_PATTERN: u32 = 2;
 /// Exactly one segment under the route's path (`/a` admits `/a/b`, never `/a`, `/ab` or `/a/b/c`).
 pub const PATH_PREFIX: u32 = 3;
@@ -175,33 +178,52 @@ pub fn method_bit(method: &str) -> u32 {
     }
 }
 
-/// A `PATH_PATTERN` spelling as segments borrowed from it; `None` when it breaks the syntax (a `{`
+/// Parses the [`PATH_PATTERN`] grammar into borrowed segments. Returns `None` for invalid syntax.
 #[must_use]
 pub fn pattern_segments(pattern: &str) -> Option<Vec<SegRef<'_>>> {
-    let segs: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
-    let mut out = Vec::with_capacity(segs.len());
-    for (i, s) in segs.iter().enumerate() {
+    PatternSegments::new(pattern).collect()
+}
+
+#[derive(Clone)]
+struct PatternSegments<'a> {
+    remaining: &'a str,
+    saw_plus: bool,
+}
+
+impl<'a> PatternSegments<'a> {
+    fn new(pattern: &'a str) -> Self {
+        Self {
+            remaining: pattern.trim_end_matches('/'),
+            saw_plus: false,
+        }
+    }
+}
+
+impl<'a> Iterator for PatternSegments<'a> {
+    // An invalid segment yields `Some(None)` so callers can distinguish it from the end.
+    type Item = Option<SegRef<'a>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (s, remaining) = next_seg(self.remaining)?;
+        self.remaining = remaining;
         let seg = match s.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
             Some(name) => match (name.strip_prefix('*'), name.strip_suffix('+')) {
-                (Some(rest), _) if !rest.is_empty() && i + 1 == segs.len() => SegRef::Tail,
-                (Some(_), _) => return None,
+                (Some(rest), _) if !rest.is_empty() && remaining.is_empty() => Some(SegRef::Tail),
+                (Some(_), _) => None,
                 (None, Some(rest))
-                    if !rest.is_empty()
-                        && !rest.contains(['{', '}', '+'])
-                        && !out.contains(&SegRef::Plus) =>
+                    if !rest.is_empty() && !rest.contains(['{', '}', '+']) && !self.saw_plus =>
                 {
-                    SegRef::Plus
+                    self.saw_plus = true;
+                    Some(SegRef::Plus)
                 }
-                (None, Some(_)) => return None,
-                (None, None) if !name.is_empty() && !name.contains(['{', '}']) => SegRef::Var,
-                (None, None) => return None,
+                (None, None) if !name.is_empty() && !name.contains(['{', '}']) => Some(SegRef::Var),
+                _ => None,
             },
-            None if s.contains(['{', '}']) => return None,
-            None => SegRef::Lit(s),
+            None if s.contains(['{', '}']) => None,
+            None => Some(SegRef::Lit(s)),
         };
-        out.push(seg);
+        Some(seg)
     }
-    Some(out)
 }
 
 /// AN INTERNER OF ROUTE LITERALS, owned by its holder. The grammar's selectors hold `'static`
@@ -257,12 +279,16 @@ impl Interner {
     }
 }
 
-/// Whether `path` matches a route's path in `form`, the one spelling of every form. A pattern that
+/// Whether `path` matches a route's path in `form`. Invalid patterns never match.
 #[must_use]
 pub fn path_matches(form: u32, route_path: &str, path: &str) -> bool {
     match form {
         PATH_EXACT => path == route_path,
-        PATH_PATTERN => pattern_segments(route_path).is_some_and(|p| segs_match(p, path)),
+        PATH_PATTERN => {
+            let segments = PatternSegments::new(route_path);
+            // Validate the whole pattern before matching, which may stop before visiting every segment.
+            segments.clone().all(|seg| seg.is_some()) && segs_match(segments.flatten(), path)
+        }
         PATH_PREFIX => one_level_under(route_path, path),
         PATH_SUFFIX => path.ends_with(route_path),
         PATH_CONTAINS => path.contains(route_path),
@@ -281,4 +307,62 @@ pub fn field_holds(op: u32, name: &str, value: &[u8], fields: &[(&str, &[u8])]) 
             FIELD_VALUE_PREFIX => v.starts_with(value),
             _ => false,
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{path_matches, pattern_segments, SegRef, PATH_PATTERN};
+    use crate::alloc_counter::allocations_with;
+
+    #[test]
+    fn route_patterns_preserve_segment_syntax() {
+        let pattern = "//café//{section+id}/{piece+}/{*tail{+}}///";
+        let parsed = [SegRef::Lit("café"), SegRef::Var, SegRef::Plus, SegRef::Tail];
+        assert_eq!(
+            pattern_segments(pattern).as_deref(),
+            Some(parsed.as_slice())
+        );
+        assert!(path_matches(PATH_PATTERN, pattern, "//café/one/two///"));
+        assert!(path_matches(PATH_PATTERN, pattern, "/café/one/two/three"));
+        assert!(!path_matches(PATH_PATTERN, pattern, "/café/one//"));
+
+        assert_eq!(pattern_segments("///"), Some(Vec::new()));
+        assert!(path_matches(PATH_PATTERN, "///", ""));
+        assert!(!path_matches(PATH_PATTERN, "", "x"));
+        assert!(path_matches(PATH_PATTERN, "relative/{name}", "/relative/x"));
+    }
+
+    #[test]
+    fn route_patterns_reject_invalid_segments() {
+        for (pattern, path) in [
+            ("/api/{*rest}//literal", "/api/literal"),
+            ("/api/{name+}/{other+}", "/api/one/two"),
+            ("/api/{name++}", "/api"),
+            ("/api/{+}", "/api"),
+            ("/api/{*}", "/api"),
+            ("/api/{}", "/api"),
+            ("/api/{{nested}}", "/api"),
+            ("/api/br{ace", "/api"),
+        ] {
+            assert_eq!(pattern_segments(pattern), None, "{pattern}");
+            assert!(!path_matches(PATH_PATTERN, pattern, path), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn route_pattern_match_allocation_count() {
+        let pattern = std::hint::black_box("/api/{id+}/end");
+        for (path, expected) in [
+            ("/api/part/end", true),
+            ("/api/part/end/middle/last/end", true),
+            ("/api/part/end/middle/last/other", false),
+            ("/api/end", false),
+        ] {
+            let path = std::hint::black_box(path);
+            let (allocations, matched) =
+                allocations_with(|| path_matches(PATH_PATTERN, pattern, path));
+            assert_eq!(matched, expected, "{path}");
+            assert_eq!(allocations, 0, "{path}");
+        }
+    }
 }

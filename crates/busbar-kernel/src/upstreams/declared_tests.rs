@@ -97,6 +97,53 @@ fn binding_resolution_updates_only_the_instances_own_caller_list() {
     );
 }
 
+#[test]
+fn exchange_facts_require_the_selected_token_exchange_style_scope_and_own_mode() {
+    use crate::auth_bindings::OperatorAuth;
+    use busbar_contract::config::dialect_styles::TOKEN_EXCHANGE;
+    use busbar_plugin_abi::auth::STYLE_SCOPE;
+
+    let authored = json!({"servers": {
+        "inline": {"url":"https://up.test", "auth":{"token_exchange":{
+            "token_url":"https://as.test/token", "resource":"https://up.test",
+            "subject_token":{"module":"env","settings":{"key":"EXCHANGE_SUBJECT"}}
+        }}},
+        "named": {"url":"https://up.test", "auth":"exchange"},
+        "passthrough": {"url":"https://up.test", "auth":"exchange", "upstream_credentials":"passthrough"},
+        "other-scope": {"url":"https://up.test", "auth":"other"}
+    }});
+    let mut split = declared("plane", &authored, &["/servers/*"], &anchor).unwrap();
+    let operators = [
+        OperatorAuth {
+            name: "exchange",
+            module: "auth",
+            style: Some(TOKEN_EXCHANGE),
+            settings_keys: vec![],
+        },
+        OperatorAuth {
+            name: "other",
+            module: "auth",
+            style: Some("other-scoped"),
+            settings_keys: vec![],
+        },
+    ];
+    let styles = [("auth", vec![TOKEN_EXCHANGE, "other-scoped"])];
+    split
+        .resolve_bindings(&styles, &operators, &|_, _| STYLE_SCOPE)
+        .unwrap();
+    assert_eq!(
+        split.token_exchange_upstreams,
+        [Box::<str>::from("inline"), Box::<str>::from("named")]
+    );
+    assert!(split.caller_upstreams().is_empty());
+
+    // An older auth image that offers this style without O_SCOPE does not supply the fact.
+    split
+        .resolve_bindings(&styles, &operators, &|_, _| 0)
+        .unwrap();
+    assert!(split.token_exchange_upstreams.is_empty());
+}
+
 fn anchor(_: &str) -> Result<Arc<TrustAnchor>, String> {
     Err("fixture has no trust anchor".into())
 }
