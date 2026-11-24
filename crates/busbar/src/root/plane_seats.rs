@@ -657,9 +657,14 @@ impl HeldHttp for UpstreamHttp {
     fn open<'a>(
         &'a self,
         upstream: &'a UpstreamDef,
-        request: HeldRequest<'a>,
+        mut request: HeldRequest<'a>,
     ) -> BoxFut<'a, Result<Box<dyn AsyncRead + Send + Unpin>, RecordsDenied>> {
         Box::pin(async move {
+            // The hop-by-hop lines the walked route strips (far_end `strip_re_derived`) are never signed nor sent
+            // from a held head either: dropped before the credential and the head are built.
+            request.headers.retain(|(n, _)| {
+                !busbar_kernel_egress::upstream::re_derived(n, std::iter::empty())
+            });
             let need = *self
                 .needs
                 .get(&*upstream.name)
