@@ -295,7 +295,7 @@ diagnostics! {
         "If a removed entry reached an instance credential endpoint, move that workload to workload-identity federation (IRSA, AKS workload identity, GKE workload identity federation) through a projected token file.";
 
     /// Two admitted planes declare one protocol word; the deployment is refused at admission.
-    CONFIG_PROTOCOL_WORD_SHARED = 3412, Config, Fatal, "dialect-word-shared-by-two-planes", "1.6.0", false,
+    CONFIG_PROTOCOL_WORD_SHARED = 3412, Config, Fatal, "protocol-word-shared-by-two-planes", "1.6.0", false,
         "A protocol word is declared by two loaded planes",
         "Two admitted planes declare the same upstream protocol word (the protocol a `providers:` entry speaks), so the entry could not be given to one of them. The message names the word and both planes. It is refused at startup, on `--validate` and on a configuration reload, even when no entry or registration uses the word.",
         "Load only one of the two planes, or install a plane image that does not declare the word, then restart.";
@@ -508,7 +508,7 @@ diagnostics! {
         "Nothing emits this code.";
 
     /// The core token issuer's expired-record sweep failed; retried on the next tick. Warn-once (latched, transition-only).
-    ISSUER_SWEEP_FAILED = 4023, Auth, BenignRecurring, "oauth-as-sweep-failed", "1.6.0", false,
+    ISSUER_SWEEP_FAILED = 4023, Auth, BenignRecurring, "token-issuer-sweep-failed", "1.6.0", false,
         "Token issuer expired-record sweep failed (retrying next tick)",
         "The core token issuer's sweep of expired records failed for a tick — typically a transient store hiccup — so busbar retries on the next tick. Expired records simply linger until a sweep succeeds. Warned once on entry to the failing state; recurrence logs at debug so a persistent store problem cannot spam.",
         "None if it clears on the next tick. Sustained failures indicate a token issuer store problem worth investigating; expired records accumulate until a sweep succeeds.";
@@ -520,7 +520,7 @@ diagnostics! {
         "Nothing emits this code.";
 
     /// The core token issuer has no configured signing_key, so an EPHEMERAL ES256 key was generated at boot. Lives in `appbuild.rs`, but the subject is auth & identity (token signing), so it is a 4000 code.
-    ISSUER_EPHEMERAL_SIGNING_KEY = 4025, Auth, Actionable, "oauth-as-ephemeral-signing-key", "1.6.0", false,
+    ISSUER_EPHEMERAL_SIGNING_KEY = 4025, Auth, Actionable, "token-issuer-ephemeral-signing-key", "1.6.0", false,
         "The token issuer generated an ephemeral ES256 signing key (tokens die on restart)",
         "The core token issuer has no `signing_key` configured, so busbar generated an EPHEMERAL ES256 key at boot. Every token this deployment issues is signed with that in-memory key and stops verifying the moment the process restarts, because a new key is generated on the next boot. Acceptable only for a trial or local development.",
         "Set the issuer section's `signing_key` to a durable key reference before relying on issued tokens across restarts. Until then, every restart invalidates all outstanding tokens the issuer signed.";
