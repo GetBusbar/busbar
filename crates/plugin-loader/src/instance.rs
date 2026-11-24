@@ -1750,8 +1750,8 @@ impl Described {
 
     /// Where this image's registration-walk members sit in its block: its D_UPSTREAM_PATH pointers,
     /// unless they are provider-backed catalog members ([`Self::member_paths`]: a plane stating
-    /// dialects AND the provider schema the catalog judges them by, ROOT-TERM-CUT G4). A plane that
-    /// states dialects without a provider schema keeps its inline entries
+    /// protocol words AND the provider schema the catalog judges them by, ROOT-TERM-CUT G4). A plane that
+    /// states protocol words without a provider schema keeps its inline entries
     /// as registrations, so core strips its own keys (url, tls, allow_private, auth) from each
     /// before the plane reads it, as from an unnamed library entry (LINE-INLINE-CORE-KEYS).
     pub fn registration_paths(&self) -> impl Iterator<Item = &str> {
@@ -1760,7 +1760,7 @@ impl Described {
             .filter(move |_| walks_registrations)
     }
 
-    /// Where a plane that states dialects and a provider schema keeps its provider-backed members
+    /// Where a plane that states protocol words and a provider schema keeps its provider-backed members
     /// (its D_UPSTREAM_PATH pointers), for the provider catalog; none for any other image
     /// (ROOT-TERM-CUT G4).
     pub fn member_paths(&self) -> impl Iterator<Item = &str> {
