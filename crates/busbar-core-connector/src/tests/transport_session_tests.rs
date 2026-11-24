@@ -66,6 +66,11 @@ pub(crate) enum Out {
     Taken(u32),
     /// STREAM_END: the inbound message of a stream is whole (an accepted connection's request read to its end).
     End(u64),
+    /// STREAM_RESET: the framer resets the stream (its own decision, e.g. a body it cannot frame).
+    Reset(u64),
+    /// The answer states no TAKEN at all. Without it (and without [`Out::Taken`]) the scripted framer,
+    /// as a framer the adapter has judged, states TAKEN of its whole input (a timer: 0).
+    NoTaken,
 }
 
 type Respond = Box<dyn FnMut(&Seen) -> Vec<Out> + Send>;
@@ -103,7 +108,14 @@ impl Script {
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
         if let Some(lean) = self.lean {
-            lean(call, sink);
+            let mut stated = false;
+            lean(call, &mut |out: TransportOut<'_>| {
+                stated |= matches!(out, TransportOut::Taken(_));
+                sink(out);
+            });
+            if !stated {
+                take_all(call, sink);
+            }
             return Ok(());
         }
         if let Call::Emit { stream, piece, .. } = call {
@@ -188,7 +200,19 @@ impl Script {
                 Out::Fails(_) => {}
                 Out::Taken(n) => sink(TransportOut::Taken(*n)),
                 Out::End(stream) => sink(TransportOut::StreamEnd(*stream)),
+                Out::Reset(stream) => sink(TransportOut::StreamReset {
+                    stream: *stream,
+                    code: 0,
+                    not_processed: false,
+                }),
+                Out::NoTaken => {}
             }
+        }
+        if !outs
+            .iter()
+            .any(|out| matches!(out, Out::Taken(_) | Out::NoTaken))
+        {
+            take_all(call, sink);
         }
         if let Some(text) = outs.iter().find_map(|out| match out {
             Out::Fails(text) => Some(*text),
@@ -210,6 +234,19 @@ impl Script {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(reason);
+    }
+}
+
+/// Row 18: a scripted framer that states no TAKEN of its own took its whole input (a timer has none:
+/// 0), as the in-repo fixtures state it. The adapter has proved every port's answer states exactly one,
+/// so the session itself never defaults it; [`Out::NoTaken`] leaves it out.
+fn take_all(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+    match call {
+        Call::Ingest(bytes) => sink(TransportOut::Taken(
+            u32::try_from(bytes.len()).unwrap_or(u32::MAX),
+        )),
+        Call::Timer => sink(TransportOut::Taken(0)),
+        Call::Emit { .. } => {}
     }
 }
 
@@ -4704,4 +4741,148 @@ fn an_input_taken_by_nothing_twice_in_a_row_is_a_fault() {
         vec![GRAMMAR]
     );
     assert!(!s.conn.is_live());
+}
+
+/// Row 18 T1 (designer 2A 15:31, request smuggling): the framer itself resets a request part-way
+/// through its body, and the unread rest of that body holds a second request. A reset request was
+/// not read to its end: the session closes after its answer, and the unread bytes are never offered
+/// to the framer as a request.
+#[test]
+fn a_request_the_framer_resets_mid_body_never_serves_the_request_in_its_unread_body() {
+    const HEAD: &[u8] = b"POST /a HTTP/1.1\r\nhost: x\r\ncontent-length: 40\r\n\r\n";
+    const BODY: &[u8] = b"zz\r\nGET /second HTTP/1.1\r\nhost: x\r\n\r\n";
+    let taken = u32::try_from(HEAD.len() + 4).unwrap();
+    let mut s = scripted_role(
+        Box::new(move |seen| match seen {
+            // The head is framed; four body bytes are taken and cannot be framed: the framer
+            // resets the request and leaves the rest of its body.
+            Seen::Ingest(bytes) if bytes.starts_with(b"POST") => {
+                vec![Out::Head(1), Out::Reset(1), Out::Taken(taken)]
+            }
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let now = Instant::now();
+    let read = [HEAD, BODY].concat();
+    s.conn.ingest(&read, now).expect("the head and the reset");
+    assert!(
+        s.conn.ends_after_answer(),
+        "a request reset before it was read to its end closes the session"
+    );
+    assert!(!s.conn.offers_input(), "its unread body is never a request");
+    assert!(s.conn.reoffer(now).is_err());
+    assert!(s.conn.ingest(b"GET /third HTTP/1.1\r\n\r\n", now).is_err());
+    assert_eq!(
+        seen(&s.seen),
+        vec![Seen::Ingest(read)],
+        "the request in the unread body is never framed"
+    );
+}
+
+/// Row 18 T2: a request head the framer states in a TIMER answer is followed as one stated in an
+/// `ingest` answer: core refuses it before its body is read, and the unread body (holding a second
+/// request) is never framed.
+#[test]
+fn a_request_head_stated_in_a_timer_answer_is_followed() {
+    const HEAD: &[u8] = b"POST /a HTTP/1.1\r\nhost: x\r\ncontent-length: 33\r\n\r\n";
+    const BODY: &[u8] = b"GET /second HTTP/1.1\r\nhost: x\r\n\r\n";
+    let mut s = scripted_role(
+        Box::new(|seen| match seen {
+            // The framer keeps the head as its own (TAKEN of all of it) and states it at its timer.
+            Seen::Timer => vec![Out::Head(1)],
+            Seen::Emit {
+                piece: E_REFUSE, ..
+            } => vec![
+                Out::Control(1, b"HTTP/1.1 403 Forbidden\r\n\r\n"),
+                Out::WireEnd(1),
+            ],
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let now = Instant::now();
+    s.conn
+        .ingest(HEAD, now)
+        .expect("the head, kept by the framer");
+    s.conn.timer(now).expect("the head, stated at the timer");
+    s.conn
+        .refuse(1, 403, false, "refused", now)
+        .expect("core refuses before reading the body");
+    assert!(
+        s.conn.ends_after_answer(),
+        "the session closes after the refusal"
+    );
+    assert!(
+        s.conn.ingest(BODY, now).is_err(),
+        "the unread body is never framed"
+    );
+    assert!(!seen(&s.seen).contains(&Seen::Ingest(BODY.to_vec())));
+}
+
+/// Row 18 T2: a reset the framer states in a TIMER answer, of a request not read to its end, closes
+/// the session as one stated in an `ingest` answer does.
+#[test]
+fn a_request_the_framer_resets_in_a_timer_answer_closes_the_session() {
+    const HEAD: &[u8] = b"POST /a HTTP/1.1\r\nhost: x\r\ncontent-length: 33\r\n\r\n";
+    const BODY: &[u8] = b"GET /second HTTP/1.1\r\nhost: x\r\n\r\n";
+    let mut s = scripted_role(
+        Box::new(|seen| match seen {
+            Seen::Ingest(_) => vec![Out::Head(1)],
+            Seen::Timer => vec![Out::Reset(1)],
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let now = Instant::now();
+    s.conn.ingest(HEAD, now).expect("the head");
+    assert!(!s.conn.ends_after_answer());
+    s.conn.timer(now).expect("the reset, at the timer");
+    assert!(
+        s.conn.ends_after_answer(),
+        "a request reset before it was read to its end closes the session"
+    );
+    assert!(
+        s.conn.ingest(BODY, now).is_err(),
+        "the unread body is never framed"
+    );
+}
+
+/// Row 18 T3: the residue warning and audit row are rate-limited PER INSTANCE. Two instances whose
+/// slots fall in one cell of a slot-mod-64 table, alternating in one window, write one row each.
+#[test]
+fn two_instances_alternating_write_one_residue_row_each_per_window() {
+    let now = Instant::now();
+    // 1_000_001 % 64 == 1_000_065 % 64.
+    let rows = (0..8u32)
+        .filter(|&i| {
+            crate::cold::conns::residue_due(if i % 2 == 0 { 1_000_001 } else { 1_000_065 }, now)
+        })
+        .count();
+    assert_eq!(rows, 2, "one row per instance per window");
+}
+
+/// Row 18 T4: an `ingest` answer that states no TAKEN is a breach of the answer grammar, never "the
+/// framer took everything": the session takes the TAKEN the adapter proved, with no default.
+#[test]
+fn an_ingest_answer_without_taken_is_a_fault_not_all_consumed() {
+    let mut s = scripted_role(
+        Box::new(|seen| match seen {
+            Seen::Ingest(_) => vec![Out::Head(1), Out::End(1), Out::NoTaken],
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let read = b"GET /a HTTP/1.1\r\nhost: x\r\n\r\nGET /b HTTP/1.1\r\nhost: x\r\n\r\n";
+    assert_eq!(
+        s.conn.ingest(read, Instant::now()).map(|_| ()),
+        Err(Ended::Fault(GRAMMAR)),
+        "a missing TAKEN is a fault"
+    );
+    assert_eq!(
+        *s.charges.lock().unwrap_or_else(PoisonError::into_inner),
+        vec![GRAMMAR]
+    );
+    assert!(!s.conn.is_live());
+    assert!(!s.conn.holds_input());
 }
