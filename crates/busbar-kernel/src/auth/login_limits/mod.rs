@@ -186,6 +186,9 @@ impl LoginGuard {
         decision.record
     }
 
+    /// Write every count the gate owes with no further refusal (red: nothing yet).
+    pub(crate) fn write_owed(&self, _login_now: u64, _exchange_now: u64) {}
+
     fn store_failed(&self, during: &'static str) {
         if !self.store_degraded.swap(true, Ordering::Relaxed) {
             diag_warn!(
