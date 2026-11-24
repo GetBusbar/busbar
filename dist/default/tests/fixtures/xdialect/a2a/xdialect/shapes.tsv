@@ -6,6 +6,8 @@
 # request row only where the body carries the request (the two send operations; the task is named in the route).
 # A2A 1.0 publishes no JSON-RPC error message in a2a.proto, so the 1.0 dialects have no error row.
 # A2A 0.3.0 defines no error body for HTTP+JSON (section 3.2.3 names the status only), so http_json-v03 has no error row.
+# grpc-v03 is a gRPC caller naming `a2a-version: 0.3` on the one gRPC line Busbar serves (cells.tsv): what it sends
+# is that line's lf.a2a.v1 message (A2A 0.3.0's own a2a.v1 service has no route), so its rows are grpc-v10's.
 dialect	op	kind	document	sha256	reader	pointer
 jsonrpc-v03	SendMessage	request	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/SendMessageRequest
 jsonrpc-v03	SendMessage	answer	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/SendMessageResponse
@@ -63,3 +65,13 @@ grpc-v10	CancelTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f
 grpc-v10	CancelTask	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.Task
 grpc-v10	SubscribeToTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SubscribeToTaskRequest
 grpc-v10	SubscribeToTask	event	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.StreamResponse
+grpc-v03	SendMessage	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageRequest
+grpc-v03	SendMessage	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageResponse
+grpc-v03	SendStreamingMessage	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageRequest
+grpc-v03	SendStreamingMessage	event	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.StreamResponse
+grpc-v03	GetTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.GetTaskRequest
+grpc-v03	GetTask	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.Task
+grpc-v03	CancelTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.CancelTaskRequest
+grpc-v03	CancelTask	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.Task
+grpc-v03	SubscribeToTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SubscribeToTaskRequest
+grpc-v03	SubscribeToTask	event	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.StreamResponse
