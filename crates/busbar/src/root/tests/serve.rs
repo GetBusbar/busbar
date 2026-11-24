@@ -153,8 +153,8 @@ async fn approve_peer(
 /// grant no signing authority to the services built before them.
 #[tokio::test(flavor = "multi_thread")]
 async fn constructed_services_sign_and_write_trust_changes_down() {
-    use busbar_contract::abi::host::service as svc;
     use busbar_contract::abi::mechanism::call::Outcome;
+    use busbar_contract::services::codes::service as svc;
     use busbar_kernel::host_services::{TrustRefused, NO_KEY, NO_WORKERS};
 
     // No custody: nothing can be decided, so nothing can drift, and a sighting writes nothing.

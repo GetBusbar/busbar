@@ -6,12 +6,12 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use busbar_contract::abi::host::service::{self as svc, ItemSpan, MAX_SPANS};
 use busbar_contract::abi::mechanism::call::{Outcome, Span};
 use busbar_contract::caps::IdempotencyKey;
 use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::RecordBytes;
 use busbar_contract::records::Retention;
+use busbar_contract::services::codes::service::{self as svc, ItemSpan, MAX_SPANS};
 use busbar_contract::services::{
     merge_list, Caller, CredentialRead, Later, NestAsk, Ran, Reading, RecordsList, Stored,
 };
@@ -2856,7 +2856,7 @@ impl KernelServices {
     pub fn usage_observation_input(
         &self,
         caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
+        ticket: busbar_contract::services::codes::Ticket,
         unit: Option<u64>,
     ) -> Option<Vec<u8>> {
         self.observation_input(caller, ticket, unit)
@@ -2865,7 +2865,7 @@ impl KernelServices {
     pub fn usage_observation_submit(
         &self,
         caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
+        ticket: busbar_contract::services::codes::Ticket,
         unit: Option<u64>,
         observation: busbar_contract::observation::Observation<'static>,
         done: busbar_contract::services::ObservationDone,
@@ -2876,7 +2876,7 @@ impl KernelServices {
     pub fn usage_observation_scope(
         &self,
         caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
+        ticket: busbar_contract::services::codes::Ticket,
         unit: Option<u64>,
         request: busbar_contract::observation::ScopeRequest,
         done: busbar_contract::services::ObservationDone,
