@@ -1926,3 +1926,181 @@ fn a_correction_of_a_units_lane_lands_where_the_lane_prices_it() {
         "the correction writes no other key: {entry:?}"
     );
 }
+
+// SUMSNAP: a sum's price in a stored rate-history entry is a fact of that entry. Spend is always
+// derived (counts x the card in force when they were earned), so a card rebuilt from the store
+// must price a sum by the members it was applied with, never by the sums installed at rebuild
+// time (boot, a new node, re-pricing past rows): a later plane image that declares a sum
+// differently would otherwise silently change past spend, and every budget judged on it.
+
+/// A made-up plane's sum, as an admitted image would declare it.
+fn sumsnap_sum(
+    plane: &str,
+    name: &str,
+    classes: &[&str],
+) -> busbar_kernel::governance::units::UnitSum {
+    busbar_kernel::governance::units::UnitSum {
+        name: name.into(),
+        plane: plane.into(),
+        fallback: false,
+        classes: classes
+            .iter()
+            .map(|class| Box::<str>::from(*class))
+            .collect(),
+    }
+}
+
+/// A card pricing `unit` on `plane`'s lane `m`, as written.
+fn sumsnap_card(
+    plane: &str,
+    unit: &str,
+    nanos: u64,
+) -> busbar_kernel::config::card::RateCardFields {
+    busbar_kernel::config::card::RateCardFields {
+        plane_rate_cards: std::collections::BTreeMap::from([(
+            plane.to_string(),
+            std::collections::BTreeMap::from([(
+                "m".to_string(),
+                busbar_kernel::config::RateEntryCfg::of([(unit, nanos)]),
+            )]),
+        )]),
+        ..busbar_kernel::config::card::RateCardFields::default()
+    }
+}
+
+/// The spend of `usage` on `lane`, in nano-units: each class's count times its rate on `card`; an
+/// unpriced class costs nothing.
+fn sumsnap_spend(
+    card: &busbar_kernel_ledger::cost::RateCard,
+    lane: &str,
+    usage: &[(&str, u64)],
+) -> u64 {
+    usage
+        .iter()
+        .map(
+            |(class, count)| match card.lane_pricing(lane).class_price(class) {
+                busbar_kernel_ledger::cost::ClassPrice::Nanos(nanos) => nanos * count,
+                _ => 0,
+            },
+        )
+        .sum()
+}
+
+/// The spend of `usage` on `lane` earned at `at`, priced from `holder`'s stored history.
+fn sumsnap_spend_at(holder: &RootHistory, lane: &str, at: u64, usage: &[(&str, u64)]) -> u64 {
+    let history = holder.history().expect("a history");
+    let view = history.current();
+    let (_, card) = view.rate_card_at(at).expect("a card covers the instant");
+    sumsnap_spend(card, lane, usage)
+}
+
+/// The units the stored entries' lane `m` of `plane` names, as written.
+fn sumsnap_written(holder: &RootHistory, plane: &str) -> Vec<Vec<String>> {
+    holder
+        .rate_card_store()
+        .expect("the history is kept in the store")
+        .entries()
+        .iter()
+        .map(|entry| {
+            entry.card.plane_rate_cards[plane]["m"]
+                .units
+                .keys()
+                .cloned()
+                .collect()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_sum_a_later_image_declares_never_reprices_a_stored_entry() {
+    const PLANE: &str = "sumsnap_late";
+    let lane = format!("{PLANE}\u{1f}m");
+    let card = sumsnap_card(PLANE, "sumsnap_pack", 3);
+    let usage = [
+        ("sumsnap_pack", 10),
+        ("sumsnap_widgets", 100),
+        ("sumsnap_gadgets", 1_000),
+    ];
+    let core = crate::root::real_store::core().await;
+    // Applied while the plane declares no sum of that name: the unit is the class it ledgers.
+    let holder = price_holder(core.clone(), &card).await;
+    let before = sumsnap_spend_at(holder, &lane, 1, &usage);
+    assert_eq!(before, 30, "the class is priced as written");
+    // A later image of the plane declares a sum under the name the stored entry priced.
+    busbar_kernel::governance::units::install_unit_sums(vec![sumsnap_sum(
+        PLANE,
+        "sumsnap_pack",
+        &["sumsnap_widgets", "sumsnap_gadgets"],
+    )])
+    .expect("the later image's sum installs");
+    // The node restarts on the same configuration and rebuilds its history from the store.
+    let restarted = price_holder(core, &card).await;
+    assert_eq!(
+        sumsnap_spend_at(restarted, &lane, 1, &usage),
+        before,
+        "usage earned under the stored entry is priced by what that entry priced, not by a sum \
+         a later image declares"
+    );
+    for written in sumsnap_written(restarted, PLANE) {
+        assert_eq!(
+            written,
+            ["sumsnap_pack"],
+            "the entry keeps the unit as written"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stored_sum_entry_prices_its_recorded_members_whatever_sum_is_installed_now() {
+    // The recording plane's sum, and the same name declared with other members: in one process
+    // the registry refuses changing a (plane, name), so the later declaration is the second
+    // plane's, and the stored entry is read back under that plane's identity, byte for byte.
+    const RECORDED: &str = "sumsnap_then";
+    const LATER: &str = "sumsnap_now";
+    busbar_kernel::governance::units::install_unit_sums(vec![
+        sumsnap_sum(
+            RECORDED,
+            "sumsnap_bundle",
+            &["sumsnap_widgets", "sumsnap_gadgets"],
+        ),
+        sumsnap_sum(LATER, "sumsnap_bundle", &["sumsnap_sprockets"]),
+    ])
+    .expect("both planes' sums install");
+    let card = sumsnap_card(RECORDED, "sumsnap_bundle", 7);
+    let usage = [
+        ("sumsnap_widgets", 10),
+        ("sumsnap_gadgets", 100),
+        ("sumsnap_sprockets", 1_000),
+    ];
+    let core = crate::root::real_store::core().await;
+    let holder = price_holder(core, &card).await;
+    let before = sumsnap_spend_at(holder, &format!("{RECORDED}\u{1f}m"), 1, &usage);
+    assert_eq!(before, 770, "the sum prices its members at the sum's rate");
+    assert_eq!(
+        sumsnap_written(holder, RECORDED),
+        [["sumsnap_bundle"]],
+        "the stored entry keeps the sum key as written"
+    );
+
+    let entry = holder
+        .rate_card_store()
+        .unwrap()
+        .entries()
+        .into_iter()
+        .next()
+        .expect("the opening entry");
+    let bytes = String::from_utf8(entry.value())
+        .expect("an entry is JSON")
+        .replace(RECORDED, LATER);
+    let later = busbar_kernel::governance::persistence::prices::StoredEntry::from_value(
+        entry.key,
+        bytes.as_bytes(),
+    )
+    .expect("the entry reads back");
+    let rebuilt = crate::root::rate_card_history::rate_card_of(&later.card);
+    assert_eq!(
+        sumsnap_spend(&rebuilt, &format!("{LATER}\u{1f}m"), &usage),
+        before,
+        "a stored entry is priced by the members it recorded, never by the sum installed now"
+    );
+}
