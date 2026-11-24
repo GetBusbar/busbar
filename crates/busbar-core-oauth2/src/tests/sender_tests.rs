@@ -8,7 +8,7 @@
 use base64::Engine as _;
 use busbar_contract::json;
 
-use busbar_kernel::issuer::seam::{Constraint, ConstraintRefusal};
+use busbar_kernel::issuer::seam::{Constraint, ConstraintRefusal, LineVerdict};
 
 use super::seam_constraint;
 
@@ -39,6 +39,7 @@ fn presented<'h>(head: &'h [(&'h str, String)]) -> Constraint<'h> {
     seam_constraint(
         &mut head.iter().map(|(name, value)| (*name, value.as_bytes())),
         &reads,
+        &mut |_| {},
     )
 }
 
@@ -126,7 +127,7 @@ fn a_dpop_presentation_without_exactly_one_proof_is_refused() {
     );
     let not_text: [(&str, &[u8]); 2] = [("authorization", b"DPoP a.b.c"), ("dpop", &[0xff, 0xfe])];
     assert_eq!(
-        seam_constraint(&mut not_text.iter().copied(), &reads),
+        seam_constraint(&mut not_text.iter().copied(), &reads, &mut |_| {}),
         Constraint::Refused(ConstraintRefusal::NotOneProof)
     );
 }
@@ -157,5 +158,51 @@ fn a_dpop_presentation_beside_any_other_credential_is_refused() {
     assert_eq!(
         presented(&empty),
         Constraint::Refused(ConstraintRefusal::NotOneCredential)
+    );
+}
+
+/// CRED-ONCE: the one reading states a verdict for every line that presents a token as a bearer
+/// (a `Bearer` `authorization` line, a text carrier the route reads), by its position, and for no
+/// other line (a proof field, another scheme, a header the route does not read, a carrier that is
+/// not text). Core consumes these verdicts and asks nothing more of a line.
+#[test]
+fn every_bearer_line_gets_its_one_verdict_by_position() {
+    let not_text: &[u8] = &[0xff, 0xfe];
+    let unbound_bearer = format!("Bearer {}", unbound());
+    let bound_bearer = format!("Bearer {}", bound());
+    let bound_carrier = format!(" {} ", bound());
+    let unread = bound();
+    let head: [(&str, &[u8]); 8] = [
+        ("authorization", unbound_bearer.as_bytes()),
+        ("dpop", b"a.b.c"),
+        ("x-other", unread.as_bytes()),
+        ("authorization", b"Basic dXNlcjpwYXNz"),
+        ("x-second-key", bound_carrier.as_bytes()),
+        ("x-second-key", not_text),
+        ("authorization", bound_bearer.as_bytes()),
+        ("x-second-key", b""),
+    ];
+    let mut verdicts = Vec::new();
+    let constraint = seam_constraint(&mut head.iter().copied(), &reads, &mut |verdict| {
+        verdicts.push(verdict)
+    });
+    assert_eq!(
+        constraint,
+        Constraint::Refused(ConstraintRefusal::BoundBearer)
+    );
+    assert_eq!(
+        verdicts,
+        vec![
+            LineVerdict {
+                at: 0,
+                bound: false
+            },
+            LineVerdict { at: 4, bound: true },
+            LineVerdict { at: 6, bound: true },
+            LineVerdict {
+                at: 7,
+                bound: false
+            },
+        ]
     );
 }

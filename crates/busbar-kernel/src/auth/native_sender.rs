@@ -158,9 +158,10 @@ pub(crate) async fn judge(
     }
     // The lines the head was read into once ([`HeadCredentials`]), not the head again: every
     // line the owner reads of a head (`authorization`, the chain's carriers, the proof field), in
-    // head order; it reads no other.
+    // head order; it reads no other. The owner is asked once: the same reading states each bearer
+    // line's verdict, which the bound-carrier scan consumes (`native_data::scan_bound_carriers`).
     let snapshot = head.snapshot();
-    let presented = crate::issuer::seam::constraint(head.fields(), |name| {
+    let presented = head.ask_owner(|name| {
         chain.reads_header(name)
             || cred_header.is_some_and(|header| header.eq_ignore_ascii_case(name))
     });

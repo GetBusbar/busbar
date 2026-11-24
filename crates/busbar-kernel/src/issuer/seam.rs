@@ -175,12 +175,28 @@ pub struct ConstraintTexts {
     pub unverifiable: &'static str,
 }
 
-/// The owner's reading of one head: its fields as received (name, value) and whether the route
-/// reads a credential from a named field (`authorization` is always read).
+/// The owner's reading of one head: its fields as received (name, value), whether the route
+/// reads a credential from a named field (`authorization` is always read), and where the owner
+/// states each line's verdict ([`LineVerdict`]).
 type ConstraintFn = for<'i, 'h> fn(
     &'i mut dyn Iterator<Item = (&'h str, &'h [u8])>,
     &'i dyn Fn(&str) -> bool,
+    &'i mut dyn FnMut(LineVerdict),
 ) -> Constraint<'h>;
+
+/// The owner's verdict on one line of a head it read ([`IssuerSeam::constraint`]): the line at
+/// `at` (its position in the fields the owner was given, from 0) presents a token as a bearer (an
+/// `authorization` line of the `Bearer` scheme, or a text value of a carrier the route reads),
+/// and `bound` says whether that token is bound to a key. The owner states one for EVERY such
+/// line, in the same reading that answers the head's [`Constraint`]: that is core's only
+/// question about the line (CRED-ONCE designer ruling, 2026-11-24: one function, one call, so the
+/// head's constraint and its lines' bindings cannot drift apart). A line core reads as a token
+/// that has no verdict is refused (`native_data` bound-carrier scan).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineVerdict {
+    pub at: usize,
+    pub bound: bool,
+}
 
 /// What the owner of core-issued credentials gives core, once, at the composition root.
 pub struct IssuerSeam {
@@ -231,11 +247,14 @@ pub struct IssuerSeam {
     /// revoke a delegate there. Unsettled: none is.
     pub protects: fn(Option<&IssuerHandle>, &str) -> bool,
     /// Read a head's sender constraint ([`Constraint`]), before any verifier and before any proof
-    /// is judged: every occurrence of every carrier the route reads, never a decoy first one.
+    /// is judged: every occurrence of every carrier the route reads, never a decoy first one. In
+    /// the same reading, state each bearer line's [`LineVerdict`]: core asks nothing more of a line.
     pub constraint: ConstraintFn,
 
     /// Whether a credential presented as a bearer is bound to a key, so that only a proof of
-    /// possession may present it. It only ever refuses: it reads an unverified credential.
+    /// possession may present it. It only ever refuses: it reads an unverified credential. Asked by
+    /// the header-map door (`auth::sender`); a native route takes each line's verdict from
+    /// [`Self::constraint`] and never asks this as well.
     pub bound: fn(&str) -> bool,
 
     /// The `Authorization` scheme of a proof-of-possession presentation, as the owner names it.
@@ -339,16 +358,19 @@ pub async fn judge(handle: &IssuerHandle, presentation: Presentation<'_>) -> Iss
     }
 }
 
-/// Read a head's sender constraint through the owner ([`IssuerSeam::constraint`]). A build that
-/// links no owner names no sender constraint, so every head is `Unbound`.
+/// Read a head's sender constraint through the owner ([`IssuerSeam::constraint`]), and each
+/// bearer line's [`LineVerdict`] into `verdict`. A build that links no owner names no sender
+/// constraint and binds nothing: every head is `Unbound` and no verdict is stated (the caller knows
+/// no owner is linked, [`seam`]).
 pub fn constraint<'h>(
     headers: impl Iterator<Item = (&'h str, &'h [u8])>,
     reads: impl Fn(&str) -> bool,
+    mut verdict: impl FnMut(LineVerdict),
 ) -> Constraint<'h> {
     match SEAM.get() {
         Some(seam) => {
             let mut headers = headers;
-            (seam.constraint)(&mut headers, &reads)
+            (seam.constraint)(&mut headers, &reads, &mut verdict)
         }
         None => Constraint::Unbound,
     }

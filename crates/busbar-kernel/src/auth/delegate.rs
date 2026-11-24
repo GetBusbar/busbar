@@ -100,6 +100,10 @@ fn caller(app: &crate::state::App, req: &Request<Body>) -> Result<Caller, Box<Re
             crate::limits::admission::inbound_overloaded_response(),
         ));
     };
+    // The owner's one reading of these lines states each bearer line's verdict, which the scan
+    // below consumes; no sender constraint is judged on this surface, so its answer is not read
+    // (a non-`Unbound` head always has a line the scan refuses: a proof-scheme or a bound line).
+    let _ = head.ask_owner(|name| chain.reads_header(name));
     // The `/auth/token` rule: a sender-constrained presentation never yields a plain bearer.
     let sender_constrained = crate::auth::sender::proof_token(req.headers()).is_some()
         || crate::auth::native_data::refuse_sender_bound(&head, chain, None).is_err();
