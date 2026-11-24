@@ -147,7 +147,7 @@
                "http_json-v03": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]},
                "http_json-v10": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}}}
   ],
-  "units": {"per_request": 1},
+  "units": {"tasks": 1},
   "units_by_upstream": {
     "jsonrpc-v03": {"a2a.request_bytes": 183, "a2a.response_bytes": 488},
     "jsonrpc-v10": {"a2a.request_bytes": 163, "a2a.response_bytes": 451},
