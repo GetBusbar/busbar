@@ -5,18 +5,6 @@
 //! supplies attribution, operation identity, durable storage and prices. No capabilities cross
 //! this interface. A missing class is unobserved, never an implied zero.
 
-use crate::abi::mechanism::call::AbiStr;
-
-/// Immutable disjoint raw class and unit family, carried in the signed Statement.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct BillableClass {
-    /// The class.
-    pub class: AbiStr,
-    /// Its unit family.
-    pub family: AbiStr,
-}
-
 /// Legacy plane-only estimate; rejected by common measurement batches.
 pub const UNITS_ESTIMATED: u32 = 0;
 /// A factual whole-unit report; pricing and attribution belong to the host.
@@ -96,27 +84,4 @@ impl UnitCount {
             }
         })
     }
-}
-
-/// A bounded cumulative report. `revision` echoes the host's input cursor; it grants no authority.
-/// Arrays follow the common Envelope lifetime: retained until the next operation on that ticket,
-/// or copied by the host before another call on the same thread for unticketed operations.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct MeasurementBatch {
-    /// Host-supplied revision. Zero means no report.
-    pub revision: u64,
-    /// Distinct class indexes and exact factual counts; no estimates or usage floors.
-    pub counts: *const UnitCount,
-    /// At most 64; omitted indexes remain unknown.
-    pub counts_len: usize,
-}
-
-impl MeasurementBatch {
-    /// No reporting requested or supplied.
-    pub const ZERO: Self = Self {
-        revision: 0,
-        counts: core::ptr::null(),
-        counts_len: 0,
-    };
 }

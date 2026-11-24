@@ -833,68 +833,6 @@ pub fn plane_grant_kinds(field: &str) -> Option<Vec<String>> {
     (!kinds.is_empty()).then_some(kinds)
 }
 
-/// `tickets`: a 1.5.5 ticket's expiry marker at its migrated address. Off the request path: read
-/// only by the migration import (`crate::persistence::import_target::records`) and
-/// [`legacy_ticket_authorizes`].
-pub(crate) fn legacy_ticket_expiry(
-    id: &str,
-    expires_at: u64,
-) -> Result<
-    (
-        busbar_contract::persistence::Address,
-        busbar_contract::redacted::Secret<Vec<u8>>,
-    ),
-    crate::governance::tickets::LegacyTicketError,
-> {
-    if !crate::governance::tickets::valid_ticket_id(id) {
-        return Err(crate::governance::tickets::LegacyTicketError);
-    }
-    Ok((
-        crate::persistence::scoped::migration_address(
-            true,
-            crate::governance::tickets::OWNER,
-            crate::governance::tickets::EXPIRY_SCHEMA,
-            &crate::governance::tickets::expiry_key(id, expires_at),
-        )
-        .map_err(|_| crate::governance::tickets::LegacyTicketError)?,
-        busbar_contract::redacted::Secret::new(vec![1]),
-    ))
-}
-/// `tickets`: whether a migrated address is one a 1.5.5 ticket owns. Off the request path: read
-/// only by the migration import (`crate::persistence::import_target::records`).
-pub(crate) fn legacy_ticket_authorizes(address: &busbar_contract::persistence::Address) -> bool {
-    let Some(id) = address
-        .key
-        .get(address.key.len().saturating_sub(32)..)
-        .and_then(|id| std::str::from_utf8(id).ok())
-        .filter(|id| crate::governance::tickets::valid_ticket_id(id))
-    else {
-        return false;
-    };
-    if let Some(suffix) = address.key.get(address.key.len().saturating_sub(40)..) {
-        if suffix.len() == 40 && suffix[8..] == *id.as_bytes() {
-            let expiry = u64::from_be_bytes(suffix[..8].try_into().expect("eight byte expiry"));
-            if legacy_ticket_expiry(id, expiry).is_ok_and(|(expected, _)| expected == *address) {
-                return true;
-            }
-        }
-    }
-    [
-        crate::governance::tickets::TICKET_RECORD_KIND,
-        crate::governance::tickets::TICKET_SPENT_KIND,
-    ]
-    .iter()
-    .any(|schema| {
-        crate::persistence::scoped::migration_address(
-            true,
-            crate::governance::tickets::OWNER,
-            schema,
-            id.as_bytes(),
-        )
-        .is_ok_and(|expected| expected == *address)
-    })
-}
-
 impl crate::governance::PendingMetering {
     /// Metering cells pending in the shards plus writes in flight: a count only, for the
     /// shutdown drain's progress line (SHUTDOWN-HANG F4 "Progress"). Never on the request path.

@@ -1182,9 +1182,6 @@ pub use state::{
 pub(crate) use state::{money_refusal, money_view};
 
 pub(crate) mod tickets;
-pub(crate) use crate::off_path::governance::state::{
-    legacy_ticket_authorizes, legacy_ticket_expiry,
-};
 pub(crate) use tickets::VerifiedTicket;
 pub use tickets::{
     TicketRefusal, DELEGATED_MINTS_NO_TICKET, TICKET_RECORD_KIND, TICKET_SPENT_KIND,

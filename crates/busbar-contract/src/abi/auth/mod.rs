@@ -46,5 +46,3 @@ pub fn scope_extensions(scope: Option<&[u8]>) -> Vec<u8> {
         crate::abi::mechanism::extensions::encode(&[(EXT_SCOPE, s)])
     })
 }
-
-pub use super::mechanism::check::SPAN_ABSENT;
