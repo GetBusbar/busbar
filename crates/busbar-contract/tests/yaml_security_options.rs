@@ -347,3 +347,108 @@ fn security_options_carry_the_pinned_budget() {
         yaml::alias_limits().max_replay_stack_depth
     );
 }
+
+// ---- The remaining options, written out at serde-saphyr's own default ----
+
+#[derive(Debug, Deserialize)]
+struct Label {
+    label: String,
+}
+
+/// Plain scalars are typed by the YAML 1.2 core schema (`no_schema: false`): a number in a
+/// string field is stored as written, without being refused for want of quotes.
+#[test]
+fn security_no_schema_is_off() {
+    assert!(!yaml::options().no_schema);
+    let label: Label = yaml::from_str("label: 7\n").expect("a number reads into a string field");
+    assert_eq!(label.label, "7");
+}
+
+/// `deg(180)` is text, never evaluated (`angle_conversions: false`).
+#[test]
+fn security_angle_conversions_are_off() {
+    assert!(!yaml::options().angle_conversions);
+    assert_eq!(tree("k: deg(180)\n").at("k"), &text("deg(180)"));
+}
+
+/// A null is not turned into the text of a string field (`null_as_string: false`).
+#[test]
+fn security_null_as_string_is_off() {
+    assert!(!yaml::options().null_as_string);
+}
+
+/// `reject_non_finite_typeless_float: true` (the crate default); it applies only under the
+/// default `non_finite_float_policy`, and busbar's is `PassThrough`, so `.inf` reads as a float.
+#[test]
+fn security_non_finite_typeless_floats_are_rejected() {
+    assert!(yaml::options().reject_non_finite_typeless_float);
+    assert_eq!(tree("k: .inf\n").at("k"), &Value::Float(f64::INFINITY));
+}
+
+/// A tagged field name is not refused (`reject_tagged_field_names: false`).
+#[test]
+fn security_tagged_field_names_are_not_rejected() {
+    assert!(!yaml::options().reject_tagged_field_names);
+}
+
+/// Indentation is not policed beyond YAML's own rules (`strict_indentation: false`).
+#[test]
+fn security_strict_indentation_is_off() {
+    assert!(!yaml::options().strict_indentation);
+}
+
+/// No indentation width is required (`require_indent: Unchecked`): two widths in one document
+/// read.
+#[test]
+fn security_require_indent_is_unchecked() {
+    assert!(matches!(
+        yaml::options().require_indent,
+        serde_saphyr::RequireIndent::Unchecked
+    ));
+    let doc = tree("a:\n   b: 1\nc:\n  d: 2\n");
+    assert_eq!(doc.at("a").at("b").as_u64(), Some(1));
+    assert_eq!(doc.at("c").at("d").as_u64(), Some(2));
+}
+
+/// The snippet crop radius is serde-saphyr's 64; it applies only while `with_snippet` is on, and
+/// busbar's is off.
+#[test]
+fn security_crop_radius_is_64() {
+    assert_eq!(yaml::options().crop_radius, 64);
+}
+
+/// Property interpolation is bounded at 64 levels of operator text and 256 MiB of inspected
+/// input; `${VAR}` is not interpolated at all (see `security_property_interpolation_and_include_stay_off`).
+/// The two comment limits (`max_buffered_comment_events`, `max_total_comment_bytes`) do not exist
+/// at the pinned serde-saphyr without its `comments` feature, which busbar does not enable, so
+/// nothing is written or tested for them.
+#[test]
+fn security_property_interpolation_limits_are_pinned() {
+    let budget = yaml::budget();
+    assert_eq!(budget.max_property_expansion_depth, 64);
+    assert_eq!(
+        budget.max_total_property_interpolation_work,
+        256 * 1024 * 1024
+    );
+}
+
+// ---- Parser features that stay off ----
+
+/// `${HOME}` reads as the literal text (no `properties` feature, no interpolation), and
+/// `!include x` is resolved to nothing: with the `include` feature off there is no resolver, so
+/// the tag is an application tag and the node reads as the tagged text `x`, as `!Custom v` does
+/// (serde-saphyr `de/live_events.rs` `ensure_supported_tag`: `SfTag::Include` is a scalar tag
+/// accepted when `reject_unsupported_tags` is false; `has_resolver()` is `false` without the
+/// feature). If feature unification turns either feature on, this goes red.
+#[test]
+fn security_property_interpolation_and_include_stay_off() {
+    let doc = tree("plain: ${HOME}\nquoted: '${HOME}'\nfile: !include x\n");
+    assert_eq!(doc.at("plain"), &text("${HOME}"));
+    assert_eq!(doc.at("quoted"), &text("${HOME}"));
+    let file = doc.at("file");
+    assert_eq!(yaml::tag_of(file).as_deref(), Some("!include"));
+    match file {
+        Value::Tag(_, inner) => assert_eq!(**inner, text("x")),
+        other => panic!("`!include x` must read as a tagged text, got {other:?}"),
+    }
+}

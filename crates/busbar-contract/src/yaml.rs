@@ -292,6 +292,22 @@ pub fn options() -> serde_saphyr::Options {
         non_finite_float_policy: NonFiniteFloatPolicy::PassThrough,
         // SECURITY: a refusal never quotes the source (it may hold an interpolated secret).
         with_snippet: false,
+        // The rest are written out at serde-saphyr's own default, so an upgrade cannot change one
+        // unseen. Plain scalars are typed by the YAML 1.2 core schema, not `no_schema`.
+        no_schema: false,
+        // `deg(180)` and the like are never evaluated (the `robotics` feature is off too).
+        angle_conversions: false,
+        // A null is not read into a string field as text.
+        null_as_string: false,
+        // `.inf`, `-.inf` and `.nan` are floats when read untyped.
+        reject_non_finite_typeless_float: true,
+        // A tagged field name is not refused.
+        reject_tagged_field_names: false,
+        // Indentation is not policed beyond YAML's own rules.
+        strict_indentation: false,
+        require_indent: serde_saphyr::RequireIndent::Unchecked,
+        // Unused while `with_snippet` is false.
+        crop_radius: 64,
         // SECURITY: alias replay limits.
         alias_limits: alias_limits(),
         // SECURITY: depth, size and count limits.
@@ -302,7 +318,9 @@ pub fn options() -> serde_saphyr::Options {
 /// How deep sequences and mappings may nest, as serde_yaml's `remaining_depth` allowed.
 pub const MAX_DEPTH: usize = 128;
 
-/// The resource limits of one read, every field written out ([`options`]). The figures are
+/// The resource limits of one read, every field written out ([`options`]), except the two comment
+/// limits (`max_buffered_comment_events`, `max_total_comment_bytes`), which exist only under
+/// serde-saphyr's `comments` feature, off here. The figures are
 /// serde-saphyr 2.x's defaults except `max_depth` (serde_yaml's 128, not 64); writing them here
 /// keeps them when a later release changes a default. Each has a named test in
 /// `tests/yaml_security_options.rs`.
@@ -321,6 +339,9 @@ pub fn budget() -> serde_saphyr::Budget {
         max_depth: MAX_DEPTH,
         // No `!include` is resolved (no resolver is set).
         max_inclusion_depth: 24,
+        // No `${VAR}` is interpolated (the `properties` feature is off); bounded either way.
+        max_property_expansion_depth: 64,
+        max_total_property_interpolation_work: 256 * 1024 * 1024,
         max_documents: 1_024,
         max_nodes: 250_000,
         max_total_scalar_bytes: 64 * 1024 * 1024,
