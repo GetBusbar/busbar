@@ -477,6 +477,15 @@ pub struct MemberSetAnswer {
     pub trip_count: u64,
 }
 
+/// One D_PROTOCOL_CALLER_CARRIER item (BYOK-MODEL rule 1): `protocol` (one of the plane's D_PROVIDER_PROTOCOL
+/// words)'s callers may present their own upstream credential on `carrier` (the auth kind's carrier grammar,
+/// a head field only).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtocolCallerCarrier {
+    pub protocol: Box<str>,
+    pub carrier: crate::auth::DeclaredCarrier,
+}
+
 pub trait PlanePort: Send + Sync + 'static {
     fn routes(&self) -> &[RouteInfo];
     /// The admission `route` states (plane 1.0's D_ROUTE_ADMISSION), if it states one: the scope, money
@@ -623,6 +632,12 @@ pub trait PlanePort: Send + Sync + 'static {
     /// names, at most 16). Core unions them into its declared carrier set: never lent, never labelled, never seen
     /// by a hook. Empty (the default, and a port that predates the item): the plane declares none.
     fn upstream_carriers(&self) -> &[Box<str>] {
+        &[]
+    }
+    /// D_PROTOCOL_CALLER_CARRIER (BYOK-MODEL rule 1): per protocol word, the head fields a caller may present its
+    /// own upstream credential on, in preference order. Empty (the default, and a port that predates the item):
+    /// no protocol of the plane can be a Caller source.
+    fn caller_carriers(&self) -> &[ProtocolCallerCarrier] {
         &[]
     }
     /// D_REFUSAL_ENVELOPE: whether the plane renders every refusal on `route` in its protocol, those
