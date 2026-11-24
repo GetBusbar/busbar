@@ -159,10 +159,24 @@ async fn attach_is_idempotent() {
     let first = s.attach("h1", "pools", json::json!("last")).await;
     assert_eq!(first.status().as_u16(), 200, "{:?}", first.text().await);
     let attached = s.attachments("h1").await;
-    assert_eq!(
-        attached,
-        json::json!([{"target": "pools", "instance": null, "position": 0}])
-    );
+    // Diagnostic: where the running configuration holds the list the attach wrote, so a read-back
+    // that misses it names what it should have read.
+    let expected = json::json!([{"target": "pools", "instance": null, "position": 0}]);
+    if attached != expected {
+        let config = s.get("/config").send().await.unwrap().text().await.unwrap();
+        let plane = s
+            .get("/kinds/llm/instances/llm")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        panic!(
+            "the attach wrote /pools/hooks but h1 reads back {attached} (expected {expected})\n  \
+             GET /config: {config}\n  GET /kinds/llm/instances/llm: {plane}"
+        );
+    }
     let before = s.get("/hooks").send().await.unwrap().headers()["etag"]
         .to_str()
         .unwrap()
