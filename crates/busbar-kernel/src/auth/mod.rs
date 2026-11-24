@@ -2474,12 +2474,6 @@ async fn auth_middleware_held(
         {
             req.extensions_mut().insert(AdminWhoSlot(who));
         }
-        // SEC-01 LOCK 2: what the admin door was presented is Busbar's own credential (an admin key,
-        // an admin token, a session): passthrough never relays it.
-        consumed.caller = consumed
-            .caller
-            .take()
-            .map(CallerCredential::accepted_as_own);
         strike_named(&mut req, &mut consumed, || strips.lines());
         req.extensions_mut().insert(consumed);
 
@@ -2664,14 +2658,14 @@ async fn auth_middleware_held(
         } => signed_authority.clone(),
         _ => None,
     };
-    // SEC-01 LOCK 2: a credential a Busbar verifier accepted as Busbar's own (a virtual key, a
-    // delegated token, a spent ticket, a signed key) is marked so before it is handed on, so the far
-    // end refuses to relay it by passthrough; one Busbar did not verify as its own stays the caller's.
-    if inbound.inner.signed || accepted_as_busbar_own(&verdict, consumed.ticket.is_some()) {
+    // SEC-01 LOCK 2 (fail closed): only a credential no Busbar verifier accepted as Busbar's own (no
+    // virtual key, delegated token, spent ticket or signed key) is marked foreign, the only kind the
+    // far end relays by passthrough; any other stays unmarked and is never relayed.
+    if !inbound.inner.signed && !accepted_as_busbar_own(&verdict, consumed.ticket.is_some()) {
         consumed.caller = consumed
             .caller
             .take()
-            .map(CallerCredential::accepted_as_own);
+            .map(CallerCredential::foreign_to_busbar);
     }
     let resolved = match resolve_identity_from_bindings(&app.role_bindings, verdict) {
         Ok(admitted) if inbound.claim_replay().await => Ok(admitted),

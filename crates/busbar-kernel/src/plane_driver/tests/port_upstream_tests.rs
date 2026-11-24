@@ -1786,9 +1786,12 @@ mod caller_rig {
     pub(super) fn route() -> UnitRoute {
         UnitRoute {
             member_set: POOL.into(),
-            caller_credential: Some(crate::auth::CallerCredential::adopted(
-                busbar_contract::Secret::new(b"caller-key".to_vec()),
-            )),
+            caller_credential: Some(
+                crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
+                    b"caller-key".to_vec(),
+                ))
+                .foreign_to_busbar(),
+            ),
             ..UnitRoute::default()
         }
     }
