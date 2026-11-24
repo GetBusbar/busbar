@@ -646,3 +646,28 @@ impl SlotTable {
         }
     }
 }
+
+impl SlotTable {
+    /// PLUGIN-FAULT-POLICY v3 N7: the remaining cooldown, at Unix second `now`, of the open instances of `kind`
+    /// (the longest of them, whole seconds; 0 once a probe may enter); None when none is open or probing. A
+    /// stopped instance has none: it does not recover by itself. Cold: read when a refusal is built.
+    pub fn open_cooldown(&self, kind: KindCode, now: u64) -> Option<u64> {
+        let next = self.cold.lock().unwrap_or_else(PoisonError::into_inner).1;
+        (0..next)
+            .filter_map(|slot| {
+                let e = self.entry(slot)?;
+                let (cell, rec, breaker) = (
+                    e.cell.load_full()?,
+                    e.record.load_full()?,
+                    e.breaker.load_full()?,
+                );
+                let open = matches!(
+                    cell.state(cell.epoch()),
+                    Some(SlotCell::OPEN | SlotCell::PROBE)
+                );
+                (rec.kind == kind && open)
+                    .then(|| breaker.cell.cooldown_until().saturating_sub(now))
+            })
+            .max()
+    }
+}
