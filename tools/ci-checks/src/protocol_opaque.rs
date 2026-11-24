@@ -114,14 +114,14 @@ fn chain(expr: &Expr, out: &mut Vec<String>) {
 
 /// Whether `expr` holds one provider protocol word.
 pub(crate) fn is_word(expr: &Expr, names: &ProtocolNames) -> bool {
-    let mut names = Vec::new();
-    chain(expr, &mut names);
-    let Some(last) = names.last() else {
+    let mut chained = Vec::new();
+    chain(expr, &mut chained);
+    let Some(last) = chained.last() else {
         return false;
     };
     names.words.contains(last.as_str())
         || (last == "protocol"
-            && names[..names.len() - 1]
+            && chained[..chained.len() - 1]
                 .iter()
                 .any(|n| PROVIDER_BASES.contains(&n.as_str())))
 }
