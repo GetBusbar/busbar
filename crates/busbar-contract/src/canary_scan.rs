@@ -53,6 +53,14 @@
 //! part-way (a pending future, a shared owner not yet dropped) calls [`WipeProof::assert_held`]
 //! there: the canary must still be found, so the later "absent" is the drop at the end, not an
 //! early free.
+//!
+//! The process-memory canary scan ([`Canary`], [`Scan`], [`LEN`]) is defined here too, moved out
+//! of the old plugin interface folder `abi/`, whose `abi::sdk::test_support::canary` path only
+//! re-exports it until `abi/` is deleted.
+
+mod canary;
+
+pub use canary::{Canary, Scan, LEN};
 
 use crate::secure::{SecureString, SecureVec};
 use std::collections::hash_map::RandomState;
