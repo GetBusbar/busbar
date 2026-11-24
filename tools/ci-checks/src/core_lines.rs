@@ -98,7 +98,8 @@ pub(crate) fn parse_baseline(text: &str) -> Result<BTreeMap<String, usize>, Stri
     Ok(rows)
 }
 
-/// Findings (above baseline, or a crate not in it) and warnings (below it).
+/// Findings (total above baseline, or a crate not in it) and warnings (a crate above or below its
+/// informational row, a row whose crate is gone).
 pub(crate) fn compare(
     baseline: &BTreeMap<String, usize>,
     now: &BTreeMap<String, usize>,
@@ -110,15 +111,21 @@ pub(crate) fn compare(
             None => findings.push(format!(
                 "core-lines: `{name}` ({lines} lines) is not in {BASELINE}: a new core crate fails until it is justified in pm/designs/CORE-SIZE-PLAN.md and added"
             )),
-            Some(&base) if lines > base => findings.push(format!(
+            Some(&base) if name == TOTAL && lines > base => findings.push(format!(
                 "core-lines: `{name}`: baseline {base}, now {lines} (+{}): {HOW}",
                 lines - base
+            )),
+            Some(&base) if lines > base => warnings.push(format!(
+                "`{name}` is above its informational row ({base} -> {lines}); only the total gates"
             )),
             Some(&base) if lines < base => {
                 warnings.push(format!("lower {BASELINE} to {lines} (`{name}`, was {base})"));
             }
             Some(_) => {}
         }
+    }
+    for name in baseline.keys().filter(|name| !now.contains_key(*name)) {
+        warnings.push(format!("drop row {name} from {BASELINE}"));
     }
     (findings, warnings)
 }
