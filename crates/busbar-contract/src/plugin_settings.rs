@@ -164,7 +164,7 @@ impl Settings {
         let mut held = ResolvedSettings(self.0.clone());
         canonicalize_settings(&mut held.0 .0, rules.sources)?;
         let paths = [rules.secrets, rules.references].concat();
-        if let Some(at) = fields::undeclared_reference(&held.0 .0, &paths) {
+        if let Some(at) = fields::undeclared_settings_reference(&held.0 .0, &paths) {
             return Err(fields::undeclared_refusal(
                 &format!("settings.{at}"),
                 rules.owner,
@@ -324,7 +324,7 @@ impl Settings {
     ) -> Result<Option<String>, String> {
         let mut tree = self.0.clone();
         canonicalize_settings(&mut tree.0, sources)?;
-        Ok(crate::secret_fields::undeclared_reference(
+        Ok(crate::secret_fields::undeclared_settings_reference(
             &tree.0, declared,
         ))
     }
@@ -410,7 +410,8 @@ impl ResolvedSettings {
         let prefix = "settings";
         let mut settings = self.0.clone();
         canonicalize_settings(&mut settings.0, sources)?;
-        if let Some(at) = crate::secret_fields::undeclared_reference(&settings.0, declared) {
+        if let Some(at) = crate::secret_fields::undeclared_settings_reference(&settings.0, declared)
+        {
             return Err(crate::secret_fields::undeclared_refusal(
                 &format!("{field_base}.{at}"),
                 owner,
