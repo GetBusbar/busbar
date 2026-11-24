@@ -829,3 +829,59 @@ async fn a_node_learns_another_nodes_targets_from_the_cold_path() {
         "the credential opened on the other node"
     );
 }
+
+/// Design point 5: the cold path's refresh judges every held target's subject; one that no longer stands loses
+/// its targets with no callback and no delivery attempt, one DELETE row each; a standing subject's target stays.
+#[tokio::test]
+async fn a_refresh_removes_the_targets_of_a_subject_that_no_longer_stands_and_keeps_the_rest() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-sweep", 1);
+    let gone = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-a"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    assert_eq!(table.live(), 1);
+    revoked.store(true, Ordering::SeqCst);
+    let before = rows.actions().len();
+    assert_eq!(q.refresh_targets(&who).await.unwrap(), 0);
+    assert_eq!(table.live(), 0, "removed by the refresh alone");
+    assert_eq!(
+        table.admit(&held_push(&gone, "task-a", b"{}")),
+        Err(Refusal::Unknown),
+        "refused as unknown before any delivery attempt"
+    );
+    let removed = rows.actions()[before..]
+        .iter()
+        .filter(|action| *action == "plane_push_target_removed")
+        .count();
+    assert_eq!(removed, 1, "one DELETE row per target: {:?}", rows.actions());
+    // The durable row is gone too: a later refresh does not bring it back.
+    assert_eq!(q.refresh_targets(&who).await.unwrap(), 0);
+
+    revoked.store(false, Ordering::SeqCst);
+    let kept = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-b"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    assert_eq!(q.refresh_targets(&who).await.unwrap(), 1);
+    assert_eq!(
+        table.admit(&held_push(&kept, "task-b", b"{}")),
+        Ok(()),
+        "a standing subject's target stays"
+    );
+}
