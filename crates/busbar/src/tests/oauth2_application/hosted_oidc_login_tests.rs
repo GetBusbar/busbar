@@ -17,7 +17,8 @@
 //! (S256), core's state and core's nonce; the plugin's sealed STATE comes back to it at the
 //! callback (the verifier the token endpoint receives hashes to the challenge of the begin); the
 //! verified subject gets its key page; an `id_token` bound to another nonce is refused with no key;
-//! a provider outage is the provider-unavailable page with the provider's own delay.
+//! a provider outage is the provider-unavailable page with the provider's own delay; and a
+//! document 1.5.5 accepted, upgraded by the boot's own step 1, boots whole and signs in.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -267,25 +268,31 @@ struct Hosted {
     _served: crate::distribution::rig::native_admin::ServedAdmin,
 }
 
-async fn serve_hosted(idp: &MockIdp) -> Hosted {
-    serve_hosted_with(idp, |_, _| {}).await
+/// What a hosted deployment's document names, staged before the document is written: the actual
+/// Store and the pinned OIDC image (a signed archive) in one plugin directory, the fixture
+/// publisher's trust of both, the bound operator credential, the signing key and the client
+/// secret files, and the two loopback listeners.
+struct Staged {
+    store_module: String,
+    directory: std::path::PathBuf,
+    store_settings: busbar_contract::json::Value,
+    /// The OIDC image's module word.
+    oidc_module: String,
+    trusted: busbar_kernel::config::PluginsCfg,
+    /// The operator credential's provider word, bound by the start stage.
+    operator: &'static str,
+    operator_token: std::path::PathBuf,
+    signing_key: std::path::PathBuf,
+    client_secret: std::path::PathBuf,
+    listen: String,
+    admin_listen: String,
+    /// The data listener's origin, the deployment's `public_url`.
+    base: String,
 }
 
-/// What a test may rewrite in the deployment document before it boots: the OIDC image's module
-/// word, and the file the client secret is read from.
-struct Rewrite<'a> {
-    module: &'a str,
-    client_secret: &'a std::path::Path,
-}
-
-/// [`serve_hosted`], with `edit` amending the document before it boots.
-async fn serve_hosted_with(
-    idp: &MockIdp,
-    edit: impl FnOnce(&mut busbar_contract::json::Value, &Rewrite<'_>),
-) -> Hosted {
+fn stage(tag: &str) -> Staged {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let (store_module, directory, store_settings) =
-        crate::distribution::rig::actual_store("oauth-hosted-oidc");
+    let (store_module, directory, store_settings) = crate::distribution::rig::actual_store(tag);
     crate::dist_root_install::install();
     let oidc = super::plugins::token_verifier_cdylib_path()
         .expect("build the pinned auth-oidc product cdylib before running OAuth application tests");
@@ -299,31 +306,64 @@ async fn serve_hosted_with(
     );
     std::fs::write(directory.join("auth-product.tar.gz"), archive)
         .expect("stage the actual auth archive");
-    let trusted = || super::plugins::trusted_config(&directory);
-    let operator = crate::distribution::rig::native_admin::bind_operator(&trusted());
+    let trusted = super::plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&trusted);
     let operator_token = directory.join("operator-token");
     std::fs::write(&operator_token, super::NATIVE_OPERATOR).expect("write the operator input");
     let signing_key = directory.join("signing-key");
     std::fs::write(&signing_key, hex::encode([0x47u8; 32])).expect("write the signing input");
     let client_secret = directory.join("oidc-client-secret");
     std::fs::write(&client_secret, CLIENT_SECRET).expect("write the client secret input");
-
     let (listen, admin_listen) = (super::loopback_address(), super::loopback_address());
     let base = format!("http://{listen}");
+    Staged {
+        store_module,
+        directory,
+        store_settings,
+        oidc_module,
+        trusted,
+        operator,
+        operator_token,
+        signing_key,
+        client_secret,
+        listen,
+        admin_listen,
+        base,
+    }
+}
+
+/// Boot `document` whole over `staged`'s plugins, at the listeners it configures, as the binary
+/// boots it (`native_admin`).
+async fn boot(staged: &Staged, document: busbar_contract::json::Value) -> Hosted {
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(document, staged.trusted.clone())
+            .at_configured_binds(),
+    )
+    .await;
+    let served = prepared.serve(app).await;
+    Hosted {
+        base: staged.base.clone(),
+        _served: served,
+    }
+}
+
+async fn serve_hosted(idp: &MockIdp) -> Hosted {
+    let staged = stage("oauth-hosted-oidc");
     let issuer = &idp.issuer;
+    let operator = staged.operator;
     let mut document = json!({
-        "listen": listen,
-        "admin_listen": admin_listen,
-        "public_url": base,
+        "listen": staged.listen,
+        "admin_listen": staged.admin_listen,
+        "public_url": staged.base,
         "providers": {},
-        "store": { "module": store_module, "settings": store_settings },
-        "plugins": super::plugins::config_document(&trusted()),
+        "store": { "module": staged.store_module, "settings": staged.store_settings },
+        "plugins": super::plugins::config_document(&staged.trusted),
         "advanced": {},
         "outbound": { "block_private_addresses": false },
         "auth": {
             "chain": ["keys"],
             "admin_auth": [operator],
-            "signing_key": { "file": signing_key },
+            "signing_key": { "file": staged.signing_key },
             "key_ttl": "1h",
             "role_bindings": {},
         },
@@ -337,13 +377,13 @@ async fn serve_hosted_with(
     // The OIDC image with its `browser_login` block: the client secret is a file reference core
     // binds, and the provider's TLS is trusted through the OAuth suites' test CA.
     document["identity-providers"][METHOD] = json!({
-        "module": oidc_module,
+        "module": staged.oidc_module,
         "browser_login": {},
         "settings": {
             "issuer": issuer,
             "audience": CLIENT_ID,
             "client_id": CLIENT_ID,
-            "client_secret": { "file": client_secret },
+            "client_secret": { "file": staged.client_secret },
             "authorization_endpoint": format!("{issuer}/authorize"),
             "token_endpoint": format!("{issuer}/token"),
             "jwks_url": format!("{issuer}/jwks"),
@@ -352,25 +392,9 @@ async fn serve_hosted_with(
     });
     document["identity-providers"][operator] = json!({
         "module": operator,
-        "settings": { "sha256": super::plugins::operator_sha256_of(&operator_token) },
+        "settings": { "sha256": super::plugins::operator_sha256_of(&staged.operator_token) },
     });
-    edit(
-        &mut document,
-        &Rewrite {
-            module: &oidc_module,
-            client_secret: &client_secret,
-        },
-    );
-    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
-        crate::distribution::rig::native_admin::AdminServing::new(document, trusted())
-            .at_configured_binds(),
-    )
-    .await;
-    let served = prepared.serve(app).await;
-    Hosted {
-        base,
-        _served: served,
-    }
+    boot(&staged, document).await
 }
 
 /// The `name=value` of the login cookie a response sets, as the browser sends it back.
@@ -636,80 +660,173 @@ async fn oidc_image_signs_in_through_the_hosted_login() {
     );
 }
 
-/// The hosted-login part of a 1.5.5 deployment over the OIDC image (module `module`) at `base`,
-/// as 1.5.5 wrote it: the top-level `public_url:` 1.5.5 required beside a `browser_login` and built
-/// the provider's redirect from, and the login client under `browser_login`, planned by the 1.5.5
-/// upgrade the boot runs (`busbar_migrate::plan`). The planned document, as JSON.
-fn migrated_1_5_5(
-    base: &str,
-    issuer: &str,
-    module: &str,
-    client_secret: &std::path::Path,
-) -> busbar_contract::json::Value {
-    let directory = super::plugins::scratch("oauth-hosted-oidc-1-5-5");
-    std::fs::write(directory.join("providers.yaml"), "{}\n").expect("the 1.5.5 catalog");
-    let config = directory.join("config.yaml");
-    let source = format!(
-        "listen: \"127.0.0.1:8080\"\n\
-         public_url: \"{base}\"\n\
-         identity-providers:\n  \
-           {METHOD}:\n    \
-             module: {module}\n    \
-             settings: {{ issuer: \"{issuer}\", audience: {CLIENT_ID}, authorization_endpoint: \"{issuer}/authorize\", token_endpoint: \"{issuer}/token\", jwks_url: \"{issuer}/jwks\" }}\n    \
-             browser_login: {{ client_id: {CLIENT_ID}, client_secret: {{ file: \"{}\" }} }}\n\
-         auth:\n  \
-           chain: [keys]\n\
-         store: {{ module: memory }}\n",
-        client_secret.display()
-    );
-    std::fs::write(&config, source).expect("the 1.5.5 config.yaml");
-    fn accept(_: &str, _: Option<&str>) -> Result<(), String> {
-        Ok(())
-    }
-    let facts = busbar_migrate::Facts::of_process(Vec::new(), Vec::new(), "BUSBAR_PROVIDERS");
-    let planned = busbar_migrate::plan(&busbar_migrate::Inputs::new(&config, &facts, &accept))
-        .unwrap_or_else(|refusal| panic!("the 1.5.5 hosted login upgrades: {refusal}"));
-    busbar_contract::yaml::from_str::<busbar_contract::json::Value>(planned.planned())
-        .expect("the planned document parses")
+/// v1.5.5's config grammar and boot rules, vendored beside the migrator's corpus tests: what 1.5.5
+/// accepted of a document.
+#[path = "../../../../busbar-migrate/tests/v155/mod.rs"]
+mod v155;
+
+/// 1.5.5's built-in operator credential module (`ADMIN_TOKENS_MODULE`), the one module 1.5.5 took
+/// a `token:` on.
+const ADMIN_TOKENS_1_5_5: &str = "admin-tokens";
+
+/// A YAML scalar holding `text` exactly: its JSON string, which YAML reads as the same
+/// double-quoted scalar (a PEM's line breaks included).
+fn scalar(text: &str) -> String {
+    json!(text).to_string()
 }
 
-/// FINISH-g4 round 4 (3): an upgraded 1.5.5 hosted-login deployment boots and signs in. The
-/// upgrade carries 1.5.5's top-level `public_url:` as written (1.6.0 reads the same key), keeps
-/// the `browser_login` block (MIGRATOR-AT-BOOT, P155-04) and moves the login client into the
-/// provider's settings; the deployment boots with that provider and that `public_url`, and the
-/// provider's sign-in issues the key.
+/// [`scalar`] of a path.
+fn path_scalar(path: &std::path::Path) -> String {
+    scalar(&path.display().to_string())
+}
+
+/// The config.yaml of a 1.5.5 hosted-login deployment over the OIDC image, at `staged`'s listeners
+/// and files, its provider the mock at `issuer`, written only with keys 1.5.5 read
+/// ([`v155::refusals`] holds it to that): the top-level `public_url:` 1.5.5 required beside a
+/// `browser_login` and built the provider's redirect from; the login client under
+/// `browser_login` (1.5.5's `BrowserLoginCfg`); the provider's endpoints and its TLS trust
+/// (`ca_cert_pem`) in the settings 1.5.5's OIDC plugin read (busbar-auth-oidc v1.0.6
+/// `OidcConfig`); the operator token as 1.5.5's `token:` reference; the self-serve group the
+/// provider's role is bound to; the actual Store; and `plugins.enabled`, which 1.5.5 required for
+/// a plugin Store and a plugin provider. `providers:` and `models:` are empty: 1.5.5 required both.
+fn source_1_5_5(staged: &Staged, issuer: &str) -> String {
+    let operator = scalar(staged.operator);
+    format!(
+        "listen: {listen}\n\
+         admin_listen: {admin_listen}\n\
+         public_url: {base}\n\
+         identity-providers:\n  \
+           {operator}: {{ module: {operator}, token: {{ file: {operator_token} }} }}\n  \
+           {METHOD}:\n    \
+             module: {module}\n    \
+             settings: {{ issuer: {issuer_scalar}, audience: {CLIENT_ID}, \
+                          authorization_endpoint: {authorize}, token_endpoint: {token}, \
+                          jwks_url: {jwks}, ca_cert_pem: {ca} }}\n    \
+             browser_login: {{ client_id: {CLIENT_ID}, client_secret: {{ file: {client_secret} }} }}\n\
+         auth:\n  \
+           chain: [keys]\n  \
+           admin_auth: [{operator}]\n  \
+           signing_key: {{ file: {signing_key} }}\n  \
+           key_ttl: 1h\n  \
+           role_bindings:\n    \
+             {METHOD}:\n      \
+               {ROLE}: {{ group: team }}\n\
+         groups:\n  \
+           team: {{}}\n\
+         providers: {{}}\n\
+         models: {{}}\n\
+         store: {{ module: {store_module}, settings: {store_settings} }}\n\
+         plugins: {{ enabled: true, dir: {dir} }}\n",
+        listen = scalar(&staged.listen),
+        admin_listen = scalar(&staged.admin_listen),
+        base = scalar(&staged.base),
+        operator_token = path_scalar(&staged.operator_token),
+        module = scalar(&staged.oidc_module),
+        issuer_scalar = scalar(issuer),
+        authorize = scalar(&format!("{issuer}/authorize")),
+        token = scalar(&format!("{issuer}/token")),
+        jwks = scalar(&format!("{issuer}/jwks")),
+        ca = scalar(super::tls_identity().1),
+        client_secret = path_scalar(&staged.client_secret),
+        signing_key = path_scalar(&staged.signing_key),
+        store_module = scalar(&staged.store_module),
+        store_settings = staged.store_settings,
+        dir = path_scalar(&staged.directory),
+    )
+}
+
+/// FINISH-g4 round 5: a 1.5.5 hosted-login deployment upgrades, boots and signs in. The document
+/// is one 1.5.5 accepted ([`source_1_5_5`], held to 1.5.5's grammar and boot rules); the boot's
+/// own step 1 plans it (`root::migrate::step1`: `busbar_migrate::plan` over the linked images'
+/// facts) and the document booted is the one the boot's write writes (the operator token's digest
+/// in place of its reference), whole, with only the test plumbing named below added. The
+/// upgrade carries 1.5.5's top-level `public_url:` as written, keeps the `browser_login` block
+/// (MIGRATOR-AT-BOOT, P155-04) and moves the login client into the provider's settings; the
+/// provider's sign-in then issues the key.
 #[tokio::test]
-async fn a_migrated_1_5_5_hosted_login_boots_and_signs_in() {
-    const CHILD: &str = "BUSBAR_HOSTED_OIDC_MIGRATED_CHILD_3C41";
-    const WITNESS: &str = "actual root case a_migrated_1_5_5_hosted_login_boots_and_signs_in \
+async fn a_1_5_5_hosted_login_document_upgrades_boots_whole_and_signs_in() {
+    const CHILD: &str = "BUSBAR_HOSTED_OIDC_1_5_5_DOCUMENT_CHILD_3C42";
+    const WITNESS: &str = "actual root case \
+                           a_1_5_5_hosted_login_document_upgrades_boots_whole_and_signs_in \
                            completed";
     isolated!(CHILD, WITNESS);
     let idp = serve_mock_idp();
-    let hosted = serve_hosted_with(&idp, |document, rewrite| {
-        let base = document["public_url"]
-            .as_str()
-            .expect("the deployment's public_url")
-            .to_owned();
-        let migrated = migrated_1_5_5(&base, &idp.issuer, rewrite.module, rewrite.client_secret);
-        assert_eq!(
-            migrated["public_url"].as_str(),
-            Some(base.as_str()),
-            "the upgrade carries 1.5.5's public_url as written"
-        );
-        let provider = &migrated["identity-providers"][METHOD];
-        assert_eq!(
-            provider["browser_login"],
-            json!({}),
-            "the browser_login block is kept, its client moved out"
-        );
-        assert_eq!(provider["settings"]["client_id"].as_str(), Some(CLIENT_ID));
-        let mut provider = provider.clone();
-        // The mock provider's TLS is the test CA's (test plumbing, not part of the 1.5.5 shape).
-        provider["settings"]["ca_cert_pem"] = json!(super::tls_identity().1);
-        document["public_url"] = migrated["public_url"].clone();
-        document["identity-providers"][METHOD] = provider;
-    })
-    .await;
+    let staged = stage("oauth-hosted-oidc-1-5-5");
+    assert_eq!(
+        staged.operator, ADMIN_TOKENS_1_5_5,
+        "the operator credential answers to 1.5.5's built-in word, so the 1.5.5 document names it \
+         as 1.5.5 did"
+    );
+
+    // The 1.5.5 document, and 1.5.5's judgement of it.
+    let source = source_1_5_5(&staged, &idp.issuer);
+    let refusals = v155::refusals(&source, &[staged.oidc_module.as_str()]);
+    let unparsed = refusals
+        .iter()
+        .any(|refusal| refusal.starts_with(v155::UNPARSED));
+    assert!(
+        refusals.is_empty(),
+        "1.5.5 accepts the 1.5.5 document (unparsed: {unparsed}):\n{}\n---\n{source}",
+        refusals.join("\n")
+    );
+
+    // The boot's own upgrade of it, as its write writes it.
+    let directory = super::plugins::scratch("oauth-hosted-oidc-1-5-5-config");
+    std::fs::write(directory.join("providers.yaml"), "{}\n").expect("the 1.5.5 catalog");
+    let config = directory.join("config.yaml");
+    std::fs::write(&config, &source).expect("the 1.5.5 config.yaml");
+    // No listener probe: the deployment binds its own listeners when it boots.
+    let no_probe = |_: &str| -> Result<Vec<String>, String> { Ok(Vec::new()) };
+    let plan = crate::root::migrate::step1(&config, false, false, &no_probe)
+        .unwrap_or_else(|refusal| panic!("the 1.5.5 hosted login upgrades: {refusal}"))
+        .expect("an unstamped 1.5.5 config is planned");
+    let written = plan
+        .planned_with_operator_digest()
+        .unwrap_or_else(|refusal| panic!("the 1.5.5 operator token resolves: {refusal}"))
+        .unwrap_or_else(|| plan.planned().to_owned());
+    let mut migrated: busbar_contract::json::Value =
+        busbar_contract::yaml::from_str(&written).expect("the upgraded document parses");
+    assert_eq!(
+        migrated["public_url"].as_str(),
+        Some(staged.base.as_str()),
+        "the upgrade carries 1.5.5's public_url as written:\n{written}"
+    );
+    assert_eq!(
+        migrated["identity-providers"][METHOD]["browser_login"],
+        json!({}),
+        "the browser_login block is kept, its client moved out:\n{written}"
+    );
+    assert_eq!(
+        migrated["identity-providers"][METHOD]["settings"]["client_id"].as_str(),
+        Some(CLIENT_ID),
+        "the login client is the provider's setting:\n{written}"
+    );
+    assert_eq!(
+        migrated["identity-providers"][METHOD]["settings"]["client_secret"],
+        json!({ "file": staged.client_secret }),
+        "the client secret moves as the reference 1.5.5 wrote:\n{written}"
+    );
+    assert_eq!(
+        migrated["identity-providers"][staged.operator]["settings"]["sha256"].as_str(),
+        Some(super::plugins::operator_sha256_of(&staged.operator_token).as_str()),
+        "the operator token is written as its digest:\n{written}"
+    );
+
+    // Test plumbing, added to the upgraded document only where 1.5.5 had no word for it:
+    // - `plugins`, replaced whole by the fixture publisher's trust of the staged archives
+    //   (`trust.publishers[].plugins` and `.keys`, `allow_untrusted`, the archives' `fetch` pins).
+    //   1.5.5's trust grammar (`publishers: [{name, public_key}]`, `allow_unsigned`,
+    //   `allow_third_party`) cannot say which plugins a publisher signs, and the upgrade refuses a
+    //   publisher without that scope, so the 1.5.5 document turns the subsystem on and names the
+    //   directory only.
+    // - `outbound.block_private_addresses: false`: the mock provider listens on loopback, and
+    //   1.5.5 had no `outbound:` block (its OIDC plugin dialed the provider itself).
+    migrated["plugins"] = super::plugins::config_document(&staged.trusted);
+    if migrated.get("outbound").is_none() {
+        migrated["outbound"] = json!({});
+    }
+    migrated["outbound"]["block_private_addresses"] = json!(false);
+    let hosted = boot(&staged, migrated).await;
 
     let signed_in = begin(&hosted, &idp).await;
     assert_eq!(
@@ -728,11 +845,11 @@ async fn a_migrated_1_5_5_hosted_login_boots_and_signs_in() {
     let page = response.text().await.expect("the key page's body");
     assert_eq!(
         status, 200,
-        "the migrated deployment signs the user in: {page}"
+        "the upgraded deployment signs the user in: {page}"
     );
     assert!(
         page.contains("You're in") && page.contains("id=\"key\""),
-        "the migrated deployment renders the key page: {page}"
+        "the upgraded deployment renders the key page: {page}"
     );
     let exchanged = idp
         .received("code-migrated")
