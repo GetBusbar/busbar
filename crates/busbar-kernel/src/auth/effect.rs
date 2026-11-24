@@ -209,12 +209,17 @@ impl Context {
             // later generation serves (a config effect queued behind a publication), it is
             // re-judged against that generation's authority: a revoked provider, credential,
             // binding or ceiling denies it before its effect, never after a committed receipt.
-            let door = if std::ptr::eq(generation.as_ref(), app) {
-                execution.door_for(generation)
+            // On the admitted generation itself an admin key must still stand: its revocation is a
+            // Store write that publishes no generation.
+            let judged = if std::ptr::eq(generation.as_ref(), app) {
+                execution.retained_door(generation)
             } else {
                 execution.current_door(generation, app)
-            }
-            .ok_or(TxnError::Forbidden)?;
+            };
+            let door = judged.map_err(|reason| {
+                record_refused(execution, generation, reason);
+                TxnError::Forbidden
+            })?;
             return Ok(Authority {
                 full_operator: full_operator(&door),
             });
@@ -272,6 +277,39 @@ impl Context {
             super::probe_admin_door(app, &legacy.method, &legacy.target, &legacy.headers, false);
         actor(&door) == legacy.actor.as_deref() && full_operator(&door)
     }
+}
+
+/// A native admission refused when it was re-judged before its effect is a security event: one
+/// `admin.forbidden` row, outcome `rejected`, naming the principal it was admitted as, the route
+/// (no query) and the reason class. No credential, header or token is written; the caller's 403
+/// is the generic forbidden answer.
+fn record_refused(
+    execution: &super::native_admin::ExecutionAdmission,
+    admitted: &App,
+    reason: super::native_admin::Revoked,
+) {
+    let Some((_, prepared)) = execution.native() else {
+        return;
+    };
+    let principal = execution
+        .door_for(admitted)
+        .as_ref()
+        .and_then(actor)
+        .map_or_else(|| prepared.identity().subject().to_owned(), str::to_owned);
+    let target = prepared.request().target();
+    let resource = target.split('?').next().unwrap_or(target).to_owned();
+    let reason = reason.as_str();
+    crate::audit_ring::AUDIT.record_row(crate::audit::auditlog::AuditRowInput {
+        action: "admin.forbidden".into(),
+        resource,
+        outcome: crate::audit_ring::OUTCOME_REJECTED.into(),
+        principal,
+        severity: "warning".into(),
+        message: format!("admitted effect refused on re-judge: {reason}"),
+        data: crate::audit_ring::AuditData::from_json(&format!(r#"{{"reason":"{reason}"}}"#))
+            .unwrap_or_default(),
+        ..Default::default()
+    });
 }
 
 /// Admission for a Store-only effect that cannot publish configuration. The snapshot pins

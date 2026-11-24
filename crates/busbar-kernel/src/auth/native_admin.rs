@@ -300,6 +300,43 @@ impl Pending {
     }
 }
 
+/// Whether two definitions of one provider differ in nothing but their admin ceiling.
+fn only_ceiling_moved(
+    before: &crate::config::IdentityProviderCfg,
+    after: &crate::config::IdentityProviderCfg,
+) -> bool {
+    let mut moved = before.clone();
+    moved.max_admin_scope.clone_from(&after.max_admin_scope);
+    moved == *after
+}
+
+/// Why an admitted native effect no longer stands when it is re-judged before its effect: the
+/// reason class its refusal is audited with. It names a kind of revocation, never a credential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Revoked {
+    /// The verifying position is no longer in `admin_chain`, no longer identifiable there, or its
+    /// identity-provider definition is gone.
+    ProviderRemoved,
+    /// The provider's verifier is configured otherwise than when it verified (a rotated, retired or
+    /// re-pointed credential).
+    CredentialRotated,
+    /// The admin key no longer stands with its `admin` grant.
+    KeyRevoked,
+    /// The bindings or ceiling no longer admit the original method and target.
+    BindingOrCeilingLowered,
+}
+
+impl Revoked {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::ProviderRemoved => "provider_removed",
+            Self::CredentialRotated => "credential_rotated",
+            Self::KeyRevoked => "key_revoked",
+            Self::BindingOrCeilingLowered => "binding_or_ceiling_lowered",
+        }
+    }
+}
+
 /// Retained by the actual execution owner through terminal effects. There is no public constructor
 /// or conversion back to pending, and cloning an Arc to this value does not mint execution rights.
 pub struct ExecutionAdmission {
@@ -340,32 +377,78 @@ impl ExecutionAdmission {
     /// there, and configures that provider exactly as `admitted` did (a rotated, retired or
     /// re-pointed verifier cannot vouch for an identity it did not verify); an admin key must
     /// still stand with its `admin` grant. The door is then derived from `current`'s bindings and
-    /// ceilings and must still admit the original request's method and target. `None`: refused.
-    pub(super) fn current_door(&self, admitted: &App, current: &App) -> Option<super::AdminDoor> {
-        let (_, prepared) = self.native()?;
+    /// ceilings and must still admit the original request's method and target. `Err`: refused,
+    /// with the class of revocation that refused it (audited, never a credential).
+    pub(super) fn current_door(
+        &self,
+        admitted: &App,
+        current: &App,
+    ) -> Result<super::AdminDoor, Revoked> {
+        // A legacy admission carries no native identity to stand on; `Context` never re-judges one.
+        let (_, prepared) = self.native().ok_or(Revoked::ProviderRemoved)?;
         let provider = prepared.provider();
         if !current.admin_chain.iter().any(|name| name == provider)
             || !current
                 .native_admin
                 .as_ref()
                 .is_some_and(|native| native.identifies_at(provider))
-            || admitted.identity_providers.get(provider) != current.identity_providers.get(provider)
         {
-            return None;
+            return Err(Revoked::ProviderRemoved);
         }
-        if let Some(core) = prepared.core_key() {
-            match core.standing_in(current, crate::store::now()) {
-                Ok(key) if key.admin.is_some() => {}
-                _ => return None,
+        match (
+            admitted.identity_providers.get(provider),
+            current.identity_providers.get(provider),
+        ) {
+            (before, after) if before == after => {}
+            (Some(_), None) => return Err(Revoked::ProviderRemoved),
+            // Only the ceiling differs: the verifier is the one that verified, its cap moved.
+            (Some(before), Some(after)) if only_ceiling_moved(before, after) => {
+                return Err(Revoked::BindingOrCeilingLowered)
             }
+            _ => return Err(Revoked::CredentialRotated),
         }
-        let door = self.door_for(current)?;
-        super::admin_door_admits(
+        self.key_stands(current)?;
+        self.admitting_door(current)
+    }
+
+    /// This admission's door on the generation it was admitted on, once it has waited (a config
+    /// effect queued behind a Store-only revocation publishes no generation): an admin key must
+    /// still stand with its `admin` grant, exactly as completion required. Anything else on that
+    /// generation is as admitted.
+    pub(super) fn retained_door(&self, admitted: &App) -> Result<super::AdminDoor, Revoked> {
+        self.key_stands(admitted)?;
+        self.door_for(admitted).ok_or(Revoked::ProviderRemoved)
+    }
+
+    /// An admin key admission's key, judged as it stands now under `app`: revoked, disabled,
+    /// expired, rotated, deleted or stripped of its `admin` grant refuses it.
+    fn key_stands(&self, app: &App) -> Result<(), Revoked> {
+        let Some((_, prepared)) = self.native() else {
+            return Ok(());
+        };
+        match prepared.core_key() {
+            None => Ok(()),
+            Some(core) => match core.standing_in(app, crate::store::now()) {
+                Ok(key) if key.admin.is_some() => Ok(()),
+                _ => Err(Revoked::KeyRevoked),
+            },
+        }
+    }
+
+    /// The door `app`'s bindings and ceilings give this admission, if it still admits the original
+    /// request's method and target.
+    fn admitting_door(&self, app: &App) -> Result<super::AdminDoor, Revoked> {
+        let (_, prepared) = self.native().ok_or(Revoked::ProviderRemoved)?;
+        let door = self.door_for(app).ok_or(Revoked::BindingOrCeilingLowered)?;
+        if super::admin_door_admits(
             &door,
             prepared.request().method(),
             prepared.request().target(),
-        )
-        .then_some(door)
+        ) {
+            Ok(door)
+        } else {
+            Err(Revoked::BindingOrCeilingLowered)
+        }
     }
 
     /// The original invocation this admission was completed for: its generation, request and
