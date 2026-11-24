@@ -922,6 +922,15 @@ impl Node {
             }
             native.journal_confirmed = true;
         }
+        // Whether a receipt can still arrive: a stopped, exited or invalidated notary delivers none
+        // (the shutdown drain's case), and then fees resolve as before, receipt or not.
+        let receipts_live = self.book.get().is_some_and(|book| {
+            book.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .head
+                .original_ready()
+                .is_some()
+        });
         // Transferred fee obligations resolve against their exact pinned owners, outside locks.
         let money_owner = {
             let mut guard = self
@@ -931,6 +940,19 @@ impl Node {
             let Some(native) = native_mut(&mut guard, class, key, call) else {
                 return false;
             };
+            // PERF-1b: the notary's original receipt is a join this entry cannot retire without,
+            // and nothing this sweep does produces it. Until it arrives the entry is left exactly
+            // as it is, before any awaited money work: a sweep then costs a lock per waiting entry,
+            // not a fee resolution per held entry. Its fee transfers resolve on the first sweep
+            // after the receipt, still after its journal confirmation and before its retirement.
+            let receipted = native
+                .staged
+                .as_ref()
+                .zip(native.original_receipt.as_ref())
+                .is_some_and(|(staged, receipt)| receipt.confirms(staged));
+            if receipts_live && !receipted {
+                return false;
+            }
             #[cfg(test)]
             if native.original_receipt.is_none() {
                 self.fees_resolved_unreceipted
