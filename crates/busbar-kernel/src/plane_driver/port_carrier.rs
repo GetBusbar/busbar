@@ -517,7 +517,7 @@ impl CarrierSession {
         hand_out(effects, &mut ran.client).await;
     }
 
-    /// The session loop of a held session (see the module docs), on the session's own task, lent no member:
+    /// The session loop of a held session (see the module docs), on the session's own thread of work, lent no member:
     /// an upstream exchange its plane opens is answered `P_ERROR` ([`Self::pump_with`]).
     ///
     /// # Errors

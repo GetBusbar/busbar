@@ -96,7 +96,7 @@ pub(crate) fn exec(command: &mut std::process::Command) -> std::io::Error {
 /// holds no instance while it waits.
 ///
 /// The child never outlives this process: it runs in a kill-on-close Job whose only handle this
-/// process holds (`child_job::run_tied`), so a supervisor that stops this PID, Task Manager or any
+/// process holds (`child_job::run_tied`), so a supervisor that stops this PID, the Windows process viewer or any
 /// TerminateProcess ends the child too, listeners and all. And this process does not leave before
 /// the child: while it waits, every console control event (Ctrl+C, Ctrl+Break, close, logoff,
 /// shutdown) is held by a listener here and never acted on, and the signal exit
