@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use busbar_contract::count::Count;
 use busbar_contract::persistence::{
-    BackendInfo, Call, ClockObservation, CommitKey, DatasetId, Page, PersistenceBackend, Scan,
+    BackendInfo, Call, ClockObservation, CommitKey, DatasetId, Decision, Page, PersistenceBackend,
+    Read, ReadResult, Scan,
 };
 use busbar_contract::records::correction::canonical_ledger;
 use busbar_contract::records::{LaneTokensDelta, MeteringDelta, UsageDelta, VirtualKey};
@@ -20,14 +21,17 @@ use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
 use super::*;
 use crate::cost::CostBasis;
 use crate::governance::batch::compact::Compactor;
+use crate::governance::batch::hydrate::{DeficitAt, Deficits};
 use crate::governance::state::ledger_adjust::{
     AdjustRefused, Adjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
 };
 use crate::governance::{cohort_lane, metering_bucket, BudgetEra, GovState};
 use crate::off_path::governance::correction_candidate::{
-    apply_correction_candidate, correction_targets, CorrectionOutcome, OTHER_INTENT,
+    apply_correction_candidate, correction_targets, plan_correction, CorrectionOutcome,
+    OTHER_INTENT,
 };
-use crate::off_path::governance::persistence::node_cells::node_cell_puts;
+use crate::off_path::governance::correction_rows::{repair_below_zero, Reading};
+use crate::off_path::governance::persistence::node_cells::{node_cell_puts, NODE_USAGE};
 use crate::persistence::boot_identity::BootIdentity;
 
 const KEY: &str = "vk_c2_widgets";
@@ -163,7 +167,7 @@ async fn batch(store: &CoreStore, node: u64, own: &mut BTreeMap<UsageCell, i128>
     let candidate = prepare(store, Vec::new(), write.mutations).expect("a candidate");
     let result = store.submit(candidate).await.expect("admitted").result;
     assert!(
-        matches!(decided(&result), Ok(Some(Commit::Applied))),
+        matches!(decided(&result), Ok(Some(Landed::Applied))),
         "the batch lands: {result:?}"
     );
     own.extend(write.totals);
@@ -360,6 +364,155 @@ async fn a_reused_operation_id_is_refused_with_another_intent_and_applies_once_w
     );
     assert_eq!(before, after, "nothing more written");
     assert_eq!(units_of(&reading(&store).await.plain, WIDGETS), units(1));
+}
+
+/// Designer 1 (E): a correction lives in the sibling family, never in the node's usage row that
+/// each flush rewrites as a blind absolute Put: after it, ten flushes of the same node and cell
+/// each leave the reader's total at usage + correction, the correction counted exactly once.
+#[tokio::test]
+async fn a_correction_survives_ten_flushes() {
+    let store = seeded().await;
+    let mut own = BTreeMap::new();
+    batch(&store, 1, &mut own, units(20)).await;
+    let debit = correct(&store, 1, OpId::from_parts(30, 1), &[(WIDGETS, units(-7))]).await;
+    assert!(applied(&debit), "{debit:?}");
+    let mut usage = units(20);
+    for flush in 1..=10i128 {
+        batch(&store, 1, &mut own, units(flush)).await;
+        usage += units(flush);
+        let cell = read_ledger_cell(&store, BUCKET, WINDOW)
+            .await
+            .expect("reads");
+        assert_eq!(
+            units_of(&cell.reading().expect("sums").plain, WIDGETS),
+            usage - units(7),
+            "flush {flush}: usage + the correction, once"
+        );
+        assert_eq!(
+            cell.usage.iter().map(|row| row.total).sum::<i128>(),
+            usage,
+            "flush {flush}: the usage rows hold the batch's totals alone"
+        );
+        assert_eq!(
+            cell.corrections.iter().map(|row| row.total).sum::<i128>(),
+            units(-7),
+            "flush {flush}: the correction row is untouched"
+        );
+    }
+}
+
+/// Designer 1 (C): two operators correct one cell at once through the real candidate. Both plan
+/// from the same read; the first lands, the second's commit conflicts (the correction partition
+/// moved) and its call re-plans from a fresh read and lands once. Each op id applies once, a retry
+/// of either applies nothing more, and the total is exact.
+#[tokio::test]
+async fn two_operators_correcting_one_cell_at_once_each_apply_once_and_the_sum_is_exact() {
+    let store = seeded().await;
+    store
+        .ledger()
+        .add_usage(BUCKET, WINDOW, &unit_delta(LANE, WIDGETS, units(10)))
+        .await
+        .expect("the frozen base");
+    let (first, second) = (OpId::from_parts(31, 1), OpId::from_parts(31, 2));
+    let (debit, credit) = (
+        delta(&[(WIDGETS, units(-3))]),
+        delta(&[(WIDGETS, units(2))]),
+    );
+    let targets = [(BUCKET.to_owned(), WINDOW)];
+    let one = NodeCorrectionCells::new(store.clone(), 8);
+    let two = NodeCorrectionCells::new(store.clone(), 9);
+    let planned_one = plan_correction(&one, first, &adjustment(&debit), &targets, None)
+        .await
+        .expect("reads")
+        .expect("plans");
+    let planned_two = plan_correction(&two, second, &adjustment(&credit), &targets, None)
+        .await
+        .expect("reads")
+        .expect("plans");
+    assert_eq!(
+        one.commit(&planned_one).await.expect("decided"),
+        Commit::Applied
+    );
+    assert_eq!(
+        two.commit(&planned_two).await.expect("decided"),
+        Commit::Conflict,
+        "the second operator planned on a read the first one moved"
+    );
+    let replanned = correct(&store, 9, second, &[(WIDGETS, units(2))]).await;
+    assert!(applied(&replanned), "re-planned and landed: {replanned:?}");
+    for (node, op, changes) in [
+        (8, first, [(WIDGETS, units(-3))]),
+        (9, second, [(WIDGETS, units(2))]),
+    ] {
+        let again = correct(&store, node, op, &changes).await;
+        assert!(
+            matches!(again, Ok(Ok(CorrectionOutcome::AlreadyApplied))),
+            "{again:?}"
+        );
+    }
+    let cell = read_ledger_cell(&store, BUCKET, WINDOW)
+        .await
+        .expect("reads");
+    assert_eq!(
+        units_of(&cell.reading().expect("sums").plain, WIDGETS),
+        units(10 - 3 + 2),
+        "each correction once"
+    );
+    assert_eq!(
+        cell.corrections.iter().map(|row| row.total).sum::<i128>(),
+        units(-3 + 2)
+    );
+}
+
+/// Designer point 5: THE ONE READER. No production source outside the reader (`correction_rows`),
+/// the row grammar (`node_cells`) and compaction (`compact`) reads the per-node usage or correction
+/// rows itself. RED until hydrate's facade reads through `read_ledger_cell`.
+#[test]
+fn the_per_node_ledger_rows_have_one_reader() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let allowed = [
+        "off_path/governance/correction_rows.rs",
+        "off_path/governance/correction_cells.rs",
+        "off_path/governance/persistence/node_cells.rs",
+        "governance/batch/compact.rs",
+    ];
+    let readers = ["read_bucket(", "family_rows", "NODE_CORRECTION"];
+    let mut found = Vec::new();
+    let mut pending = vec![root.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("a source directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name != "tests") {
+                    pending.push(path);
+                }
+                continue;
+            }
+            let relative = path
+                .strip_prefix(&root)
+                .expect("under src")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !relative.ends_with(".rs")
+                || relative.ends_with("_tests.rs")
+                || allowed.contains(&relative.as_str())
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("a source file");
+            // Only production code: stop at the file's test module.
+            let production = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
+            for reader in readers {
+                if production.contains(reader) {
+                    found.push(format!("{relative}: {reader}"));
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "a second reader of the per-node ledger rows: {found:?}"
+    );
 }
 
 // ---- frozen equivalence with today's path (designer point 3) ----
@@ -741,6 +894,18 @@ async fn refund_race() -> (Arc<CoreStore>, BTreeMap<UsageCell, i128>) {
     (store, own)
 }
 
+/// The aggregate widgets total of the bucket-window read below zero by `n` widgets.
+fn widget_deficit(n: i128) -> Deficits {
+    Deficits::from([(
+        DeficitAt::Usage {
+            dated: false,
+            lane: LANE.into(),
+            counter: Counter::Unit(WIDGETS.into()),
+        },
+        units(n),
+    )])
+}
+
 #[tokio::test]
 async fn the_refund_race_reads_zero_and_one_repair_row_settles_it() {
     let (store, mut own) = refund_race().await;
@@ -750,21 +915,11 @@ async fn the_refund_race_reads_zero_and_one_repair_row_settles_it() {
         0,
         "below zero reads as zero"
     );
-    assert_eq!(
-        read.deficits,
-        BTreeMap::from([(widget_cell(), units(5))]),
-        "the deficit beside it"
-    );
+    assert_eq!(read.deficits, widget_deficit(5), "the deficit beside it");
     let repairs = repair_below_zero(&store, 3, BUCKET, WINDOW)
         .await
         .expect("the repair lands");
-    assert_eq!(
-        repairs,
-        vec![Repair {
-            cell: widget_cell(),
-            deficit: units(5)
-        }]
-    );
+    assert_eq!(repairs, widget_deficit(5), "what this repair credited");
     let cell = read_ledger_cell(&store, BUCKET, WINDOW)
         .await
         .expect("reads");
@@ -779,7 +934,7 @@ async fn the_refund_race_reads_zero_and_one_repair_row_settles_it() {
         repair_below_zero(&store, 3, BUCKET, WINDOW)
             .await
             .expect("reads"),
-        Vec::new(),
+        Deficits::new(),
         "repaired once"
     );
     batch(&store, 2, &mut own, units(4)).await;
