@@ -1310,15 +1310,43 @@ impl GovState {
         now: u64,
     ) -> Vec<busbar_contract::hooks::BudgetBucketState> {
         let mut out = Vec::with_capacity(buckets.size_hint().0);
+        // The states of the budgets of a unit, one per (bucket, unit), go after every money row:
+        // the money rows stay one per bucket in the buckets' order, which is how
+        // `session_remaining` pairs a state with its bucket and how a reader finding a bucket's
+        // first state finds its money row.
+        let mut unit_rows = Vec::new();
         for bucket in buckets {
             let window = budget_window(bucket.window, now);
+            // Each unit a budget of this bucket caps, once: its tightest budget here, its count
+            // read as admission reads it ([`unit_used`]), what is left never below zero.
+            let mut counted = smallvec::SmallVec::<[(&'static str, Count, Count); 2]>::new();
             let spend = {
                 let map = self.budget.read(bucket.bucket_id);
-                match map.get(bucket.bucket_id) {
-                    Some(cell) if cell.window_start == window => {
-                        cell.spend(cost, true).and_then(Money::micros_i64)
+                let live = map
+                    .get(bucket.bucket_id)
+                    .filter(|cell| cell.window_start == window);
+                for (at, budget) in bucket.unit_budgets.iter().enumerate() {
+                    if bucket.unit_budgets[..at]
+                        .iter()
+                        .any(|earlier| earlier.unit == budget.unit)
+                    {
+                        continue;
                     }
-                    _ => Ok(0),
+                    let cap = bucket.unit_budgets[at..]
+                        .iter()
+                        .filter(|same| same.unit == budget.unit)
+                        .map(|same| same.cap)
+                        .min()
+                        .unwrap_or(budget.cap);
+                    let used = unit_used(live, budget.unit);
+                    let remaining = whole_count(cap)
+                        .checked_sub(used)
+                        .map_or(Count::ZERO, |left| left.max(Count::ZERO));
+                    counted.push((budget.unit, used, remaining));
+                }
+                match live {
+                    Some(cell) => cell.spend(cost, true).and_then(Money::micros_i64),
+                    None => Ok(0),
                 }
             };
 
@@ -1336,7 +1364,7 @@ impl GovState {
                 // unit costs nothing and is limited and budgeted by count alone).
                 Err(_) => (i64::MAX, bucket.budget_cap.map(|_| 0)),
             };
-            out.push(busbar_contract::hooks::BudgetBucketState {
+            let state = busbar_contract::hooks::BudgetBucketState {
                 bucket_id: bucket.bucket_id.to_string(),
                 budget_group: bucket.group_name.map(String::from),
                 pool: bucket.scope.map(|s| s.value.clone()),
@@ -1347,8 +1375,21 @@ impl GovState {
                 unit: None,
                 used: None,
                 remaining: None,
-            });
+            };
+            // A unit's state is its bucket's, with the bucket's spend and no money remaining: a
+            // budget of a unit caps a count, not money.
+            unit_rows.extend(counted.iter().map(|&(unit, used, remaining)| {
+                busbar_contract::hooks::BudgetBucketState {
+                    remaining_micros: None,
+                    unit: Some(String::from(unit)),
+                    used: Some(used),
+                    remaining: Some(remaining),
+                    ..state.clone()
+                }
+            }));
+            out.push(state);
         }
+        out.append(&mut unit_rows);
         out
     }
 
