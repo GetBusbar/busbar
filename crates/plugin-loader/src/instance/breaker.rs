@@ -176,12 +176,14 @@ impl SlotTable {
 
     /// Under the cold mutex: a call of the instance in `slot` (lease `epoch`, state `st`) was reported at its
     /// hard limit on watch word `word`. The instance opens (a cell out on a probe reopens a rung up); one
-    /// already open stays as it is. Either way the call is tended, so its return is seen.
+    /// already open stays as it is. Either way an instance's call is tended, so its return is seen. A slot the
+    /// image still owns (describe, check, open: `word` is None) is never tended: no instance exists to close, and
+    /// the registry's check when the entry returns is the one decision about its hang.
     pub(crate) fn hang_locked(
         &self,
         slot: u32,
         epoch: u32,
-        word: u32,
+        word: Option<u32>,
         cell: &SlotCell,
         rec: &SlotRecord,
         breaker: &PluginBreaker,
@@ -211,8 +213,10 @@ impl SlotTable {
             }
             break;
         }
-        let value = watch::word(word);
-        self.tend_locked(slot, epoch, (value != 0).then_some((word, value)), moved);
+        if let Some(word) = word {
+            let value = watch::word(word);
+            self.tend_locked(slot, epoch, (value != 0).then_some((word, value)), moved);
+        }
         if moved {
             self.moved(
                 rec,

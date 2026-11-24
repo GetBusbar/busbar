@@ -707,6 +707,8 @@ impl Registry {
             },
             &entry.ceilings,
         );
+        // PLUGIN-FAULT-POLICY v3: the image owns the lease until its open builds the instance (`SlotLease::adopt`).
+        lease.own_by_image();
         Ok(PreparedInstance {
             owner: Arc::clone(&self.reservation_owner),
             spec: OwnedSpec::new(spec),
@@ -2440,6 +2442,11 @@ struct SlotEntry {
     record: ArcSwapOption<SlotRecord>,
     breaker: ArcSwapOption<breaker::PluginBreaker>,
     epoch: AtomicU32,
+    /// The lease is still the image's (describe, check, open): no instance exists, so a hang of its entry is the
+    /// registry's to decide when the entry returns, and the watchdog never closes it. Set by
+    /// [`SlotLease::own_by_image`], cleared by [`SlotLease::adopt`] and by every new lease; read and written under
+    /// the cold mutex only.
+    image: AtomicBool,
 }
 
 impl SlotEntry {
@@ -2449,6 +2456,7 @@ impl SlotEntry {
             record: ArcSwapOption::empty(),
             breaker: ArcSwapOption::empty(),
             epoch: AtomicU32::new(0),
+            image: AtomicBool::new(false),
         }
     }
 }
@@ -2536,6 +2544,7 @@ impl SlotTable {
         let entry = &page[at % PAGE];
         let epoch = entry.epoch.load(Ordering::Relaxed).wrapping_add(1).max(1);
         entry.epoch.store(epoch, Ordering::Relaxed);
+        entry.image.store(false, Ordering::Relaxed);
         let cell = Arc::new(SlotCell::new(epoch, ceilings));
         let breaker = Arc::new(self.new_breaker(rec.kind, &rec.name));
         let rec = Arc::new(rec);
@@ -2616,7 +2625,9 @@ impl SlotTable {
             watch_word = holder.word,
             "plugin_hung: a plugin entry passed its watchdog hard limit on the named thread; the instance is open"
         );
-        self.hang_locked(slot, epoch, holder.word, &cell, &rec, &breaker);
+        // An image-owned slot's hang is not tended (the registry decides it when the entry returns).
+        let word = (!e.image.load(Ordering::Relaxed)).then_some(holder.word);
+        self.hang_locked(slot, epoch, word, &cell, &rec, &breaker);
     }
 
     /// The FAULT path (`driver::set_fault_sink`): the instance that holds `slot` now broke the interface contract
@@ -2702,6 +2713,38 @@ impl SlotLease {
 
     pub fn is_live(&self) -> bool {
         self.armed && self.cell.is_live(self.epoch)
+    }
+
+    /// The image owns this lease until an instance is built over it ([`SlotLease::adopt`]): a hang of one of its
+    /// entries is decided by the registry's check when the entry returns, never closed by the watchdog. Cold.
+    pub(crate) fn own_by_image(&self) {
+        let _cold = self
+            .table
+            .cold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(e) = self.table.entry(self.slot) {
+            if e.epoch.load(Ordering::Relaxed) == self.epoch {
+                e.image.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The image's open hands the lease to its instance: from now on a hang is the instance's (its returning
+    /// call closes it). Decided once under the table's mutex, so no hang falls between: answers whether the slot
+    /// is live at the hand-over (an image-owned hang left it open, and the open is refused). Cold.
+    pub(crate) fn adopt(&self) -> bool {
+        let _cold = self
+            .table
+            .cold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(e) = self.table.entry(self.slot) {
+            if e.epoch.load(Ordering::Relaxed) == self.epoch {
+                e.image.store(false, Ordering::Relaxed);
+            }
+        }
+        self.is_live()
     }
 
     /// Hands the lease to its next owner (Image chain → Instance); this one no longer releases the slot.
@@ -3426,6 +3469,8 @@ pub(crate) fn describe_with(
         },
         &crate::watchdog::describe_row(),
     );
+    // The describe entry is the image's: its hang is `describe.ceiling`, never closed by the watchdog.
+    lease.own_by_image();
     let mut buf = BufQueues::global().acquire(max_out);
     let status = entry::guard(lease.slot(), ENTRY_DESCRIBE, &mut buf, cross).ok_or_else(|| {
         named(Refusal::new(
