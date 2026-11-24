@@ -515,7 +515,17 @@ decide and does not post it. The operation stays with its old owner, unresolved,
 `list` with that `owner_node` and state `intent` or `landed_unknown`. The node also logs one
 error line (`recovery adoption held an operation of a permanently retired writer and did not
 post it`, with the operation id, origin node and origin writer) and increments the counter
-`busbar_recovery_adoption_held_total`.
+`busbar_recovery_adoption_held_total`. The gauge `busbar_recovery_adoption_held_operations` reads
+how many operations the node holds now. It is set at each boot or recovery replay and goes down as
+soon as an operator resolves one. Alert on the gauge: it stays above zero until the work is done.
+A held operation does not slow boot, block new traffic or hold back this node's journal trimming.
+
+When a not_landed decision posts an operation again, the post commits only if the receipt and
+the empty cell it relied on are still absent at that moment. This holds both for boot adoption and
+for an operator's verdict on an operation another node owns. If a write lands in between (a late
+apply by the old owner, or another node's post), nothing is posted. The operator's verdict fails
+with `409 recovery_conflict`, and boot adoption logs a warning and judges the operation again at
+the next replay.
 
 The alarm means a charge is waiting for an operator. Nothing has been billed twice, and nothing
 more is billed until someone resolves it. The node logs the hold and counts it again at each boot
@@ -529,6 +539,16 @@ or recovery replay until the operation is resolved. Treat any increase as work t
 3. Read the ledger cells the operation writes, as described above. If they hold its effect,
    resolve `landed`. That adopts the operation under this node, settles it and charges nothing
    more. `not_landed` is refused with `409 recovery_conflict` for the same reason the node held it.
+
+**The audit row records what may be unbilled.** A `landed` verdict on an operation whose receipt
+is absent and whose cells all hold rows may leave its usage unbilled, because the cells cannot
+show it was ever charged. For that verdict, the `recovery_resolve` audit row carries
+`data.possibly_unbilled`: the `operation_id`, its `kind` (`usage` or `metering`), and its counts
+exactly as the operation states them. For usage that is one entry per cell, with the `bucket`,
+the `window` and the `delta` (requests, billable requests, and units by class per lane). For
+metering it is each metering delta. Busbar records the counts and prices nothing. Finance can
+price them against the rate card that applied at the time and decide whether to bill them by
+hand. Other verdicts leave `data` empty.
 
 The listing shows `can_resolve: false` for every operation another node owns, including held ones.
 Resolving still works: resolving an operation another node owns adopts it, after the two
