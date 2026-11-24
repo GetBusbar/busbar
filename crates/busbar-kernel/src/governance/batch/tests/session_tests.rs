@@ -523,7 +523,7 @@ async fn a_cancel_that_bills_less_than_was_published_emits_the_signed_remainder(
     let r = rig().await;
     let capture = capture();
     publish_sessions(&capture);
-    let clamped = build::session_clamped_total();
+    let clamped = build::session_clamped_on_this_thread();
     let buckets = script(&r);
     let mut running = Vec::new();
     let mut end = Vec::new();
@@ -572,7 +572,7 @@ async fn a_cancel_that_bills_less_than_was_published_emits_the_signed_remainder(
         "today's metering"
     );
     assert_eq!(
-        build::session_clamped_total(),
+        build::session_clamped_on_this_thread(),
         clamped,
         "the remainder only returns what this session published: no clamp bites"
     );
@@ -1128,7 +1128,7 @@ async fn the_tails_of_a_session_sum_to_today_s_end_bill_for_every_random_report_
             let r = rig().await;
             let capture = capture();
             publish_sessions(&capture);
-            let clamped = build::session_clamped_total();
+            let clamped = build::session_clamped_on_this_thread();
             let buckets = drive(&r, kind, &reports, bill);
             let all: Vec<MoneyTail> = tails(capture.take())
                 .into_iter()
@@ -1153,7 +1153,7 @@ async fn the_tails_of_a_session_sum_to_today_s_end_bill_for_every_random_report_
                 "{what}: today's metering rows"
             );
             assert_eq!(
-                build::session_clamped_total(),
+                build::session_clamped_on_this_thread(),
                 clamped,
                 "{what}: no clamp bites"
             );

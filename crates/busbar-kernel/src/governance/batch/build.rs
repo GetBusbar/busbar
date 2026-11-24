@@ -463,9 +463,24 @@ pub fn session_clamped_total() -> u64 {
     SESSION_CLAMPED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The clamped returns counted on this thread (kernel tests only): a test reads its own, never
+    /// the process-wide count other tests running in parallel also move.
+    static SESSION_CLAMPED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The clamped returns counted on this thread ([`count_session_clamped`]; kernel tests only).
+#[cfg(test)]
+pub(crate) fn session_clamped_on_this_thread() -> u64 {
+    SESSION_CLAMPED_HERE.with(std::cell::Cell::get)
+}
+
 /// Count one clamped return ([`session_clamped_total`]).
 pub fn count_session_clamped() {
     SESSION_CLAMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    SESSION_CLAMPED_HERE.with(|here| here.set(here.get().wrapping_add(1)));
 }
 
 /// RULING 5, the unit side: the usage counts a unit's tail moves, per class, on each
