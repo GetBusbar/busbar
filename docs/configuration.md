@@ -2429,7 +2429,8 @@ every answer. With `false` there is no added wait.
 **What can be lost with `false`:** if the engine crashes (kill, power loss), audit lines still in a
 core's outbox can be lost even though their clients already received answers. That covers lines
 handed over since the last group commit, at most one flush interval (100 ms by default; for audit
-lines the flusher clamps the interval to 1 to 1,000 ms), and the refusal counts of that interval.
+lines the flusher clamps the interval to 1 to 1,000 ms) while the store commits, or one interval
+plus 2 seconds while it cannot (see below), and the refusal counts of that window.
 This setting does not decide how money is recorded. Spend and request counts follow
 `advanced.usage_flush_interval_ms` below in both modes. On a normal shutdown the flusher makes one
 last flush when shutdown begins.
@@ -2458,7 +2459,11 @@ to a slow store less often. Cost: a lower value means more writes to the store; 
 widens the loss window.
 
 **What can be lost:** on a crash (kill -9, power loss) up to this many milliseconds of accrued
-spend and request counts. A graceful shutdown flushes fully. The code refuses values above
+spend and request counts while the store commits. While it cannot commit, billable requests are
+refused only once the flusher has been unable to commit for 2 seconds, so a crash during such a
+stall can lose up to this interval plus 2 seconds of answered requests' spend, request counts and
+audit lines, and those of requests admitted before the refusal began that finish after
+it. A graceful shutdown flushes fully. The code refuses values above
 946,080,000,000 ms (30 years). The shortest interval is 1 ms: the writer waits on the runtime's
 timer, which has a resolution of one millisecond, and a wait of `0` would make the writer loop with
 no pause. A configured `0` is therefore converted to 1, with one warning line (`BUSBAR-3117`) at boot
