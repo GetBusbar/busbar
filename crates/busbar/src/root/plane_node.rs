@@ -1937,13 +1937,7 @@ impl Sealing {
         if let Some(gov) = hints.as_ref().and_then(std::sync::Weak::upgrade) {
             if gov.unit_checkpoints_enabled() {
                 if let Some(line) = run.carried().next() {
-                    if gov.note_unit_audit(unit, line.seq, line.hash).is_err() {
-                        tracing::debug!(
-                            unit,
-                            seq = line.seq,
-                            "unit audit hint missed; removal uses the cold journal lookup"
-                        );
-                    }
+                    gov.note_unit_audit(unit, line.seq, line.hash).ok();
                 }
             }
         }

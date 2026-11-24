@@ -262,7 +262,6 @@ operator-chosen and not listed.
 | `busbar_telemetry_request_cells` | gauge | `state` | none | Request telemetry store cells, by state (reserved or observed) |
 | `busbar_telemetry_request_reserved_bytes` | gauge | none | bytes | Bytes reserved by the request telemetry store |
 | `busbar_translations_total` | counter | `from`, `to` | none | Cross-protocol translations, by source and target protocol |
-| `busbar_unit_audit_misses_total` | counter | none | count |  |
 | `busbar_unit_checkpoints_terminal` | gauge | none | count | Finished governed units whose spend awaits settlement in the store (the admission gate's terminal backlog, capped at 20,000) (scrape-time) |
 | `busbar_unit_checkpoints_terminal_oldest_age_seconds` | gauge | none | seconds | Seconds since the oldest finished governed unit still awaiting settlement arrived, as of the last settlement pass (0 when none waits) (scrape-time) |
 | `busbar_unit_refusals_total` | counter | `reason`, `instance` | none | Units that did not complete, by closed reason and plane instance |
