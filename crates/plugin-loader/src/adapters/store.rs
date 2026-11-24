@@ -24,7 +24,7 @@ use busbar_plugin_abi::fail::refused::R_INVALID;
 use busbar_plugin_abi::fail::{CallError, FaultReason};
 use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::caller::{CallStack, Caller};
-use busbar_plugin_abi::host_side::driver::{block_for, Driver, Instance};
+use busbar_plugin_abi::host_side::driver::{block_for, note_size, Driver, Instance};
 use busbar_plugin_abi::host_side::needs::Needs;
 use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, HostOut};
 use busbar_plugin_abi::host_side::scrub::Scrub;
@@ -103,8 +103,9 @@ struct State<N: Needs> {
 
 /// HOT-3 B: one method's last request and answer lengths, so the next of each is lent a pooled block of the class
 /// that holds it (a store scan or a large read answers past 4 KiB every time; without this every such answer
-/// grew its block from 4 KiB, a zeroed allocation, a copy and a wipe, and the grown block was freed). Relaxed:
-/// a size from a concurrent call is as good a guess as this one's, and a wrong guess costs one grow.
+/// grew its block from 4 KiB, a zeroed allocation, a copy and a wipe, and the grown block was freed). Written only when
+/// the class changes (`note_size`), so a steady size is a read per call. Relaxed: a size from a concurrent call is
+/// as good a guess as this one's, and a wrong guess costs one grow (from the pool).
 #[derive(Default)]
 struct Sizes {
     request: AtomicUsize,
@@ -329,21 +330,22 @@ impl<N: Needs> Drop for State<N> {
 
 /// The request records of `op` in a pooled buffer growing up to the instance's `max_out` (§8.8 encoders), lent at
 /// the class that held this method's last request (`last`, HOT-3 B: a large commit or read is encoded without a
-/// grow); `last` is then this request's length.
+/// grow); `last` then records this request's length when its class changed (`note_size`).
 fn request_at(
     max_out: usize,
     op: &Op,
     seal: &(dyn KernelSeal + Send + Sync),
     last: &AtomicUsize,
 ) -> Result<HostOut, Full> {
-    let mut req = block_for(max_out, last.load(Ordering::Relaxed));
+    let seen = last.load(Ordering::Relaxed);
+    let mut req = block_for(max_out, seen);
     match op {
         Op::Read(r) => codec::encode_read(&mut req, r)?,
         Op::Scan(s) => codec::encode_scan(&mut req, s)?,
         Op::Commit(c, k) => codec::encode_candidate(&mut req, c, k, seal)?,
         Op::Clock(d) => codec::encode_dataset(&mut req, d)?,
     }
-    last.store(req.bytes().len(), Ordering::Relaxed);
+    note_size(last, seen, req.bytes().len());
     Ok(req)
 }
 
