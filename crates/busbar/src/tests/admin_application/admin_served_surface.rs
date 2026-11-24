@@ -396,7 +396,7 @@ fn run_children(var: &str, values: &[String], budget: std::time::Duration) -> Ve
             std::thread::park_timeout(std::time::Duration::from_millis(5));
         };
         if busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output) {
-            busbar_plugin_loader::test_host::needs_dropped_in_plugins("what its child needs");
+            crate::root::exit::needs_dropped_in_plugins("what its child needs");
         }
         assert!(
             output.lines().any(|l| l == format!("{DONE}{value}")),

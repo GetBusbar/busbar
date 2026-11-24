@@ -75,9 +75,7 @@ pub fn token_with_claims(sub: &str, roles: &[&str], aud: &str, extra: serde_json
 
 /// The separately built fixture image itself, for a harness that stages the auth image it is handed.
 pub fn cdylib_path() -> std::path::PathBuf {
-    busbar_plugin_loader::test_host::needs_dropped_in_plugins(
-        "BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB",
-    );
+    crate::root::exit::needs_dropped_in_plugins("BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB");
     let path = std::path::PathBuf::from(
         std::env::var_os("BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB").unwrap_or_else(|| {
             panic!("BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB is unset: it names the fixture verifier image (. scripts/test-libs.sh && test_libs); this test never skips")

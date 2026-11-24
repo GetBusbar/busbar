@@ -99,7 +99,7 @@ where
     crate::root::test_plugins::bind_operator();
     root::connector::install_io_reactor();
 
-    busbar_plugin_loader::test_host::needs_dropped_in_plugins("BUSBAR_NATIVE_LISTENER_FIXTURE");
+    crate::root::exit::needs_dropped_in_plugins("BUSBAR_NATIVE_LISTENER_FIXTURE");
     let directory = std::path::PathBuf::from(
         std::env::var_os("BUSBAR_NATIVE_LISTENER_FIXTURE")
             .expect("BUSBAR_NATIVE_LISTENER_FIXTURE names the runner's signed native fixture"),
