@@ -107,3 +107,46 @@ fn plugins_md_names_redirect_and_credential_sign_in() {
         );
     }
 }
+
+/// Review item 6 and design-review conditions (1), (5) and (7): the pages say what core checks and
+/// what the plugin checks (core the state, the plugin the nonce), that the browser is sent only to
+/// an origin the provider's settings name, that a redirect begin is limited per source, and that
+/// hosted login without `auth.signing_key` is refused.
+#[test]
+fn the_pages_state_who_checks_what_and_the_hosted_login_refusals() {
+    for (page, text) in [
+        ("CHANGELOG.md", CHANGELOG_MD),
+        ("docs/plugins.md", PLUGINS_MD),
+    ] {
+        let text = flat(text);
+        assert!(
+            !text.contains("creates the state and nonce, checks both"),
+            "{page} says core checks the nonce; the plugin checks it"
+        );
+        for needed in [
+            "checks the state before the plugin is called",
+            "the plugin checks the nonce",
+            "origin the provider's settings name",
+        ] {
+            assert!(text.contains(needed), "{page} does not say {needed:?}");
+        }
+    }
+    let row = CONFIGURATION_MD
+        .lines()
+        .find(|line| line.starts_with("| `browser_login` |"))
+        .expect("docs/configuration.md has the identity-providers `browser_login` row");
+    for needed in [
+        "refused without `auth.signing_key`",
+        "origin the provider's settings name",
+    ] {
+        assert!(
+            row.contains(needed),
+            "docs/configuration.md's `browser_login` row does not state {needed:?}: {row}"
+        );
+    }
+    let limits = flat(section(CONFIGURATION_MD, "### Login attempt limits"));
+    assert!(
+        limits.contains("redirect sign-in begins"),
+        "docs/configuration.md's login limits do not cover the redirect begin: {limits}"
+    );
+}
