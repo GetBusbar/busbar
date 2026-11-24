@@ -11,8 +11,8 @@ use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_contract::abi::host::conn::connector::{DIRECTION_OUTBOUND, EGRESS_DEFAULT};
 use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
+use busbar_contract::conn::codes::{DIRECTION_OUTBOUND, EGRESS_DEFAULT};
 use busbar_contract::conn::{
     ConnError, Conns, DeclaredConns, InstanceId, NeedId, NeedRefusal, OpenDesc, PollConns,
 };
@@ -158,7 +158,7 @@ fn need() -> ReadNeed {
             bytes: Vec::new(),
         },
         timeout_ms: 0,
-        keep_mode: busbar_contract::abi::host::conn::connector::KEEP_NAMED,
+        keep_mode: busbar_contract::conn::codes::KEEP_NAMED,
         keep_response_headers: Vec::new(),
         deny_response_headers: Vec::new(),
     }
@@ -1245,7 +1245,7 @@ mod declare_open_refusals {
 
     use std::sync::Mutex;
 
-    use busbar_contract::abi::host::conn::connector::{
+    use busbar_contract::conn::codes::{
         EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE, EGRESS_PROVIDER,
     };
     use busbar_contract::conn::Bytes;
@@ -2757,7 +2757,7 @@ async fn a_framed_operator_infrastructure_need_without_a_declared_target_is_refu
         .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
         .unwrap();
     let infrastructure = ReadNeed {
-        egress_class: busbar_contract::abi::host::conn::connector::EGRESS_OPERATOR_INFRASTRUCTURE,
+        egress_class: busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE,
         ..need()
     };
     // Served first as an ordinary need, then declared again as untargeted operator infrastructure.
@@ -2902,7 +2902,7 @@ mod anchor_seals {
     use std::sync::Mutex;
     use std::task::Waker;
 
-    use busbar_contract::abi::host::conn::connector::EGRESS_PROVIDER;
+    use busbar_contract::conn::codes::EGRESS_PROVIDER;
     use busbar_contract::conn::{Bytes, ConnId, NO_TICKET};
     use busbar_contract::crypto::testing::rcgen;
     use busbar_contract::crypto::testing::rcgen::PublicKeyData as _;
@@ -3820,7 +3820,7 @@ mod anchor_seals {
 mod the_deployments_one_guard {
     use super::*;
 
-    use busbar_contract::abi::host::conn::connector::EGRESS_LOOPBACK_ALLOWED;
+    use busbar_contract::conn::codes::EGRESS_LOOPBACK_ALLOWED;
     use busbar_contract::services::codes::{DEST_METADATA, DEST_NO_HOST};
     use busbar_kernel::config::Destinations;
 
@@ -3937,7 +3937,7 @@ mod native_exchange {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
-    use busbar_contract::abi::host::conn::connector::EGRESS_OPERATOR_INFRASTRUCTURE;
+    use busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE;
     use busbar_contract::conn::{ConnId, Ticket};
     use busbar_contract::crypto::testing::rcgen;
     use busbar_contract::crypto::testing::rcgen::PublicKeyData as _;

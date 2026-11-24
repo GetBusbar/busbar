@@ -46,7 +46,7 @@ impl SeatMemberSet {
         custody: &dyn busbar_contract::secret::SecretResolve,
     ) -> Result<Self, String> {
         use crate::upstreams::Upstreams;
-        use busbar_contract::abi::host::conn::connector::KEEP_ALL_EXCEPT_DENIED;
+        use busbar_contract::conn::codes::KEEP_ALL_EXCEPT_DENIED;
         let mut members = Vec::new();
         let mut walked = Vec::new();
         let mut routes = foldhash::HashMap::default();

@@ -154,7 +154,7 @@ async fn a_selector_on_an_anonymous_chain_is_lent_no_client_credential() {
 #[test]
 fn every_client_credential_field_is_one_the_specification_names() {
     crate::issuer::issuer_seam_tests::owner();
-    use busbar_contract::abi::host::conn::connector::NEVER_KEPT;
+    use busbar_contract::conn::codes::NEVER_KEPT;
     for field in crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS {
         assert!(
             NEVER_KEPT.contains(&field)
