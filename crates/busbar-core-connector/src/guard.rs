@@ -179,6 +179,15 @@ pub(crate) fn canonical(addr: IpAddr) -> IpAddr {
     }
 }
 
+/// The addresses no dial may name, in every class and under every reach: the unspecified address, the
+/// limited broadcast and multicast, in their IPv4 form and every mapped, compatible or NAT64 form.
+fn never_a_destination(addr: IpAddr) -> bool {
+    match canonical(addr) {
+        IpAddr::V4(v4) => v4.is_unspecified() || v4.is_broadcast() || v4.is_multicast(),
+        IpAddr::V6(v6) => v6.is_unspecified() || v6.is_multicast(),
+    }
+}
+
 /// THE ONE MAPPING every name the guard compares goes through, a target's and a configured
 pub(crate) fn norm(host: &str) -> Option<String> {
     judged_host(host).ok()
@@ -462,6 +471,9 @@ impl Guard {
             || listed(&m.blocked)
             || METADATA_HOSTS.contains(&name.as_str())
             || m.blocked.iter().any(|e| e.names(&name));
+        if never_a_destination(addr) {
+            return refuse(DEST_INTERNAL);
+        }
         let admitted =
             !denied && !link_local && reach && !strict && class != connector::EGRESS_OPEN_WEB;
         if admitted {
