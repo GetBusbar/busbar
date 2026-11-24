@@ -153,7 +153,7 @@ impl DialJudge for Judge {
         self.asked.lock().expect("asked").push(dest.to_owned());
         Some(
             dest.parse::<SocketAddr>()
-                .map_err(|_| busbar_contract::abi::host::service::DEST_UNRESOLVABLE),
+                .map_err(|_| busbar_contract::services::codes::service::DEST_UNRESOLVABLE),
         )
     }
 

@@ -5128,7 +5128,7 @@ async fn delegated_users_dispatch_with_their_own_auth_and_no_shared_fallback() {
 
 #[tokio::test]
 async fn delegated_prepared_exchange_is_secure_exact_once_and_has_no_shared_auth() {
-    use busbar_contract::abi::host::service::OUTBOUND_PREPARE;
+    use busbar_contract::services::codes::service::OUTBOUND_PREPARE;
     let mut r = rig(
         &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
         OnExhausted::Status503,

@@ -174,7 +174,7 @@ fn row(k: &[u8], v: &str) -> (String, String) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn records_read_the_instances_own_writes_and_claim_once() {
-    use busbar_contract::abi::host::service::{ABSENT, CLAIM_TAKEN, CLAIM_WON, FOUND};
+    use busbar_contract::services::codes::service::{ABSENT, CLAIM_TAKEN, CLAIM_WON, FOUND};
     let h = admitted().await;
     let c = caller("plane");
     assert_eq!(get(&h, &c, "tasks", "t/1").value, ABSENT);
@@ -301,7 +301,7 @@ async fn trust_host() -> Host {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configured_item_approval_is_bound_to_its_actual_digest() {
-    use busbar_contract::abi::host::service::{
+    use busbar_contract::services::codes::service::{
         DISTRUST_CHANGED, DISTRUST_NONE, DISTRUST_UNKNOWN_ITEM,
     };
     let h = trust_host().await;
@@ -329,7 +329,7 @@ async fn configured_item_approval_is_bound_to_its_actual_digest() {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn item_sightings_refuse_wrong_owners_and_invalid_evidence_without_changing_approval() {
-    use busbar_contract::abi::host::service::DISTRUST_NONE;
+    use busbar_contract::services::codes::service::DISTRUST_NONE;
     let h = trust_host().await;
     let c = caller("plane");
     assert_eq!(
@@ -366,7 +366,7 @@ async fn item_sightings_refuse_wrong_owners_and_invalid_evidence_without_changin
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trust_serves_item_less_answers_the_counterpartys_own_verdict() {
-    use busbar_contract::abi::host::service::{
+    use busbar_contract::services::codes::service::{
         DISTRUST_NONE, DISTRUST_NOT_APPROVED, DISTRUST_UNKNOWN, DISTRUST_UNKNOWN_ITEM,
     };
     use busbar_kernel::trust::{
@@ -434,7 +434,7 @@ async fn trust_serves_item_less_answers_the_counterpartys_own_verdict() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sightings_never_rewrite_the_actual_configured_item_approval() {
-    use busbar_contract::abi::host::service::{DISTRUST_NONE, DISTRUST_NOT_APPROVED};
+    use busbar_contract::services::codes::service::{DISTRUST_NONE, DISTRUST_NOT_APPROVED};
     let h = trust_host().await;
     let c = caller("plane");
     for evidence in ["one", "one", "two"] {
