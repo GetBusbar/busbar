@@ -10,6 +10,13 @@
 # is NOT a run result: only the XDIALECT lines of a real run say PASS or FAIL. A FAIL caused by a runner gap (the
 # PLUGIN-NEEDS rows of XD-5) is the harness's, not the plane's; it stays FAIL until the gap is closed.
 # Local verbs (ListTasks, the four push-config verbs) dial nothing: see local.tsv.
+# `unheld` (RULING XD-A2A-GRPC-REST (ii)), its own outcome, neither served nor refused: a task verb whose prerequisite
+# send this build refuses, because the build declares no carrier for the upstream's transport (its boot line
+# `outbound carriers (assigned by the build)`, read once by the harness). The harness asserts the prerequisite is
+# refused with this pair's own SendMessage row, then still SENDS the verb for a task id no send created and asserts
+# the row's refusal, the caller dialect's TaskNotFound (`{task}` is that id). Pinned at 12 cells (the four JSON callers'
+# GetTask/CancelTask/SubscribeToTask to grpc-v10); in a build that carries grpc the harness refuses the word, so these
+# rows run in full as served.
 caller	upstream	op	mode	case	expect	refusal	audit
 # jsonrpc-v03 -> jsonrpc-v03: RELAYED today (same binding and version, task ids rewritten)
 jsonrpc-v03	jsonrpc-v03	SendMessage	whole	send	served	-	-
@@ -35,12 +42,12 @@ jsonrpc-v03	http_json-v10	SendStreamingMessage	stream	stream	served	-	-
 jsonrpc-v03	http_json-v10	GetTask	whole	get	served	-	-
 jsonrpc-v03	http_json-v10	CancelTask	whole	cancel	served	-	-
 jsonrpc-v03	http_json-v10	SubscribeToTask	stream	subscribe	served	-	-
-# jsonrpc-v03 -> grpc-v10: this build ships no grpc carrier (owner ruling): core refuses the egress (busbar-kernel config_validate/schemes.rs:419 carrier_of_protocol: no transport declares grpc, UNCARRIED; plane_driver/port_egress.rs:1043 request_of builds no request for that carrier) with R_NO_ROUTE (busbar-kernel refusal.rs:68), nothing dialled, nothing billed; the send verbs read it (loop 40269 shard 152787). GetTask/CancelTask/SubscribeToTask stay served rows: their task can never be held (its send is refused) and a refused run names none, so this build answers them TaskNotFound, not the carrier refusal
+# jsonrpc-v03 -> grpc-v10: this build ships no grpc carrier (owner ruling, ENGINE-GREEN-DECIDES-3 (3a)): core refuses the egress (busbar-kernel config_validate/schemes.rs:419 carrier_of_protocol: no transport declares grpc, UNCARRIED; plane_driver/port_egress.rs:1043 request_of builds no request for that carrier) with R_NO_ROUTE (busbar-kernel refusal.rs:68), nothing dialled, nothing billed; the send verbs read it (loop 40269 shard 152787). GetTask/CancelTask/SubscribeToTask are `unheld` (RULING XD-A2A-GRPC-REST (ii)): their prerequisite send is refused with this pair's SendMessage row, then the verb is still sent for a task no send created and reads the caller's TaskNotFound
 jsonrpc-v03	grpc-v10	SendMessage	whole	send	refused	503 UNAVAILABLE no upstream is available for this request	-
 jsonrpc-v03	grpc-v10	SendStreamingMessage	stream	stream	refused	503 UNAVAILABLE no upstream is available for this request	-
-jsonrpc-v03	grpc-v10	GetTask	whole	get	served	-	-
-jsonrpc-v03	grpc-v10	CancelTask	whole	cancel	served	-	-
-jsonrpc-v03	grpc-v10	SubscribeToTask	stream	subscribe	served	-	-
+jsonrpc-v03	grpc-v10	GetTask	whole	get	unheld	404 TASK_NOT_FOUND task not found: {task}	-
+jsonrpc-v03	grpc-v10	CancelTask	whole	cancel	unheld	404 TASK_NOT_FOUND task not found: {task}	-
+jsonrpc-v03	grpc-v10	SubscribeToTask	stream	subscribe	unheld	404 TASK_NOT_FOUND task not found: {task}	-
 # jsonrpc-v10 -> jsonrpc-v03: MAPPED (card A2A-DIALECT-LEGS): the call is sent in the version the agent's verified card declares and the answer read back in the caller's (leg.rs)
 jsonrpc-v10	jsonrpc-v03	SendMessage	whole	send	served	-	-
 jsonrpc-v10	jsonrpc-v03	SendStreamingMessage	stream	stream	served	-	-
@@ -65,12 +72,12 @@ jsonrpc-v10	http_json-v10	SendStreamingMessage	stream	stream	served	-	-
 jsonrpc-v10	http_json-v10	GetTask	whole	get	served	-	-
 jsonrpc-v10	http_json-v10	CancelTask	whole	cancel	served	-	-
 jsonrpc-v10	http_json-v10	SubscribeToTask	stream	subscribe	served	-	-
-# jsonrpc-v10 -> grpc-v10: this build ships no grpc carrier (owner ruling): core refuses the egress (busbar-kernel config_validate/schemes.rs:419 carrier_of_protocol: no transport declares grpc, UNCARRIED; plane_driver/port_egress.rs:1043 request_of builds no request for that carrier) with R_NO_ROUTE (busbar-kernel refusal.rs:68), nothing dialled, nothing billed; the send verbs read it (loop 40269 shard 152787). GetTask/CancelTask/SubscribeToTask stay served rows: their task can never be held (its send is refused) and a refused run names none, so this build answers them TaskNotFound, not the carrier refusal
+# jsonrpc-v10 -> grpc-v10: this build ships no grpc carrier (owner ruling, ENGINE-GREEN-DECIDES-3 (3a)): core refuses the egress (busbar-kernel config_validate/schemes.rs:419 carrier_of_protocol: no transport declares grpc, UNCARRIED; plane_driver/port_egress.rs:1043 request_of builds no request for that carrier) with R_NO_ROUTE (busbar-kernel refusal.rs:68), nothing dialled, nothing billed; the send verbs read it (loop 40269 shard 152787). GetTask/CancelTask/SubscribeToTask are `unheld` (RULING XD-A2A-GRPC-REST (ii)): their prerequisite send is refused with this pair's SendMessage row, then the verb is still sent for a task no send created and reads the caller's TaskNotFound
 jsonrpc-v10	grpc-v10	SendMessage	whole	send	refused	503 UNAVAILABLE no upstream is available for this request	-
 jsonrpc-v10	grpc-v10	SendStreamingMessage	stream	stream	refused	503 UNAVAILABLE no upstream is available for this request	-
-jsonrpc-v10	grpc-v10	GetTask	whole	get	served	-	-
-jsonrpc-v10	grpc-v10	CancelTask	whole	cancel	served	-	-
-jsonrpc-v10	grpc-v10	SubscribeToTask	stream	subscribe	served	-	-
+jsonrpc-v10	grpc-v10	GetTask	whole	get	unheld	404 TASK_NOT_FOUND task not found: {task}	-
+jsonrpc-v10	grpc-v10	CancelTask	whole	cancel	unheld	404 TASK_NOT_FOUND task not found: {task}	-
+jsonrpc-v10	grpc-v10	SubscribeToTask	stream	subscribe	unheld	404 TASK_NOT_FOUND task not found: {task}	-
 # http_json-v03 -> jsonrpc-v03: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
 http_json-v03	jsonrpc-v03	SendMessage	whole	send	served	-	-
 http_json-v03	jsonrpc-v03	SendStreamingMessage	stream	stream	served	-	-
@@ -95,12 +102,12 @@ http_json-v03	http_json-v10	SendStreamingMessage	stream	stream	served	-	-
 http_json-v03	http_json-v10	GetTask	whole	get	served	-	-
 http_json-v03	http_json-v10	CancelTask	whole	cancel	served	-	-
 http_json-v03	http_json-v10	SubscribeToTask	stream	subscribe	served	-	-
-# http_json-v03 -> grpc-v10: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
-http_json-v03	grpc-v10	SendMessage	whole	send	served	-	-
-http_json-v03	grpc-v10	SendStreamingMessage	stream	stream	served	-	-
-http_json-v03	grpc-v10	GetTask	whole	get	served	-	-
-http_json-v03	grpc-v10	CancelTask	whole	cancel	served	-	-
-http_json-v03	grpc-v10	SubscribeToTask	stream	subscribe	served	-	-
+# http_json-v03 -> grpc-v10: this build ships no grpc carrier (owner ruling, ENGINE-GREEN-DECIDES-3 (3a)): core refuses the egress (busbar-kernel config_validate/schemes.rs:419 carrier_of_protocol: no transport declares grpc, UNCARRIED; plane_driver/port_egress.rs:1043 request_of builds no request for that carrier) with R_NO_ROUTE (busbar-kernel refusal.rs:68), nothing dialled, nothing billed; the send verbs read it (loop 40269 shard 152787). GetTask/CancelTask/SubscribeToTask are `unheld` (RULING XD-A2A-GRPC-REST (ii)): their prerequisite send is refused with this pair's SendMessage row, then the verb is still sent for a task no send created and reads the caller's TaskNotFound. http_json-v03 is judged by its status, words and Content-Type only: A2A 0.3.0 section 3.2.3 defines no HTTP+JSON error document, so its rows state no kind (`-`) (RULING XD-A2A-GRPC-REST (i))
+http_json-v03	grpc-v10	SendMessage	whole	send	refused	503 - no upstream is available for this request	-
+http_json-v03	grpc-v10	SendStreamingMessage	stream	stream	refused	503 - no upstream is available for this request	-
+http_json-v03	grpc-v10	GetTask	whole	get	unheld	404 - task not found: {task}	-
+http_json-v03	grpc-v10	CancelTask	whole	cancel	unheld	404 - task not found: {task}	-
+http_json-v03	grpc-v10	SubscribeToTask	stream	subscribe	unheld	404 - task not found: {task}	-
 # http_json-v10 -> jsonrpc-v03: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
 http_json-v10	jsonrpc-v03	SendMessage	whole	send	served	-	-
 http_json-v10	jsonrpc-v03	SendStreamingMessage	stream	stream	served	-	-
@@ -125,12 +132,12 @@ http_json-v10	http_json-v10	SendStreamingMessage	stream	stream	served	-	-
 http_json-v10	http_json-v10	GetTask	whole	get	served	-	-
 http_json-v10	http_json-v10	CancelTask	whole	cancel	served	-	-
 http_json-v10	http_json-v10	SubscribeToTask	stream	subscribe	served	-	-
-# http_json-v10 -> grpc-v10: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
-http_json-v10	grpc-v10	SendMessage	whole	send	served	-	-
-http_json-v10	grpc-v10	SendStreamingMessage	stream	stream	served	-	-
-http_json-v10	grpc-v10	GetTask	whole	get	served	-	-
-http_json-v10	grpc-v10	CancelTask	whole	cancel	served	-	-
-http_json-v10	grpc-v10	SubscribeToTask	stream	subscribe	served	-	-
+# http_json-v10 -> grpc-v10: this build ships no grpc carrier (owner ruling, ENGINE-GREEN-DECIDES-3 (3a)): core refuses the egress (busbar-kernel config_validate/schemes.rs:419 carrier_of_protocol: no transport declares grpc, UNCARRIED; plane_driver/port_egress.rs:1043 request_of builds no request for that carrier) with R_NO_ROUTE (busbar-kernel refusal.rs:68), nothing dialled, nothing billed; the send verbs read it (loop 40269 shard 152787). GetTask/CancelTask/SubscribeToTask are `unheld` (RULING XD-A2A-GRPC-REST (ii)): their prerequisite send is refused with this pair's SendMessage row, then the verb is still sent for a task no send created and reads the caller's TaskNotFound. http_json-v10 errors are AIP-193 google.rpc.Status JSON (A2A 1.0 section 11.6): the HTTP status, error.code, error.status and the words; error.details carries a google.rpc.ErrorInfo (domain a2a-protocol.org) only for an A2A error (TaskNotFound), none for the gateway's own no-carrier 503 (RULING XD-A2A-GRPC-REST (i); the case's `error.google_rpc` maps each row)
+http_json-v10	grpc-v10	SendMessage	whole	send	refused	503 UNAVAILABLE no upstream is available for this request	-
+http_json-v10	grpc-v10	SendStreamingMessage	stream	stream	refused	503 UNAVAILABLE no upstream is available for this request	-
+http_json-v10	grpc-v10	GetTask	whole	get	unheld	404 TASK_NOT_FOUND task not found: {task}	-
+http_json-v10	grpc-v10	CancelTask	whole	cancel	unheld	404 TASK_NOT_FOUND task not found: {task}	-
+http_json-v10	grpc-v10	SubscribeToTask	stream	subscribe	unheld	404 TASK_NOT_FOUND task not found: {task}	-
 # grpc-v10 -> jsonrpc-v03: MAPPED (card A2A-DIALECT-LEGS): the composed v1.0 request is sent in the 0.3 the card declares and the answer read back to gRPC (leg.rs)
 grpc-v10	jsonrpc-v03	SendMessage	whole	send	served	-	-
 grpc-v10	jsonrpc-v03	SendStreamingMessage	stream	stream	served	-	-
