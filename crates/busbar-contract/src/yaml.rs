@@ -623,9 +623,17 @@ const DUPLICATE_ENTRY: &str = "duplicate entry ";
 
 /// [`Error::category`] of a serde-saphyr refusal, by its kind. A reader's own refusal reaches
 /// the parser as `custom` text (`Message`); busbar's repeated-key refusal is one of those.
+///
+/// A refusal raised while an alias is replayed reaches here wrapped in `AliasError` (which adds
+/// the anchor's and the alias's positions), and one rendered with a snippet in `WithSnippet`; the
+/// category is the wrapped refusal's, so an alias bomb that breaches a limit is `budget`, never
+/// `syntax`.
 fn category_of(error: &serde_saphyr::Error) -> &'static str {
     use serde_saphyr::Error as E;
     match error {
+        E::AliasError { error: inner, .. } | E::WithSnippet { error: inner, .. } => {
+            category_of(inner)
+        }
         E::DuplicateMappingKey { .. } => "duplicate-key",
         E::Budget { .. }
         | E::AliasReplayCounterOverflow { .. }
