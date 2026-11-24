@@ -207,6 +207,23 @@ async fn test_admin_v1_hook_settings_patch_commit_on_ack_and_schema() {
         "the raw settings bag must never be on this wire: {got}"
     );
 
+    let generation = patched.headers()[reqwest::header::ETAG].clone();
+    for path in [
+        "/hooks/cfg-hook/status",
+        "/hooks?include=health%2Cstatus",
+    ] {
+        let live = admin(client.get(format!("http://{addr}/api/v1/admin{path}")))
+            .header(reqwest::header::IF_NONE_MATCH, generation.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(live.status().as_u16(), 200, "{path}");
+        assert!(live.headers()[reqwest::header::ETAG]
+            .to_str()
+            .unwrap()
+            .starts_with("W/"));
+    }
+
     let schema: json::Value =
         admin(client.get(format!("http://{addr}/api/v1/admin/hooks/cfg-hook/schema")))
             .send()
