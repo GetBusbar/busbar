@@ -270,3 +270,85 @@ fn retry_after_is_the_method_window_in_whole_minutes_whichever_limiter_tripped()
     assert_eq!(p.retry_after_secs("short"), 120);
     assert_eq!(p.retry_after_secs("long"), 900);
 }
+
+/// CODES-C4 (designer 2A): what the gate suppressed is written with no further record. The gate's
+/// minute summary is taken once its minute has passed, by a sweep, with no other record admitted;
+/// and only once.
+#[test]
+fn an_owed_summary_is_taken_without_another_record() {
+    let mut g = AuditGate::default();
+    let now = T0 - T0 % 60;
+    assert!(g.admit("auth.login_throttled", "fp1", 900, now).record);
+    assert!(!g.admit("auth.login_throttled", "fp1", 900, now + 1).record);
+    assert_eq!(
+        g.take_owed(now + 59).summary,
+        None,
+        "inside its minute nothing is owed yet"
+    );
+    assert_eq!(
+        g.take_owed(now + 60).summary,
+        Some(1),
+        "the minute passed: the suppressed count is taken by the sweep"
+    );
+    assert_eq!(g.take_owed(now + 300).summary, None, "taken once");
+}
+
+/// CODES-C4 (designer 2A): a key's repeats are counted on its latch; once the key's window has
+/// passed, a sweep takes the count (and the latch) with no further record of that key, once.
+#[test]
+fn a_keys_owed_count_is_taken_once_its_window_has_passed() {
+    let mut g = AuditGate::default();
+    let now = T0 - T0 % 60;
+    for at in [now, now + 1, now + 2] {
+        g.admit("exchange:idp#unbound", "alice", 60, at);
+    }
+    assert!(
+        g.take_owed(now + 59).keys.is_empty(),
+        "a window still open owes nothing yet"
+    );
+    assert_eq!(
+        g.take_owed(now + 60).keys,
+        vec![("exchange:idp#unbound".to_string(), "alice".to_string(), 2)],
+        "the expired window's two repeats are taken"
+    );
+    assert_eq!(g.latched, 0, "the expired latch left the gate");
+    assert!(g.take_owed(now + 300).keys.is_empty(), "taken once");
+}
+
+/// CODES-C4 (designer 2A): a flood of distinct subjects never turns the gate's eviction into
+/// unlimited rows or unlimited latches. With the gate full of open latches, every new subject is
+/// counted under its action's one subject-less latch: fifty new subjects write one record, add one
+/// latch, and count the other forty-nine.
+#[test]
+fn a_full_gate_counts_new_subjects_in_one_bucket_never_unlimited() {
+    let mut g = AuditGate::default();
+    // One window that outlasts the test; one seed record a minute, so the budget never holds one back.
+    let window = 1 << 40;
+    let start = T0 - T0 % 60;
+    for n in 0..MAX_TRACKED as u64 {
+        assert!(
+            g.admit("seed", &format!("s{n}"), window, start + n * 60)
+                .record
+        );
+    }
+    assert_eq!(g.latched, MAX_TRACKED);
+    let now = start + MAX_TRACKED as u64 * 60;
+    let written = (0..50)
+        .filter(|n| {
+            g.admit("flood", &format!("new-{n}"), window, now + 1)
+                .record
+        })
+        .count();
+    assert_eq!(written, 1, "one record for fifty new subjects");
+    assert_eq!(
+        g.latched,
+        MAX_TRACKED + 1,
+        "past the cap only the action's subject-less latch is added"
+    );
+    assert!(
+        g.take_owed(u64::MAX)
+            .keys
+            .contains(&("flood".to_string(), String::new(), 49)),
+        "the other forty-nine are counted in it"
+    );
+}
