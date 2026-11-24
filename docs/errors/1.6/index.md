@@ -380,6 +380,7 @@ The thousands digit is the area.
 | [BUSBAR-9026](/docs/1.6/errors/BUSBAR-9026/) | This node is in restore quarantine: the Store was restored and is not yet declared — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-9027](/docs/1.6/errors/BUSBAR-9027/) | Not ready: the process is shutting down | 1.6.0 |
 | [BUSBAR-9028](/docs/1.6/errors/BUSBAR-9028/) | Not ready: the root has not bound this process's readiness inputs | 1.6.0 |
+| [BUSBAR-9029](/docs/1.6/errors/BUSBAR-9029/) | Store holds unsettled spend from a pre-release 1.6.0 build (boot refuses to start) | 1.6.0 |
 | [BUSBAR-9101](/docs/1.6/errors/BUSBAR-9101/) | The command line names an argument busbar does not know | 1.6.0 |
 | [BUSBAR-9102](/docs/1.6/errors/BUSBAR-9102/) | A command's arguments do not fit together | 1.6.0 |
 | [BUSBAR-9103](/docs/1.6/errors/BUSBAR-9103/) | A command-line flag is missing its value — RETIRED *(retired)* | 1.6.0 |
