@@ -535,7 +535,7 @@ fn admit_dropped_images(
     Ok(())
 }
 
-/// Only Linux loads plugin images.
+/// Only Linux loads dropped-in plugin images ([`busbar_plugin_loader::admit::LOADS_DROPPED_IN_PLUGINS`]).
 #[cfg(not(target_os = "linux"))]
 fn admit_dropped_images(
     _plugins: &PluginsCfg,

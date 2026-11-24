@@ -2266,6 +2266,20 @@ async fn shutdown_signal() {
 
     #[cfg(windows)]
     let terminate = async {
+        let ctrl_break = async {
+            match tokio::signal::windows::ctrl_break() {
+                Ok(mut sig) => {
+                    sig.recv().await;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        diag = %diagnostics::SHUTDOWN_SIGNAL_HANDLER_INSTALL_FAILED.banner(),
+                        error = %e, "failed to install ctrl_break handler; CTRL_BREAK shutdown disabled"
+                    );
+                    std::future::pending::<()>().await;
+                }
+            }
+        };
         let close = async {
             match tokio::signal::windows::ctrl_close() {
                 Ok(mut sig) => {
@@ -2295,6 +2309,7 @@ async fn shutdown_signal() {
             }
         };
         tokio::select! {
+            _ = ctrl_break => {}
             _ = close => {}
             _ = shutdown => {}
         }
