@@ -583,6 +583,93 @@ async fn credential_login_signs_in_declines_and_throttles_without_a_plugin_call(
     println!("{WITNESS}");
 }
 
+/// The directory a hosted credential login names over plaintext `ldap://`, on loopback: no host is exempt.
+const PLAIN_DIRECTORY: &str = "ldap://127.0.0.1:389";
+
+/// FINISH-g4 (13:51 point 8): plaintext `ldap://` refusal is core's. A hosted credential login
+/// (`browser_login`) whose image states its directory as a TLS_NONE endpoint in `check`, as
+/// busbar-auth-ldap states plain `ldap://`, is refused at boot with BUSBAR-3160 naming the
+/// instance, the directory and the line that accepts it (docs/plugins.md, "LDAP signs in through a
+/// credential form"); the plugin is never asked for a form.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hosted_ldap_login_over_plaintext_is_refused_at_boot_with_busbar_3160() {
+    const CHILD: &str = "BUSBAR_HOSTED_LOGIN_E2E_LDAP_PLAINTEXT_CHILD_3160";
+    const WITNESS: &str = "actual root case \
+                           a_hosted_ldap_login_over_plaintext_is_refused_at_boot_with_busbar_3160 \
+                           completed";
+    isolated!(CHILD, WITNESS);
+    let scratch = plugins::scratch("hosted-login-e2e-ldap-plaintext");
+    let cred_calls = dir(&scratch, "cred");
+    let booted = super::hosted_provider_tests::panic_of(Box::pin(serve(
+        "hosted-login-e2e-ldap-plaintext",
+        "BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB",
+        &[(
+            CRED,
+            serde_json::json!({ "capture_to": cred_calls, "url": PLAIN_DIRECTORY }),
+        )],
+        |_| {},
+    )))
+    .await;
+    let Err(refusal) = booted else {
+        panic!("a hosted credential login over plaintext ldap:// booted with no acceptance");
+    };
+    // The quotes of the printed acceptance may arrive escaped (the boot's panic carries the
+    // refusal's Debug form), so the line is matched up to its reason.
+    assert!(
+        refusal.contains("BUSBAR-3160: ")
+            && refusal.contains(&format!("{CRED} (module "))
+            && refusal.contains("would connect to 127.0.0.1:389 without TLS (tcp, plaintext)")
+            && refusal.contains("insecure_transport: { accept: plaintext, reason: "),
+        "the boot is refused under BUSBAR-3160 naming the instance, the directory and the acceptance: {refusal}"
+    );
+    assert_eq!(calls(&cred_calls, CREDENTIAL_CALLS), 0, "no plugin call");
+    println!("{WITNESS}");
+}
+
+/// The other half of the same rule: the instance block's
+/// `insecure_transport: { accept: plaintext, reason }` admits the plaintext directory, and the
+/// hosted credential login binds and signs in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hosted_ldap_login_over_plaintext_boots_under_insecure_transport() {
+    const CHILD: &str = "BUSBAR_HOSTED_LOGIN_E2E_LDAP_ACCEPTED_CHILD_3160";
+    const WITNESS: &str = "actual root case \
+                           a_hosted_ldap_login_over_plaintext_boots_under_insecure_transport \
+                           completed";
+    isolated!(CHILD, WITNESS);
+    let scratch = plugins::scratch("hosted-login-e2e-ldap-accepted");
+    let cred_calls = dir(&scratch, "cred");
+    let (base, served) = serve(
+        "hosted-login-e2e-ldap-accepted",
+        "BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB",
+        &[(
+            CRED,
+            serde_json::json!({ "capture_to": cred_calls, "url": PLAIN_DIRECTORY }),
+        )],
+        |document| {
+            document["identity-providers"][CRED]["insecure_transport"] = json::json!({
+                "accept": "plaintext",
+                "reason": "test directory on loopback",
+            });
+        },
+    )
+    .await;
+    let client = browser();
+    let (_, _, form) = begin_credential(&client, &base).await;
+    assert!(
+        form.contains("name=\"username\"") && form.contains("name=\"password\""),
+        "the accepted plaintext directory's credential form is offered: {form}"
+    );
+    let (status, _, page) = submit(&client, &base, "alice", "right").await;
+    assert_key_page(
+        status,
+        &page,
+        "the right credential over the accepted directory",
+    );
+    assert_eq!(calls(&cred_calls, CREDENTIAL_CALLS), 1);
+    served.stop().await;
+    println!("{WITNESS}");
+}
+
 /// Design-review condition (5): every anonymous redirect BEGIN calls the plugin under one of the
 /// node's few offload permits, so one source may begin at most
 /// `auth.login_limits.per_source.max_submissions_per_minute` sign-ins a minute; the next is 429
