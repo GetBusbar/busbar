@@ -4,7 +4,6 @@
 use foldhash::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use busbar_contract::caps::IdempotencyKey;
 use busbar_contract::ids::RecordSchemaId;
@@ -13,9 +12,7 @@ use busbar_contract::kinds::RecordBytes;
 use busbar_contract::records::size_limits::Span;
 use busbar_contract::records::Retention;
 use busbar_contract::services::codes::service::{self as svc, ItemSpan, MAX_SPANS};
-use busbar_contract::services::{
-    merge_list, Caller, Later, NestAsk, Ran, Reading, RecordsList, Stored,
-};
+use busbar_contract::services::{merge_list, Caller, Later, NestAsk, Ran, RecordsList, Stored};
 
 #[path = "host_observations.rs"]
 mod observations_runtime;
@@ -829,8 +826,6 @@ struct Records {
 
 pub type WallMs = Arc<dyn Fn() -> u64 + Send + Sync>;
 
-pub type MonoNs = Arc<dyn Fn() -> u64 + Send + Sync>;
-
 pub type Standing = Arc<
     dyn Fn(
             &Arc<busbar_contract::records::VirtualKey>,
@@ -839,11 +834,6 @@ pub type Standing = Arc<
         + Send
         + Sync,
 >;
-
-/// Nanoseconds since `origin` on the node's monotonic clock (one reading), saturating.
-fn since_origin_ns(origin: Instant) -> u64 {
-    u64::try_from(crate::store::elapsed(origin).as_nanos()).unwrap_or(u64::MAX)
-}
 
 struct NativeWorkWriter {
     instance: Arc<str>,
@@ -956,10 +946,8 @@ impl Drop for NativeClaimGuard {
 pub struct KernelServices {
     observations: observations_runtime::ObservationRuntime,
     outbound: crate::host_outbound::Custody,
-    origin: Instant,
     pub(crate) wall_ms: WallMs,
 
-    mono_ns: Option<MonoNs>,
     instances: Mutex<HashMap<Arc<str>, AdmittedInstance>>,
     /// Each admitted native plane incarnation, with its own lane text spelled once as it was
     /// admitted (`KernelServices::admit_native_invocation`).
@@ -1186,9 +1174,7 @@ impl KernelServices {
     pub fn from_inputs(inputs: CoreServicesInputs) -> Self {
         Self {
             observations: observations_runtime::ObservationRuntime::default(),
-            origin: crate::off_path::host_services::boot_instant(),
             wall_ms: Arc::new(crate::store::now_ms),
-            mono_ns: None,
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
             record_bootstrap: Mutex::default(),
@@ -1230,9 +1216,7 @@ impl KernelServices {
     pub fn new() -> Self {
         Self {
             observations: observations_runtime::ObservationRuntime::default(),
-            origin: crate::off_path::host_services::boot_instant(),
             wall_ms: Arc::new(crate::store::now_ms),
-            mono_ns: None,
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
             record_bootstrap: Mutex::default(),
@@ -1605,12 +1589,6 @@ impl KernelServices {
     #[must_use]
     pub fn with_wall_clock(mut self, wall_ms: WallMs) -> Self {
         self.wall_ms = wall_ms;
-        self
-    }
-
-    #[must_use]
-    pub fn with_mono_clock(mut self, mono_ns: MonoNs) -> Self {
-        self.mono_ns = Some(mono_ns);
         self
     }
 
@@ -2917,19 +2895,6 @@ impl KernelServices {
                     .collect();
                 Ok(InspectionObservation::CarrierSessions(observations))
             }
-        }
-    }
-
-    /// `clock.now`: the kernel's one clock. Never pends.
-    pub fn now(&self) -> Reading {
-        let wall = crate::store::now_ns();
-        let mono_ns = self
-            .mono_ns
-            .as_ref()
-            .map_or_else(|| since_origin_ns(self.origin), |mono| mono());
-        Reading {
-            wall_ns: wall,
-            mono_ns,
         }
     }
 
