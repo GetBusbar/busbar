@@ -280,6 +280,25 @@ impl FleetCaps {
             .saturating_add(lease.room_spend?);
         Some(i64::try_from(left).map_or(i64::MAX, |cents| cents.saturating_mul(MICROS_PER_CENT)))
     }
+
+    /// M10 COLD PATH: the cold read (hydrate's `merge_others`) moved `bucket`'s cell from `before`
+    /// (`None`: no cell yet) to `after` by OTHER nodes' committed spend for `window`, under the
+    /// cell's shard lock. Called in that same critical section.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "hydrate merge_others calls it once SW-FLEET NEEDS 1 lands; drop this with it"
+        )
+    )]
+    pub(crate) fn others_merged(
+        &self,
+        _bucket: &str,
+        _window: u64,
+        _before: Option<&BudgetCell>,
+        _after: &BudgetCell,
+    ) {
+    }
 }
 
 impl GovState {
@@ -287,6 +306,28 @@ impl GovState {
     /// by several nodes (any store that is not `Durability::Ephemeral`).
     pub fn enable_fleet_caps(&self) {
         self.fleet.enabled.store(true, Ordering::Release);
+    }
+
+    /// TEST ENTRY for the cold read's merge (hydrate's `merge_others`): apply other nodes' counts
+    /// to `bucket`'s cell with `merge` (a fresh cell of `window` when there is none) and call the
+    /// fleet hook [`FleetCaps::others_merged`] in the same shard critical section, as
+    /// `merge_others` does.
+    #[cfg(test)]
+    pub(crate) fn merge_others_for_test(
+        &self,
+        bucket: &str,
+        window: u64,
+        now: u64,
+        merge: impl FnOnce(&mut BudgetCell),
+    ) {
+        let mut cells = self.budget.write(bucket);
+        let before = cells.get(bucket).cloned();
+        let mut cell = before.clone().unwrap_or_else(|| BudgetCell::fresh(window));
+        merge(&mut cell);
+        cell.last_touch = now;
+        self.fleet
+            .others_merged(bucket, window, before.as_ref(), &cell);
+        crate::governance::sharded::put(&mut cells, bucket, cell);
     }
 
     /// The fleet's bound on a live session's remaining budget on `bucket` in `window` (this
@@ -1118,3 +1159,7 @@ mod named_units_cases;
 #[cfg(test)]
 #[path = "tests/fleet_cap_renewal_retry_cases.rs"]
 mod renewal_retry_cases;
+
+#[cfg(test)]
+#[path = "tests/fleet_cap_cold_merge_cases.rs"]
+mod cold_merge_cases;
