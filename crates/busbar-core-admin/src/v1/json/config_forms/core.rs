@@ -300,6 +300,9 @@ mod tests {
     /// metric or naming no unit is refused, by both.
     #[test]
     fn limit_form_metrics_and_budget_of_follow_the_unit_list() {
+        // The unit list is the admitted planes' declarations; outside the kernel a test installs
+        // the fixture plane's sum (`tokens`) itself.
+        busbar_kernel::governance::units::install_fixture_plane_units();
         let metrics = limit_metrics();
         let units = unit_names();
         assert!(!units.is_empty(), "the one list names at least one unit");
@@ -376,6 +379,9 @@ mod tests {
 
     #[test]
     fn selected_limit_schema_is_reachable_and_preserves_complete_scope() {
+        // `tokens` is a selected metric only once a plane declares it: install the fixture
+        // plane's sum before the form is built.
+        busbar_kernel::governance::units::install_fixture_plane_units();
         let validator = compiled("Limit");
         for metric in ["requests", "tokens"] {
             let valid = json!({"id":"r","upstream_resource":"p/r","per_key":true,"enforcement":"process",metric:1,"per":"minute"});
