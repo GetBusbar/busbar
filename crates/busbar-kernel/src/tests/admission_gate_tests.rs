@@ -451,3 +451,135 @@ fn a_decision_a_publication_overlaps_is_judged_again_and_refused_stale() {
         .unwrap_or_else(|_| panic!("admitted under the published generation"));
     println!("{OVERLAP_WITNESS}");
 }
+
+/// Run the calling test alone in its own child process (the work counters are process-wide):
+/// `true` in the child, which runs the body and prints `witness`; in the parent, runs the child,
+/// requires it to pass and print `witness`, and answers `false`.
+fn in_own_process(child: &str, witness: &str) -> bool {
+    if std::env::var_os(child).is_some() {
+        return true;
+    }
+    let current = std::thread::current();
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", current.name().expect("test name"), "--nocapture"])
+        .env(child, "1")
+        .output()
+        .expect("run the fixture in its own process");
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains(witness),
+        "fixture failed: {}\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    false
+}
+
+/// The shared-lock takes of one admission with a real decision: the role-binding key the
+/// principal is admitted as (`App::bound_key`, what `governed_key` asks for every principal a
+/// role binding grants). Today the generation's key table takes its read lock once per call
+/// (`state/bound_keys.rs`): 1 per admission, so the admission is not yet "a lock no other core
+/// holds". ONCE row: "bound_keys read lock per admission: 1 shared RMW -> 0" (the next target;
+/// this bound only goes down, to 0 when the table is read without a lock).
+#[test]
+fn an_admission_with_a_role_binding_key_takes_at_most_the_key_table_read() {
+    use busbar_contract::work_count::Tally;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    const CHILD: &str = "BUSBAR_ADMISSION_KEY_TABLE_LOCK_CHILD";
+    const WITNESS: &str = "admission key table lock fixture completed";
+    if !in_own_process(CHILD, WITNESS) {
+        return;
+    }
+    let mut app = (*crate::inbound::native::tests::app()).clone();
+    app.rebind(BTreeMap::from([(
+        crate::auth::native_chain::ANONYMOUS.into(),
+        BTreeMap::from([(
+            crate::config::auth::UNGOVERNED_ROLE.into(),
+            crate::config::RoleBindingCfg {
+                group: Some("g".into()),
+                admin_scope: None,
+                verbs: None,
+                plane_grants: BTreeMap::new(),
+            },
+        )]),
+    )]));
+    let app = Arc::new(app);
+    let live = crate::state::AppHandle::new(Arc::clone(&app));
+    let decide = |app: &crate::state::App| {
+        app.bound_key(
+            crate::auth::native_chain::ANONYMOUS,
+            "anonymous",
+            std::iter::empty::<&str>,
+        )
+        .map(|_| ())
+        .ok_or("the generation's bindings bind the anonymous principal")
+    };
+    let invocation = |id| {
+        crate::state::InvocationId::from_request_id(
+            std::num::NonZeroU64::new(id).expect("ids start at 1"),
+        )
+    };
+    // The first sight binds the key (the table's write lock, once per principal per generation).
+    live.admit_current(&app, invocation(1), decide)
+        .unwrap_or_else(|_| panic!("admitted under the serving generation"));
+    let before = Tally::now();
+    for id in 2..=MEASURED + 1 {
+        live.admit_current(&app, invocation(id), decide)
+            .unwrap_or_else(|_| panic!("admitted under the serving generation"));
+    }
+    let took = Tally::now().since(before).shared_locks;
+    println!(
+        "WORK-COUNT section=admission bound_key_shared_locks_per_request={}",
+        took / MEASURED
+    );
+    assert!(
+        took <= MEASURED,
+        "{took} shared-lock takes over {MEASURED} admissions with a role-binding key: more than \
+         the key table's one read each"
+    );
+    println!("{WITNESS}");
+}
+
+/// ADMIT-SNAPSHOT binding 2: a decision pass may be discarded and run again, so `authorize`
+/// only reads. A test build enforces it as it does for the publication section: `authorize` runs
+/// inside a quiet section (`busbar_contract::work_count::quiet`), so a plugin crossing or a store
+/// round trip inside it panics, naming the admission's decision, and the same work outside it does
+/// not.
+#[test]
+fn a_plugin_call_or_a_store_round_trip_inside_authorize_panics() {
+    use busbar_contract::work_count::{tally, Work};
+    use std::sync::Arc;
+    let app = crate::inbound::native::tests::app();
+    let live = crate::state::AppHandle::new(Arc::clone(&app));
+    let work = [Work::Crossing, Work::CrossingOf(1), Work::StoreRoundTrip];
+    for (id, each) in (1..).zip(work) {
+        let invocation = crate::state::InvocationId::from_request_id(
+            std::num::NonZeroU64::new(id).expect("ids start at 1"),
+        );
+        let breached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = live.admit_current(&app, invocation, |_| {
+                tally(each);
+                Ok::<(), ()>(())
+            });
+        }))
+        .expect_err("a plugin crossing or store round trip inside authorize panics");
+        let message = breached
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .unwrap_or_default();
+        assert!(
+            message.contains("admit_current"),
+            "the panic names the admission's decision: {message}"
+        );
+    }
+    for (id, each) in (10..).zip(work) {
+        tally(each);
+        let invocation = crate::state::InvocationId::from_request_id(
+            std::num::NonZeroU64::new(id).expect("ids start at 1"),
+        );
+        live.admit_current(&app, invocation, |_| Ok::<(), ()>(()))
+            .unwrap_or_else(|_| panic!("admitted under the serving generation"));
+        tally(each);
+    }
+}

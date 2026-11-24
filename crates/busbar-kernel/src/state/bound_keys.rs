@@ -112,6 +112,8 @@ impl BoundKeys {
     {
         let epoch = crate::plane_grants::grant::described_epoch();
         let hit = {
+            // A read hold writes the lock's reader count: one cache line every core writes.
+            busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
             let table = self.table.read().unwrap_or_else(PoisonError::into_inner);
             table.buckets.get(&hash).and_then(|bucket| {
                 bucket
@@ -148,6 +150,7 @@ impl BoundKeys {
             ttl_secs: None,
         };
         let key = crate::governance::synthesize_bound_key(module, &principal, role_bindings);
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         let mut table = self.table.write().unwrap_or_else(PoisonError::into_inner);
         let table = &mut *table;
         let full = table.entries >= CAPACITY;
