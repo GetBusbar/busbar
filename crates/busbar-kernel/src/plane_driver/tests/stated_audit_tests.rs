@@ -168,6 +168,11 @@ fn row(action: &str, resource: &str, outcome: &'static str, principal: &str) -> 
     )
 }
 
+/// `rows` as the instance's audit chain, which the limiter writes its counts to.
+fn sink_of(rows: &Arc<Rows>) -> Arc<dyn AuditSink> {
+    Arc::clone(rows) as Arc<dyn AuditSink>
+}
+
 fn anonymous() -> String {
     PrincipalId::anonymous().as_str().to_owned()
 }
@@ -218,16 +223,16 @@ fn clock_repeats() -> u64 {
 #[test]
 fn a_thousand_identical_plane_stated_rejected_rows_write_one_row_and_count_the_rest() {
     CLOCK_REPEATS.store(T0, Ordering::Relaxed);
-    let rows = Rows::default();
-    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), clock_repeats);
+    let rows = Arc::new(Rows::default());
+    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), sink_of(&rows), clock_repeats);
     let unbilled = AuditOnly {
-        sink: &rows,
+        sink: &*rows,
         principal: None,
     };
     let books = Stated {
         books: &unbilled,
         limiter: &limiter,
-        sink: &rows,
+        sink: &*rows,
         principal: None,
     };
     let origin_refused = Refusing::rejected("call", "agent-a");
@@ -243,13 +248,13 @@ fn a_thousand_identical_plane_stated_rejected_rows_write_one_row_and_count_the_r
     refuse(&Refusing::rejected("call", "agent-b"), &books, &[], b"");
     refuse(&Refusing::rejected("connect", "agent-a"), &books, &[], b"");
     let alice_books = AuditOnly {
-        sink: &rows,
+        sink: &*rows,
         principal: Some("alice"),
     };
     let alice = Stated {
         books: &alice_books,
         limiter: &limiter,
-        sink: &rows,
+        sink: &*rows,
         principal: Some("alice"),
     };
     refuse(&origin_refused, &alice, &[], b"");
@@ -302,16 +307,16 @@ fn clock_spray() -> u64 {
 #[test]
 fn distinct_plane_stated_rejected_rows_are_bounded_per_minute_and_counted() {
     CLOCK_SPRAY.store(T0, Ordering::Relaxed);
-    let rows = Rows::default();
-    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), clock_spray);
+    let rows = Arc::new(Rows::default());
+    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), sink_of(&rows), clock_spray);
     let unbilled = AuditOnly {
-        sink: &rows,
+        sink: &*rows,
         principal: None,
     };
     let books = Stated {
         books: &unbilled,
         limiter: &limiter,
-        sink: &rows,
+        sink: &*rows,
         principal: None,
     };
     for i in 0..1000 {
@@ -358,16 +363,16 @@ fn clock_fields() -> u64 {
 #[test]
 fn a_plane_stated_row_carries_only_the_planes_fixed_fields() {
     CLOCK_FIELDS.store(T0, Ordering::Relaxed);
-    let rows = Rows::default();
-    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), clock_fields);
+    let rows = Arc::new(Rows::default());
+    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), sink_of(&rows), clock_fields);
     let unbilled = AuditOnly {
-        sink: &rows,
+        sink: &*rows,
         principal: None,
     };
     let books = Stated {
         books: &unbilled,
         limiter: &limiter,
-        sink: &rows,
+        sink: &*rows,
         principal: None,
     };
     let origin = "https://evil.example/ORIGIN-BYTES";
@@ -489,13 +494,13 @@ fn clock_pending() -> u64 {
 #[test]
 fn a_plane_stated_rejected_row_before_admission_is_written_once_and_counted() {
     CLOCK_PENDING.store(T0, Ordering::Relaxed);
-    let rows = Rows::default();
-    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), clock_pending);
+    let rows = Arc::new(Rows::default());
+    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), sink_of(&rows), clock_pending);
     let pending = never_admitted();
     let books = Stated {
         books: &pending,
         limiter: &limiter,
-        sink: &rows,
+        sink: &*rows,
         principal: None,
     };
     let origin_refused = Refusing::rejected("call", "agent-a");
@@ -526,5 +531,61 @@ fn a_plane_stated_rejected_row_before_admission_is_written_once_and_counted() {
             row("call", "agent-a", OUTCOME_REJECTED, &anonymous()),
         ],
         "1,000 rows before the grant: one row and a count of 999"
+    );
+}
+
+static CLOCK_CLOSE: AtomicU64 = AtomicU64::new(T0);
+
+fn clock_close() -> u64 {
+    CLOCK_CLOSE.load(Ordering::Relaxed)
+}
+
+/// RED (doctor ruling): a burst followed by silence leaves no count unwritten. The instance's limiter is closed
+/// with its driver (a reload that retires the instance, the node's stop): the repeats it still holds are written
+/// then, as one count row. A limiter that suppressed nothing writes nothing at its close.
+#[test]
+fn a_count_a_burst_left_is_written_when_the_instance_closes() {
+    CLOCK_CLOSE.store(T0, Ordering::Relaxed);
+    let rows = Arc::new(Rows::default());
+    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), sink_of(&rows), clock_close);
+    {
+        let unbilled = AuditOnly {
+            sink: &*rows,
+            principal: None,
+        };
+        let books = Stated {
+            books: &unbilled,
+            limiter: &limiter,
+            sink: &*rows,
+            principal: None,
+        };
+        for _ in 0..5 {
+            refuse(&Refusing::rejected("call", "agent-a"), &books, &[], b"");
+        }
+    }
+    assert_eq!(
+        rows.take(),
+        vec![row("call", "agent-a", OUTCOME_REJECTED, &anonymous())]
+    );
+    drop(limiter);
+    assert_eq!(
+        rows.take(),
+        vec![row(
+            ACTION_STATED_SUPPRESSED,
+            &format!("{INSTANCE} 4"),
+            OUTCOME_REJECTED,
+            LIMITER_PRINCIPAL
+        )],
+        "the burst's 4 repeats are written when the instance closes"
+    );
+
+    drop(StatedAudits::with_clock(
+        Arc::from(INSTANCE),
+        sink_of(&rows),
+        clock_close,
+    ));
+    assert!(
+        rows.take().is_empty(),
+        "nothing suppressed, nothing written"
     );
 }
