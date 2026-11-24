@@ -2552,6 +2552,7 @@ impl SlotTable {
                 watch_word = holder.word,
                 "plugin_hung: a plugin entry passed its watchdog hard limit on the named thread; the instance is quarantined"
             );
+            report_health(rec.kind, &rec.name, "hung");
         }
     }
 
@@ -2567,9 +2568,8 @@ impl SlotTable {
         let (Some(cell), Some(rec)) = (e.cell.load_full(), e.record.load_full()) else {
             return;
         };
-        if !image_owned {
-            cell.quarantine(cell.epoch());
-        }
+        // Only the call that moved a live instance to quarantined reports a health change.
+        let quarantined = !image_owned && cell.quarantine(cell.epoch());
         tracing::error!(
             kind = ?rec.kind,
             instance = &*rec.name,
@@ -2577,6 +2577,9 @@ impl SlotTable {
             reason = ?reason,
             "plugin_fault: a plugin entry broke the interface contract"
         );
+        if quarantined {
+            report_health(rec.kind, &rec.name, "fault");
+        }
     }
 
     fn release(&self, slot: u32, epoch: u32) {
@@ -2875,6 +2878,26 @@ fn decode_kind_items(
 /// The slot table the process-wide sinks read: the first registry's (a process has one; a second registry, which
 /// only tests build, shares the sinks and is not attributed).
 static ACTIVE: OnceLock<Arc<SlotTable>> = OnceLock::new();
+
+/// Where a plugin instance's health change is audited: `sink(kind, instance, cause)`, with `kind` the
+/// manifest word, `instance` the configured name and `cause` `fault` or `hung`. The root installs it
+/// before the process's plugin resources exist (it writes the `plugin.health` engine row; this crate
+/// cannot name the kernel's audit). A second call is ignored; before installation a quarantine is
+/// only logged. Called on the FAULT and watchdog paths only (once per quarantine, never on a healthy
+/// call); the sink queues the row in memory and makes no store call.
+static HEALTH_SINK: OnceLock<fn(&'static str, &str, &'static str)> = OnceLock::new();
+
+/// Install the process's plugin health sink, `sink(kind, instance, cause)`: where a quarantine of a
+/// live plugin instance is audited. A second call is ignored.
+pub fn set_health_sink(sink: fn(&'static str, &str, &'static str)) {
+    let _ = HEALTH_SINK.set(sink);
+}
+
+fn report_health(kind: KindCode, instance: &str, cause: &'static str) {
+    if let Some(sink) = HEALTH_SINK.get() {
+        sink(kind.word(), instance, cause);
+    }
+}
 
 /// Once per process: the watch table, the entry fault sink (`driver::set_fault_sink`: quarantine the slot's
 /// instance when the entry was an instance's, audit either way) and the log sink (`host_vt::set_log_sink`: every
