@@ -4,4 +4,3 @@
 //! The plane records the host keeps for a plane: conditional writes and observations.
 
 pub mod conditional;
-pub mod observation;
