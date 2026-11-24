@@ -292,11 +292,15 @@ impl AdminTable {
 /// The global per-node budget of audit records per minute, per gate.
 const AUDIT_BUDGET_PER_MINUTE: u32 = 60;
 
+/// The longest subject a latch owns; a longer one is counted on its action's subject-less latch.
+const MAX_SUBJECT: usize = 256;
+
 /// THE AUDIT GATE: first record per (action, subject) per window, within a per-node budget; every
 /// suppressed record is counted, never dropped: on its key's latch (written with the key's next
 /// record, or taken by a sweep once the key's window has passed) and in the gate's minute summary.
 /// A new subject the budget or a full gate holds back is counted under its action's one
-/// subject-less latch, so neither rows nor latches grow with a flood of distinct subjects.
+/// subject-less latch, so neither rows nor latches grow with a flood of distinct subjects; so is a
+/// subject past [`MAX_SUBJECT`] bytes. A spent budget counts without moving a latch's window.
 #[derive(Debug, Default)]
 pub(crate) struct AuditGate {
     /// action -> subject -> its latch.
@@ -361,6 +365,11 @@ impl AuditGate {
         let secs = window_secs.max(1);
         let window = now / secs;
         let mut subject = subject;
+        if subject.len() > MAX_SUBJECT {
+            // Never truncated into a key (two long subjects must not share a prefix key).
+            subject = "";
+            decision.bucketed = true;
+        }
         if self.latched >= MAX_TRACKED && !self.holds(action, subject) {
             // Full: the expired latches go (their counts owed) until the action's subject-less
             // latch exists; still full, the new subject is held under that latch.
@@ -379,11 +388,9 @@ impl AuditGate {
             .and_then(|s| s.get_mut(subject))
         {
             Some(latch) if latch.window == window || spent => {
-                *latch = Latch {
-                    window,
-                    secs,
-                    owed: latch.owed.saturating_add(1),
-                };
+                // Counted on the key; a spent budget never moves its window, so the key's next
+                // record after the budget returns is not delayed by other subjects.
+                latch.owed = latch.owed.saturating_add(1);
                 self.suppressed = self.suppressed.saturating_add(1);
             }
             Some(latch) => {
@@ -401,18 +408,15 @@ impl AuditGate {
                 self.suppressed = self.suppressed.saturating_add(1);
                 decision.bucketed = true;
                 match self.latches.get_mut(action).and_then(|s| s.get_mut("")) {
-                    Some(latch) => {
-                        *latch = Latch {
-                            window,
-                            secs,
-                            owed: latch.owed.saturating_add(1),
-                        }
-                    }
+                    // Counted without moving the latch's window (as for a key).
+                    Some(latch) => latch.owed = latch.owed.saturating_add(1),
+                    // No record yet: dated to the window before, so the bucket's first record
+                    // after the budget returns is not delayed.
                     None => self.first_latch(
                         action,
                         "",
                         Latch {
-                            window,
+                            window: window.saturating_sub(1),
                             secs,
                             owed: 1,
                         },
