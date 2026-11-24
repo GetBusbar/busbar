@@ -15,7 +15,7 @@ fn the_on_disk_tag_vocabulary_is_the_literal_text_and_not_a_rendering_of_a_type(
         step_tag, subject_tag,
     };
     use busbar_contract::caps::{Abort, LocatorPtr};
-    use busbar_contract::ClassDirection;
+    use busbar_contract::ids::ClassDirection;
 
     for (step, frozen) in [
         (StepName::Arrival, "Arrival"),

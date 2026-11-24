@@ -9,7 +9,7 @@ use std::alloc::System as Base;
 #[cfg(not(target_env = "msvc"))]
 use tikv_jemallocator::Jemalloc as Base;
 
-use busbar_contract::{BoundedVec, MAX_LEGS};
+use busbar_contract::{bounded::BoundedVec, bounded::MAX_LEGS};
 
 /// The shipped allocator (jemalloc), counted process-wide by `stats_alloc`.
 #[global_allocator]

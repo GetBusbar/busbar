@@ -72,12 +72,16 @@ pub fn migration_rows(
 impl Iterator for MigrationRows<'_> {
     type Item = Result<(busbar_contract::persistence::Address, Secret<Vec<u8>>), String>;
     fn next(&mut self) -> Option<Self::Item> {
-        let chunks = self.bytes.len().div_ceil(busbar_contract::MAX_RECORD_BYTES);
+        let chunks = self
+            .bytes
+            .len()
+            .div_ceil(busbar_contract::bounded::MAX_RECORD_BYTES);
         let (key, value) = if self.chunk < chunks {
             let index = self.chunk;
             self.chunk += 1;
-            let start = index * busbar_contract::MAX_RECORD_BYTES;
-            let end = (self.bytes.len() - start).min(busbar_contract::MAX_RECORD_BYTES) + start;
+            let start = index * busbar_contract::bounded::MAX_RECORD_BYTES;
+            let end =
+                (self.bytes.len() - start).min(busbar_contract::bounded::MAX_RECORD_BYTES) + start;
             (
                 chunk_key(&self.generation, index as u64),
                 Secret::new(self.bytes[start..end].to_vec()),
@@ -231,13 +235,14 @@ impl NativeOverlay {
                 .try_reserve_exact(length)
                 .map_err(|_| "config overlay allocation could not be reserved")?;
             let mut complete = true;
-            for index in 0..length.div_ceil(busbar_contract::MAX_RECORD_BYTES) {
+            for index in 0..length.div_ceil(busbar_contract::bounded::MAX_RECORD_BYTES) {
                 let key = chunk_key(&head.generation, index as u64);
                 let Some(chunk) = self.get(&key).await? else {
                     complete = false;
                     break;
                 };
-                let expected = (length - bytes.len()).min(busbar_contract::MAX_RECORD_BYTES);
+                let expected =
+                    (length - bytes.len()).min(busbar_contract::bounded::MAX_RECORD_BYTES);
                 if chunk.len() != expected {
                     return Err("config overlay chunk length mismatch".into());
                 }
@@ -619,7 +624,7 @@ fn chunk_key(generation: &[u8; 16], index: u64) -> Vec<u8> {
 fn stage_chunks(held: &HeldOp, bytes: &[u8]) -> Vec<Request> {
     let generation = held.bytes();
     bytes
-        .chunks(busbar_contract::MAX_RECORD_BYTES)
+        .chunks(busbar_contract::bounded::MAX_RECORD_BYTES)
         .enumerate()
         .map(|(index, chunk)| {
             let mut hash = Sha256::new();

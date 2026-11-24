@@ -29,7 +29,7 @@ fn contract_and_direct_scanner_have_one_span_and_pointer_behavior() {
     let Resolved::Found(direct) = returned else {
         panic!("expected a resolved count span");
     };
-    let contract: busbar_contract::Span = direct;
+    let contract: busbar_contract::bounded::Span = direct;
     let returned: Span = contract;
     assert_eq!(returned.of(body), b"2.000001");
     assert_eq!(

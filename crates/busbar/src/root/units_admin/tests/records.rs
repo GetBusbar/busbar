@@ -562,7 +562,7 @@ fn records_price_through_amendments_and_voids() {
     inputs.usage.rate_card_version = Some(original.0);
     inputs.usage.fee_count = 0;
     inputs.usage.lines = vec![busbar_kernel_audit::UsageLine {
-        class: busbar_contract::MeterClassId::new(busbar_contract::test_units::UNIT_OUTPUT),
+        class: busbar_contract::ids::MeterClassId::new(busbar_contract::test_units::UNIT_OUTPUT),
         quantity: 1_000u64.into(),
         source: busbar_contract::caps::QuantitySource::Count,
         estimated: false,

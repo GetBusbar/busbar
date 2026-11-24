@@ -9,7 +9,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 use super::harness::{ok_frames, Health, Script};
 use super::{member, Node};
 use crate::plane_driver::{FarEnd, Pick};
-use busbar_contract::DestinationId;
+use busbar_contract::dest::DestinationId;
 use busbar_kernel_egress::member_set::OnExhausted;
 
 type Opened = (&'static str, tracing::Level, Vec<(&'static str, String)>);
