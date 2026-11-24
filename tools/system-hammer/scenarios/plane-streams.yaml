@@ -1,14 +1,20 @@
 name: plane-streams
 group: planes
 description: The streams (realtime) plane session mint (POST /v1/realtime/client_secrets).
-env:
-  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
+  config_version: 1
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
   public_url: "http://{LISTEN}"
+  store: { module: memory }
   identity-providers:
-    admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    # 1.6 reads a key from `authorization` alone unless the keys instance names its carriers:
+    # the anthropic and gemini clients present theirs in `x-api-key` and `x-goog-api-key`.
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
   auth:
     chain: [keys]
     admin_auth: [admin-tokens]
@@ -17,28 +23,24 @@ config: |
     bench:
       limits:
         - { requests: 1000000000, per: minute }
-  advanced:
-    allow_destinations: ["127.0.0.1"]
-  store: { module: memory }
   providers:
-    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
-  models:
-    m-openai: { provider: openai }
+    rt: { api_key: none }
   streams:
-    media: { listen: "127.0.0.1:{FREE_PORT_A}" }
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-rt: { provider: rt }
     session:
-      model: m-openai
+      model: m-rt
 providers: |
-  openai: { protocol: openai, base_url: "{MOCK}" }
+  rt: { protocol: openai_realtime, base_url: "{MOCK}" }
 setup:
-  - mint_key: { as: KEY, group: bench }
-  - audience_token: { as: AT, from: "{KEY}", aud: "http://{LISTEN}/v1/realtime" }
+  - mint_key: { as: KEY, group: bench, allow: [streams] }
 cases:
   - name: client_secrets mint
     shape: { closed: 32 }
     requests:
       - path: /v1/realtime/client_secrets
-        headers: { authorization: "Bearer {AT}", content-type: application/json }
+        headers: { authorization: "Bearer {KEY}", content-type: application/json }
         body: "{}"
     direct:
       listener: mock

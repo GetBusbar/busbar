@@ -286,8 +286,11 @@ far_ends:
         path: [/api/evaluate]
         body: '{"result":"allow","execution":{"states":1}}'
 
+  # A GA client-secret mint as the 1.6 streaming plane reads one: the secret as the top-level
+  # `value`, its expiry, and the native session made (an `id` and an `object`, no nested
+  # `client_secret`); the e2e tests' `realtime_mint_answer`.
   - name: streams
     routes:
       - method: POST
         path: [/v1/realtime/client_secrets]
-        body: '{"value":"ek_hammer_0001","expires_at":4102444800}'
+        body: '{"value":"ek_hammer_0001","expires_at":4102444800,"session":{"id":"sess_hammer","object":"realtime.session","type":"realtime","model":"m-rt"}}'
