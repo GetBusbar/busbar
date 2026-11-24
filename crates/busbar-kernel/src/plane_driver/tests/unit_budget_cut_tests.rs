@@ -140,17 +140,20 @@ struct Rig {
 }
 
 impl Rig {
+    // The fixture sum is installed before the limits parse: `of: <unit>` names a unit only while an
+    // admitted plane ledgers it (`governance::units`).
     async fn new(id: &str, limits: &[String]) -> Self {
+        install_fixture();
         Self::over(id, rates(limits)).await
     }
 
     /// A rig whose fixture plane's lane names no price ([`unpriced_rates`]).
     async fn unpriced(id: &str, limits: &[String]) -> Self {
+        install_fixture();
         Self::over(id, unpriced_rates(limits)).await
     }
 
     async fn over(id: &str, cost: Arc<CostBasis>) -> Self {
-        install_fixture();
         let gov = Arc::new(
             GovState::new_with_core(crate::real_store::core().await, None, None)
                 .await

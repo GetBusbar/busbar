@@ -143,6 +143,14 @@ fn facts_with(rows: &[(&str, &str)]) -> Facts {
                 .map(|(from, class)| ((*from).to_owned(), (*class).to_owned()))
                 .collect(),
         }),
+        // The 1.5.5 routed entries as the same plane declares them (`D_ADOPTS_ROOT`), as the boot
+        // hands them in (root `moves_of`): the lane's provider, and so its 1.5.5 protocol, is read
+        // only through them. The term is the legacy plane's, so an overlay folds under it too.
+        reach: Some(busbar_migrate::LegacyReach {
+            term: TERM.to_owned(),
+            kind: "widget".to_owned(),
+            routed: vec![vec!["models".to_owned()]],
+        }),
         ..Moves::default()
     };
     facts

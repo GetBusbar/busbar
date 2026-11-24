@@ -316,6 +316,7 @@ async fn a_unit_budget_spent_across_the_fleet_is_refused_as_that_budget() {
 /// names the scope to re-admit through, and that scope is outside the scoped budget.
 #[tokio::test]
 async fn a_unit_budget_spent_across_the_fleet_downgrades_when_configured() {
+    crate::tests::bind_llm_plane();
     install_fixture();
     let store = crate::real_store::core().await;
     let (a, b) = (node(&store).await, node(&store).await);
@@ -417,6 +418,7 @@ fn downgrading(budget: u64, of: Option<&str>) -> LimitCfg {
 /// would leave the unit refused where one node downgrades it.
 #[tokio::test]
 async fn a_unit_budget_spent_across_the_fleet_downgrades_before_admission() {
+    crate::tests::bind_llm_plane();
     install_fixture();
     let store = crate::real_store::core().await;
     let (a, b) = (node(&store).await, node(&store).await);
@@ -454,6 +456,7 @@ async fn a_unit_budget_spent_across_the_fleet_downgrades_before_admission() {
 #[tokio::test]
 async fn a_money_budget_spent_across_the_fleet_downgrades_before_admission() {
     const CAP_CENTS: u64 = 4;
+    crate::tests::bind_llm_plane();
     install_fixture();
     let store = crate::real_store::core().await;
     let (a, b) = (node(&store).await, node(&store).await);

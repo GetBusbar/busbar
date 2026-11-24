@@ -764,8 +764,17 @@ fn test_pool_member_model_key_and_removed_keys() {
     assert_eq!(m.tier.as_deref(), Some("large"));
     assert_eq!(m.tags, ["opus"]);
 
+    // A member that names no entry is refused before any of its keys is read (BUSBAR-3105): the
+    // 1.5.5 `target` alone names none.
+    let e = crate::tests::read_pool_member("target: widget\n")
+        .expect_err("a member keyed only by the removed `target` must be rejected");
+    assert!(
+        e.contains("BUSBAR-3105") && e.contains("names no entry: write `name` or `model`"),
+        "expected the unnamed-member refusal; got: {e}"
+    );
+
     for (yaml, key) in [
-        ("target: widget\n", "target"),
+        ("model: widget\ntarget: widget\n", "target"),
         ("model: widget\ncost_per_mtok: 15\n", "cost_per_mtok"),
     ] {
         let e = crate::tests::read_pool_member(yaml)
@@ -2049,6 +2058,9 @@ fn test_group_limits_malformed_rejected() {
 fn test_group_limit_pool_qualifier() {
     use crate::config::groups::LimitCfg;
 
+    // `pool:` is a limit's scope key only while an admitted plane declares the scope kind `pool`.
+    crate::tests::bind_llm_plane();
+
     let l: LimitCfg =
         busbar_contract::yaml::from_str("{ budget: 5000, per: month, pool: frontier }")
             .expect("pool-qualified budget parses");
@@ -2075,6 +2087,9 @@ fn test_group_limit_pool_qualifier() {
 #[test]
 fn test_group_limit_on_exhaust_qualifier() {
     use crate::config::groups::{LimitCfg, OnExhaust};
+
+    // `pool:` is a limit's scope key only while an admitted plane declares the scope kind `pool`.
+    crate::tests::bind_llm_plane();
 
     let l: LimitCfg = busbar_contract::yaml::from_str(
         "{ budget: 5000, per: month, pool: frontier, on_exhaust: downgrade, downgrade_to: value }",
@@ -3196,7 +3211,7 @@ fn a_deployments_options_ride_the_resolved_table_under_their_wire_names() {
         crate::config::providers::judge_options("p", &merged),
         Err(
             "providers.p: unknown field `Example-Organization`: no loaded plane speaks this \
-             provider's dialect, so it takes no option"
+             provider's protocol, so it takes no option"
                 .to_string()
         )
     );
@@ -3229,7 +3244,7 @@ fn a_catalog_entrys_stray_key_is_refused_at_resolve() {
     let no_plane = |name: &str, key: &str| {
         crate::diagnostics::coded::config_provider_invalid(format_args!(
             "providers.yaml: providers.{name}: unknown field `{key}`: no loaded plane speaks this \
-             provider's dialect, so it takes no option"
+             provider's protocol, so it takes no option"
         ))
         .to_string()
     };
