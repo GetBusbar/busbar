@@ -4796,6 +4796,55 @@ mod tests {
         assert_eq!(run(Call::Request, &r3), Err(bad(g::FACT)));
     }
 
+    /// INTERFACE-MOVE row 25 (MEDIA-ANSWER-FIRST, SDP-NO-TICKET-WALK): an answer that accepts an offer (RENDEZVOUS
+    /// RV_ACCEPT) and states no FORWARD may carry, after the accept, the W_* wants of the walk it will forward, where
+    /// a FORWARD could stand (`request`, `piece(FROM_CORE)`): the walk's member is admitted with the request, once.
+    /// Anywhere else a want with no FORWARD stays a fault: before the accept, after an RV_REMOTE, in a
+    /// `piece(FROM_CLIENT)` answer.
+    #[test]
+    fn an_accept_carries_the_wants_of_the_walk_it_will_forward() {
+        fn rendezvous(r: &mut Reply, flags: u32) {
+            r.put_pod_tail(
+                t::RENDEZVOUS,
+                &p::RendezvousRec { exchange: 1, flags },
+                b"offer",
+            )
+            .unwrap();
+        }
+        let mut accepted = Reply::new();
+        rendezvous(&mut accepted, p::RV_ACCEPT);
+        accepted.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        assert_eq!(
+            run(Call::Request, &accepted).unwrap(),
+            ["other", "want 0x106"],
+            "the accept's walk names its member"
+        );
+        assert!(run(Call::Piece(p::FROM_CORE), &accepted).is_ok());
+        assert_eq!(
+            run(Call::Piece(p::FROM_CLIENT), &accepted),
+            Err(bad(g::FACT_TEXT))
+        );
+        // A want before the accept follows nothing.
+        let mut early = Reply::new();
+        early.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        rendezvous(&mut early, p::RV_ACCEPT);
+        assert_eq!(run(Call::Request, &early), Err(bad(g::FACT_TEXT)));
+        // The far end's answer (RV_REMOTE) opens no walk.
+        let mut remote = Reply::new();
+        rendezvous(&mut remote, p::RV_REMOTE);
+        remote.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        assert_eq!(
+            run(Call::Piece(p::FROM_CORE), &remote),
+            Err(bad(g::FACT_TEXT))
+        );
+        // A FORWARD beside the accept is still a FORWARD beside an intent.
+        let mut both = Reply::new();
+        rendezvous(&mut both, p::RV_ACCEPT);
+        forward(&mut both);
+        both.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        assert_eq!(run(Call::Request, &both), Err(bad(t::FORWARD)));
+    }
+
     #[test]
     fn work_and_judge_answer_in_request_and_piece_only() {
         let mut r = Reply::new();
