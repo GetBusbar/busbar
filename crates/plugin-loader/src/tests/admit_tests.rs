@@ -594,12 +594,31 @@ fn an_image_revision_above_the_engines_is_refused_at_load_naming_both() {
 }
 
 /// Equal kind fingerprint, lower revision: admitted, and its per-image set holds no item added after
-/// the revision it was built against.
+/// the revision it was built against. Every kind is at revision 1 with floor 1 today, so the lower
+/// revision is shown on the loader's revision half with an engine at 3 (floor 1); the real stamp at the
+/// engine's own revision and fingerprint is admitted.
 #[test]
 fn an_equal_fingerprint_at_a_lower_revision_is_admitted() {
-    let mut stamp = own_stamp();
+    use busbar_plugin_abi::versions::{Absent, Added};
+    const TABLE: &[Added] = &[
+        Added {
+            tag: 0x0300,
+            since: 2,
+            absent: Absent::NotStated,
+        },
+        Added {
+            tag: 0x0301,
+            since: 3,
+            absent: Absent::NotStated,
+        },
+    ];
+    let stamp = own_stamp();
+    let have = claims(&stamp, KindCode::Secret).of_kind;
+    let set = crate::agree::revised("secret", have, 2, 1, 3, TABLE).expect("2 is within 1..=3");
+    assert!(set.knows(0x0300) && !set.knows(0x0301));
+    assert!(crate::agree::revised("secret", have, 4, 1, 3, TABLE).is_err());
     let engine = busbar_plugin_abi::versions::revision_of(KindCode::Secret);
-    stamp.kind_revision = engine - 1;
+    assert_eq!(stamp.kind_revision, engine);
     assert_eq!(stamp.layout, busbar_plugin_abi::secret::FP);
     assert!(agreed(&stamp, &CryptoFacts::FACADE).is_ok());
     let admitted = admit_linked(&REGISTERED).expect("admits");
@@ -608,6 +627,65 @@ fn an_equal_fingerprint_at_a_lower_revision_is_admitted() {
         admitted.additions(),
         busbar_plugin_abi::versions::additions_of(KindCode::Secret, engine)
     );
+}
+
+/// d2A binding (c): below the kind's minimum revision (1.6.0: 1) an image is refused at load, coded.
+#[test]
+fn an_image_revision_below_the_kinds_floor_is_refused_at_load() {
+    let floor = busbar_plugin_abi::versions::min_revision_of(KindCode::Secret);
+    assert_eq!(floor, 1);
+    let refusal = refused(|s| s.kind_revision = floor - 1);
+    assert_eq!(refusal.code, RefusalCode::KindAbi);
+    assert_eq!(refusal.field, "kind_revision");
+    assert_eq!(
+        refusal.have,
+        format!("built for secret revision {}", floor - 1)
+    );
+    assert_eq!(
+        refusal.want,
+        format!(
+            "this engine admits secret revision {floor} and above: rebuild the plugin against secret revision {floor} or later"
+        )
+    );
+}
+
+/// d2A binding (a): the revision is a field of the stamp itself, read from the stamp's own bytes by the
+/// same scan that reads the fingerprints (the bytes whose sha256 the signed manifest names, and which the
+/// packer compares whole with the header's), never a separate unverified field.
+#[cfg(unix)]
+#[test]
+fn the_revision_is_read_from_the_verified_stamp_bytes() {
+    let mut bytes = emit(&spec(false, "host")).0;
+    let read = scan::check(&bytes).expect("the emitted stamp scans");
+    assert_eq!(read.kind_revision, busbar_plugin_abi::secret::REVISION);
+    bytes[64..68].copy_from_slice(&(busbar_plugin_abi::secret::REVISION + 1).to_le_bytes());
+    let read = scan::check(&bytes).expect("a stated revision is structurally valid");
+    assert_eq!(read.kind_revision, busbar_plugin_abi::secret::REVISION + 1);
+    assert_eq!(
+        stamp_bytes(&read),
+        bytes,
+        "the revision is part of the stamp's bytes"
+    );
+    let refusal = agreed(&read, &CryptoFacts::FACADE).expect_err("above the engine's revision");
+    assert_eq!(refusal.field, "kind_revision");
+}
+
+/// d2A binding (d): what core sends an image is fixed by assembly at load. The set is taken once at
+/// admission and kept; nothing re-reads the stamp's revision later (a changed stamp after admission does
+/// not change the set), and the set's questions take no revision (no per-call revision compare).
+#[test]
+fn the_per_image_set_is_fixed_at_admission() {
+    let mut admitted = admit_linked(&REGISTERED).expect("admits");
+    let at_load = admitted.additions();
+    admitted.stamp.kind_revision = u32::MAX;
+    assert_eq!(
+        admitted.additions(),
+        at_load,
+        "assembled once, never re-derived"
+    );
+    let knows: fn(&busbar_plugin_abi::versions::Additions, u16) -> bool =
+        busbar_plugin_abi::versions::Additions::knows;
+    assert!(knows(&at_load, 0x0100));
 }
 
 /// The dev form of a stamp: this build's own stamp names the unreleased version at the label (no

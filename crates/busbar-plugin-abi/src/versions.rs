@@ -467,15 +467,80 @@ mod tests {
     /// image built at or below the engine's revision and refuses one built above it, naming both.
     #[test]
     fn a_revision_above_the_engines_is_refused_and_an_equal_or_lower_one_admitted() {
-        assert_eq!(admit_revision(3, 3), Ok(()));
-        assert_eq!(admit_revision(2, 3), Ok(()));
+        assert_eq!(admit_revision(3, 1, 3), Ok(()));
+        assert_eq!(admit_revision(2, 1, 3), Ok(()));
         assert_eq!(
-            admit_revision(4, 3),
+            admit_revision(4, 1, 3),
             Err(Disagree::Revision {
                 image: 4,
                 engine: 3
             })
         );
+    }
+
+    /// d2A binding (c): core holds a minimum revision per kind (1.6.0: 1), judged once at load; an image
+    /// below it is refused with a coded refusal naming the floor.
+    #[test]
+    fn a_revision_below_the_kinds_floor_is_refused() {
+        assert_eq!(
+            admit_revision(1, 2, 3),
+            Err(Disagree::RevisionBelow { image: 1, floor: 2 })
+        );
+        assert_eq!(admit_revision(2, 2, 3), Ok(()));
+        for kind in [
+            KindCode::Store,
+            KindCode::Secret,
+            KindCode::Auth,
+            KindCode::Hook,
+            KindCode::Export,
+            KindCode::Plane,
+            KindCode::Transport,
+        ] {
+            assert_eq!(min_revision_of(kind), 1, "{}: the 1.6.0 floor", kind.word());
+            assert!(min_revision_of(kind) <= revision_of(kind));
+            assert_eq!(
+                admit_revision(0, min_revision_of(kind), revision_of(kind)),
+                Err(Disagree::RevisionBelow { image: 0, floor: 1 }),
+                "a stamp that states no revision (0) is below every floor"
+            );
+        }
+    }
+
+    /// d2A binding (b): no downgrade. An ADDED item that narrows or proves authority reads STRICT when an
+    /// image does not state it, and an image built before it can never state it: its set names the item as
+    /// one assembly applies strictly. A plain addition absent is only "not stated".
+    #[test]
+    fn an_absent_authority_item_reads_strict_never_permissive() {
+        const TABLE: &[Added] = &[
+            Added {
+                tag: 0x0310,
+                since: 2,
+                absent: Absent::NotStated,
+            },
+            Added {
+                tag: 0x0311,
+                since: 2,
+                absent: Absent::Strict,
+            },
+        ];
+        let older = Additions::for_image(TABLE, 1);
+        assert!(!older.knows(0x0311));
+        assert_eq!(older.when_absent(0x0311), Absent::Strict);
+        assert_eq!(older.when_absent(0x0310), Absent::NotStated);
+        assert_eq!(
+            older.strict_unknown().collect::<Vec<_>>(),
+            [TABLE[1]],
+            "the authority item this image cannot state is applied strictly"
+        );
+        let current = Additions::for_image(TABLE, 2);
+        assert!(current.knows(0x0311));
+        assert_eq!(
+            current.when_absent(0x0311),
+            Absent::Strict,
+            "an image that knows the item and does not state it still reads strict"
+        );
+        assert_eq!(current.strict_unknown().count(), 0);
+        assert_eq!(older.when_absent(0x0100), Absent::NotStated, "a BASE tag");
     }
 
     /// Row 24 (C): the per-image set of ADDED items, assembled once at load from the kind's table and the
@@ -487,10 +552,12 @@ mod tests {
             Added {
                 tag: 0x0300,
                 since: 2,
+                absent: Absent::NotStated,
             },
             Added {
                 tag: 0x0301,
                 since: 3,
+                absent: Absent::NotStated,
             },
         ];
         let at_1 = Additions::for_image(TABLE, 1);
