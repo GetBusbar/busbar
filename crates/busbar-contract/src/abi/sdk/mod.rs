@@ -9,7 +9,6 @@
 
 pub mod digest;
 pub mod expiry;
-pub mod inspection_wire;
 pub mod plane;
 pub(crate) mod secret_bytes;
 pub mod wipe;
