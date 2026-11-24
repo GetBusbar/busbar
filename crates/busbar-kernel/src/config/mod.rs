@@ -2503,19 +2503,14 @@ fn resolve_advised(
     // PLUGIN-FAULT-POLICY N3: each `plugins.breakers.<instance>` block names a configured plugin
     // instance and is judged, then resolved, here, merged over its kind's default: the one form an
     // instance's breaker cell is built from, at boot, on every apply and at `--validate` alike.
-    let plugin_instances = configured_plugin_instances(
+    let plugin_breakers = plugin_breakers_of(
         deploy,
         core_sections
             .iter()
             .filter(|(_, value)| !value.is_null())
             .map(|(&instance, _)| instance),
-    );
-    crate::config_validate::check_plugin_breakers(
-        &deploy.plugins.breakers,
-        &plugin_instances,
         &mut errors,
     );
-    let plugin_breakers = PluginBreakers::resolve(&deploy.plugins.breakers, &plugin_instances);
 
     if errors.is_empty() {
         // SEC-01: a passthrough member of a plane that relays it, under a chain that verifies the
@@ -2599,6 +2594,23 @@ fn resolve_advised(
     } else {
         Err(errors)
     }
+}
+
+/// PLUGIN-FAULT-POLICY N3: judge every `plugins.breakers.<instance>` block of `deploy` against the
+/// plugin instances it configures (`planes`: the instance names of the written plane sections),
+/// refusals into `errors`, and resolve the blocks that name one, merged over its kind's default.
+pub(crate) fn plugin_breakers_of<'a>(
+    deploy: &'a DeployCfg,
+    planes: impl Iterator<Item = &'a str>,
+    errors: &mut Vec<String>,
+) -> PluginBreakers {
+    let plugin_instances = configured_plugin_instances(deploy, planes);
+    crate::config_validate::check_plugin_breakers(
+        &deploy.plugins.breakers,
+        &plugin_instances,
+        errors,
+    );
+    PluginBreakers::resolve(&deploy.plugins.breakers, &plugin_instances)
 }
 
 /// Every plugin instance this configuration names, by instance name, with its kind: what a
