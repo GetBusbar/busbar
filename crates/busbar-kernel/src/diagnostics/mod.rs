@@ -1013,7 +1013,7 @@ diagnostics! {
     PLANE_JUDGE_UNAVAILABLE = 7108, Plane, Actionable, "plane-judge-unavailable", "1.6.0", false,
         "A plane's destination judge is not installed (every JUDGE answers internal)",
         "A plane asked core to judge a destination (the JUDGE intent) and the process has no destination judge installed, so core answered `DEST_INTERNAL` (fail closed) for it, and every later JUDGE answers the same until a judge is installed. The plane never learns an address, and a plane that dials nothing is unaffected. busbar logs this once per process.",
-        "Install the destination judge the process builds at boot (the egress guard that backs `dest.judge`), then restart. Until then a plane that depends on JUDGE refuses the destinations it would have judged.";
+        "Install the destination judge the process builds at boot (the egress guard that backs plane JUDGE), then restart. Until then a plane that depends on JUDGE refuses the destinations it would have judged.";
 
     /// A plane reported USAGE for a class its Statement never declared; core drops it and audits `plane_usage_undeclared`.
     PLANE_USAGE_UNDECLARED = 7110, Plane, Actionable, "plane-usage-undeclared", "1.6.0", false,

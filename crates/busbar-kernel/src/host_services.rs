@@ -197,8 +197,8 @@ pub const NO_NEST_ROUTE: &str = "no nested dispatch is installed";
 
 pub const NEST_DROPPED: &str = "the nested unit ended with no reply";
 /// THE ONE JUDGEMENT'S REFUSAL: the `DEST_*` verdict, and what decided it when an address or the
-/// resolution did (the refused address as text; the resolver's own reason), which `dest.judge`
-/// writes for a caller that asks (`DEST_EXPLAIN`).
+/// resolution did (the refused address as text; the resolver's own reason); the dial and the plane JUDGE
+/// read the verdict, and a dial's refusal reports the detail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
     /// The `DEST_*` verdict.
@@ -1402,7 +1402,7 @@ impl KernelServices {
         self
     }
 
-    /// The destination judge this host runs `dest.judge` under, if one is installed: the plane port's JUDGE
+    /// The destination judge this host judges under, if one is installed: the plane port's JUDGE
     /// intents ask the same guard.
     #[must_use]
     pub fn installed_dest_judge(&self) -> Option<Arc<dyn DestJudge>> {
